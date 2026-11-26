@@ -79,6 +79,60 @@ TEST(Gff, IndirectFieldIndexBounds)
     }
 }
 
+TEST(Gff, ListOffsetBounds)
+{
+    nw::GffBuilder builder{"GFF"};
+    builder.top.add_list("List").push_back(1);
+    builder.build();
+
+    for (uint32_t byte_count : {0u, 4u, 8u}) {
+        for (uint32_t offset : {1u, 8u, 0xfffffffcu, 0xffffffffu}) {
+            SCOPED_TRACE(::testing::Message() << "bytes=" << byte_count << ", offset=" << offset);
+            nw::ResourceData data;
+            data.bytes = builder.to_byte_array();
+            std::memcpy(data.bytes.data() + offsetof(nw::GffHeader, list_idx_count),
+                &byte_count, sizeof(byte_count));
+            std::memcpy(data.bytes.data() + builder.header.field_offset + offsetof(nw::GffFieldEntry, data_or_offset),
+                &offset, sizeof(offset));
+
+            nw::Gff g{std::move(data)};
+            ASSERT_TRUE(g.valid());
+            auto list = g.toplevel()["List"];
+            ASSERT_TRUE(list.valid());
+            EXPECT_EQ(list.size(), 0u);
+            EXPECT_FALSE(list[0].valid());
+        }
+    }
+}
+
+TEST(Gff, ListSpanBounds)
+{
+    nw::GffBuilder builder{"GFF"};
+    builder.top.add_list("Empty");
+    builder.top.add_list("List").push_back(1);
+    builder.build();
+
+    for (uint32_t length : {0u, 1u, 2u, 0xffffffffu}) {
+        SCOPED_TRACE(::testing::Message() << "length=" << length);
+        nw::ResourceData data;
+        data.bytes = builder.to_byte_array();
+        // The empty list occupies the first word; the second list starts at word one.
+        std::memcpy(data.bytes.data() + builder.header.list_idx_offset + sizeof(uint32_t),
+            &length, sizeof(length));
+
+        nw::Gff g{std::move(data)};
+        ASSERT_TRUE(g.valid());
+        EXPECT_EQ(g.toplevel()["Empty"].size(), 0u);
+        EXPECT_FALSE(g.toplevel()["Empty"][0].valid());
+        auto list = g.toplevel()["List"];
+        ASSERT_TRUE(list.valid());
+        EXPECT_EQ(list.size(), length);
+        EXPECT_EQ(list[0].valid(), length == 1u);
+        EXPECT_FALSE(list[1].valid());
+        EXPECT_FALSE(list[std::numeric_limits<size_t>::max()].valid());
+    }
+}
+
 TEST(Gff, Lists)
 {
     nw::Gff g("test_data/user/development/nw_chicken.utc");

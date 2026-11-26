@@ -52,7 +52,7 @@ size_t GffField::size() const
         return {};
     }
 
-    if (entry_->data_or_offset + 4 > parent_->head_->list_idx_count) {
+    if (entry_->data_or_offset / sizeof(uint32_t) >= parent_->head_->list_idx_count / sizeof(uint32_t)) {
         LOG_F(ERROR, "invalid list index: {} in {}.{}",
             entry_->data_or_offset,
             parent_->data_.name.filename(),
@@ -89,21 +89,13 @@ GffStruct GffField::operator[](size_t index) const
         return {};
     }
 
-    if (entry_->data_or_offset + 4 > parent_->head_->list_idx_count) {
-        LOG_F(ERROR, "invalid list index: {} in {}.{}",
-            entry_->data_or_offset,
-            parent_->data_.name.filename(),
-            name());
-        return {};
-    }
-
     auto idx = entry_->data_or_offset / 4;
     if (idx >= (parent_->head_->list_idx_count / sizeof(uint32_t))) {
         LOG_F(ERROR, "invalid list index table offset: {}", idx);
         return {};
     }
     const auto list_size = parent_->list_indices_[idx];
-    if (idx + list_size >= (parent_->head_->list_idx_count / sizeof(uint32_t))) {
+    if (list_size >= (parent_->head_->list_idx_count / sizeof(uint32_t)) - idx) {
         LOG_F(ERROR, "invalid list span: idx={}, size={}", idx, list_size);
         return {};
     }
