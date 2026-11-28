@@ -2,6 +2,7 @@
 
 #include "../i18n/conversion.hpp"
 #include "../log.hpp"
+#include "../util/error_context.hpp"
 #include "../util/templates.hpp"
 
 #include <nowide/convert.hpp>
@@ -86,10 +87,13 @@ StaticErf::StaticErf(const std::filesystem::path& path, nw::MemoryResource* allo
     is_loaded_ = load(path);
 }
 
-ResourceData StaticErf::demand(const ContainerKey* key) const
+ResourceData StaticErf::demand(const ContainerKey* key, size_t max_bytes) const
 {
     auto k = reinterpret_cast<const detail::ErfKey*>(key);
     if (!k) { return {}; }
+
+    ERRARE("[resources/erf] path='{}' resource='{}' bytes={} limit={}", std::string_view{path_}, k->name.resref.view(), k->size, max_bytes);
+    require_with_context(k->size <= max_bytes, "ERF resource exceeds byte budget");
 
     ResourceData result = read(k);
     result.name = k->name;
@@ -262,7 +266,7 @@ ResourceData StaticErf::read(const detail::ErfKey* ele) const
     }
 
     data.bytes.resize(ele->size);
-    istream_read(stream, data.bytes.data(), ele->size);
+    if (!istream_read(stream, data.bytes.data(), ele->size)) { data.bytes.clear(); }
 
     return data;
 }

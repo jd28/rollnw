@@ -9,6 +9,12 @@
 
 #include "test_nwn_root.hpp"
 
+#ifdef ROLLNW_TEST_PANEL_PROBE
+namespace nw::test {
+int run_client_panel_probe(int argc, char* argv[]);
+}
+#endif
+
 namespace {
 
 // Fixtures may replace or stop the process-owned services to obtain a clean
@@ -56,6 +62,14 @@ int main(int argc, char* argv[])
         nw::kernel::config().initialize(std::move(config_options));
         nw::kernel::services().start();
     }
+
+#ifdef ROLLNW_TEST_PANEL_PROBE
+    if (argc > 1 && nw::string::icmp("--client-panel-probe", argv[1])) {
+        const int result = nw::test::run_client_panel_probe(argc, argv);
+        nw::kernel::services().shutdown();
+        return result;
+    }
+#endif
 
     ::testing::InitGoogleTest(&argc, argv);
     ::testing::UnitTest::GetInstance()->listeners().Append(new RestoreGameServices);

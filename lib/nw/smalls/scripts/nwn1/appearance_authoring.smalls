@@ -1,0 +1,558 @@
+import core.array as A;
+import core.bit as Bit;
+import core.object as O;
+import core.replication as R;
+import core.types as T;
+import core.door as NativeDoor;
+import core.creature as NativeCreature;
+import nwn1.wing_models as Wings;
+import nwn1.tail_models as Tails;
+import nwn1.appearances as Appearances;
+import nwn1.generic_doors as GenericDoors;
+import nwn1.appearance_records as Records;
+import nwn1.creature as C;
+import nwn1.creature_state as CS;
+import nwn1.doors as D;
+import nwn1.placeables as P;
+import nwn1.item as Items;
+from nwn1.authored_text import { IntegerChoice };
+from nwn1.propsets import { CreatureAppearance, DoorState, PlaceableState };
+
+[[value_type]]
+type Option {
+    id: int;
+    model_type: int;
+    name: string;
+    label: string;
+    model: string;
+};
+
+fn item_model_options(objects: array!(object), arguments: array!(array!(int))): array!(array!(Items.ItemEditorModelOptionRow)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Item model options require matching 0..16 selections"); }
+    var result: array!(array!(Items.ItemEditorModelOptionRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Item) || A.len(arguments[i]) != 2) { panic("Invalid Item model option selection"); }
+        var part = arguments[i][0];
+        var axis = arguments[i][1];
+        var available = false;
+        var split = false;
+        for (var row in Items.get_item_editor_parts(obj as Item)) {
+            if (row.part == part) { available = true; split = row.split_model_variation; }
+        }
+        if (!available || (axis != Items.item_editor_model_axis_model
+            && (axis != Items.item_editor_model_axis_variation || !split))) { panic("Unavailable Item model part or axis"); }
+        var rows = Items.get_item_model_editor_options(obj as Item, part, axis);
+        if (A.len(rows) > Items.item_editor_model_value_count) { panic("Item model options exceed row limit"); }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_model_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid Item model candidate batch"); }
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Item) || A.len(arguments[i]) != 2) { panic("Invalid Item model candidate selection"); }
+        var part = arguments[i][0];
+        var value = arguments[i][1];
+        var before = Items.prepare_item_model_parts(obj as Item, {part}, {value});
+        if (A.len(before) != 1) { panic("Invalid Item model part candidate"); }
+        var row = _row("core.item.ItemVisuals", "model_parts", before[0], value, before[0], value);
+        row.property = part + 1;
+        row.element = part;
+        var rows: array!(IntegerChoice) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_reset_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid Item reset candidate batch"); }
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Item) || A.len(arguments[i]) != 1) { panic("Invalid Item reset candidate selection"); }
+        var selected = arguments[i][0];
+        var parts: array!(int) = {};
+        var values: array!(int) = {};
+        for (var info in Items.get_item_editor_parts(obj as Item)) {
+            if (selected != -1 && info.part != selected) { continue; }
+            if (info.split_model_variation) { panic("Split Item model cannot be reset as a variation"); }
+            A.push(parts, info.part);
+            A.push(values, info.reset_value);
+        }
+        if (A.len(parts) == 0) { panic("Unavailable Item reset part"); }
+        // Insertion sort by part index (at most 19 parts) for prepare_item_model_parts.
+        for (var a = 1; a < A.len(parts); a += 1) {
+            var p = parts[a];
+            var v = values[a];
+            var b = a;
+            for (; b > 0 && parts[b - 1] > p; b -= 1) {
+                parts[b] = parts[b - 1];
+                values[b] = values[b - 1];
+            }
+            parts[b] = p;
+            values[b] = v;
+        }
+        var before = Items.prepare_item_model_parts(obj as Item, parts, values);
+        if (A.len(before) != A.len(parts)) { panic("Invalid Item reset candidate"); }
+        var rows: array!(IntegerChoice) = {};
+        var property = selected == -1 ? 1 : selected + 2;
+        for (var k = 0; k < A.len(parts); k += 1) {
+            var row = _row("core.item.ItemVisuals", "model_parts", 0, 1, before[k], values[k]);
+            row.property = property;
+            row.element = parts[k];
+            A.push(rows, row);
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_color_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid Item color candidate batch"); }
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Item) || A.len(arguments[i]) != 3) { panic("Invalid Item color candidate selection"); }
+        var part = arguments[i][0];
+        var color = arguments[i][1];
+        var value = arguments[i][2];
+        var before = Items.prepare_item_colors(obj as Item, {part}, {color}, {value});
+        if (A.len(before) != 1) { panic("Invalid Item color candidate"); }
+        var field = part == -1 ? "model_colors" : "part_colors";
+        var slot = part == -1 ? color : part * Items.item_model_color_count + color;
+        var row = _row("core.item.ItemVisuals", field, before[0], value, before[0], value);
+        row.property = (part + 1) * Items.item_model_color_count + color + 1;
+        row.element = slot;
+        var rows: array!(IntegerChoice) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+// Ordinary metadata only. Resource availability is checked during preview
+// acquisition, not by loading every model while building the selector.
+fn options(objects: array!(object), arguments: array!(array!(int))): array!(array!(Option)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Appearance options require matching 0..16 selections"); }
+    var result: array!(array!(Option)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || A.len(arguments[i]) != 3) { panic("Appearance options require a live owner, language and page"); }
+        var language = arguments[i][0];
+        var after = arguments[i][1];
+        var maximum = arguments[i][2];
+        if (after < -1 || after >= 65536 || maximum < 1 || maximum > 512) { panic("Invalid Appearance option page"); }
+        if (!((language >= 0 && language <= 5) || (language >= 128 && language <= 131))) { panic("Invalid Appearance language"); }
+        var count = 0;
+        if (obj is Creature) { count = Appearances.count(); }
+        elif (obj is Placeable) { count = P.count(); }
+        elif (obj is Door) { GenericDoors.init(); count = NativeDoor.generic_door_count(); }
+        else { panic("Unsupported Appearance options owner"); }
+        if (count < 0 || count > 65536) { panic("Appearance options exceed the record row limit"); }
+        var rows: array!(Option) = {};
+        for (var id = after + 1; id < count && A.len(rows) < maximum; id += 1) {
+            var row: Option = {id = id, model_type = -1};
+            var reference = -1;
+            if (obj is Creature) {
+                if (!Appearances.exists(id)) { continue; }
+                var info = Appearances.get_info(id);
+                if (info.id != id || info.model_type < 0) { continue; }
+                row.model_type = info.model_type;
+                row.label = info.label;
+                row.model = T.resref_to_string(info.model);
+                reference = info.string_ref;
+            } elif (obj is Placeable) {
+                var info = P.get_info(id);
+                if (info.id != id) { continue; }
+                row.label = info.label;
+                row.model = T.resref_to_string(info.model);
+                reference = info.string_ref;
+            } else {
+                var info = NativeDoor.generic_door_info(id);
+                if (info.id != id) { continue; }
+                row.model = T.resref_to_string(info.model);
+                reference = info.string_ref;
+            }
+            if (!Records._valid_model(row.model)) { continue; }
+            row.name = Records._name(reference, row.label, row.model, language);
+            A.push(rows, row);
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn accessory_options(objects: array!(object), arguments: array!(array!(int)), accessory: int): array!(array!(Option)) {
+    if (accessory < 0 || accessory > 1 || A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid accessory option batch"); }
+    var count = accessory == 0 ? Wings.count() : Tails.count();
+    if (count < 0 || count > 65536) { panic("Accessory table exceeds option limit"); }
+    if (count == 0) { count = 1; }
+    var result: array!(array!(Option)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Creature) || A.len(arguments[i]) != 3) { panic("Invalid accessory option owner"); }
+        var language = arguments[i][0];
+        var after = arguments[i][1];
+        var maximum = arguments[i][2];
+        if (!((language >= 0 && language <= 5) || (language >= 128 && language <= 131))
+            || after < -1 || after >= 65536 || maximum < 1 || maximum > 512) { panic("Invalid accessory option page"); }
+        var rows: array!(Option) = {};
+        for (var id = after + 1; id < count && A.len(rows) < maximum; id += 1) {
+            if (!C._accessory_value_available(accessory, id)) { continue; }
+            var field = Records._accessory(accessory == 0 ? "wings" : "tail", id, accessory);
+            var row: Option = {id = id, model_type = -1, name = field.name,
+                label = accessory == 0 ? Wings.label(id) : Tails.label(id), model = field.model};
+            A.push(rows, row);
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn accessory_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid accessory candidate batch"); }
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Creature) || A.len(arguments[i]) != 2) { panic("Invalid accessory candidate owner"); }
+        var accessory = arguments[i][0];
+        var value = arguments[i][1];
+        if (!C.can_set_accessories(obj as Creature, {accessory}, {value})) { panic("Invalid Creature accessory"); }
+        var current = CS.get_accessory(obj as Creature, accessory);
+        var row = _row("nwn1.propsets.CreatureAppearance", accessory == 0 ? "wings" : "tail", current, value, current, value);
+        row.property = accessory + 1;
+        var rows: array!(IntegerChoice) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+// Stable profile body IDs, in creature_state order. These are schema identities,
+// not protocol field IDs; normal manifest binding resolves them at the boundary.
+fn body_fields(): array!(string) {
+    return {"body_part_belt", "body_part_bicep_left", "body_part_bicep_right",
+        "body_part_foot_left", "body_part_foot_right", "body_part_forearm_left",
+        "body_part_forearm_right", "body_part_hand_left", "body_part_hand_right",
+        "body_part_head", "body_part_neck", "body_part_pelvis", "body_part_shin_left",
+        "body_part_shin_right", "body_part_shoulder_left", "body_part_shoulder_right",
+        "body_part_thigh_left", "body_part_thigh_right", "body_part_torso", "body_part_robe"};
+}
+
+[[value_type]]
+type BodyOption { id: int; label: string; detail: string; };
+
+fn body_options(objects: array!(object), arguments: array!(array!(int))): array!(array!(BodyOption)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid body option batch"); }
+    var result: array!(array!(BodyOption)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Creature) || A.len(arguments[i]) != 1) { panic("Invalid body option owner"); }
+        var part = arguments[i][0];
+        if (!C.can_set_body_parts(obj as Creature, {part}, {0})) { panic("Unavailable body part"); }
+        var snapshot = C.get_body_part_editor_snapshot(obj as Creature);
+        var options = C.get_body_part_options(obj as Creature, part);
+        if (A.len(options) > 256) { panic("Body options exceed uint8 domain"); }
+        var count = NativeCreature.body_part_option_count(snapshot.assembly, part);
+        var index = 0;
+        var previous = -1;
+        var rows: array!(BodyOption) = {};
+        for (var value in options) {
+            if (value <= previous || value < 0 || value > 255) { panic("Invalid or unordered body options"); }
+            previous = value;
+            var detail = "Current";
+            if (index < count && NativeCreature.body_part_option_id_at(snapshot.assembly, part, index) == value) {
+                var flags = NativeCreature.body_part_option_flags_at(snapshot.assembly, part, index);
+                detail = Bit.and(flags, NativeCreature.body_part_option_flag_armor) != 0 ? "Armor"
+                    : Bit.and(flags, NativeCreature.body_part_option_flag_empty) != 0 ? "None"
+                    : Bit.and(flags, NativeCreature.body_part_option_flag_mirror) != 0 ? "Mirror" : "";
+                index += 1;
+            }
+            var row: BodyOption = {id = value, label = f"{value}", detail = detail};
+            A.push(rows, row);
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn body_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid body candidate batch"); }
+    var fields = body_fields();
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Creature) || A.len(arguments[i]) != 2) { panic("Invalid body candidate owner"); }
+        var part = arguments[i][0];
+        var value = arguments[i][1];
+        if (part < 0 || part >= A.len(fields) || !C.can_set_body_parts(obj as Creature, {part}, {value})) { panic("Invalid body part candidate"); }
+        var current = CS.get_body_part(obj as Creature, part);
+        var row = _row("nwn1.propsets.CreatureAppearance", fields[part], current, value, current, value);
+        row.property = part + 1;
+        var rows: array!(IntegerChoice) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn _row(schema: string, field: string, current: int, option: int, before: int, after: int): IntegerChoice {
+    return IntegerChoice {property = 1, option = option, current = current, label = f"{option}",
+        schema = schema, field = field, element = 0, expected = before, desired = after};
+}
+
+fn selectors_valid(obj: object, appearance: int, generic: int): bool {
+    if (obj is Door) { return D.appearance_exists(appearance, generic); }
+    if (generic != 0) { return false; }
+    if (obj is Creature) { return C.resolve_creature_model(appearance).valid; }
+    if (obj is Placeable) { return P.appearance_exists(appearance); }
+    return false;
+}
+
+// Selected candidates only: bounded output, no native writes or visual rebuild.
+fn candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) {
+        panic("Appearance candidates require matching 0..16 selections");
+    }
+    var result: array!(array!(IntegerChoice)) = {};
+    var parts = body_fields();
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || A.len(arguments[i]) != 2) {
+            panic(f"Appearance candidate {i}: invalid owner or selector count");
+        }
+        var appearance = arguments[i][0];
+        var generic = arguments[i][1];
+        if (!selectors_valid(obj, appearance, generic)) { panic("Invalid appearance selectors"); }
+        var schema = "";
+        if (obj is Creature) { schema = "nwn1.propsets.CreatureAppearance"; }
+        elif (obj is Door) { schema = "nwn1.propsets.DoorState"; }
+        elif (obj is Placeable) { schema = "nwn1.propsets.PlaceableState"; }
+        else { panic("Unsupported appearance owner"); }
+        var present = O.find_propsets({obj}, schema);
+        if (!present[0]) { panic(f"Appearance candidate {i}: missing {schema}"); }
+        var rows: array!(IntegerChoice) = {};
+        if (obj is Creature) {
+            var creature = obj;
+            var model = C.resolve_creature_model(appearance);
+            var state = get_propset!(CreatureAppearance)(creature);
+            var current = state.appearance;
+            var initialize = current != appearance && model.humanoid && !C._has_body_parts(creature);
+            A.push(rows, _row(schema, "appearance", current, appearance, current, appearance));
+            for (var part = 0; part < CS.body_part_count; part += 1) {
+                var before = CS.get_body_part(creature, part);
+                A.push(rows, _row(schema, parts[part], current, appearance, before,
+                    initialize ? C._default_body_part(part) : before));
+            }
+        } elif (obj is Door) {
+            var state = get_propset!(DoorState)(obj);
+            var current = state.appearance == 0 ? state.generic_type : state.appearance;
+            A.push(rows, _row(schema, "appearance", current, appearance, state.appearance, appearance));
+            A.push(rows, _row(schema, "generic_type", current, appearance, state.generic_type, generic));
+        } else {
+            var state = get_propset!(PlaceableState)(obj);
+            A.push(rows, _row(schema, "appearance", state.appearance, appearance, state.appearance, appearance));
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn color_fields(): array!(string) {
+    return {"color_hair", "color_skin", "color_tattoo1", "color_tattoo2"};
+}
+
+fn color_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Color candidates require matching 0..16 selections"); }
+    var fields = color_fields();
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || !(obj is Creature) || A.len(arguments[i]) != 2) { panic("Invalid Creature color candidate"); }
+        var color = arguments[i][0];
+        var value = arguments[i][1];
+        if (!C.can_set_colors(obj as Creature, {color}, {value})) { panic("Invalid Creature color"); }
+        var current = CS.get_color(obj as Creature, color);
+        var row = _row("nwn1.propsets.CreatureAppearance", fields[color], current, value, current, value);
+        row.property = color + 1;
+        var rows: array!(IntegerChoice) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+// Called only after generic admission has checked types, uniqueness and CAS.
+// Unchanged fields are omitted by admission; retain their current native values.
+fn validate_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before: array!(int), after: array!(int)): R.Validation {
+    var colors = color_fields();
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (reads[row] || schemas[row] != "nwn1.propsets.CreatureAppearance") { continue; }
+        if (fields[row] == "wings" || fields[row] == "tail") {
+            var offset = cuts[row * 2 + 1];
+            var accessory = fields[row] == "wings" ? 0 : 1;
+            if (!(owners[row] is Creature) || kinds[row] != 0 || elements[row] != 0
+                || !C.can_set_accessories(owners[row] as Creature, {accessory}, {after[offset]})) {
+                return R.validation(R.validation_rejected, "Invalid Creature accessory assignment");
+            }
+        }
+        for (var color = 0; color < A.len(colors); color += 1) {
+            if (fields[row] != colors[color]) { continue; }
+            var offset = cuts[row * 2 + 1];
+            if (!(owners[row] is Creature) || kinds[row] != 0 || elements[row] != 0
+                || !C.can_set_colors(owners[row] as Creature, {color}, {after[offset]})) {
+                return R.validation(R.validation_rejected, "Invalid Creature color assignment");
+            }
+        }
+    }
+    var selected: array!(object) = {};
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (reads[row]) { continue; }
+        var selector = (schemas[row] == "nwn1.propsets.CreatureAppearance" && fields[row] == "appearance")
+            || (schemas[row] == "nwn1.propsets.PlaceableState" && fields[row] == "appearance")
+            || (schemas[row] == "nwn1.propsets.DoorState" && (fields[row] == "appearance" || fields[row] == "generic_type"));
+        if (!selector) { continue; }
+        var seen = false;
+        for (var owner in selected) { if (owner == owners[row]) { seen = true; } }
+        if (!seen) { A.push(selected, owners[row]); }
+    }
+    for (var owner in selected) {
+        var appearance = 0;
+        var generic = 0;
+        var schema = "";
+        if (owner is Creature) {
+            appearance = get_propset!(CreatureAppearance)(owner).appearance;
+            schema = "nwn1.propsets.CreatureAppearance";
+        } elif (owner is Door) {
+            var state = get_propset!(DoorState)(owner);
+            appearance = state.appearance;
+            generic = state.generic_type;
+            schema = "nwn1.propsets.DoorState";
+        } elif (owner is Placeable) {
+            appearance = get_propset!(PlaceableState)(owner).appearance;
+            schema = "nwn1.propsets.PlaceableState";
+        } else { return R.validation(R.validation_rejected, "Unsupported appearance owner"); }
+        for (var row = 0; row < A.len(owners); row += 1) {
+            if (owners[row] != owner || schemas[row] != schema || reads[row]) { continue; }
+            if (fields[row] != "appearance" && fields[row] != "generic_type") { continue; }
+            if (kinds[row] != 0 || elements[row] != 0) { return R.validation(R.validation_rejected, "Invalid appearance scalar"); }
+            var offset = cuts[row * 2 + 1];
+            if (fields[row] == "appearance") { appearance = after[offset]; }
+            else { generic = after[offset]; }
+        }
+        if (!selectors_valid(owner, appearance, generic)) {
+            return R.validation(R.validation_rejected, "Invalid appearance selectors");
+        }
+        var prepared = candidates({owner}, {{appearance, generic}});
+        for (var required in prepared[0]) {
+            var desired = required.expected;
+            for (var row = 0; row < A.len(owners); row += 1) {
+                if (owners[row] != owner || schemas[row] != required.schema || fields[row] != required.field || reads[row]) { continue; }
+                var before_offset = cuts[row * 2];
+                var after_offset = cuts[row * 2 + 1];
+                if (kinds[row] != 0 || elements[row] != 0 || before[before_offset] != required.expected) {
+                    return R.validation(R.validation_rejected, "Appearance candidate changed");
+                }
+                desired = after[after_offset];
+            }
+            if (desired != required.desired) {
+                return R.validation(R.validation_rejected, "Appearance requires its complete body-part candidate");
+            }
+        }
+    }
+    var parts = body_fields();
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (reads[row] || schemas[row] != "nwn1.propsets.CreatureAppearance") { continue; }
+        var coupled = false;
+        for (var owner in selected) { if (owner == owners[row]) { coupled = true; } }
+        if (coupled) { continue; } // Complete appearance initialization was validated above.
+        for (var part = 0; part < A.len(parts); part += 1) {
+            if (fields[row] != parts[part]) { continue; }
+            var offset = cuts[row * 2 + 1];
+            if (!(owners[row] is Creature) || kinds[row] != 0 || elements[row] != 0
+                || !C.can_set_body_parts(owners[row] as Creature, {part}, {after[offset]})) {
+                return R.validation(R.validation_rejected, "Invalid body part assignment");
+            }
+        }
+    }
+    var item_owners: array!(object) = {};
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (reads[row] || schemas[row] != "core.item.ItemVisuals") { continue; }
+        if (!(owners[row] is Item) || kinds[row] != 0) {
+            return R.validation(R.validation_rejected, "Invalid Item visual assignment");
+        }
+        if (fields[row] != "model_parts" && fields[row] != "model_colors" && fields[row] != "part_colors") {
+            return R.validation(R.validation_rejected, "Unsupported Item visual field");
+        }
+        var seen = false;
+        for (var owner in item_owners) { if (owner == owners[row]) { seen = true; } }
+        if (!seen) { A.push(item_owners, owners[row]); }
+    }
+    for (var owner in item_owners) {
+        var item = owner as Item;
+        var model_parts: array!(int) = {};
+        var model_values: array!(int) = {};
+        var color_keys: array!(int) = {};
+        var color_parts: array!(int) = {};
+        var color_channels: array!(int) = {};
+        var color_values: array!(int) = {};
+        for (var row = 0; row < A.len(owners); row += 1) {
+            if (owners[row] != owner || reads[row] || schemas[row] != "core.item.ItemVisuals") { continue; }
+            var offset = cuts[row * 2 + 1];
+            var value = after[offset];
+            if (fields[row] == "model_parts") {
+                A.push(model_parts, elements[row]);
+                A.push(model_values, value);
+            } else {
+                var part = fields[row] == "model_colors" ? -1 : elements[row] / Items.item_model_color_count;
+                var channel = fields[row] == "model_colors" ? elements[row] : elements[row] % Items.item_model_color_count;
+                var key = (part + 1) * Items.item_model_color_count + channel;
+                A.push(color_keys, key);
+                A.push(color_parts, part);
+                A.push(color_channels, channel);
+                A.push(color_values, value);
+            }
+        }
+        if (A.len(model_parts) > 0) {
+            for (var a = 1; a < A.len(model_parts); a += 1) {
+                var p = model_parts[a];
+                var v = model_values[a];
+                var b = a;
+                for (; b > 0 && model_parts[b - 1] > p; b -= 1) {
+                    model_parts[b] = model_parts[b - 1];
+                    model_values[b] = model_values[b - 1];
+                }
+                model_parts[b] = p;
+                model_values[b] = v;
+            }
+            if (A.len(Items.prepare_item_model_parts(item, model_parts, model_values)) != A.len(model_parts)) {
+                return R.validation(R.validation_rejected, "Invalid Item model part assignment");
+            }
+        }
+        if (A.len(color_keys) > 0) {
+            for (var a = 1; a < A.len(color_keys); a += 1) {
+                var k = color_keys[a];
+                var p = color_parts[a];
+                var c = color_channels[a];
+                var v = color_values[a];
+                var b = a;
+                for (; b > 0 && color_keys[b - 1] > k; b -= 1) {
+                    color_keys[b] = color_keys[b - 1];
+                    color_parts[b] = color_parts[b - 1];
+                    color_channels[b] = color_channels[b - 1];
+                    color_values[b] = color_values[b - 1];
+                }
+                color_keys[b] = k;
+                color_parts[b] = p;
+                color_channels[b] = c;
+                color_values[b] = v;
+            }
+            if (A.len(Items.prepare_item_colors(item, color_parts, color_channels, color_values)) != A.len(color_keys)) {
+                return R.validation(R.validation_rejected, "Invalid Item color assignment");
+            }
+        }
+    }
+    return R.validation();
+}

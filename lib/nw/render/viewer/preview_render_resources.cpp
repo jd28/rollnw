@@ -63,8 +63,12 @@ nw::gfx::Handle<nw::gfx::Texture> PreviewRenderResources::get_or_load_raw_plt_te
 
 void PreviewRenderResources::prepare_area_static_models(uint64_t resource_generation)
 {
-    if (area_static_model_resource_generation_ != resource_generation) {
+    // Resource generations can repeat after service replacement. Resref keys
+    // belong to that service lifetime and must not survive into the new one.
+    const auto service_generation = nw::kernel::services().generation();
+    if (area_static_model_service_generation_ != service_generation || area_static_model_resource_generation_ != resource_generation) {
         area_static_models_.clear();
+        area_static_model_service_generation_ = service_generation;
         area_static_model_resource_generation_ = resource_generation;
         return;
     }

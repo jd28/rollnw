@@ -19,6 +19,8 @@ class WorkspaceState;
 class ToolsetBackend;
 class ShellController;
 struct CommandContext;
+struct CommandInvocation;
+struct CommandResult;
 
 enum class InventoryWorkbenchClickKind : uint8_t {
     none,
@@ -29,14 +31,15 @@ enum class InventoryWorkbenchClickKind : uint8_t {
     placement,
 };
 
-// Schema 1: a selected UI edge owns its fixed semantic header and tab bytes.
-// Dense source indices must still name these live item identities after release.
+// Schema 2: a selected UI edge owns its fixed semantic header and tab bytes.
+// Source indices must still name these item identities in the same presentation.
 struct InventoryWorkbenchClick {
     ObjectHandle object{};
     ObjectHandle inventory_item{};
     ObjectHandle equipped_item{};
     uint64_t module_generation = 0;
     uint64_t mutation_epoch = 0;
+    uint64_t presentation_generation = 0;
     int32_t index = -1;
     int32_t selection = -1;
     int32_t page = 0;
@@ -55,6 +58,7 @@ struct InventoryWorkbenchClick {
 struct InventoryWorkbenchViewState {
     nw::toolset::ItemIconTextureCache item_icon_cache;
     nw::toolset::InventoryViewSnapshot creature_inventory;
+    uint64_t presentation_generation = 0;
     bool creature_inventory_rendered = false;
     int32_t creature_inventory_page = 0;
     int32_t creature_inventory_selection = -1;
@@ -78,8 +82,25 @@ bool apply_inventory_workbench_click(InventoryWorkbenchClick& click,
     InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target,
     const WorkspaceState& workspace, ToolsetBackend& backend,
     ShellController& shell, const CommandContext& context);
+CommandResult submit_inventory_workbench_commands(InventoryWorkbenchViewState& state,
+    ObjectWorkbenchTarget target, const WorkspaceState& workspace, ToolsetBackend& backend,
+    const CommandInvocation& invocation, CommandContext& context);
 
 bool active_creature_inventory_matches_tab(const InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target);
+// One active widget is a singleton consumer of the count-one batch assembler.
+// Caller first correlates complete receipt with its current session/selection;
+// publish before acknowledging installation. Failure preserves the old widget.
+// Consumers borrow the same texture collection until unbound at teardown.
+bool publish_selected_inventory_page(const server::InventoryPageSnapshot& pages,
+    std::span<const NamedInspection> summaries, const server::ItemIconViewSnapshot& icons,
+    InventoryWorkbenchViewState& state, std::string& error);
+// Parent rows borrow the displayed widget's registered cache, which must outlive
+// the rows. The publication retains no cache pointer.
+bool publish_selected_inventory_page(const server::InventoryPageSnapshot& pages,
+    std::span<const NamedInspection> summaries, const server::ItemIconViewSnapshot& icons,
+    ItemIconTextureCache& cache, InventoryWorkbenchViewState& state, std::string& error);
+// Server snapshots are never refreshed through native lookups. Explicitly clear
+// before switching to a native source. Clear invalidates all captured clicks.
 void rebuild_active_creature_inventory(InventoryWorkbenchViewState& state, nw::ObjectHandle object);
 void clear_active_creature_inventory(InventoryWorkbenchViewState& state);
 bool sync_creature_inventory_window(Rml::ElementDocument* doc, InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target, bool force);

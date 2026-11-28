@@ -239,18 +239,21 @@ encounters, general gameplay scripts, and gameplay persistence are not included.
 ## Command-line import
 
 ```sh
-rollnw-client import --json "/path/to/example.mod" ./example-project
-rollnw-client import --legacy "/path/to/example.mod" ./example-legacy
+rollnw-client import "/path/to/example.mod" ./example-project
 ```
 
-Use `--json` for editable native projects. `--legacy` preserves the module's
-original binary GFF resources. If the destination is omitted, it defaults to
-the module name in the current directory. Relative paths are resolved from the
+Import converts supported authored resources to native JSON, including combined
+CAF areas, and copies assets unchanged. There is no legacy output option.
+Auxiliary legacy resources without a native converter are retained as source
+material but cannot be opened through the server. If the destination is omitted,
+it defaults to the module name in the current directory. Relative paths are resolved from the
 working directory; quote paths containing spaces.
 
 Unlike the Home import workflow, command-line import can update an existing
-destination in place. It does not remove stale or unrelated files, so use a new
-or empty directory for a clean import.
+destination in place. On success, its manifest selects the native module file
+and preserves other settings. Partial output stays available for diagnosis on
+failure. Import does not remove stale or unrelated files, so use a new or empty
+directory for a clean import.
 
 Run `rollnw-client --help` for CLI usage, or `--version` and `--build-info` to
 identify the build. Keep the executable with its packaged assets when moving

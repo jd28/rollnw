@@ -339,6 +339,8 @@ ReadResult read_expression(const DataSpec& spec,
         }
         return ReadResult::value;
     }
+    case DataValueType::object:
+        return ReadResult::reject_row; // Runtime identities cannot come from static tables.
     }
     return ReadResult::reject_row;
 }

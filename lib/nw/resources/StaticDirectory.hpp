@@ -32,7 +32,7 @@ struct StaticDirectory final : public Container {
     virtual ~StaticDirectory() = default;
 
     /// Reads resource data, empty ResourceData if no match.
-    ResourceData demand(const ContainerKey* key) const override;
+    ResourceData demand(const ContainerKey* key, size_t max_bytes = SIZE_MAX) const override;
 
     /// Gets canonical path for a resource
     String get_canonical_path(nw::Resource res) const;

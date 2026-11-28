@@ -3,7 +3,10 @@
 #include "scriptbridge.hpp"
 
 #include "../../kernel/Kernel.hpp"
+#include "../../kernel/TwoDACache.hpp"
 #include "../../objects/ObjectManager.hpp"
+
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <array>
@@ -11,6 +14,51 @@
 
 namespace nwn1 {
 namespace {
+
+WaypointToolsetVisualState read_waypoint_toolset_visual_state(nw::ObjectHandle waypoint)
+{
+    WaypointToolsetVisualState result;
+    const auto* object = nw::kernel::objects().get_object_base(waypoint);
+    if (waypoint.type != nw::ObjectType::waypoint || !object || object->handle() != waypoint) {
+        result.error = "Waypoint handle is not live";
+        return result;
+    }
+    auto& runtime = nw::kernel::runtime();
+    const auto propset_type = runtime.type_id("nwn1.propsets.WaypointState", false);
+    const auto* definition = runtime.get_struct_def(propset_type);
+    if (!definition) {
+        result.error = "WaypointState propset type is unavailable";
+        return result;
+    }
+    const uint32_t appearance_field = definition->field_index("appearance");
+    if (appearance_field == UINT32_MAX) {
+        result.error = "WaypointState has no appearance field";
+        return result;
+    }
+    const auto propset = runtime.find_propset_ref(propset_type, waypoint);
+    const auto appearance = runtime.read_struct_value_field(propset, definition, appearance_field);
+    if (appearance.type_id != runtime.int_type() || appearance.data.ival < 0) {
+        result.error = "WaypointState appearance is missing or negative";
+        return result;
+    }
+    result.appearance = appearance.data.ival;
+    const auto* table = nw::kernel::twodas().get("waypoint");
+    const size_t row = static_cast<size_t>(result.appearance);
+    if (!table || row >= table->rows()) {
+        result.error = fmt::format("appearance {} is outside waypoint.2da", result.appearance);
+        return result;
+    }
+    const auto model = table->get<nw::String>(row, "RESREF", false);
+    if (!model || model->empty()) {
+        result.error = fmt::format("appearance {} has no RESREF in waypoint.2da", result.appearance);
+        return result;
+    }
+    result.model = nw::Resref{*model};
+    if (result.model.empty()) {
+        result.error = fmt::format("appearance {} has an invalid RESREF in waypoint.2da", result.appearance);
+    }
+    return result;
+}
 
 std::optional<SoundToolsetVisualState>
 read_sound_toolset_visual_state(nw::ObjectHandle sound)
@@ -65,6 +113,18 @@ read_sound_toolset_visual_state(nw::ObjectHandle sound)
 }
 
 } // namespace
+
+bool waypoint_toolset_visual_states(std::span<const nw::ObjectHandle> waypoints,
+    std::span<WaypointToolsetVisualState> states)
+{
+    if (waypoints.size() != states.size()) { return false; }
+    bool valid = true;
+    for (size_t i = 0; i < waypoints.size(); ++i) {
+        states[i] = read_waypoint_toolset_visual_state(waypoints[i]);
+        valid = states[i].valid() && valid;
+    }
+    return valid;
+}
 
 SoundToolsetVisualBatchStats sound_toolset_visual_states(
     std::span<const nw::ObjectHandle> sounds,

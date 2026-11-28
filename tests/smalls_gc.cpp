@@ -1150,9 +1150,6 @@ fn rows(e: eff.Effect): array!(Row) {
     }
 }
 
-// The complement: tracing through structs must not amount to pinning every
-// handle forever. Once nothing holds the struct the handle is collected and its
-// engine effect destroyed, exactly as a bare handle is.
 // The generational hazard the three tests above do not reach: they collect
 // immediately after the store, so the handle and its owning struct are both
 // young and a missing write barrier would go unnoticed. Here the struct is
@@ -1236,6 +1233,9 @@ fn is_alive(h: Holder): bool {
     EXPECT_TRUE(alive.value.data.bval) << "handle survived but no longer resolves through the old struct";
 }
 
+// The complement: tracing through structs must not amount to pinning every
+// handle forever. Once nothing holds the struct the handle is collected and its
+// engine effect destroyed, exactly as a bare handle is.
 TEST_F(SmallsGCTest, HandleInUnreachableStructIsStillCollected)
 {
     auto& runtime = nw::kernel::runtime();

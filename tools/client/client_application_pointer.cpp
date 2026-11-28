@@ -91,7 +91,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
             }
         }
         system_interface.SetMouseCursor(
-            state.area_object_placement.region_drawing
+            state.area_object_placement.region_drawing && !state.browser_placement_released
                 ? "cross"
                 : "arrow");
         dispatch.native_handled = true;
@@ -136,7 +136,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
         }
         if (!state.loading.module_dialog_open
             && top_hit && top_hit->GetId() == "item_preview_viewport"
-            && state.workbench.item_preview.preview_object().type != nw::ObjectType::invalid) {
+            && state.workbench.item_preview.has_3d_preview()) {
             state.workbench.item_preview.dragging = true;
             state.viewer_viewport_last_point = point;
             system_interface.SetMouseCursor("grabbing");
@@ -243,7 +243,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                 }
             }
             if (preview_orbit_drag || event.button.button == SDL_BUTTON_RIGHT || event.button.button == SDL_BUTTON_MIDDLE) {
-                cancel_area_object_drag(renderer, state);
+                if (!state.area_object_drag.awaiting_authority) { cancel_area_object_drag(renderer, state); }
                 state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::editor;
                 state.viewer_viewport_drag_mode = event.button.button == SDL_BUTTON_MIDDLE
                     ? ClientViewportDragMode::pan
@@ -496,6 +496,10 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
 
         if (state.area_workspace_surface
             == AreaWorkspaceSurface::tiles) {
+            if (state.browser_tile_preview) {
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
             const auto viewer_viewport
                 = active_workspace_viewer_viewport_request(
                     doc, state, frame_width, frame_height);
@@ -659,7 +663,12 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
                     dispatch.native_handled = true;
                     return ClientEventFlow::finish;
                 }
-                const auto object = renderer.active_viewer_object();
+                auto object = renderer.active_viewer_object();
+#ifdef ROLLNW_WITH_SERVER
+                if (state.backend.server_workspace()) {
+                    if (auto* viewer = renderer.browser_viewer_session()) { object = viewer->active_object(); }
+                }
+#endif
                 const auto debug_subindex = renderer.active_viewer_area_debug_subindex(object);
                 const std::array wheel_inputs{nw::toolset::EditorWheelInput{
                     .recipient = world_route.native,
@@ -671,7 +680,7 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
                     .debug_subindex = debug_subindex}};
                 std::array<nw::toolset::EditorWheelAction, 1> wheel_actions{};
                 (void)nw::toolset::resolve_editor_wheel_actions(wheel_inputs, wheel_actions);
-                cancel_area_object_drag(renderer, state);
+                if (state.area_object_drag.active) { cancel_area_object_drag(renderer, state); }
                 const auto& action = wheel_actions[0];
                 if (action.kind == nw::toolset::EditorWheelActionKind::camera_zoom) {
                     renderer.zoom_viewer_viewport(action.amount, viewer_viewport->rect);
@@ -679,7 +688,7 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
                         state.area_tile_editor.pending_cursor_point = point;
                         state.area_tile_editor.cursor_update_pending = true;
                     }
-                } else {
+                } else if (!apply_browser_object_wheel_action(renderer, state, action)) {
                     if (!state.workbench.inventory_item_parents.empty()) {
                         state.workbench.inventory_item_parents.clear();
                         state.workbench.inventory_item_area = nw::ObjectHandle{};

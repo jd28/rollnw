@@ -324,8 +324,7 @@ TEST(ClientDocuments, HomeSavesTheLiveJsonProjectModule)
         = "tmp/client_documents_module_save";
     std::filesystem::remove_all(project);
     const auto imported = import_module_project(
-        "test_data/user/modules/DockerDemo.mod", project,
-        {ProjectImportFormat::json});
+        "test_data/user/modules/DockerDemo.mod", project);
     ASSERT_TRUE(imported.ok) << imported.message;
     auto* module = kernel::load_module(project, false);
     ASSERT_NE(module, nullptr);

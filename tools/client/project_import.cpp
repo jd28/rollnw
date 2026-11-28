@@ -1,6 +1,7 @@
 #include "project_import.hpp"
 
 #include <nw/kernel/Kernel.hpp>
+#include <nw/util/platform.hpp>
 
 #include <SDL3/SDL.h>
 
@@ -26,11 +27,11 @@ bool ProjectImportJob::start(const std::filesystem::path& executable,
     }
     std::error_code ec;
     if (!fs::is_regular_file(module, ec)) {
-        error = "Module file does not exist: " + module.string();
+        error = "Module file does not exist: " + nw::path_to_string(module);
         return false;
     }
     if (!fs::is_regular_file(executable, ec)) {
-        error = "Client executable does not exist: " + executable.string();
+        error = "Client executable does not exist: " + nw::path_to_string(executable);
         return false;
     }
     if (!fs::is_directory(parent, ec)) {
@@ -57,12 +58,12 @@ bool ProjectImportJob::start(const std::filesystem::path& executable,
         error = "Cannot resolve the project destination: " + ec.message();
         return false;
     }
-    const auto install = fs::absolute(nw::kernel::config().install_path(), ec).string();
+    const auto install = nw::path_to_string(fs::absolute(nw::kernel::config().install_path(), ec));
     if (ec) {
         error = "Cannot resolve the NWN installation: " + ec.message();
         return false;
     }
-    const auto user = fs::absolute(nw::kernel::config().user_path(), ec).string();
+    const auto user = nw::path_to_string(fs::absolute(nw::kernel::config().user_path(), ec));
     if (ec) {
         error = "Cannot resolve the NWN user directory: " + ec.message();
         return false;
@@ -70,23 +71,23 @@ bool ProjectImportJob::start(const std::filesystem::path& executable,
     // Reserve a new directory. Existing files, directories and symlinks all
     // reject; the interactive import never updates an existing project.
     if (!fs::create_directory(destination, ec)) {
-        error = "Cannot create a new project at " + destination.string()
+        error = "Cannot create a new project at " + nw::path_to_string(destination)
             + ". Choose another parent folder; existing destinations are not overwritten.";
         if (ec) { error += " " + ec.message(); }
         return false;
     }
     const auto log_path = destination / "import.log";
     std::unique_ptr<SDL_IOStream, decltype(&SDL_CloseIO)> log{
-        SDL_IOFromFile(log_path.string().c_str(), "wb"), SDL_CloseIO};
+        SDL_IOFromFile(nw::path_to_string(log_path).c_str(), "wb"), SDL_CloseIO};
     if (!log) {
         error = "Cannot create import log: " + std::string{SDL_GetError()}
-            + ". The new folder remains at " + destination.string();
+            + ". The new folder remains at " + nw::path_to_string(destination);
         return false;
     }
-    const std::string executable_text = client.string();
-    const std::string module_text = source.string();
-    const std::string destination_text = destination.string();
-    const char* args[] = {executable_text.c_str(), "import", "--json",
+    const std::string executable_text = nw::path_to_string(client);
+    const std::string module_text = nw::path_to_string(source);
+    const std::string destination_text = nw::path_to_string(destination);
+    const char* args[] = {executable_text.c_str(), "import",
         module_text.c_str(), destination_text.c_str(), nullptr};
     std::unique_ptr<SDL_Environment, decltype(&SDL_DestroyEnvironment)> environment{
         SDL_CreateEnvironment(true), SDL_DestroyEnvironment};
@@ -96,7 +97,7 @@ bool ProjectImportJob::start(const std::filesystem::path& executable,
         && SDL_SetEnvironmentVariable(environment.get(), "NWN_HOME", user.c_str(), true)
         && SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args)
         // Use the installed packages, not another stdlib in the editor's cwd.
-        && SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, client.parent_path().string().c_str())
+        && SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, nw::path_to_string(client.parent_path()).c_str())
         && SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, environment.get())
         && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_REDIRECT)
         && SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, log.get())
@@ -106,7 +107,7 @@ bool ProjectImportJob::start(const std::filesystem::path& executable,
     }
     if (!process_) {
         error = "Could not start import: " + std::string{SDL_GetError()}
-            + ". The new folder remains at " + destination.string();
+            + ". The new folder remains at " + nw::path_to_string(destination);
     }
     SDL_DestroyProperties(props);
     if (!process_) { return false; }
@@ -126,11 +127,11 @@ std::optional<ProjectImportCompletion> ProjectImportJob::poll()
     result.project_dir = std::move(project_dir_);
     const auto log_path = result.project_dir / "import.log";
     if (result.ok) {
-        result.message = "Imported project: " + result.project_dir.string();
+        result.message = "Imported project: " + nw::path_to_string(result.project_dir);
     } else {
         result.message = "Import failed (exit " + std::to_string(exit_code)
-            + "). Any partial output remains in " + result.project_dir.string()
-            + ".\nSee " + log_path.string();
+            + "). Any partial output remains in " + nw::path_to_string(result.project_dir)
+            + ".\nSee " + nw::path_to_string(log_path);
         // Diagnostics are cold, bounded UI text. The complete log stays on disk.
         std::ifstream log{log_path, std::ios::binary | std::ios::ate};
         const auto size = log.tellg();

@@ -185,6 +185,7 @@ private:
 
     void copy_args_to_callee(uint32_t caller_base, uint8_t dest_reg, uint8_t argc,
         size_t caller_frame_index, const char* opcode_name);
+    void copy_external_args_to_callee(const Vector<Value>& args, size_t caller_depth);
 
     // Inline helpers used by opcode dispatch
     enum class Truthiness { False,

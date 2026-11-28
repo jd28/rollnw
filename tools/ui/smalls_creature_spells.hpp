@@ -3,6 +3,7 @@
 #include <nw/objects/ObjectHandle.hpp>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,9 +51,33 @@ struct CreatureSpellViewSnapshot {
     int32_t selected_class = -1;
     int32_t selected_metamagic = 0;
     bool memorizes = false;
+    bool read_only = false;
+    bool known_editable = false;
+    bool prepared_editable = false;
 
     [[nodiscard]] std::string_view text_view(CreatureSpellTextSlice slice) const noexcept;
 };
+
+struct CreatureSpellChoiceData {
+    int32_t value = -1, name_strref = -1;
+    bool memorizes = false;
+};
+struct CreatureSpellRowData {
+    int32_t spell_id = -1, name_strref = -1, level = -1, uses = 0;
+    bool known = false;
+};
+
+// Owned presentation only, no native/Runtime lookup. <=65536 rows per batch and
+// <=16 MiB retained row/text storage. Names use the installed string service.
+// Negative selections choose the first offered value; unavailable explicit values
+// reject. Nonempty class choices remain loading until complete state is built.
+// Empty classes produce a ready empty presentation. Failure preserves output.
+bool build_creature_spell_choices(std::span<const CreatureSpellChoiceData> classes,
+    std::span<const CreatureSpellChoiceData> modifiers, ObjectHandle object,
+    int32_t selected_class, int32_t selected_modifier, bool read_only,
+    CreatureSpellViewSnapshot& output, std::string& error);
+bool build_creature_spell_rows(std::span<const CreatureSpellRowData> rows,
+    const CreatureSpellViewSnapshot& choices, CreatureSpellViewSnapshot& output, std::string& error);
 
 // Builds one presentation snapshot from Smalls-owned spell editor row batches.
 // Negative selections choose the first available class and metamagic option.

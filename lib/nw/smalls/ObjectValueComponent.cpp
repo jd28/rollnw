@@ -2,6 +2,7 @@
 
 #include "runtime.hpp"
 
+#include <array>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -122,6 +123,24 @@ public:
         return index < size_ ? data_.data() + index * element_size_ : nullptr;
     }
 
+    bool flat_elements(TypeID element_type, size_t element_size,
+        size_t first, size_t count, size_t total, std::span<uint8_t>& output) noexcept
+    {
+        if (element_type != element_type_ || element_size != element_size_
+            || total != size_ || first > size_ || count > size_ - first) {
+            return false;
+        }
+        output = std::span{data_}.subspan(first * element_size_, count * element_size_);
+        return true;
+    }
+
+    void exchange_flat_array(std::vector<uint8_t>& bytes, size_t count) noexcept
+    {
+        data_.swap(bytes);
+        size_ = count;
+        capacity_ = data_.size() / element_size_;
+    }
+
     size_t retained_bytes() const noexcept override
     {
         return sizeof(ComponentArray) + data_.capacity();
@@ -182,6 +201,22 @@ const ObjectValueOwner* ObjectValueComponent::owner(HeapPtr ptr) const noexcept
     return &entries_[index - 1].owner;
 }
 
+bool ObjectValueComponent::flat_elements(HeapPtr ptr,
+    ObjectValueOwner expected_owner, TypeID element_type, size_t element_size,
+    size_t first, size_t count, size_t total, std::span<uint8_t>& output) noexcept
+{
+    const auto* actual_owner = owner(ptr);
+    if (!actual_owner || *actual_owner != expected_owner) { return false; }
+    // create_array is the sole insertion path and always owns ComponentArray.
+    auto* array = static_cast<ComponentArray*>(get_array(ptr));
+    return array->flat_elements(element_type, element_size, first, count, total, output);
+}
+
+void ObjectValueComponent::exchange_flat_array(HeapPtr ptr, std::vector<uint8_t>& bytes, size_t count) noexcept
+{
+    static_cast<ComponentArray*>(get_array(ptr))->exchange_flat_array(bytes, count);
+}
+
 void ObjectValueComponent::release(ObjectHandle object) noexcept
 {
     auto found = object_nodes_.find(object.to_ull());
@@ -203,6 +238,32 @@ size_t ObjectValueComponent::retained_bytes() const noexcept
         if (entry.array) { result += entry.array->retained_bytes(); }
     }
     return result;
+}
+
+bool ObjectValueComponent::measure_objects(std::span<const ObjectHandle> input,
+    std::span<ObjectValueStorage> output) const noexcept
+{
+    if (input.size() != output.size() || input.size() > 128) { return false; }
+    std::array<ObjectValueStorage, 128> staged{};
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto found = object_nodes_.find(input[i].to_ull());
+        if (found == object_nodes_.end()) { continue; }
+        auto& storage = staged[i];
+        storage.bytes = found->second.capacity() * sizeof(uint32_t);
+        for (const auto index : found->second) {
+            if (index >= entries_.size()) { return false; }
+            const auto& entry = entries_[index];
+            if (!entry.array || entry.owner.object != input[i]) { return false; }
+            const auto bytes = entry.array->retained_bytes();
+            if (bytes > std::numeric_limits<size_t>::max() - storage.bytes) { return false; }
+            storage.bytes += bytes;
+            ++storage.arrays;
+        }
+    }
+    for (size_t i = 0; i < output.size(); ++i) {
+        output[i] = staged[i];
+    }
+    return true;
 }
 
 HeapPtr ObjectValueComponent::insert(ObjectValueOwner owner, std::unique_ptr<IArray> array)

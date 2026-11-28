@@ -8,9 +8,11 @@
 #include "viewport_rect.hpp"
 
 #include <RmlUi/Core/Types.h>
+#include <nw/formats/Tileset.hpp>
 #include <nw/render/viewer/preview_scene.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -57,6 +59,10 @@ struct AreaTileStrokeState {
 };
 
 struct AreaTileEditorState {
+    // Cold received SET metadata; rebuilt when its resource generation changes.
+    std::unique_ptr<Tileset> received_tileset;
+    std::string received_tileset_name;
+    uint64_t received_tileset_generation = 0;
     AreaTilePalette palette;
     VirtualListController list;
     VirtualListRange rendered_range{};
@@ -107,6 +113,10 @@ std::optional<AreaTilePaletteClick> capture_area_tile_palette_click(Rml::Element
 AreaTilePaletteClickEffect apply_area_tile_palette_click(AreaTilePaletteClick& click,
     AreaTileEditorState& editor, ObjectHandle active_area);
 
+// Received palette callers supply current displayed-source proof, never native liveness.
+AreaTilePaletteClickEffect apply_area_tile_palette_click(AreaTilePaletteClick&, AreaTileEditorState&,
+    ObjectHandle active_area, bool source_current);
+
 enum class AreaTileLightClickKind : uint8_t {
     none,
     toggle_slot,
@@ -130,6 +140,10 @@ struct AreaTileLightClick {
 };
 std::optional<AreaTileLightClick> capture_area_tile_light_click(
     Rml::Element* hit, const AreaTileEditorState& editor);
+// One captured UI event; output is the selected-cell batch for admission.
+AreaTileLightClickEffect prepare_area_tile_light_click(
+    AreaTileLightClick& click, AreaTileEditorState& editor,
+    const AreaTileGridSource& grid, bool actions_allowed, AreaTileEditBatch& output);
 AreaTileLightClickEffect apply_area_tile_light_click(
     AreaTileLightClick& click,
     AreaTileEditorState& editor,
@@ -141,15 +155,21 @@ AreaTileLightClickEffect apply_area_tile_light_click(
 
 void reset_area_tile_palette_folder_view(AreaTileEditorState& editor);
 [[nodiscard]] bool rebuild_area_tile_palette(AreaTileEditorState& editor, ObjectHandle area);
+[[nodiscard]] bool rebuild_area_tile_palette(AreaTileEditorState& editor, const AreaTileGridSource& source);
 void sync_area_tile_selection_info(Rml::ElementDocument* document,
     const AreaTileEditorState& editor, ObjectHandle area);
+void sync_area_tile_selection_info(Rml::ElementDocument*, const AreaTileEditorState&, const AreaTileGridSource&);
 bool sync_area_tile_palette_window(Rml::ElementDocument* document,
     AreaTileEditorState& editor, ObjectHandle area, bool tiles_visible,
     AreaTilePointerModifier modifier, bool force);
+bool sync_area_tile_palette_window(Rml::ElementDocument*, AreaTileEditorState&, const AreaTileGridSource&,
+    bool tiles_visible, AreaTilePointerModifier, bool force);
 // One displayed query is a singleton; existing indexed palette rows are filtered
 // in batches. Hidden surfaces retain state, missing fields mean an empty query.
 void refresh_area_tile_palette_query(Rml::ElementDocument*, AreaTileEditorState&,
     ObjectHandle area, bool tiles_visible, AreaTilePointerModifier);
+void refresh_area_tile_palette_query(Rml::ElementDocument*, AreaTileEditorState&, const AreaTileGridSource&,
+    bool tiles_visible, AreaTilePointerModifier);
 void append_area_tile_palette_markup(std::string& markup, const AreaTileEditorState& editor);
 // One displayed retained tile selection/cursor is a true singleton. Rebuild its
 // indexed tile batch after scene rebuild; invalid source clears with diagnostic.

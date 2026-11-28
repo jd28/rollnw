@@ -1,4 +1,5 @@
 #pragma once
+#include "browser_authoring.hpp"
 #include "client_input_routes.hpp"
 #include "object_workbench.hpp"
 #include "smalls_creature_feats.hpp"
@@ -22,6 +23,8 @@ class WorkspaceState;
 class ToolsetBackend;
 class ShellController;
 struct CommandContext;
+struct CommandInvocation;
+struct CommandResult;
 
 enum class CreatureWorkbenchCommandKind : uint8_t {
     none,
@@ -39,6 +42,7 @@ struct CreatureWorkbenchCommandClick {
     ObjectHandle object{};
     uint64_t module_generation = 0;
     uint64_t mutation_epoch = 0;
+    uint64_t publication = 0;
     int32_t key = -1;
     int32_t current = 0;
     int32_t delta = 0;
@@ -54,20 +58,29 @@ enum class CreatureSpellFilterField : uint8_t {
     level,
     metamagic,
 };
+struct CreatureSpellSelection {
+    int32_t class_id = -1, modifier = -1;
+    bool operator==(const CreatureSpellSelection&) const = default;
+};
 
 // One displayed creature workbench owns copied SmallS presentation batches,
 // query/match indices and cached visible ranges. DOM borrows last one call.
 // Target facts are recaptured per call; unavailable/stale tabs render waiting.
 struct CreatureWorkbenchViewState {
     nw::toolset::CreatureClassPresentationSnapshot creature_class_presentation;
+    uint64_t creature_class_publication = 0; // External demand ownership; persists across clear, never wraps.
     nw::toolset::CreatureFeatViewSnapshot creature_feats;
+    std::optional<server::PropsetArrayAssignmentBatch> creature_feat_baseline;
     nw::toolset::VirtualListController creature_feat_list;
     nw::toolset::CreatureSpellViewSnapshot creature_spells;
     std::vector<uint32_t> creature_spell_matches;
     nw::toolset::VirtualListController creature_spell_list;
     nw::toolset::VirtualComboBox creature_spell_combobox;
     std::string creature_feat_query;
+    uint64_t creature_feat_generation = 0;
     std::string creature_spell_query;
+    uint64_t creature_spell_generation = 0;
+    std::optional<CreatureSpellSelection> creature_spell_selection;
     int32_t creature_spell_level = -1;
     std::optional<nw::toolset::VirtualComboBoxPopupPlacement> creature_spell_popup_placement;
     CreatureSpellFilterField creature_spell_filter_field = CreatureSpellFilterField::none;
@@ -96,6 +109,9 @@ bool active_creature_feats_match_tab(const CreatureWorkbenchViewState& state, Ob
 bool active_creature_feat_object_matches_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
 void rebuild_active_creature_feats(CreatureWorkbenchViewState& state, nw::ObjectHandle object);
 void clear_active_creature_feats(CreatureWorkbenchViewState& state);
+// Publish one validated, owned widget snapshot and invalidate cached markup,
+// including equal-count replacements. Revision changes also on native rebuild/clear.
+void publish_creature_feats(CreatureWorkbenchViewState& state, CreatureFeatViewSnapshot snapshot);
 bool sync_creature_feat_window(Rml::ElementDocument* doc, CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target, bool force);
 bool active_creature_spells_match_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
 bool active_creature_spell_object_matches_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
@@ -107,6 +123,9 @@ void rebuild_active_creature_spells(CreatureWorkbenchViewState& state,
     int32_t selected_class = -1,
     int32_t selected_metamagic = -1);
 void clear_active_creature_spells(CreatureWorkbenchViewState& state);
+// Owned publication clears pending selection and invalidates equal-count markup.
+// Native refresh cannot overwrite a read-only snapshot.
+void publish_creature_spells(CreatureWorkbenchViewState& state, CreatureSpellViewSnapshot snapshot);
 std::optional<CreatureSpellFilterField> creature_spell_filter_field_from_name(
     std::string_view value) noexcept;
 bool open_creature_spell_filter(CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target, CreatureSpellFilterField field);
@@ -134,9 +153,19 @@ bool sync_creature_spell_window(Rml::ElementDocument* doc, CreatureWorkbenchView
 bool sync_creature_spell_filter_window(
     Rml::ElementDocument* doc, CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target, bool force);
 void append_creature_spell_markup(std::string& markup, const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
+const CreatureClassPresentationRow* find_creature_class_row(const CreatureClassPresentationSnapshot& snapshot, int32_t slot);
+
 void append_creature_classes_markup(std::string& markup, const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
+// Borrow an installed consumer snapshot for this render call. Caller correlates
+// the target's world/selection first; rendering performs no local native lookup.
+void append_creature_classes_markup(std::string& markup, const CreatureClassPresentationSnapshot& snapshot, ObjectWorkbenchTarget target);
 void append_creature_workbench_overlay_markup(
     std::string& markup, const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
 bool active_creature_class_presentation_matches_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target);
 void rebuild_creature_class_presentation(CreatureWorkbenchViewState& state, nw::ObjectHandle object);
+bool current_creature_class_edits(const BrowserIntegerEdit&, const CreatureWorkbenchViewState&, ObjectWorkbenchTarget);
+CommandResult submit_creature_class_level_commands(CreatureWorkbenchViewState&, ObjectWorkbenchTarget,
+    WorkspaceState&, ToolsetBackend&, ShellController&, const CommandInvocation&, CommandContext&);
+CommandResult submit_creature_feat_commands(CreatureWorkbenchViewState&, ObjectWorkbenchTarget,
+    WorkspaceState&, ToolsetBackend&, ShellController&, const CommandInvocation&, CommandContext&);
 } // namespace nw::toolset

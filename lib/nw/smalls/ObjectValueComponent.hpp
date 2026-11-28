@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace nw::smalls {
@@ -24,6 +25,11 @@ struct ObjectValueOwner {
     uint32_t field_index = 0;
 
     bool operator==(const ObjectValueOwner&) const noexcept = default;
+};
+
+struct ObjectValueStorage {
+    size_t arrays = 0, bytes = 0;
+    bool operator==(const ObjectValueStorage&) const = default;
 };
 
 /// Object-lifetime storage for package-defined array/value graphs.
@@ -56,8 +62,24 @@ public:
 
     [[nodiscard]] size_t node_count() const noexcept { return live_nodes_; }
     [[nodiscard]] size_t retained_bytes() const noexcept;
+    // <=128 owners, aligned output. Includes every owned array (even unreachable
+    // retained nodes) and owner-index vector capacity. Shared entry/hash-table
+    // storage is excluded. Missing owners have zero storage, not a liveness claim.
+    // No allocation/mutation; invalid spans/indexes preserve previous output.
+    [[nodiscard]] bool measure_objects(std::span<const ObjectHandle>,
+        std::span<ObjectValueStorage>) const noexcept;
 
 private:
+    friend class PropsetPoolManager;
+
+    // Only checked flat primitive/record propset batches may borrow array bytes.
+    // No generic IArray mutation or object-value graph bypass is exposed.
+    [[nodiscard]] bool flat_elements(HeapPtr ptr,
+        ObjectValueOwner owner, TypeID element_type, size_t element_size,
+        size_t first, size_t count, size_t total, std::span<uint8_t>& output) noexcept;
+    // Prevalidated flat node; caller owns the exclusive publication interval.
+    void exchange_flat_array(HeapPtr ptr, std::vector<uint8_t>& bytes, size_t count) noexcept;
+
     struct Entry {
         ObjectValueOwner owner{};
         std::unique_ptr<IArray> array;

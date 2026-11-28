@@ -17,11 +17,14 @@
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/ObjectText.hpp>
 #include <nw/objects/Placeable.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
+#include <nw/profiles/nwn1/area_duplication.hpp>
+#include <nw/profiles/nwn1/creature_ability_loadout.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/rules/Class.hpp>
@@ -41,6 +44,7 @@
 #include <fstream>
 #include <limits>
 #include <numeric>
+#include <tuple>
 #include <type_traits>
 
 #include <nlohmann/json.hpp>
@@ -264,6 +268,40 @@ nw::toolset::ObjectTransformState read_transform(nw::ObjectHandle object)
 }
 
 } // namespace
+
+TEST(ClientObjectEdits, ReadOnlyCommitsPreserveObjectsAndDoNotCreateHistory)
+{
+    auto* module = nwk::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(module, nullptr);
+    auto* creature = nwk::objects().load_file<nw::Creature>("test_data/user/development/pl_agent_001.utc");
+    ASSERT_NE(creature, nullptr);
+    nw::toolset::WorkspaceState workspace;
+    workspace.ensure_default_tabs();
+    workspace.read_only = true;
+    nw::toolset::CommandContext context;
+    context.workspace = &workspace;
+    context.active_tab_id = workspace.active_tab_id();
+    const auto epoch = nw::toolset::object_mutation_state().epoch;
+    const auto plot = read_plot(creature);
+    nw::toolset::ObjectEditBatch properties;
+    properties.patches.push_back(creature_plot_patch(creature, plot, 1 - plot));
+    const auto edited = nw::toolset::commit_object_edits(std::move(properties), "Change Plot", context);
+    EXPECT_EQ(edited.status, nw::toolset::CommandStatus::rejected);
+    EXPECT_FALSE(edited.undo_action);
+    EXPECT_EQ(read_plot(creature), plot);
+
+    const auto locals = module->locals.to_json(nw::SerializationProfile::any);
+    nw::toolset::ObjectVariableEditBatch variables;
+    variables.object = module->handle();
+    variables.kind = nw::toolset::ObjectVariableEditKind::insert;
+    variables.rows.push_back({.after = {.name = "read_only_probe", .type = nw::toolset::ObjectVariableType::string, .string = "must not be written"}});
+    const auto inserted = nw::toolset::commit_object_variable_edits(std::move(variables), "Insert Variable", context);
+    EXPECT_EQ(inserted.status, nw::toolset::CommandStatus::rejected);
+    EXPECT_FALSE(inserted.undo_action);
+    EXPECT_EQ(module->locals.to_json(nw::SerializationProfile::any), locals);
+    EXPECT_EQ(nw::toolset::object_mutation_state().epoch, epoch);
+    EXPECT_FALSE(workspace.has_dirty_tabs());
+}
 
 TEST(ClientObjectEdits, PropsetIntBatchAppliesAndRejectsStaleValues)
 {
@@ -786,7 +824,27 @@ TEST(ClientObjectEdits, CreatureClassRemovalAndReplacementRestoreExactSpellbooks
     using namespace nw::toolset;
     ASSERT_NE(nwk::load_module("test_data/user/modules/DockerDemo.mod"), nullptr);
     auto& runtime = nwk::runtime();
-    auto& components = nwk::objects().components();
+    std::string error;
+    nw::smalls::PropsetFieldBindings fields;
+    ASSERT_TRUE(runtime.describe_propset_fields({}, fields, error)) << error;
+    const auto capture_spells = [&](nw::ObjectHandle owner) {
+        nw::ObjectAbilityAssignment captured;
+        EXPECT_TRUE(nwn1::capture_creature_spellbooks({&owner, 1}, {&captured, 1}, error)) << error;
+        return nw::serialize_ability_rows(captured.expected);
+    };
+    const auto add_spell = [&](nw::ObjectHandle owner, int32_t source) {
+        nw::ObjectAbilityAssignment row;
+        if (!nwn1::capture_creature_spellbooks({&owner, 1}, {&row, 1}, error)) { return false; }
+        row.desired = row.expected;
+        row.desired.push_back({source, 1, -1, 100, 0, 0});
+        std::ranges::sort(row.desired, [](const auto& a, const auto& b) {
+            return std::tie(a.source, a.tier, a.slot, a.ability)
+                < std::tie(b.source, b.tier, b.slot, b.ability);
+        });
+        nw::PreparedObjectFields token;
+        if (!nwn1::prepare_creature_spellbooks({&row, 1}, fields, {}, {}, token, error)) { return false; }
+        return nw::publish_object_fields(runtime, nwk::strings(), std::move(token));
+    };
     for (bool prepared : {false, true}) {
         for (bool remove : {false, true}) {
             SCOPED_TRACE(prepared);
@@ -814,10 +872,10 @@ TEST(ClientObjectEdits, CreatureClassRemovalAndReplacementRestoreExactSpellbooks
                 ObjectEditBatch cleric{ObjectEditKind::creature_class_slot,
                     {{object, {}, 2 * empty, -1, 2}, {object, {}, 2 * empty + 1, 0, 1}}};
                 ASSERT_TRUE(apply_object_edits(runtime, cleric, ObjectEditDirection::forward).ok());
-                ASSERT_TRUE(components.add_unslotted_ability(object, 2, 1, 100));
+                ASSERT_TRUE(add_spell(object, 2));
             }
             before = editable_creature_class_slots(runtime, object);
-            const auto spells_before = components.ability_loadout_to_json(object);
+            const auto spells_before = capture_spells(object);
             ASSERT_GT(spells_before.size(), 1);
             auto spells_after = nlohmann::json::array();
             for (const auto& spell : spells_before) {
@@ -841,7 +899,7 @@ TEST(ClientObjectEdits, CreatureClassRemovalAndReplacementRestoreExactSpellbooks
             workspace.push_undo(*result.undo_action);
             EXPECT_EQ(workspace.undo_count(), 1);
             EXPECT_EQ(object_mutation_state().epoch, epoch + 1);
-            EXPECT_EQ(components.ability_loadout_to_json(object), spells_after);
+            EXPECT_EQ(capture_spells(object), spells_after);
             const auto after = editable_creature_class_slots(runtime, object);
             EXPECT_EQ(after[2 * slot], remove ? -1 : 8);
             EXPECT_EQ(after[2 * slot + 1], remove ? 0 : before[2 * slot + 1]);
@@ -853,21 +911,21 @@ TEST(ClientObjectEdits, CreatureClassRemovalAndReplacementRestoreExactSpellbooks
             ASSERT_TRUE(nw::object_from_component_propset_json(reloaded, nlohmann::json::parse(serialized.dump()),
                 &runtime, nw::SerializationProfile::blueprint));
             EXPECT_EQ(editable_creature_class_slots(runtime, reloaded->handle()), after);
-            EXPECT_EQ(components.ability_loadout_to_json(reloaded->handle()), spells_after);
+            EXPECT_EQ(capture_spells(reloaded->handle()), spells_after);
 
             ASSERT_TRUE(workspace.undo(context).ok());
             EXPECT_EQ(editable_creature_class_slots(runtime, object), before);
-            EXPECT_EQ(components.ability_loadout_to_json(object), spells_before);
+            EXPECT_EQ(capture_spells(object), spells_before);
             ASSERT_TRUE(workspace.redo(context).ok());
             EXPECT_EQ(editable_creature_class_slots(runtime, object), after);
-            EXPECT_EQ(components.ability_loadout_to_json(object), spells_after);
+            EXPECT_EQ(capture_spells(object), spells_after);
 
-            ASSERT_TRUE(components.add_unslotted_ability(object, source, 1, 100));
-            const auto stale_spells = components.ability_loadout_to_json(object);
+            ASSERT_TRUE(add_spell(object, source));
+            const auto stale_spells = capture_spells(object);
             const auto stale_epoch = object_mutation_state().epoch;
             EXPECT_FALSE(workspace.undo(context).ok());
             EXPECT_EQ(editable_creature_class_slots(runtime, object), after);
-            EXPECT_EQ(components.ability_loadout_to_json(object), stale_spells);
+            EXPECT_EQ(capture_spells(object), stale_spells);
             EXPECT_EQ(object_mutation_state().epoch, stale_epoch);
         }
     }
@@ -944,6 +1002,107 @@ TEST(ClientObjectEdits, CreatureKnownSpellCommitUsesSmallsAndRestoresUndoRedo)
                   nw::Class::make(9), nw::Spell::make(100)),
         1);
 
+    auto& runtime = nwk::runtime();
+    ASSERT_NE(runtime.load_module_from_source("test.known_spell_candidates", R"(
+import nwn1.creature as C;
+import core.array as A;
+from nwn1.propsets import { CreatureLevels };
+fn candidate(obj: Creature, known: bool): bool {
+    var candidates = C.prepare_known_spell_edits({obj}, {9}, {100}, {known});
+    if (A.len(candidates) != 1 || !C.validate_spellbook_edits({obj}, candidates)) { return false; }
+    for (var row in candidates[0]) {
+        if (row.class_id == 9 && row.slot == -1 && row.spell_id == 100) { return known; }
+    }
+    return !known;
+}
+fn invalid(obj: Creature): bool {
+    var candidates = C.prepare_known_spell_edits({obj}, {9}, {100}, {false});
+    var row = candidates[0][0];
+    row.flags += 1;
+    candidates[0][0] = row;
+    return C.validate_spellbook_edits({obj}, candidates);
+}
+fn changed_rules(obj: Creature): bool {
+    var candidates = C.prepare_known_spell_edits({obj}, {9}, {100}, {false});
+    var levels = get_propset!(CreatureLevels)(obj);
+    for (var i = 0; i < 8; i += 1) {
+        if (levels.classes[i] != 9) { continue; }
+        var prior = levels.class_levels[i];
+        levels.class_levels[i] = 0;
+        var accepted = C.validate_spellbook_edits({obj}, candidates);
+        levels.class_levels[i] = prior;
+        return accepted;
+    }
+    panic("Expected caster class missing");
+    return true;
+}
+fn duplicate(obj: Creature): bool {
+    C.prepare_known_spell_edits({obj, obj}, {9, 9}, {100, 100}, {false, false});
+    return true;
+}
+fn mismatched(obj: Creature): bool {
+    C.prepare_known_spell_edits({obj}, {}, {100}, {false});
+    return true;
+}
+fn empty(): bool { return A.len(C.prepare_known_spell_edits({}, {}, {}, {})) == 0; }
+)"),
+        nullptr);
+    nlohmann::json before_candidate, after_candidate;
+    ASSERT_TRUE(nw::serialize(creature, before_candidate, nw::SerializationProfile::instance));
+    auto object = nw::smalls::Value::make_object(creature->handle());
+    object.type_id = runtime.object_subtype_for_tag(creature->handle().type);
+    const auto project_candidate = [&](const char* name) {
+        const nw::smalls::ProfileRecordSelection selection{
+            creature->handle(), name, nw::smalls::PropsetClient::toolset, {9, 100}};
+        std::vector<nw::smalls::ProfileRecordView> exports;
+        std::vector<nw::smalls::Value> sources;
+        nw::smalls::Runtime::ScopedRoots roots{runtime, 1};
+        std::string error;
+        ASSERT_TRUE(runtime.profile_record_sources({&selection, 1}, exports, sources, roots, error)) << error;
+        ASSERT_EQ(exports.size(), 1u);
+        ASSERT_EQ(sources.size(), 1u);
+        EXPECT_EQ(exports[0].parameters, (std::vector<std::string>{"class", "spell"}));
+        EXPECT_EQ(exports[0].clients, nw::smalls::PropsetClient::toolset);
+        EXPECT_EQ(exports[0].fields.size(), 6u);
+        const nw::smalls::PropsetFieldRequest field{runtime.type_id("nwn1.propsets.CreatureSpellbook", false), 0};
+        nw::smalls::PropsetRecordBindings bindings;
+        ASSERT_TRUE(runtime.describe_propset_records({&field, 1}, bindings, error)) << error;
+        nw::smalls::PropsetRecordAssignment assignment;
+        assignment.owner = creature->handle();
+        const nw::smalls::PropsetRecordTarget target{assignment.owner, 0};
+        ASSERT_TRUE(runtime.capture_propset_record_arrays(bindings, {&target, 1}, {&assignment.expected, 1}, error)) << error;
+        const nw::smalls::RecordPageSelection page{0, exports[0].fields, 0, nw::smalls::record_snapshot_rows_limit};
+        ASSERT_TRUE(nw::smalls::capture_record_arrays(runtime, sources, {&page, 1}, {&assignment.desired, 1}, error)) << error;
+        auto status = nw::smalls::ProfileValidationStatus::unavailable;
+        ASSERT_TRUE(runtime.profile_validate_record_assignments(bindings, {&assignment, 1}, error, &status, true)) << error;
+        ASSERT_GT(assignment.desired.count, 0u);
+        ++assignment.desired.integers[assignment.desired.columns[5].offset];
+        EXPECT_FALSE(runtime.profile_validate_record_assignments(bindings, {&assignment, 1}, error, &status, true));
+        EXPECT_EQ(status, nw::smalls::ProfileValidationStatus::rejected);
+        EXPECT_TRUE(runtime.profile_validate_record_assignments(bindings, {&assignment, 1}, error, &status)) << error;
+        auto denied = selection;
+        denied.client = nw::smalls::PropsetClient::game;
+        EXPECT_FALSE(runtime.profile_record_sources({&denied, 1}, exports, sources, roots, error));
+    };
+    project_candidate("authored_known_spell_remove_v1");
+    ASSERT_FALSE(HasFatalFailure());
+    const auto candidate = runtime.execute_script("test.known_spell_candidates", "candidate", {object, nw::smalls::Value::make_bool(false)});
+    ASSERT_TRUE(candidate.ok()) << candidate.error_message;
+    EXPECT_TRUE(candidate.value.data.bval);
+    const auto invalid = runtime.execute_script("test.known_spell_candidates", "invalid", {object});
+    ASSERT_TRUE(invalid.ok()) << invalid.error_message;
+    EXPECT_FALSE(invalid.value.data.bval);
+    const auto changed_rules = runtime.execute_script("test.known_spell_candidates", "changed_rules", {object});
+    ASSERT_TRUE(changed_rules.ok()) << changed_rules.error_message;
+    EXPECT_FALSE(changed_rules.value.data.bval);
+    EXPECT_FALSE(runtime.execute_script("test.known_spell_candidates", "duplicate", {object}).ok());
+    EXPECT_FALSE(runtime.execute_script("test.known_spell_candidates", "mismatched", {object}).ok());
+    const auto empty = runtime.execute_script("test.known_spell_candidates", "empty", {});
+    ASSERT_TRUE(empty.ok()) << empty.error_message;
+    EXPECT_TRUE(empty.value.data.bval);
+    ASSERT_TRUE(nw::serialize(creature, after_candidate, nw::SerializationProfile::instance));
+    EXPECT_EQ(after_candidate, before_candidate);
+
     auto edit = nw::toolset::make_creature_known_spell_edit(nwk::runtime(),
         creature->handle(), *nw::Class::make(9), *nw::Spell::make(100), false);
     ASSERT_TRUE(edit);
@@ -971,6 +1130,15 @@ TEST(ClientObjectEdits, CreatureKnownSpellCommitUsesSmallsAndRestoresUndoRedo)
     EXPECT_EQ(read_spell_editor_value(creature, "get_known_spell_editor_value",
                   nw::Class::make(9), nw::Spell::make(100)),
         0);
+    ASSERT_TRUE(nw::serialize(creature, before_candidate, nw::SerializationProfile::instance));
+    project_candidate("authored_known_spell_add_v1");
+    ASSERT_FALSE(HasFatalFailure());
+    const auto addition = runtime.execute_script("test.known_spell_candidates", "candidate",
+        {object, nw::smalls::Value::make_bool(true)});
+    ASSERT_TRUE(addition.ok()) << addition.error_message;
+    EXPECT_TRUE(addition.value.data.bval);
+    ASSERT_TRUE(nw::serialize(creature, after_candidate, nw::SerializationProfile::instance));
+    EXPECT_EQ(after_candidate, before_candidate);
 }
 
 TEST(ClientObjectEdits, CreatureMemorizedSpellCommitRemovesOneExactUse)
@@ -980,22 +1148,71 @@ TEST(ClientObjectEdits, CreatureMemorizedSpellCommitRemovesOneExactUse)
     auto* creature = nwk::objects().load_file<nw::Creature>(
         "test_data/user/development/wizard_pm.utc");
     ASSERT_NE(creature, nullptr);
-    auto& components = nwk::objects().components();
-    auto* loadout = components.find_ability_loadout(creature->handle());
-    ASSERT_NE(loadout, nullptr);
-    const auto target = std::find_if(loadout->entries.begin(), loadout->entries.end(),
+    const auto owner = creature->handle();
+    nw::ObjectAbilityAssignment loadout;
+    std::string error;
+    const auto capture = [&] {
+        return nwn1::capture_creature_spellbooks({&owner, 1}, {&loadout, 1}, error);
+    };
+    ASSERT_TRUE(capture()) << error;
+    const auto target = std::find_if(loadout.expected.begin(), loadout.expected.end(),
         [](const auto& entry) {
             return entry.slot >= 0 && entry.source == *nw::Class::make(10)
                 && entry.ability == *nw::Spell::make(100)
                 && entry.modifier == *nw::metamagic_none;
         });
-    ASSERT_NE(target, loadout->entries.end());
-    ASSERT_TRUE(components.set_slotted_ability(creature->handle(), target->source,
-        target->tier, target->slot, target->ability, target->modifier, 0));
+    ASSERT_NE(target, loadout.expected.end());
+    loadout.desired = loadout.expected;
+    loadout.desired[static_cast<size_t>(target - loadout.expected.begin())].flags = 0;
+    nw::smalls::PropsetFieldBindings fields;
+    ASSERT_TRUE(nwk::runtime().describe_propset_fields({}, fields, error)) << error;
+    nw::PreparedObjectFields prepared;
+    ASSERT_TRUE(nwn1::prepare_creature_spellbooks({&loadout, 1}, fields, {}, {}, prepared, error)) << error;
+    ASSERT_TRUE(nw::publish_object_fields(nwk::runtime(), nwk::strings(), std::move(prepared)));
     const int32_t before = read_spell_editor_value(creature,
         "get_memorized_spell_editor_value", nw::Class::make(10),
         nw::Spell::make(100), nw::metamagic_none);
     ASSERT_GT(before, 0);
+
+    auto& runtime = nwk::runtime();
+    ASSERT_NE(runtime.load_module_from_source("test.prepared_spell_candidates", R"(
+import nwn1.creature as C;
+import nwn1.spellbook as S;
+import core.array as A;
+fn candidate(obj: Creature, delta: int): int {
+    var candidates = C.prepare_memorized_spell_edits({obj}, {10}, {100}, {0}, {delta});
+    if (A.len(candidates) != 1 || !C.validate_spellbook_edits({obj}, candidates)) { return -1; }
+    return S.count_prepared_spells(candidates[0], 10, 100, 0);
+}
+fn duplicate(obj: Creature): bool {
+    C.prepare_memorized_spell_edits({obj, obj}, {10, 10}, {100, 100}, {0, 0}, {-1, -1});
+    return true;
+}
+fn mismatched(obj: Creature): bool {
+    C.prepare_memorized_spell_edits({obj}, {10}, {100}, {}, {-1});
+    return true;
+}
+fn empty(): bool { return A.len(C.prepare_memorized_spell_edits({}, {}, {}, {}, {})) == 0; }
+)"),
+        nullptr);
+    nlohmann::json before_candidate, after_candidate;
+    ASSERT_TRUE(nw::serialize(creature, before_candidate, nw::SerializationProfile::instance));
+    auto object = nw::smalls::Value::make_object(owner);
+    object.type_id = runtime.object_subtype_for_tag(owner.type);
+    const auto candidate = runtime.execute_script("test.prepared_spell_candidates", "candidate",
+        {object, nw::smalls::Value::make_int(-1)});
+    ASSERT_TRUE(candidate.ok()) << candidate.error_message;
+    EXPECT_EQ(candidate.value.data.ival, before - 1);
+    EXPECT_FALSE(runtime.execute_script("test.prepared_spell_candidates", "duplicate", {object}).ok());
+    EXPECT_FALSE(runtime.execute_script("test.prepared_spell_candidates", "mismatched", {object}).ok());
+    EXPECT_FALSE(runtime.execute_script("test.prepared_spell_candidates", "candidate",
+                            {object, nw::smalls::Value::make_int(0)})
+            .ok());
+    const auto empty = runtime.execute_script("test.prepared_spell_candidates", "empty", {});
+    ASSERT_TRUE(empty.ok()) << empty.error_message;
+    EXPECT_TRUE(empty.value.data.bval);
+    ASSERT_TRUE(nw::serialize(creature, after_candidate, nw::SerializationProfile::instance));
+    EXPECT_EQ(after_candidate, before_candidate);
 
     auto edit = nw::toolset::make_creature_memorized_spell_edit(nwk::runtime(),
         creature->handle(), *nw::Class::make(10), *nw::Spell::make(100),
@@ -1018,7 +1235,8 @@ TEST(ClientObjectEdits, CreatureMemorizedSpellCommitRemovesOneExactUse)
     EXPECT_EQ(read_spell_editor_value(creature, "get_memorized_spell_editor_value",
                   nw::Class::make(10), nw::Spell::make(100), nw::metamagic_none),
         before - 1);
-    EXPECT_FALSE(std::any_of(loadout->entries.begin(), loadout->entries.end(),
+    ASSERT_TRUE(capture()) << error;
+    EXPECT_FALSE(std::any_of(loadout.expected.begin(), loadout.expected.end(),
         [&edited_row](const auto& entry) {
             return entry.source == edited_row.class_id && entry.tier == edited_row.tier
                 && entry.slot == edited_row.slot && entry.ability == edited_row.spell_id;
@@ -1029,23 +1247,67 @@ TEST(ClientObjectEdits, CreatureMemorizedSpellCommitRemovesOneExactUse)
     EXPECT_EQ(read_spell_editor_value(creature, "get_memorized_spell_editor_value",
                   nw::Class::make(10), nw::Spell::make(100), nw::metamagic_none),
         before);
-    const auto restored = std::find_if(loadout->entries.begin(), loadout->entries.end(),
+    ASSERT_TRUE(capture()) << error;
+    const auto restored = std::find_if(loadout.expected.begin(), loadout.expected.end(),
         [&edited_row](const auto& entry) {
             return entry.source == edited_row.class_id && entry.tier == edited_row.tier
                 && entry.slot == edited_row.slot && entry.ability == edited_row.spell_id
                 && entry.modifier == edited_row.metamagic;
         });
-    ASSERT_NE(restored, loadout->entries.end());
+    ASSERT_NE(restored, loadout.expected.end());
     EXPECT_EQ(restored->flags, 0);
     EXPECT_TRUE(workspace.redo(context).ok());
     EXPECT_EQ(read_spell_editor_value(creature, "get_memorized_spell_editor_value",
                   nw::Class::make(10), nw::Spell::make(100), nw::metamagic_none),
         before - 1);
-    EXPECT_FALSE(std::any_of(loadout->entries.begin(), loadout->entries.end(),
+    ASSERT_TRUE(capture()) << error;
+    EXPECT_FALSE(std::any_of(loadout.expected.begin(), loadout.expected.end(),
         [&edited_row](const auto& entry) {
             return entry.source == edited_row.class_id && entry.tier == edited_row.tier
                 && entry.slot == edited_row.slot && entry.ability == edited_row.spell_id;
         }));
+
+    // Imported archives need not materialize empty slots. The normal add control
+    // must use rule capacity and preserve exact spell counts through undo/redo.
+    ASSERT_TRUE(capture()) << error;
+    loadout.desired = loadout.expected;
+    std::erase_if(loadout.desired, [](const auto& entry) {
+        return entry.slot >= 0 && entry.ability < 0;
+    });
+    ASSERT_TRUE(nwn1::prepare_creature_spellbooks({&loadout, 1}, fields, {}, {}, prepared, error)) << error;
+    ASSERT_TRUE(nw::publish_object_fields(nwk::runtime(), nwk::strings(), std::move(prepared)));
+    ASSERT_TRUE(nw::serialize(creature, before_candidate, nw::SerializationProfile::instance));
+    const auto prepared_candidate = runtime.execute_script("test.prepared_spell_candidates", "candidate",
+        {object, nw::smalls::Value::make_int(1)});
+    ASSERT_TRUE(prepared_candidate.ok()) << prepared_candidate.error_message;
+    EXPECT_EQ(prepared_candidate.value.data.ival, before);
+    ASSERT_TRUE(nw::serialize(creature, after_candidate, nw::SerializationProfile::instance));
+    EXPECT_EQ(after_candidate, before_candidate);
+    auto addition = nw::toolset::make_creature_memorized_spell_edit(nwk::runtime(),
+        owner, 10, 100, *nw::metamagic_none, 1);
+    ASSERT_TRUE(addition);
+    ASSERT_TRUE(capture()) << error;
+    const auto added_slot = addition->rows.front();
+    EXPECT_FALSE(std::any_of(loadout.expected.begin(), loadout.expected.end(),
+        [&](const auto& entry) {
+            return entry.source == added_slot.class_id && entry.tier == added_slot.tier
+                && entry.slot == added_slot.slot;
+        }));
+    auto added = nw::toolset::commit_creature_spell_edits(std::move(*addition), "Prepare spell", context);
+    ASSERT_TRUE(added.ok()) << added.message;
+    ASSERT_TRUE(added.undo_action);
+    workspace.push_undo(*added.undo_action);
+    EXPECT_EQ(read_spell_editor_value(creature, "get_memorized_spell_editor_value",
+                  nw::Class::make(10), nw::Spell::make(100), nw::metamagic_none),
+        before);
+    EXPECT_TRUE(workspace.undo(context).ok());
+    EXPECT_EQ(read_spell_editor_value(creature, "get_memorized_spell_editor_value",
+                  nw::Class::make(10), nw::Spell::make(100), nw::metamagic_none),
+        before - 1);
+    EXPECT_TRUE(workspace.redo(context).ok());
+    EXPECT_EQ(read_spell_editor_value(creature, "get_memorized_spell_editor_value",
+                  nw::Class::make(10), nw::Spell::make(100), nw::metamagic_none),
+        before);
 }
 
 TEST(ClientObjectEdits, CreatureInventoryEquipRestoresExactPositionAcrossUndoRedo)
@@ -3188,6 +3450,10 @@ TEST(ClientObjectEdits, LocStringEditPreservesWholeValueAcrossSaveAndUndo)
     ASSERT_TRUE(resolved.add(nw::LanguageID::english, "Authored name"));
     EXPECT_EQ(nw::toolset::locstring_resting_value(resolved,
                   nw::LanguageID::english),
+        "Authored name");
+    resolved.remove(nw::LanguageID::english);
+    EXPECT_EQ(nw::toolset::locstring_resting_value(resolved,
+                  nw::LanguageID::english),
         "Silence");
     auto module = nwk::load_module("test_data/user/modules/DockerDemo.mod");
     ASSERT_TRUE(module);
@@ -3353,6 +3619,26 @@ TEST(ClientObjectEdits, LocStringEditPreservesWholeValueAcrossSaveAndUndo)
     nwk::objects().destroy(item->handle());
 }
 
+TEST(ClientObjectEdits, LocStringAdapterCapturesGenerationAndRejectsStaleReplay)
+{
+    auto* item = nwk::objects().make<nw::Item>();
+    ASSERT_NE(item, nullptr);
+    item->name.add(nw::LanguageID::english, "Before");
+    auto after = item->name;
+    after.add(nw::LanguageID::english, "After");
+    nw::toolset::ObjectLocStringEditBatch batch{item->handle(),
+        {{{item->handle(), nw::toolset::ObjectTextStorage::object_name}, item->name, after}}};
+    auto& runtime = nwk::runtime();
+    const auto applied = nw::toolset::apply_object_locstring_edits(runtime, batch, nw::toolset::ObjectEditDirection::forward);
+    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::success) << applied.diagnostic;
+    EXPECT_EQ(batch.service_generation, nwk::services().generation());
+    ++batch.service_generation;
+    const auto replayed = nw::toolset::apply_object_locstring_edits(runtime, batch, nw::toolset::ObjectEditDirection::inverse);
+    EXPECT_EQ(replayed.status, nw::toolset::ObjectEditStatus::invalid_batch);
+    EXPECT_EQ(item->name, after);
+    nwk::objects().destroy(item->handle());
+}
+
 TEST(ClientObjectEdits, ExistingLocStringRowsExposeExplicitStorageTargets)
 {
     auto* module = nwk::load_module("test_data/user/modules/DockerDemo.mod");
@@ -3389,6 +3675,16 @@ TEST(ClientObjectEdits, ExistingLocStringRowsExposeExplicitStorageTargets)
         sound->handle(), store->handle(), trigger->handle(), area->handle()};
     for (const auto object : created) {
         runtime.init_object_propsets(object);
+    }
+
+    // Raw propset allocation is zeroed; authoring defaults belong to the profile.
+    {
+        const std::array item_initializations{nw::smalls::ProfileBlueprintInitialization{
+            .object = item->handle(), .base_item = 0}};
+        nw::String item_initialization_error;
+        ASSERT_TRUE(nw::kernel::runtime().profile_initialize_blueprints(
+            item_initializations, item_initialization_error))
+            << item_initialization_error;
     }
 
     struct ExpectedStorageCounts {
@@ -3459,7 +3755,7 @@ TEST(ClientObjectEdits, DirectAreaAndModuleNamesRefreshDetailsAcrossUndoRedo)
     ASSERT_TRUE(module->name.add(nw::LanguageID::english, "Old module"));
 
     const auto verify = [&](nw::ObjectHandle object,
-                            nw::toolset::ObjectLocStringStorage storage,
+                            nw::toolset::ObjectTextStorage storage,
                             nw::toolset::WorkspaceTabKind tab_kind,
                             std::string_view before,
                             std::string_view after) {
@@ -3514,9 +3810,9 @@ TEST(ClientObjectEdits, DirectAreaAndModuleNamesRefreshDetailsAcrossUndoRedo)
             after);
     };
 
-    verify(area->handle(), nw::toolset::ObjectLocStringStorage::area_name,
+    verify(area->handle(), nw::toolset::ObjectTextStorage::area_name,
         nw::toolset::WorkspaceTabKind::area, "Old area", "New area");
-    verify(module->handle(), nw::toolset::ObjectLocStringStorage::module_name,
+    verify(module->handle(), nw::toolset::ObjectTextStorage::module_name,
         nw::toolset::WorkspaceTabKind::home, "Old module", "New module");
 
     EXPECT_EQ(nw::toolset::live_object_display_name(area->handle()),
@@ -3536,7 +3832,15 @@ TEST(ClientObjectEdits, PropsetLocStringEditReplacesTextRefAndRestoresUndoRedo)
 
     auto* item = nwk::objects().make<nw::Item>();
     ASSERT_NE(item, nullptr);
-    runtime.init_object_propsets(item->handle());
+    // Raw propset allocation is zeroed; authoring defaults belong to the profile.
+    {
+        const std::array item_initializations{nw::smalls::ProfileBlueprintInitialization{
+            .object = item->handle(), .base_item = 0}};
+        nw::String item_initialization_error;
+        ASSERT_TRUE(nw::kernel::runtime().profile_initialize_blueprints(
+            item_initializations, item_initialization_error))
+            << item_initialization_error;
+    }
     nw::toolset::ObjectDetailsSnapshot snapshot;
     nw::toolset::build_object_details(runtime, item->handle(), snapshot);
     ASSERT_EQ(snapshot.status, nw::toolset::ObjectDetailsStatus::ready)
@@ -3544,7 +3848,7 @@ TEST(ClientObjectEdits, PropsetLocStringEditReplacesTextRefAndRestoresUndoRedo)
     const auto row = std::ranges::find_if(snapshot.rows, [](const auto& value) {
         return value.editor == nw::toolset::ObjectDetailsEditorKind::locstring
             && value.locstring_storage
-            == nw::toolset::ObjectLocStringStorage::propset_text_ref;
+            == nw::toolset::ObjectTextStorage::propset_text_ref;
     });
     ASSERT_NE(row, snapshot.rows.end());
     const nw::toolset::ObjectLocStringTarget target{
@@ -4280,6 +4584,81 @@ TEST(ClientObjectEdits, AreaObjectMembershipDuplicatesDeletesAndReplaysStableHan
     nwk::objects().destroy(area->handle());
 }
 
+TEST(ClientObjectEdits, DuplicatePlacementPlansReserveHooksWithoutMutatingSources)
+{
+    auto* area = nwk::objects().make<nw::Area>();
+    auto* first = nwk::objects().make<nw::Door>();
+    auto* second = nwk::objects().make<nw::Door>();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    nw::Tileset tileset;
+    tileset.tiles.resize(1);
+    for (float x : {-3.0f, -1.0f, 1.0f, 3.0f}) {
+        tileset.tiles[0].door_slots.push_back({.position = {x, 0, 0}, .type = 1});
+    }
+    area->tileset = &tileset;
+    area->width = area->height = 1;
+    area->tiles.push_back({});
+    nw::toolset::AreaDoorHookSnapshot hooks;
+    std::string diagnostic;
+    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, diagnostic)) << diagnostic;
+    ASSERT_EQ(hooks.hooks.size(), 4u);
+    area->doors = {first, second};
+    const std::array sources{first->handle(), second->handle()};
+    for (size_t i = 0; i < sources.size(); ++i) {
+        ASSERT_TRUE(nwk::objects().components().set_area(sources[i], area->handle().id));
+        ASSERT_TRUE(nwk::objects().components().set_position(sources[i], hooks.hooks[i].position));
+        ASSERT_TRUE(nwk::objects().components().set_orientation(sources[i], hooks.hooks[i].orientation));
+    }
+    nwn1::AreaDuplicatePlan plan;
+    ASSERT_TRUE(nwn1::plan_area_duplicate_placements(*area, sources, plan, diagnostic)) << diagnostic;
+    EXPECT_EQ(plan.offset, glm::vec3{0});
+    ASSERT_EQ(plan.poses.size(), 2u);
+    EXPECT_EQ(plan.poses[0].position, hooks.hooks[2].position);
+    EXPECT_EQ(plan.poses[1].position, hooks.hooks[3].position);
+    const auto prior = plan;
+    auto* first_copy = nwk::objects().make<nw::Door>();
+    auto* second_copy = nwk::objects().make<nw::Door>();
+    ASSERT_NE(first_copy, nullptr);
+    ASSERT_NE(second_copy, nullptr);
+    const std::array copies{first_copy->handle(), second_copy->handle()};
+    for (const auto copy : copies) {
+        ASSERT_TRUE(nwk::objects().components().set_area(copy, nw::object_invalid));
+    }
+    ASSERT_TRUE(nwk::runtime().profile_prepare_area_duplicates(area->handle(), sources, copies, diagnostic)) << diagnostic;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        const auto* spatial = nwk::objects().components().find_spatial(copies[i]);
+        ASSERT_NE(spatial, nullptr);
+        EXPECT_EQ(spatial->position, plan.poses[i].position);
+        EXPECT_EQ(spatial->orientation, plan.poses[i].orientation);
+        EXPECT_EQ(spatial->area, nw::object_invalid);
+    }
+    // The first row can claim the sole free hook; failure on the second must
+    // preserve both the previous plan and all native source state.
+    tileset.tiles[0].door_slots.pop_back();
+    EXPECT_FALSE(nwn1::plan_area_duplicate_placements(*area, sources, plan, diagnostic));
+    EXPECT_NE(diagnostic.find("unoccupied door hook"), std::string::npos);
+    EXPECT_EQ(plan, prior);
+    EXPECT_FALSE(nwk::runtime().profile_prepare_area_duplicates(area->handle(), sources, copies, diagnostic));
+    for (size_t i = 0; i < copies.size(); ++i) {
+        EXPECT_EQ(nwk::objects().components().find_spatial(copies[i])->position, prior.poses[i].position);
+    }
+    EXPECT_FALSE(nwn1::plan_area_duplicate_placements(*area, {}, plan, diagnostic));
+    EXPECT_EQ(plan, prior);
+    ASSERT_EQ(area->doors.size(), 2u);
+    for (size_t i = 0; i < sources.size(); ++i) {
+        const auto* spatial = nwk::objects().components().find_spatial(sources[i]);
+        ASSERT_NE(spatial, nullptr);
+        EXPECT_EQ(spatial->position, hooks.hooks[i].position);
+        EXPECT_EQ(spatial->orientation, hooks.hooks[i].orientation);
+    }
+    for (const auto copy : copies) {
+        nwk::objects().destroy(copy);
+    }
+    nwk::objects().destroy(area->handle());
+}
+
 TEST(ClientObjectEdits, GenericDoorDuplicatesAtAnUnoccupiedHook)
 {
     auto* area = nwk::objects().make<nw::Area>();
@@ -4871,4 +5250,41 @@ TEST(ClientObjectEdits, SavesAndReloadsEditedLiveAreaJsonAtomically)
     EXPECT_EQ(read_transform(reloaded->items.back()->handle()).position, item_placements[0].transform.position);
     reloaded->clear();
     nwk::objects().destroy(reloaded->handle());
+}
+
+TEST(ClientObjectEdits, DuplicateProfilePreparesDetachedEncounterWithoutChangingSource)
+{
+    auto* area = nwk::objects().make<nw::Area>();
+    auto* source = nwk::objects().make<nw::Encounter>();
+    auto* copy = nwk::objects().make<nw::Encounter>();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(source, nullptr);
+    ASSERT_NE(copy, nullptr);
+    area->width = area->height = 1;
+    area->encounters.push_back(source);
+    auto& components = nwk::objects().components();
+    ASSERT_TRUE(components.set_area(source->handle(), area->handle().id));
+    ASSERT_TRUE(components.set_area(copy->handle(), nw::object_invalid));
+    const glm::vec3 position{4, 4, 0}, orientation{0, 1, 0};
+    ASSERT_TRUE(components.set_position(source->handle(), position));
+    ASSERT_TRUE(components.set_orientation(source->handle(), orientation));
+    const std::array spawns{nw::ObjectSpawnPoint{.position = {5, 5, 0}, .orientation = 0.5f}};
+    ASSERT_TRUE(components.set_spawn_points(source->handle(), spawns));
+    ASSERT_TRUE(components.set_spawn_points(copy->handle(), spawns));
+    const std::array sources{source->handle()}, copies{copy->handle()};
+    std::string error;
+    ASSERT_TRUE(nwk::runtime().profile_prepare_area_duplicates(area->handle(), sources, copies, error)) << error;
+    const auto* spatial = components.find_spatial(copy->handle());
+    ASSERT_NE(spatial, nullptr);
+    EXPECT_EQ(spatial->position, (position + glm::vec3{1.5f, 1.5f, 0}));
+    EXPECT_EQ(spatial->orientation, orientation);
+    EXPECT_EQ(spatial->area, nw::object_invalid);
+    ASSERT_NE(components.find_geometry(copy->handle()), nullptr);
+    EXPECT_EQ(components.find_geometry(copy->handle())->spawn_points[0].position, (glm::vec3{6.5f, 6.5f, 0}));
+    EXPECT_EQ(components.find_geometry(copy->handle())->spawn_points[0].orientation, 0.5f);
+    EXPECT_EQ(components.find_spatial(source->handle())->position, position);
+    EXPECT_EQ(components.find_geometry(source->handle())->spawn_points[0], spawns[0]);
+    EXPECT_EQ(area->encounters.size(), 1u);
+    nwk::objects().destroy(copy->handle());
+    nwk::objects().destroy(area->handle());
 }

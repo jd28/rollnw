@@ -8,11 +8,13 @@
 
 #include <RmlUi/Core/Types.h>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectSpatialEdits.hpp>
 #include <nw/resources/assets.hpp>
 
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +29,13 @@ struct CommandContext;
 struct CommandResult;
 struct EditorWheelAction;
 
+// Toolset-generated desired values; normal edit admission still validates them.
+void randomize_object_orientations(std::span<glm::vec3> output);
+
+// <=16 unique displayed owners, matching output. Rejection/no-op preserves output.
+CommandResult prepare_object_transform_commands(const CommandInvocation& invocation,
+    std::span<const ObjectSpatialState> input, std::span<ObjectSpatialAssignment> output);
+
 // One displayed drag/placement owns its saved spatial rows and cached door/nav
 // snapshots. A placement owns its temporary ObjectManager root until commit
 // transfers it to the area or cancel destroys it after removing previews.
@@ -38,6 +47,9 @@ struct AreaObjectDragState {
     glm::vec3 grab_offset{0.0f};
     ClientViewportPointerDrag pointer;
     bool active = false;
+    // Released server gesture: retain the preview until its authoritative view
+    // arrives or the edit is rejected. This no longer owns pointer motion.
+    bool awaiting_authority = false;
     bool moved = false;
     bool valid = false;
     bool encounter_spawn = false;

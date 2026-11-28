@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,10 +33,10 @@ struct SoundCatalog {
 };
 
 // Projects the complete active ambient-sound table and visible WAV registry
-// into one owned, sorted authoring catalog. Invalid and empty resource names
+// plus additional WAV/BMU keys into one owned, sorted authoring catalog. Invalid and empty resource names
 // are dropped. Duplicate resrefs keep the first table row, so localized table
 // metadata wins over a bare registry entry.
-[[nodiscard]] bool build_sound_catalog(SoundCatalog& output);
+[[nodiscard]] bool build_sound_catalog(SoundCatalog& output, std::span<const Resource> additional = {});
 
 // Replaces output with stable indices into catalog.rows. Empty queries select
 // the complete catalog in its fixed sort order.

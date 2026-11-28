@@ -884,6 +884,24 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   overflow: auto;
   background: #171a1f;
 }
+.workspace_notice_layout {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0dp;
+  min-height: 0dp;
+  overflow: hidden;
+}
+.workspace_read_only {
+  flex: 0 0 auto;
+}
+.workspace_notice_content {
+  flex: 1;
+  min-width: 0dp;
+  min-height: 0dp;
+  overflow: auto;
+}
 .workspace_home_surface {
   display: flex;
   width: 100%;
@@ -1167,7 +1185,8 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   max-height: 120dp;
   pointer-events: none;
 }
-.home_area_map_missing {
+.home_area_map_missing,
+.home_area_map_loading {
   color: #68737e;
   font-size: 11dp;
   font-weight: 600;
@@ -3851,6 +3870,8 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
 }
 #project_load_overlay.active { display: flex; tab-index: auto; }
 .project_load_panel { width: 520dp; }
+#project_load_actions { display: none; }
+#project_load_actions.active { display: flex; }
 .project_load_path {
   display: block; flex: none; width: 100%; margin-top: 10dp;
   color: #a7b0ba; line-height: 19dp; white-space: pre-wrap;

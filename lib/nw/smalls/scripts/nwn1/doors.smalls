@@ -169,15 +169,17 @@ fn resolve_door_model(door: Door): DoorResolvedModel {
 
 // SET door hooks identify tileset doors by the DoorState appearance row.
 // Generic Door models accept any SET hook because they have no exact hook type.
+fn toolset_hook_type_for_appearance(appearance: int): int {
+    if (appearance == 0) { return -1; }
+    return appearance;
+}
+
 fn toolset_hook_type(door: Door): int {
     if (door == O.invalid) {
         return -2;
     }
     var state = get_propset!(DoorState)(door);
-    if (state.appearance == 0) {
-        return -1;
-    }
-    return state.appearance;
+    return toolset_hook_type_for_appearance(state.appearance);
 }
 
 fn appearance_exists(appearance: int, generic_type: int): bool {

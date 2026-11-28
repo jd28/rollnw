@@ -6,9 +6,12 @@
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Placeable.hpp>
+#include <nw/server/view_protocol.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/error_context.hpp>
 
+#include <charconv>
 #include <limits>
 #include <span>
 
@@ -148,6 +151,144 @@ std::string_view InventoryViewSnapshot::text_view(
         return {};
     }
     return std::string_view{text}.substr(slice.offset, slice.length);
+}
+
+bool build_selected_inventory_rows(const server::InventoryPageSnapshot& pages,
+    std::span<const NamedInspection> summaries, const server::ItemIconViewSnapshot& icons,
+    ItemIconTextureCache& cache, std::span<InventoryViewSnapshot> output, std::string& error)
+{
+    ERRARE("[client/inventory] assemble world={} scope={} sequence={} pages={} summaries={} icons={}",
+        pages.context.world, pages.scope.to_ull(), pages.context.sequence,
+        pages.pages.size(), summaries.size(), icons.icons.items.size());
+    error.clear();
+    try {
+        require_with_context(output.size() == pages.pages.size(), "Inventory presentation output count mismatch");
+        if (!server::validate_inventory_views({&pages, 1}, error)) { return false; }
+        struct Join {
+            ObjectHandle item;
+            uint32_t summary = UINT32_MAX, icon = UINT32_MAX;
+            int32_t stack = 0;
+        };
+        std::vector<Join> members;
+        for (const auto& page : pages.pages) {
+            for (const auto item : page.equipment) {
+                if (item != ObjectHandle{}) { members.push_back({item}); }
+            }
+            for (const auto& cell : page.items) {
+                members.push_back({cell.item});
+            }
+        }
+        std::ranges::sort(members, {}, [](const auto& row) { return row.item.to_ull(); });
+        members.erase(std::unique(members.begin(), members.end(), [](const auto& a, const auto& b) { return a.item == b.item; }), members.end());
+        require_with_context(members.size() <= object_list_page_limit && summaries.size() == members.size()
+                && icons.icons.items.size() == members.size(),
+            "Selected grid requires exact complete Item summary/icon coverage");
+        if (!members.empty()) {
+            if (!server::validate_item_icon_views({&icons, 1}, error)) { return false; }
+            require_with_context(icons.scope == pages.scope && icons.context.world == pages.context.world
+                    && icons.context.sequence == pages.context.sequence,
+                "Inventory icon scope or source sequence mismatch");
+        } else {
+            require_with_context(icons.icons.layers.empty(), "Empty inventory has unrequested icon layers");
+        }
+        const auto find_member = [&](ObjectHandle item) {
+            const auto found = std::ranges::lower_bound(members, item.to_ull(), {}, [](const auto& row) { return row.item.to_ull(); });
+            require_with_context(found != members.end() && found->item == item, "Inventory presentation contains a foreign Item");
+            return found;
+        };
+        for (size_t first = 0; first < summaries.size(); first += object_inspection_batch_limit) {
+            if (!validate_named_inspections(summaries.subspan(first,
+                                                std::min(object_inspection_batch_limit, summaries.size() - first)),
+                    error)) { return false; }
+        }
+        for (uint32_t i = 0; i < summaries.size(); ++i) {
+            const auto& summary = summaries[i];
+            ERRARE("[client/inventory] summary={} item={} view='{}'", i, summary.selection.object.to_ull(), std::string_view{summary.selection.view});
+            require_with_context(summary.selection.view == summaries[0].selection.view
+                    && summary.selection.client == summaries[0].selection.client
+                    && summary.selection.language == summaries[0].selection.language && summary.rows.size() == 3,
+                "Inventory display requires one bound view/audience/language and three ordered columns");
+            auto member = find_member(summary.selection.object);
+            require_with_context(member->summary == UINT32_MAX, "Repeated inventory Item summary");
+            const auto& text = summary.rows[2].value;
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), member->stack);
+            require_with_context(!text.empty() && parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && member->stack >= 0,
+                "Invalid inventory stack display value");
+            member->summary = i;
+        }
+        for (uint32_t i = 0; i < icons.icons.items.size(); ++i) {
+            auto member = find_member(icons.icons.items[i].item);
+            require_with_context(member->icon == UINT32_MAX, "Repeated inventory Item icon");
+            member->icon = i;
+        }
+        std::vector<InventoryViewSnapshot> staged(pages.pages.size());
+        for (size_t p = 0; p < pages.pages.size(); ++p) {
+            const auto& page = pages.pages[p];
+            auto& grid = staged[p];
+            grid.object = page.selection.owner;
+            grid.read_only = true;
+            grid.selected_page = page.selection.page;
+            grid.page_count = page.page_count;
+            grid.row_count = page.row_count;
+            grid.column_count = page.column_count;
+            const auto describe = [&](auto& row, ObjectHandle item) {
+                const auto member = find_member(item);
+                const auto& summary = summaries[member->summary];
+                row.item = item;
+                row.name = append_text(summary.rows[0].value, grid.text);
+                row.resref = append_text(summary.rows[1].value, grid.text);
+                row.stack_size = member->stack;
+            };
+            for (size_t slot = 0; slot < page.equipment.size(); ++slot) {
+                auto& row = grid.equipment[slot];
+                row.slot = static_cast<EquipIndex>(slot);
+                if (page.equipment[slot] != ObjectHandle{}) { describe(row, page.equipment[slot]); }
+            }
+            grid.inventory.reserve(page.items.size());
+            for (const auto& cell : page.items) {
+                auto& row = grid.inventory.emplace_back();
+                describe(row, cell.item);
+                row.source_index = cell.source_index;
+                row.page = page.selection.page;
+                row.row = cell.row;
+                row.column = cell.column;
+                row.width = cell.width;
+                row.height = cell.height;
+                row.infinite = cell.infinite;
+            }
+            grid.status = InventoryViewStatus::ready;
+        }
+        ItemIconBatch images;
+        if (!members.empty()) {
+            if (!build_item_icon_images(icons.icons, cache, images, error)) {
+                error = error_with_context(error);
+                return false;
+            }
+        }
+        for (auto& grid : staged) {
+            const auto image = [&](ObjectHandle item) -> const std::string& { return images.sources[find_member(item)->icon]; };
+            for (auto& row : grid.inventory) {
+                row.icon_source = append_text(image(row.item), grid.text);
+            }
+            for (auto& row : grid.equipment) {
+                if (!row.assigned()) { continue; }
+                const auto& source = image(row.item);
+                row.icon_source = append_text(source, grid.text);
+                if (const auto* texture = find_generated_texture(cache.textures, source)) {
+                    row.icon_visible_x = texture->visible_x;
+                    row.icon_visible_y = texture->visible_y;
+                    row.icon_visible_width = texture->visible_width;
+                    row.icon_visible_height = texture->visible_height;
+                }
+            }
+            grid.diagnostic = images.diagnostic;
+        }
+        std::ranges::move(staged, output.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
 }
 
 void build_object_inventory_rows(smalls::Runtime& runtime,
@@ -320,13 +461,14 @@ void build_object_inventory_rows(smalls::Runtime& runtime,
         icon_variant = 0;
     } else {
         const auto* visual = kernel::objects().components().find_visual(active_object);
-        if (!visual || visual->body_variant < 0
-            || visual->body_variant >= ObjectItemIconState::variant_count) {
+        if (!visual || visual->body_variant < 0) {
             output.status = InventoryViewStatus::invalid_data;
             output.diagnostic = "Inventory owner has no valid materialized icon variant";
             return;
         }
-        icon_variant = static_cast<uint8_t>(visual->body_variant);
+        // Match the model renderer: female uses the alternate PLT, all other
+        // materialized body variants (including gender-none creatures) default.
+        icon_variant = visual->body_variant == 1 ? uint8_t{1} : uint8_t{0};
     }
     ItemIconBatch icon_batch;
     build_item_icon_images(icon_variant, icon_items, icon_cache, icon_batch);

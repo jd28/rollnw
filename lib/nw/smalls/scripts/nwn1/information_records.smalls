@@ -1,0 +1,480 @@
+import core.array as A;
+import core.item as CoreItem;
+import core.replication as R;
+import core.object as O;
+import core.types as T;
+import nwn1.creature as C;
+import nwn1.classes as Classes;
+import nwn1.item as Items;
+from nwn1.authored_text import { IntegerChoice };
+from nwn1.propsets import { CreatureDescriptor, CreatureAppearance, CreatureStats, SpellEntry, EncounterState, EncounterSpawn };
+from core.types import { Class };
+
+fn declarations(): array!(R.Records) {
+    return {
+        R.records("object_titles", "object_title_records", {}, {"language"}),
+        R.records("authored_object_titles", "authored_object_title_records", {}, {"language"}, R.toolset),
+        // Preserve v2's existing column contract while v3 adds choice metadata.
+        R.records("authored_object_details_v2", "authored_object_detail_records", {"group", "label", "value", "field", "assignment", "scalar_schema", "scalar_field", "scalar_value", "scalar_minimum", "scalar_maximum", "scalar_element", "scalar_editor"}, {"language"}, R.toolset),
+        R.records("authored_object_details_v3", "authored_object_detail_records", {}, {"language"}, R.toolset),
+        R.records("authored_object_choices_v1", "authored_object_choice_records", {}, {"property"}, R.toolset),
+        R.records("appearance_candidates", "appearance_candidate_records", {}, {"appearance", "generic_type"}, R.toolset),
+        R.records("appearance_color_candidates", "appearance_color_candidate_records", {}, {"color", "value"}, R.toolset),
+        R.records("appearance_accessory_candidates", "appearance_accessory_candidate_records", {}, {"accessory", "value"}, R.toolset),
+        R.records("appearance_wing_options", "appearance_wing_option_records", {}, {"language", "after", "count"}, R.toolset),
+        R.records("appearance_tail_options", "appearance_tail_option_records", {}, {"language", "after", "count"}, R.toolset),
+        R.records("appearance_body_candidates", "appearance_body_candidate_records", {}, {"part", "value"}, R.toolset),
+        R.records("appearance_body_options", "appearance_body_option_records", {}, {"part"}, R.toolset),
+        R.records("appearance_item_model_options", "appearance_item_model_option_records", {}, {"part", "axis"}, R.toolset),
+        R.records("appearance_item_model_candidates", "appearance_item_model_candidate_records", {}, {"part", "value"}, R.toolset),
+        R.records("appearance_item_reset_candidates", "appearance_item_reset_candidate_records", {}, {"part"}, R.toolset),
+        R.records("appearance_item_color_candidates", "appearance_item_color_candidate_records", {}, {"part", "color", "value"}, R.toolset),
+        R.records("appearance_options", "appearance_option_records", {}, {"language", "after", "count"}, R.toolset),
+        R.records("authored_text_values_v2", "authored_text_value_records", {}, {"field", "translation"}, R.toolset),
+        R.records("authored_creature_classes_v2", "authored_class_records", {}, {}, R.toolset),
+        R.records("authored_creature_class_choices_v1", "authored_class_choice_records", {}, {"property"}, R.toolset),
+        R.records("authored_known_spell_add_v1", "known_spell_add_records", {}, {"class", "spell"}, R.toolset),
+        R.records("authored_known_spell_remove_v1", "known_spell_remove_records", {}, {"class", "spell"}, R.toolset),
+        R.records("authored_prepared_spell_add_v1", "prepared_spell_add_records", {}, {"class", "spell", "modifier"}, R.toolset),
+        R.records("authored_prepared_spell_remove_v1", "prepared_spell_remove_records", {}, {"class", "spell", "modifier"}, R.toolset),
+        R.records("authored_encounter_spawn_remove_v1", "encounter_spawn_remove_records", {}, {"index"}, R.toolset),
+        R.records("authored_encounter_spawn_single_v1", "encounter_spawn_single_records", {}, {"index", "expected", "desired"}, R.toolset),
+        R.records("item_available_properties", "item_available_property_records", {}, {}, R.toolset),
+        R.records("item_property_options", "item_property_option_records", {}, {"index", "field"}, R.toolset),
+        R.records("authored_item_property_add_v1", "item_property_add_records", {}, {"prop_type"}, R.toolset),
+        R.records("authored_item_property_remove_v1", "item_property_remove_records", {}, {"index"}, R.toolset),
+        R.records("authored_item_property_set_v1", "item_property_set_records", {}, {"index", "field", "value"}, R.toolset),
+        R.records("creature_spell_classes", "spell_class_records"),
+        R.records("creature_spell_modifiers", "spell_modifier_records"),
+        R.records("creature_spell_rows", "spell_state_records", {"spell", "level", "uses", "known"}, {"class", "modifier"}),
+        R.records("object_appearance", "appearance_field_records", {}, {"language"}),
+        R.records("creature_colors", "appearance_color_records"),
+        R.records("creature_body_parts", "appearance_body_part_records"),
+        R.records("creature_body_setup", "appearance_body_setup_records"),
+        R.records("creature_body_models", "appearance_body_model_records"),
+        R.records("item_visual_parts", "appearance_item_part_records"),
+        R.records("item_visual_colors", "appearance_item_color_records"),
+        R.records("item_preview_setup", "item_preview_setup_records", {}, {"gender"}),
+        R.records("item_preview_models", "item_preview_model_records", {}, {"gender"}),
+        R.records("object_visual_setup", "object_visual_setup_records"),
+        R.records("object_visual_models", "object_visual_model_records"),
+        R.records("object_visual_lights", "object_visual_light_records"),
+        R.records("object_toolset_preview", "object_toolset_preview_records", {}, {}, R.toolset),
+        R.records("preview_gallery_entries", "preview_gallery_entries", {}, {}, R.toolset),
+        R.records("preview_gallery_setups", "preview_gallery_setups", {}, {}, R.toolset),
+        R.records("preview_gallery_models", "preview_gallery_models", {}, {}, R.toolset),
+        R.records("preview_gallery_lights", "preview_gallery_lights", {}, {}, R.toolset),
+    };
+}
+
+[[value_type]]
+type ObjectTitle {
+    title: string;
+};
+
+fn _titles(objects: array!(object), arguments: array!(array!(int)), authored: bool): array!(array!(ObjectTitle)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Object title batch size mismatch"); }
+    var languages: array!(int) = {};
+    for (var args in arguments) {
+        if (A.len(args) != 1) { panic("Object titles require one language argument"); }
+        A.push(languages, args[0]);
+    }
+    var native_names = authored ? O.get_authored_names(objects, languages) : O.get_names(objects, languages);
+    var descriptors = O.find_propsets(objects, "nwn1.propsets.CreatureDescriptor");
+    var result: array!(array!(ObjectTitle)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        var name = "";
+        if (obj is Creature && descriptors[i]) {
+            var descriptor = get_propset!(CreatureDescriptor)(obj);
+            var first = authored ? T.resolve_authored_text(descriptor.name_first, languages[i])
+                : T.resolve_text(descriptor.name_first, languages[i]);
+            var last = authored ? T.resolve_authored_text(descriptor.name_last, languages[i])
+                : T.resolve_text(descriptor.name_last, languages[i]);
+            name = first == "" ? last : last == "" ? first : f"{first} {last}";
+        }
+        if (name == "") { name = native_names[i]; }
+        if (name == "") { name = O.get_tag(obj); }
+        if (name == "") { name = T.resref_to_string(O.get_resref(obj)); }
+        if (name == "") {
+            if (obj is Creature) { name = "Creature"; }
+            elif (obj is Door) { name = "Door"; }
+            elif (obj is Encounter) { name = "Encounter"; }
+            elif (obj is Item) { name = "Item"; }
+            elif (obj is Placeable) { name = "Placeable"; }
+            elif (obj is Sound) { name = "Sound"; }
+            elif (obj is Store) { name = "Store"; }
+            elif (obj is Trigger) { name = "Trigger"; }
+            elif (obj is Waypoint) { name = "Waypoint"; }
+            else { name = "Object"; }
+        }
+        var rows: array!(ObjectTitle) = {ObjectTitle {title = name}};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn titles(objects: array!(object), arguments: array!(array!(int))): array!(array!(ObjectTitle)) {
+    return _titles(objects, arguments, false);
+}
+
+fn authored_titles(objects: array!(object), arguments: array!(array!(int))): array!(array!(ObjectTitle)) {
+    return _titles(objects, arguments, true);
+}
+
+fn classes(objects: array!(object), arguments: array!(array!(int))): array!(array!(C.CreatureSpellClassEditorRow)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Spell class record batch size mismatch"); }
+    var result: array!(array!(C.CreatureSpellClassEditorRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || A.len(arguments[i]) != 0) { panic("Spell class records require a Creature and no arguments"); }
+        A.push(result, C.get_spell_class_editor_rows(objects[i] as Creature));
+    }
+    return result;
+}
+
+fn modifiers(objects: array!(object), arguments: array!(array!(int))): array!(array!(C.CreatureSpellMetamagicEditorRow)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Spell modifier record batch size mismatch"); }
+    var result: array!(array!(C.CreatureSpellMetamagicEditorRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || A.len(arguments[i]) != 0) { panic("Spell modifier records require a Creature and no arguments"); }
+        A.push(result, C.get_spell_metamagic_editor_rows(objects[i] as Creature));
+    }
+    return result;
+}
+
+// Trusted preparation input: source handles are detached server-loaded blueprints,
+// not handles supplied through integer information-query arguments.
+fn encounter_spawn_insert_candidates(objects: array!(object), sources: array!(object), first: array!(int), counts: array!(int)): array!(array!(EncounterSpawn)) {
+    if (A.len(objects) == 0 || A.len(objects) > 4 || A.len(sources) == 0 || A.len(sources) > 4
+        || A.len(first) != A.len(objects) || A.len(counts) != A.len(objects)) {
+        panic("Encounter insertion batch shape is invalid");
+    }
+    var consumed = 0;
+    var result: array!(array!(EncounterSpawn)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Encounter) || first[i] != consumed || counts[i] <= 0
+            || counts[i] > A.len(sources) - consumed) { panic("Encounter insertion source range is invalid"); }
+        for (var prior = 0; prior < i; prior += 1) {
+            if (objects[prior] == objects[i]) { panic("Encounter insertion repeats an owner"); }
+        }
+        var existing = get_propset!(EncounterState)(objects[i] as Encounter).creatures;
+        if (A.len(existing) > 1024 - counts[i]) { panic("Encounter spawn list is full"); }
+        var rows: array!(EncounterSpawn) = {};
+        A.reserve(rows, A.len(existing) + counts[i]);
+        for (var row in existing) { A.push(rows, row); }
+        for (var index = consumed; index < consumed + counts[i]; index += 1) {
+            if (!(sources[index] is Creature)) { panic("Encounter insertion requires Creature sources"); }
+            var source = sources[index] as Creature;
+            var reference = O.get_resref(source);
+            if (T.resref_to_string(reference) == "") { panic("Encounter insertion source has no ResRef"); }
+            A.push(rows, EncounterSpawn {
+                appearance = get_propset!(CreatureAppearance)(source).appearance,
+                cr = get_propset!(CreatureStats)(source).cr,
+                resref = reference,
+                single_spawn = 0
+            });
+        }
+        consumed += counts[i];
+        A.push(result, rows);
+    }
+    if (consumed != A.len(sources)) { panic("Encounter insertion has unused sources"); }
+    return result;
+}
+
+fn encounter_spawn_candidates(objects: array!(object), arguments: array!(array!(int)), remove: bool): array!(array!(EncounterSpawn)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) {
+        panic("Encounter candidate batch shape is invalid");
+    }
+    var result: array!(array!(EncounterSpawn)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var args = arguments[i];
+        var arity = 3;
+        if (remove) { arity = 1; }
+        if (!(objects[i] is Encounter) || A.len(args) != arity) {
+            panic("Encounter candidate target or arguments are invalid");
+        }
+        var selected_index = args[0];
+        for (var prior = 0; prior < i; prior += 1) {
+            if (objects[prior] == objects[i]) { panic("Encounter candidate repeats an owner"); }
+        }
+        var source = get_propset!(EncounterState)(objects[i] as Encounter).creatures;
+        if (A.len(source) > 1024 || selected_index < 0 || selected_index >= A.len(source)) {
+            panic("Encounter candidate index or row count is invalid");
+        }
+        if (!remove && ((args[1] != 0 && args[1] != 1) || (args[2] != 0 && args[2] != 1)
+            || source[selected_index].single_spawn != args[1])) {
+            panic("Encounter single-spawn value is invalid or stale");
+        }
+        var rows: array!(EncounterSpawn) = {};
+        A.reserve(rows, A.len(source));
+        for (var index = 0; index < A.len(source); index += 1) {
+            if (remove && index == selected_index) { continue; }
+            var row = source[index];
+            if (!remove && index == selected_index) { row.single_spawn = args[2]; }
+            A.push(rows, row);
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn prepared_spell_candidates(objects: array!(object), arguments: array!(array!(int)), delta: int): array!(array!(SpellEntry)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Prepared spell record batch size mismatch"); }
+    var classes: array!(int) = {};
+    var spells: array!(int) = {};
+    var modifiers: array!(int) = {};
+    var deltas: array!(int) = {};
+    for (var args in arguments) {
+        if (A.len(args) != 3) { panic("Prepared spell candidates require class, spell and modifier"); }
+        A.push(classes, args[0]);
+        A.push(spells, args[1]);
+        A.push(modifiers, args[2]);
+        A.push(deltas, delta);
+    }
+    return C.prepare_memorized_spell_edits(objects, classes, spells, modifiers, deltas);
+}
+
+fn known_spell_candidates(objects: array!(object), arguments: array!(array!(int)), assigned: bool): array!(array!(SpellEntry)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Known spell record batch size mismatch"); }
+    var classes: array!(int) = {};
+    var spells: array!(int) = {};
+    var known: array!(bool) = {};
+    for (var args in arguments) {
+        if (A.len(args) != 2) { panic("Known spell candidates require class and spell"); }
+        A.push(classes, args[0]);
+        A.push(spells, args[1]);
+        A.push(known, assigned);
+    }
+    return C.prepare_known_spell_edits(objects, classes, spells, known);
+}
+
+fn states(objects: array!(object), arguments: array!(array!(int))): array!(array!(C.CreatureSpellEditorRow)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Spell state record batch size mismatch"); }
+    var result: array!(array!(C.CreatureSpellEditorRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || A.len(arguments[i]) != 2) { panic("Spell state records require a Creature, class and modifier"); }
+        var creature = objects[i] as Creature;
+        var class_id = arguments[i][0];
+        var modifier = arguments[i][1];
+        var class_available = false;
+        for (var row in C.get_spell_class_editor_rows(creature)) {
+            if (row.class_id == class_id) { class_available = true; }
+        }
+        var modifier_available = false;
+        for (var row in C.get_spell_metamagic_editor_rows(creature)) {
+            if (row.code == modifier) { modifier_available = true; }
+        }
+        if (!class_available || !modifier_available) { panic("Spell state selection is not offered to this Creature"); }
+        A.push(result, C.get_spell_editor_rows(creature, Class(class_id), modifier));
+    }
+    return result;
+}
+
+[[value_type]]
+type AuthoredClass {
+    slot: int;
+    class_id: int;
+    level: int;
+    label: string;
+    minimum: int;
+    maximum: int;
+    editable: bool;
+    schema: string;
+    level_field: string;
+    identity_field: string;
+    removable: bool;
+    choice_source: string;
+    choice_property: int;
+    choice_current: int;
+};
+
+fn authored_classes(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredClass)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Authored class record batch size mismatch"); }
+    var result: array!(array!(AuthoredClass)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || A.len(arguments[i]) != 0) {
+            panic("Authored class records require a Creature and no arguments");
+        }
+        var slots = C.get_class_slots(objects[i] as Creature);
+        var ids: array!(int) = {};
+        for (var slot = 0; slot < 8; slot += 1) { A.push(ids, slots[2 * slot]); }
+        var rules = C.class_rules(ids);
+        var rows: array!(AuthoredClass) = {};
+        for (var slot = 0; slot < 8; slot += 1) {
+            var id = slots[2 * slot];
+            var level = slots[2 * slot + 1];
+            if (!((id == -1 && level == 0) || (id >= 0 && level > 0))) { panic("Authored class slot has inconsistent identity and level"); }
+            var rule = rules[slot];
+            A.push(rows, AuthoredClass {slot = slot, class_id = id, level = level,
+                label = id < 0 ? "Unassigned" : rule.label, minimum = rule.minimum_level, maximum = rule.maximum_level,
+                editable = Classes.exists(Class(id)), schema = "nwn1.propsets.CreatureLevels",
+                level_field = "class_levels", identity_field = "classes",
+                removable = id >= 0 && C.can_set_class_slots(objects[i] as Creature, {2 * slot, 2 * slot + 1}, {-1, 0}),
+                choice_source = "authored_creature_class_choices_v1", choice_property = slot + 1, choice_current = 0});
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn class_choices(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Class choices require matching bounded selections"); }
+    var result: array!(array!(IntegerChoice)) = {};
+    var catalog = C.get_blueprint_class_choices();
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || A.len(arguments[i]) != 1) { panic("Class choices require a Creature and property"); }
+        var property = arguments[i][0];
+        if (property < 1 || property > 8) { panic("Class choice slot is out of range"); }
+        var slot = property - 1;
+        var creature = objects[i] as Creature;
+        var slots = C.get_class_slots(creature);
+        var before_id = slots[2 * slot];
+        var before_level = slots[2 * slot + 1];
+        if (!((before_id == -1 && before_level == 0) || (before_id >= 0 && before_level > 0))) {
+            panic("Class choice slot has inconsistent identity and level");
+        }
+        var rows: array!(IntegerChoice) = {};
+        var unchanged = before_id < 0 ? "Choose a class" : "Keep current class";
+        A.push(rows, IntegerChoice {property = property, option = 0, current = 0,
+            label = unchanged, schema = "nwn1.propsets.CreatureLevels", field = "classes",
+            element = slot, expected = before_id, desired = before_id});
+        A.push(rows, IntegerChoice {property = property, option = 0, current = 0,
+            label = unchanged, schema = "nwn1.propsets.CreatureLevels", field = "class_levels",
+            element = slot, expected = before_level, desired = before_level});
+        var level = before_id < 0 ? 1 : before_level;
+        for (var choice in catalog) {
+            if (choice.value == before_id || !C.can_set_class_slots(creature, {2 * slot, 2 * slot + 1}, {choice.value, level})) { continue; }
+            A.push(rows, IntegerChoice {property = property, option = choice.value + 1, current = 0,
+                label = choice.label, schema = "nwn1.propsets.CreatureLevels", field = "classes",
+                element = slot, expected = before_id, desired = choice.value});
+            A.push(rows, IntegerChoice {property = property, option = choice.value + 1, current = 0,
+                label = choice.label, schema = "nwn1.propsets.CreatureLevels", field = "class_levels",
+                element = slot, expected = before_level, desired = level});
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_available_properties(objects: array!(object), arguments: array!(array!(int))): array!(array!(Items.ItemEditorPropertyDefinitionRow)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid available item properties batch"); }
+    var result: array!(array!(Items.ItemEditorPropertyDefinitionRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!O.is_valid(objects[i]) || !(objects[i] is Item) || A.len(arguments[i]) != 0) {
+            panic("Available item properties require a live Item and no arguments");
+        }
+        A.push(result, Items.get_available_item_property_rows(objects[i] as Item));
+    }
+    return result;
+}
+
+fn item_property_options(objects: array!(object), arguments: array!(array!(int))): array!(array!(Items.ItemEditorPropertyOptionRow)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid item property options batch"); }
+    var result: array!(array!(Items.ItemEditorPropertyOptionRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!O.is_valid(objects[i]) || !(objects[i] is Item) || A.len(arguments[i]) != 2) {
+            panic("Item property options require a live Item, index and field");
+        }
+        var item = objects[i] as Item;
+        var index = arguments[i][0];
+        var field = arguments[i][1];
+        var properties = CoreItem.item_properties(item);
+        if (index < 0 || index >= A.len(properties) || field < 0 || field > 2) {
+            panic("Item property option index or field is out of range");
+        }
+        var rows = Items.get_item_property_option_rows(item, index, field);
+        if (A.len(rows) == 0) { panic("Item property field has no selectable options"); }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_property_add_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(CoreItem.ItemProperty)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid item property add batch"); }
+    var result: array!(array!(CoreItem.ItemProperty)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!O.is_valid(objects[i]) || !(objects[i] is Item) || A.len(arguments[i]) != 1) {
+            panic("Item property add requires a live Item and prop_type");
+        }
+        for (var prior = 0; prior < i; prior += 1) {
+            if (objects[prior] == objects[i]) { panic("Item property add repeats an owner"); }
+        }
+        var item = objects[i] as Item;
+        var prop_type = arguments[i][0];
+        var current = CoreItem.item_properties(item);
+        if (A.len(current) >= 1024) { panic("Item property list is full"); }
+        var created = Items.default_item_property(item, prop_type);
+        if (!Items.valid_new_item_property(item, created.prop_type, created.subtype, created.cost_table,
+                created.cost_value, created.param_table, created.param_value, created.tag)) {
+            panic("Item property type is not allowed for this Item");
+        }
+        var rows: array!(CoreItem.ItemProperty) = {};
+        A.reserve(rows, A.len(current) + 1);
+        for (var row in current) { A.push(rows, row); }
+        A.push(rows, created);
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_property_remove_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(CoreItem.ItemProperty)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid item property remove batch"); }
+    var result: array!(array!(CoreItem.ItemProperty)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!O.is_valid(objects[i]) || !(objects[i] is Item) || A.len(arguments[i]) != 1) {
+            panic("Item property remove requires a live Item and index");
+        }
+        for (var prior = 0; prior < i; prior += 1) {
+            if (objects[prior] == objects[i]) { panic("Item property remove repeats an owner"); }
+        }
+        var item = objects[i] as Item;
+        var selected = arguments[i][0];
+        var current = CoreItem.item_properties(item);
+        if (A.len(current) > 1024 || selected < 0 || selected >= A.len(current)) {
+            panic("Item property remove index is out of range");
+        }
+        var rows: array!(CoreItem.ItemProperty) = {};
+        A.reserve(rows, A.len(current) - 1);
+        for (var k = 0; k < A.len(current); k += 1) {
+            if (k != selected) { A.push(rows, current[k]); }
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn item_property_set_candidates(objects: array!(object), arguments: array!(array!(int))): array!(array!(CoreItem.ItemProperty)) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Invalid item property set batch"); }
+    var result: array!(array!(CoreItem.ItemProperty)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!O.is_valid(objects[i]) || !(objects[i] is Item) || A.len(arguments[i]) != 3) {
+            panic("Item property set requires a live Item, index, field and value");
+        }
+        for (var prior = 0; prior < i; prior += 1) {
+            if (objects[prior] == objects[i]) { panic("Item property set repeats an owner"); }
+        }
+        var item = objects[i] as Item;
+        var selected = arguments[i][0];
+        var field = arguments[i][1];
+        var value = arguments[i][2];
+        var current = CoreItem.item_properties(item);
+        if (A.len(current) > 1024 || selected < 0 || selected >= A.len(current)
+            || field < 0 || field > 2 || value < 0 || value > 65535
+            || !Items.valid_item_property_option(current[selected].prop_type, field, value)) {
+            panic("Item property value edit is invalid");
+        }
+        var rows: array!(CoreItem.ItemProperty) = {};
+        A.reserve(rows, A.len(current));
+        for (var k = 0; k < A.len(current); k += 1) {
+            var row = current[k];
+            if (k == selected) {
+                if (field == 0) { row.subtype = value; }
+                elif (field == 1) { row.param_value = value; }
+                else { row.cost_value = value; }
+            }
+            A.push(rows, row);
+        }
+        A.push(result, rows);
+    }
+    return result;
+}

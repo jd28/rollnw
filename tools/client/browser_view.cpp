@@ -241,6 +241,10 @@ BrowserRowClick prepare_browser_row_click(Rml::ElementDocument* doc, Rml::Elemen
             click.kind = BrowserRowClickKind::open_resource;
         } else if (nw::Resource::from_path(click.resource_path, false).type != nw::ResourceType::utc) {
             shell.append_output("warn", "Choose a Creature blueprint for play preview");
+        } else if (backend.server_workspace()) {
+            click.kind = BrowserRowClickKind::preview_actor;
+        } else if (backend.read_only()) {
+            shell.append_output("warn", "Read only — preview settings cannot be changed");
         } else {
             const auto saved = save_project_preview_test_actor(click.project_dir, click.resource_path);
             shell.append_output(saved.ok ? "info" : "error", saved.message);
@@ -297,6 +301,9 @@ std::optional<HomeWorkspaceClick> capture_home_workspace_click(Rml::Element* hit
     }
     if (!row) { return std::nullopt; }
     HomeWorkspaceClick click;
+    // RmlUi keeps the pressed ancestry active until its mouse-up is forwarded.
+    // A scrollbar drag ending over this card must not become a Home action.
+    if (!row->IsPseudoClassSet("active")) { return click; }
     const auto index = client_row_key(row);
     if (!index || *index < 0) { return click; }
     click.index = *index;
@@ -328,7 +335,8 @@ HomeWorkspaceClickKind consume_home_workspace_click(HomeWorkspaceClick& click,
             || click.area_generation != backend.module_generation() || click.area_resref.empty()
             || state.home_areas[index].resref != click.area_resref) { return HomeWorkspaceClickKind::none; }
     } else if (index >= state.recent_projects.size() || click.project.path.empty()
-        || state.recent_projects[index].path != click.project.path) {
+        || state.recent_projects[index].path != click.project.path
+        || state.recent_projects[index].kind != click.project.kind) {
         return HomeWorkspaceClickKind::none;
     }
     return kind;
@@ -551,7 +559,8 @@ void refresh_browser_view(Rml::ElementDocument* doc, BrowserViewState& state,
                 ? std::string{"Choose Preview Creature"}
                 : project_dir.empty()
                 ? std::string{"Project"}
-                : nw::toolset::project_display_name(project_dir);
+                : backend.server_workspace() ? backend.workspace_target().name
+                                             : nw::toolset::project_display_name(project_dir);
             project_title->SetInnerRML(escape_html(title));
         }
     }
@@ -562,7 +571,7 @@ void refresh_browser_view(Rml::ElementDocument* doc, BrowserViewState& state,
 
 void refresh_home_area_query(Rml::ElementDocument* doc, BrowserViewState& state, const ToolsetBackend& backend, bool home_active)
 {
-    if (!home_active || backend.module_object().type != ObjectType::module) { return; }
+    if (!home_active || (backend.server_workspace() ? backend.server_session().phase != BrowserPhase::ready : backend.module_object().type != ObjectType::module)) { return; }
     const auto query = get_input_value(doc, "home_area_search");
     const bool changed = query != state.home_area_query;
     if (changed) {
@@ -579,15 +588,14 @@ void refresh_home_area_catalog(BrowserViewState& state, const ToolsetBackend& ba
         return;
     }
 
-    if (generation != state.home_area_generation) {
-        state.home_area_query.clear();
-    }
+    const bool changed_generation = generation != state.home_area_generation;
+    if (changed_generation) { state.home_area_query.clear(); }
 
     state.home_areas = backend.list_areas(state.home_area_query);
     state.home_area_generation = generation;
     state.home_area_list.set_row_height(kHomeAreaRowHeightDp);
     state.home_area_list.set_overscan(kHomeAreaOverscanRows);
-    state.home_area_list.set_scroll_top(0);
+    if (changed_generation) { state.home_area_list.set_scroll_top(0); }
     state.rendered_home_area_count = kInvalidVirtualIndex;
     state.rendered_home_area_columns = 0;
 }
@@ -612,20 +620,102 @@ void release_area_map_textures(
     }
 }
 
+namespace {
+void append_home_area_map_markup(const LoadedAreaEntry& area, bool visible, std::string& markup)
+{
+    if (visible && !area.map_path.empty()) {
+        markup += "<img src=\"";
+        markup += escape_html(rml_file_source(area.map_path));
+        markup += "\"/>";
+    } else if (area.map_pending || !area.map_path.empty()) {
+        markup += "<div class=\"home_area_map_loading\">Loading map…</div>";
+    } else {
+        markup += "<div class=\"home_area_map_missing\">Map unavailable</div>";
+    }
+}
+
+bool home_area_row_visible(size_t row, float scroll_top, float viewport_height)
+{
+    const float top = static_cast<float>(row) * kHomeAreaRowHeightDp;
+    const float bottom = top + kHomeAreaRowHeightDp - kHomeAreaCardGapDp;
+    return viewport_height > 0 && top < scroll_top + viewport_height && bottom > scroll_top;
+}
+
+bool sync_visible_home_area_maps(Rml::Element* list, const BrowserViewState& state)
+{
+    if (!list || state.rendered_home_area_columns <= 0) { return false; }
+    const float scale = Rml::ElementUtilities::GetDensityIndependentPixelRatio(list);
+    const float top = list->GetScrollTop() / scale;
+    const float height = list->GetClientHeight() / scale;
+    Rml::ElementList cards;
+    list->GetElementsByClassName(cards, "home_area_card");
+    bool changed = false;
+    for (auto* card : cards) {
+        const auto key = client_row_key(card);
+        if (!key || *key < 0 || static_cast<size_t>(*key) >= state.home_areas.size()) { continue; }
+        const auto index = static_cast<size_t>(*key);
+        if (!home_area_row_visible(index / static_cast<size_t>(state.rendered_home_area_columns), top, height)) { continue; }
+        auto* map = card->QuerySelector(".home_area_map");
+        if (!map) { continue; }
+        const auto& area = state.home_areas[index];
+        if (!area.map_path.empty()) {
+            const auto* image = map->QuerySelector("img");
+            if (image && image->GetAttribute<Rml::String>("src", "") == rml_file_source(area.map_path)) { continue; }
+        } else if (map->QuerySelector(area.map_pending ? ".home_area_map_loading" : ".home_area_map_missing")) {
+            continue;
+        }
+        std::string markup;
+        append_home_area_map_markup(area, true, markup);
+        map->SetInnerRML(markup);
+        changed = true;
+    }
+    return changed;
+}
+} // namespace
+
+std::span<const LoadedAreaEntry> visible_home_areas(Rml::ElementDocument* doc, const BrowserViewState& state)
+{
+    auto* list = find_el(doc, "home_area_list");
+    if (!list || state.rendered_home_area_columns <= 0) { return {}; }
+    const float scale = Rml::ElementUtilities::GetDensityIndependentPixelRatio(list);
+    const float top = list->GetScrollTop() / scale;
+    const float height = list->GetClientHeight() / scale;
+    const auto columns = static_cast<size_t>(state.rendered_home_area_columns);
+    auto first = std::min(state.home_areas.size(), static_cast<size_t>(std::max(0, state.rendered_home_area_range.start)) * columns);
+    auto last = std::min(state.home_areas.size(), static_cast<size_t>(std::max(0, state.rendered_home_area_range.end)) * columns);
+    if (first >= last) { return {}; }
+    while (first < last && !home_area_row_visible(first / columns, top, height)) {
+        ++first;
+    }
+    while (first < last && !home_area_row_visible((last - 1) / columns, top, height)) {
+        --last;
+    }
+    return std::span{state.home_areas}.subspan(first, last - first);
+}
+
+void update_home_area_maps(Rml::ElementDocument* doc, BrowserViewState& state,
+    std::span<const AreaMapUpdate> maps)
+{
+    bool changed = false;
+    for (const auto& map : maps) {
+        if (map.resref.empty()) { continue; }
+        const auto area = std::ranges::find(state.home_areas, map.resref, &LoadedAreaEntry::resref);
+        if (area == state.home_areas.end() || (!area->map_pending && area->map_path == map.map_path)) { continue; }
+        area->map_path = map.map_path;
+        area->map_pending = false;
+        changed = true;
+    }
+    if (changed) { (void)sync_visible_home_area_maps(find_el(doc, "home_area_list"), state); }
+}
+
 void append_home_area_card_markup(const nw::toolset::LoadedAreaEntry& area,
-    size_t index,
+    size_t index, bool visible,
     std::string& markup)
 {
     markup += "<div class=\"home_area_card\" data-key=\"";
     markup += std::to_string(index);
     markup += "\"><div class=\"home_area_map\">";
-    if (!area.map_path.empty()) {
-        markup += "<img src=\"";
-        markup += escape_html(rml_file_source(area.map_path));
-        markup += "\"/>";
-    } else {
-        markup += "<div class=\"home_area_map_missing\">Map unavailable</div>";
-    }
+    append_home_area_map_markup(area, visible, markup);
     markup += "</div><div class=\"home_area_name\">";
     markup += escape_html(area.name.empty() ? area.resref : area.name);
     markup += "</div><div class=\"home_area_resref\">";
@@ -653,6 +743,8 @@ bool sync_home_area_window(Rml::ElementDocument* doc, BrowserViewState& state, b
     const int logical_rows = static_cast<int>((state.home_areas.size()
                                                   + static_cast<size_t>(columns) - 1)
         / static_cast<size_t>(columns));
+    const auto previous_scroll = state.home_area_list.scroll_top();
+    const auto previous_height = state.home_area_list.viewport_height();
     state.home_area_list.set_total_rows(logical_rows);
     state.home_area_list.set_viewport_height(std::max(0,
         static_cast<int>(std::lround(std::max(list->GetClientHeight(), list->GetOffsetHeight()) / scale))));
@@ -664,7 +756,9 @@ bool sync_home_area_window(Rml::ElementDocument* doc, BrowserViewState& state, b
         && state.rendered_home_area_columns == columns
         && state.rendered_home_area_range.start == range.start
         && state.rendered_home_area_range.end == range.end) {
-        return false;
+        return (previous_scroll != state.home_area_list.scroll_top()
+                   || previous_height != state.home_area_list.viewport_height())
+            && sync_visible_home_area_maps(list, state);
     }
 
     const float scroll_top = list->GetScrollTop();
@@ -678,11 +772,13 @@ bool sync_home_area_window(Rml::ElementDocument* doc, BrowserViewState& state, b
             markup += "dp;\"></div>";
         }
         for (int row = range.start; row < range.end; ++row) {
+            const bool visible = home_area_row_visible(static_cast<size_t>(row), scroll_top / scale,
+                static_cast<float>(state.home_area_list.viewport_height()));
             markup += "<div class=\"home_area_grid_row\">";
             for (int column = 0; column < columns; ++column) {
                 const size_t index = static_cast<size_t>(row * columns + column);
                 if (index < state.home_areas.size()) {
-                    append_home_area_card_markup(state.home_areas[index], index, markup);
+                    append_home_area_card_markup(state.home_areas[index], index, visible, markup);
                 } else {
                     markup += "<div class=\"home_area_card home_area_card_filler\"></div>";
                 }

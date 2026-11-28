@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +42,9 @@ struct AppearanceCatalog {
 
     [[nodiscard]] size_t data_bytes() const noexcept;
 };
+
+// Prepare owned, validated rows for the existing selector without rule/resource reads.
+void sort_appearance_catalogs(std::span<AppearanceCatalog> catalogs);
 
 // Projects one C++-owned rules table into ascending authoring rows. The output
 // owns every string and remains valid until it is replaced or cleared. Invalid

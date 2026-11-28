@@ -23,8 +23,9 @@ struct Container {
     /// Gets allocator
     nw::MemoryResource* allocator() const noexcept;
 
-    /// Reads resource data, empty ResourceData if no match.
-    virtual ResourceData demand(const ContainerKey* key) const = 0;
+    /// Reads resource data, empty ResourceData on failure. Throws with context
+    /// if the entry exceeds max_bytes, before allocating its data buffer.
+    virtual ResourceData demand(const ContainerKey* key, size_t max_bytes = SIZE_MAX) const = 0;
 
     /// Equivalent to `basename path()`
     virtual const String& name() const = 0;

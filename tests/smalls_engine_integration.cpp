@@ -320,6 +320,166 @@ TEST_F(SmallsEngineIntegration, CoreCreatureAbilityApisReflectAppliedEffects)
     nw::kernel::objects().destroy(creature->handle());
 }
 
+TEST_F(SmallsEngineIntegration, CoreVisualSnapshotsOwnMixedRowsAcrossMutationAndCollection)
+{
+    using namespace nw;
+    using namespace nw::smalls;
+    auto& rt = kernel::runtime();
+    auto* creature = kernel::objects().make<Creature>();
+    auto* door = kernel::objects().make<Door>();
+    auto* missing = kernel::objects().make<Store>();
+    ASSERT_TRUE(creature && door && missing);
+    auto& components = kernel::objects().components();
+    ASSERT_TRUE(components.clear_visual(creature->handle(), 55));
+    ASSERT_TRUE(components.set_visual_body_variant(creature->handle(), 3));
+    ASSERT_TRUE(components.set_visual_hold_animation(creature->handle(), Resref{"hold_test"}));
+    auto* visual = components.get_or_create_visual(creature->handle());
+    visual->base_plt_color_mask = 771;
+    visual->base_plt_colors.data[9] = 255;
+    visual->models.push_back({.model = Resref{"resolved_mesh"}, .plt_texture = Resref{"resolved_plt"}, .attach_to = Resref{"hand_r"}, .attach_from = Resref{"root"}, .kind = ObjectVisualModelKind::item_model, .slot = 13, .part = 6, .source_part = 7, .model_part = 8, .flags = 1, .plt_color_mask = 252});
+    visual->models[0].plt_colors.data[4] = 37;
+    visual->lights.push_back({.light_offset = {1.25f, -2.5f, 3.0f}, .light_color = 3});
+    ASSERT_TRUE(components.clear_visual(door->handle(), 9));
+    const auto count = kernel::objects().object_count();
+    auto* script = rt.load_module_from_source("test.visual_snapshots", R"(
+import core.array as A;
+import core.visual as V;
+import core.types as T;
+var states: array!(array!(V.VisualStateRow)) = {};
+var models: array!(array!(V.VisualModelState)) = {};
+var lights: array!(array!(V.VisualLightRow)) = {};
+fn capture(first: object, second: object, missing: object): int {
+    var objects: array!(object) = {first, second, first, missing};
+    states = V.get_visual_states(objects);
+    models = V.get_visual_models(objects);
+    lights = V.get_visual_lights(objects);
+    return check();
+}
+fn check(): int {
+    gc_collect();
+    if (A.len(states) != 4 || A.len(models) != 4 || A.len(lights) != 4) { return 0; }
+    var first = states[0][0];
+    var second = states[1][0];
+    var missing = states[3][0];
+    if (!first.available || first.appearance != 55 || first.body_variant != 3
+        || T.resref_to_string(first.hold_animation) != "hold_test"
+        || first.palette_mask != 771 || first.colors[9] != 255) { return 0; }
+    if (second.appearance != 9 || A.len(models[1]) != 0 || A.len(lights[1]) != 0) { return 0; }
+    if (missing.available || missing.appearance != -1 || A.len(models[3]) != 0 || A.len(lights[3]) != 0) { return 0; }
+    for (var i = 0; i <= 2; i += 2) {
+        if (A.len(models[i]) != 1 || A.len(lights[i]) != 1) { return 0; }
+        var row = models[i][0];
+        if (T.resref_to_string(row.model) != "resolved_mesh" || T.resref_to_string(row.plt_texture) != "resolved_plt"
+            || T.resref_to_string(row.attach_to) != "hand_r" || T.resref_to_string(row.attach_from) != "root"
+            || row.kind != 1 || row.slot != 13 || row.part != 6 || row.source_part != 7 || row.model_part != 8
+            || row.flags != 1 || row.palette_mask != 252 || row.colors[4] != 37) { return 0; }
+        var light = lights[i][0];
+        if (light.color != 3 || light.offset_x != 1.25 || light.offset_y != -2.5 || light.offset_z != 3.0) { return 0; }
+    }
+    return 1;
+}
+)");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    auto result = rt.execute_script(script, "capture", {Value::make_object(creature->handle()), Value::make_object(door->handle()), Value::make_object(missing->handle())});
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    EXPECT_EQ(result.value.data.ival, 1);
+    EXPECT_EQ(components.find_visual(creature->handle())->models.size(), 1u);
+    EXPECT_EQ(components.find_visual(creature->handle())->base_plt_colors.data[9], 255);
+    ASSERT_TRUE(components.clear_visual(creature->handle(), 99));
+    result = rt.execute_script(script, "check");
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    EXPECT_EQ(result.value.data.ival, 1);
+    EXPECT_EQ(kernel::objects().object_count(), count);
+}
+
+TEST_F(SmallsEngineIntegration, CoreVisualSnapshotsRejectStaleAndOversizedBatchesWithContext)
+{
+    using namespace nw;
+    using namespace nw::smalls;
+    auto& rt = kernel::runtime();
+    auto* owner = kernel::objects().make<Placeable>();
+    ASSERT_NE(owner, nullptr);
+    auto* script = rt.load_module_from_source("test.visual_snapshot_limits", R"(
+import core.array as A;
+import core.visual as V;
+fn read(owner: object, count: int, kind: int): int {
+    var objects: array!(object) = {};
+    for (var i = 0; i < count; i += 1) { A.push(objects, owner); }
+    if (kind == 0) { return A.len(V.get_visual_states(objects)); }
+    elif (kind == 1) { return A.len(V.get_visual_models(objects)); }
+    return A.len(V.get_visual_lights(objects));
+}
+)");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    auto stale = owner->handle();
+    ++stale.version;
+    for (int32_t kind = 0; kind < 3; ++kind) {
+        for (const int32_t count : {0, 4096}) {
+            const auto result = rt.execute_script(script, "read",
+                {Value::make_object(owner->handle()), Value::make_int(count), Value::make_int(kind)});
+            ASSERT_TRUE(result.ok()) << result.error_message;
+            EXPECT_EQ(result.value.data.ival, count);
+        }
+        auto result = rt.execute_script(script, "read",
+            {Value::make_object(owner->handle()), Value::make_int(4097), Value::make_int(kind)});
+        EXPECT_FALSE(result.ok());
+        EXPECT_NE(result.error_message.find("4096"), result.error_message.npos);
+        result = rt.execute_script(script, "read",
+            {Value::make_object(stale), Value::make_int(1), Value::make_int(kind)});
+        EXPECT_FALSE(result.ok());
+        EXPECT_NE(result.error_message.find(std::to_string(stale.to_ull())), result.error_message.npos);
+        EXPECT_NE(result.error_message.find("[core/visual]"), result.error_message.npos);
+    }
+}
+
+TEST_F(SmallsEngineIntegration, CoreVisualSnapshotsBoundRowsAndRetainLargeCopiedArraysThroughGc)
+{
+    using namespace nw;
+    using namespace nw::smalls;
+    auto& rt = kernel::runtime();
+    auto* owner = kernel::objects().make<Placeable>();
+    ASSERT_NE(owner, nullptr);
+    auto* visual = kernel::objects().components().get_or_create_visual(owner->handle());
+    ASSERT_NE(visual, nullptr);
+    visual->models.resize(16384);
+    visual->models.back().plt_colors.data[9] = 77;
+    visual->lights.resize(16384);
+    visual->lights.back().light_color = 19;
+    auto* script = rt.load_module_from_source("test.visual_row_limits", R"(
+import core.array as A;
+import core.visual as V;
+fn read(owner: object, kind: int): int {
+    var objects: array!(object) = {owner};
+    if (kind == 0) {
+        var rows = V.get_visual_models(objects);
+        gc_collect();
+        var last = rows[0][16383];
+        return A.len(rows[0]) == 16384 && last.colors[9] == 77 ? 1 : 0;
+    }
+    var rows = V.get_visual_lights(objects);
+    gc_collect();
+    return A.len(rows[0]) == 16384 && rows[0][16383].color == 19 ? 1 : 0;
+}
+)");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    for (int32_t kind = 0; kind < 2; ++kind) {
+        auto result = rt.execute_script(script, "read", {Value::make_object(owner->handle()), Value::make_int(kind)});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        EXPECT_EQ(result.value.data.ival, 1);
+    }
+    visual->models.emplace_back();
+    visual->lights.emplace_back();
+    for (int32_t kind = 0; kind < 2; ++kind) {
+        const auto result = rt.execute_script(script, "read", {Value::make_object(owner->handle()), Value::make_int(kind)});
+        EXPECT_FALSE(result.ok());
+        EXPECT_NE(result.error_message.find("16384"), result.error_message.npos);
+        EXPECT_NE(result.error_message.find("16385"), result.error_message.npos);
+    }
+}
+
 TEST_F(SmallsEngineIntegration, CoreVisualAcceptsObjectSubtypes)
 {
     auto& rt = nw::kernel::runtime();

@@ -22,12 +22,13 @@ option(ROLLNW_BUILD_FUZZERS "Build libFuzzer targets" OFF)
 option(ROLLNW_BUILD_WITH_MIMALLOC "Build with mimalloc" OFF)
 option(ROLLNW_BUILD_TOOLS "Build CLI tools" OFF)
 option(ROLLNW_BUILD_RENDERER "Build SDL3 + Vulkan renderer tools" OFF)
+option(ROLLNW_BUILD_SERVER "Build headless GameNetworkingSockets server" OFF)
 option(ROLLNW_ENABLE_TRACY "Enable Tracy profiling" OFF)
 option(ROLLNW_TRACY_ON_DEMAND "Enable Tracy on-demand profiling" ON)
 
 option(ROLLNW_USE_SYSTEM_SDL "Prefer an installed shared SDL3 package for renderer builds" OFF)
 
-if(ROLLNW_BUILD_TOOLS OR ROLLNW_BUILD_RENDERER OR ROLLNW_BUILD_TESTS)
+if(ROLLNW_BUILD_TOOLS OR ROLLNW_BUILD_RENDERER OR ROLLNW_BUILD_SERVER OR ROLLNW_BUILD_TESTS)
 include(cmake/ToolVersions.cmake)
 endif()
 
@@ -203,6 +204,64 @@ add_subdirectory(external/zstd-1.5.6/build/cmake EXCLUDE_FROM_ALL SYSTEM)
 
 add_subdirectory(lib/nw)
 
+# The desktop opens projects through an owned server, so its normal build must
+# provide both the transport and the sibling executable.
+if(ROLLNW_BUILD_RENDERER AND PROJECT_IS_TOP_LEVEL AND (WIN32 OR (UNIX AND NOT APPLE)))
+  set(ROLLNW_BUILD_SERVER ON)
+endif()
+if(ROLLNW_BUILD_SERVER)
+  include(cmake/CompilerWarnings.cmake)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  target_sources(nw-server PRIVATE
+      lib/nw/server/workspace_store.cpp
+      lib/nw/server/workspace_files.cpp
+      lib/nw/server/workspace_protocol.cpp
+      lib/nw/server/workspace_targets.cpp
+      lib/nw/server/workspace_graphs.cpp
+      lib/nw/server/workspace_identities.cpp
+      lib/nw/server/workspace_operations.cpp
+      lib/nw/server/workspace_intents.cpp
+      lib/nw/server/workspace_history.cpp
+      lib/nw/server/workspace_checkpoints.cpp
+      lib/nw/server/workspace_memberships.cpp
+      lib/nw/server/workspace_insertions.cpp
+      lib/nw/server/workspace_duplicates.cpp
+      lib/nw/server/workspace_recovery.cpp
+      lib/nw/server/workspace_views.cpp
+      lib/nw/server/propset_replication.cpp
+      lib/nw/server/propset_assignments.cpp
+      lib/nw/server/text_assignments.cpp
+      lib/nw/server/tile_bindings.cpp
+      lib/nw/server/tile_assignments.cpp
+      lib/nw/server/object_assignments.cpp
+      lib/nw/server/object_history.cpp
+      lib/nw/server/propset_replica.cpp
+      lib/nw/server/rule_catalogues.cpp
+      lib/nw/server/rule_catalogue_cache.cpp
+      lib/nw/server/workspace_compression.cpp
+      lib/nw/server/view_transfer.cpp
+      lib/nw/server/view_membership_updates.cpp
+      lib/nw/server/view_subscriptions.cpp
+      lib/nw/server/catalog_views.cpp
+      lib/nw/server/catalog_blueprints.cpp)
+  target_link_libraries(nw-server PRIVATE OpenSSL::Crypto sqlite3 libzstd_static)
+  include(cmake/GameNetworkingSockets.cmake)
+  add_library(nw-server-gns STATIC
+      lib/nw/server/workspace_authoring.cpp
+      lib/nw/server/workspace_lifecycle.cpp
+      lib/nw/server/transport_gns.cpp
+      lib/nw/server/transport_placements.cpp
+      lib/nw/server/transport_scopes.cpp
+      lib/nw/server/network_gns.cpp
+      lib/nw/server/broker.cpp
+      lib/nw/server/broker_protocol.cpp
+      lib/nw/server/broker_gns.cpp)
+  target_link_libraries(nw-server-gns PUBLIC nw-server rollnw-gns PRIVATE OpenSSL::Crypto)
+  set_project_warnings(nw-server-gns OWN_SOURCES)
+  enable_sanitizers(nw-server-gns)
+  add_subdirectory(tools/server)
+endif()
+
 set(ROLLNW_BUILD_CLIENT OFF)
 if(ROLLNW_BUILD_RENDERER)
 set(ROLLNW_BUNDLED_SDL OFF)
@@ -294,6 +353,11 @@ endif()
 
 if(ROLLNW_BUILD_TESTS)
 rollnw_add_tool_version_tests()
+endif()
+
+# Observe the completed native target declarations, including parent-directory additions.
+if(TARGET rollnw-tool-versions)
+  rollnw_register_native_inputs(nw)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

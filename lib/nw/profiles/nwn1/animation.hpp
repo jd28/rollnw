@@ -11,11 +11,6 @@
 
 namespace nwn1 {
 
-// Cold resource lookup shared by visual loading and headless action admission.
-// This query returns one rig for one appearance; it does not update actors.
-std::optional<std::string> resolve_creature_base_rig(const nw::AppearanceInfo& appearance,
-    std::string_view race, char sex);
-
 struct EquipmentAnimationTiming {
     float duration = 0.0f;
     float draw_marker = -1.0f; // no valid draw_weapon event; commit at clip end

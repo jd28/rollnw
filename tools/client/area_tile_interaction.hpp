@@ -12,6 +12,8 @@
 
 namespace nw::toolset {
 
+struct AreaTileGridSource;
+
 enum class AreaTilePointerButton : uint8_t {
     other,
     primary,
@@ -128,6 +130,14 @@ void pick_area_tile_cells(
     std::span<const AreaTileCellRay> rays,
     std::span<AreaTileCellPick> output) noexcept;
 
+void pick_area_tile_cells(
+    const AreaTileGridSource& area,
+    std::span<const AreaTileCellRay> rays,
+    std::span<AreaTileCellPick> output) noexcept;
+
+[[nodiscard]] AreaTileCellPick pick_area_tile_cell(
+    const AreaTileGridSource& area, const AreaTileCellRay& ray) noexcept;
+
 [[nodiscard]] AreaTileCellPick pick_area_tile_cell(
     const Area& area, const AreaTileCellRay& ray) noexcept;
 
@@ -138,9 +148,15 @@ void pick_area_tile_crosser_targets(
     const Area& area,
     std::span<const AreaTileCellPick> cell_hits,
     std::span<AreaTileCrosserTarget> output) noexcept;
+void pick_area_tile_crosser_targets(
+    const AreaTileGridSource& area,
+    std::span<const AreaTileCellPick> cell_hits,
+    std::span<AreaTileCrosserTarget> output) noexcept;
 
 [[nodiscard]] AreaTileCrosserTarget pick_area_tile_crosser_target(
     const Area& area, const AreaTileCellPick& cell_hit) noexcept;
+[[nodiscard]] AreaTileCrosserTarget pick_area_tile_crosser_target(
+    const AreaTileGridSource& area, const AreaTileCellPick& cell_hit) noexcept;
 
 // Converts cell hits to the nearest canonical edge-lattice coordinate. The
 // rendered world position determines the logical cell through the same target
@@ -159,9 +175,15 @@ void pick_area_tile_corners(
     const Area& area,
     std::span<const AreaTileCellPick> cell_hits,
     std::span<uint32_t> output) noexcept;
+void pick_area_tile_corners(
+    const AreaTileGridSource& area,
+    std::span<const AreaTileCellPick> cell_hits,
+    std::span<uint32_t> output) noexcept;
 
 [[nodiscard]] uint32_t pick_area_tile_corner(
     const Area& area, const AreaTileCellPick& cell_hit) noexcept;
+[[nodiscard]] uint32_t pick_area_tile_corner(
+    const AreaTileGridSource& area, const AreaTileCellPick& cell_hit) noexcept;
 
 struct AreaTileCornerCellSet {
     std::array<uint32_t, 4> tile_indices{};

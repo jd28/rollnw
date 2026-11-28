@@ -3,23 +3,38 @@ import core.creature as NativeCreature;
 import nwn1.rules as Rules;
 
 var _loaded = false;
+var _labels: array!(string);
 
 fn init(): bool {
     if (_loaded) { return true; }
 
     var definitions = load_config!(Rules.CreatureAccessoryModelDefinition)("nwn1.data.wingmodels");
     var infos: array!(NativeCreature.CreatureAccessoryModelInfo) = {};
+    var labels: array!(string) = {};
     for (var index = 0; index < Array.len(definitions); index += 1) {
         var definition = Array.get(definitions, index);
         if (definition.id == index && definition.info.id == index) {
             Array.push(infos, definition.info);
+            Array.push(labels, definition.info.label);
         } else {
             var invalid: NativeCreature.CreatureAccessoryModelInfo;
             invalid.id = -1;
             Array.push(infos, invalid);
+            Array.push(labels, "");
         }
     }
     if (!NativeCreature.publish_accessory_model_info(0, infos)) { return false; }
+    _labels = labels;
     _loaded = true;
     return true;
+}
+
+fn label(id: int): string {
+    if (!init() || id < 0 || id >= Array.len(_labels)) { return ""; }
+    return _labels[id];
+}
+
+fn count(): int {
+    if (!init()) { panic("Accessory table initialization failed"); }
+    return Array.len(_labels);
 }

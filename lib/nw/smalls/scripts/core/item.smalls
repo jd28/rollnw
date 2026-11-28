@@ -92,6 +92,11 @@ type BaseItemInfo {
 [[native]] fn clear_item_layout(item: Item): bool;
 
 [[native]] fn item_properties(item: Item): array!(ItemProperty);
+// Read-only numeric page; tags are empty and never acquired. Count returns -1
+// for invalid/stale owners or overflow. Range errors return an empty array;
+// first==total is valid, count is 1..128. Caller checks total/exact page length.
+[[native]] fn item_property_count(item: Item): int;
+[[native]] fn item_property_values(item: Item, first: int, count: int): array!(ItemProperty);
 [[native]] fn set_item_properties(item: Item, properties: array!(ItemProperty)): bool;
 
 [[native]] fn get_visual_color(item: Item, part: int, color: int): int;
@@ -117,6 +122,10 @@ const store_inventory_weapons = 4;
 [[native]] fn store_inventory_item_count(store: Store, category: int): int;
 [[native]] fn store_inventory_items(
     store: Store, category: int, maximum_items: int): array!(Item);
+// Compact valid-member order, matching store_inventory_item_count. Invalid
+// first/count (count outside 1..128) returns empty. No item graph is copied.
+[[native]] fn store_inventory_items_range(
+    store: Store, category: int, first: int, count: int): array!(Item);
 
 fn set_generator_for_type(
     prop_type: ItemPropertyType,

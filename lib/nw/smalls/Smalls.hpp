@@ -2,6 +2,7 @@
 
 #include "Lexer.hpp"
 #include "Parser.hpp"
+#include "script_sources.hpp"
 #include "types.hpp"
 
 #include "../resources/assets.hpp"
@@ -202,7 +203,11 @@ struct Script {
     Symbol export_to_symbol(StringView name, const Export& exp) const;
 
     /// Direct imports in source order, followed by implicit preludes after resolution.
-    Vector<String> dependencies() const;
+    /// Borrowed until the next parse/resolve or Script destruction.
+    const Vector<String>& dependencies() const noexcept;
+
+    /// Receipt of the original owned source, available after source compaction.
+    ScriptSourceReceipt source_receipt() const noexcept { return source_receipt_; }
 
     /// Gets script diagnostics
     const Vector<Diagnostic>& diagnostics() const noexcept;
@@ -279,6 +284,7 @@ private:
     Context* ctx_ = nullptr;
     ResourceData data_;
     StringView text_;
+    ScriptSourceReceipt source_receipt_;
     Ast ast_;
     immer::map<String, Export> symbol_table_;
     absl::flat_hash_map<const Declaration*, Script*> decl_providers_;

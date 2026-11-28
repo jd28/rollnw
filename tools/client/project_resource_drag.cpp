@@ -164,7 +164,7 @@ bool materialize_project_blueprint_drag(ProjectBlueprintDragState& drag, ShellCo
         }
 
         if (!drag.resource.valid()
-            || drag.resource.type != nw::ResourceType::wav
+            || (drag.resource.type != nw::ResourceType::wav && drag.resource.type != nw::ResourceType::bmu)
             || drag.resource.resref.empty()) {
             drag.materialization_failed = true;
             shell.append_output("error",
@@ -277,8 +277,8 @@ bool materialize_project_blueprint_drag(ProjectBlueprintDragState& drag, ShellCo
 
 bool arm_project_blueprint_drag(ProjectBlueprintDragState& drag, const ProjectResourceDragContext& view, const Resource& resource, const std::filesystem::path& source_path, Rml::Vector2f point)
 {
-    if (project_blueprint_drag_resource(
-            resource, source_path, nw::ResourceType::uti)
+    if ((view.external_current ? (resource.valid() && resource.type == nw::ResourceType::uti)
+                               : project_blueprint_drag_resource(resource, source_path, nw::ResourceType::uti))
         && view.surface == ObjectWorkbenchSurface::store_inventory
         && view.object_matches_tab
         && view.details_object.type == nw::ObjectType::store) {
@@ -290,12 +290,16 @@ bool arm_project_blueprint_drag(ProjectBlueprintDragState& drag, const ProjectRe
             .tab_id = std::string{view.active_tab_id},
             .kind = ProjectBlueprintDragKind::item,
             .phase = ProjectBlueprintDragPhase::armed,
+            .width = view.external_current ? 1 : 0,
+            .height = view.external_current ? 1 : 0,
+            .resource_publication = view.external_current ? view.publication : 0,
+            .resource_generation = view.external_current ? view.publication_generation : 0,
         };
         return true;
     }
 
-    if (project_blueprint_drag_resource(
-            resource, source_path, nw::ResourceType::uti)
+    if ((view.external_current ? (resource.valid() && resource.type == nw::ResourceType::uti)
+                               : project_blueprint_drag_resource(resource, source_path, nw::ResourceType::uti))
         && view.surface == ObjectWorkbenchSurface::inventory
         && view.inventory_matches_tab) {
         drag = {
@@ -306,6 +310,10 @@ bool arm_project_blueprint_drag(ProjectBlueprintDragState& drag, const ProjectRe
             .tab_id = std::string{view.active_tab_id},
             .kind = ProjectBlueprintDragKind::item,
             .phase = ProjectBlueprintDragPhase::armed,
+            .width = view.external_current ? 1 : 0,
+            .height = view.external_current ? 1 : 0,
+            .resource_publication = view.external_current ? view.publication : 0,
+            .resource_generation = view.external_current ? view.publication_generation : 0,
         };
         return true;
     }
@@ -328,7 +336,7 @@ bool arm_project_blueprint_drag(ProjectBlueprintDragState& drag, const ProjectRe
     }
 
     if (resource.valid()
-        && resource.type == nw::ResourceType::wav
+        && (resource.type == nw::ResourceType::wav || resource.type == nw::ResourceType::bmu)
         && view.surface == ObjectWorkbenchSurface::sounds
         && view.object_matches_tab
         && view.details_object.type == nw::ObjectType::sound) {
@@ -340,6 +348,8 @@ bool arm_project_blueprint_drag(ProjectBlueprintDragState& drag, const ProjectRe
             .tab_id = std::string{view.active_tab_id},
             .kind = ProjectBlueprintDragKind::sound_resource,
             .phase = ProjectBlueprintDragPhase::armed,
+            .resource_publication = view.external_current ? view.publication : 0,
+            .resource_generation = view.external_current ? view.publication_generation : 0,
         };
         return true;
     }
@@ -352,6 +362,10 @@ bool project_blueprint_drag_context_matches(const ProjectBlueprintDragState& dra
     if (!drag.active() || view.active_tab_id != drag.tab_id) {
         return false;
     }
+    if (drag.remote_records && (!view.external_current || drag.remote_records->publication_generation != view.publication_generation || !current_browser_record_edits(*drag.remote_records, view.details_object, view.publication))) {
+        return false;
+    }
+    if (drag.resource_publication && (!view.external_current || drag.resource_publication != view.publication || drag.resource_generation != view.publication_generation)) { return false; }
     switch (drag.kind) {
     case ProjectBlueprintDragKind::item:
         if (drag.owner.type == nw::ObjectType::store) {
@@ -383,8 +397,9 @@ void cancel_project_blueprint_drag(Rml::ElementDocument* doc, ProjectBlueprintDr
     }
     clear_project_blueprint_drop_visuals(doc, drag);
     const auto item = drag.item;
+    const bool remote = drag.remote_records.has_value() || drag.resource_publication;
     drag = {};
-    if (nw::kernel::objects().valid(item)) {
+    if (!remote && nw::kernel::objects().valid(item)) {
         nw::kernel::objects().destroy(item);
     }
 }
@@ -411,7 +426,7 @@ bool update_project_blueprint_drag(Rml::Context* context, Rml::ElementDocument* 
     }
 
     if (drag.kind == ProjectBlueprintDragKind::encounter_spawn) {
-        if (!materialize_project_blueprint_drag(drag, shell)) {
+        if (!drag.remote_records && !materialize_project_blueprint_drag(drag, shell)) {
             set_project_blueprint_drop_target(doc, drag, {}, false);
             return true;
         }
@@ -432,7 +447,7 @@ bool update_project_blueprint_drag(Rml::Context* context, Rml::ElementDocument* 
     }
 
     if (drag.kind == ProjectBlueprintDragKind::sound_resource) {
-        if (!materialize_project_blueprint_drag(drag, shell)) {
+        if (!drag.resource_publication && !materialize_project_blueprint_drag(drag, shell)) {
             set_project_blueprint_drop_target(doc, drag, {}, false);
             return true;
         }
@@ -452,7 +467,7 @@ bool update_project_blueprint_drag(Rml::Context* context, Rml::ElementDocument* 
         return true;
     }
 
-    if (!materialize_project_blueprint_drag(drag, shell)) {
+    if (!drag.resource_publication && !materialize_project_blueprint_drag(drag, shell)) {
         set_project_blueprint_drop_target(doc, drag, {}, false);
         return true;
     }
@@ -473,36 +488,88 @@ bool update_project_blueprint_drag(Rml::Context* context, Rml::ElementDocument* 
             .category = category.value_or(-1),
         };
 
-        auto* store = nw::kernel::objects().get<nw::Store>(drag.owner);
-        nw::Inventory* inventory = nullptr;
-        if (store && category) {
-            switch (*category) {
-            case 0:
-                inventory = &store->inventory().armor;
-                break;
-            case 1:
-                inventory = &store->inventory().miscellaneous;
-                break;
-            case 2:
-                inventory = &store->inventory().potions;
-                break;
-            case 3:
-                inventory = &store->inventory().rings;
-                break;
-            case 4:
-                inventory = &store->inventory().weapons;
-                break;
-            default:
-                break;
+        bool valid = false;
+        if (drag.resource_publication) {
+            valid = target.kind == ProjectBlueprintDropTargetKind::store_inventory;
+        } else {
+            auto* store = nw::kernel::objects().get<nw::Store>(drag.owner);
+            nw::Inventory* inventory = nullptr;
+            if (store && category) {
+                switch (*category) {
+                case 0:
+                    inventory = &store->inventory().armor;
+                    break;
+                case 1:
+                    inventory = &store->inventory().miscellaneous;
+                    break;
+                case 2:
+                    inventory = &store->inventory().potions;
+                    break;
+                case 3:
+                    inventory = &store->inventory().rings;
+                    break;
+                case 4:
+                    inventory = &store->inventory().weapons;
+                    break;
+                default:
+                    break;
+                }
             }
+            valid = inventory && inventory->items.size() < inventory->items.capacity();
         }
-        const bool valid = inventory
-            && inventory->items.size() < inventory->items.capacity();
         if (target == drag.target
             && (drag.phase == ProjectBlueprintDragPhase::target_valid
                 || drag.phase == ProjectBlueprintDragPhase::target_invalid)) {
             return true;
         }
+        set_project_blueprint_drop_target(doc, drag, target, valid);
+        return true;
+    }
+
+    if (drag.resource_publication) {
+        auto* hit = context ? context->GetElementAtPoint(point) : nullptr;
+        if (drag.owner.type == nw::ObjectType::creature) {
+            if (auto* equipment = find_ancestor_with_class(hit, "creature_equipment_slot")) {
+                const auto slot_value = parse_decimal_int32(
+                    equipment->GetAttribute<Rml::String>("data-slot", ""));
+                ProjectBlueprintDropTarget target;
+                target.kind = ProjectBlueprintDropTargetKind::equipment;
+                if (slot_value && *slot_value >= 0 && *slot_value < 18) {
+                    target.slot = static_cast<nw::EquipIndex>(*slot_value);
+                }
+                if (target == drag.target
+                    && (drag.phase == ProjectBlueprintDragPhase::target_valid
+                        || drag.phase == ProjectBlueprintDragPhase::target_invalid)) {
+                    return true;
+                }
+                const bool valid = static_cast<uint32_t>(target.slot) < 18;
+                set_project_blueprint_drop_target(doc, drag, target, valid);
+                return true;
+            }
+        }
+        auto* board = find_el(doc, "creature_inventory_board");
+        if (!board || !board->IsVisible(true) || !board->IsPointWithinElement(point)) {
+            set_project_blueprint_drop_target(doc, drag, {}, false);
+            return true;
+        }
+        const float left = board->GetAbsoluteLeft() + board->GetClientLeft();
+        const float top = board->GetAbsoluteTop() + board->GetClientTop();
+        const int column = static_cast<int>((point.x - left) / (kCreatureInventoryCellDp * Rml::ElementUtilities::GetDensityIndependentPixelRatio(board)));
+        const int visual_row = static_cast<int>((point.y - top) / (kCreatureInventoryCellDp * Rml::ElementUtilities::GetDensityIndependentPixelRatio(board)));
+        ProjectBlueprintDropTarget target{
+            .kind = ProjectBlueprintDropTargetKind::inventory,
+            .page = inventory_page,
+            .row = visual_row + drag.height - 1,
+            .column = column,
+        };
+        if (target == drag.target
+            && (drag.phase == ProjectBlueprintDragPhase::target_valid
+                || drag.phase == ProjectBlueprintDragPhase::target_invalid)) {
+            return true;
+        }
+        const bool valid = target.page >= 0 && target.page < view.inventory_pages
+            && visual_row >= 0 && visual_row + drag.height <= view.inventory_rows
+            && column >= 0 && column + drag.width <= view.inventory_columns;
         set_project_blueprint_drop_target(doc, drag, target, valid);
         return true;
     }
@@ -595,7 +662,7 @@ void commit_project_blueprint_drag(Rml::ElementDocument* doc, ProjectBlueprintDr
     if (!drag_state.active()) {
         return;
     }
-    if (drag_state.phase != ProjectBlueprintDragPhase::target_valid) {
+    if (drag_state.remote_records || drag_state.resource_publication || drag_state.phase != ProjectBlueprintDragPhase::target_valid) {
         cancel_project_blueprint_drag(doc, drag_state);
         return;
     }

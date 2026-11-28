@@ -8,6 +8,8 @@ import nwn1.spellschools as SpellSchools;
 var _loaded = false;
 var _spells: array!(SpellEntry);
 
+type SpellCatalogueRow { id: int; name_strref: int; };
+
 const class_spell_table_count = 6;
 
 fn _ensure_loaded() {
@@ -56,6 +58,18 @@ fn init(): bool {
 fn count(): int {
     _ensure_loaded();
     return Array.len(_spells);
+}
+
+fn editor_rows(): array!(SpellCatalogueRow) {
+    _ensure_loaded();
+    var result: array!(SpellCatalogueRow) = {};
+    Array.reserve(result, Array.len(_spells));
+    for (var index = 0; index < Array.len(_spells); index += 1) {
+        var spell = Array.get(_spells, index);
+        if (spell.id != index) { continue; }
+        Array.push(result, SpellCatalogueRow {id = spell.id, name_strref = spell.name_strref as int});
+    }
+    return result;
 }
 
 fn exists(spell: Spell): bool {

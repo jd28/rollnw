@@ -81,6 +81,8 @@ bool parse_scalar(const Json& source, DataValueType type, DataScalar& output)
         if (!source.is_string()) { return false; }
         output = Resref{source.get<std::string>()};
         return true;
+    case DataValueType::object:
+        return false; // Static data has no server incarnation or runtime objects.
     }
     return false;
 }

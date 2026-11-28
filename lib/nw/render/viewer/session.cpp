@@ -14,6 +14,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/render/model_renderer.hpp>
 #include <nw/render/render_service.hpp>
+#include <nw/util/error_context.hpp>
 
 #include <algorithm>
 #include <array>
@@ -141,7 +142,7 @@ std::optional<ViewerRay> viewer_ray_from_viewport(
 }
 
 bool item_bounds_near_pointer(glm::vec2 pixel, const glm::mat4& view_projection,
-    ViewerViewport viewport, const AreaRenderScene& records)
+    ViewerViewport viewport, const AreaRenderScene& records, const PreviewScene& scene)
 {
     const auto bounds = records.bounds();
     const auto flags = records.flags();
@@ -152,7 +153,7 @@ bool item_bounds_near_pointer(glm::vec2 pixel, const glm::mat4& view_projection,
     for (size_t index = 0; index < bounds.size(); ++index) {
         if (kinds[index] != nw::ObjectType::item
             || (flags[index] & AreaRenderScene::RecordFlag::render_enabled) == 0
-            || !nw::kernel::objects().valid(objects[index])) {
+            || !scene.valid_object_identity(objects[index])) {
             continue;
         }
         glm::vec2 minimum{std::numeric_limits<float>::infinity()};
@@ -574,7 +575,7 @@ void select_area_pointer_objects(
         if (result.status == AreaObjectSelectionStatus::invalid_input
             || options.target != AreaObjectSelectionTarget::object
             || result.source == AreaObjectSelectionSource::area_record
-            || !item_bounds_near_pointer(pixel, view_projection, viewport, records)) {
+            || !item_bounds_near_pointer(pixel, view_projection, viewport, records, scene)) {
             continue;
         }
         for (const auto offset : kItemPointerOffsets) {
@@ -717,9 +718,142 @@ bool ViewerSession::load_area(std::string_view resref)
     return true;
 }
 
+bool ViewerSession::install_prepared_area(std::unique_ptr<PreviewScene>& scene, std::string source)
+{
+    if (!preview_resources_ || !scene || !scene->is_area || !scene->area_render_scene
+        || !scene->external_object_identities || scene->owns_root_object
+        || scene->root_object != nw::ObjectHandle{} || source.empty()) {
+        return false;
+    }
+    last_area_load_stats_ = {};
+    if (!set_scene(std::move(scene), ViewerSceneKind::area, std::move(source))) { return false; }
+    bootstrap_scene_playback(*scene_);
+    return true;
+}
+
+namespace {
+bool valid_prepared_object(const PreviewScene* scene)
+{
+    if (!scene || scene->is_area || scene->area_render_scene
+        || !scene->external_object_identities || scene->owns_root_object
+        || scene->root_object != ObjectHandle{}
+        || scene->active_object.id == object_invalid
+        || scene->active_object.version == ObjectHandle::max_version) {
+        return false;
+    }
+    switch (scene->active_object.type) {
+    case ObjectType::creature:
+    case ObjectType::item:
+    case ObjectType::door:
+    case ObjectType::placeable:
+    case ObjectType::waypoint:
+    case ObjectType::sound:
+    case ObjectType::store:
+    case ObjectType::trigger:
+    case ObjectType::encounter:
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+bool ViewerSession::install_prepared_object(std::unique_ptr<PreviewScene>& scene, std::string source)
+{
+    if (!preview_resources_ || source.empty() || !valid_prepared_object(scene.get())) { return false; }
+    if (!set_scene(std::move(scene), ViewerSceneKind::object_file, std::move(source))) { return false; }
+    if (!scene_->playback_prepared) { bootstrap_scene_playback(*scene_); }
+    return true;
+}
+
+ObjectVisualRefreshResult ViewerSession::replace_prepared_object(uint64_t expected_scene, std::unique_ptr<PreviewScene>& scene)
+{
+    ERRARE("[viewer/prepared] replace standalone scene {} expected {}", scene_generation_, expected_scene);
+    if (!preview_resources_ || scene_kind_ != ViewerSceneKind::object_file
+        || expected_scene != scene_generation_ || scene_generation_ == UINT64_MAX
+        || !valid_prepared_object(scene_.get()) || !valid_prepared_object(scene.get())
+        || scene_->active_object != scene->active_object) {
+        return {.status = ObjectVisualRefreshStatus::invalid_input,
+            .diagnostic = error_with_context("Standalone handoff has a stale scene, different owner or invalid external scene")};
+    }
+    try {
+        if (!scene->playback_prepared) { bootstrap_scene_playback(*scene); }
+        if (!set_scene(std::move(scene), ViewerSceneKind::object_file, loaded_source_, true)) {
+            return {.status = ObjectVisualRefreshStatus::invalid_input,
+                .diagnostic = error_with_context("Standalone replacement scene is absent")};
+        }
+        return {.status = ObjectVisualRefreshStatus::success, .object_count = 1};
+    } catch (const std::exception& ex) {
+        const auto error = error_with_context(ex.what());
+        clear();
+        return {.status = ObjectVisualRefreshStatus::failed, .diagnostic = error};
+    }
+}
+
+ObjectVisualRefreshResult ViewerSession::exchange_prepared_area_visuals(
+    uint64_t expected_scene, uint64_t expected_publication,
+    std::span<std::unique_ptr<PreviewScene>> scenes)
+{
+    return publish_prepared_area_visuals(expected_scene, expected_publication, false, {}, scenes);
+}
+
+ObjectVisualRefreshResult ViewerSession::update_prepared_area_memberships(
+    uint64_t expected_scene, uint64_t expected_publication,
+    std::span<const ObjectHandle> removed, std::span<std::unique_ptr<PreviewScene>> inserted)
+{
+    return publish_prepared_area_visuals(expected_scene, expected_publication, true, removed, inserted);
+}
+
+ObjectVisualRefreshResult ViewerSession::publish_prepared_area_visuals(
+    uint64_t expected_scene, uint64_t expected_publication, bool membership,
+    std::span<const ObjectHandle> removed, std::span<std::unique_ptr<PreviewScene>> scenes)
+{
+    ERRARE("[viewer/prepared] scene {} expected {} publication {} expected {} rows {}",
+        scene_generation_, expected_scene, prepared_visual_publication_, expected_publication, scenes.size());
+    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area || !scene_->external_object_identities
+        || expected_scene != scene_generation_ || expected_publication != prepared_visual_publication_
+        || prepared_visual_publication_ == UINT64_MAX) {
+        return {.status = ObjectVisualRefreshStatus::invalid_input,
+            .diagnostic = error_with_context("Prepared visual handoff has a stale/exhausted publication or no external area")};
+    }
+    try {
+        const auto selected = scene_->active_object;
+        const auto subindex = active_area_debug_subindex(selected);
+        wait_for_preview_resources_idle(preview_resources_);
+        auto result = membership ? viewer::update_prepared_area_memberships(*scene_, removed, scenes)
+                                 : viewer::exchange_prepared_area_visuals(*scene_, scenes);
+        if (result.status == ObjectVisualRefreshStatus::failed) { clear(); }
+        if (!result.ok()) { return result; }
+        clear_area_item_hover();
+        active_area_selection_ = {};
+        if (area_object_selection_enabled_ && selected != ObjectHandle{}
+            && std::ranges::find(removed, selected) == removed.end()) {
+            (void)set_area_object_selection(selected);
+            if (subindex != UINT32_MAX) {
+                if (const auto index = debug_shape_selection_index(*scene_, selected, subindex)) {
+                    active_area_selection_ = {.record_index = *index, .object = selected, .source = AreaObjectSelectionSource::debug_shape, .status = AreaObjectSelectionStatus::hit};
+                }
+            }
+        }
+        forward_plus_frame_.clear();
+        area_frame_.clear();
+        area_frame_.reserve_for_scene(*scene_->area_render_scene);
+        prepared_model_draws_.clear();
+        prepared_model_surfaces_.clear();
+        ++prepared_visual_publication_;
+        return result;
+    } catch (const std::exception& ex) {
+        const auto error = error_with_context(ex.what());
+        clear();
+        return {.status = ObjectVisualRefreshStatus::failed, .diagnostic = error};
+    }
+}
+
 bool ViewerSession::load_live_object(nw::ObjectHandle object, std::string_view source)
 {
-    if (!preview_resources_ || !nw::kernel::objects().valid(object)
+    if (!preview_resources_ || (scene_ && scene_->external_object_identities)
+        || !nw::kernel::objects().valid(object)
         || (scene_ && scene_->owns_root_object && scene_->root_object == object)) {
         return false;
     }
@@ -737,7 +871,7 @@ bool ViewerSession::load_live_object(nw::ObjectHandle object, std::string_view s
 
 bool ViewerSession::refresh_live_object_palettes()
 {
-    if (!scene_ || scene_kind_ != ViewerSceneKind::object_file
+    if (!scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::object_file
         || !nw::kernel::objects().valid(scene_->root_object)) { return false; }
     const auto* visual = nw::kernel::objects().components().find_visual(scene_->root_object);
     return visual && refresh_object_palettes(*scene_, *visual, nw::kernel::resman().generation());
@@ -745,7 +879,7 @@ bool ViewerSession::refresh_live_object_palettes()
 
 bool ViewerSession::synchronize_live_area(nw::ObjectHandle area, nw::ObjectHandle selected_object)
 {
-    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::area
         || scene_->root_object != area) {
         return false;
     }
@@ -775,7 +909,7 @@ AreaTransientVisualResult ViewerSession::refresh_live_area_tiles(
     nw::ObjectHandle area,
     std::span<const uint32_t> tile_indices)
 {
-    if (!preview_resources_ || !scene_
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities
         || scene_kind_ != ViewerSceneKind::area
         || scene_->root_object != area) {
         return {
@@ -789,9 +923,20 @@ AreaTransientVisualResult ViewerSession::refresh_live_area_tiles(
         *scene_, *preview_resources_, tile_indices);
 }
 
+AreaTransientVisualResult ViewerSession::refresh_area_tiles(
+    const AreaTilePreviewSource& source, std::span<const AreaTileRefreshRow> rows)
+{
+    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area
+        || (!scene_->external_object_identities && scene_->root_object != source.area)) {
+        return {.status = AreaTransientVisualStatus::invalid_input, .diagnostic = "Viewer session does not contain the requested area"};
+    }
+    wait_for_preview_resources_idle(preview_resources_);
+    return nw::render::viewer::refresh_area_tiles(*scene_, *preview_resources_, source, rows);
+}
+
 bool ViewerSession::refresh_live_area_weather(nw::ObjectHandle area)
 {
-    if (!scene_ || scene_kind_ != ViewerSceneKind::area
+    if (!scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::area
         || scene_->root_object != area) {
         return false;
     }
@@ -815,7 +960,7 @@ bool ViewerSession::refresh_live_area_weather(nw::ObjectHandle area)
 
 bool ViewerSession::rebuild_live_object(nw::ObjectHandle object)
 {
-    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::object_file
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::object_file
         || scene_->root_object != object) {
         return false;
     }
@@ -847,7 +992,7 @@ bool ViewerSession::rebuild_live_object(nw::ObjectHandle object)
 ObjectVisualRefreshResult ViewerSession::refresh_live_object_visuals(
     std::span<const nw::ObjectHandle> objects)
 {
-    if (!preview_resources_ || !scene_
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities
         || (scene_kind_ != ViewerSceneKind::area
             && scene_kind_ != ViewerSceneKind::object_file)) {
         return {
@@ -899,7 +1044,7 @@ ObjectVisualRefreshResult ViewerSession::refresh_live_object_visuals(
 ObjectVisualRefreshResult ViewerSession::refresh_live_area_debug_geometry(
     std::span<const nw::ObjectHandle> objects)
 {
-    if (!scene_ || scene_kind_ != ViewerSceneKind::area) {
+    if (!scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::area) {
         return {.status = ObjectVisualRefreshStatus::invalid_input,
             .diagnostic = "Viewer session does not contain a live area"};
     }
@@ -1131,7 +1276,7 @@ bool ViewerSession::set_area_object_selection(nw::ObjectHandle object) noexcept
 {
     if (!area_object_selection_enabled_ || !scene_
         || scene_kind_ != ViewerSceneKind::area || !scene_->area_render_scene
-        || !nw::kernel::objects().valid(object)) {
+        || !scene_->valid_object_identity(object)) {
         return false;
     }
 
@@ -1154,7 +1299,9 @@ bool ViewerSession::set_area_object_selection(nw::ObjectHandle object) noexcept
         return true;
     }
 
-    if (!placed_object_belongs_to_area(object, scene_->root_object.id)) {
+    if (scene_->external_object_identities
+            ? std::ranges::find(scene_->area_objects, object) == scene_->area_objects.end()
+            : !placed_object_belongs_to_area(object, scene_->root_object.id)) {
         return false;
     }
 
@@ -1190,7 +1337,6 @@ bool ViewerSession::focus_area_object_selection() noexcept
     }
 
     const nw::ObjectHandle object = scene_->active_object;
-    const auto* spatial = nw::kernel::objects().components().find_spatial(object);
     const auto& records = *scene_->area_render_scene;
     const auto object_bounds = collect_area_object_bounds(
         object,
@@ -1204,11 +1350,11 @@ bool ViewerSession::focus_area_object_selection() noexcept
         bounds = object_bounds.bounds;
     } else if (const auto debug_range_index = debug_shape_selection_index(*scene_, object)) {
         bounds = scene_->debug_shape_selection_ranges[*debug_range_index].bounds;
-    } else if (spatial && spatial->area == scene_->root_object.id) {
-        bounds = nw::render::Bounds{
-            .min = spatial->position,
-            .max = spatial->position,
-        };
+    } else if (!scene_->external_object_identities) {
+        const auto* spatial = nw::kernel::objects().components().find_spatial(object);
+        if (spatial && spatial->area == scene_->root_object.id) {
+            bounds = nw::render::Bounds{.min = spatial->position, .max = spatial->position};
+        }
     }
 
     if (!bounds) {
@@ -1310,7 +1456,7 @@ bool ViewerSession::restore_area_door_animation_lease(
 AreaObjectPreviewAppendResult ViewerSession::append_area_object_previews(
     std::span<const nw::ObjectHandle> objects, float opacity)
 {
-    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area) {
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::area) {
         return {
             .status = AreaObjectPreviewAppendStatus::invalid_input,
             .diagnostic = "Viewer session does not contain a live area scene",
@@ -1324,7 +1470,7 @@ AreaTransientVisualResult ViewerSession::update_area_tile_previews(
     std::span<const AreaTilePreviewRow> rows,
     AreaTilePreviewLease& lease)
 {
-    if (!preview_resources_ || !scene_
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities
         || scene_kind_ != ViewerSceneKind::area) {
         return {
             .status = AreaTransientVisualStatus::invalid_input,
@@ -1333,6 +1479,16 @@ AreaTransientVisualResult ViewerSession::update_area_tile_previews(
     }
     return viewer::update_area_tile_previews(
         *scene_, *preview_resources_, rows, lease);
+}
+
+AreaTransientVisualResult ViewerSession::update_area_tile_previews(
+    const AreaTilePreviewSource& source,
+    std::span<const AreaTilePreviewRow> rows, AreaTilePreviewLease& lease)
+{
+    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area) {
+        return {.status = AreaTransientVisualStatus::invalid_input, .diagnostic = "Viewer session does not contain an area scene"};
+    }
+    return viewer::update_area_tile_previews(*scene_, *preview_resources_, source, rows, lease);
 }
 
 AreaTransientVisualResult ViewerSession::restore_area_tile_previews(
@@ -1350,7 +1506,7 @@ AreaTransientVisualResult ViewerSession::restore_area_tile_previews(
 AreaTransientVisualResult ViewerSession::append_area_transient_visuals(
     std::span<const nw::ObjectHandle> objects)
 {
-    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area) {
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::area) {
         return {
             .status = AreaTransientVisualStatus::invalid_input,
             .diagnostic = "Viewer session does not contain a live area scene",
@@ -1377,7 +1533,7 @@ ObjectVisualRefreshResult ViewerSession::replace_area_transient_visuals(
     std::span<const nw::ObjectHandle> removed,
     std::span<const nw::ObjectHandle> added, nw::ObjectHandle source_area)
 {
-    if (!preview_resources_ || !scene_ || scene_kind_ != ViewerSceneKind::area) {
+    if (!preview_resources_ || !scene_ || scene_->external_object_identities || scene_kind_ != ViewerSceneKind::area) {
         return {.status = ObjectVisualRefreshStatus::invalid_input,
             .diagnostic = "Viewer session does not contain a live area scene"};
     }
@@ -1465,6 +1621,7 @@ void ViewerSession::clear_tile_grid_debug_geometry() noexcept
 
 void ViewerSession::clear()
 {
+    ++scene_generation_;
     if (scene_) {
         wait_for_preview_resources_idle(preview_resources_);
     }
@@ -2206,7 +2363,7 @@ void ViewerSession::update_viewport(ViewerViewport viewport)
     camera_.set_near_far(0.1f, far_plane);
 }
 
-bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKind kind, std::string source)
+bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKind kind, std::string source, bool retain_view)
 {
     if (!scene) {
         return false;
@@ -2217,6 +2374,7 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     }
     clear_area_item_hover();
     scene_ = std::move(scene);
+    ++scene_generation_;
     active_area_selection_ = {};
     forward_plus_frame_.clear();
     area_frame_.clear();
@@ -2227,15 +2385,17 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     clear_area_visibility_mask();
     scene_kind_ = kind;
     loaded_source_ = std::move(source);
-    scene_time_seconds_ = 0.0f;
-    area_day_night_elapsed_seconds_ = 0.0f;
+    if (!retain_view) {
+        scene_time_seconds_ = 0.0f;
+        area_day_night_elapsed_seconds_ = 0.0f;
+    }
     if (scene_ && supports_area_day_night_cycle(*scene_)) {
         set_area_day_night_elapsed_seconds(initial_area_day_night_elapsed_seconds(*scene_), false);
     }
     if (scene_ && scene_->area_render_scene) {
         area_frame_.reserve_for_scene(*scene_->area_render_scene);
     }
-    fit_loaded_scene();
+    if (!retain_view) { fit_loaded_scene(); }
     return true;
 }
 

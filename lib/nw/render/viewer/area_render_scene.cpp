@@ -1028,7 +1028,7 @@ AreaObjectSelection select_area_object_geometry(
             && tile_xs[record_index] >= 0
             && tile_ys[record_index] >= 0;
         const bool object_record = object_matches_record_kind(kinds[record_index], objects[record_index])
-            && nw::kernel::objects().valid(objects[record_index]);
+            && scene.valid_object_identity(objects[record_index]);
         if ((select_tiles && !tile_record) || (!select_tiles && !object_record)) {
             continue;
         }
@@ -1086,7 +1086,7 @@ AreaObjectSelection select_area_object_geometry(
             if (!debug_selection_category_enabled(range, options)
                 || (range.debug_shape_range_index < scene.debug_shape_ranges.size()
                     && !scene.debug_shape_ranges[range.debug_shape_range_index].visible_for(scene.active_object))
-                || !nw::kernel::objects().valid(range.object)
+                || !scene.valid_object_identity(range.object)
                 || (!candidates.empty()
                     && std::find(candidates.begin(), candidates.end(), range.object)
                         == candidates.end())
@@ -1522,7 +1522,7 @@ void select_area_object_candidates(
     }
     for (size_t candidate = 0; candidate < candidates.size(); ++candidate) {
         if (candidates[candidate].type == nw::ObjectType::invalid
-            || !nw::kernel::objects().valid(candidates[candidate])) {
+            || !scene.valid_object_identity(candidates[candidate])) {
             return;
         }
         for (size_t previous = 0; previous < candidate; ++previous) {
@@ -1774,7 +1774,7 @@ void AreaRenderScene::rebuild_records(
         object_handles_.push_back(info.object);
         if ((flags & RecordFlag::render_enabled) != 0u
             && object_matches_record_kind(info.kind, info.object)
-            && nw::kernel::objects().valid(info.object)) {
+            && scene.valid_object_identity(info.object)) {
             ++stats_.selectable_object_record_count;
         }
         tile_xs_.push_back(info.tile_x);
@@ -2731,7 +2731,7 @@ void AreaRenderScene::rebuild_record_summaries(
         if (has_flag(flags, RecordFlag::render_enabled)
             && object_matches_record_kind(kinds_[record_index],
                 object_handles_[record_index])
-            && nw::kernel::objects().valid(
+            && scene.valid_object_identity(
                 object_handles_[record_index])) {
             ++stats_.selectable_object_record_count;
         }
@@ -3139,7 +3139,7 @@ bool AreaRenderScene::rebuild_dynamic_records(
         tile_ys_.push_back(info.tile_y);
         if ((flags & RecordFlag::render_enabled) != 0u
             && object_matches_record_kind(info.kind, info.object)
-            && nw::kernel::objects().valid(info.object)) {
+            && scene.valid_object_identity(info.object)) {
             ++stats_.selectable_object_record_count;
         }
         expand_bounds(scene_bounds_, instance->current_bounds, has_scene_bounds_);

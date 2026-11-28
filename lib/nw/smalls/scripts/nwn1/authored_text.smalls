@@ -1,0 +1,210 @@
+import core.array as A;
+import core.object as O;
+import core.types as T;
+import nwn1.inspection as I;
+from nwn1.propsets import { SoundState };
+// Profile-local property selectors; consumers obtain these through Details.
+const sound_placement_property = 1;
+[[value_type]]
+type Detail {
+    group: string;
+    label: string;
+    value: string;
+    field: int;
+    assignment: string;
+    scalar_schema: string;
+    scalar_field: string;
+    scalar_value: int;
+    scalar_minimum: int;
+    scalar_maximum: int;
+    scalar_element: int;
+    scalar_editor: int;
+    choice_source: string;
+    choice_property: int;
+    choice_current: int;
+};
+
+fn _batch(objects: array!(object), arguments: array!(array!(int)), count: int) {
+    if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Authored text requires matching 0..16 selections"); }
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!O.is_valid(objects[i]) || A.len(arguments[i]) != count) { panic(f"Authored text selection {i}: invalid owner or arguments"); }
+
+    }
+}
+
+fn _language(value: int) {
+    if (!((value >= 0 && value <= 5) || (value >= 128 && value <= 131))) {
+        panic(f"Authored text language {value} is invalid");
+    }
+}
+
+fn _require_sources(objects: array!(object), schemas: array!(string)) {
+    if (A.len(objects) == 0) { return; }
+    for (var schema in schemas) {
+        var present = O.find_propsets(objects, schema);
+        for (var i = 0; i < A.len(present); i += 1) {
+            if (!present[i]) { panic(f"Authored Details owner {i}: missing {schema}"); }
+        }
+    }
+}
+
+// Existing Details producers use get_propset. Partition before calling them so
+// inspection cannot create absent authored components.
+fn _details_sources(objects: array!(object)) {
+    var creatures: array!(object) = {};
+    var items: array!(object) = {};
+    var doors: array!(object) = {};
+    var encounters: array!(object) = {};
+    var placeables: array!(object) = {};
+    var sounds: array!(object) = {};
+    var stores: array!(object) = {};
+    var triggers: array!(object) = {};
+    var waypoints: array!(object) = {};
+    for (var obj in objects) {
+        if (obj is Creature) { A.push(creatures, obj as object); }
+        elif (obj is Item) { A.push(items, obj as object); }
+        elif (obj is Door) { A.push(doors, obj as object); }
+        elif (obj is Encounter) { A.push(encounters, obj as object); }
+        elif (obj is Placeable) { A.push(placeables, obj as object); }
+        elif (obj is Sound) { A.push(sounds, obj as object); }
+        elif (obj is Store) { A.push(stores, obj as object); }
+        elif (obj is Trigger) { A.push(triggers, obj as object); }
+        elif (obj is Waypoint) { A.push(waypoints, obj as object); }
+        elif (!(obj is Area) && !(obj is Module)) { panic("Unsupported authored Details owner"); }
+    }
+    _require_sources(creatures, {"nwn1.propsets.CreatureDescriptor", "nwn1.propsets.CreatureAppearance",
+        "nwn1.propsets.CreatureStats", "nwn1.propsets.CreatureHealth", "nwn1.propsets.CreatureLevels"});
+    _require_sources(items, {"nwn1.propsets.ItemDescriptor", "nwn1.propsets.ItemStats"});
+    _require_sources(doors, {"nwn1.propsets.DoorState"});
+    _require_sources(encounters, {"nwn1.propsets.EncounterState"});
+    _require_sources(placeables, {"nwn1.propsets.PlaceableState"});
+    _require_sources(sounds, {"nwn1.propsets.SoundState"});
+    _require_sources(stores, {"nwn1.propsets.StoreState"});
+    _require_sources(triggers, {"nwn1.propsets.TriggerState"});
+    _require_sources(waypoints, {"nwn1.propsets.WaypointState"});
+}
+
+fn _assignment(row: I.ObjectDetailsRow, editable: bool): string {
+    if (row.editor == I.details_editor_plain_string) { return row.field; }
+    if (row.editor != I.details_editor_locstring) { return ""; }
+    if (row.locstring_storage == I.details_locstring_object_name) { return "object_name"; }
+    if (row.locstring_storage == I.details_locstring_area_name) { return "area_name"; }
+    if (row.locstring_storage == I.details_locstring_module_name) { return "module_name"; }
+    if (row.locstring_storage == I.details_locstring_module_description) { return "module_description"; }
+    if (row.locstring_storage == I.details_locstring_propset_text_ref && editable) {
+        return f"{row.propset}.{row.field}";
+    }
+    return "";
+}
+
+fn details(objects: array!(object), arguments: array!(array!(int))): array!(array!(Detail)) {
+    _batch(objects, arguments, 1);
+    for (var args in arguments) { _language(args[0]); }
+    if (A.len(objects) == 0) { return {}; }
+    _details_sources(objects);
+    var result: array!(array!(Detail)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var rows: array!(Detail) = {};
+        var group = "";
+        var visible = 0;
+        var sources = I.get_object_details_rows(objects[i], arguments[i][0]);
+        var storage: array!(int) = {};
+        var schemas: array!(string) = {};
+        var fields: array!(string) = {};
+        for (var row in sources) {
+            A.push(storage, row.locstring_storage); A.push(schemas, row.propset); A.push(fields, row.field);
+        }
+        var selectors = O.text_read_selectors(storage, schemas, fields);
+        for (var j = 0; j < A.len(sources); j += 1) {
+            var row = sources[j];
+            if (row.editor == I.details_editor_locstring && selectors[j] == 0) {
+                panic(f"Unexposed authored text source {row.locstring_storage} {row.propset}.{row.field}");
+            }
+            visible += 1;
+            if (row.group != group) { visible += 1; group = row.group; }
+            if (visible > 128) { panic(f"Authored Details selection {i} exceeds 128 visible rows"); }
+            var scalar = false;
+            var minimum = 0;
+            var maximum = 0;
+            if (row.editor == I.details_editor_boolean || row.editor == I.details_editor_integer
+                || row.editor == I.details_editor_sound_volume || row.editor == I.details_editor_door_state) {
+                scalar = row.edit_eligible;
+                if (scalar) { minimum = row.edit_min; maximum = row.edit_max; }
+            }
+            var choice = row.editor == I.details_editor_sound_position;
+            A.push(rows, Detail {group = row.group, label = row.label, value = row.value,
+                field = selectors[j], assignment = _assignment(row, row.edit_eligible),
+                scalar_schema = scalar ? row.propset : "", scalar_field = scalar ? row.field : "",
+                scalar_value = scalar ? row.edit_value : 0, scalar_minimum = minimum, scalar_maximum = maximum, scalar_element = scalar ? row.element : -1, scalar_editor = scalar ? row.editor : 0,
+                choice_source = choice ? "authored_object_choices_v1" : "",
+                choice_property = choice ? sound_placement_property : 0, choice_current = choice ? row.edit_value : 0});
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn values(objects: array!(object), arguments: array!(array!(int))): array!(array!(T.AuthoredText)) {
+    _batch(objects, arguments, 2);
+    // Existing LocString translation IDs identify a language/gender variant.
+    for (var args in arguments) {
+        if (args[1] < 0) { panic(f"Authored text translation {args[1]} is invalid"); }
+        _language(args[1] / 2);
+    }
+    var selectors: array!(int) = {};
+    var languages: array!(int) = {};
+    var feminine: array!(bool) = {};
+    for (var args in arguments) {
+        A.push(selectors, args[0]); A.push(languages, args[1] / 2); A.push(feminine, args[1] % 2 == 1);
+    }
+    var captured = O.read_authored_fields(objects, selectors, languages, feminine);
+    var result: array!(array!(T.AuthoredText)) = {};
+    for (var row in captured) {
+        var rows: array!(T.AuthoredText) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+[[value_type]]
+type IntegerChoice {
+    property: int;
+    option: int;
+    current: int;
+    label: string;
+    schema: string;
+    field: string;
+    element: int;
+    expected: int;
+    desired: int;
+};
+
+fn choices(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
+    _batch(objects, arguments, 1);
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Sound) || arguments[i][0] != sound_placement_property) {
+            panic(f"Unsupported authored choice property {arguments[i][0]} at selection {i}");
+        }
+    }
+    _require_sources(objects, {"nwn1.propsets.SoundState"});
+    var result: array!(array!(IntegerChoice)) = {};
+    for (var obj in objects) {
+        var state = get_propset!(SoundState)(obj as Sound);
+        if (state.positional < 0 || state.positional > 1 || state.random_position < 0 || state.random_position > 1) {
+            panic("Sound placement fields require zero or one");
+        }
+        var current = state.positional == 0 ? 0 : (state.random_position == 0 ? 1 : 2);
+        var rows: array!(IntegerChoice) = {};
+        for (var option = 0; option < 3; option += 1) {
+            var label = option == 0 ? "Everywhere" : (option == 1 ? "Positional" : "Random Position");
+            A.push(rows, IntegerChoice {property = sound_placement_property, option = option, current = current,
+                label = label, schema = "nwn1.propsets.SoundState", field = "positional", element = 0,
+                expected = state.positional, desired = option == 0 ? 0 : 1});
+            A.push(rows, IntegerChoice {property = sound_placement_property, option = option, current = current,
+                label = label, schema = "nwn1.propsets.SoundState", field = "random_position", element = 0,
+                expected = state.random_position, desired = option == 2 ? 1 : 0});
+        }
+        A.push(result, rows);
+    }
+    return result;
+}

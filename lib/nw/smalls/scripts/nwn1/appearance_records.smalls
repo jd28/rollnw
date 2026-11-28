@@ -1,0 +1,242 @@
+import core.array as A;
+import core.bit as Bit;
+import core.creature as NativeCreature;
+import core.door as NativeDoor;
+import core.object as O;
+import core.placeable as NativePlaceable;
+import core.string as S;
+import core.types as T;
+import core.visual as V;
+import nwn1.creature as C;
+import nwn1.item as I;
+import nwn1.creature_state as State;
+import nwn1.display as Display;
+import nwn1.wing_models as Wings;
+import nwn1.tail_models as Tails;
+from nwn1.propsets import { CreatureAppearance, DoorState, PlaceableState };
+
+fn _items(objects: array!(object), arguments: array!(array!(int))): array!(Item) {
+    if (A.len(objects) != A.len(arguments)) { panic("Item Appearance batch size mismatch"); }
+    var present = O.find_propsets(objects, "nwn1.propsets.ItemStats");
+    var result: array!(Item) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Item) || !present[i] || A.len(arguments[i]) != 0) {
+            panic(f"Item Appearance selection {i} requires Item stats and no arguments");
+        }
+        A.push(result, objects[i] as Item);
+    }
+    return result;
+}
+
+fn item_parts(objects: array!(object), arguments: array!(array!(int))): array!(array!(I.ItemEditorPartRow)) {
+    var result: array!(array!(I.ItemEditorPartRow)) = {};
+    for (var item in _items(objects, arguments)) { A.push(result, I.get_item_editor_parts(item)); }
+    return result;
+}
+
+fn item_colors(objects: array!(object), arguments: array!(array!(int))): array!(array!(I.ItemEditorColorRow)) {
+    var result: array!(array!(I.ItemEditorColorRow)) = {};
+    for (var item in _items(objects, arguments)) { A.push(result, I.get_item_editor_color_rows(item)); }
+    return result;
+}
+
+[[value_type]]
+type Field {
+    field: string;
+    value: int;
+    name: string;
+    model: string;
+    source: string;
+    available: bool;
+};
+
+[[value_type]]
+type BodyPart {
+    part: int;
+    label: string;
+    value: int;
+};
+
+[[value_type]]
+type BodyPreviewSetup {
+    appearance: int;
+    body_variant: int;
+    roots: T.ResRef[3];
+    palette_mask: int;
+    colors: int[10];
+    wing_tail_scale: float;
+    helmet_scale: float;
+    hand_item_scale: float;
+    humanoid: bool;
+    hand_item_visible: bool;
+};
+
+fn _preview_owners(objects: array!(object), arguments: array!(array!(int))): array!(Creature) {
+    if (A.len(objects) != A.len(arguments)) { panic("Body preview batch size mismatch"); }
+    var appearance = O.find_propsets(objects, "nwn1.propsets.CreatureAppearance");
+    var stats = O.find_propsets(objects, "nwn1.propsets.CreatureStats");
+    var result: array!(Creature) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || !appearance[i] || !stats[i] || A.len(arguments[i]) != 0) {
+            panic(f"Body preview selection {i} requires Creature Appearance/Stats and no arguments");
+        }
+        A.push(result, objects[i] as Creature);
+    }
+    return result;
+}
+
+fn body_preview_setups(objects: array!(object), arguments: array!(array!(int))): array!(array!(BodyPreviewSetup)) {
+    var creatures = _preview_owners(objects, arguments);
+    var appearances: array!(int) = {};
+    var variants: array!(int) = {};
+    for (var creature in creatures) {
+        if (State.get_gender(creature) < 0) { panic("Body preview setup requires a nonnegative body variant"); }
+        A.push(appearances, State.get_appearance(creature));
+        A.push(variants, State.get_gender(creature));
+    }
+    var rigs = Display.creature_models(appearances, variants);
+    var result: array!(array!(BodyPreviewSetup)) = {};
+    for (var i = 0; i < A.len(creatures); i += 1) {
+        var rig = rigs[i];
+        if (rig.error != "" || A.len(rig.models) == 0 || A.len(rig.models) > 3) {
+            panic(f"Body preview setup {i}: invalid rig candidates: {rig.error}");
+        }
+        var state = get_propset!(CreatureAppearance)(creatures[i]);
+        var row = BodyPreviewSetup {appearance = appearances[i], body_variant = variants[i],
+            palette_mask = V.visual_plt_mask_creature,
+            wing_tail_scale = rig.wing_tail_scale, helmet_scale = rig.helmet_scale,
+            hand_item_scale = rig.hand_item_scale, humanoid = rig.humanoid,
+            hand_item_visible = rig.hand_item_visible};
+        for (var j = 0; j < A.len(rig.models); j += 1) { row.roots[j] = T.resref(rig.models[j]); }
+        row.colors[V.visual_plt_layer_skin] = state.color_skin;
+        row.colors[V.visual_plt_layer_hair] = state.color_hair;
+        row.colors[V.visual_plt_layer_tattoo1] = state.color_tattoo1;
+        row.colors[V.visual_plt_layer_tattoo2] = state.color_tattoo2;
+        for (var j = 0; j < 10; j += 1) {
+            if (row.colors[j] < 0 || row.colors[j] > 255) { panic(f"Body preview setup {i}: palette index {row.colors[j]} outside [0,255]"); }
+        }
+        var rows: array!(BodyPreviewSetup) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn body_preview_models(objects: array!(object), arguments: array!(array!(int))): array!(array!(C.CreatureBodyVisualRow)) {
+    return C.body_preview_models(_preview_owners(objects, arguments));
+}
+
+fn _valid_model(model: string): bool {
+    var lower = S.to_lower(model);
+    return lower != "" && lower != "****" && lower != "null" && lower != "none";
+}
+
+fn _name(strref: int, label: string, model: string, language: int): string {
+    var result = strref == -1 ? "" : T.resolve_text(T.make_text_ref(strref), language);
+    if (result == "" || S.starts_with(result, "Bad Strref")) {
+        result = S.replace(label, "_", " ");
+    }
+    return result == "" ? model : result;
+}
+
+fn _accessory(field: string, value: int, accessory: int): Field {
+    var label = accessory == 0 ? Wings.label(value) : Tails.label(value);
+    var model = T.resref_to_string(NativeCreature.accessory_model(accessory, value));
+    var valid = value == 0 || (value >= 0 && (label != "" || model != ""));
+    var name = value == 0 ? "None" : _name(-1, label, model, 0);
+    if (!valid) { name = field == "wings" ? f"Wings {value}" : f"Tail {value}"; }
+    return Field {field = field, value = value, name = name, model = model, available = valid};
+}
+
+// Capture only current selected values. Option catalogues and inventory are not
+// read here; the profile owns field names and all rule/name interpretation.
+fn fields(objects: array!(object), arguments: array!(array!(int))): array!(array!(Field)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Appearance record batch size mismatch"); }
+    var present_creatures = O.find_propsets(objects, "nwn1.propsets.CreatureAppearance");
+    var present_doors = O.find_propsets(objects, "nwn1.propsets.DoorState");
+    var present_placeables = O.find_propsets(objects, "nwn1.propsets.PlaceableState");
+    var result: array!(array!(Field)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (A.len(arguments[i]) != 1) { panic(f"Appearance selection {i} requires one language"); }
+        var language = arguments[i][0];
+        if (!((language >= 0 && language <= 5) || (language >= 128 && language <= 131))) {
+            panic(f"Appearance selection {i}: invalid language {language}");
+        }
+        var rows: array!(Field) = {};
+        if (objects[i] is Creature && present_creatures[i]) {
+            var creature = objects[i] as Creature;
+            var state = get_propset!(CreatureAppearance)(creature);
+            var info = NativeCreature.appearance_info(state.appearance);
+            var model = T.resref_to_string(info.model);
+            var valid = info.id == state.appearance && _valid_model(model) && info.model_type >= 0;
+            A.push(rows, Field {field = "appearance", value = state.appearance,
+                name = valid ? _name(info.string_ref, info.label, model, language) : f"Appearance {state.appearance}",
+                model = model, available = valid});
+            var accessories = C.get_editable_accessories(creature);
+            if (A.len(accessories) == 2) {
+                A.push(rows, _accessory("wings", accessories[0], 0));
+                A.push(rows, _accessory("tail", accessories[1], 1));
+            }
+        } elif (objects[i] is Placeable && present_placeables[i]) {
+            var state = get_propset!(PlaceableState)(objects[i]);
+            var info = NativePlaceable.placeable_info(state.appearance);
+            var model = T.resref_to_string(info.model);
+            var valid = info.id == state.appearance && _valid_model(model);
+            A.push(rows, Field {field = "appearance", value = state.appearance,
+                name = valid ? _name(info.string_ref, info.label, model, language) : "Unavailable",
+                model = valid ? model : "", available = valid});
+        } elif (objects[i] is Door && present_doors[i]) {
+            var state = get_propset!(DoorState)(objects[i]);
+            var generic = state.appearance == 0;
+            var value = generic ? state.generic_type : state.appearance;
+            var info = generic ? NativeDoor.generic_door_info(value) : NativeDoor.door_type_info(value);
+            var model = T.resref_to_string(info.model);
+            var valid = info.id == value && model != "";
+            A.push(rows, Field {field = "appearance", value = value,
+                name = valid ? _name(info.string_ref, "", model, language) : "", model = model,
+                source = generic ? "Generic Door" : "Tileset Door",
+                available = valid && T.resource_exists(info.model, T.resource_type_mdl)});
+        } else {
+            panic(f"Appearance selection {i}: unsupported owner or missing appearance state");
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn colors(objects: array!(object), arguments: array!(array!(int))): array!(array!(C.CreatureColorEditorRow)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Appearance color batch size mismatch"); }
+    var present = O.find_propsets(objects, "nwn1.propsets.CreatureAppearance");
+    var result: array!(array!(C.CreatureColorEditorRow)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || !present[i] || A.len(arguments[i]) != 0) {
+            panic(f"Appearance color selection {i} requires Creature appearance state and no arguments");
+        }
+        A.push(result, C.get_color_editor_rows(objects[i] as Creature));
+    }
+    return result;
+}
+
+fn body_parts(objects: array!(object), arguments: array!(array!(int))): array!(array!(BodyPart)) {
+    if (A.len(objects) != A.len(arguments)) { panic("Appearance body-part batch size mismatch"); }
+    var present = O.find_propsets(objects, "nwn1.propsets.CreatureAppearance");
+    var stats = O.find_propsets(objects, "nwn1.propsets.CreatureStats");
+    var result: array!(array!(BodyPart)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || !present[i] || !stats[i] || A.len(arguments[i]) != 0) {
+            panic(f"Appearance body-part selection {i} requires Creature appearance state and no arguments");
+        }
+        var state = C.get_body_part_editor_snapshot(objects[i] as Creature);
+        var rows: array!(BodyPart) = {};
+        if (state.assembly >= 0) {
+            var count = NativeCreature.body_part_count(state.assembly);
+            for (var index = 0; index < count; index += 1) {
+                var part = NativeCreature.body_part_id_at(state.assembly, index);
+                if (Bit.and(NativeCreature.body_part_flags(state.assembly, part), NativeCreature.body_part_info_flag_editor_visible) == 0) { continue; }
+                if (part < 0 || part >= A.len(state.values)) { panic(f"Appearance body-part selection {i}: invalid part {part}"); }
+                A.push(rows, BodyPart {part = part, label = NativeCreature.body_part_label(state.assembly, part), value = state.values[part]});
+            }
+        }
+        A.push(result, rows);
+    }
+    return result;
+}

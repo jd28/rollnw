@@ -4,8 +4,10 @@
 #include <nw/formats/Plt.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectList.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/view_data.hpp>
 
 #include <absl/container/flat_hash_set.h>
 #include <absl/strings/str_cat.h>
@@ -155,63 +157,92 @@ void measure_visible_bounds(RmlGeneratedTexture& texture)
 
 } // namespace
 
-void build_item_icon_images(uint8_t variant,
-    std::span<const ObjectHandle> items,
-    ItemIconTextureCache& cache,
-    ItemIconBatch& output)
+bool build_item_icon_images(std::span<const uint8_t> layer_counts,
+    std::span<const ObjectItemIconLayer> layers, ItemIconTextureCache& cache,
+    ItemIconBatch& output, std::string& error)
 {
-    output = {};
-    output.sources.resize(items.size());
+    error.clear();
+    if (layer_counts.size() > UINT32_MAX) {
+        error = "Item icon batch exceeds the result count range";
+        return false;
+    }
+    size_t offset = 0;
+    for (size_t item = 0; item < layer_counts.size(); ++item) {
+        const uint8_t count = layer_counts[item];
+        if (count > ObjectItemIconState::max_layers_per_variant || count > layers.size() - offset) {
+            error = absl::StrCat("Item icon ", item, " has ", uint32_t(count),
+                " layers; maximum ", uint32_t(ObjectItemIconState::max_layers_per_variant),
+                ", available ", layers.size() - offset);
+            return false;
+        }
+        for (size_t position = offset; position < offset + count; ++position) {
+            const auto& layer = layers[position];
+            if ((layer.flags & ~(ObjectItemIconFlags::plt | ObjectItemIconFlags::allow_default)) != 0
+                || (layer.resource.empty()
+                    && ((layer.flags & ObjectItemIconFlags::allow_default) == 0 || layer.fallback.empty()))) {
+                error = absl::StrCat("Item icon ", item, " layer ", position - offset,
+                    " has invalid flags or resource '", layer.resource.view(), "'");
+                return false;
+            }
+        }
+        offset += count;
+    }
+    if (offset != layers.size()) {
+        error = absl::StrCat("Item icon batch declares ", offset,
+            " layers but contains ", layers.size());
+        return false;
+    }
+
+    ItemIconBatch next;
+    next.sources.resize(layer_counts.size());
+    absl::flat_hash_set<std::string_view> retained_sources;
+    retained_sources.reserve(cache.retained_sources.size() + next.sources.size());
+    for (const auto& source : cache.retained_sources) {
+        if (!source.empty()) { retained_sources.insert(source); }
+    }
     const uint64_t generation = kernel::resman().generation();
     if (cache.resource_generation != generation) {
         cache.resource_generation = generation;
-        cache.textures.clear();
-    }
-    if (variant >= ObjectItemIconState::variant_count) {
-        output.protocol_valid = false;
-        output.diagnostic = "Item icon variant is outside the materialized range";
-        output.missing_count = static_cast<uint32_t>(items.size());
-        return;
+        std::erase_if(cache.textures, [&retained_sources](const auto& texture) {
+            return !retained_sources.contains(texture.source);
+        });
     }
 
-    for (size_t index = 0; index < items.size(); ++index) {
-        const auto* state = items[index].type == ObjectType::item
-            ? kernel::objects().components().find_item_icons(items[index])
-            : nullptr;
-        const auto layers = state ? state->variant(variant) : std::span<const ObjectItemIconLayer>{};
-        if (layers.empty()) {
-            output.protocol_valid = false;
-            if (output.diagnostic.empty()) {
-                output.diagnostic = "Item has no materialized Smalls icon rows";
+    offset = 0;
+    for (size_t index = 0; index < layer_counts.size(); ++index) {
+        const auto item_layers = layers.subspan(offset, layer_counts[index]);
+        offset += layer_counts[index];
+        if (item_layers.empty()) {
+            next.protocol_valid = false;
+            if (next.diagnostic.empty()) {
+                next.diagnostic = "Item has no materialized Smalls icon rows";
             }
-            ++output.missing_count;
+            ++next.missing_count;
             continue;
         }
 
-        std::string source = icon_source(layers);
+        std::string source = icon_source(item_layers);
         const auto existing = std::lower_bound(cache.textures.begin(), cache.textures.end(), source,
             [](const RmlGeneratedTexture& texture, std::string_view key) {
                 return texture.source < key;
             });
         if (existing != cache.textures.end() && existing->source == source) {
-            output.sources[index] = std::move(source);
+            next.sources[index] = std::move(source);
             continue;
         }
 
         RmlGeneratedTexture texture;
-        if (!build_icon(layers, texture)) {
-            ++output.missing_count;
+        if (!build_icon(item_layers, texture)) {
+            ++next.missing_count;
             continue;
         }
         measure_visible_bounds(texture);
         texture.source = source;
         cache.textures.insert(existing, std::move(texture));
-        output.sources[index] = std::move(source);
+        next.sources[index] = std::move(source);
     }
 
-    absl::flat_hash_set<std::string_view> retained_sources;
-    retained_sources.reserve(output.sources.size());
-    for (const auto& source : output.sources) {
+    for (const auto& source : next.sources) {
         if (!source.empty()) {
             retained_sources.insert(source);
         }
@@ -221,6 +252,94 @@ void build_item_icon_images(uint8_t variant,
             return !retained_sources.contains(texture.source);
         });
     cache.textures.erase(removed, cache.textures.end());
+    output = std::move(next);
+    return true;
+}
+
+bool build_item_icon_images(const server::WorkspaceItemIcons& icons,
+    ItemIconTextureCache& cache, ItemIconBatch& output, std::string& error)
+{
+    error.clear();
+    if (!icons.world || icons.variant >= ObjectItemIconState::variant_count
+        || icons.items.empty() || icons.items.size() > object_list_page_limit
+        || icons.layers.size() > icons.items.size() * ObjectItemIconState::max_layers_per_variant) {
+        error = "Invalid selected Item icon batch size, world or variant";
+        return false;
+    }
+    std::vector<uint8_t> counts;
+    std::vector<ObjectItemIconLayer> layers;
+    counts.reserve(icons.items.size());
+    layers.reserve(icons.layers.size());
+    size_t cursor = 0;
+    for (size_t i = 0; i < icons.items.size(); ++i) {
+        const auto& item = icons.items[i];
+        if (item.item.id == object_invalid || item.item.version == ObjectHandle::max_version
+            || item.item.type != ObjectType::item || item.layers.first != cursor
+            || item.layers.count > ObjectItemIconState::max_layers_per_variant
+            || item.layers.count > icons.layers.size() - cursor) {
+            error = absl::StrCat("Invalid selected Item icon range at index ", i);
+            return false;
+        }
+        counts.push_back(static_cast<uint8_t>(item.layers.count));
+        for (size_t position = cursor; position < cursor + item.layers.count; ++position) {
+            const auto& source = icons.layers[position];
+            if (source.resource.size() > Resref::maximum_size || source.fallback.size() > Resref::maximum_size
+                || source.resource.find('\0') != std::string::npos || source.fallback.find('\0') != std::string::npos) {
+                error = absl::StrCat("Invalid selected Item icon resource at item ", i,
+                    " layer ", position - cursor);
+                return false;
+            }
+            layers.push_back({Resref{source.resource.c_str()}, Resref{source.fallback.c_str()},
+                source.plt_colors, source.part, source.flags});
+        }
+        cursor += item.layers.count;
+    }
+    if (cursor != icons.layers.size()) {
+        error = "Selected Item icon batch contains unreferenced layers";
+        return false;
+    }
+    return build_item_icon_images(counts, layers, cache, output, error);
+}
+
+void build_item_icon_images(uint8_t variant,
+    std::span<const ObjectHandle> items,
+    ItemIconTextureCache& cache,
+    ItemIconBatch& output)
+{
+    if (items.size() > UINT32_MAX) {
+        output = {};
+        output.protocol_valid = false;
+        output.diagnostic = "Item icon batch exceeds the result count range";
+        output.missing_count = UINT32_MAX;
+        return;
+    }
+    if (variant >= ObjectItemIconState::variant_count) {
+        output = {};
+        output.sources.resize(items.size());
+        output.protocol_valid = false;
+        output.diagnostic = "Item icon variant is outside the materialized range";
+        output.missing_count = static_cast<uint32_t>(items.size());
+        return;
+    }
+    std::vector<uint8_t> counts;
+    std::vector<ObjectItemIconLayer> layers;
+    counts.reserve(items.size());
+    for (const auto item : items) {
+        const auto* state = item.type == ObjectType::item
+            ? kernel::objects().components().find_item_icons(item)
+            : nullptr;
+        const auto item_layers = state ? state->variant(variant) : std::span<const ObjectItemIconLayer>{};
+        counts.push_back(static_cast<uint8_t>(item_layers.size()));
+        layers.insert(layers.end(), item_layers.begin(), item_layers.end());
+    }
+    std::string error;
+    if (!build_item_icon_images(counts, layers, cache, output, error)) {
+        output = {};
+        output.sources.resize(items.size());
+        output.protocol_valid = false;
+        output.diagnostic = std::move(error);
+        output.missing_count = static_cast<uint32_t>(items.size());
+    }
 }
 
 } // namespace nw::toolset

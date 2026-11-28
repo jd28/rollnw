@@ -1,5 +1,6 @@
 #include "rml_smalls_bridge.hpp"
 
+#include "creature_sheet_presentation.hpp"
 #include "script_commands.hpp"
 #include "smalls_diagnostics.hpp"
 #include "smalls_rmlui.hpp"
@@ -13,6 +14,7 @@
 #include <nw/smalls/Ast.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/error_context.hpp>
 #include <nw/util/game_install.hpp>
 
 #include <array>
@@ -22,6 +24,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <utility>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -497,6 +500,10 @@ bool RmlSmallsBridge::initialize()
 
     auto& services = nw::kernel::services();
     const uint64_t service_generation = services.generation();
+    if (external_creature_sheet_ && (runtime_generation_ != service_generation || !services.get<nw::smalls::Runtime>())) {
+        external_creature_sheet_ = false;
+        presentation_changed_ = true;
+    }
     if (initialized_ && runtime_generation_ == service_generation
         && services.get<nw::smalls::Runtime>()) {
         return true;
@@ -661,9 +668,52 @@ bool RmlSmallsBridge::ensure_current_runtime()
     return initialize();
 }
 
+bool RmlSmallsBridge::publish_creature_sheet_inspections(std::span<const ObjectInspection> input, std::string& error)
+{
+    ERRARE("[client/sheet] bridge publication count {}", input.size());
+    error.clear();
+    if (input.empty()) { return release_creature_sheet(error); }
+    if (!ensure_current_runtime()) {
+        error = error_with_context("Creature Sheet UI runtime is unavailable");
+        return false;
+    }
+    if (!nw::toolset::publish_creature_sheet_inspections(nw::kernel::runtime(), input, error)) { return false; }
+    external_creature_sheet_ = true;
+    presentation_changed_ = true;
+    const auto previous = smalls_rmlui_host().active_object();
+    smalls_rmlui_host().clear_active_object();
+    active_area_ = nw::ObjectHandle{};
+    if (previous.type != nw::ObjectType::invalid) { refresh_ui_lists(); }
+    return true;
+}
+
+bool RmlSmallsBridge::release_creature_sheet(std::string& error)
+{
+    error.clear();
+    if (!external_creature_sheet_) { return true; }
+    // Cleanup never creates services or publishes into a replacement runtime.
+    auto& services = nw::kernel::services();
+    ERRARE("[client/sheet] release owner generation {} current {}", runtime_generation_, services.generation());
+    if (services.get<nw::smalls::Runtime>() && runtime_generation_ == services.generation()
+        && !nw::toolset::publish_creature_sheet_inspections(nw::kernel::runtime(), {}, error)) { return false; }
+    external_creature_sheet_ = false;
+    presentation_changed_ = true;
+    return true;
+}
+
+bool RmlSmallsBridge::take_presentation_change() noexcept
+{
+    return std::exchange(presentation_changed_, false);
+}
+
 void RmlSmallsBridge::publish_active_object(nw::ObjectHandle object)
 {
     if (!ensure_current_runtime()) {
+        return;
+    }
+    std::string error;
+    if (!release_creature_sheet(error)) {
+        LOG_F(ERROR, "{}", error);
         return;
     }
     const auto previous = smalls_rmlui_host().active_object();
@@ -675,6 +725,8 @@ void RmlSmallsBridge::publish_active_object(nw::ObjectHandle object)
 
 void RmlSmallsBridge::clear_active_object()
 {
+    std::string error;
+    if (!release_creature_sheet(error)) { LOG_F(ERROR, "{}", error); }
     const auto previous = smalls_rmlui_host().active_object();
     smalls_rmlui_host().clear_active_object();
     if (previous.type != nw::ObjectType::invalid) {
@@ -699,6 +751,11 @@ nw::ObjectHandle RmlSmallsBridge::active_object() const noexcept
 void RmlSmallsBridge::publish_active_area(nw::ObjectHandle area)
 {
     if (!ensure_current_runtime()) {
+        return;
+    }
+    std::string error;
+    if (!release_creature_sheet(error)) {
+        LOG_F(ERROR, "{}", error);
         return;
     }
     active_area_ = area;
@@ -747,6 +804,9 @@ SmallsInvocationResult RmlSmallsBridge::invoke(
 SmallsInvocationResult RmlSmallsBridge::call_ui_list_callback(
     std::string_view qualified_function, const UiListEvent& event)
 {
+    // A callback name may have been captured before received rows took over.
+    // Selection remains local, but external keys must never enter native edits.
+    if (ui_v1_host().externally_owned(event.list_id())) { return {true, {}}; }
     if (!ensure_current_runtime()) {
         return {false, "Smalls bridge not initialized"};
     }

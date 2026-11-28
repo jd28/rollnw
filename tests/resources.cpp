@@ -467,52 +467,211 @@ TEST(StaticDirectory, AuthoredJsonKeepsResourceType)
     EXPECT_EQ(data.bytes.string_view(), R"({"$type":"UTC"})");
 }
 
-TEST(ResourceManager, RefreshNativeModulePreservesPrecedenceAndGenerationOnFailure)
+TEST(ResourceManager, RefreshDirectoryModulePreservesPrecedenceFormatAndGenerationOnFailure)
 {
-    const fs::path root{"tmp/refresh_native_module"};
-    fs::remove_all(root);
-    fs::create_directories(root / "module" / "blueprints");
-    fs::create_directories(root / "override");
-    std::ofstream{root / "module" / "module.ifo.json"} << "{}";
-    std::ofstream{root / "module" / "blueprints" / "existing.utc.json"} << "module";
-    std::ofstream{root / "override" / "existing.utc.json"} << "override";
-    StaticDirectory overrides{root / "override"};
+    for (const auto suffix : {""sv, ".json"sv}) {
+        SCOPED_TRACE(suffix);
+        const fs::path root = fs::path{"tmp/refresh_module"} / suffix;
+        fs::remove_all(root);
+        fs::create_directories(root / "module" / "blueprints");
+        fs::create_directories(root / "override");
+        std::ofstream{root / "module" / ("module.ifo" + std::string{suffix})} << "{}";
+        std::ofstream{root / "module" / "blueprints" / "existing.utc.json"} << "module";
+        std::ofstream{root / "override" / "existing.utc.json"} << "override";
+        StaticDirectory overrides{root / "override"};
+        ResourceManager resources{kernel::global_allocator()};
+        ASSERT_TRUE(resources.add_custom_container(&overrides, false));
+        ASSERT_TRUE(resources.load_module(root / "module"));
+        resources.build_registry();
+        const auto format = suffix.empty() ? ModuleResourceFormat::legacy_gff : ModuleResourceFormat::native_json;
+        ASSERT_EQ(resources.module_format(), format);
+        const auto generation = resources.generation();
+        const Resource existing{"existing"sv, ResourceType::utc};
+        const Resource created{"created"sv, ResourceType::utc};
+        EXPECT_EQ(resources.resource_container(existing), &overrides);
+        EXPECT_FALSE(resources.module_can_override(existing));
+        EXPECT_TRUE(resources.module_can_override(created));
+        std::ofstream{root / "module" / "blueprints" / "created.utc.json"} << "created";
+        EXPECT_FALSE(resources.contains(created));
+
+        String error;
+        ASSERT_TRUE(resources.refresh_module_resources(error)) << error;
+        EXPECT_GT(resources.generation(), generation);
+        EXPECT_EQ(resources.module_format(), format);
+        EXPECT_TRUE(resources.is_frozen());
+        EXPECT_EQ(resources.demand(existing).bytes.string_view(), "override");
+        EXPECT_EQ(resources.resource_container(existing), &overrides);
+        EXPECT_EQ(resources.demand(created).bytes.string_view(), "created");
+        EXPECT_EQ(resources.resource_container(created), resources.module_container());
+
+        const auto published = resources.generation();
+        const auto* module = resources.module_container();
+        fs::rename(root / "module", root / "moved");
+        EXPECT_FALSE(resources.refresh_module_resources(error));
+        EXPECT_FALSE(error.empty());
+        EXPECT_EQ(resources.generation(), published);
+        EXPECT_EQ(resources.module_container(), module);
+        EXPECT_EQ(resources.demand(existing).bytes.string_view(), "override");
+        fs::rename(root / "moved", root / "module");
+        EXPECT_EQ(resources.demand(created).bytes.string_view(), "created");
+    }
+}
+
+TEST(ResourceManager, RefreshRejectsArchivesWithoutChangingRegistry)
+{
     ResourceManager resources{kernel::global_allocator()};
-    ASSERT_TRUE(resources.add_custom_container(&overrides, false));
-    ASSERT_TRUE(resources.load_module(root / "module"));
+    ASSERT_TRUE(resources.load_module("test_data/user/modules/DockerDemo.mod"));
     resources.build_registry();
     const auto generation = resources.generation();
-    const Resource existing{"existing"sv, ResourceType::utc};
-    const Resource created{"created"sv, ResourceType::utc};
-    EXPECT_EQ(resources.resource_container(existing), &overrides);
-    EXPECT_FALSE(resources.module_can_override(existing));
-    EXPECT_TRUE(resources.module_can_override(created));
-    std::ofstream{root / "module" / "blueprints" / "created.utc.json"} << "created";
-    EXPECT_FALSE(resources.contains(created));
-
-    String error;
-    ASSERT_TRUE(resources.refresh_module_resources(error)) << error;
-    EXPECT_GT(resources.generation(), generation);
-    EXPECT_TRUE(resources.is_frozen());
-    EXPECT_EQ(resources.demand(existing).bytes.string_view(), "override");
-    EXPECT_EQ(resources.resource_container(existing), &overrides);
-    EXPECT_EQ(resources.demand(created).bytes.string_view(), "created");
-    EXPECT_EQ(resources.resource_container(created), resources.module_container());
-
-    const auto published = resources.generation();
     const auto* module = resources.module_container();
-    fs::rename(root / "module", root / "moved");
+    const Resource key{"module"sv, ResourceType::ifo};
+    const auto bytes = resources.demand(key);
+    ASSERT_GT(bytes.bytes.size(), 0u);
+    String error;
     EXPECT_FALSE(resources.refresh_module_resources(error));
-    EXPECT_FALSE(error.empty());
-    EXPECT_EQ(resources.generation(), published);
+    EXPECT_NE(error.find("directory-backed"), error.npos);
     EXPECT_EQ(resources.module_container(), module);
-    EXPECT_EQ(resources.demand(existing).bytes.string_view(), "override");
-    fs::rename(root / "moved", root / "module");
-    EXPECT_EQ(resources.demand(created).bytes.string_view(), "created");
+    EXPECT_EQ(resources.module_format(), ModuleResourceFormat::legacy_gff);
+    EXPECT_EQ(resources.generation(), generation);
+    EXPECT_EQ(resources.demand(key).bytes.string_view(), bytes.bytes.string_view());
 }
 
 // == StaticErf ===============================================================
 // ============================================================================
+
+TEST(ResourceReads, CeilingsAndAtomicBatchesUseAllExistingContainers)
+{
+    const fs::path root = "tmp/bounded_resource_reads";
+    fs::remove_all(root);
+    fs::create_directories(root / "directory");
+    std::ofstream{root / "directory" / "bounded.txt"} << "directory bytes";
+    write_key_and_bif_with_wrapped_resource(root / "key");
+    {
+        std::fstream bif{root / "key/bad.bif", std::ios::in | std::ios::out | std::ios::binary};
+        const TestBifElement row{0, sizeof(TestBifHeader) + sizeof(TestBifElement), 16, static_cast<uint32_t>(ResourceType::txt)};
+        bif.seekp(sizeof(TestBifHeader));
+        bif.write(reinterpret_cast<const char*>(&row), sizeof(row));
+        bif.write("0123456789abcdef", 16);
+        ASSERT_TRUE(bif);
+    }
+    StaticDirectory directory{root / "directory"};
+    StaticErf erf{"test_data/user/modules/DockerDemo.mod"};
+    StaticZip zip{"test_data/user/modules/module_as_zip.zip"};
+    StaticKey key{root / "key/data/wrapped.key"};
+    for (auto* container : std::array<Container*, 4>{&directory, &erf, &zip, &key}) {
+        SCOPED_TRACE(container->name());
+        ASSERT_TRUE(container->valid());
+        const ContainerKey* selected = nullptr;
+        Resource resource;
+        container->visit([&](Resource name, const ContainerKey* entry) {
+            if (!selected) {
+                selected = entry;
+                resource = name;
+            }
+        });
+        ASSERT_NE(selected, nullptr);
+        const auto expected = container->demand(selected);
+        ASSERT_GT(expected.bytes.size(), 0u);
+        EXPECT_EQ(container->demand(selected, expected.bytes.size()), expected);
+        EXPECT_THROW(container->demand(selected, expected.bytes.size() - 1), std::runtime_error);
+        EXPECT_THROW(container->demand(selected, 0), std::runtime_error);
+
+        ResourceManager resources{kernel::global_allocator()};
+        ASSERT_TRUE(resources.add_custom_container(container, false));
+        resources.build_registry();
+        const auto generation = resources.generation();
+        const std::array<Resource, 2> requests{resource, resource};
+        std::array<ResourceData, 2> output;
+        std::string error;
+        ASSERT_TRUE(resources.read_resources(requests, 2 * expected.bytes.size(), output, error)) << error;
+        EXPECT_EQ(output[0], expected);
+        EXPECT_EQ(output[1], expected);
+        output[0].bytes.push_back(42);
+        const auto saved = output[0].copy();
+        EXPECT_FALSE(resources.read_resources(requests, 2 * expected.bytes.size() - 1, output, error));
+        EXPECT_NE(error.find(resource.resref.view()), error.npos) << error;
+        EXPECT_NE(error.find("byte budget"), error.npos) << error;
+        EXPECT_EQ(output[0], saved);
+        EXPECT_EQ(output[1], expected);
+        EXPECT_FALSE(resources.read_resources(requests, 0, output, error));
+        EXPECT_FALSE(resources.read_resources(requests, SIZE_MAX, {}, error));
+        EXPECT_TRUE(resources.read_resources({}, 0, {}, error));
+        EXPECT_EQ(resources.generation(), generation);
+    }
+    const ContainerKey* bif_key = nullptr;
+    key.visit([&](Resource, const ContainerKey* entry) { bif_key = entry; });
+    ASSERT_NE(bif_key, nullptr);
+    fs::resize_file(root / "key/bad.bif", 0);
+    EXPECT_EQ(key.demand(bif_key, 16).bytes.size(), 0u);
+}
+
+TEST(ResourceReads, FailedWinnersDoNotFallThroughToParentResources)
+{
+    const fs::path root = "tmp/bounded_resource_precedence";
+    fs::remove_all(root);
+    fs::create_directories(root / "parent");
+    fs::create_directories(root / "child");
+    std::ofstream{root / "parent" / "same.txt"} << "parent";
+    std::ofstream{root / "parent" / "only_parent.txt"} << "fallback";
+    std::ofstream{root / "child" / "same.txt"} << "winner";
+    StaticDirectory parent_dir{root / "parent"}, child_dir{root / "child"};
+    ResourceManager parent{kernel::global_allocator()};
+    ASSERT_TRUE(parent.add_custom_container(&parent_dir, false));
+    parent.build_registry();
+    ResourceManager child{kernel::global_allocator(), &parent};
+    ASSERT_TRUE(child.add_custom_container(&child_dir, false));
+    child.build_registry();
+    const std::array requests{Resource{"only_parent"sv, ResourceType::txt}, Resource{"same"sv, ResourceType::txt}};
+    std::array<ResourceData, 2> output;
+    std::string error;
+    ASSERT_TRUE(child.read_resources(requests, 14, output, error)) << error;
+    EXPECT_EQ(output[0].bytes.string_view(), "fallback");
+    EXPECT_EQ(output[1].bytes.string_view(), "winner");
+    std::ofstream{root / "child" / "same.txt"} << "winner grew past budget";
+    EXPECT_FALSE(child.read_resources(requests, 14, output, error));
+    EXPECT_EQ(output[1].bytes.string_view(), "winner");
+    std::ofstream{root / "child" / "same.txt", std::ios::trunc};
+    EXPECT_FALSE(child.read_resources(requests, 14, output, error));
+    EXPECT_EQ(output[0].bytes.string_view(), "fallback");
+    EXPECT_EQ(output[1].bytes.string_view(), "winner");
+    fs::remove(root / "child" / "same.txt");
+    EXPECT_FALSE(child.read_resources(requests, 14, output, error));
+    const std::array missing{Resource{"absent"sv, ResourceType::txt}, Resource{}};
+    EXPECT_FALSE(child.read_resources(missing, 100, output, error));
+    const std::array invalid{Resource{}, requests[1]};
+    EXPECT_FALSE(child.read_resources(invalid, 100, output, error));
+    EXPECT_NE(error.find("Invalid resource read key"), error.npos) << error;
+    EXPECT_EQ(output[1].bytes.string_view(), "winner");
+}
+
+TEST(ResourceReads, TruncatedArchivesNeverPublishPaddedResources)
+{
+    const fs::path root = "tmp/bounded_truncated_archives";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    fs::copy_file("test_data/user/modules/DockerDemo.mod", root / "module.mod");
+    StaticErf erf{root / "module.mod"};
+    const ContainerKey* selected = nullptr;
+    erf.visit([&](Resource, const ContainerKey* entry) { if (!selected) { selected = entry; } });
+    ASSERT_NE(selected, nullptr);
+    const auto original = erf.demand(selected);
+    ASSERT_GT(original.bytes.size(), 0u);
+    fs::resize_file(root / "module.mod", 0);
+    EXPECT_EQ(erf.demand(selected, original.bytes.size()).bytes.size(), 0u);
+
+    StaticZip zip{"test_data/user/modules/module_as_zip.zip"};
+    selected = nullptr;
+    zip.visit([&](Resource, const ContainerKey* entry) { if (!selected) { selected = entry; } });
+    ASSERT_NE(selected, nullptr);
+    auto* entry = const_cast<detail::StaticZipKey*>(static_cast<const detail::StaticZipKey*>(selected));
+    const auto size = entry->size;
+    ASSERT_GT(size, 1u);
+    ++entry->size; // Simulate cached archive metadata disagreeing with the entry.
+    EXPECT_EQ(zip.demand(selected, entry->size).bytes.size(), 0u);
+    entry->size = size - 1;
+    EXPECT_EQ(zip.demand(selected, entry->size).bytes.size(), 0u);
+    entry->size = size;
+}
 
 TEST(StaticErf, Construction)
 {
@@ -956,6 +1115,57 @@ TEST(KernelResources, ModuleHakPrecedenceFeedsResolvedResourceRegistry)
     auto data = resources.demand({"appearance"sv, nw::ResourceType::twoda});
     ASSERT_GT(data.bytes.size(), 0);
     EXPECT_EQ(data.bytes.string_view(), "hak appearance\n");
+    const std::array keys{Resource{"appearance"sv, ResourceType::twoda}};
+    std::array<ResourceData, 1> bounded;
+    std::string error;
+    ASSERT_TRUE(resources.read_resources(keys, data.bytes.size(), bounded, error)) << error;
+    EXPECT_EQ(bounded[0], data);
+}
+
+TEST(KernelResources, WinningLayersMatchReadsIncludingParentsAndMissingKeys)
+{
+    const fs::path root = "tmp/resman_winning_layers";
+    fs::remove_all(root);
+    for (const auto* name : {"base", "module", "hak/fixture", "override", "custom"}) {
+        fs::create_directories(root / name);
+    }
+    std::ofstream{root / "module/module.ifo.json"} << "{}";
+    std::ofstream{root / "base/base.txt"} << "base";
+    std::ofstream{root / "module/module.txt"} << "module";
+    std::ofstream{root / "hak/fixture/hak.txt"} << "hak";
+    std::ofstream{root / "override/override.txt"} << "override";
+    std::ofstream{root / "custom/custom.txt"} << "custom";
+    for (const auto* name : {"base", "module", "hak/fixture", "override", "custom"}) {
+        std::ofstream{root / name / "winner.txt"} << name;
+    }
+    ResourceManager parent{nwk::global_allocator()};
+    StaticDirectory custom{root / "custom"};
+    ASSERT_TRUE(parent.add_base_container(root, "base"));
+    ASSERT_TRUE(parent.load_module(root / "module"));
+    ASSERT_EQ(parent.load_module_haks({"fixture"}, {root / "hak"}), 1u);
+    ASSERT_TRUE(parent.add_override_container(root, "override"));
+    ASSERT_TRUE(parent.add_custom_container(&custom, false));
+    parent.build_registry();
+    ResourceManager child{nwk::global_allocator(), &parent};
+    child.build_registry();
+    const std::array keys{Resource{"base"sv, ResourceType::txt}, Resource{"module"sv, ResourceType::txt},
+        Resource{"hak"sv, ResourceType::txt}, Resource{"override"sv, ResourceType::txt},
+        Resource{"custom"sv, ResourceType::txt}, Resource{"winner"sv, ResourceType::txt},
+        Resource{"missing"sv, ResourceType::txt}, Resource{}, Resource{"winner"sv, ResourceType::txt}};
+    const std::array expected{ResourceLayer::base, ResourceLayer::module, ResourceLayer::module_dependency,
+        ResourceLayer::override, ResourceLayer::custom, ResourceLayer::custom, ResourceLayer::unknown,
+        ResourceLayer::unknown, ResourceLayer::custom};
+    std::array<ResourceLayer, keys.size()> layers{};
+    ASSERT_TRUE(child.resource_layers(keys, layers));
+    EXPECT_EQ(layers, expected);
+    EXPECT_FALSE(child.resource_layers(keys, std::span{layers}.first(1)));
+    EXPECT_EQ(layers, expected);
+    EXPECT_TRUE(child.resource_layers({}, {}));
+    const std::array read_keys{keys[5]};
+    std::array<ResourceData, 1> bytes;
+    std::string error;
+    ASSERT_TRUE(child.read_resources(read_keys, 100, bytes, error)) << error;
+    EXPECT_EQ(bytes[0].bytes.string_view(), "custom");
 }
 
 TEST(KernelResources, BaseTwoDARegistryBypassesModuleOverrides)

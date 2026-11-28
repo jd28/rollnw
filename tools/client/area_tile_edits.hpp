@@ -12,6 +12,8 @@
 
 namespace nw::toolset {
 
+struct AreaTileGridSource;
+
 struct AreaTileEditRow {
     uint32_t tile_index = 0;
     AreaTile before;
@@ -55,6 +57,15 @@ uint32_t write_area_tile_edits(const AreaTileEditBatch& batch,
 // sorted and unique. Invalid input clears output and writes no live rows.
 [[nodiscard]] ObjectEditApplyResult build_area_tile_light_edits(
     ObjectHandle area,
+    std::span<const uint32_t> tile_indices,
+    AreaTileLightSlot slot,
+    uint8_t value,
+    AreaTileEditBatch& output);
+
+// Received grids are borrowed for this call; no native Area lookup or write.
+// The caller submits these comparisons through authoritative admission.
+[[nodiscard]] ObjectEditApplyResult build_area_tile_light_edits(
+    const AreaTileGridSource& area,
     std::span<const uint32_t> tile_indices,
     AreaTileLightSlot slot,
     uint8_t value,

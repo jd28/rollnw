@@ -105,8 +105,9 @@ struct HomeWorkspaceClick {
     std::string area_resref;
     RecentProjectEntry project;
 };
-// Matched malformed keys return a none action. Recent filesystem errors refresh
-// before SDK release as before; no DOM or source-row borrow survives return.
+// Capture before SDK release; only a control in the pressed ancestry may act.
+// Matched unpressed controls/malformed keys return none. Recent filesystem errors
+// refresh before release; no DOM or source-row borrow survives return.
 std::optional<HomeWorkspaceClick> capture_home_workspace_click(Rml::Element* hit,
     BrowserViewState& state, const ToolsetBackend& backend);
 // Consume once after release; changed generation/order/semantic identity rejects.
@@ -122,6 +123,14 @@ void refresh_browser_view(Rml::ElementDocument* doc, BrowserViewState& state,
 [[nodiscard]] bool update_visible_project_tree_label(BrowserViewState& state,
     std::string_view relative_path, std::string_view label);
 void refresh_home_area_catalog(BrowserViewState& state, const ToolsetBackend& backend, bool force);
+// Cache map results by resref, updating only image containers in the viewport.
+// Empty paths mark failure; empty/unknown resrefs and invalid DOM indices are
+// ignored. Offscreen results wait until visible. All borrows end with the call.
+void update_home_area_maps(Rml::ElementDocument* doc, BrowserViewState& state,
+    std::span<const AreaMapUpdate> maps);
+// Borrow the actually visible cards from the rendered window, excluding overscan.
+// The span expires when home_areas changes; missing/empty viewport returns empty.
+std::span<const LoadedAreaEntry> visible_home_areas(Rml::ElementDocument* doc, const BrowserViewState& state);
 [[nodiscard]] std::string rml_file_source(
     const std::filesystem::path& path);
 // The save result owns the path batch for the duration of this synchronous

@@ -5,6 +5,7 @@
 
 #include <nw/formats/Dialog.hpp>
 #include <nw/formats/Faction.hpp>
+#include <nw/formats/Palette.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/objects/Area.hpp>
@@ -27,6 +28,7 @@
 #include <nw/resources/StaticErf.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/serialization/Gff.hpp>
+#include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <nlohmann/json.hpp>
@@ -34,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <exception>
 #include <fstream>
@@ -53,7 +56,6 @@ constexpr std::string_view kManifestName = "rollnw.json";
 constexpr std::string_view kProjectFormat = "rollnw.module";
 constexpr std::string_view kSharedRoot = "shared";
 constexpr std::string_view kJsonModulePath = "shared/module.ifo.json";
-constexpr std::string_view kLegacyModulePath = "shared/module.ifo";
 constexpr std::string_view kProjectTreeLabelCachePath = ".rollnw/cache/project_tree_labels.json";
 constexpr int kProjectVersion = 1;
 
@@ -174,10 +176,15 @@ bool write_manifest(const fs::path& project_dir, const nlohmann::json& manifest,
 {
     std::ofstream output{manifest_path(project_dir)};
     if (!output) {
-        error = "Failed to write " + manifest_path(project_dir).string();
+        error = "Failed to write " + nw::path_to_string(manifest_path(project_dir));
         return false;
     }
     output << manifest.dump(2) << '\n';
+    output.close();
+    if (!output) {
+        error = "Failed to write " + nw::path_to_string(manifest_path(project_dir));
+        return false;
+    }
     return true;
 }
 
@@ -237,15 +244,11 @@ bool can_write_json_resource(const nw::Resource& resource)
     case nw::ResourceType::utw:
     case nw::ResourceType::dlg:
     case nw::ResourceType::fac:
+    case nw::ResourceType::itp:
         return true;
     default:
         return false;
     }
-}
-
-bool writes_json_resource(const nw::Resource& resource, const ProjectImportOptions& options)
-{
-    return options.format == ProjectImportFormat::json && can_write_json_resource(resource);
 }
 
 bool is_area_resource(nw::ResourceType::type type)
@@ -315,9 +318,9 @@ std::string sanitize_project_label(std::string_view text)
     return out.substr(first, last - first);
 }
 
-fs::path resource_filename(const nw::Resource& resource, const ProjectImportOptions& options)
+fs::path resource_filename(const nw::Resource& resource)
 {
-    if (writes_json_resource(resource, options)) {
+    if (can_write_json_resource(resource)) {
         return fs::path{resource.filename() + ".json"};
     }
     return fs::path{resource.filename()};
@@ -349,9 +352,9 @@ fs::path blueprint_directory(nw::ResourceType::type type)
     }
 }
 
-fs::path project_relative_path(const nw::Resource& resource, const ProjectImportOptions& options)
+fs::path project_relative_path(const nw::Resource& resource)
 {
-    const fs::path filename = resource_filename(resource, options);
+    const fs::path filename = resource_filename(resource);
     if (resource.type == nw::ResourceType::ifo && resource.resref.view() == "module") {
         return fs::path{kSharedRoot} / filename;
     }
@@ -383,17 +386,22 @@ bool write_json(const fs::path& target, const nlohmann::json& json, std::string&
 {
     std::ofstream output{target};
     if (!output) {
-        error = "Failed to write resource " + target.string();
+        error = "Failed to write resource " + nw::path_to_string(target);
         return false;
     }
     output << json.dump(2) << '\n';
+    output.close();
+    if (!output) {
+        error = "Failed to write resource " + nw::path_to_string(target);
+        return false;
+    }
     return true;
 }
 
-bool write_legacy_resource(const fs::path& target, const nw::ResourceData& data, std::string& error)
+bool write_asset_resource(const fs::path& target, const nw::ResourceData& data, std::string& error)
 {
     if (!data.bytes.write_to(target)) {
-        error = "Failed to write resource " + target.string();
+        error = "Failed to write resource " + nw::path_to_string(target);
         return false;
     }
     return true;
@@ -489,6 +497,22 @@ bool write_faction_json_resource(const fs::path& target, nw::ResourceData data, 
     return write_json(target, faction.to_json(), error);
 }
 
+bool write_palette_json_resource(const fs::path& target, nw::ResourceData data, std::string& error)
+{
+    const auto resource_name = data.name.filename();
+    nw::Gff gff{std::move(data)};
+    if (!gff.valid()) {
+        error = "Failed to read palette " + resource_name + ": " + gff.error();
+        return false;
+    }
+    nw::Palette palette{gff};
+    if (!palette.valid()) {
+        error = "Failed to convert palette " + resource_name;
+        return false;
+    }
+    return write_json(target, palette.to_json(), error);
+}
+
 bool write_json_resource(const fs::path& target, nw::ResourceData data, std::string& error)
 {
     switch (data.name.type) {
@@ -516,6 +540,8 @@ bool write_json_resource(const fs::path& target, nw::ResourceData data, std::str
         return write_dialog_json_resource(target, std::move(data), error);
     case nw::ResourceType::fac:
         return write_faction_json_resource(target, std::move(data), error);
+    case nw::ResourceType::itp:
+        return write_palette_json_resource(target, std::move(data), error);
     default:
         error = "No JSON writer for resource " + data.name.filename();
         return false;
@@ -524,18 +550,17 @@ bool write_json_resource(const fs::path& target, nw::ResourceData data, std::str
 
 bool write_resource(const fs::path& project_dir,
     nw::ResourceData data,
-    const ProjectImportOptions& options,
     std::string& error)
 {
-    const fs::path target = project_dir / project_relative_path(data.name, options);
+    const fs::path target = project_dir / project_relative_path(data.name);
     if (!ensure_directory(target.parent_path(), error)) {
         return false;
     }
 
-    if (writes_json_resource(data.name, options)) {
+    if (can_write_json_resource(data.name)) {
         return write_json_resource(target, std::move(data), error);
     }
-    return write_legacy_resource(target, data, error);
+    return write_asset_resource(target, data, error);
 }
 
 struct LegacyAreaResourceGroup {
@@ -631,15 +656,6 @@ bool write_json_areas(const fs::path& project_dir,
             map_result.failed, map_result.first_error);
     }
 
-    for (const auto& resource : resources) {
-        std::error_code ec;
-        const fs::path legacy_target = area_dir / resource.filename();
-        fs::remove(legacy_target, ec);
-        if (ec) {
-            error = "Failed to remove legacy area resource " + legacy_target.string() + ": " + ec.message();
-            return false;
-        }
-    }
     return true;
 }
 
@@ -1073,25 +1089,6 @@ ProjectTreeNode make_project_tree_node(const fs::path& project_dir,
     return node;
 }
 
-void sort_project_tree_children(std::vector<ProjectTreeNode>& children)
-{
-    std::sort(children.begin(), children.end(), [](const ProjectTreeNode& lhs, const ProjectTreeNode& rhs) {
-        const bool lhs_dir = lhs.is_directory();
-        const bool rhs_dir = rhs.is_directory();
-        if (lhs_dir != rhs_dir) {
-            return lhs_dir;
-        }
-
-        const auto lhs_label = to_lower_ascii(lhs.label);
-        const auto rhs_label = to_lower_ascii(rhs.label);
-        if (lhs_label != rhs_label) {
-            return lhs_label < rhs_label;
-        }
-
-        return to_lower_ascii(lhs.relative_path.generic_string()) < to_lower_ascii(rhs.relative_path.generic_string());
-    });
-}
-
 bool scan_project_tree_directory(const fs::path& project_dir,
     const fs::path& directory,
     const fs::path& relative_directory,
@@ -1187,7 +1184,6 @@ bool scan_project_tree_directory(const fs::path& project_dir,
         ++node_count;
     }
 
-    sort_project_tree_children(parent.children);
     return true;
 }
 
@@ -1276,6 +1272,21 @@ ProjectModuleSummary load_legacy_module_summary(const fs::path& module_path)
 
 } // namespace
 
+std::optional<uint16_t> loopback_server_port(std::string_view endpoint)
+{
+    if (endpoint.starts_with("127.0.0.1:")) {
+        endpoint.remove_prefix(10);
+    } else if (endpoint.starts_with("localhost:")) {
+        endpoint.remove_prefix(10);
+    } else {
+        return std::nullopt;
+    }
+    uint16_t port = 0;
+    const auto [end, error] = std::from_chars(endpoint.data(), endpoint.data() + endpoint.size(), port);
+    if (error != std::errc{} || end != endpoint.data() + endpoint.size() || !port) { return std::nullopt; }
+    return port;
+}
+
 void load_recent_project_preferences(const nlohmann::json& prefs, std::vector<RecentProjectEntry>& recent_projects)
 {
     recent_projects.clear();
@@ -1299,8 +1310,22 @@ void load_recent_project_preferences(const nlohmann::json& prefs, std::vector<Re
             continue;
         }
 
+        auto kind = RecentProjectKind::project;
+        if (const auto type = item.find("kind"); type != item.end()) {
+            if (*type == "server") {
+                kind = RecentProjectKind::server;
+            } else if (*type != "project") {
+                continue;
+            }
+        }
         std::string path = path_it->get<std::string>();
-        if (path.empty() || path.find('\0') != std::string::npos || !seen_paths.insert(path).second) {
+        if (kind == RecentProjectKind::server) {
+            const auto port = loopback_server_port(path);
+            if (!port) { continue; }
+            path = "127.0.0.1:" + std::to_string(*port);
+        }
+        const auto key = std::to_string(static_cast<int>(kind)) + ":" + path;
+        if (path.empty() || path.find('\0') != std::string::npos || !seen_paths.insert(key).second) {
             continue;
         }
 
@@ -1309,10 +1334,10 @@ void load_recent_project_preferences(const nlohmann::json& prefs, std::vector<Re
             name = name_it->get<std::string>();
         }
         if (name.empty()) {
-            name = nw::toolset::project_display_name(path);
+            name = kind == RecentProjectKind::server ? path : nw::toolset::project_display_name(path);
         }
 
-        recent_projects.push_back({std::move(name), std::move(path)});
+        recent_projects.push_back({std::move(name), std::move(path), {}, kind});
         if (recent_projects.size() >= kMaxRecentProjects) {
             break;
         }
@@ -1335,6 +1360,7 @@ void write_recent_project_preferences(nlohmann::json& prefs, std::span<const Rec
             {"name", project.name},
             {"path", project.path},
         });
+        if (project.kind == RecentProjectKind::server) { recent.back()["kind"] = "server"; }
     }
     projects["recent"] = std::move(recent);
 }
@@ -1343,6 +1369,10 @@ void refresh_recent_projects(std::span<RecentProjectEntry> projects)
 {
     for (auto& project : projects) {
         project.error.clear();
+        if (project.kind == RecentProjectKind::server) {
+            if (!loopback_server_port(project.path)) { project.error = "Invalid local server address"; }
+            continue;
+        }
         if (project.path.empty() || project.path.find('\0') != std::string::npos) {
             project.error = "Project path is empty or invalid";
             continue;
@@ -1353,6 +1383,8 @@ void refresh_recent_projects(std::span<RecentProjectEntry> projects)
             project.error = "Project folder not found";
         } else if (ec) {
             project.error = "Cannot access project folder: " + ec.message();
+        } else if (fs::is_regular_file(status) && fs::path{project.path}.extension() == ".mod") {
+            continue;
         } else if (!fs::is_directory(status)) {
             project.error = "Project path is not a folder";
         } else {
@@ -1490,6 +1522,28 @@ std::string project_resource_display_name(const fs::path& project_dir, const fs:
     return label;
 }
 
+void sort_project_tree_children(std::span<ProjectTreeNode> children)
+{
+    std::sort(children.begin(), children.end(), [](const ProjectTreeNode& lhs, const ProjectTreeNode& rhs) {
+        const bool lhs_dir = lhs.is_directory();
+        const bool rhs_dir = rhs.is_directory();
+        if (lhs_dir != rhs_dir) {
+            return lhs_dir;
+        }
+
+        const auto lhs_label = to_lower_ascii(lhs.label);
+        const auto rhs_label = to_lower_ascii(rhs.label);
+        if (lhs_label != rhs_label) {
+            return lhs_label < rhs_label;
+        }
+
+        return to_lower_ascii(lhs.relative_path.generic_string()) < to_lower_ascii(rhs.relative_path.generic_string());
+    });
+    for (auto& child : children) {
+        sort_project_tree_children(child.children);
+    }
+}
+
 ProjectTreeResult load_project_tree(const fs::path& project_dir, std::string_view query)
 {
     ProjectTreeResult result;
@@ -1515,6 +1569,7 @@ ProjectTreeResult load_project_tree(const fs::path& project_dir, std::string_vie
         return result;
     }
 
+    sort_project_tree_children(result.root.children);
     prune_project_label_cache(label_cache);
     write_project_label_cache(project_dir, label_cache);
 
@@ -1626,52 +1681,42 @@ ProjectResult save_project_preview_test_actor(
 
 ProjectResult initialize_project(const fs::path& project_dir, std::string module_name)
 {
-    return initialize_project_with_module_path(project_dir, std::move(module_name), kLegacyModulePath);
+    return initialize_project_with_module_path(project_dir, std::move(module_name), kJsonModulePath);
 }
 
 ProjectResult import_module_project(const fs::path& module_path,
-    const fs::path& project_dir,
-    const ProjectImportOptions& options)
+    const fs::path& project_dir)
 {
     ensure_resource_name_services();
 
     std::error_code ec;
     if (!fs::is_regular_file(module_path, ec)) {
-        return failure("Module file does not exist: " + module_path.string());
+        return failure("Module file does not exist: " + std::string{nw::path_to_string(module_path)});
     }
 
-    nw::Container* source_container = nullptr;
-    nw::Erf legacy_module;
-    if (options.format == ProjectImportFormat::json) {
-        auto* source_module = nw::kernel::load_module(module_path, false);
-        if (!source_module) {
-            return failure("Failed to open NWN module for JSON import: " + module_path.string());
-        }
+    auto* source_module = nw::kernel::load_module(module_path, false);
+    if (!source_module) {
+        return failure("Failed to open NWN module for JSON import: " + std::string{nw::path_to_string(module_path)});
+    }
 
-        auto& resman = nw::kernel::resman();
-        source_container = resman.module_container();
-        const auto* source_erf = dynamic_cast<const nw::StaticErf*>(source_container);
-        if (!source_erf || source_erf->type != nw::ErfType::mod
-            || resman.module_format() != nw::ModuleResourceFormat::legacy_gff) {
-            return failure("JSON import source is not the opened legacy module container: " + module_path.string());
-        }
-        if (resman.module_hak_count() != source_module->haks.size()) {
-            return failure("Failed to open all module haks for JSON import: loaded "
-                + std::to_string(resman.module_hak_count()) + " of "
-                + std::to_string(source_module->haks.size()));
-        }
-    } else {
-        legacy_module = nw::Erf{module_path};
-        if (!legacy_module.valid() || legacy_module.type != nw::ErfType::mod) {
-            return failure("Failed to read NWN module: " + module_path.string());
-        }
+    auto& resman = nw::kernel::resman();
+    auto* source_container = resman.module_container();
+    const auto* source_erf = dynamic_cast<const nw::StaticErf*>(source_container);
+    if (!source_erf || source_erf->type != nw::ErfType::mod
+        || resman.module_format() != nw::ModuleResourceFormat::legacy_gff) {
+        return failure("JSON import source is not the opened legacy module container: " + std::string{nw::path_to_string(module_path)});
+    }
+    if (resman.module_hak_count() != source_module->haks.size()) {
+        return failure("Failed to open all module haks for JSON import: loaded "
+            + std::to_string(resman.module_hak_count()) + " of "
+            + std::to_string(source_module->haks.size()));
     }
 
     bool initialized = false;
     if (!is_project_directory(project_dir)) {
         const auto init = initialize_project_with_module_path(project_dir,
-            module_path.stem().string(),
-            options.format == ProjectImportFormat::json ? kJsonModulePath : kLegacyModulePath);
+            std::string{nw::path_to_string(module_path.stem())},
+            kJsonModulePath);
         if (!init.ok) {
             return init;
         }
@@ -1694,10 +1739,9 @@ ProjectResult import_module_project(const fs::path& module_path,
             return;
         }
 
-        if (options.format == ProjectImportFormat::json
-            && (resource.type == nw::ResourceType::are
-                || resource.type == nw::ResourceType::git
-                || resource.type == nw::ResourceType::gic)) {
+        if (resource.type == nw::ResourceType::are
+            || resource.type == nw::ResourceType::git
+            || resource.type == nw::ResourceType::gic) {
             legacy_area_resources.push_back(resource);
             ++result.resource_count;
             return;
@@ -1706,7 +1750,7 @@ ProjectResult import_module_project(const fs::path& module_path,
         try {
             auto data = demand();
             data.name = resource;
-            if (!write_resource(project_dir, std::move(data), options, error)) {
+            if (!write_resource(project_dir, std::move(data), error)) {
                 result.ok = false;
                 result.message = error;
                 return;
@@ -1720,26 +1764,28 @@ ProjectResult import_module_project(const fs::path& module_path,
         ++result.resource_count;
     };
 
-    if (source_container) {
-        source_container->visit([&](const nw::Resource& resource, const nw::ContainerKey* key) {
-            import_resource(resource, [&] { return source_container->demand(key); });
-        });
-    } else {
-        legacy_module.visit([&](const nw::Resource& resource) {
-            import_resource(resource, [&] { return legacy_module.demand(resource); });
-        });
-    }
+    source_container->visit([&](const nw::Resource& resource, const nw::ContainerKey* key) {
+        import_resource(resource, [&] { return source_container->demand(key); });
+    });
 
-    if (result.ok && options.format == ProjectImportFormat::json
-        && !write_json_areas(project_dir, std::move(legacy_area_resources), result, error)) {
+    if (result.ok && !write_json_areas(project_dir, std::move(legacy_area_resources), result, error)) {
         result.ok = false;
         result.message = std::move(error);
     }
 
     if (result.ok) {
+        auto manifest = load_manifest_json(project_dir);
+        manifest["module"] = kJsonModulePath;
+        if (!write_manifest(project_dir, manifest, error)) {
+            result.ok = false;
+            result.message = std::move(error);
+        }
+    }
+
+    if (result.ok) {
         result.message = "Imported " + std::to_string(result.resource_count)
             + " resources and " + std::to_string(result.area_map_count)
-            + " area maps into " + project_dir.string();
+            + " area maps into " + std::string{nw::path_to_string(project_dir)};
         if (result.area_map_degraded_count > 0) {
             result.message += " (" + std::to_string(result.area_map_degraded_count)
                 + " area maps contain missing-tile markers)";

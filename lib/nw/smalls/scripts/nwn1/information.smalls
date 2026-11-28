@@ -1,0 +1,112 @@
+import core.array as A;
+import core.inspection as I;
+import core.replication as R;
+from core.inspection import { Row, View };
+from nwn1.propsets import { CreatureHealth };
+import nwn1.creature as CreatureRules;
+import nwn1.hitpoints as Hitpoints;
+import nwn1.item as ItemPolicy;
+import nwn1.inspection as Details;
+
+fn health(creature: Creature, client: int): View {
+    var state = get_propset!(CreatureHealth)(creature);
+    var rows: array!(Row) = {
+        Row {group = "Health", label = "Hit Points",
+            value = f"{Hitpoints.get_current_hitpoints(creature)} / {Hitpoints.get_max_hitpoints(creature)}"},
+        Row {group = "Health", label = "Temporary Hit Points", value = f"{state.hp_temp}"},
+    };
+    if (client == R.toolset) {
+        A.push(rows, Row {group = "Authored", label = "Hit Points", value = f"{state.hp}"});
+        A.push(rows, Row {group = "Authored", label = "Base Hit Points", value = f"{state.hp_base_for_max}"});
+    }
+    return View {rows = rows};
+}
+
+fn progression(creature: Creature): View {
+    var state = CreatureRules.get_class_state(creature);
+    var ids: array!(int) = {};
+    for (var row in state.rows) { A.push(ids, row.class_id); }
+    var rules = CreatureRules.class_rules(ids);
+    var rows: array!(Row) = {};
+    for (var i = 0; i < A.len(state.rows); i += 1) {
+        var row = state.rows[i];
+        var rule = rules[i];
+        if (row.level < rule.minimum_level || row.level > rule.maximum_level) {
+            error(f"Information progression slot {row.slot}: level {row.level} outside [{rule.minimum_level}, {rule.maximum_level}]");
+            return View {rows = {}};
+        }
+        A.push(rows, Row {group = "Classes", label = rule.label, value = f"{row.level}"});
+    }
+    return View {rows = rows};
+}
+
+// The host admits view/audience/scope before invocation. Unsupported selections
+// fail the complete call through the VM's error boundary.
+fn project(objects: array!(object), names: array!(string), clients: array!(int),
+    languages: array!(int)): array!(I.View) {
+    var inventory_items: array!(Item) = {};
+    var inventory_languages: array!(int) = {};
+    var details_objects: array!(object) = {};
+    var details_surfaces: array!(int) = {};
+    var details_languages: array!(int) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (clients[i] == R.toolset && (names[i] == "object_details"
+            || (names[i] == "creature_sheet" && objects[i] is Creature))) {
+            A.push(details_objects, objects[i]);
+            var surface = I.details;
+            if (names[i] == "creature_sheet") { surface = I.creature_sheet; }
+            A.push(details_surfaces, surface);
+            A.push(details_languages, languages[i]);
+        }
+        if (names[i] == "inventory_item" && objects[i] is Item
+            && (clients[i] == R.game || clients[i] == R.toolset)) {
+            A.push(inventory_items, objects[i] as Item);
+            A.push(inventory_languages, languages[i]);
+        }
+    }
+    var inventory_rows = ItemPolicy.get_inventory_display_rows_for_languages(inventory_items, inventory_languages);
+    if (A.len(inventory_rows) != A.len(inventory_items)) {
+        error("Inventory item projection omitted a selected Item");
+        return {};
+    }
+    var result: array!(I.View) = {};
+    var inventory_index = 0;
+    var detail_rows = Details.project_object_inspections(details_objects, details_surfaces, details_languages);
+    if (A.len(detail_rows) != A.len(details_objects)) { panic("Details projection omitted a selected owner"); }
+    var details_index = 0;
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (clients[i] == R.toolset && (names[i] == "object_details"
+            || (names[i] == "creature_sheet" && objects[i] is Creature))) {
+            A.push(result, detail_rows[details_index]);
+            details_index += 1;
+            continue;
+        }
+        if (names[i] == "inventory_item" && objects[i] is Item
+            && (clients[i] == R.game || clients[i] == R.toolset)) {
+            var item = inventory_rows[inventory_index];
+            inventory_index += 1;
+            if (item.stack_size < 0) {
+                error(f"Inventory item selection {i}: negative stack count {item.stack_size}");
+                return {};
+            }
+            A.push(result, View {rows = {
+                Row {group = "Inventory", label = "Name", value = item.name},
+                Row {group = "Inventory", label = "Resref", value = item.resref},
+                Row {group = "Inventory", label = "Stack", value = f"{item.stack_size}"},
+            }});
+            continue;
+        }
+        if (objects[i] is Creature && (clients[i] == R.game || clients[i] == R.toolset)) {
+            if (names[i] == "creature_health") {
+                A.push(result, health(objects[i] as Creature, clients[i]));
+                continue;
+            } elif (names[i] == "creature_progression") {
+                A.push(result, progression(objects[i] as Creature));
+                continue;
+            }
+        }
+        error(f"Unsupported information selection {i}: view '{names[i]}', client {clients[i]}");
+        return {};
+    }
+    return result;
+}

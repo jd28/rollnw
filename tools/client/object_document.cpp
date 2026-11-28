@@ -357,6 +357,7 @@ CommandResult save_workspace_documents(WorkspaceState& workspace,
     const std::filesystem::path& project_dir,
     std::span<const std::string_view> tab_ids, ObjectHandle module_object)
 {
+    if (workspace.read_only) { return {CommandStatus::rejected, "Read only — server resources cannot be saved", CommandOutputChannel::warn}; }
     CommandResult result;
     if (tab_ids.empty()) {
         result.status = CommandStatus::noop;

@@ -6,11 +6,22 @@
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace nw::toolset {
 
 struct AreaTileCrosserEdge;
+
+// Borrowed for one selection/build call. SET is a shared immutable asset;
+// tiles are indexed rows, never native object ownership or edit authority.
+struct AreaTileGridSource {
+    ObjectHandle area{};
+    int32_t width = 0, height = 0;
+    std::span<const AreaTile> tiles;
+    const Tileset* tileset = nullptr;
+    std::string_view tileset_name;
+};
 
 enum class AreaTileBrushKind : uint8_t {
     terrain,
@@ -61,6 +72,10 @@ struct AreaTileSelection {
     std::span<const uint32_t> input,
     std::vector<uint32_t>& output);
 
+[[nodiscard]] ObjectEditApplyResult resolve_area_tile_erase_cells(
+    const AreaTileGridSource& area, std::span<const uint32_t> input,
+    std::vector<uint32_t>& output);
+
 // Builds an owned erase batch from unique picked cells. Expands only intersected
 // groups, applies the SET's primary rules to candidate topology while preserving
 // neighboring group boundaries, fits ordinary transition tiles, and includes
@@ -79,10 +94,19 @@ struct AreaTileSelection {
     std::span<const uint32_t> cells,
     AreaTileEraseEditBatch& output);
 
+// Borrowed-grid fitting only; caller captures/removes affected members separately.
+[[nodiscard]] ObjectEditApplyResult build_area_tile_void_edits(
+    const AreaTileGridSource& area, std::span<const uint32_t> cells,
+    AreaTileEditBatch& output);
+
 // Resolves one picked cell into a complete authoring selection. Incomplete or
 // ambiguous placed groups are rejected atomically; output is empty on failure.
 [[nodiscard]] ObjectEditApplyResult build_area_tile_selection(
     ObjectHandle area,
+    uint32_t source_tile_index,
+    AreaTileSelection& output);
+[[nodiscard]] ObjectEditApplyResult build_area_tile_selection(
+    const AreaTileGridSource& area,
     uint32_t source_tile_index,
     AreaTileSelection& output);
 
@@ -100,12 +124,23 @@ struct AreaTileSelection {
     uint64_t seed,
     AreaTileEditBatch& output,
     std::span<const AreaTileCrosserEdge> crosser_edges = {});
+[[nodiscard]] ObjectEditApplyResult build_area_tile_brush_edits(
+    const AreaTileGridSource& area,
+    std::span<const uint32_t> ordered_tile_indices,
+    AreaTileBrush brush,
+    uint64_t seed,
+    AreaTileEditBatch& output,
+    std::span<const AreaTileCrosserEdge> crosser_edges = {});
 
 // Cycles each placed, non-group tile to the next SET row with identical world
 // topology. Inputs must be unique row-major area cell indices. The result is
 // one atomic batch; cells without another variation are omitted.
 [[nodiscard]] ObjectEditApplyResult build_area_tile_variation_edits(
     ObjectHandle area,
+    std::span<const uint32_t> ordered_tile_indices,
+    AreaTileEditBatch& output);
+[[nodiscard]] ObjectEditApplyResult build_area_tile_variation_edits(
+    const AreaTileGridSource& area,
     std::span<const uint32_t> ordered_tile_indices,
     AreaTileEditBatch& output);
 
@@ -116,6 +151,12 @@ struct AreaTileSelection {
 // group.
 [[nodiscard]] ObjectEditApplyResult build_area_tile_height_brush_edits(
     ObjectHandle area,
+    std::span<const uint32_t> ordered_corner_indices,
+    int32_t delta,
+    uint64_t seed,
+    AreaTileEditBatch& output);
+[[nodiscard]] ObjectEditApplyResult build_area_tile_height_brush_edits(
+    const AreaTileGridSource& area,
     std::span<const uint32_t> ordered_corner_indices,
     int32_t delta,
     uint64_t seed,

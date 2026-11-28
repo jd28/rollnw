@@ -5,6 +5,7 @@
 #include "object_workbench.hpp"
 #include "sound_catalog.hpp"
 #include "virtual_list.hpp"
+#include "workbench_appearance.hpp"
 
 #include <RmlUi/Core/Types.h>
 
@@ -71,6 +72,7 @@ struct ColorEditorClick {
     uint64_t module_generation = 0;
     uint64_t resource_generation = 0;
     uint64_t mutation_epoch = 0;
+    uint64_t publication = 0;
     uint32_t channel = 0;
     int32_t editor_channel = -1;
     int32_t source_value = -1;
@@ -84,12 +86,6 @@ struct ColorEditorClick {
 inline constexpr int kPltPaletteColumns = 16;
 inline constexpr int kPltPaletteRows = 11;
 inline constexpr int kPltPaletteCellPx = 24;
-
-enum class AppearanceEditorField : uint8_t {
-    appearance,
-    wings,
-    tail,
-};
 
 enum class AppearanceCatalogClickKind : uint8_t { none,
     back,
@@ -109,6 +105,7 @@ struct AppearanceCatalogClick {
     uint64_t module_generation = 0;
     uint64_t resource_generation = 0;
     uint64_t mutation_epoch = 0;
+    uint64_t publication = 0;
     std::optional<std::array<int32_t, 2>> source_values;
     int32_t selected = -1;
     AppearanceEditorField field = AppearanceEditorField::appearance;
@@ -127,6 +124,13 @@ struct AppearanceCatalogClick {
 // diagnostic. Color opening rejects unsupported channels/palettes/values;
 // stale target checks reject selections. Backend retains edit/rule ownership.
 struct AppearanceViewState {
+    // One displayed received snapshot; no local lookup is allowed while external,
+    // including before receipt. Host publication identities fence list cleanup.
+    std::optional<WorkbenchAppearance> received;
+    std::string appearance_diagnostic;
+    uint64_t appearance_publication = 0;
+    bool external = false;
+    uint64_t parts_host_generation = 0, parts_publication = 0;
     nw::toolset::AppearanceCatalog creature_appearance_catalog;
     nw::toolset::AppearanceCatalog placeable_appearance_catalog{
         .kind = nw::toolset::AppearanceCatalogKind::placeable};
@@ -139,6 +143,7 @@ struct AppearanceViewState {
     std::vector<uint32_t> appearance_matches;
     nw::toolset::VirtualListController appearance_list;
     nw::toolset::SoundCatalog sound_catalog;
+    std::vector<Resource> sound_catalog_sources; // Server audio keys; no downloaded bytes.
     std::vector<uint32_t> sound_catalog_matches;
     nw::toolset::VirtualListController sound_catalog_list;
     std::string appearance_query;
@@ -147,6 +152,17 @@ struct AppearanceViewState {
     nw::ObjectHandle appearance_body_preview_object{};
     nw::ObjectHandle color_editor_object{};
     int32_t color_editor_channel = -1;
+    int32_t body_part = -1;
+    bool body_options_ready = false;
+    std::vector<AppearanceBodyOption> body_options;
+    int32_t item_model_part = -1;
+    int32_t item_model_axis = 0;
+    bool item_model_popup_open = false;
+    bool item_model_options_ready = false;
+    std::vector<ItemEditorModelOption> item_model_options;
+    int32_t item_color_part = -2;
+    int32_t item_color_channel = 0;
+    uint64_t item_ui_revision = 0;
     AppearanceEditorField appearance_editor_field = AppearanceEditorField::appearance;
     uint64_t appearance_catalog_generation = std::numeric_limits<uint64_t>::max();
     uint64_t sound_catalog_generation = std::numeric_limits<uint64_t>::max();
@@ -169,7 +185,7 @@ std::optional<SoundResourceClick> capture_sound_resource_click(
     const WorkspaceState& workspace, uint64_t module_generation, uint64_t resource_generation);
 // Caller performs before-native release/common-owner validation and, for open,
 // closes the shared SmallS selector first. Current owners are rechecked here.
-// Consumes once; only committed selections close/request content refresh.
+// Consumes once; accepted or queued selections close/request content refresh.
 SoundResourceClickEffect apply_sound_resource_click(SoundResourceClick& click,
     AppearanceViewState& state, ObjectWorkbenchTarget target, const WorkspaceState& workspace,
     ToolsetBackend& backend, ShellController& shell, const CommandContext& context);
@@ -212,7 +228,16 @@ const nw::toolset::AppearanceCatalog& active_appearance_catalog(const Appearance
 void clear_color_editor(AppearanceViewState& state);
 void close_appearance_selector(AppearanceViewState& state);
 void rebuild_active_appearances(AppearanceViewState& state, uint64_t module_generation, nw::ObjectHandle object);
+void publish_appearance_options(AppearanceViewState& state, AppearanceCatalog options);
 void clear_active_appearances(AppearanceViewState& state);
+// Release this snapshot/list publication while retaining external ownership.
+// The counter is never reused; subsequent publications increment it.
+void release_appearance_presentations(AppearanceViewState& state);
+bool appearance_presentations_current(const AppearanceViewState& state);
+// Zero/one presentation for the displayed external owner. Empty input releases
+// this publisher's lists and returns to loading. Failure preserves prior state.
+bool publish_appearance_presentations(std::span<const WorkbenchAppearance> input,
+    AppearanceViewState& state, ObjectWorkbenchTarget target, std::string& error);
 bool active_appearances_match_tab(const AppearanceViewState& state, ObjectWorkbenchTarget target);
 bool active_color_editor_matches_tab(const AppearanceViewState& state, ObjectWorkbenchTarget target);
 bool open_color_editor(AppearanceViewState& state, nw::ObjectHandle object, uint32_t color);
@@ -239,12 +264,25 @@ void append_door_appearance_markup(
     std::string& content_markup, const AppearanceViewState& state);
 void append_creature_accessories_markup(
     std::string& content_markup, const AppearanceViewState& state, ObjectWorkbenchTarget target);
-void append_creature_colors_markup(std::string& content_markup, ObjectWorkbenchTarget target);
+void append_creature_colors_markup(std::string& content_markup, const AppearanceViewState& state, ObjectWorkbenchTarget target);
 void append_creature_color_selector_markup(std::string& content_markup, const AppearanceViewState& state, ObjectWorkbenchTarget target);
 bool commit_active_appearance_selection(AppearanceViewState& state, ToolsetBackend& backend, ShellController& shell, const CommandContext& context, int32_t value);
 bool cycle_active_appearance(AppearanceViewState& state, ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context, int direction);
 bool commit_active_color_selection(AppearanceViewState& state, ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context, int32_t value);
 bool update_appearance_preview_rows(nw::ObjectHandle object, bool equipment_visible);
 bool sync_appearance_body_preview(ClientRenderer& renderer, AppearanceViewState& state, ObjectWorkbenchTarget target);
+
+// The existing two lists share one owned publication. No native object/rule read.
+bool publish_appearance_body_options(AppearanceViewState& state, int32_t part,
+    std::span<const AppearanceBodyOption> options, bool ready, std::string& error);
+// Publishes or hides the received Item model-option list with one owned token.
+bool publish_appearance_item_model_options(AppearanceViewState& state, int32_t part, int32_t axis,
+    std::span<const ItemEditorModelOption> options, bool ready, bool visible, std::string& error);
+// Synchronous UI event boundaries: recognized external lists return a value,
+// including false for stale/invalid rows. Other controls remain on their path.
+std::optional<bool> activate_received_body_part_lists(Rml::Element* hit, AppearanceViewState& state,
+    ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context);
+std::optional<bool> cycle_received_body_part_lists(Rml::Element* element, int delta, AppearanceViewState& state,
+    ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context);
 
 } // namespace nw::toolset

@@ -87,6 +87,19 @@ size_t LocString::size() const
     return strings_.size();
 }
 
+size_t LocString::retained_bytes() const noexcept
+{
+    constexpr size_t limit = std::numeric_limits<size_t>::max();
+    if (strings_.capacity() > limit / sizeof(LocStringPair)) { return limit; }
+    size_t result = strings_.capacity() * sizeof(LocStringPair);
+    for (const auto& [language, text] : strings_) {
+        (void)language;
+        if (text.capacity() >= limit - result) { return limit; }
+        result += text.capacity() + 1;
+    }
+    return result;
+}
+
 uint32_t LocString::strref() const
 {
     return strref_;

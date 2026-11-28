@@ -36,6 +36,7 @@
 #include <nw/serialization/Gff.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/error_context.hpp>
+#include <nw/util/platform.hpp>
 #include <nw/util/string.hpp>
 
 #include <absl/container/flat_hash_map.h>
@@ -90,6 +91,13 @@ std::string_view sound_toolset_marker_model(
 }
 
 } // namespace
+
+bool PreviewScene::valid_object_identity(nw::ObjectHandle object) const noexcept
+{
+    if (!external_object_identities) { return nw::kernel::objects().valid(object); }
+    return object.type != nw::ObjectType::invalid && object.id != nw::object_invalid
+        && object.version != nw::ObjectHandle::max_version;
+}
 
 SceneParticleSystem::SceneParticleSystem(std::shared_ptr<const SceneParticleDefinition> data)
     : definition(std::move(data))
@@ -160,7 +168,7 @@ PreviewScene::~PreviewScene()
 {
     particle_updates_.reset();
     active_object = nw::ObjectHandle{};
-    if (!owns_root_object || root_object.type == nw::ObjectType::invalid) {
+    if (external_object_identities || !owns_root_object || root_object.type == nw::ObjectType::invalid) {
         root_object = nw::ObjectHandle{};
         return;
     }
@@ -263,6 +271,8 @@ struct RenderModelPreviewLoad {
 
 RenderModelPreviewLoad load_nwn_render_model_preview(
     PreviewRenderResources& resources, std::string_view source);
+RenderModelPreviewLoad load_nwn_resource_model_preview(
+    PreviewRenderResources& resources, std::string_view resref);
 
 void add_preview_load_event(std::vector<PreviewLoadEvent>& events,
     PreviewLoadEventSeverity severity,
@@ -2040,9 +2050,7 @@ bool refresh_object_palettes(PreviewScene& scene, const nw::ObjectVisualState& v
         }
     }
 
-    const auto base_colors = visual.owner.type == nw::ObjectType::creature
-        ? visual_base_plt_colors(&visual)
-        : nw::PltColors{};
+    const auto base_colors = visual_base_plt_colors(&visual);
     for (size_t model_index = 0; model_index < scene.static_models.size(); ++model_index) {
         const auto row = scene.model_palette_rows[model_index];
         const auto colors = row == PreviewScene::palette_row_base
@@ -2125,7 +2133,7 @@ static bool add_render_model_humanoid_body_rows(
         ERRARE("[viewer] resolving RenderModel creature body part '{}' model '{}'",
             std::string_view{part_name},
             row.model.view());
-        auto load = load_nwn_render_model_preview(resources, row.model.view());
+        auto load = load_nwn_resource_model_preview(resources, row.model.view());
         if (load_events) {
             append_preview_load_events(*load_events, load.events);
         }
@@ -2185,7 +2193,7 @@ static bool add_render_model_humanoid_body_rows(
 static bool add_render_model_equipped_visual_models(PreviewScene& scene,
     PreviewRenderResources& resources,
     const nw::ObjectVisualState* visual,
-    const nw::Item& item,
+    std::string_view origin,
     nw::EquipIndex slot,
     uint32_t owner_model_index,
     float local_scale,
@@ -2193,10 +2201,8 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
     std::vector<PreviewLoadEvent>* load_events, const nw::PltColors* creature_colors = nullptr)
 {
     const auto slot_name = nw::equip_index_to_string(slot);
-    const auto item_resref_value = item.resref;
-    const auto item_resref = item_resref_value.string();
-    ERRARE("[viewer] loading RenderModel equipped item visual rows for '{}.uti' in slot '{}'",
-        std::string_view{item_resref},
+    ERRARE("[viewer] loading RenderModel equipped visual rows for '{}' in slot '{}'",
+        origin,
         slot_name);
 
     auto skip_with_warning = [&](std::string message) {
@@ -2217,8 +2223,8 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
         || owner_model_index >= scene.static_models.size()
         || owner_model_index >= scene.static_model_instance_handles.size()) {
         return skip_with_warning(fmt::format(
-            "RenderModel creature equipped item '{}' in slot '{}' has no attachment anchor/context",
-            item_resref_value,
+            "RenderModel creature '{}' slot '{}' has no attachment anchor/context",
+            origin,
             slot_name));
     }
 
@@ -2232,8 +2238,8 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
     const auto* initial_owner = owner_model();
     if (!initial_owner || initial_owner->socket_index(anchor) == nw::render::kInvalidModelNodeIndex) {
         return skip_with_warning(fmt::format(
-            "RenderModel creature equipped item '{}' in slot '{}' missing owner socket '{}'",
-            item_resref_value,
+            "RenderModel creature '{}' slot '{}' missing owner socket '{}'",
+            origin,
             slot_name,
             anchor));
     }
@@ -2254,32 +2260,32 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
         ERRARE("[viewer] resolving RenderModel equipped item model '{}'", model_resref);
         if (!nw::kernel::resman().contains({model_resref, nw::ResourceType::mdl})) {
             skip_with_warning(fmt::format(
-                "RenderModel creature equipped model '{}' was not found for slot '{}' item '{}'",
+                "RenderModel creature equipped model '{}' was not found for slot '{}' in '{}'",
                 model_resref,
                 slot_name,
-                item_resref_value));
+                origin));
             continue;
         }
         const auto* owner = owner_model();
         if (!owner || owner->socket_index(attachment_anchor) == nw::render::kInvalidModelNodeIndex) {
             skip_with_warning(fmt::format(
-                "RenderModel creature equipped item '{}' in slot '{}' missing owner socket '{}'",
-                item_resref_value,
+                "RenderModel creature '{}' slot '{}' missing owner socket '{}'",
+                origin,
                 slot_name,
                 attachment_anchor));
             continue;
         }
 
-        auto load = load_nwn_render_model_preview(resources, model_resref.view());
+        auto load = load_nwn_resource_model_preview(resources, model_resref.view());
         if (load_events) {
             append_preview_load_events(*load_events, load.events);
         }
         if (!load.model) {
             skip_with_warning(fmt::format(
-                "RenderModel creature equipped model '{}' failed to load for slot '{}' item '{}'",
+                "RenderModel creature equipped model '{}' failed to load for slot '{}' in '{}'",
                 model_resref,
                 slot_name,
-                item_resref_value));
+                origin));
             continue;
         }
         if (!attachment_source.empty()
@@ -2310,8 +2316,8 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
 
     if (!added && !resolved_part) {
         return skip_with_warning(fmt::format(
-            "RenderModel creature equipped item '{}' in slot '{}' produced no attachable models",
-            item_resref_value,
+            "RenderModel creature '{}' slot '{}' produced no attachable models",
+            origin,
             slot_name));
     }
 
@@ -2322,7 +2328,6 @@ static bool add_render_model_cloak_visual_model(
     PreviewScene& scene,
     PreviewRenderResources& resources,
     const nw::ObjectVisualState* visual,
-    const nw::Item& cloak,
     const nw::PltColors& creature_colors,
     nw::ObjectVisualRenderMode render_mode,
     std::string_view origin,
@@ -2342,9 +2347,7 @@ static bool add_render_model_cloak_visual_model(
 
     if (!visual) {
         return warn(fmt::format(
-            "{}: cloak item '{}' has no creature visual rows",
-            origin,
-            cloak.resref));
+            "{}: cloak has no creature visual rows", origin));
     }
 
     for (const auto& row : visual->models) {
@@ -2355,38 +2358,32 @@ static bool add_render_model_cloak_visual_model(
         }
         if (row.model.empty()) {
             return warn(fmt::format(
-                "{}: cloak item '{}' model part {} has no resolved model",
+                "{}: cloak model part {} has no resolved model",
                 origin,
-                cloak.resref,
                 row.source_part));
         }
 
         ERRARE("[viewer] resolving RenderModel creature cloak model '{}'", row.model.view());
-        auto load = load_nwn_render_model_preview(resources, row.model.view());
+        auto load = load_nwn_resource_model_preview(resources, row.model.view());
         if (load_events) {
             append_preview_load_events(*load_events, load.events);
         }
         if (!load.model) {
             return warn(fmt::format(
-                "{}: cloak item '{}' model '{}' failed to load through RenderModel",
+                "{}: cloak model '{}' failed to load through RenderModel",
                 origin,
-                cloak.resref,
                 row.model));
         }
 
         if (scene.static_models.size() >= nw::render::kInvalidModelInstanceIndex) {
             return warn(fmt::format(
-                "{}: cloak item '{}' exceeded the RenderModel instance limit",
-                origin,
-                cloak.resref));
+                "{}: cloak exceeded the RenderModel instance limit", origin));
         }
         const uint32_t model_index = static_cast<uint32_t>(scene.static_models.size());
         scene.add(std::move(load.model));
         if (model_index >= scene.static_models.size()) {
             return warn(fmt::format(
-                "{}: cloak item '{}' could not allocate a RenderModel instance",
-                origin,
-                cloak.resref));
+                "{}: cloak could not allocate a RenderModel instance", origin));
         }
         apply_render_model_plt_material_overrides(
             scene, model_index, visual_row_plt_colors(row, creature_colors));
@@ -2395,9 +2392,7 @@ static bool add_render_model_cloak_visual_model(
     }
 
     return warn(fmt::format(
-        "{}: cloak item '{}' produced no visible cloak model rows",
-        origin,
-        cloak.resref));
+        "{}: cloak produced no visible cloak model rows", origin));
 }
 
 static bool add_render_model_creature_attachment(
@@ -2448,7 +2443,7 @@ static bool add_render_model_creature_attachment(
     }
 
     ERRARE("[viewer] resolving RenderModel creature attachment model '{}'", row.model.view());
-    auto load = load_nwn_render_model_preview(resources, row.model.view());
+    auto load = load_nwn_resource_model_preview(resources, row.model.view());
     if (load_events) {
         append_preview_load_events(*load_events, load.events);
     }
@@ -2489,22 +2484,22 @@ static bool add_render_model_creature_attachment(
 
 static bool preview_equipped_slot_visible(
     nw::EquipIndex slot,
-    const NwnAppearanceHandItemVisualPolicy& hand_item_policy) noexcept
+    const CreatureModelDisplay& hand_item_policy) noexcept
 {
     return (slot != nw::EquipIndex::righthand && slot != nw::EquipIndex::lefthand)
-        || hand_item_policy.visible;
+        || hand_item_policy.hand_item_visible;
 }
 
 static float preview_equipped_slot_scale(
     nw::EquipIndex slot,
-    const NwnAppearanceHandItemVisualPolicy& hand_item_policy,
+    const CreatureModelDisplay& hand_item_policy,
     float helmet_scale) noexcept
 {
     if (slot == nw::EquipIndex::head) {
         return helmet_scale;
     }
     if (slot == nw::EquipIndex::righthand || slot == nw::EquipIndex::lefthand) {
-        return hand_item_policy.scale;
+        return hand_item_policy.hand_item_scale;
     }
     return 1.0f;
 }
@@ -2512,66 +2507,36 @@ static float preview_equipped_slot_scale(
 static bool add_dynamic_creature_scene_models(
     PreviewScene& scene,
     PreviewRenderResources& resources,
-    const nw::Creature& creature,
+    const nw::ObjectVisualState* visual,
     std::string_view origin,
     PreviewSceneLoadOptions options,
-    std::vector<PreviewLoadEvent>* load_events)
+    std::vector<PreviewLoadEvent>* load_events,
+    const CreatureModelBinding* prepared = nullptr)
 {
-    const nw::ObjectVisualState* visual = object_visual_state(creature);
     const nw::PltColors plt_colors = visual_base_plt_colors(visual);
     const nw::Appearance appearance_id = visual_appearance(visual);
-    const uint8_t body_variant = visual_body_variant(visual);
-    const nw::Equips& equips = creature.equipment;
-
-    auto model_ref = resolve_creature_model_from_appearance(appearance_id);
-    if (!model_ref.valid()) {
-        const auto message = fmt::format(
-            "Creature appearance {} did not resolve: {}",
-            appearance_id.idx(),
-            model_ref.error.empty() ? "unknown error" : model_ref.error);
-        LOG_F(WARNING, "{}", message);
-        log_preview_warning_context();
-        if (load_events) {
-            add_preview_load_event(*load_events,
-                PreviewLoadEventSeverity::warning,
-                "creature",
-                message);
-        }
-        return false;
-    }
-    const float wing_tail_scale = model_ref.wing_tail_scale;
-    const float helmet_scale = helmet_scale_from_creature_model(model_ref, body_variant);
-    const auto hand_item_policy = hand_item_visual_policy_from_creature_model(model_ref);
-
-    const std::string race{model_ref.race.view()};
-    const char sex = body_variant == 1 ? 'f' : 'm';
-    if (model_ref.humanoid) {
-        auto* app = nw::kernel::rules().appearances.get(appearance_id);
-        if (!app) {
-            LOG_F(WARNING, "Creature humanoid appearance {} was not found in appearance rules", appearance_id.idx());
-            log_preview_warning_context();
-            return false;
-        }
-
-        auto base_rig_resref = resolve_creature_base_rig(*app, race, sex);
-        if (!base_rig_resref) {
-            const auto message = fmt::format(
-                "{}: no humanoid base rig resolved for appearance {}",
-                origin,
-                appearance_id.idx());
-            LOG_F(WARNING, "{}", message);
-            log_preview_warning_context();
+    CreatureModelBinding local;
+    if (!prepared) {
+        const CreatureModelSelection selection{*appearance_id, visual ? visual->body_variant : 0};
+        std::string error;
+        if (!prepare_creature_models(std::span{&selection, 1}, std::span{&local, 1}, error)) {
+            LOG_F(WARNING, "Creature appearance {} did not resolve: {}", appearance_id.idx(), error);
             if (load_events) {
-                add_preview_load_event(*load_events,
-                    PreviewLoadEventSeverity::warning,
-                    "creature",
-                    message);
+                add_preview_load_event(*load_events, PreviewLoadEventSeverity::warning, "creature", error);
             }
             return false;
         }
+        prepared = &local;
+    }
+    const auto& model_ref = prepared->display;
+    const float wing_tail_scale = model_ref.wing_tail_scale;
+    const float helmet_scale = model_ref.helmet_scale;
+    const auto& hand_item_policy = model_ref;
 
-        ERRARE("[viewer] resolving dynamic creature base rig '{}'", std::string_view{*base_rig_resref});
-        auto load = load_nwn_render_model_preview(resources, *base_rig_resref);
+    if (model_ref.humanoid) {
+        const auto& base_rig_resref = prepared->model;
+        ERRARE("[viewer] resolving dynamic creature base rig '{}'", std::string_view{base_rig_resref});
+        auto load = load_nwn_resource_model_preview(resources, base_rig_resref);
         if (load_events) {
             append_preview_load_events(*load_events, load.events);
         }
@@ -2579,7 +2544,7 @@ static bool add_dynamic_creature_scene_models(
             const auto message = fmt::format(
                 "{}: humanoid base rig '{}' failed to load through RenderModel",
                 origin,
-                *base_rig_resref);
+                base_rig_resref);
             LOG_F(WARNING, "{}", message);
             log_preview_warning_context();
             if (load_events) {
@@ -2594,7 +2559,7 @@ static bool add_dynamic_creature_scene_models(
         scene.add(std::move(load.model));
         auto* base_rig_instance = scene.static_model_instance(0);
         if (!base_rig_instance) {
-            LOG_F(ERROR, "{}: humanoid base rig '{}' did not allocate a RenderModel instance", origin, *base_rig_resref);
+            LOG_F(ERROR, "{}: humanoid base rig '{}' did not allocate a RenderModel instance", origin, base_rig_resref);
             log_preview_error_context();
             return false;
         }
@@ -2617,24 +2582,8 @@ static bool add_dynamic_creature_scene_models(
             return false;
         }
     } else {
-        if (!model_ref.has_model()) {
-            const auto message = fmt::format(
-                "Creature appearance {} did not resolve to a single model: {}",
-                appearance_id.idx(),
-                model_ref.error.empty() ? "unknown error" : model_ref.error);
-            LOG_F(WARNING, "{}", message);
-            log_preview_warning_context();
-            if (load_events) {
-                add_preview_load_event(*load_events,
-                    PreviewLoadEventSeverity::warning,
-                    "creature",
-                    message);
-            }
-            return false;
-        }
-
-        ERRARE("[viewer] resolving creature model '{}'", model_ref.model.view());
-        auto load = load_nwn_render_model_preview(resources, model_ref.model.view());
+        ERRARE("[viewer] resolving creature model '{}'", std::string_view{prepared->model});
+        auto load = load_nwn_resource_model_preview(resources, prepared->model);
         if (load_events) {
             append_preview_load_events(*load_events, load.events);
         }
@@ -2658,17 +2607,23 @@ static bool add_dynamic_creature_scene_models(
                 && loaded_attachments;
         }
     }
+    const auto has_visible_slot = [&](nw::EquipIndex slot, int32_t kind) {
+        return visual && std::ranges::any_of(visual->models, [&](const auto& row) {
+            return visual_row_visible_for_mode(row, options.visual_render_mode)
+                && visual_row_matches_slot(row, slot, kind);
+        });
+    };
     bool loaded_equipped_models = true;
     for (const auto slot : kPreviewAttachedEquipmentSlots) {
-        auto* item = equipped_item(equips, slot);
-        if (!item || !preview_equipped_slot_visible(slot, hand_item_policy)) {
+        if (!has_visible_slot(slot, nw::ObjectVisualModelKind::item_model)
+            || !preview_equipped_slot_visible(slot, hand_item_policy)) {
             continue;
         }
         loaded_equipped_models = add_render_model_equipped_visual_models(
                                      scene,
                                      resources,
                                      visual,
-                                     *item,
+                                     origin,
                                      slot,
                                      0u,
                                      preview_equipped_slot_scale(slot, hand_item_policy, helmet_scale),
@@ -2678,12 +2633,11 @@ static bool add_dynamic_creature_scene_models(
             && loaded_equipped_models;
     }
     bool loaded_cloak_model = true;
-    if (auto* cloak = equipped_item(equips, nw::EquipIndex::cloak)) {
+    if (has_visible_slot(nw::EquipIndex::cloak, nw::ObjectVisualModelKind::creature_model_part)) {
         loaded_cloak_model = add_render_model_cloak_visual_model(
             scene,
             resources,
             visual,
-            *cloak,
             plt_colors,
             options.visual_render_mode,
             origin,
@@ -2744,7 +2698,7 @@ static std::unique_ptr<PreviewScene> load_dynamic_creature_scene(
 
     if (!add_dynamic_creature_scene_models(*scene,
             resources,
-            *preview_creature,
+            object_visual_state(*preview_creature),
             path_text,
             options,
             &load_events)) {
@@ -2759,28 +2713,20 @@ static std::unique_ptr<PreviewScene> load_dynamic_creature_scene(
     return scene;
 }
 
-static bool add_item_scene_models(
-    PreviewScene& scene,
-    PreviewRenderResources& resources,
-    nw::Item& item,
-    std::string_view origin,
-    bool use_default_fallback)
+static bool add_item_visual_models(
+    PreviewScene& scene, PreviewRenderResources& resources,
+    const nw::ObjectVisualState* visual, std::string_view origin,
+    ObjectVisualRenderMode render_mode = ObjectVisualRenderMode::game)
 {
-    if (!update_standalone_item_visual(item, use_default_fallback, origin)) {
-        LOG_F(ERROR, "Item preview '{}' failed to produce visual rows", origin);
-        log_preview_error_context();
-        return false;
-    }
-
-    const nw::ObjectVisualState* visual = object_visual_state(item);
     if (!visual) {
         LOG_F(ERROR, "Item preview '{}' has no visual state", origin);
         log_preview_error_context();
         return false;
     }
 
+    const auto base_colors = visual_base_plt_colors(visual);
     for (const auto& row : visual->models) {
-        if (!visual_row_visible_for_mode(row, nw::ObjectVisualRenderMode::game)
+        if (!visual_row_visible_for_mode(row, render_mode)
             || row.kind != nw::ObjectVisualModelKind::item_model) {
             continue;
         }
@@ -2797,7 +2743,7 @@ static bool add_item_scene_models(
             log_preview_warning_context();
             continue;
         }
-        auto load = load_nwn_render_model_preview(resources, resref);
+        auto load = load_nwn_resource_model_preview(resources, resref);
         append_preview_load_events(scene.source_load_events, load.events);
         if (!load.model) {
             LOG_F(WARNING, "Item preview '{}' model '{}' failed to load",
@@ -2809,12 +2755,28 @@ static bool add_item_scene_models(
         const uint32_t model_index = static_cast<uint32_t>(scene.static_models.size());
         scene.add(std::move(load.model));
         if (model_index < scene.static_models.size()) {
-            apply_render_model_plt_material_overrides(scene, model_index, visual_row_plt_colors(row));
+            apply_render_model_plt_material_overrides(scene, model_index, visual_row_plt_colors(row, base_colors));
             record_model_palette_row(scene, model_index, palette_visual_row_index(*visual, row));
         }
     }
 
     return true;
+}
+
+static bool add_item_scene_models(
+    PreviewScene& scene,
+    PreviewRenderResources& resources,
+    nw::Item& item,
+    std::string_view origin,
+    bool use_default_fallback)
+{
+    if (!update_standalone_item_visual(item, use_default_fallback, origin)) {
+        LOG_F(ERROR, "Item preview '{}' failed to produce visual rows", origin);
+        log_preview_error_context();
+        return false;
+    }
+
+    return add_item_visual_models(scene, resources, object_visual_state(item), origin);
 }
 
 static std::unique_ptr<PreviewScene> load_item_scene(PreviewRenderResources& resources, const std::filesystem::path& path)
@@ -2859,47 +2821,46 @@ static std::unique_ptr<PreviewScene> load_item_scene(PreviewRenderResources& res
 }
 
 static std::unique_ptr<PreviewScene> load_blueprint_model_scene(PreviewRenderResources& resources,
-    const std::filesystem::path& path,
+    std::string_view origin,
     std::string_view preview_type,
     std::string_view lookup_context,
     std::string_view model_resref,
     bool include_authored_lights)
 {
-    const auto path_text = path.string();
     ERRARE("[viewer] loading {} preview '{}' {}",
         preview_type,
-        std::string_view{path_text},
+        origin,
         lookup_context);
 
     if (model_resref.empty()) {
         LOG_F(ERROR, "{} preview '{}' {} has no model",
-            preview_type, path.string(), lookup_context);
+            preview_type, origin, lookup_context);
         log_preview_error_context();
         return {};
     }
 
     if (!nw::kernel::resman().contains({nw::Resref{model_resref}, nw::ResourceType::mdl})) {
         LOG_F(ERROR, "{} preview '{}' model '{}' for {} was not found",
-            preview_type, path.string(), model_resref, lookup_context);
+            preview_type, origin, model_resref, lookup_context);
         log_preview_error_context();
         return {};
     }
 
     auto scene = std::make_unique<PreviewScene>();
     ERRARE("[viewer] resolving {} preview model '{}'", preview_type, model_resref);
-    auto load = load_nwn_render_model_preview(resources, model_resref);
+    auto load = load_nwn_resource_model_preview(resources, model_resref);
     append_preview_load_events(scene->source_load_events, load.events);
     scene->add(std::move(load.model));
     if (scene->static_models.empty()) {
         LOG_F(ERROR, "{} preview '{}' failed to load model '{}' for {}",
-            preview_type, path.string(), model_resref, lookup_context);
+            preview_type, origin, model_resref, lookup_context);
         log_preview_error_context();
         return {};
     }
     if (include_authored_lights) {
         append_scene_authored_model_lights(*scene);
     }
-    scene->rebuild_load_report(path_text, preview_type);
+    scene->rebuild_load_report(origin, preview_type);
     return scene;
 }
 
@@ -2912,7 +2873,7 @@ static std::unique_ptr<nw::render::RenderModel> load_area_object_model(
         return {};
     }
 
-    auto load = load_nwn_render_model_preview(resources, model_resref);
+    auto load = load_nwn_resource_model_preview(resources, model_resref);
     if (!load.model) {
         LOG_F(WARNING, "Failed to load area object model '{}' for {}", model_resref, origin);
         return {};
@@ -3159,7 +3120,7 @@ static std::unique_ptr<PreviewScene> load_area_creature_scene(
     auto scene = std::make_unique<PreviewScene>();
     if (!add_dynamic_creature_scene_models(*scene,
             resources,
-            creature,
+            object_visual_state(creature),
             origin,
             options,
             nullptr)) {
@@ -3233,12 +3194,55 @@ std::optional<EncounterPreviewSpawnBatch> encounter_preview_spawn_resrefs(
     return result;
 }
 
+// Shared by native and received galleries; input bounds are already posed.
+static std::vector<glm::mat4> gallery_placements(std::span<const Bounds> bounds)
+{
+    float cell_width = 1.0f;
+    float cell_depth = 1.0f;
+    for (size_t i = 0; i < bounds.size(); ++i) {
+        const auto& current = bounds[i];
+        ERRARE("[viewer/gallery] bounds row {} min ({}, {}, {}) max ({}, {}, {})", i,
+            current.min.x, current.min.y, current.min.z, current.max.x, current.max.y, current.max.z);
+        require_with_context(glm::all(glm::lessThanEqual(current.min, current.max))
+                && std::isfinite(current.min.x) && std::isfinite(current.min.y) && std::isfinite(current.min.z)
+                && std::isfinite(current.max.x) && std::isfinite(current.max.y) && std::isfinite(current.max.z),
+            "Gallery child bounds are invalid");
+        cell_width = std::max(cell_width, current.max.x - current.min.x);
+        cell_depth = std::max(cell_depth, current.max.y - current.min.y);
+    }
+    constexpr float kCellMargin = 1.5f;
+    cell_width += kCellMargin;
+    cell_depth += kCellMargin;
+    size_t columns = 1;
+    while (columns * columns < bounds.size()) {
+        ++columns;
+    }
+    const size_t rows = (bounds.size() + columns - 1) / columns;
+    std::vector<glm::mat4> result;
+    result.reserve(bounds.size());
+    for (size_t i = 0; i < bounds.size(); ++i) {
+        const auto center = bounds[i].center();
+        ERRARE("[viewer/gallery] placement row {} cell {} x {} center ({}, {}, {})", i,
+            cell_width, cell_depth, center.x, center.y, center.z);
+        const glm::vec3 translation{
+            (static_cast<float>(i % columns) - static_cast<float>(columns - 1) * 0.5f) * cell_width - center.x,
+            (static_cast<float>(rows - 1) * 0.5f - static_cast<float>(i / columns)) * cell_depth - center.y,
+            -bounds[i].min.z,
+        };
+        require_with_context(std::isfinite(translation.x) && std::isfinite(translation.y) && std::isfinite(translation.z),
+            "Gallery placement exceeds finite coordinates");
+        result.push_back(glm::translate(glm::mat4{1.0f}, translation));
+    }
+    return result;
+}
+
 std::unique_ptr<PreviewScene> build_encounter_spawn_scene(
     PreviewRenderResources& resources,
     const nw::Encounter& encounter,
     std::string_view origin,
     PreviewSceneLoadOptions options)
 {
+    ERRARE("[viewer/gallery] native source '{}' owner {}", origin, encounter.handle().to_ull());
     auto scene = std::make_unique<PreviewScene>();
     const auto spawn_batch = encounter_preview_spawn_resrefs(encounter);
     if (!spawn_batch) {
@@ -3286,7 +3290,7 @@ std::unique_ptr<PreviewScene> build_encounter_spawn_scene(
             "{} spawn row {} '{}.utc'", origin, i, resref.view());
         if (!add_dynamic_creature_scene_models(*spawn_scene,
                 resources,
-                *creature,
+                object_visual_state(*creature),
                 spawn_origin,
                 options,
                 &scene->source_load_events)) {
@@ -3310,41 +3314,14 @@ std::unique_ptr<PreviewScene> build_encounter_spawn_scene(
         return scene;
     }
 
-    float cell_width = 1.0f;
-    float cell_depth = 1.0f;
     std::vector<Bounds> bounds;
     bounds.reserve(spawn_scenes.size());
-    for (const auto& spawn_scene : spawn_scenes) {
-        const auto current = spawn_scene->current_bounds();
-        bounds.push_back(current);
-        cell_width = std::max(cell_width, current.max.x - current.min.x);
-        cell_depth = std::max(cell_depth, current.max.y - current.min.y);
+    for (const auto& child : spawn_scenes) {
+        bounds.push_back(child->current_bounds());
     }
-    constexpr float kCellMargin = 1.5f;
-    cell_width += kCellMargin;
-    cell_depth += kCellMargin;
-
-    size_t columns = 1;
-    while (columns * columns < spawn_scenes.size()) {
-        ++columns;
-    }
-    const size_t rows = (spawn_scenes.size() + columns - 1) / columns;
+    const auto placements = gallery_placements(bounds);
     for (size_t i = 0; i < spawn_scenes.size(); ++i) {
-        const size_t column = i % columns;
-        const size_t row = i / columns;
-        const auto center = bounds[i].center();
-        const glm::vec3 cell_center{
-            (static_cast<float>(column) - static_cast<float>(columns - 1) * 0.5f) * cell_width,
-            (static_cast<float>(rows - 1) * 0.5f - static_cast<float>(row)) * cell_depth,
-            0.0f,
-        };
-        const glm::vec3 translation{
-            cell_center.x - center.x,
-            cell_center.y - center.y,
-            -bounds[i].min.z,
-        };
-        set_render_scene_root_placement(
-            *spawn_scenes[i], glm::translate(glm::mat4{1.0f}, translation));
+        set_render_scene_root_placement(*spawn_scenes[i], placements[i]);
         append_render_models(*scene, *spawn_scenes[i], {}, false);
     }
     return scene;
@@ -3455,6 +3432,35 @@ static std::unique_ptr<PreviewScene> load_live_item_models(
     return scene;
 }
 
+static bool place_item_visual_models(PreviewScene& scene, int32_t rotation,
+    const glm::mat4& placement, std::string_view origin)
+{
+    if (scene.static_models.empty()) { return true; }
+    AreaRenderSourceInfo pose{.item_ground_rotation = rotation};
+    const auto transform = item_ground_transform(pose);
+    float minimum_z = std::numeric_limits<float>::infinity();
+    for (const auto& model : scene.static_models) {
+        if (!model) { return false; }
+        const auto& bounds = model->bounds;
+        const auto finite = [](glm::vec3 value) {
+            return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+        };
+        if (!finite(bounds.min) || !finite(bounds.max)
+            || glm::any(glm::greaterThan(bounds.min, bounds.max))) {
+            LOG_F(WARNING, "Area item '{}' has invalid model bounds", origin);
+            return false;
+        }
+        minimum_z = std::min(minimum_z, transform_bounds(bounds, transform).min.z);
+    }
+    // Apply one shared offset to preserve the authored alignment of all parts.
+    for (auto& info : scene.static_area_model_info) {
+        info.item_ground_rotation = rotation;
+        info.item_ground_offset = -minimum_z;
+    }
+    set_render_scene_root_placement(scene, placement);
+    return true;
+}
+
 static std::unique_ptr<PreviewScene> load_area_item_scene(
     PreviewRenderResources& resources,
     nw::Item& item,
@@ -3468,88 +3474,15 @@ static std::unique_ptr<PreviewScene> load_area_item_scene(
         return {};
     }
 
-    AreaRenderSourceInfo pose{.item_ground_rotation = *rotation};
-    const auto transform = item_ground_transform(pose);
-    float minimum_z = std::numeric_limits<float>::infinity();
-    for (const auto& model : scene->static_models) {
-        if (!model) { return {}; }
-        const auto& bounds = model->bounds;
-        const auto finite = [](glm::vec3 value) {
-            return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-        };
-        if (!finite(bounds.min) || !finite(bounds.max)
-            || glm::any(glm::greaterThan(bounds.min, bounds.max))) {
-            LOG_F(WARNING, "Area item '{}' has invalid model bounds", origin);
-            return {};
-        }
-        minimum_z = std::min(minimum_z, transform_bounds(bounds, transform).min.z);
-    }
-    // Apply one shared offset to preserve the authored alignment of all parts.
-    for (auto& info : scene->static_area_model_info) {
-        info.item_ground_rotation = *rotation;
-        info.item_ground_offset = -minimum_z;
-    }
-    set_render_scene_root_placement(*scene, object_spatial_placement(item));
+    if (!place_item_visual_models(*scene, *rotation, object_spatial_placement(item), origin)) { return {}; }
     return scene;
 }
 
-struct WaypointModelLoad {
-    nw::Resref model;
-    int32_t appearance = -1;
-    std::string error;
-
-    [[nodiscard]] bool valid() const noexcept
-    {
-        return appearance >= 0 && !model.empty() && error.empty();
-    }
-};
-
-static WaypointModelLoad resolve_waypoint_model(const nw::Waypoint& waypoint)
+static nwn1::WaypointToolsetVisualState resolve_waypoint_model(const nw::Waypoint& waypoint)
 {
-    WaypointModelLoad result;
-    auto& runtime = nw::kernel::runtime();
-    const auto propset_type = runtime.type_id("nwn1.propsets.WaypointState", false);
-    const auto* definition = runtime.get_struct_def(propset_type);
-    if (!definition) {
-        result.error = "WaypointState propset type is unavailable";
-        return result;
-    }
-
-    const uint32_t appearance_field = definition->field_index("appearance");
-    if (appearance_field == std::numeric_limits<uint32_t>::max()) {
-        result.error = "WaypointState has no appearance field";
-        return result;
-    }
-
-    const auto propset = runtime.find_propset_ref(propset_type, waypoint.handle());
-    const auto appearance = runtime.read_struct_value_field(
-        propset, definition, appearance_field);
-    if (appearance.type_id != runtime.int_type() || appearance.data.ival < 0) {
-        result.error = "WaypointState appearance is missing or negative";
-        return result;
-    }
-    result.appearance = appearance.data.ival;
-
-    const auto* table = nw::kernel::twodas().get("waypoint");
-    const size_t row = static_cast<size_t>(result.appearance);
-    if (!table || row >= table->rows()) {
-        result.error = fmt::format(
-            "appearance {} is outside waypoint.2da", result.appearance);
-        return result;
-    }
-
-    const auto model = table->get<nw::String>(row, "RESREF", false);
-    if (!model || model->empty()) {
-        result.error = fmt::format(
-            "appearance {} has no RESREF in waypoint.2da", result.appearance);
-        return result;
-    }
-    result.model = nw::Resref{*model};
-    if (result.model.empty()) {
-        result.error = fmt::format(
-            "appearance {} has an invalid RESREF in waypoint.2da", result.appearance);
-    }
-    return result;
+    std::array<nwn1::WaypointToolsetVisualState, 1> states;
+    (void)nwn1::waypoint_toolset_visual_states(std::array{waypoint.handle()}, states);
+    return std::move(states[0]);
 }
 
 static std::unique_ptr<PreviewScene> load_live_door_scene(
@@ -3571,7 +3504,7 @@ static std::unique_ptr<PreviewScene> load_live_door_scene(
         return {};
     }
 
-    return load_blueprint_model_scene(resources, source, "Door",
+    return load_blueprint_model_scene(resources, path_to_string(source), "Door",
         door_model_lookup_context(model_ref), model_ref.model.view(),
         include_authored_lights);
 }
@@ -3630,7 +3563,7 @@ static std::unique_ptr<PreviewScene> load_placeable_scene(PreviewRenderResources
 
     const auto lookup_context = fmt::format("visual appearance {}", visual->appearance);
     auto scene = load_blueprint_model_scene(
-        resources, path, "Placeable", lookup_context, model->model.view(), true);
+        resources, path_text, "Placeable", lookup_context, model->model.view(), true);
     if (scene) {
         scene->hold_animation = visual->hold_animation.view();
         append_placeable_table_lights(*scene, nw::Location{}, visual, placeable->handle());
@@ -3641,59 +3574,68 @@ static std::unique_ptr<PreviewScene> load_placeable_scene(PreviewRenderResources
     return scene;
 }
 
-static std::unique_ptr<PreviewScene> load_live_waypoint_scene(
-    PreviewRenderResources& resources, const nw::Waypoint& waypoint, const std::filesystem::path& path)
+static std::unique_ptr<PreviewScene> load_waypoint_visual_scene(
+    PreviewRenderResources& resources, const PreparedHelperVisual& input, std::string_view origin,
+    bool include_authored_lights)
 {
-    const auto path_text = path.string();
-    const auto model = resolve_waypoint_model(waypoint);
     std::unique_ptr<PreviewScene> scene;
-    if (model.valid()) {
+    if (input.available && !input.model.empty()) {
         scene = load_blueprint_model_scene(
             resources,
-            path,
+            origin,
             "waypoint",
-            fmt::format("appearance {} in waypoint.2da", model.appearance),
-            model.model.view(),
-            true);
+            fmt::format("appearance {}", input.appearance),
+            input.model,
+            include_authored_lights);
     }
 
     if (!scene) {
         scene = std::make_unique<PreviewScene>();
-        const std::string message = model.valid()
-            ? fmt::format("Waypoint model '{}' could not be loaded", model.model.view())
-            : model.error;
-        LOG_F(WARNING, "Waypoint preview '{}': {}", path_text, message);
+        const std::string message = input.available && !input.model.empty()
+            ? fmt::format("Waypoint model '{}' could not be loaded", input.model)
+            : input.diagnostic.empty() ? "Waypoint display state is unavailable"
+                                       : std::string{input.diagnostic};
+        LOG_F(WARNING, "Waypoint preview '{}': {}", origin, message);
         add_preview_load_event(
             scene->source_load_events,
             PreviewLoadEventSeverity::warning,
             "waypoint_model",
             message);
-        scene->rebuild_load_report(path_text, "waypoint");
+        scene->rebuild_load_report(origin, "waypoint");
     }
+    return scene;
+}
 
+static std::unique_ptr<PreviewScene> load_live_waypoint_scene(
+    PreviewRenderResources& resources, const nw::Waypoint& waypoint, const std::filesystem::path& path,
+    bool include_authored_lights = true)
+{
+    const auto model = resolve_waypoint_model(waypoint);
+    auto scene = load_waypoint_visual_scene(resources,
+        {.owner = waypoint.handle(), .model = model.model.view(), .diagnostic = model.error, .appearance = model.appearance, .available = model.valid()},
+        path_to_string(path), include_authored_lights);
     scene->root_object = waypoint.handle();
     scene->active_object = scene->root_object;
     scene->owns_root_object = false;
     return scene;
 }
 
-static std::unique_ptr<PreviewScene> load_live_sound_scene(
-    PreviewRenderResources& resources,
-    const nw::Sound& sound,
-    std::string_view origin)
+static std::unique_ptr<PreviewScene> load_marker_visual_scene(
+    PreviewRenderResources& resources, const PreparedHelperVisual& input,
+    const glm::mat4& placement, bool external, std::string_view origin)
 {
     auto scene = std::make_unique<PreviewScene>();
-    const auto visual = nwn1::sound_toolset_visual_state(sound.handle());
+    scene->owns_root_object = false;
+    scene->external_object_identities = external;
     bool model_loaded = false;
-    if (visual) {
-        const auto model_resref = sound_toolset_marker_model(*visual);
-        auto model = load_area_object_model(resources, model_resref, origin);
+    if (input.available && !input.model.empty()) {
+        auto model = load_area_object_model(resources, input.model, origin);
         const uint32_t model_index = add_placed_render_model(
-            *scene, std::move(model), object_spatial_placement(sound));
+            *scene, std::move(model), placement);
         if (model_index != nw::render::kInvalidModelInstanceIndex) {
             scene->static_area_model_info[model_index] = AreaRenderSourceInfo{
-                .kind = nw::ObjectType::sound,
-                .object = sound.handle(),
+                .kind = input.owner.type,
+                .object = input.owner,
             };
             if (auto* instance = scene->static_model_instance(model_index)) {
                 instance->shadow = {};
@@ -3702,11 +3644,27 @@ static std::unique_ptr<PreviewScene> load_live_sound_scene(
         }
     }
 
-    if (!append_sound_debug_geometry(
-            *scene, sound, visual ? &*visual : nullptr, model_loaded)
-        && !model_loaded) {
+    const PreparedObjectOverlay overlay{.object = input.owner, .position = input.position, .sound = input.available && input.owner.type == ObjectType::sound ? std::span{&input.sound, 1} : std::span<const ObjectSoundDisplay>{}, .marker_model_loaded = model_loaded};
+    std::string error;
+    if (!build_object_overlays({&overlay, 1}, *scene, error)) {
+        LOG_F(ERROR, "Helper preview '{}': {}", origin, error);
         return {};
     }
+    if (!input.diagnostic.empty()) {
+        add_preview_load_event(scene->source_load_events, PreviewLoadEventSeverity::warning,
+            "helper_display", std::string{input.diagnostic});
+    }
+    return scene;
+}
+
+static std::unique_ptr<PreviewScene> load_live_sound_scene(
+    PreviewRenderResources& resources, const nw::Sound& sound, std::string_view origin)
+{
+    const auto visual = nwn1::sound_toolset_visual_state(sound.handle());
+    auto scene = load_marker_visual_scene(resources,
+        {.owner = sound.handle(), .model = visual ? sound_toolset_marker_model(*visual) : std::string_view{}, .position = object_spatial_location(sound).position, .sound = visual.value_or(ObjectSoundDisplay{}), .available = bool(visual)},
+        object_spatial_placement(sound), false, origin);
+    if (!scene) { return {}; }
     scene->root_object = sound.handle();
     scene->active_object = scene->root_object;
     scene->owns_root_object = false;
@@ -3718,22 +3676,10 @@ static std::unique_ptr<PreviewScene> load_live_store_scene(
     const nw::Store& store,
     std::string_view origin)
 {
-    auto scene = std::make_unique<PreviewScene>();
-    auto model = load_area_object_model(
-        resources, k_store_toolset_marker_model, origin);
-    const uint32_t model_index = add_placed_render_model(
-        *scene, std::move(model), object_spatial_placement(store));
-    if (model_index != nw::render::kInvalidModelInstanceIndex) {
-        scene->static_area_model_info[model_index] = AreaRenderSourceInfo{
-            .kind = nw::ObjectType::store,
-            .object = store.handle(),
-        };
-        if (auto* instance = scene->static_model_instance(model_index)) {
-            instance->shadow = {};
-        }
-    } else if (!append_store_debug_geometry(*scene, store)) {
-        return {};
-    }
+    auto scene = load_marker_visual_scene(resources,
+        {.owner = store.handle(), .model = k_store_toolset_marker_model, .position = object_spatial_location(store).position, .available = true},
+        object_spatial_placement(store), false, origin);
+    if (!scene) { return {}; }
 
     scene->root_object = store.handle();
     scene->active_object = scene->root_object;
@@ -3803,6 +3749,9 @@ namespace {
 
 nw::render::ModelAssetTextureUploadDesc preview_model_asset_texture_upload_desc(PreviewRenderResources& resources)
 {
+    // The importer permits CPU-only socket/light models. There is no renderer
+    // service or texture cache to consult when no graphics context is supplied.
+    if (!resources.context()) { return {}; }
     return nw::render::ModelAssetTextureUploadDesc{
         .ctx = resources.context(),
         .fallback_albedo = resources.fallback_albedo_index(),
@@ -4058,6 +4007,19 @@ RenderModelPreviewLoad load_nwn_render_model_preview(
     return load;
 }
 
+RenderModelPreviewLoad load_nwn_resource_model_preview(
+    PreviewRenderResources& resources, std::string_view resref)
+{
+    ERRARE("[viewer] loading NWN model resource '{}'", resref);
+    const auto mdl = nw::kernel::models().acquire(resref);
+    if (!mdl) {
+        LOG_F(ERROR, "Failed to load NWN model resource '{}'", resref);
+        log_preview_error_context();
+        return {};
+    }
+    return load_nwn_render_model_preview(resources, *mdl, resref);
+}
+
 RenderModelPreviewLoad load_nwn_render_model_preview(
     PreviewRenderResources& resources, std::string_view source)
 {
@@ -4077,14 +4039,7 @@ RenderModelPreviewLoad load_nwn_render_model_preview(
         return load_nwn_render_model_preview(resources, mdl, path_text);
     }
 
-    ERRARE("[viewer] loading NWN RenderModel '{}'", source);
-    auto* mdl = nw::kernel::models().load(source);
-    if (!mdl) {
-        LOG_F(ERROR, "Failed to load NWN RenderModel source '{}'", source);
-        log_preview_error_context();
-        return {};
-    }
-    return load_nwn_render_model_preview(resources, *mdl, source);
+    return load_nwn_resource_model_preview(resources, source);
 }
 
 std::vector<PreviewLoadEvent> maybe_add_nwn_preview_model(
@@ -4806,6 +4761,19 @@ std::unique_ptr<PreviewScene> build_live_area_scene(
     return build_area_scene_impl(resources, source, options, &area);
 }
 
+static void finish_standalone_model_scene(PreviewScene& scene, ObjectType type, std::string_view source)
+{
+    // Instance placement is discarded; Encounter keeps its preview-local grid.
+    if (type != ObjectType::encounter) {
+        const glm::mat4 placement = type == ObjectType::sound
+            ? glm::scale(glm::mat4{1.0f}, glm::vec3{k_sound_toolset_marker_scale})
+            : glm::mat4{1.0f};
+        set_render_scene_root_placement(scene, placement);
+    }
+    append_scene_authored_model_lights(scene);
+    scene.rebuild_load_report(source, "live_object");
+}
+
 std::unique_ptr<PreviewScene> build_live_object_scene(
     PreviewRenderResources& resources,
     nw::ObjectHandle object,
@@ -4846,7 +4814,7 @@ std::unique_ptr<PreviewScene> build_live_object_scene(
         break;
     case nw::ObjectType::waypoint:
         if (auto* waypoint = nw::kernel::objects().get<nw::Waypoint>(object)) {
-            scene = load_live_waypoint_scene(resources, *waypoint, std::filesystem::path{source});
+            scene = load_live_waypoint_scene(resources, *waypoint, std::filesystem::path{source}, false);
         }
         break;
     case nw::ObjectType::sound:
@@ -4871,21 +4839,594 @@ std::unique_ptr<PreviewScene> build_live_object_scene(
         return {};
     }
 
-    // Object loaders apply instance spatial state, which standalone previews
-    // discard. Encounter previews already contain a preview-local spawn grid.
-    if (object.type != nw::ObjectType::encounter) {
-        const glm::mat4 neutral_placement = object.type == nw::ObjectType::sound
-            ? glm::scale(glm::mat4{1.0f}, glm::vec3{k_sound_toolset_marker_scale})
-            : glm::mat4{1.0f};
-        set_render_scene_root_placement(*scene, neutral_placement);
-    }
-    append_scene_authored_model_lights(*scene);
-    scene->rebuild_load_report(source, "live_object");
+    finish_standalone_model_scene(*scene, object.type, source);
     scene->root_object = object;
     scene->active_object = object;
     scene->owns_root_object = false;
     capture_object_palettes(*scene);
     return scene;
+}
+
+bool build_creature_visual_scenes(
+    PreviewRenderResources& resources,
+    std::span<const nw::ObjectVisualState> input,
+    std::span<std::unique_ptr<PreviewScene>> output,
+    std::string& diagnostic,
+    PreviewSceneLoadOptions options)
+{
+    if (input.size() != output.size() || input.size() > 4096) {
+        diagnostic = "Creature visual batch capacity mismatch or limit exceeded";
+        return false;
+    }
+    std::vector<CreatureModelSelection> selections;
+    selections.reserve(input.size());
+    for (const auto& visual : input) {
+        selections.push_back({visual.appearance, visual.body_variant});
+    }
+    std::vector<CreatureModelBinding> models(input.size());
+    if (!prepare_creature_models(selections, models, diagnostic)) { return false; }
+    return build_creature_visual_scenes(resources, input, models, output, diagnostic, options);
+}
+
+static bool validate_creature_visual_bindings(std::span<const ObjectVisualState> input,
+    std::span<const CreatureModelBinding> models, std::string& diagnostic)
+{
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto& visual = input[i];
+        const auto& binding = models[i];
+        const auto& display = binding.display;
+        if (binding.selection.appearance != visual.appearance || binding.selection.body_variant != visual.body_variant
+            || !display.valid() || binding.model.empty() || binding.model.size() > Resref::maximum_size
+            || std::ranges::find(display.models, binding.model) == display.models.end()
+            || !std::isfinite(display.wing_tail_scale) || display.wing_tail_scale < 0
+            || !std::isfinite(display.helmet_scale) || display.helmet_scale < 0
+            || !std::isfinite(display.hand_item_scale) || display.hand_item_scale < 0) {
+            diagnostic = "Invalid or mismatched prepared creature model binding";
+            return false;
+        }
+        if (!nw::object_visual_plt_color_mask_valid(visual.base_plt_color_mask)
+            || std::ranges::any_of(visual.models, [](const auto& row) {
+                   return !nw::object_visual_model_flags_valid(row.flags)
+                       || !nw::object_visual_plt_color_mask_valid(row.plt_color_mask);
+               })) {
+            diagnostic = "Creature visual batch has invalid flags or palette masks";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool build_creature_visual_scenes(
+    PreviewRenderResources& resources,
+    std::span<const nw::ObjectVisualState> input,
+    std::span<const CreatureModelBinding> models,
+    std::span<std::unique_ptr<PreviewScene>> output,
+    std::string& diagnostic,
+    PreviewSceneLoadOptions options)
+{
+    diagnostic.clear();
+    if (input.size() != output.size() || input.size() != models.size() || input.size() > 4096) {
+        diagnostic = "Creature visual batch capacity mismatch";
+        return false;
+    }
+    if (!validate_creature_visual_bindings(input, models, diagnostic)) { return false; }
+    try {
+        std::vector<std::unique_ptr<PreviewScene>> next;
+        next.reserve(input.size());
+        for (size_t index = 0; index < input.size(); ++index) {
+            const auto& visual = input[index];
+            auto scene = std::make_unique<PreviewScene>();
+            scene->owns_root_object = false;
+            const auto source = fmt::format("Creature visual row {}", index);
+            if (!add_dynamic_creature_scene_models(*scene, resources, &visual, source, options, &scene->source_load_events, &models[index])) {
+                diagnostic = fmt::format("{} failed to assemble", source);
+                return false;
+            }
+            scene->hold_animation = visual.hold_animation.view();
+            append_scene_authored_model_lights(*scene);
+            scene->rebuild_load_report(source, "creature_visual");
+            next.push_back(std::move(scene));
+        }
+        for (size_t index = 0; index < next.size(); ++index) {
+            output[index] = std::move(next[index]);
+        }
+        return true;
+    } catch (const std::exception& error) {
+        diagnostic = error.what();
+        return false;
+    }
+}
+
+bool build_item_visual_scenes(PreviewRenderResources& resources,
+    std::span<const ObjectVisualState> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic,
+    PreviewSceneLoadOptions options)
+{
+    ERRARE("[viewer/item-visuals] owners {} output {}", input.size(), output.size());
+    try {
+        require_with_context(input.size() == output.size() && input.size() <= 4096,
+            "Item visual batch capacity mismatch or limit exceeded");
+        require_with_context(options.visual_render_mode == ObjectVisualRenderMode::game
+                || options.visual_render_mode == ObjectVisualRenderMode::toolset,
+            "Invalid Item visual render mode");
+        size_t rows = 0;
+        for (const auto& visual : input) {
+            ERRARE("[viewer/item-visuals] owner {} models {}", visual.owner.to_ull(), visual.models.size());
+            require_with_context(visual.owner.id != object_invalid && visual.owner.version != ObjectHandle::max_version
+                    && visual.owner.type == ObjectType::item && visual.models.size() <= 16384 - rows
+                    && visual.lights.empty() && visual.hold_animation.empty()
+                    && object_visual_plt_color_mask_valid(visual.base_plt_color_mask),
+                "Invalid prepared Item visual identity, rows or palette");
+            rows += visual.models.size();
+            for (const auto& row : visual.models) {
+                require_with_context(row.kind == ObjectVisualModelKind::item_model && !row.model.empty()
+                        && object_visual_model_flags_valid(row.flags) && object_visual_plt_color_mask_valid(row.plt_color_mask),
+                    "Invalid prepared Item model row");
+            }
+        }
+        std::vector<std::unique_ptr<PreviewScene>> staged;
+        staged.reserve(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            auto scene = std::make_unique<PreviewScene>();
+            scene->owns_root_object = false;
+            const auto source = fmt::format("Item visual row {} owner {}", i, input[i].owner.to_ull());
+            require_with_context(add_item_visual_models(*scene, resources, &input[i], source, options.visual_render_mode),
+                "Prepared Item model assembly failed");
+            append_scene_authored_model_lights(*scene);
+            scene->rebuild_load_report(source, "item_visual");
+            staged.push_back(std::move(scene));
+        }
+        std::ranges::move(staged, output.begin());
+        diagnostic.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool build_static_object_visual_scenes(PreviewRenderResources& resources,
+    std::span<const ObjectVisualState> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic,
+    PreviewSceneLoadOptions options)
+{
+    ERRARE("[viewer/static-object-visuals] owners {} output {}", input.size(), output.size());
+    try {
+        require_with_context(input.size() == output.size() && input.size() <= 4096,
+            "Static object scene capacity mismatch or limit exceeded");
+        require_with_context(options.visual_render_mode == ObjectVisualRenderMode::game
+                || options.visual_render_mode == ObjectVisualRenderMode::toolset,
+            "Invalid static object visual render mode");
+        size_t models = 0, lights = 0;
+        for (const auto& visual : input) {
+            ERRARE("[viewer/static-object-visuals] owner {} models {} lights {}",
+                visual.owner.to_ull(), visual.models.size(), visual.lights.size());
+            require_with_context(visual.owner.id != object_invalid && visual.owner.version != ObjectHandle::max_version
+                    && (visual.owner.type == ObjectType::door || visual.owner.type == ObjectType::placeable
+                        || visual.owner.type == ObjectType::waypoint)
+                    && visual.models.size() <= 16384 - models && visual.lights.size() <= 16384 - lights
+                    && object_visual_plt_color_mask_valid(visual.base_plt_color_mask),
+                "Invalid static object identity, row count or palette");
+            models += visual.models.size();
+            lights += visual.lights.size();
+            for (size_t i = 0; i < visual.models.size(); ++i) {
+                const auto& row = visual.models[i];
+                ERRARE("[viewer/static-object-visuals] model row {} '{}'", i, row.model.view());
+                require_with_context(row.kind == ObjectVisualModelKind::root
+                        && object_visual_model_flags_valid(row.flags) && object_visual_plt_color_mask_valid(row.plt_color_mask),
+                    "Invalid static object model kind, flags or palette");
+            }
+            for (size_t i = 0; i < visual.lights.size(); ++i) {
+                const auto& row = visual.lights[i];
+                ERRARE("[viewer/static-object-visuals] light row {} color {}", i, row.light_color);
+                require_with_context(row.light_color >= 0 && std::isfinite(row.light_offset.x)
+                        && std::isfinite(row.light_offset.y) && std::isfinite(row.light_offset.z),
+                    "Invalid static object light color or offset");
+            }
+        }
+        std::vector<std::unique_ptr<PreviewScene>> staged;
+        staged.reserve(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            const auto& visual = input[i];
+            const auto origin = fmt::format("Static object visual row {} owner {}", i, visual.owner.to_ull());
+            const auto* model = first_valid_visual_model(&visual, options.visual_render_mode);
+            ERRARE("[viewer/static-object-visuals] row {} owner {} model '{}'", i, visual.owner.to_ull(),
+                model ? model->model.view() : std::string_view{});
+            std::unique_ptr<PreviewScene> scene;
+            if (model) {
+                scene = load_blueprint_model_scene(resources, origin, "static_object_visual",
+                    fmt::format("visual appearance {}", visual.appearance), model->model.view(), true);
+            }
+            if (!scene && visual.owner.type == ObjectType::waypoint) {
+                scene = std::make_unique<PreviewScene>();
+                add_preview_load_event(scene->source_load_events, PreviewLoadEventSeverity::warning,
+                    "waypoint_model", model ? fmt::format("Waypoint model '{}' could not be loaded", model->model.view()) : "Waypoint has no visible model");
+            }
+            require_with_context(bool(scene), "Prepared static object model assembly failed");
+            scene->owns_root_object = false;
+            scene->hold_animation = visual.hold_animation.view();
+            if (visual.owner.type == ObjectType::placeable) {
+                scene->hold_animation = options.visual_render_mode == ObjectVisualRenderMode::toolset
+                    ? "default"
+                    : std::string{visual.hold_animation.view()};
+                append_placeable_table_lights(*scene, Location{}, &visual, visual.owner);
+            }
+            scene->rebuild_load_report(origin, "static_object_visual");
+            staged.push_back(std::move(scene));
+        }
+        std::ranges::move(staged, output.begin());
+        diagnostic.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool build_helper_visual_scenes(PreviewRenderResources& resources,
+    std::span<const PreparedHelperVisual> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic)
+{
+    ERRARE("[viewer/helper-visuals] owners {} output {}", input.size(), output.size());
+    try {
+        require_with_context(input.size() == output.size() && input.size() <= 16,
+            "Helper scene capacity mismatch or batch exceeds 16 owners");
+        std::array<uint64_t, 16> identities{};
+        for (size_t i = 0; i < input.size(); ++i) {
+            const auto& row = input[i];
+            ERRARE("[viewer/helper-visuals] row {} owner {} available {} appearance {} model '{}'",
+                i, row.owner.to_ull(), row.available, row.appearance, row.model.substr(0, 128));
+            require_with_context(row.owner.id != object_invalid && row.owner.version != ObjectHandle::max_version
+                    && (row.owner.type == ObjectType::sound || row.owner.type == ObjectType::store || row.owner.type == ObjectType::waypoint)
+                    && row.appearance >= -1,
+                "Invalid helper owner or appearance");
+            identities[i] = row.owner.to_ull();
+            ERRARE("[viewer/helper-visuals] model bytes {}/{} diagnostic bytes {}/{}",
+                row.model.size(), Resref::maximum_size, row.diagnostic.size(), 16 * 1024);
+            require_with_context(row.model.size() <= Resref::maximum_size && row.diagnostic.size() <= 16 * 1024
+                    && row.model.find('\0') == row.model.npos && row.diagnostic.find('\0') == row.diagnostic.npos,
+                "Helper model/diagnostic text exceeds its bound or contains NUL");
+            try {
+                (void)nlohmann::json(row.model).dump();
+                (void)nlohmann::json(row.diagnostic).dump();
+            } catch (const std::exception& ex) {
+                throw std::runtime_error(error_with_context(ex.what()));
+            }
+            const auto& sound = row.sound;
+            ERRARE("[viewer/helper-visuals] position ({}, {}, {}) Sound range [{}, {}] elevation {}",
+                row.position.x, row.position.y, row.position.z, sound.distance_min, sound.distance_max, sound.elevation);
+            require_with_context(std::isfinite(row.position.x) && std::isfinite(row.position.y) && std::isfinite(row.position.z)
+                    && std::isfinite(sound.distance_min) && std::isfinite(sound.distance_max) && std::isfinite(sound.elevation)
+                    && sound.distance_min >= 0 && sound.distance_max >= sound.distance_min,
+                "Helper position or Sound range is invalid");
+            require_with_context(row.available || row.model.empty(), "Unavailable helper has a model");
+            if (!row.available || row.owner.type != ObjectType::sound) {
+                require_with_context(sound.distance_min == 0 && sound.distance_max == 0 && sound.elevation == 0
+                        && !sound.positional && !sound.random_position,
+                    "Unavailable or non-Sound helper contains Sound data");
+            }
+            if (row.owner.type == ObjectType::sound && sound.positional) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    require_with_context(std::abs(double(row.position[axis])) + double(sound.distance_max) <= double(std::numeric_limits<float>::max()),
+                        "Helper Sound bounds exceed finite float coordinates");
+                }
+            }
+        }
+        const auto end = identities.begin() + input.size();
+        std::sort(identities.begin(), end);
+        const auto duplicate = std::adjacent_find(identities.begin(), end);
+        if (duplicate != end) { require_with_context(false, fmt::format("Repeated helper identity {}", *duplicate)); }
+        std::vector<std::unique_ptr<PreviewScene>> staged;
+        staged.reserve(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            const auto& row = input[i];
+            ERRARE("[viewer/helper-visuals] assemble row {} owner {}", i, row.owner.to_ull());
+            const auto origin = fmt::format("Helper visual row {} owner {}", i, row.owner.to_ull());
+            auto scene = row.owner.type == ObjectType::waypoint
+                ? load_waypoint_visual_scene(resources, row, origin, false)
+                : load_marker_visual_scene(resources, row, glm::mat4{1}, true, origin);
+            require_with_context(bool(scene), "Helper scene assembly failed");
+            scene->owns_root_object = false;
+            scene->external_object_identities = true;
+            scene->active_object = row.owner;
+            finish_standalone_model_scene(*scene, row.owner.type, origin);
+            staged.push_back(std::move(scene));
+        }
+        std::ranges::move(staged, output.begin());
+        diagnostic.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = error_with_context(ex.what());
+        return false;
+    }
+}
+
+namespace {
+
+void validate_prepared_area_objects(std::span<const PreparedAreaObject> objects,
+    std::span<const CreatureModelBinding> creatures, std::span<const ToolsetModelDisplay> helpers,
+    std::vector<uint64_t>& identities, std::string& diagnostic)
+{
+    const auto require = require_with_context;
+    size_t rows = 0, lights = 0;
+    for (const auto& object : objects) {
+        const auto owner = object.visual.owner;
+        ERRARE("[viewer/prepared] validate owner {} models {} lights {}", owner.to_ull(), object.visual.models.size(), object.visual.lights.size());
+        require(owner.id != object_invalid && owner.version != ObjectHandle::max_version
+                && (owner.type == ObjectType::creature || owner.type == ObjectType::item || owner.type == ObjectType::door
+                    || owner.type == ObjectType::placeable || owner.type == ObjectType::waypoint || owner.type == ObjectType::store
+                    || owner.type == ObjectType::sound || owner.type == ObjectType::trigger || owner.type == ObjectType::encounter),
+            "Invalid prepared object identity");
+        identities.push_back(owner.to_ull());
+        glm::mat4 placement;
+        require(build_area_object_world_transform(object.spatial, placement)
+                && object.spatial.scale.x > 0 && object.spatial.scale.y > 0 && object.spatial.scale.z > 0,
+            "Invalid prepared object placement");
+        require(object.visual.models.size() <= 16384 - rows && object.visual.lights.size() <= 16384 - lights
+                && object_visual_plt_color_mask_valid(object.visual.base_plt_color_mask)
+                && object.ground_rotation >= 0 && object.ground_rotation <= 2
+                && (owner.type == ObjectType::item || object.ground_rotation == 0),
+            "Invalid prepared visual rows or ground pose");
+        rows += object.visual.models.size();
+        lights += object.visual.lights.size();
+        for (const auto& row : object.visual.models) {
+            require(object_visual_model_flags_valid(row.flags) && object_visual_plt_color_mask_valid(row.plt_color_mask),
+                "Invalid prepared model flags or palette");
+        }
+        require((owner.type == ObjectType::creature) == (object.creature != UINT32_MAX), "Missing or unexpected creature recipe");
+        if (object.creature != UINT32_MAX) {
+            require(object.creature < creatures.size(), "Invalid creature recipe index");
+            const auto& binding = creatures[object.creature];
+            require(validate_creature_visual_bindings(std::span{&object.visual, 1},
+                        std::span{&binding, 1}, diagnostic),
+                diagnostic);
+        }
+        if (object.helper != UINT32_MAX) {
+            require(object.helper < helpers.size(), "Invalid helper recipe index");
+            const auto& helper = helpers[object.helper];
+            require(helper.model.size() <= Resref::maximum_size && helper.model.find('\0') == helper.model.npos
+                    && (!object.helper_available || !helper.model.empty()) && std::isfinite(helper.scale) && helper.scale > 0,
+                "Invalid prepared helper recipe");
+        }
+    }
+}
+
+void append_prepared_area_objects(PreviewRenderResources& resources, std::span<const PreparedAreaObject> objects,
+    std::span<const CreatureModelBinding> creatures, std::span<const ToolsetModelDisplay> helpers,
+    AreaStaticModelCache& cache, PreviewScene& scene, PreviewSceneLoadOptions options, std::string& diagnostic)
+{
+    const auto require = require_with_context;
+    std::vector<PreparedObjectOverlay> overlays;
+    for (const auto& object : objects) {
+        const auto owner = object.visual.owner;
+        scene.area_objects.push_back(owner);
+        if (!object.visual_error.empty()) {
+            add_preview_load_event(scene.source_load_events, PreviewLoadEventSeverity::warning,
+                "area_visual", fmt::format("Object {}: {}", owner.to_ull(), object.visual_error));
+        }
+        glm::mat4 placement;
+        require(build_area_object_world_transform(object.spatial, placement), "Invalid object placement");
+        // Initial models and later spatial updates must use the same
+        // authored-heading to model-facing conversion. Overlays and
+        // profile-scaled helper models keep their own placement below.
+        Location model_location;
+        model_location.position = object.spatial.position;
+        model_location.orientation = object.spatial.orientation;
+        const auto model_placement = area_object_render_placement_transform(
+            owner.type, model_location, object.spatial.scale);
+        bool model_loaded = false;
+        const auto info = AreaRenderSourceInfo{.kind = owner.type, .object = owner, .static_candidate = !options.area_object_editing && owner.type != ObjectType::creature && owner.type != ObjectType::item};
+        if (owner.type == ObjectType::creature || owner.type == ObjectType::item) {
+            auto object_scene = std::make_unique<PreviewScene>();
+            object_scene->owns_root_object = false;
+            if (owner.type == ObjectType::creature) {
+                const auto& binding = creatures[object.creature];
+                require(build_creature_visual_scenes(resources, std::span{&object.visual, 1}, std::span{&binding, 1},
+                            std::span{&object_scene, 1}, diagnostic, options),
+                    diagnostic);
+                (void)prime_scene_hold_animation(*object_scene);
+                set_render_scene_root_placement(*object_scene, model_placement);
+            } else {
+                require(add_item_visual_models(*object_scene, resources, &object.visual, "Prepared area item"), "Item assembly failed");
+                require(place_item_visual_models(*object_scene, object.ground_rotation, model_placement, "Prepared area item"), "Item ground placement failed");
+            }
+            scene.source_load_events.insert(scene.source_load_events.end(),
+                object_scene->source_load_events.begin(), object_scene->source_load_events.end());
+            model_loaded = append_render_models(scene, *object_scene, info) != 0;
+        } else if (owner.type == ObjectType::door || owner.type == ObjectType::placeable || owner.type == ObjectType::waypoint) {
+            if (owner.type == ObjectType::placeable) {
+                Location location;
+                location.position = object.spatial.position;
+                location.orientation = object.spatial.orientation;
+                append_placeable_table_lights(scene, location, &object.visual, owner);
+            }
+            for (const auto& row : object.visual.models) {
+                if (row.model.empty()) { continue; }
+                auto model = load_area_static_model(cache, resources, row.model.view(), "Prepared area object");
+                if (model && owner.type != ObjectType::placeable && !object.visual.hold_animation.empty()) {
+                    // Resolve the supplied pose before moving the instance into
+                    // the area. Existing transfer retains animation/particle data.
+                    PreviewScene posed;
+                    posed.owns_root_object = false;
+                    posed.hold_animation = object.visual.hold_animation.view();
+                    const auto index = add_placed_render_model(posed, std::move(model), model_placement);
+                    if (index != kInvalidModelInstanceIndex) {
+                        (void)prime_scene_hold_animation(posed);
+                        model_loaded = append_render_models(scene, posed, info) != 0;
+                    }
+                    break;
+                }
+                const auto index = add_placed_render_model(scene, std::move(model), model_placement);
+                if (index != kInvalidModelInstanceIndex) {
+                    scene.static_area_model_info[index] = info;
+                    append_render_model_authored_lights(scene, index);
+                    model_loaded = true;
+                }
+                break;
+            }
+        }
+        auto overlay = object.overlay;
+        overlay.object = owner;
+        overlay.position = object.spatial.position;
+        overlay.placement = placement;
+        if (options.visual_render_mode == ObjectVisualRenderMode::toolset && object.helper != UINT32_MAX && object.helper_available) {
+            const auto& helper = helpers[object.helper];
+            if (helper.render) {
+                auto model = load_area_static_model(cache, resources, helper.model, "Prepared area helper");
+                const auto index = add_placed_render_model(scene, std::move(model),
+                    glm::scale(placement, glm::vec3{helper.scale}));
+                if (index != kInvalidModelInstanceIndex) {
+                    scene.static_area_model_info[index] = info;
+                    scene.static_model_instance(index)->shadow = {};
+                    model_loaded = true;
+                }
+            } else {
+                overlay.spawn_model = helper.model;
+                overlay.spawn_scale = helper.scale;
+            }
+        }
+        if (options.visual_render_mode == ObjectVisualRenderMode::toolset && object.has_overlay) {
+            overlay.marker_model_loaded = model_loaded;
+            overlays.push_back(overlay);
+        }
+    }
+    require(build_object_overlays(overlays, scene, diagnostic), diagnostic);
+}
+
+} // namespace
+
+bool build_placed_object_visual_scenes(PreviewRenderResources& resources,
+    std::span<const PreparedAreaObject> input, std::span<const CreatureModelBinding> creatures,
+    std::span<const ToolsetModelDisplay> helpers, std::span<std::unique_ptr<PreviewScene>> output,
+    std::string& diagnostic, PreviewSceneLoadOptions options)
+{
+    ERRARE("[viewer/prepared] build placed objects {} output {}", input.size(), output.size());
+    diagnostic.clear();
+    try {
+        require_with_context(!input.empty() && input.size() <= 16 && input.size() == output.size(),
+            "Placed object scene batch requires 1..16 matching slots");
+        require_with_context(options.visual_render_mode == ObjectVisualRenderMode::game
+                || options.visual_render_mode == ObjectVisualRenderMode::toolset,
+            "Invalid placed object render mode");
+        std::vector<uint64_t> identities;
+        validate_prepared_area_objects(input, creatures, helpers, identities, diagnostic);
+        std::ranges::sort(identities);
+        require_with_context(std::adjacent_find(identities.begin(), identities.end()) == identities.end(),
+            "Duplicate placed object identity");
+        // Replacement owners remain individually movable, including static-model
+        // objects; tile batching belongs to the retained area.
+        options.area_object_editing = true;
+        resources.prepare_area_static_models(nw::kernel::resman().generation());
+        AreaStaticModelCache cache;
+        std::vector<std::unique_ptr<PreviewScene>> staged;
+        staged.reserve(input.size());
+        for (const auto& object : input) {
+            ERRARE("[viewer/prepared] build placed owner {}", object.visual.owner.to_ull());
+            auto scene = std::make_unique<PreviewScene>();
+            scene->owns_root_object = false;
+            scene->external_object_identities = true;
+            scene->active_object = object.visual.owner;
+            append_prepared_area_objects(resources, {&object, 1}, creatures, helpers, cache, *scene, options, diagnostic);
+            sync_model_instance_runtime_state(*scene);
+            scene->rebuild_load_report("Prepared placed object", "object_visual");
+            staged.push_back(std::move(scene));
+        }
+        std::ranges::move(staged, output.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool build_area_visual_scenes(PreviewRenderResources& resources,
+    std::span<const PreparedAreaVisual> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic,
+    PreviewSceneLoadOptions options)
+{
+    diagnostic.clear();
+    try {
+        const auto require = [](bool value, const std::string& error) { if (!value) { throw std::runtime_error(error); } };
+        require(input.size() == output.size() && input.size() <= 16, "Invalid prepared area batch capacity");
+        require(options.visual_render_mode == ObjectVisualRenderMode::game
+                || options.visual_render_mode == ObjectVisualRenderMode::toolset,
+            "Invalid prepared area render mode");
+        // Tile/object/recipe checks precede loading. Overlay generation also
+        // rejects atomically. The adapter validates the complete wire schema,
+        // budgets, context and acquisition/publication scope before this call.
+        std::vector<uint64_t> identities;
+        for (const auto& area : input) {
+            require(area.width > 0 && area.height > 0 && area.width <= INT16_MAX && area.height <= INT16_MAX
+                    && area.tiles.size() <= 65536 && uint64_t(area.width) * area.height == area.tiles.size()
+                    && area.tile_models.size() == area.tiles.size()
+                    && std::isfinite(area.tile_height) && area.tile_height > 0
+                    && area.objects.size() <= 4096
+                    && (static_cast<uint32_t>(area.flags) & ~static_cast<uint32_t>(AreaFlags::interior | AreaFlags::underground | AreaFlags::natural)) == 0
+                    && std::isfinite(area.weather.fog_clip_distance),
+                "Invalid prepared area dimensions or columns");
+            for (size_t i = 0; i < area.tiles.size(); ++i) {
+                const auto& tile = area.tiles[i];
+                require(tile.orientation >= 0 && tile.orientation <= 3 && tile.id >= kAreaTileVoidId,
+                    "Invalid prepared tile");
+                const auto model = area.tile_models[i];
+                require(model == UINT32_MAX || (model < area.tile_model_names.size() && !area.tile_model_names[model].empty() && area.tile_model_names[model].size() <= Resref::maximum_size && area.tile_model_names[model].find('\0') == std::string::npos),
+                    "Invalid prepared tile model index");
+            }
+            validate_prepared_area_objects(area.objects, area.creatures, area.helpers, identities, diagnostic);
+        }
+        std::ranges::sort(identities);
+        require(std::adjacent_find(identities.begin(), identities.end()) == identities.end(), "Duplicate prepared object identity");
+        std::vector<std::unique_ptr<PreviewScene>> staged;
+        for (const auto& area : input) {
+            auto scene = std::make_unique<PreviewScene>();
+            scene->owns_root_object = false;
+            scene->external_object_identities = true;
+            scene->is_area = true;
+            scene->area_width = area.width;
+            scene->area_height = area.height;
+            scene->area_flags = area.flags;
+            scene->area_weather = area.weather;
+            scene->area_tiles.assign(area.tiles.begin(), area.tiles.end());
+            scene->area_tile_model_indices.assign(area.tiles.size(), kInvalidModelInstanceIndex);
+            resources.prepare_area_static_models(nw::kernel::resman().generation());
+            AreaStaticModelCache cache;
+            float max_z = std::numeric_limits<float>::lowest();
+            for (size_t i = 0; i < area.tiles.size(); ++i) {
+                if (area.tile_models[i] == UINT32_MAX) { continue; }
+                const auto& tile = area.tiles[i];
+                const auto x = static_cast<int32_t>(i % area.width), y = static_cast<int32_t>(i / area.width);
+                glm::mat4 placement;
+                require(build_area_tile_world_transform(area.tile_height, {x, y, tile.height, tile.orientation}, placement),
+                    "Invalid prepared tile placement");
+                auto model = load_area_static_model(cache, resources, area.tile_model_names[area.tile_models[i]], "Prepared area tile");
+                require(bool(model), "Required prepared tile model failed to load");
+                const auto index = add_placed_render_model(*scene, std::move(model), placement);
+                require(index != kInvalidModelInstanceIndex, "Cannot add prepared tile model");
+                scene->area_tile_model_indices[i] = index;
+                auto* instance = scene->static_model_instance(index);
+                require(instance != nullptr, "Cannot create prepared tile instance");
+                instance->scene_animation_enabled = instance->animation.enabled = false;
+                append_tile_render_model_lights(*scene, index, tile, x, y);
+                scene->static_area_model_info[index] = {.kind = ObjectType::tile,
+                    .tile_x = static_cast<int16_t>(x),
+                    .tile_y = static_cast<int16_t>(y),
+                    .tile_orientation = static_cast<uint8_t>(tile.orientation),
+                    .static_candidate = true};
+                max_z = std::max(max_z, static_cast<float>(tile.height) * area.tile_height);
+            }
+            append_prepared_area_objects(resources, area.objects, area.creatures, area.helpers, cache, *scene, options, diagnostic);
+            scene->area_overlay_z = max_z == std::numeric_limits<float>::lowest() ? 0.0f : max_z;
+            scene->area_render_scene = std::make_unique<AreaRenderScene>();
+            scene->area_render_scene->rebuild(*scene);
+            scene->rebuild_load_report("Prepared area", "area_visual");
+            staged.push_back(std::move(scene));
+        }
+        std::move(staged.begin(), staged.end(), output.begin());
+        return true;
+    } catch (const std::exception& error) {
+        diagnostic = error.what();
+        return false;
+    }
 }
 
 namespace {
@@ -5082,7 +5623,353 @@ std::optional<SceneModelRemoval> remove_object_model_rows(
     return result;
 }
 
+void validate_prepared_model_rows(const PreviewScene& scene)
+{
+    require_with_context(valid_scene_model_columns(scene), "Prepared visual model columns differ in size");
+    for (size_t i = 0; i < scene.static_models.size(); ++i) {
+        ERRARE("[viewer/prepared] model {}", i);
+        const auto* instance = scene.static_model_instance(static_cast<uint32_t>(i));
+        require_with_context(scene.static_models[i] && instance && instance->render_model_index == i,
+            "Prepared visual model or instance is unavailable");
+        const auto binding = scene.static_model_attachment_binding_indices[i];
+        require_with_context(binding == kInvalidSceneModelAttachmentBindingIndex
+                || (binding < scene.model_attachments.size() && scene.model_attachments[binding].child_instance_handle == scene.static_model_instance_handles[i]),
+            "Prepared visual attachment index is invalid");
+    }
+    for (size_t i = 0; i < scene.model_attachments.size(); ++i) {
+        const auto& row = scene.model_attachments[i];
+        const auto* child = scene.model_instances.get(row.child_instance_handle);
+        const auto* parent = scene.model_instances.get(row.owner_instance_handle);
+        require_with_context(child && parent && child->render_model_index < scene.static_models.size()
+                && parent->render_model_index < scene.static_models.size()
+                && scene.static_model_instance_handles[child->render_model_index] == row.child_instance_handle
+                && scene.static_model_instance_handles[parent->render_model_index] == row.owner_instance_handle
+                && scene.static_model_attachment_binding_indices[child->render_model_index] == i,
+            "Prepared visual attachment handles are invalid");
+    }
+    for (const auto& row : scene.particles) {
+        require_with_context(row.owner_model_index < scene.static_models.size()
+                && scene.static_model_instance_handles[row.owner_model_index] == row.owner_instance_handle
+                && row.definition && row.system.effect == &row.definition->compiled.effect,
+            "Prepared visual particle owner or definition is invalid");
+    }
+    for (const auto& row : scene.local_lights) {
+        require_with_context(row.model_index < scene.static_models.size()
+                || (row.source == SceneLocalLightSource::placeable_table
+                    && (scene.is_area || row.object == scene.active_object)),
+            "Prepared visual light has no model owner");
+    }
+}
+
+void validate_prepared_object(const PreviewScene& scene)
+{
+    require_with_context(!scene.is_area && !scene.area_render_scene && scene.external_object_identities && !scene.owns_root_object
+            && scene.root_object == ObjectHandle{}
+            && scene.valid_object_identity(scene.active_object),
+        "Expected a detached external object visual");
+    validate_prepared_model_rows(scene);
+    for (const auto& row : scene.static_area_model_info) {
+        require_with_context(row.object == ObjectHandle{} || (row.object == scene.active_object && row.kind == scene.active_object.type),
+            "Prepared model row belongs to another object");
+    }
+}
+
+void validate_prepared_creature(const PreviewScene& scene)
+{
+    validate_prepared_object(scene);
+    require_with_context(scene.active_object.type == ObjectType::creature, "Expected a detached external Creature visual");
+    require_with_context(scene.debug_shape_vertices.empty() && scene.debug_shape_indices.empty() && scene.debug_shape_ranges.empty()
+            && scene.debug_shape_selection_points.empty() && scene.debug_shape_selection_ranges.empty()
+            && scene.debug_shape_object_ranges.empty() && scene.sound_debug_dot_instances.empty(),
+        "Prepared Creature placement/gallery does not support overlays");
+}
+
+// Transfer a complete attachment closure. Row indices/owners are preflighted;
+// original particle instances move instead of being restarted by Scene::add.
+void move_prepared_model_rows(PreviewScene& target, PreviewScene& source,
+    std::span<const uint32_t> rows, ObjectHandle owner)
+{
+    std::vector<uint32_t> indices(source.static_models.size(), kInvalidModelInstanceIndex);
+    for (const auto row : rows) {
+        const auto next = static_cast<uint32_t>(target.static_models.size());
+        indices[row] = next;
+        auto& model = source.static_models[row];
+        const auto handle = target.model_instances.create(make_common_render_model_instance(*model, next));
+        target.static_models.push_back(std::move(model));
+        target.static_model_instance_handles.push_back(handle);
+        target.static_model_attachment_binding_indices.push_back(kInvalidSceneModelAttachmentBindingIndex);
+        auto info = source.static_area_model_info[row];
+        info.kind = owner.type;
+        info.object = owner;
+        target.static_area_model_info.push_back(info);
+        move_render_model_runtime_state(target, source, row, next);
+    }
+    append_render_model_attachment_bindings(target, source, indices);
+    size_t write = 0;
+    for (size_t read = 0; read < source.particles.size(); ++read) {
+        const auto next = indices[source.particles[read].owner_model_index];
+        if (next != kInvalidModelInstanceIndex) {
+            auto& moved = target.particles.emplace_back(std::move(source.particles[read]));
+            moved.owner_model_index = next;
+            moved.owner_instance_handle = target.static_model_instance_handles[next];
+        } else {
+            if (write != read) { source.particles[write] = std::move(source.particles[read]); }
+            ++write;
+        }
+    }
+    source.particles.erase(source.particles.begin() + static_cast<ptrdiff_t>(write), source.particles.end());
+    for (const auto& light : source.local_lights) {
+        if (light.source == SceneLocalLightSource::placeable_table && light.object == owner) {
+            target.local_lights.push_back(light);
+        } else if (light.model_index < indices.size() && indices[light.model_index] != kInvalidModelInstanceIndex) {
+            auto& moved = target.local_lights.emplace_back(light);
+            moved.model_index = indices[light.model_index];
+        }
+    }
+    target.invalidate_runtime_update_indices();
+}
+
 } // namespace
+
+bool compose_creature_gallery_scenes(std::vector<std::unique_ptr<PreviewScene>> input,
+    std::unique_ptr<PreviewScene>& output, std::string& diagnostic)
+{
+    ERRARE("[viewer/gallery] compose {} children", input.size());
+    try {
+        require_with_context(input.size() <= 16, "Gallery exceeds 16 prepared children");
+        std::vector<ObjectHandle> owners;
+        std::vector<Bounds> bounds;
+        owners.reserve(input.size());
+        bounds.reserve(input.size());
+        size_t models = 0;
+        for (size_t i = 0; i < input.size(); ++i) {
+            ERRARE("[viewer/gallery] child {}", i);
+            require_with_context(input[i] != nullptr, "Gallery child scene is missing");
+            validate_prepared_creature(*input[i]);
+            const auto owner = input[i]->active_object;
+            require_with_context(std::ranges::find(owners, owner) == owners.end(), "Gallery child identity is repeated");
+            owners.push_back(owner);
+            models += input[i]->static_models.size();
+        }
+        require_with_context(models <= UINT32_MAX, "Gallery model index capacity exceeded");
+        for (auto& child : input) {
+            (void)prime_scene_hold_animation(*child);
+            bounds.push_back(child->current_bounds());
+        }
+        const auto placements = gallery_placements(bounds);
+        auto staged = std::make_unique<PreviewScene>();
+        staged->external_object_identities = true;
+        staged->owns_root_object = false;
+        for (size_t i = 0; i < input.size(); ++i) {
+            auto& child = *input[i];
+            set_render_scene_root_placement(child, placements[i]);
+            for (auto& light : child.local_lights) {
+                light.position += glm::vec3(placements[i][3]);
+            }
+            std::vector<uint32_t> rows(child.static_models.size());
+            for (uint32_t j = 0; j < rows.size(); ++j) {
+                rows[j] = j;
+            }
+            move_prepared_model_rows(*staged, child, rows, owners[i]);
+            for (auto& event : child.source_load_events) {
+                event.message = fmt::format("Gallery child {} ({}): {}", i, owners[i].to_ull(), event.message);
+                staged->source_load_events.push_back(std::move(event));
+            }
+        }
+        sync_model_instance_runtime_state(*staged);
+        refresh_scene_local_light_render_data(*staged);
+        (void)refresh_scene_dynamic_local_light_render_data(*staged);
+        rebuild_scene_model_summaries(*staged);
+        staged->playback_prepared = true;
+        staged->rebuild_load_report("Received gallery", "creature_gallery");
+        output = std::move(staged);
+        diagnostic.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = error_with_context(ex.what());
+        return false;
+    }
+}
+
+ObjectVisualRefreshResult place_prepared_creature_scenes(
+    std::span<const AreaObjectTransformInput> transforms, std::span<std::unique_ptr<PreviewScene>> scenes)
+{
+    ERRARE("[viewer/prepared] place Creature scenes {} transforms {}", scenes.size(), transforms.size());
+    bool changed = false;
+    try {
+        require_with_context(!scenes.empty() && scenes.size() <= 16 && scenes.size() == transforms.size(), "Prepared placement requires 1..16 matching rows");
+        std::vector<glm::mat4> placements(scenes.size());
+        const auto stats = build_area_object_world_transforms(transforms, placements);
+        require_with_context(!stats.rejected_count, "Prepared placement has invalid spatial values");
+        for (size_t i = 0; i < scenes.size(); ++i) {
+            require_with_context(scenes[i] != nullptr && glm::all(glm::greaterThan(transforms[i].scale, glm::vec3{0.0f})), "Prepared placement requires a scene and positive scale");
+            validate_prepared_creature(*scenes[i]);
+        }
+        changed = true;
+        for (size_t i = 0; i < scenes.size(); ++i) {
+            set_render_scene_root_placement(*scenes[i], placements[i]);
+        }
+        return {.status = ObjectVisualRefreshStatus::success, .object_count = static_cast<uint32_t>(scenes.size())};
+    } catch (const std::exception& ex) {
+        return {.status = changed ? ObjectVisualRefreshStatus::failed : ObjectVisualRefreshStatus::invalid_input,
+            .diagnostic = error_with_context(ex.what())};
+    }
+}
+
+ObjectVisualRefreshResult exchange_prepared_area_visuals(PreviewScene& area, std::span<std::unique_ptr<PreviewScene>> scenes)
+{
+    ERRARE("[viewer/prepared] exchange area models {} object scenes {}", area.static_models.size(), scenes.size());
+    bool changed = false;
+    try {
+        require_with_context(area.is_area && area.area_render_scene && area.external_object_identities && !area.owns_root_object
+                && area.root_object == ObjectHandle{} && !scenes.empty() && scenes.size() <= 16,
+            "Prepared exchange requires an external area and 1..16 scenes");
+        validate_prepared_model_rows(area);
+        std::vector<ObjectHandle> owners;
+        size_t incoming = 0;
+        for (const auto& scene : scenes) {
+            require_with_context(scene && scene.get() != &area, "Prepared exchange scene is absent or aliases the area");
+            validate_prepared_object(*scene);
+            const auto owner = scene->active_object;
+            ERRARE("[viewer/prepared] exchange owner {} models {}", owner.to_ull(), scene->static_models.size());
+            require_with_context(std::ranges::find(owners, owner) == owners.end()
+                    && std::ranges::count(area.area_objects, owner) == 1,
+                "Prepared exchange owner is repeated or not an area member");
+            owners.push_back(owner);
+            incoming += scene->static_models.size();
+        }
+        require_with_context(incoming <= UINT32_MAX - area.static_models.size(), "Prepared exchange model capacity exceeded");
+        std::vector<std::vector<uint32_t>> rows(scenes.size());
+        std::vector<uint32_t> selected(area.static_models.size(), UINT32_MAX);
+        for (uint32_t i = 0; i < area.static_models.size(); ++i) {
+            const auto owner = std::ranges::find(owners, area.static_area_model_info[i].object);
+            if (owner != owners.end()) {
+                const auto index = static_cast<uint32_t>(owner - owners.begin());
+                selected[i] = index;
+                rows[index].push_back(i);
+            }
+        }
+        for (const auto& attachment : area.model_attachments) {
+            const auto* child = area.model_instances.get(attachment.child_instance_handle);
+            const auto* parent = area.model_instances.get(attachment.owner_instance_handle);
+            require_with_context(child && parent && child->render_model_index < selected.size() && parent->render_model_index < selected.size()
+                    && selected[child->render_model_index] == selected[parent->render_model_index],
+                "Prepared exchange attachment is invalid or crosses object ownership");
+        }
+        std::vector<std::unique_ptr<PreviewScene>> displaced(scenes.size());
+        for (size_t i = 0; i < scenes.size(); ++i) {
+            displaced[i] = std::make_unique<PreviewScene>();
+            displaced[i]->owns_root_object = false;
+            displaced[i]->external_object_identities = true;
+            displaced[i]->active_object = owners[i];
+        }
+        const auto overlays = exchange_area_debug_geometry(area, scenes, displaced);
+        require_with_context(overlays.ok(), overlays.diagnostic);
+        changed = true;
+        for (size_t i = 0; i < scenes.size(); ++i) {
+            move_prepared_model_rows(*displaced[i], area, rows[i], owners[i]);
+            sync_model_instance_runtime_state(*displaced[i]);
+            refresh_scene_local_light_render_data(*displaced[i]);
+            rebuild_scene_model_summaries(*displaced[i]);
+        }
+        const auto removal = remove_object_model_rows(area, owners);
+        require_with_context(removal.has_value(), "Prepared exchange could not compact original model rows");
+        for (size_t i = 0; i < scenes.size(); ++i) {
+            std::vector<uint32_t> all(scenes[i]->static_models.size());
+            for (uint32_t j = 0; j < all.size(); ++j) {
+                all[j] = j;
+            }
+            move_prepared_model_rows(area, *scenes[i], all, owners[i]);
+        }
+        sync_model_instance_runtime_state(area);
+        refresh_scene_local_light_render_data(area);
+        rebuild_scene_model_summaries(area);
+        if (!area.area_render_scene->rebuild_dynamic_records(area, true)) { area.area_render_scene->rebuild(area); }
+        require_with_context(refresh_scene_light_debug_geometry(area), "Prepared exchange could not refresh light overlays");
+        std::ranges::move(displaced, scenes.begin());
+        return {.status = ObjectVisualRefreshStatus::success, .object_count = static_cast<uint32_t>(owners.size()), .removed_model_count = removal->removed_count, .added_model_count = static_cast<uint32_t>(incoming)};
+    } catch (const std::exception& ex) {
+        return {.status = changed ? ObjectVisualRefreshStatus::failed : ObjectVisualRefreshStatus::invalid_input,
+            .diagnostic = error_with_context(ex.what())};
+    }
+}
+
+ObjectVisualRefreshResult update_prepared_area_memberships(PreviewScene& area,
+    std::span<const ObjectHandle> removed, std::span<std::unique_ptr<PreviewScene>> inserted)
+{
+    ERRARE("[viewer/prepared] membership removals {} insertions {}", removed.size(), inserted.size());
+    bool changed = false;
+    try {
+        require_with_context(area.is_area && area.area_render_scene && area.external_object_identities
+                && !area.owns_root_object && area.root_object == ObjectHandle{}
+                && removed.size() + inserted.size() > 0 && removed.size() + inserted.size() <= 128,
+            "Prepared membership requires an external area and 1..128 changes");
+        validate_prepared_model_rows(area);
+        std::vector<ObjectHandle> members = area.area_objects;
+        std::vector<ObjectHandle> checked;
+        for (const auto owner : removed) {
+            require_with_context(std::ranges::count(members, owner) == 1
+                    && std::ranges::find(checked, owner) == checked.end(),
+                "Prepared removal is absent or repeated");
+            checked.push_back(owner);
+        }
+        std::erase_if(members, [&](auto owner) { return std::ranges::find(removed, owner) != removed.end(); });
+        PreviewScene geometry;
+        size_t incoming = 0;
+        for (const auto& scene : inserted) {
+            require_with_context(scene && scene.get() != &area, "Prepared insertion is absent or aliases the area");
+            validate_prepared_object(*scene);
+            const auto owner = scene->active_object;
+            require_with_context(std::ranges::find(area.area_objects, owner) == area.area_objects.end()
+                    && std::ranges::find(members, owner) == members.end(),
+                "Prepared insertion already exists or overlaps a removal");
+            members.push_back(owner);
+            incoming += scene->static_models.size();
+            auto displaced = std::make_unique<PreviewScene>();
+            displaced->active_object = owner;
+            const auto overlays = exchange_area_debug_geometry(geometry, {&scene, 1}, {&displaced, 1});
+            require_with_context(overlays.ok(), overlays.diagnostic);
+        }
+        require_with_context(incoming <= UINT32_MAX - area.static_models.size(), "Prepared membership model capacity exceeded");
+        for (const auto& attachment : area.model_attachments) {
+            const auto* child = area.model_instances.get(attachment.child_instance_handle);
+            const auto* parent = area.model_instances.get(attachment.owner_instance_handle);
+            require_with_context(child && parent && child->render_model_index < area.static_models.size()
+                    && parent->render_model_index < area.static_models.size()
+                    && area.static_area_model_info[child->render_model_index].object == area.static_area_model_info[parent->render_model_index].object,
+                "Prepared membership attachment crosses ownership");
+        }
+        const auto overlays = replace_area_debug_geometry(area, removed, geometry);
+        require_with_context(overlays.ok(), overlays.diagnostic);
+        changed = true;
+        const auto removal = remove_object_model_rows(area, removed);
+        require_with_context(removal.has_value(), "Prepared membership could not compact model rows");
+        for (auto& scene : inserted) {
+            std::vector<uint32_t> rows(scene->static_models.size());
+            for (uint32_t i = 0; i < rows.size(); ++i) {
+                rows[i] = i;
+            }
+            move_prepared_model_rows(area, *scene, rows, scene->active_object);
+        }
+        sync_model_instance_runtime_state(area);
+        refresh_scene_local_light_render_data(area);
+        rebuild_scene_model_summaries(area);
+        if (!area.area_render_scene->rebuild_dynamic_records(area, true)) { area.area_render_scene->rebuild(area); }
+        require_with_context(refresh_scene_light_debug_geometry(area), "Prepared membership could not refresh light overlays");
+        area.area_objects.swap(members);
+        if (std::ranges::find(removed, area.active_object) != removed.end()) { area.active_object = ObjectHandle{}; }
+        for (auto& scene : inserted) {
+            scene.reset();
+        }
+        return {.status = ObjectVisualRefreshStatus::success,
+            .object_count = static_cast<uint32_t>(removed.size() + inserted.size()),
+            .removed_model_count = removal->removed_count,
+            .added_model_count = static_cast<uint32_t>(incoming)};
+    } catch (const std::exception& ex) {
+        return {.status = changed ? ObjectVisualRefreshStatus::failed : ObjectVisualRefreshStatus::invalid_input,
+            .diagnostic = error_with_context(ex.what())};
+    }
+}
 
 namespace {
 
@@ -5102,33 +5989,54 @@ AreaTransientVisualResult refresh_live_area_tiles(
     PreviewRenderResources& resources,
     std::span<const uint32_t> tile_indices)
 {
+    const auto* area = scene.external_object_identities ? nullptr : nw::kernel::objects().get<nw::Area>(scene.root_object);
+    if (!area || tile_indices.size() > area->tiles.size() || area->width <= 0 || area->height <= 0
+        || uint64_t(area->width) * uint64_t(area->height) != area->tiles.size()) {
+        return {.status = AreaTransientVisualStatus::invalid_input, .diagnostic = "Live area tile refresh requires a valid native grid"};
+    }
+    std::vector<AreaTileRefreshRow> rows;
+    rows.reserve(tile_indices.size());
+    for (const auto index : tile_indices) {
+        if (index >= area->tiles.size()) {
+            return {.status = AreaTransientVisualStatus::invalid_input, .diagnostic = "Live area tile refresh index is out of range"};
+        }
+        rows.push_back({index, area->tiles[index]});
+    }
+    return refresh_area_tiles(scene, resources, {area->handle(), area->width, area->height, area->tileset}, rows);
+}
+
+AreaTransientVisualResult refresh_area_tiles(
+    PreviewScene& scene, PreviewRenderResources& resources,
+    const AreaTilePreviewSource& source, std::span<const AreaTileRefreshRow> rows)
+{
     AreaTransientVisualResult result;
     scene.last_area_tile_refresh_stats = {};
-    const auto* area = nw::kernel::objects().get<nw::Area>(scene.root_object);
-    if (tile_indices.empty()) {
+    if (rows.empty()) {
         result.diagnostic = "Live area tile refresh batch is empty";
         return result;
     }
-    if (!scene.is_area || !scene.area_render_scene || !area
-        || !area->tileset || area->width <= 0 || area->height <= 0
-        || area->width > std::numeric_limits<int16_t>::max()
-        || area->height > std::numeric_limits<int16_t>::max()
-        || static_cast<uint64_t>(area->width)
-                * static_cast<uint64_t>(area->height)
-            != area->tiles.size()
-        || scene.area_width != area->width
-        || scene.area_height != area->height
-        || scene.area_tile_model_indices.size() != area->tiles.size()
-        || scene.area_tiles.size() != area->tiles.size()
-        || !std::isfinite(area->tileset->tile_height)
-        || area->tileset->tile_height <= 0.0f) {
+    if (!scene.is_area || !scene.area_render_scene
+        || (scene.external_object_identities ? scene.root_object != nw::ObjectHandle{} : source.area != scene.root_object)
+        || source.area.type != nw::ObjectType::area
+        || !source.tileset || source.width <= 0 || source.height <= 0
+        || source.width > std::numeric_limits<int16_t>::max()
+        || source.height > std::numeric_limits<int16_t>::max()
+        || static_cast<uint64_t>(source.width)
+                * static_cast<uint64_t>(source.height)
+            != scene.area_tiles.size()
+        || scene.area_width != source.width
+        || scene.area_height != source.height
+        || scene.area_tile_model_indices.size() != scene.area_tiles.size()
+        || rows.size() > scene.area_tiles.size()
+        || !std::isfinite(source.tileset->tile_height)
+        || source.tileset->tile_height <= 0.0f) {
         result.status = AreaTransientVisualStatus::invalid_input;
         result.diagnostic = "Live area tile refresh input is invalid";
         return result;
     }
     auto& refresh_stats = scene.last_area_tile_refresh_stats;
     refresh_stats.changed_tile_count = static_cast<uint32_t>(
-        tile_indices.size());
+        rows.size());
     const auto model_prepare_begin = AreaTileRefreshClock::now();
 
     struct PendingTileRefresh {
@@ -5141,21 +6049,21 @@ AreaTransientVisualResult refresh_live_area_tiles(
         int16_t tile_y = -1;
     };
     std::vector<PendingTileRefresh> pending;
-    pending.reserve(tile_indices.size());
+    pending.reserve(rows.size());
     resources.prepare_area_static_models(nw::kernel::resman().generation());
     AreaStaticModelCache static_model_cache;
-    for (size_t index = 0; index < tile_indices.size(); ++index) {
-        const uint32_t tile_index = tile_indices[index];
-        if ((index > 0 && tile_indices[index - 1] >= tile_index)
-            || tile_index >= area->tiles.size()) {
+    for (size_t index = 0; index < rows.size(); ++index) {
+        const uint32_t tile_index = rows[index].index;
+        if ((index > 0 && rows[index - 1].index >= tile_index)
+            || tile_index >= scene.area_tiles.size()) {
             result.status = AreaTransientVisualStatus::invalid_input;
             result.diagnostic
                 = "Live area tile refresh indices are not sorted and in range";
             return result;
         }
-        const auto& tile = area->tiles[tile_index];
+        const auto& tile = rows[index].tile;
         if (tile.id < nw::kAreaTileVoidId
-            || (!nw::area_tile_is_void(tile) && static_cast<size_t>(tile.id) >= area->tileset->tiles.size())
+            || (!nw::area_tile_is_void(tile) && static_cast<size_t>(tile.id) >= source.tileset->tiles.size())
             || tile.orientation < 0 || tile.orientation >= 4) {
             result.status = AreaTransientVisualStatus::invalid_input;
             result.diagnostic
@@ -5166,21 +6074,21 @@ AreaTransientVisualResult refresh_live_area_tiles(
             = scene.area_tile_model_indices[tile_index];
         std::shared_ptr<nw::render::RenderModel> model;
         if (!nw::area_tile_is_void(tile)) {
-            const auto& tile_definition = area->tileset->tiles[static_cast<size_t>(tile.id)];
+            const auto& tile_definition = source.tileset->tiles[static_cast<size_t>(tile.id)];
             model = load_area_static_model(static_model_cache, resources,
                 tile_definition.model, "live area tile refresh");
         }
         const uint32_t tile_x
-            = tile_index % static_cast<uint32_t>(area->width);
+            = tile_index % static_cast<uint32_t>(source.width);
         const uint32_t tile_y
-            = tile_index / static_cast<uint32_t>(area->width);
+            = tile_index / static_cast<uint32_t>(source.width);
         glm::mat4 placement{1.0f};
         if ((model_index != nw::render::kInvalidModelInstanceIndex
                 && (model_index >= scene.static_models.size()
                     || !scene.static_models[model_index] || !scene.static_model_instance(model_index)))
             || (!nw::area_tile_is_void(tile) && !model)
             || !nw::build_area_tile_world_transform(
-                area->tileset->tile_height,
+                source.tileset->tile_height,
                 nw::AreaTileTransformInput{
                     static_cast<int32_t>(tile_x),
                     static_cast<int32_t>(tile_y), tile.height,
@@ -5394,8 +6302,23 @@ static bool apply_area_tile_preview_ghost(
 }
 
 AreaTransientVisualResult update_area_tile_previews(
+    PreviewScene& scene, PreviewRenderResources& resources,
+    std::span<const AreaTilePreviewRow> rows, AreaTilePreviewLease& lease)
+{
+    if (scene.external_object_identities) {
+        return {.status = AreaTransientVisualStatus::invalid_input, .diagnostic = "External tile previews require an explicit source"};
+    }
+    const auto* native = nw::kernel::objects().get<nw::Area>(scene.root_object);
+    const auto source = native
+        ? AreaTilePreviewSource{native->handle(), native->width, native->height, native->tileset}
+        : AreaTilePreviewSource{};
+    return update_area_tile_previews(scene, resources, source, rows, lease);
+}
+
+AreaTransientVisualResult update_area_tile_previews(
     PreviewScene& scene,
     PreviewRenderResources& resources,
+    const AreaTilePreviewSource& source,
     std::span<const AreaTilePreviewRow> rows,
     AreaTilePreviewLease& lease)
 {
@@ -5404,8 +6327,11 @@ AreaTransientVisualResult update_area_tile_previews(
         result.diagnostic = "Area tile preview batch is empty";
         return result;
     }
-    const auto* area = nw::kernel::objects().get<nw::Area>(scene.root_object);
-    if (!scene.is_area || !scene.area_render_scene || !area
+    const auto* area = &source;
+    if (!scene.is_area || !scene.area_render_scene
+        || (scene.external_object_identities ? scene.root_object != nw::ObjectHandle{} : source.area != scene.root_object)
+        || source.width != scene.area_width || source.height != scene.area_height
+        || source.area.type != nw::ObjectType::area
         || (lease.active
             && (lease.preview_objects.size()
                     != lease.preview_model_indices.size()
@@ -5414,10 +6340,10 @@ AreaTransientVisualResult update_area_tile_previews(
         || !area->tileset || area->width <= 0 || area->height <= 0
         || static_cast<uint64_t>(area->width)
                 * static_cast<uint64_t>(area->height)
-            != area->tiles.size()
+            != scene.area_tiles.size()
         || !std::isfinite(area->tileset->tile_height)
         || area->tileset->tile_height <= 0.0f
-        || scene.area_tile_model_indices.size() != area->tiles.size()
+        || scene.area_tile_model_indices.size() != scene.area_tiles.size()
         || rows.size() > std::numeric_limits<uint32_t>::max()
         || scene.static_models.size()
             > nw::render::kInvalidModelInstanceIndex - rows.size()) {
@@ -5452,7 +6378,7 @@ AreaTransientVisualResult update_area_tile_previews(
     AreaStaticModelCache static_model_cache;
     for (const auto& row : rows) {
         const bool void_tile = row.tile_id == nw::kAreaTileVoidId;
-        if (row.tile_index >= area->tiles.size()
+        if (row.tile_index >= scene.area_tiles.size()
             || (!void_tile
                 && (row.tile_id < 0
                     || static_cast<size_t>(row.tile_id)
@@ -5843,6 +6769,56 @@ static std::unique_ptr<PreviewScene> load_area_object_visual(
         set_render_scene_root_placement(*preview, object_spatial_placement(*waypoint));
     }
     return preview;
+}
+
+bool prepare_object_ghosts(std::span<std::unique_ptr<PreviewScene>> scenes,
+    float opacity, std::string& diagnostic)
+{
+    ERRARE("[viewer/ghosts] prepare scenes={} opacity={}", scenes.size(), opacity);
+    diagnostic.clear();
+    try {
+        require_with_context(!scenes.empty() && scenes.size() <= 16 && std::isfinite(opacity)
+                && opacity > 0.0f && opacity < 1.0f,
+            "Invalid ghost batch or opacity");
+        for (const auto& scene : scenes) {
+            require_with_context(scene && !scene->is_area && scene->external_object_identities && !scene->owns_root_object
+                    && scene->active_object != ObjectHandle{} && scene->active_object.type != ObjectType::area,
+                "Ghost requires a detached externally identified object scene");
+        }
+        for (auto& scene : scenes) {
+            for (size_t i = 0; i < scene->static_models.size(); ++i) {
+                const auto& model = scene->static_models[i];
+                auto* instance = scene->static_model_instance(i);
+                if (!model || !instance) { continue; }
+                instance->material_override_handles.resize(model->materials.size());
+                for (size_t j = 0; j < model->materials.size(); ++j) {
+                    auto& handle = instance->material_override_handles[j];
+                    auto* override = scene->material_overrides.get(handle);
+                    if (!override) {
+                        handle = scene->material_overrides.create(ModelMaterialOverride{.material = model->materials[j]});
+                        override = scene->material_overrides.get(handle);
+                    }
+                    if (!override) { throw std::runtime_error(error_with_context("Cannot allocate ghost material override")); }
+                    override->material.albedo.a *= opacity;
+                    override->material.alpha_mode = MaterialMode::transparent;
+                }
+                instance->shadow = {};
+            }
+            for (auto& vertex : scene->debug_shape_vertices) {
+                vertex.color.a *= opacity;
+            }
+            for (auto& dot : scene->sound_debug_dot_instances) {
+                dot.color.a *= opacity;
+            }
+            scene->particles.clear();
+            scene->local_lights.clear();
+            scene->render_local_lights.clear();
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = error_with_context(ex.what());
+        return false;
+    }
 }
 
 AreaObjectPreviewAppendResult append_area_object_previews(

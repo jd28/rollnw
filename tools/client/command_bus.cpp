@@ -122,6 +122,10 @@ std::vector<CommandSpec> CommandBus::list_commands(bool include_hidden) const
             continue;
         }
         out.push_back(entry.spec);
+        if (read_only_ && (has_flag(entry.spec.flags, CommandFlags::script) || (has_flag(entry.spec.flags, CommandFlags::authoring) && !has_flag(entry.spec.flags, CommandFlags::server_authoring)))) {
+            out.back().flags = out.back().flags | CommandFlags::disabled;
+            out.back().description += " (Read only — authoring unavailable)";
+        }
     }
     return out;
 }
@@ -159,6 +163,9 @@ CommandResult CommandBus::execute(CommandInvocation invocation, CommandContext c
             CommandOutputChannel::error);
     }
 
+    if (read_only_ && (has_flag(entry->spec.flags, CommandFlags::script) || (has_flag(entry->spec.flags, CommandFlags::authoring) && !has_flag(entry->spec.flags, CommandFlags::server_authoring)))) {
+        return make_result(CommandStatus::rejected, "Read only — authoring is not available in this milestone", CommandOutputChannel::warn);
+    }
     if (has_flag(entry->spec.flags, CommandFlags::disabled)) {
         return make_result(CommandStatus::rejected,
             std::string{"Command disabled: "} + entry->spec.id,
@@ -168,7 +175,6 @@ CommandResult CommandBus::execute(CommandInvocation invocation, CommandContext c
     if (context.active_tab_id.empty() && context.workspace) {
         context.active_tab_id = context.workspace->active_tab_id();
     }
-
     invocation.command_id = entry->spec.id;
     CommandResult result = entry->handler(invocation, context);
     if (result.undo_action && context.record_undo && entry->spec.scope == CommandScope::workspace
@@ -219,6 +225,8 @@ std::string_view command_status_name(CommandStatus status) noexcept
         return "rejected";
     case CommandStatus::noop:
         return "noop";
+    case CommandStatus::pending:
+        return "pending";
     }
     return "unknown";
 }

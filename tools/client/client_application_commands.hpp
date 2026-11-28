@@ -35,6 +35,7 @@ void close_command_form_combobox(ClientApplicationState& state);
 void sync_command_form(ClientApplicationState& state, bool force = false);
 void sync_blueprint_operation(ClientApplicationState& state);
 void sync_project_load_overlay(ClientApplicationState& state);
+bool project_load_overlay_active(const ClientApplicationState& state);
 bool queue_project_open(ClientApplicationState& state, std::string path,
     nw::toolset::CommandSource source, bool close_import_panel_on_success = false);
 nw::toolset::CommandResult resolve_command_result(ClientApplicationState& state,

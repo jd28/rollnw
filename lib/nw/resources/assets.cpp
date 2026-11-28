@@ -179,11 +179,11 @@ bool ResourceRegistry::contains(Resource uri) const noexcept
     return entries_.find(uri) != std::end(entries_);
 }
 
-ResourceData ResourceRegistry::demand(Resource uri) const
+ResourceData ResourceRegistry::demand(Resource uri, size_t max_bytes) const
 {
     auto entry = lookup(uri);
     if (!entry) { return {}; }
-    return entry->container->demand(entry->key);
+    return entry->container->demand(entry->key, max_bytes);
 }
 
 const Container* ResourceRegistry::source(Resource uri) const noexcept

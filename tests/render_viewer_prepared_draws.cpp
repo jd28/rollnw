@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include "item_gff_builders.hpp"
+#include "render_test_gfx.hpp"
+
 #include "../tools/client/appearance_view.hpp"
 #include "../tools/client/item_preview.hpp"
 #include "../tools/client/object_edits.hpp"
@@ -12,6 +15,7 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/gfx/gfx.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/ModelCache.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TwoDACache.hpp>
 #include <nw/objects/Area.hpp>
@@ -25,6 +29,7 @@
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Waypoint.hpp>
+#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/render/area_tile_grid.hpp>
 #include <nw/render/model_asset.hpp>
 #include <nw/render/render_service.hpp>
@@ -41,6 +46,7 @@
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -61,68 +67,6 @@
 namespace {
 
 using namespace std::literals;
-
-struct TestGfxRuntime {
-    nw::gfx::Core* core = nullptr;
-    nw::gfx::Context* context = nullptr;
-    bool owns_sdl_video = false;
-
-    ~TestGfxRuntime()
-    {
-        if (context) {
-            nw::gfx::wait_idle(context);
-            nw::gfx::destroy_context(context);
-        }
-        if (core) {
-            nw::gfx::destroy_core(core);
-        }
-        if (owns_sdl_video) {
-            SDL_QuitSubSystem(SDL_INIT_VIDEO);
-        }
-    }
-
-    bool initialize()
-    {
-        if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0u) {
-            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-            if (!SDL_Init(SDL_INIT_VIDEO)) {
-                return false;
-            }
-            owns_sdl_video = true;
-        }
-
-        nw::gfx::CoreConfig core_config{};
-        core_config.app_name = "rollnw_test";
-        core_config.enable_validation = false;
-        core = nw::gfx::create_core(core_config);
-        if (!core) {
-            return false;
-        }
-
-        nw::gfx::ContextDesc context_desc{};
-        context_desc.width = 256;
-        context_desc.height = 256;
-        context = nw::gfx::create_context(core, context_desc);
-        return context != nullptr;
-    }
-};
-
-std::vector<std::filesystem::path> viewer_shader_roots()
-{
-    std::vector<std::filesystem::path> roots;
-    const std::filesystem::path candidates[] = {
-        "lib/nw/render/shaders",
-        "build/tools/mudl/shaders",
-        "../../lib/nw/render/shaders",
-        "../tools/mudl/shaders",
-    };
-    for (const auto& candidate : candidates) {
-        if (std::filesystem::is_directory(candidate)) {
-            roots.push_back(candidate);
-        }
-    }
-    return roots;
-}
 
 std::filesystem::path cesium_man_path()
 {
@@ -328,6 +272,9 @@ TEST(RenderViewerPreparedDraws, ItemMannequinsRenderBothGendersWithoutChangingWo
     nw::kernel::config().set_paths(install, "tmp/item_preview_render_user");
     nw::kernel::services().start();
     ASSERT_NE(nw::kernel::load_module("test_data/user/modules/DockerDemo.mod", false), nullptr);
+    if (nw::kernel::resman().demand({nw::Resref{"tic01_j01_01"}, nw::ResourceType::mdl}).bytes.size() == 0) {
+        GTEST_SKIP() << "DockerDemo desktop tile assets unavailable";
+    }
     const std::array bodies{nw::Resource{"pmh0"sv, nw::ResourceType::mdl},
         nw::Resource{"pfh0"sv, nw::ResourceType::mdl}};
     if (!resource_payloads_available(bodies)) { GTEST_SKIP() << "full desktop human body assets unavailable"; }
@@ -479,14 +426,18 @@ TEST(RenderViewerPreparedDraws, PaletteBatchesPreserveOverridesAndRejectPartialP
         handles.push_back(handle);
     }
     scene.model_palette_rows = {2, 1};
-    scene.palette_visual = visual;
     scene.palette_resource_generation = 7;
-    ASSERT_TRUE(viewer::refresh_object_palettes(scene, visual, 7));
-    EXPECT_EQ(scene.material_overrides.get(handles[0])->material.plt_colors1.x, 33u);
-    EXPECT_EQ(scene.material_overrides.get(handles[1])->material.plt_colors1.x, 17u);
-    EXPECT_EQ(scene.material_overrides.get(handles[0])->material.plt_colors0.x, 9u);
-    EXPECT_EQ(scene.material_overrides.size(), 2u);
-    EXPECT_EQ(scene.static_model_instance(1)->material_override_handles.front(), handles[1]);
+    for (const auto type : {nw::ObjectType::creature, nw::ObjectType::item}) {
+        scene.root_object.type = type;
+        visual.owner = scene.root_object;
+        scene.palette_visual = visual;
+        ASSERT_TRUE(viewer::refresh_object_palettes(scene, visual, 7));
+        EXPECT_EQ(scene.material_overrides.get(handles[0])->material.plt_colors1.x, 33u);
+        EXPECT_EQ(scene.material_overrides.get(handles[1])->material.plt_colors1.x, 17u);
+        EXPECT_EQ(scene.material_overrides.get(handles[0])->material.plt_colors0.x, 9u);
+        EXPECT_EQ(scene.material_overrides.size(), 2u);
+        EXPECT_EQ(scene.static_model_instance(1)->material_override_handles.front(), handles[1]);
+    }
 
     auto changed = visual;
     changed.models[2].plt_colors.data[nw::plt_layer_cloth1] = 55;
@@ -527,6 +478,9 @@ TEST(RenderViewerPreparedDraws, StandaloneItemPreviewsRenderWithoutChangingWorld
     nw::kernel::config().set_paths(install, "tmp/item_preview_render_user");
     nw::kernel::services().start();
     ASSERT_NE(nw::kernel::load_module("test_data/user/modules/DockerDemo.mod", false), nullptr);
+    if (nw::kernel::resman().demand({nw::Resref{"tic01_j01_01"}, nw::ResourceType::mdl}).bytes.size() == 0) {
+        GTEST_SKIP() << "DockerDemo desktop tile assets unavailable";
+    }
     auto& runtime = nw::kernel::runtime();
     runtime.add_module_path(std::filesystem::path{ROLLNW_TEST_SOURCE_DIR} / "tools/ui/scripts/toolset");
     auto& objects = nw::kernel::objects();
@@ -620,6 +574,9 @@ TEST(RenderViewerPreparedDraws, PlacedArmorEditsRefreshBodyMaterialsAndSurviveEq
     nw::kernel::config().set_paths(install, "tmp/item_preview_render_user");
     nw::kernel::services().start();
     ASSERT_NE(nw::kernel::load_module("test_data/user/modules/DockerDemo.mod", false), nullptr);
+    if (nw::kernel::resman().demand({nw::Resref{"tic01_j01_01"}, nw::ResourceType::mdl}).bytes.size() == 0) {
+        GTEST_SKIP() << "DockerDemo desktop tile assets unavailable";
+    }
     if (!resource_payloads_available(std::array{nw::Resource{"pmh0"sv, nw::ResourceType::mdl}})) {
         GTEST_SKIP() << "full desktop human body assets unavailable";
     }
@@ -982,6 +939,27 @@ TEST(RenderViewerPreparedDraws, StaticLoadReportIncludesNwnModelAssetMaterials)
     EXPECT_EQ(geometry.index_count, 3u);
     EXPECT_EQ(geometry.normal_repair_count, 0u);
     EXPECT_EQ(geometry.tangent_repair_count, 0u);
+}
+
+TEST(RenderViewerPreparedDraws, ResourceLoadReportsReuseSourcesWithoutLeavingNamePins)
+{
+    auto& cache = nw::kernel::models();
+    const auto source = cache.acquire("c_satyr");
+    ASSERT_TRUE(source);
+    const auto count_pins = [&] {
+        uint64_t pins = 0;
+        for (const auto& [name, payload] : cache.map_) {
+            pins += payload.refcount_;
+        }
+        return pins;
+    };
+    const auto before = count_pins();
+    for (size_t i = 0; i < 3; ++i) {
+        const auto report = nw::render::viewer::build_preview_load_report("c_satyr");
+        EXPECT_FALSE(report.geometries.empty());
+        EXPECT_EQ(cache.map_.at("c_satyr").original_.get(), source.get());
+        EXPECT_EQ(count_pins(), before);
+    }
 }
 
 TEST(RenderViewerPreparedDraws, StaticLoadReportCountsNwnGeometryRepairs)
@@ -3503,6 +3481,211 @@ TEST(RenderViewerPreparedDraws, NwnRenderModelLoadPathCreatesStaticRenderModelCr
     EXPECT_FALSE(nw::kernel::objects().valid(active_object));
 }
 
+TEST(RenderViewerPreparedDraws, CreatureVisualBatchesPreserveModelsWithoutNativeObjects)
+{
+    namespace viewer = nw::render::viewer;
+    // Development overrides include synthetic rigs and cloak-table rows.
+    // Compare against the complete installed assets for this acceptance test.
+    const auto install = nw::kernel::config().install_path();
+    nw::kernel::services().shutdown();
+    nw::kernel::config().set_paths(install, "tmp/creature_visual_render_user");
+    nw::kernel::services().start();
+    auto& objects = nw::kernel::objects();
+    const auto initial_count = objects.object_count();
+    auto* creature = objects.load_file<nw::Creature>("test_data/user/development/drorry.utc.json");
+    ASSERT_NE(creature, nullptr);
+    nw::toolset::ObjectDocument owner;
+    ASSERT_TRUE(owner.adopt(creature->handle()));
+    auto* cloak = rollnw::tests::make_item_from_gff({
+        .base_item = nw::BaseItem::make(80),
+        .model_shape = rollnw::tests::TestItemModelShape::layered,
+        .model_parts = {1, 0, 0},
+        .model_colors = {11, 12, 13, 14, 15, 16},
+    });
+    ASSERT_NE(cloak, nullptr);
+    nw::toolset::ObjectDocument cloak_owner;
+    ASSERT_TRUE(cloak_owner.adopt(cloak->handle()));
+    ASSERT_TRUE(cloak->instantiate());
+    ASSERT_TRUE(nwn1::equip_item(creature, cloak, nw::EquipIndex::cloak));
+    const auto cloak_handle = cloak_owner.release(); // The creature now owns the equipped item.
+    const auto* initial_visual = objects.components().find_visual(creature->handle());
+    ASSERT_NE(initial_visual, nullptr);
+    const auto initial_cloak = std::ranges::find(initial_visual->models,
+        static_cast<int32_t>(nw::EquipIndex::cloak), &nw::ObjectVisualModel::slot);
+    ASSERT_NE(initial_cloak, initial_visual->models.end());
+    if (!resource_payloads_available(std::array{
+            nw::Resource{initial_cloak->model, nw::ResourceType::mdl},
+            nw::Resource{initial_cloak->plt_texture, nw::ResourceType::plt}})) {
+        GTEST_SKIP() << "complete installed cloak assets unavailable";
+    }
+
+    TestGfxRuntime gfx;
+    if (!gfx.initialize()) { GTEST_SKIP() << "headless graphics context unavailable"; }
+    viewer::ViewerDevice device{gfx.context, nw::kernel::resman()};
+    ASSERT_TRUE(device.initialize({.shader_roots = viewer_shader_roots()}));
+    auto& resources = *device.preview_resources();
+    const auto reference = viewer::build_live_object_scene(resources, creature->handle(), "native reference", {});
+    ASSERT_TRUE(reference);
+    ASSERT_GT(reference->model_attachments.size(), 0u);
+    const auto* prepared = objects.components().find_visual(creature->handle());
+    ASSERT_NE(prepared, nullptr);
+    std::array visuals{*prepared, *prepared};
+    RecordProperty("native_objects", static_cast<int>(objects.object_count() - initial_count));
+    RecordProperty("visual_models", static_cast<int>(prepared->models.size()));
+    RecordProperty("render_models", static_cast<int>(reference->static_models.size()));
+    RecordProperty("attachments", static_cast<int>(reference->model_attachments.size()));
+    const auto cloak_row = std::ranges::find(visuals[0].models,
+        static_cast<int32_t>(nw::EquipIndex::cloak), &nw::ObjectVisualModel::slot);
+    ASSERT_NE(cloak_row, visuals[0].models.end());
+    ASSERT_FALSE(cloak_row->model.empty());
+    ASSERT_TRUE(std::ranges::any_of(reference->static_models,
+        [&](const auto& model) { return model->name == cloak_row->model.view(); }));
+
+    owner.reset();
+    EXPECT_FALSE(objects.valid(visuals[0].owner));
+    EXPECT_FALSE(objects.valid(cloak_handle));
+    ASSERT_EQ(objects.object_count(), initial_count);
+
+    std::array<std::unique_ptr<viewer::PreviewScene>, 2> scenes;
+    std::string diagnostic;
+    const std::array selections{nw::CreatureModelSelection{visuals[0].appearance, visuals[0].body_variant},
+        nw::CreatureModelSelection{visuals[1].appearance, visuals[1].body_variant}};
+    std::array<nw::CreatureModelBinding, 2> bindings;
+    ASSERT_TRUE(viewer::prepare_creature_models(selections, bindings, diagnostic)) << diagnostic;
+    {
+        auto& appearance = nw::kernel::rules().appearances.entries[static_cast<size_t>(visuals[0].appearance)];
+        const auto original = appearance;
+        auto restore = scope_exit([&] { appearance = original; });
+        appearance.model = {}; // A repeated profile lookup would now reject.
+        ASSERT_TRUE(viewer::build_creature_visual_scenes(resources, visuals, bindings, scenes, diagnostic)) << diagnostic;
+    }
+    EXPECT_EQ(objects.object_count(), initial_count);
+    for (const auto& scene : scenes) {
+        ASSERT_TRUE(scene);
+        EXPECT_EQ(scene->root_object, nw::ObjectHandle{});
+        EXPECT_EQ(scene->active_object, nw::ObjectHandle{});
+        EXPECT_FALSE(scene->owns_root_object);
+        EXPECT_EQ(scene->hold_animation, visuals[0].hold_animation.view());
+        EXPECT_EQ(scene->model_palette_rows, reference->model_palette_rows);
+        ASSERT_EQ(scene->static_models.size(), reference->static_models.size());
+        ASSERT_EQ(scene->model_attachments.size(), reference->model_attachments.size());
+        for (size_t index = 0; index < scene->static_models.size(); ++index) {
+            SCOPED_TRACE(index);
+            const auto& model = *scene->static_models[index];
+            const auto& expected = *reference->static_models[index];
+            EXPECT_EQ(model.name, expected.name);
+            EXPECT_EQ(model.primitives.size(), expected.primitives.size());
+            EXPECT_EQ(model.materials.size(), expected.materials.size());
+            const auto* instance = scene->static_model_instance(index);
+            const auto* expected_instance = reference->static_model_instance(index);
+            ASSERT_NE(instance, nullptr);
+            ASSERT_NE(expected_instance, nullptr);
+            EXPECT_EQ(instance->visible, expected_instance->visible);
+            ASSERT_EQ(instance->material_override_handles.size(), expected_instance->material_override_handles.size());
+            for (size_t material = 0; material < instance->material_override_handles.size(); ++material) {
+                const auto* actual = scene->material_overrides.get(instance->material_override_handles[material]);
+                const auto* expected_material = reference->material_overrides.get(expected_instance->material_override_handles[material]);
+                ASSERT_EQ(actual != nullptr, expected_material != nullptr);
+                if (!actual) { continue; }
+                EXPECT_EQ(actual->material.plt_enabled, expected_material->material.plt_enabled);
+                EXPECT_EQ(actual->material.plt_colors0, expected_material->material.plt_colors0);
+                EXPECT_EQ(actual->material.plt_colors1, expected_material->material.plt_colors1);
+                EXPECT_EQ(actual->material.plt_colors2, expected_material->material.plt_colors2);
+            }
+        }
+        for (size_t index = 0; index < scene->model_attachments.size(); ++index) {
+            SCOPED_TRACE(index);
+            const auto& actual = scene->model_attachments[index];
+            const auto& expected = reference->model_attachments[index];
+            EXPECT_EQ(scene->model_instances.get(actual.owner_instance_handle)->render_model_index,
+                reference->model_instances.get(expected.owner_instance_handle)->render_model_index);
+            EXPECT_EQ(scene->model_instances.get(actual.child_instance_handle)->render_model_index,
+                reference->model_instances.get(expected.child_instance_handle)->render_model_index);
+            EXPECT_EQ(actual.owner_socket_index, expected.owner_socket_index);
+            EXPECT_EQ(actual.child_source_socket_index, expected.child_source_socket_index);
+            EXPECT_EQ(actual.child_local_transform, expected.child_local_transform);
+            EXPECT_EQ(actual.child_root_bind_translation, expected.child_root_bind_translation);
+            EXPECT_EQ(actual.child_local_scale, expected.child_local_scale);
+            EXPECT_EQ(actual.orientation, expected.orientation);
+            EXPECT_EQ(actual.source_offset, expected.source_offset);
+        }
+    }
+
+    // Slot visibility is supplied by the rows, including when no native owner exists.
+    for (auto& visual : visuals) {
+        for (auto& row : visual.models) {
+            if (row.kind == nw::ObjectVisualModelKind::item_model
+                || row.slot == static_cast<int32_t>(nw::EquipIndex::cloak)) {
+                row.flags |= nw::ObjectVisualModelFlags::hidden_in_toolset;
+            }
+        }
+    }
+    ASSERT_TRUE(viewer::build_creature_visual_scenes(resources, visuals, scenes, diagnostic)) << diagnostic;
+    EXPECT_LT(scenes[0]->model_attachments.size(), reference->model_attachments.size());
+    EXPECT_FALSE(std::ranges::any_of(scenes[0]->static_models,
+        [&](const auto& model) { return model->name == cloak_row->model.view(); }));
+    ASSERT_TRUE(viewer::build_creature_visual_scenes(resources, visuals, scenes, diagnostic,
+        {.visual_render_mode = nw::ObjectVisualRenderMode::game}))
+        << diagnostic;
+    EXPECT_EQ(scenes[0]->model_attachments.size(), reference->model_attachments.size());
+    EXPECT_EQ(scenes[0]->static_models.size(), reference->static_models.size());
+    EXPECT_EQ(objects.object_count(), initial_count);
+}
+
+TEST(RenderViewerPreparedDraws, CreatureVisualBatchesPreserveOutputsOnFailure)
+{
+    namespace viewer = nw::render::viewer;
+    auto& objects = nw::kernel::objects();
+    auto* creature = objects.load_file<nw::Creature>("test_data/user/development/drorry.utc.json");
+    ASSERT_NE(creature, nullptr);
+    nw::toolset::ObjectDocument owner;
+    ASSERT_TRUE(owner.adopt(creature->handle()));
+    const auto* prepared = objects.components().find_visual(creature->handle());
+    ASSERT_NE(prepared, nullptr);
+    const std::array visuals{*prepared, *prepared};
+    owner.reset();
+    const auto native_count = objects.object_count();
+
+    TestGfxRuntime gfx;
+    if (!gfx.initialize()) { GTEST_SKIP() << "headless graphics context unavailable"; }
+    viewer::ViewerDevice device{gfx.context, nw::kernel::resman()};
+    ASSERT_TRUE(device.initialize({.shader_roots = viewer_shader_roots()}));
+    auto& resources = *device.preview_resources();
+    std::array<std::unique_ptr<viewer::PreviewScene>, 2> scenes;
+    std::string diagnostic;
+    ASSERT_TRUE(viewer::build_creature_visual_scenes(resources, {}, {}, diagnostic));
+    ASSERT_TRUE(viewer::build_creature_visual_scenes(resources, visuals, scenes, diagnostic)) << diagnostic;
+    const std::array original{scenes[0].get(), scenes[1].get()};
+    EXPECT_FALSE(viewer::build_creature_visual_scenes(resources, visuals, std::span{scenes}.first(1), diagnostic));
+    EXPECT_FALSE(diagnostic.empty());
+    EXPECT_EQ(scenes[0].get(), original[0]);
+    EXPECT_EQ(scenes[1].get(), original[1]);
+    for (int failure = 0; failure < 4; ++failure) {
+        SCOPED_TRACE(failure);
+        auto invalid = visuals;
+        ASSERT_FALSE(invalid[1].models.empty());
+        switch (failure) {
+        case 0:
+            invalid[1].base_plt_color_mask = UINT32_MAX;
+            break;
+        case 1:
+            invalid[1].models[0].flags = UINT32_MAX;
+            break;
+        case 2:
+            invalid[1].models[0].plt_color_mask = UINT32_MAX;
+            break;
+        case 3:
+            invalid[1].appearance = -1;
+            break; // Rejected before scene assembly.
+        }
+        EXPECT_FALSE(viewer::build_creature_visual_scenes(resources, invalid, scenes, diagnostic));
+        EXPECT_FALSE(diagnostic.empty());
+        EXPECT_EQ(scenes[0].get(), original[0]);
+        EXPECT_EQ(scenes[1].get(), original[1]);
+        EXPECT_EQ(objects.object_count(), native_count);
+    }
+}
+
 TEST(RenderViewerPreparedDraws, NwnRenderModelLoadPathAttachesEquippedHandItems)
 {
     namespace viewer = nw::render::viewer;
@@ -5701,4 +5884,52 @@ TEST(RenderViewerPreparedDraws, AreaTransientVisualsPreserveEditorSelectionAndRe
         baseline_cache_generation);
     EXPECT_EQ(scene->area_render_scene->light_cache_generation(),
         baseline_light_cache_generation + (appended_lights ? 2u : 0u));
+}
+
+TEST(RenderViewerPreparedDraws, PreparedCreatureBindingsRejectBeforeGraphics)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewRenderResources resources{nullptr}; // Never initialize graphics.
+    const nw::ObjectVisualState visual{.appearance = 6, .body_variant = 0};
+    const nw::CreatureModelBinding valid{.selection = {6, 0},
+        .display = {.models = {"prepared_root"}},
+        .model = "prepared_root"};
+    std::array<std::unique_ptr<viewer::PreviewScene>, 1> output;
+    std::string error;
+    EXPECT_TRUE(viewer::build_creature_visual_scenes(resources, {}, {}, {}, error));
+    EXPECT_FALSE(viewer::build_creature_visual_scenes(resources, std::span{&visual, 1}, {}, output, error));
+    for (int failure = 0; failure < 8; ++failure) {
+        SCOPED_TRACE(failure);
+        auto binding = valid;
+        switch (failure) {
+        case 0:
+            binding.selection.appearance = 7;
+            break;
+        case 1:
+            binding.selection.body_variant = 1;
+            break;
+        case 2:
+            binding.model = "unselected";
+            break;
+        case 3:
+            binding.display.error = "invalid profile row";
+            break;
+        case 4:
+            binding.display.helmet_scale = -1;
+            break;
+        case 5:
+            binding.display.wing_tail_scale = std::numeric_limits<float>::infinity();
+            break;
+        case 6:
+            binding.display.hand_item_scale = std::numeric_limits<float>::quiet_NaN();
+            break;
+        case 7:
+            binding.display.models.clear();
+            break;
+        }
+        EXPECT_FALSE(viewer::build_creature_visual_scenes(resources, std::span{&visual, 1},
+            std::span{&binding, 1}, output, error));
+        EXPECT_FALSE(error.empty());
+        EXPECT_EQ(output[0], nullptr);
+    }
 }

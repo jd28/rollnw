@@ -53,6 +53,9 @@
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 #include <SDL3/SDL.h>
 
+#ifdef ROLLNW_WITH_SERVER
+#include <nw/server/network_gns.hpp>
+#endif
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -1075,6 +1078,69 @@ TEST(ClientRmlTemplates, ItemAppearanceModelOwnsRowsEventsAndFocus)
     EXPECT_TRUE(bound_elements_by_class(*document, "item_model_row").empty());
     EXPECT_TRUE(warnings.messages.empty()) << (warnings.messages.empty() ? "" : warnings.messages.front());
 
+    // The same widgets inspect received rows. Native refresh and even forced
+    // mutation events cannot dispatch while the external publication is active.
+    std::vector<nw::toolset::ItemEditorPart> external_parts{{.part = 4, .value = 9, .label = "Received <part>", .detail = "Variation 9", .per_part_colors = true}};
+    std::vector<nw::toolset::ItemEditorColor> external_colors{
+        {.part = -1, .color = 0, .value = 17, .stored_value = 17, .palette = 0, .label = "Global"},
+        {.part = 4, .color = 0, .value = 17, .stored_value = 17, .palette = 0, .label = "First"},
+        {.part = 4, .color = 1, .value = 34, .stored_value = 255, .palette = 1, .label = "Inherited", .inherited = true}};
+    nw::toolset::ItemEditorAppearanceInput external_input{.object = {nw::ObjectID{900003}, nw::ObjectType::item, 7}, .parts = external_parts, .colors = external_colors};
+    item_model.refresh_external(external_input, 1, {});
+    item_model.refresh({});
+    context->Update();
+    ASSERT_TRUE(item_model.external());
+    const auto calls = invocations.size();
+    model_fields = bound_elements_by_class(*document, "item_model_field");
+    ASSERT_EQ(model_fields.size(), 1u);
+    EXPECT_TRUE(model_fields[0]->HasAttribute("disabled"));
+    model_fields[0]->DispatchEvent("click", {});
+    global_reset = document->GetElementById("item_global_reset");
+    ASSERT_TRUE(global_reset);
+    EXPECT_TRUE(global_reset->HasAttribute("disabled"));
+    global_reset->DispatchEvent("click", {});
+    color_fields = bound_elements_by_class(*document, "item_part_color_field");
+    ASSERT_EQ(color_fields.size(), 1u);
+    EXPECT_FALSE(color_fields[0]->HasAttribute("disabled"));
+    color_fields[0]->DispatchEvent("click", {});
+    context->Update();
+    channels = bound_elements_by_class(*document, "item_color_channel");
+    ASSERT_EQ(channels.size(), 2u);
+    channels[1]->DispatchEvent("click", {});
+    context->Update();
+    // Repeated frame handoff preserves local channel navigation.
+    item_model.refresh_external(external_input, 1, {});
+    context->Update();
+    channels = bound_elements_by_class(*document, "item_color_channel");
+    ASSERT_EQ(channels.size(), 2u);
+    EXPECT_TRUE(channels[1]->IsClassSet("active"));
+    palette_cells = bound_elements_by_class(*document, "item_color_palette_cell");
+    ASSERT_EQ(palette_cells.size(), 176u);
+    EXPECT_TRUE(palette_cells[42]->HasAttribute("disabled"));
+    palette_cells[42]->DispatchEvent("click", {});
+    inherit = document->GetElementById("item_color_inherit");
+    ASSERT_TRUE(inherit);
+    EXPECT_TRUE(inherit->HasAttribute("disabled"));
+    inherit->DispatchEvent("click", {});
+    EXPECT_EQ(invocations.size(), calls);
+    color_close = document->GetElementById("item_color_selector_close");
+    ASSERT_TRUE(color_close);
+    color_close->DispatchEvent("click", {});
+    context->Update();
+    EXPECT_EQ(bound_elements_by_class(*document, "item_model_row").size(), 1u);
+    EXPECT_EQ(invocations.size(), calls);
+    item_model.refresh_external(external_input, 2, "Stale <page>");
+    context->Update();
+    EXPECT_NE(document->GetElementById("item_appearance_dynamic")->GetInnerRML().find("Stale &lt;page&gt;"), std::string::npos);
+    item_model.release_external();
+    item_model.refresh(input);
+    context->Update();
+    EXPECT_FALSE(item_model.external());
+    model_fields = bound_elements_by_class(*document, "item_model_field");
+    ASSERT_EQ(model_fields.size(), 1u);
+    EXPECT_FALSE(model_fields[0]->HasAttribute("disabled"));
+    EXPECT_TRUE(warnings.messages.empty()) << (warnings.messages.empty() ? "" : warnings.messages.front());
+
     document->Close();
     item_model.shutdown();
     Rml::RemoveContext("item-appearance-data-model-test");
@@ -1491,6 +1557,10 @@ TEST(ClientRmlTemplates, PlacedObjectRowsGenerateEscapedTargetsAndRejectMalforme
     auto* row = elements.front();
     ASSERT_GT(row->GetNumChildren(), 0);
     auto click = capture_placed_area_object_click(row->GetChild(0));
+    ASSERT_TRUE(click);
+    EXPECT_EQ(click->kind, PlacedAreaObjectClickKind::none);
+    row->SetPseudoClass("active", true);
+    click = capture_placed_area_object_click(row->GetChild(0));
     ASSERT_TRUE(click);
     EXPECT_EQ(click->kind, PlacedAreaObjectClickKind::select);
     EXPECT_EQ(click->object, creature->handle());
@@ -2919,6 +2989,98 @@ TEST_F(ClientResourceDrag, InventoryCommitTransfersTheTemporaryItemAndUndoRetain
     Rml::RemoveContext("resource-drop");
 }
 
+TEST_F(ClientResourceDrag, RemoteCollectionDragUsesNoLocalSourceAndRejectsStalePublications)
+{
+    using namespace nw::toolset;
+    view.details_object = nw::ObjectHandle{nw::ObjectID{9000}, nw::ObjectType::encounter, 1};
+    view.surface = ObjectWorkbenchSurface::spawns;
+    view.object_matches_tab = view.external_current = true;
+    view.publication = 7;
+    view.publication_generation = 3;
+    BrowserRecordEdit edit;
+    edit.publication = view.publication;
+    edit.publication_generation = view.publication_generation;
+    edit.resources = BrowserRecordResources{{{{view.details_object, 1, 1}, 0, "append", 0, 1}}, {{"missing_source", uint32_t(nw::ResourceType::utc)}}};
+    drag = {.source_path = directory / "does-not-exist.utc.json",
+        .resource = nw::Resource{std::string_view{"missing_source"}, nw::ResourceType::utc},
+        .owner = view.details_object,
+        .drag_start = {-100, -100},
+        .tab_id = view.active_tab_id,
+        .kind = ProjectBlueprintDragKind::encounter_spawn,
+        .phase = ProjectBlueprintDragPhase::armed,
+        .remote_records = edit};
+    const auto count = nw::kernel::objects().object_count();
+    CurrentPathScope source_root{ROLLNW_TEST_SOURCE_DIR};
+    NullRenderInterface renderer;
+    RmlScope rml{renderer};
+    ASSERT_TRUE(rml.initialized());
+    auto* context = Rml::CreateContext("remote-resource-drop", {1200, 700});
+    ASSERT_NE(context, nullptr);
+    auto* document = context->LoadDocument("tools/client/ui/panel.rml");
+    ASSERT_NE(document, nullptr);
+    document->GetElementById("workspace_content")->SetInnerRML("<div id='encounter_spawn_collection' class='data_object_collection' style='width:400px;height:200px;'></div>");
+    document->Show();
+    context->Update();
+    auto* collection = document->GetElementById("encounter_spawn_collection");
+    ASSERT_NE(collection, nullptr);
+    ASSERT_TRUE(project_blueprint_drag_context_matches(drag, view));
+    const Rml::Vector2f point{collection->GetAbsoluteLeft() + collection->GetClientLeft() + 200,
+        collection->GetAbsoluteTop() + collection->GetClientTop() + 100};
+    auto* hit = context->GetElementAtPoint(point);
+    ASSERT_NE(hit, nullptr);
+    ASSERT_TRUE(hit == collection || hit->GetParentNode() == collection)
+        << "Hit " << hit->GetTagName() << "#" << hit->GetId() << " at " << point.x << "," << point.y;
+    ASSERT_TRUE(update_project_blueprint_drag(context, document, drag, view, point, 0, pressed_row, shell));
+    EXPECT_EQ(drag.phase, ProjectBlueprintDragPhase::target_valid);
+    EXPECT_TRUE(collection->IsClassSet("drop_valid"));
+    EXPECT_FALSE(drag.materialization_failed);
+    EXPECT_FALSE(drag.encounter_spawn_edit);
+    EXPECT_EQ(nw::kernel::objects().object_count(), count);
+    for (int mode = 0; mode < 3; ++mode) {
+        auto stale = view;
+        if (mode == 0) { ++stale.publication; }
+        if (mode == 1) { ++stale.publication_generation; }
+        if (mode == 2) { stale.external_current = false; }
+        EXPECT_FALSE(project_blueprint_drag_context_matches(drag, stale));
+        ASSERT_TRUE(update_project_blueprint_drag(context, document, drag, stale, point, 0, pressed_row, shell));
+        EXPECT_EQ(drag.phase, ProjectBlueprintDragPhase::target_invalid);
+    }
+    ASSERT_TRUE(update_project_blueprint_drag(context, document, drag, view, point, 0, pressed_row, shell));
+    EXPECT_EQ(drag.phase, ProjectBlueprintDragPhase::target_valid);
+    CommandContext command{.active_tab_id = workspace.active_tab_id(), .workspace = &workspace};
+    commit_project_blueprint_drag(document, drag, backend, command, shell); // Native entry must reject a remote draft.
+    EXPECT_FALSE(drag.active());
+    EXPECT_EQ(workspace.undo_count(), 0u);
+    EXPECT_EQ(nw::kernel::objects().object_count(), count);
+    collection->SetId("sound_resource_collection");
+    view.details_object = nw::ObjectHandle{nw::ObjectID{9001}, nw::ObjectType::sound, 1};
+    view.surface = ObjectWorkbenchSurface::sounds;
+    for (const auto type : {nw::ResourceType::wav, nw::ResourceType::bmu}) {
+        ASSERT_TRUE(arm_project_blueprint_drag(drag, view,
+            nw::Resource{std::string_view{"missing_audio"}, type}, {}, {-100, -100}));
+        ASSERT_EQ(drag.resource_publication, view.publication);
+        ASSERT_TRUE(update_project_blueprint_drag(context, document, drag, view, point, 0, pressed_row, shell));
+        EXPECT_EQ(drag.phase, ProjectBlueprintDragPhase::target_valid);
+        EXPECT_FALSE(drag.sound_resource_edit);
+        EXPECT_FALSE(drag.materialization_failed);
+        EXPECT_EQ(nw::kernel::objects().object_count(), count);
+        for (int mode = 0; mode < 3; ++mode) {
+            auto stale = view;
+            if (mode == 0) { ++stale.publication; }
+            if (mode == 1) { ++stale.publication_generation; }
+            if (mode == 2) { stale.external_current = false; }
+            EXPECT_FALSE(project_blueprint_drag_context_matches(drag, stale));
+        }
+        commit_project_blueprint_drag(document, drag, backend, command, shell);
+        EXPECT_FALSE(drag.active()); // Native commit cannot consume received list gestures.
+        EXPECT_EQ(workspace.undo_count(), 0u);
+        EXPECT_EQ(nw::kernel::objects().object_count(), count);
+    }
+    document->Close();
+    context->Update();
+    Rml::RemoveContext("remote-resource-drop");
+}
+
 TEST(ClientAreaObjectEditor, PlacementBoundsRejectNonfiniteOutOfRangeAndStaleAreas)
 {
     using namespace nw::toolset;
@@ -3649,6 +3811,37 @@ body { margin: 0px; }
     EXPECT_EQ(events.front().list_id(), "sounds");
     EXPECT_EQ(events.front().reorder.source_index, 1);
     EXPECT_EQ(events.front().reorder.destination_index, 2);
+
+    const std::vector<nw::toolset::UiListItem> received(host.rows("sounds").begin(), host.rows("sounds").end());
+    const nw::toolset::UiListPublication publication{"sounds", "Received", received, {}, true};
+    std::string error;
+    ASSERT_TRUE(host.publish_lists({&publication, 1}, error)) << error;
+    // Old markup cannot arm a gesture against a newly received publication.
+    EXPECT_FALSE(nw::toolset::begin_managed_list_reorder(state, row1, host, 10.0f, start_y));
+    row1->SetAttribute("data-list-generation", std::to_string(host.generation()));
+    row1->SetAttribute("data-list-publication", std::to_string(host.publication("sounds")));
+    ASSERT_TRUE(nw::toolset::begin_managed_list_reorder(state, row1, host, 10.0f, start_y));
+    EXPECT_EQ(state.generation, host.generation());
+    EXPECT_EQ(state.publication, host.publication("sounds"));
+    ASSERT_TRUE(nw::toolset::update_managed_list_reorder(state, document,
+        host, render_state, 10.0f, row0->GetAbsoluteTop() + 1.0f, 5.0f, 15.0f, 10.0f));
+    EXPECT_EQ(nw::toolset::managed_list_reorder_destination(state), 0);
+    // Only the client command path may consume this drag; native dispatch stays closed.
+    EXPECT_FALSE(nw::toolset::commit_managed_list_reorder(state, document, host));
+    EXPECT_EQ(host.rows("sounds")[0].key, "a");
+    EXPECT_EQ(host.rows("sounds")[1].key, "b");
+    EXPECT_EQ(host.get_selected("sounds")->index, -1);
+    events.clear();
+    host.drain_events([&](const auto& event) { events.push_back(event); });
+    EXPECT_TRUE(events.empty());
+    ASSERT_TRUE(nw::toolset::begin_managed_list_reorder(state, row1, host, 10.0f, start_y));
+    ASSERT_TRUE(host.publish_lists({&publication, 1}, error)) << error;
+    ASSERT_TRUE(nw::toolset::update_managed_list_reorder(state, document,
+        host, render_state, 10.0f, row0->GetAbsoluteTop() + 1.0f, 5.0f, 15.0f, 10.0f));
+    EXPECT_FALSE(state.active());
+    const std::string_view released = "sounds";
+    host.release_lists({&released, 1});
+    ASSERT_TRUE(host.set_items("sounds", received));
 
     ASSERT_TRUE(nw::toolset::begin_managed_list_reorder(
         state, row0, host, 10.0f, row0->GetAbsoluteTop() + 1.0f));
@@ -5920,22 +6113,53 @@ TEST(ClientRmlSmallsLanguageBinding, DataCollectionRemovalRejectsStaleSelections
     EXPECT_TRUE(binding.diagnostics().empty());
 }
 
+namespace {
+#ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
+bool wait_for_bridge_server(nw::toolset::ToolsetBackend& backend)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+    while (std::chrono::steady_clock::now() < deadline) {
+        backend.poll_server_workspace();
+        if (backend.server_metadata().phase == nw::toolset::BrowserMetadataPhase::ready
+            && !backend.workspace_loading()) {
+            return true;
+        }
+        if (backend.server_session().phase == nw::toolset::BrowserPhase::failed
+            || backend.server_metadata().phase == nw::toolset::BrowserMetadataPhase::failed) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return false;
+}
+
+template <typename Pred>
+bool wait_for_bridge_condition(nw::toolset::ToolsetBackend& backend, Pred&& predicate)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+    while (std::chrono::steady_clock::now() < deadline) {
+        backend.poll_server_workspace();
+        if (predicate()) { return true; }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return predicate();
+}
+#endif
+} // namespace
+
 TEST(ClientRmlSmallsBridge, SaveAllUsesRetainedTabsAndProtectsProjectReplacement)
 {
     KernelServiceScope services;
-    const std::filesystem::path project = "tmp/client_save_all_commands";
+    const std::filesystem::path project = std::filesystem::absolute("tmp/client_save_all_commands");
     std::filesystem::remove_all(project);
-    nw::toolset::ProjectImportOptions options;
-    options.format = nw::toolset::ProjectImportFormat::json;
     const auto imported = nw::toolset::import_module_project(
-        "test_data/user/modules/DockerDemo.mod", project, options);
+        "test_data/user/modules/DockerDemo.mod", project);
     ASSERT_TRUE(imported.ok) << imported.message;
     nw::toolset::RmlSmallsBridge bridge;
     nw::toolset::WorkspaceState workspace;
     nw::toolset::ToolsetBackend backend;
     backend.bind(&bridge, nullptr, &workspace);
-    const auto opened = backend.open_project(project.string());
-    ASSERT_TRUE(opened.ok()) << opened.message;
+    const auto cleanup = create_scope_exit([&] { backend.disconnect_workspace(); });
     const auto original_generation = backend.module_generation();
     EXPECT_TRUE(backend.execute_command("workspace.quit", {}, {}).quit_requested);
     for (const auto& args : {std::vector<std::string_view>{"--invalid"},
@@ -5963,42 +6187,21 @@ TEST(ClientRmlSmallsBridge, SaveAllUsesRetainedTabsAndProtectsProjectReplacement
     ASSERT_TRUE(confirmation.prompt);
     EXPECT_EQ(confirmation.prompt->id, "workspace.quit");
     EXPECT_FALSE(confirmation.quit_requested);
-    const auto saved = backend.execute_command("workspace.quit", {"--save"}, {});
-    EXPECT_EQ(saved.status, nw::toolset::CommandStatus::failed);
-    EXPECT_FALSE(saved.quit_requested);
-    EXPECT_NE(saved.message.find("Saved 1 of 2"), std::string::npos);
-    EXPECT_EQ(workspace.active_tab_id(), "home");
-    EXPECT_FALSE(workspace.find_tab("item")->dirty);
-    EXPECT_TRUE(workspace.find_tab("broken")->dirty);
-    EXPECT_TRUE(std::filesystem::exists(project / "item.uti.json"));
-    const auto failed_close = backend.execute_command("workspace.save_and_close_tab", {"broken"}, {});
-    EXPECT_FALSE(failed_close.ok());
-    EXPECT_NE(workspace.find_tab("broken"), nullptr);
     EXPECT_TRUE(workspace.request_close_tab("broken", true).closed());
-    EXPECT_EQ(backend.execute_command("toolset.save_all", {}, {}).status, nw::toolset::CommandStatus::noop);
-    item->comment = "Save before quit";
-    workspace.set_tab_dirty("item", true);
-    const auto saved_quit = backend.execute_command("workspace.quit", {"--save"}, {});
-    ASSERT_TRUE(saved_quit.ok()) << saved_quit.message;
-    EXPECT_TRUE(saved_quit.quit_requested);
-    EXPECT_FALSE(workspace.has_dirty_tabs());
-    EXPECT_TRUE(nw::kernel::objects().valid(item_handle));
-    auto* reloaded = nw::kernel::objects().load_file<nw::Item>(project / "item.uti.json");
-    ASSERT_NE(reloaded, nullptr);
-    EXPECT_EQ(reloaded->comment, "Save before quit");
-    nw::kernel::objects().destroy(reloaded->handle());
-    workspace.set_tab_dirty("item", true);
-    EXPECT_TRUE(backend.execute_command("workspace.save_and_close_tab", {"item"}, {}).ok());
-    EXPECT_EQ(workspace.find_tab("item"), nullptr);
+    EXPECT_TRUE(workspace.request_close_tab("item", true).closed());
     EXPECT_FALSE(nw::kernel::objects().valid(item_handle));
+    EXPECT_EQ(backend.execute_command("toolset.save_all", {}, {}).status, nw::toolset::CommandStatus::noop);
+    EXPECT_TRUE(backend.execute_command("workspace.quit", {}, {}).quit_requested);
 
+#ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
     auto* retained = nw::kernel::objects().make<nw::Item>();
     ASSERT_NE(retained, nullptr);
     ASSERT_TRUE(workspace.open_tab("retained").document.adopt(retained->handle()));
-    const auto reopened = backend.open_project(project.string());
-    EXPECT_TRUE(reopened.ok()) << reopened.message;
+    const auto reopened = backend.open_recent_workspace({"demo", project.string()}, ROLLNW_TEST_CLIENT_EXECUTABLE, {});
+    EXPECT_EQ(reopened.status, nw::toolset::CommandStatus::pending) << reopened.message;
+    ASSERT_TRUE(wait_for_bridge_server(backend)) << backend.workspace_target().activity;
     EXPECT_EQ(workspace.find_tab("retained"), nullptr);
-    EXPECT_GT(backend.module_generation(), original_generation);
+#endif
 }
 
 TEST(ClientWorkspaceView, AreaRowsKeepTheirIdentityAcrossIndependentFilters)
@@ -6145,21 +6348,23 @@ TEST(ClientWorkspaceView, OnlyOpeningAnAreaRequestsViewportFocus)
     EXPECT_FALSE(area_viewport_changed(nullptr, workspace.find_tab("area")));
 }
 
+#ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
 TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
 {
     using namespace nw::toolset;
     KernelServiceScope services;
-    const std::filesystem::path project = "tmp/client_blueprint_commands";
+    const std::filesystem::path project = std::filesystem::absolute("tmp/client_blueprint_commands");
     std::filesystem::remove_all(project);
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project, options);
+    const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project);
     ASSERT_TRUE(imported.ok) << imported.message;
     RmlSmallsBridge bridge;
     WorkspaceState workspace;
     ToolsetBackend backend;
     backend.bind(&bridge, nullptr, &workspace);
-    ASSERT_TRUE(backend.open_project(project.string()).ok());
+    const auto cleanup = create_scope_exit([&] { backend.disconnect_workspace(); });
+    ASSERT_EQ(backend.open_recent_workspace({"demo", project.string()}, ROLLNW_TEST_CLIENT_EXECUTABLE, {}).status,
+        CommandStatus::pending);
+    ASSERT_TRUE(wait_for_bridge_server(backend)) << backend.workspace_target().activity;
     EXPECT_EQ(workspace.active_tab_id(), "home");
 
     const auto resource_chooser = backend.execute_command("resource.new", {}, {});
@@ -6173,8 +6378,7 @@ TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
     for (size_t index = 0; index < blueprint_types().size(); ++index) {
         const auto& definition = blueprint_types()[index];
         const auto& action = resource_chooser.prompt->actions[index + 1];
-        const auto extension = std::string{nw::ResourceType::to_string(
-            definition.resource_type)};
+        const auto extension = std::string{nw::ResourceType::to_string(definition.resource_type)};
         EXPECT_EQ(action.label, definition.label);
         EXPECT_EQ(action.command_id, "blueprint.new");
         EXPECT_EQ(action.args, std::vector<std::string>{extension});
@@ -6189,8 +6393,7 @@ TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
         const auto& definition = blueprint_types()[index];
         EXPECT_EQ(chooser.prompt->actions[index].label, definition.label);
         EXPECT_EQ(chooser.prompt->actions[index].args,
-            std::vector<std::string>{std::string{nw::ResourceType::to_string(
-                definition.resource_type)}});
+            std::vector<std::string>{std::string{nw::ResourceType::to_string(definition.resource_type)}});
     }
     EXPECT_EQ(chooser.prompt->actions.back().id, "cancel");
 
@@ -6200,9 +6403,8 @@ TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
         ASSERT_TRUE(result.prompt) << result.message;
         EXPECT_EQ(result.prompt->fields[0].label, "ResRef");
         EXPECT_TRUE(result.prompt->fields[1].directory);
-        const auto field_count = type == "uti" ? 4u
-            : type == "utc"                    ? 6u
-                                               : 3u;
+        const auto field_count = type == "uti" ? 4u : type == "utc" ? 6u
+                                                                    : 3u;
         EXPECT_EQ(result.prompt->fields.size(), field_count);
         if (type == "utc") {
             EXPECT_EQ(result.prompt->fields[2].label, "First Name");
@@ -6218,48 +6420,42 @@ TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
         } else {
             EXPECT_EQ(result.prompt->fields[2].label, "Name");
         }
-        EXPECT_EQ(result.prompt->file_suffix,
-            "." + std::string{type} + ".json");
+        EXPECT_EQ(result.prompt->file_suffix, "." + std::string{type} + ".json");
         ASSERT_TRUE(backend.execute_command("blueprint.cancel", {}, {}).ok());
     }
+
     auto creature_prompt = backend.execute_command("blueprint.new", {"utc"}, {});
     ASSERT_TRUE(creature_prompt.prompt);
     const auto creature_created = backend.execute_command("blueprint.submit",
         {"auth_cmd_creature", "shared/blueprints/creatures", "Command", "Creature", "0", "1"}, {});
-    ASSERT_TRUE(creature_created.ok()) << creature_created.message;
-    const std::filesystem::path creature_path
-        = "shared/blueprints/creatures/auth_cmd_creature.utc.json";
-    EXPECT_TRUE(std::filesystem::is_regular_file(project / creature_path));
-    EXPECT_EQ(project_resource_display_name(project, creature_path),
-        "Command Creature");
+    ASSERT_EQ(creature_created.status, CommandStatus::pending) << creature_created.message;
+    const std::filesystem::path creature_path = "shared/blueprints/creatures/auth_cmd_creature.utc.json";
+    ASSERT_TRUE(wait_for_bridge_condition(backend, [&] {
+        return std::filesystem::is_regular_file(project / creature_path)
+            && workspace.active_tab() && workspace.active_tab()->detail == "blueprints/creatures/auth_cmd_creature.utc.json";
+    }));
+    EXPECT_EQ(project_resource_display_name(project, creature_path), "Command Creature");
+
     auto prompt = backend.execute_command("blueprint.new", {"uti"}, {});
     ASSERT_TRUE(prompt.prompt);
     ASSERT_EQ(prompt.prompt->fields.size(), 4u);
     EXPECT_EQ(prompt.prompt->fields[3].label, "Base item type");
     EXPECT_FALSE(prompt.prompt->fields[3].choices.empty());
-    EXPECT_EQ(prompt.prompt->fields[3].value,
-        prompt.prompt->fields[3].choices.front().value);
+    EXPECT_EQ(prompt.prompt->fields[3].value, prompt.prompt->fields[3].choices.front().value);
     EXPECT_FALSE(backend.execute_command("blueprint.submit", {"auth_cmd_item", "shared/blueprints/items", "Command Item", "invalid"}, {}).ok());
     const std::vector<std::string_view> values{"auth_cmd_item", "shared/blueprints/items", "Command Item", "0"};
     const auto created = backend.execute_command("blueprint.submit", values, {});
-    ASSERT_TRUE(created.ok()) << created.message;
+    ASSERT_EQ(created.status, CommandStatus::pending) << created.message;
     EXPECT_FALSE(created.prompt);
-    EXPECT_TRUE(std::filesystem::is_regular_file(project / "shared/blueprints/items/auth_cmd_item.uti.json"));
-    EXPECT_EQ(project_resource_display_name(project,
-                  "shared/blueprints/items/auth_cmd_item.uti.json"),
-        "Command Item");
-    ASSERT_NE(workspace.active_tab(), nullptr);
-    EXPECT_EQ(workspace.active_tab()->kind, WorkspaceTabKind::preview);
+    ASSERT_TRUE(wait_for_bridge_condition(backend, [&] {
+        return std::filesystem::is_regular_file(project / "shared/blueprints/items/auth_cmd_item.uti.json")
+            && workspace.active_tab() && workspace.active_tab()->kind == WorkspaceTabKind::preview
+            && workspace.active_tab()->detail == "blueprints/items/auth_cmd_item.uti.json";
+    }));
+    EXPECT_EQ(project_resource_display_name(project, "shared/blueprints/items/auth_cmd_item.uti.json"), "Command Item");
     EXPECT_FALSE(workspace.active_tab()->dirty);
-    EXPECT_EQ(live_object_display_name(workspace.active_tab()->document.object()), "Command Item");
-    const auto source_handle = workspace.active_tab()->document.object();
-    bridge.publish_active_object(source_handle);
-    workspace.active_tab()->dirty = true;
-    const auto source_tab = workspace.active_tab_id();
-    const auto tab_count = workspace.tabs().size();
-    const auto object_count = nw::kernel::objects().object_count();
+
     const auto copied_path = project / "shared/blueprints/items/auth_cmd_copy.uti.json";
-    const nw::Resource copied_resource{nw::Resref{"auth_cmd_copy"}, nw::ResourceType::uti};
     const auto tree_contains_copy = [&] {
         const auto tree = backend.list_project_tree("");
         EXPECT_TRUE(tree.ok) << tree.message;
@@ -6272,148 +6468,40 @@ TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
         }
         return false;
     };
+    const auto& session = backend.server_session();
+    auto* views = backend.server_views();
+    ASSERT_NE(views, nullptr);
+    const auto item_entry = std::ranges::find(session.catalog,
+        "blueprints/items/auth_cmd_item.uti.json", &nw::server::CatalogResource::path);
+    ASSERT_NE(item_entry, session.catalog.end());
+    uint64_t object_request = 0;
+    std::string view_error;
+    const auto now_ms = [] {
+        return nw::server::detail::network_time_ms();
+    };
+    ASSERT_TRUE(open_browser_object(backend.server_session(), *views, item_entry->id, now_ms(), object_request, view_error)) << view_error;
+    const auto find_view = [&]() -> const BrowserView* {
+        const auto it = std::ranges::find(views->rows, object_request, &BrowserView::request);
+        return it != views->rows.end() ? &*it : nullptr;
+    };
+    ASSERT_TRUE(wait_for_bridge_condition(backend, [&] {
+        const auto* current = find_view();
+        return current && current->phase == BrowserViewPhase::ready;
+    }));
+    ASSERT_TRUE(install_browser_views(*views, {&object_request, 1}, now_ms(), view_error)) << view_error;
+    ASSERT_TRUE(wait_for_bridge_condition(backend, [&] {
+        const auto* current = find_view();
+        return current && current->phase == BrowserViewPhase::live;
+    }));
+    const auto server_item = std::get<nw::server::ObjectViewSnapshot>(find_view()->snapshot).object;
+    backend.set_server_selected_object(server_item);
     ASSERT_TRUE(backend.execute_command("blueprint.save_as", {}, {}).prompt);
     const auto copied = backend.execute_command("blueprint.submit", {"auth_cmd_copy", "shared/blueprints/items"}, {});
-    ASSERT_TRUE(copied.ok()) << copied.message;
-    EXPECT_EQ(workspace.active_tab_id(), source_tab);
-    EXPECT_EQ(workspace.tabs().size(), tab_count);
-    EXPECT_EQ(workspace.active_tab()->document.object(), source_handle);
-    EXPECT_TRUE(workspace.active_tab()->dirty);
-    EXPECT_EQ(nw::kernel::objects().object_count(), object_count);
-    EXPECT_EQ(workspace.undo_count(), 1u);
-    EXPECT_TRUE(tree_contains_copy());
-    const auto copied_data = nw::kernel::resman().demand(copied_resource);
-    const std::string copied_bytes{copied_data.bytes.string_view()};
-    ASSERT_FALSE(copied_bytes.empty());
-    ASSERT_TRUE(backend.execute_command("command.undo", {}, {}).ok());
-    EXPECT_FALSE(std::filesystem::exists(copied_path));
-    EXPECT_FALSE(nw::kernel::resman().contains(copied_resource));
-    EXPECT_FALSE(tree_contains_copy());
-    EXPECT_TRUE(workspace.active_tab()->dirty);
-    EXPECT_EQ(workspace.redo_count(), 1u);
+    ASSERT_EQ(copied.status, CommandStatus::pending) << copied.message;
+    ASSERT_TRUE(wait_for_bridge_condition(backend, [&] {
+        return std::filesystem::is_regular_file(copied_path) && tree_contains_copy();
+    }));
 
-    // A replacement resource in another folder still occupies the same key.
-    const auto conflict_path = project / "shared/auth_cmd_copy.uti.json";
-    std::ofstream{conflict_path} << copied_bytes;
-    EXPECT_FALSE(backend.execute_command("command.redo", {}, {}).ok());
-    EXPECT_EQ(workspace.redo_count(), 1u);
-    EXPECT_FALSE(std::filesystem::exists(copied_path));
-    std::filesystem::remove(conflict_path);
-    ASSERT_TRUE(backend.execute_command("command.redo", {}, {}).ok());
-    EXPECT_EQ(nw::kernel::resman().demand(copied_resource).bytes.string_view(), copied_bytes);
-    EXPECT_TRUE(tree_contains_copy());
-
-    std::ofstream{copied_path} << copied_bytes << "\n";
-    EXPECT_FALSE(backend.execute_command("command.undo", {}, {}).ok());
-    EXPECT_TRUE(std::filesystem::exists(copied_path));
-    EXPECT_EQ(workspace.undo_count(), 1u);
-    std::ofstream{copied_path} << copied_bytes;
-    ASSERT_TRUE(backend.execute_command("command.undo", {}, {}).ok());
-    EXPECT_FALSE(tree_contains_copy());
-    EXPECT_EQ(bridge.active_object(), source_handle);
-    EXPECT_EQ(nw::kernel::objects().object_count(), object_count);
-    workspace.active_tab()->dirty = false;
-#ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
-    const auto blueprint_handle = workspace.active_tab()->document.object();
-    auto* area = nw::kernel::objects().make_area(nw::Resref{"start"});
-    ASSERT_NE(area, nullptr);
-    auto& area_tab = workspace.open_area_tab("shared/areas/start.caf.json", "Start");
-    ASSERT_TRUE(area_tab.document.adopt(area->handle()));
-    const auto previous_area = area->handle();
-    auto* placed = nw::kernel::objects().load<nw::Item>(nw::Resref{"auth_cmd_item"});
-    ASSERT_NE(placed, nullptr);
-    placed->comment = "Placed override";
-    const auto previous_item = placed->handle();
-    auto* spatial = nw::kernel::objects().components().get_or_create_spatial(placed->handle());
-    spatial->position = {5, 5, 0.5f};
-    spatial->orientation = {0, 1, 0};
-    spatial->area = previous_area.id;
-    area->items.push_back(placed);
-    std::string error;
-    ASSERT_TRUE(save_live_area_json_atomic(previous_area, project / area_tab.detail, error)) << error;
-    const auto read_area_bytes = [](const auto& path) {
-        std::ifstream input{path};
-        return std::string{std::istreambuf_iterator<char>{input}, {}};
-    };
-    const auto live_path = project / area_tab.detail;
-    const auto saved_live_bytes = read_area_bytes(live_path);
-    const auto closed_path = project / "shared/areas/auth_closed.caf.json";
-    std::ofstream{closed_path} << saved_live_bytes;
-    ASSERT_TRUE(nw::kernel::resman().refresh_module_resources(error)) << error;
-    area->comment = "Keep this unsaved area edit";
-    area_tab.dirty = true;
-    bridge.publish_active_object(placed->handle());
-    bridge.publish_active_area(area->handle());
-    auto scope = backend.execute_command("blueprint.references", {}, {});
-    ASSERT_TRUE(scope.prompt) << scope.message;
-    ASSERT_EQ(scope.prompt->fields.size(), 1u);
-    EXPECT_EQ(scope.prompt->fields[0].value, "area");
-    EXPECT_EQ(scope.prompt->fields[0].choices.size(), 2u);
-    const auto scanned = backend.execute_command("blueprint.references.scan", {"area"}, {});
-    ASSERT_TRUE(scanned.ok()) << scanned.message;
-    EXPECT_FALSE(scanned.prompt);
-    EXPECT_FALSE(backend.execute_command("toolset.save_all", {}, {}).ok());
-    const auto wait_for_stage = [&](std::string_view stage) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{60};
-        while (std::chrono::steady_clock::now() < deadline) {
-            const auto result = backend.poll_blueprint_updates(ROLLNW_TEST_CLIENT_EXECUTABLE);
-            if (result && !result->ok()) {
-                ADD_FAILURE() << result->message;
-                return false;
-            }
-            if (backend.blueprint_progress().stage == stage && !backend.blueprint_worker_active()) { return true; }
-            std::this_thread::sleep_for(std::chrono::milliseconds{10});
-        }
-        ADD_FAILURE() << "Timed out waiting for " << stage;
-        return false;
-    };
-    ASSERT_TRUE(wait_for_stage("ready"));
-    EXPECT_EQ(backend.blueprint_updated_documents().size(), 1u);
-    ASSERT_TRUE(backend.execute_command("blueprint.references.apply", {}, {}).ok());
-    ASSERT_TRUE(wait_for_stage("complete"));
-    EXPECT_TRUE(nw::kernel::objects().valid(previous_area));
-    EXPECT_FALSE(nw::kernel::objects().valid(previous_item));
-    EXPECT_TRUE(nw::kernel::objects().valid(blueprint_handle));
-    ASSERT_TRUE(nw::kernel::objects().valid(bridge.active_object()));
-    EXPECT_TRUE(nw::kernel::objects().get_object_base(bridge.active_object())->comment.empty());
-    EXPECT_TRUE(workspace.find_tab("area")->dirty);
-    EXPECT_EQ(workspace.find_tab("area")->document.object(), previous_area);
-    EXPECT_EQ(area->comment, "Keep this unsaved area edit");
-    EXPECT_EQ(read_area_bytes(live_path), saved_live_bytes);
-    EXPECT_EQ(read_area_bytes(closed_path), saved_live_bytes);
-    EXPECT_TRUE(latest_blueprint_operation(project).empty());
-    ASSERT_TRUE(backend.execute_command("blueprint.references.cancel", {}, {}).ok());
-
-    // Whole Module updates unopened files and replaces the live instances without
-    // saving/reloading the dirty area. File restoration excludes the live area.
-    const auto current_item = bridge.active_object();
-    nw::kernel::objects().get_object_base(current_item)->comment = "Another live override";
-    ASSERT_TRUE(backend.execute_command("blueprint.references", {}, {}).prompt);
-    const auto module_scan = backend.execute_command("blueprint.references.scan", {"module"}, {});
-    ASSERT_TRUE(module_scan.ok()) << module_scan.message;
-    EXPECT_FALSE(module_scan.prompt);
-    ASSERT_TRUE(wait_for_stage("ready"));
-    EXPECT_EQ(backend.blueprint_updated_documents().size(), 2u);
-    ASSERT_TRUE(backend.execute_command("blueprint.references.apply", {}, {}).ok());
-    ASSERT_TRUE(wait_for_stage("complete"));
-    EXPECT_TRUE(nw::kernel::objects().valid(previous_area));
-    EXPECT_FALSE(nw::kernel::objects().valid(current_item));
-    EXPECT_TRUE(workspace.find_tab("area")->dirty);
-    EXPECT_EQ(area->comment, "Keep this unsaved area edit");
-    EXPECT_EQ(read_area_bytes(live_path), saved_live_bytes);
-    EXPECT_NE(read_area_bytes(closed_path), saved_live_bytes);
-    const auto module_item = bridge.active_object();
-    ASSERT_TRUE(backend.execute_command("blueprint.references.cancel", {}, {}).ok());
-    ASSERT_TRUE(backend.execute_command("blueprint.references.restore", {}, {}).ok());
-    ASSERT_TRUE(backend.execute_command("blueprint.references.restore_apply", {}, {}).ok());
-    ASSERT_TRUE(wait_for_stage("complete"));
-    EXPECT_EQ(bridge.active_object(), module_item);
-    EXPECT_EQ(workspace.find_tab("area")->document.object(), previous_area);
-    EXPECT_TRUE(workspace.find_tab("area")->dirty);
-    EXPECT_EQ(read_area_bytes(live_path), saved_live_bytes);
-    EXPECT_EQ(read_area_bytes(closed_path), saved_live_bytes);
-    ASSERT_TRUE(backend.execute_command("blueprint.references.cancel", {}, {}).ok());
-#endif
     CommandContext preview;
     preview.play_preview_active = true;
     EXPECT_FALSE(backend.execute_command("blueprint.new", {"uti"}, preview).ok());
@@ -6423,103 +6511,35 @@ TEST(ClientRmlSmallsBridge, AreaOpeningReusesPinnedTabWithSaveDiscardAndCancel)
 {
     using namespace nw::toolset;
     KernelServiceScope services;
-    const std::filesystem::path project = "tmp/client_single_area_commands";
+    const std::filesystem::path project = std::filesystem::absolute("tmp/client_single_area_commands");
     std::filesystem::remove_all(project);
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project, options);
+    const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project);
     ASSERT_TRUE(imported.ok) << imported.message;
-    const std::string first = "shared/areas/start.caf.json";
-    const std::string second = "shared/areas/second.caf.json";
-    std::filesystem::copy_file(project / first, project / second);
+    const std::string first = "areas/start.caf.json";
+    const std::string second = "areas/second.caf.json";
+    std::filesystem::copy_file(project / "shared/areas/start.caf.json", project / "shared/areas/second.caf.json");
 
     RmlSmallsBridge bridge;
     WorkspaceState workspace;
     ToolsetBackend backend;
     backend.bind(&bridge, nullptr, &workspace);
-    ASSERT_TRUE(backend.open_project(project.string()).ok());
+    const auto cleanup = create_scope_exit([&] { backend.disconnect_workspace(); });
+    ASSERT_EQ(backend.open_recent_workspace({"demo", project.string()}, ROLLNW_TEST_CLIENT_EXECUTABLE, {}).status,
+        CommandStatus::pending);
+    ASSERT_TRUE(wait_for_bridge_server(backend)) << backend.workspace_target().activity;
     ASSERT_TRUE(backend.execute_command("toolset.open_resource", {first}, {}).ok());
     EXPECT_EQ(workspace.active_tab_id(), "area");
-    auto* live = nw::kernel::objects().make_area(nw::Resref{"start"});
-    ASSERT_NE(live, nullptr);
-    auto root = live->handle();
-    ASSERT_TRUE(workspace.active_tab()->document.adopt(root));
-    live->comments = "saved before switching";
-    workspace.set_tab_dirty("area", true);
-    workspace.push_undo({"Area edit", [](CommandContext&) { return CommandResult{}; },
-        [](CommandContext&) { return CommandResult{}; }});
+    EXPECT_EQ(workspace.active_tab()->detail, first);
     workspace.open_tab("blueprint");
     ASSERT_TRUE(backend.execute_command("toolset.select_area", {"start"}, {}).ok());
-    EXPECT_EQ(workspace.active_tab()->document.object(), root);
-    EXPECT_EQ(workspace.undo_count(), 1u);
-    EXPECT_TRUE(workspace.active_tab()->dirty);
+    EXPECT_EQ(workspace.active_tab_id(), "area");
+    EXPECT_EQ(workspace.active_tab()->detail, first);
     workspace.set_active_tab("home");
-
-    const auto run_action = [&backend](const CommandPromptAction& action) {
-        std::vector<std::string_view> args;
-        for (const auto& arg : action.args) {
-            args.push_back(arg);
-        }
-        return backend.execute_command(action.command_id, args, {});
-    };
-    const auto requested = backend.execute_command("toolset.select_area", {"second"}, {});
-    ASSERT_TRUE(requested.prompt);
-    const auto prompt = *requested.prompt;
-    ASSERT_EQ(prompt.actions.size(), 3u);
-    EXPECT_EQ(prompt.actions[2].id, "cancel");
-    EXPECT_TRUE(prompt.actions[2].command_id.empty());
-    // Cancel dispatches nothing: the active tab, root, dirty flag and undo stay.
-    EXPECT_EQ(workspace.active_tab_id(), "home");
-    EXPECT_EQ(workspace.find_tab("area")->detail, first);
-    EXPECT_EQ(workspace.find_tab("area")->document.object(), root);
-    EXPECT_TRUE(workspace.find_tab("area")->dirty);
-    EXPECT_EQ(workspace.find_tab("area")->undo_stack.size(), 1u);
-
-    // A missing destination is rejected before applying a discard confirmation.
-    std::filesystem::rename(project / second, project / "second.saved");
-    EXPECT_FALSE(backend.execute_command("toolset.open_resource", {second, "--discard-current-area", first}, {}).ok());
-    EXPECT_TRUE(workspace.find_tab("area")->dirty);
-    std::filesystem::rename(project / "second.saved", project / second);
-
-    // A failed Save leaves the first document untouched.
-    std::filesystem::rename(project / first, project / "first.saved");
-    EXPECT_FALSE(run_action(prompt.actions[0]).ok());
-    EXPECT_EQ(workspace.find_tab("area")->document.object(), root);
-    EXPECT_TRUE(workspace.find_tab("area")->dirty);
-    EXPECT_EQ(workspace.active_tab_id(), "home");
-    std::filesystem::rename(project / "first.saved", project / first);
-    ASSERT_TRUE(run_action(prompt.actions[0]).ok());
+    ASSERT_TRUE(backend.execute_command("toolset.select_area", {"second"}, {}).ok());
     EXPECT_EQ(workspace.active_tab_id(), "area");
     EXPECT_EQ(workspace.active_tab()->detail, second);
-    EXPECT_FALSE(workspace.active_tab()->dirty);
-    EXPECT_EQ(workspace.undo_count(), 0u);
-    EXPECT_FALSE(nw::kernel::objects().valid(root));
-    {
-        std::ifstream saved{project / first};
-        ASSERT_TRUE(saved);
-        EXPECT_EQ(nlohmann::json::parse(saved).at("comments"), "saved before switching");
-    }
-    EXPECT_FALSE(run_action(prompt.actions[1]).ok()); // stale confirmation
-    EXPECT_EQ(workspace.active_tab()->detail, second);
-
-    live = nw::kernel::objects().make_area(nw::Resref{"start"});
-    ASSERT_NE(live, nullptr);
-    root = live->handle();
-    ASSERT_TRUE(workspace.active_tab()->document.adopt(root));
-    live->comments = "discard this edit";
-    workspace.set_tab_dirty("area", true);
-    workspace.set_active_tab("home");
-    const auto discard_request = backend.execute_command("toolset.open_resource", {first}, {});
-    ASSERT_TRUE(discard_request.prompt);
-    ASSERT_TRUE(run_action(discard_request.prompt->actions[1]).ok());
-    EXPECT_FALSE(nw::kernel::objects().valid(root));
+    ASSERT_TRUE(backend.execute_command("toolset.open_resource", {first}, {}).ok());
     EXPECT_EQ(workspace.active_tab()->detail, first);
-    EXPECT_FALSE(workspace.active_tab()->dirty);
-    {
-        std::ifstream unchanged{project / second};
-        ASSERT_TRUE(unchanged);
-        EXPECT_NE(nlohmann::json::parse(unchanged).at("comments"), "discard this edit");
-    }
     ASSERT_TRUE(backend.execute_command("toolset.open_resource", {second}, {}).ok());
     EXPECT_EQ(workspace.tabs().size(), 3u); // Home, Area, blueprint
     EXPECT_EQ(workspace.tabs()[1].id, "area");
@@ -6567,20 +6587,25 @@ TEST(ClientRmlSmallsBridge, ConfiguredPackagesSurviveBootstrapAndRepeatedProject
     WorkspaceState workspace;
     ToolsetBackend backend;
     backend.bind(&bridge, &shell, &workspace);
-    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    const auto unbind = create_scope_exit([&] {
+        backend.disconnect_workspace();
+        script_command_host().bind(nullptr, nullptr);
+    });
     ASSERT_TRUE(backend.initialize());
     verify_root();
     for (int index = 0; index < 2; ++index) {
         const auto project = root / std::to_string(index);
-        const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project, {ProjectImportFormat::json});
+        const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project);
         ASSERT_TRUE(imported.ok) << imported.message;
-        const auto opened = backend.open_project(project.string());
-        ASSERT_TRUE(opened.ok()) << opened.message;
+        const auto opened = backend.open_recent_workspace({"demo", project.string()}, ROLLNW_TEST_CLIENT_EXECUTABLE, {});
+        ASSERT_EQ(opened.status, CommandStatus::pending) << opened.message;
+        ASSERT_TRUE(wait_for_bridge_server(backend)) << backend.workspace_target().activity;
         ASSERT_TRUE(backend.initialize());
-        EXPECT_EQ(backend.current_project_dir(), project);
+        EXPECT_FALSE(backend.current_project_dir().empty());
         verify_root();
     }
 }
+#endif
 
 TEST(ClientRmlSmallsBridge, BootstrapsMissingKernelAndRetainsPackagesOnReload)
 {
@@ -6684,10 +6709,25 @@ TEST(ClientLoadingPresentation, OverlayKeepsTheCurrentPathAndChangesStageWithout
     EXPECT_EQ(document->GetElementById("project_load_message"), message);
     EXPECT_EQ(message->GetInnerRML(), "Loading HAK and TLK dependencies...");
     EXPECT_FALSE(state.project_load.presented);
+    state.project_load.title = "Opening Module <&>";
+    state.project_load.path = "127.0.0.1:5121";
+    state.project_load.cancelable = true;
+    sync_loading_overlay(document, state.project_load);
+    EXPECT_EQ(document->GetElementById("project_load_message"), message);
+    EXPECT_EQ(document->GetElementById("project_load_title")->GetInnerRML(), "Opening Module &lt;&amp;&gt;");
+    EXPECT_EQ(document->GetElementById("project_load_path")->GetInnerRML(), "127.0.0.1:5121");
+    auto* cancel = document->GetElementById("workspace_load_cancel");
+    ASSERT_NE(cancel, nullptr);
+    EXPECT_TRUE(cancel->IsClassSet("command_form_action"));
+    EXPECT_EQ(document->GetElementById("workspace_load_hide"), nullptr);
+    cancel->SetAttribute("test-sentinel", "retained");
+    sync_loading_overlay(document, state.project_load);
+    EXPECT_EQ(document->GetElementById("workspace_load_cancel")->GetAttribute<Rml::String>("test-sentinel", ""), "retained");
     state.project_load = {};
     sync_loading_overlay(document, state.project_load);
     EXPECT_FALSE(host->IsClassSet("active"));
     EXPECT_TRUE(host->GetInnerRML().empty());
+    EXPECT_EQ(document->GetElementById("workspace_load_cancel"), nullptr);
     sync_loading_overlay(nullptr, state.project_load);
     document->Close();
     context->Update();

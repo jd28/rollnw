@@ -15,9 +15,14 @@ bool begin_inventory_drag(InventoryDragGeometry& geometry, ObjectHandle item,
     Rml::Element& source, const Rml::Event& event, bool carried)
 {
     const auto* layout = kernel::objects().components().find_item_layout(item);
-    if (!layout || layout->inventory_width <= 0 || layout->inventory_width > Inventory::max_columns
-        || layout->inventory_height <= 0 || layout->inventory_height > Inventory::max_rows) { return false; }
-    geometry = {layout->inventory_width, layout->inventory_height};
+    return layout && begin_inventory_drag(geometry, layout->inventory_width, layout->inventory_height, source, event, carried);
+}
+
+bool begin_inventory_drag(InventoryDragGeometry& geometry, int width, int height,
+    Rml::Element& source, const Rml::Event& event, bool carried)
+{
+    if (width <= 0 || width > Inventory::max_columns || height <= 0 || height > Inventory::max_rows) { return false; }
+    geometry = {width, height};
     if (carried) {
         const float cell_size = 32 * Rml::ElementUtilities::GetDensityIndependentPixelRatio(&source);
         geometry.column_offset = std::clamp(static_cast<int>((event.GetParameter<float>("mouse_x", 0) - source.GetAbsoluteLeft()) / cell_size), 0, geometry.width - 1);

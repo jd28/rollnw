@@ -1,8 +1,10 @@
 #include "ui_v1.hpp"
 
+#include <nw/util/error_context.hpp>
+
 #include <algorithm>
 #include <limits>
-#include <unordered_set>
+#include <type_traits>
 #include <utility>
 
 namespace nw::toolset {
@@ -56,6 +58,7 @@ void VirtualListHost::reset() noexcept
     lists_.clear();
     events_.clear();
     refresh_callbacks_.clear();
+    last_publication_ = 0;
     generation_ = generation_ == std::numeric_limits<uint64_t>::max()
         ? 1
         : generation_ + 1;
@@ -64,6 +67,17 @@ void VirtualListHost::reset() noexcept
 bool VirtualListHost::contains(std::string_view list_id) const
 {
     return lists_.contains(list_id);
+}
+
+bool VirtualListHost::externally_owned(std::string_view list_id) const
+{
+    return publication(list_id) != 0;
+}
+
+uint64_t VirtualListHost::publication(std::string_view list_id) const
+{
+    const auto* state = get_state(list_id);
+    return state ? state->publication : 0;
 }
 
 bool VirtualListHost::create(std::string list_id, const UiListConfig& cfg)
@@ -88,69 +102,154 @@ bool VirtualListHost::create(std::string list_id, const UiListConfig& cfg)
 
 bool VirtualListHost::destroy(std::string_view list_id)
 {
+    if (externally_owned(list_id)) { return false; }
     return lists_.erase(std::string(list_id)) > 0;
 }
 
 bool VirtualListHost::set_items(std::string_view list_id, std::vector<UiListItem> items)
 {
     auto* state = get_state(list_id);
-    if (!state || items.size() > kMaxListRows) {
+    std::string error;
+    return state && !state->publication && replace_items(*state, std::move(items), error);
+}
+
+bool VirtualListHost::replace_items(ListState& state, std::vector<UiListItem> items, std::string& error)
+{
+    if (items.size() > kMaxListRows) {
+        error = error_with_context(fmt::format("List has {} rows; maximum is {}", items.size(), kMaxListRows));
         return false;
     }
-
-    std::unordered_set<std::string, StringHash, StringEq> keys;
+    std::unordered_map<std::string, int, StringHash, StringEq> keys;
     keys.reserve(items.size());
-    for (const auto& item : items) {
-        if (item.key.empty() || item.cell_count == 0 || item.cell_count > item.cells.size()) {
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        if (item.key.empty()) {
+            error = error_with_context(fmt::format("List row {} has an empty key", i));
+            return false;
+        }
+        if (item.cell_count == 0 || item.cell_count > item.cells.size()) {
+            error = error_with_context(fmt::format("List row {} has {} cells; expected 1..{}", i, item.cell_count, item.cells.size()));
             return false;
         }
         const uint8_t valid_mask = static_cast<uint8_t>((1u << item.cell_count) - 1u);
-        if ((item.enabled_mask & static_cast<uint8_t>(~valid_mask)) != 0
-            || !keys.emplace(item.key).second) {
+        if ((item.enabled_mask & static_cast<uint8_t>(~valid_mask)) != 0) {
+            error = error_with_context(fmt::format("List row {} enabled mask {} exceeds cell mask {}", i, item.enabled_mask, valid_mask));
+            return false;
+        }
+        if (!keys.emplace(item.key, static_cast<int>(i)).second) {
+            error = error_with_context(fmt::format("List row {} repeats key '{}'", i, item.key));
             return false;
         }
     }
 
-    std::string previous_key;
-    const int previous_index = state->selected_index;
-    if (previous_index >= 0 && previous_index < static_cast<int>(state->items.size())) {
-        previous_key = state->items[static_cast<size_t>(previous_index)].key;
-    }
-
-    state->items = std::move(items);
-    state->key_to_index.clear();
-    state->key_to_index.reserve(state->items.size());
-    for (size_t i = 0; i < state->items.size(); ++i) {
-        state->key_to_index.emplace(state->items[i].key, static_cast<int>(i));
-    }
-
-    state->controller.set_total_rows(
-        logical_row_count(state->items.size(), state->config.columns));
-
-    int next_selected = std::exchange(
-        state->pending_reorder_selection, -1);
+    int next_selected = state.pending_reorder_selection;
     if (next_selected < 0
-        || next_selected >= static_cast<int>(state->items.size())) {
+        || next_selected >= static_cast<int>(items.size())) {
         next_selected = -1;
     }
-    if (next_selected < 0 && !previous_key.empty()) {
-        auto it = state->key_to_index.find(previous_key);
-        if (it != state->key_to_index.end()) {
+    if (next_selected < 0 && state.selected_index >= 0
+        && state.selected_index < static_cast<int>(state.items.size())) {
+        auto it = keys.find(state.items[static_cast<size_t>(state.selected_index)].key);
+        if (it != keys.end()) {
             next_selected = it->second;
         }
     }
-    state->selected_index = next_selected;
-    state->controller.set_selected(
-        logical_row_for_index(next_selected, state->config.columns));
+
+    state.items = std::move(items);
+    state.key_to_index = std::move(keys);
+    state.controller.set_total_rows(logical_row_count(state.items.size(), state.config.columns));
+    state.pending_reorder_selection = -1;
+    state.selected_index = next_selected;
+    state.controller.set_selected(logical_row_for_index(next_selected, state.config.columns));
     if (next_selected < 0
-        || state->selected_cell >= state->items[static_cast<size_t>(next_selected)].cell_count) {
-        state->selected_cell = -1;
+        || state.selected_cell >= state.items[static_cast<size_t>(next_selected)].cell_count) {
+        state.selected_cell = -1;
     }
-    if (state->hovered_index >= static_cast<int>(state->items.size())) {
-        state->hovered_index = -1;
+    if (state.hovered_index >= static_cast<int>(state.items.size())) {
+        state.hovered_index = -1;
     }
-    ++state->revision;
+    ++state.revision;
     return true;
+}
+
+bool VirtualListHost::publish_lists(std::span<const UiListPublication> input, std::string& error)
+{
+    ERRARE("[ui/lists] publish external list count {}", input.size());
+    error.clear();
+    try {
+        require_with_context(input.size() <= 16, "External list batch exceeds 16 lists");
+        require_with_context(input.empty() || last_publication_ != UINT64_MAX, "List publication counter exhausted; reset the host");
+        struct Replacement {
+            std::string id;
+            ListState* target; // Call-scoped; no insertion/erasure occurs during publication.
+            ListState next;
+        };
+        std::vector<Replacement> staged;
+        staged.reserve(input.size());
+        for (const auto& row : input) {
+            ERRARE("[ui/lists] list '{}' rows {} title bytes {}", row.list_id, row.items.size(), row.title.size());
+            auto* current = get_state(row.list_id);
+            require_with_context(current, "External list must already be configured");
+            require_with_context(std::ranges::none_of(staged, [&](const auto& other) { return other.id == row.list_id; }),
+                "Repeated external list ID");
+            require_with_context(row.items.size() <= kMaxListRows, "External list exceeds 65535 rows");
+            auto& replacement = staged.emplace_back(Replacement{std::string{row.list_id}, current, {}});
+            auto& next = replacement.next;
+            next.config = current->config;
+            next.controller = current->controller;
+            next.callbacks = current->callbacks;
+            next.revision = current->revision;
+            next.visible = row.visible.value_or(current->visible);
+            next.reorderable = row.reorderable;
+            next.title = row.title;
+            if (!replace_items(next, {row.items.begin(), row.items.end()}, error)) { return false; }
+            next.publication = last_publication_ + 1;
+            if (current->publication && current->selected_index >= 0) {
+                const auto& key = current->items[static_cast<size_t>(current->selected_index)].key;
+                const auto selected = next.key_to_index.find(key);
+                if (selected != next.key_to_index.end()) {
+                    next.selected_index = selected->second;
+                    const auto& item = next.items[static_cast<size_t>(next.selected_index)];
+                    const int cell = current->selected_cell;
+                    if (cell >= 0 && cell < item.cell_count && (item.enabled_mask & (1u << cell))) {
+                        next.selected_cell = cell;
+                    }
+                    next.controller.set_selected(logical_row_for_index(next.selected_index, next.config.columns));
+                }
+            }
+        }
+        // All potentially allocating copies/validation completed. Existing map
+        // nodes remain stable and own the new rows before the next UI event.
+        static_assert(std::is_nothrow_move_assignable_v<ListState>);
+        for (auto& row : staged) {
+            *row.target = std::move(row.next);
+        }
+        if (!staged.empty()) { ++last_publication_; }
+        std::erase_if(events_, [&](const UiListEvent& event) {
+            return std::ranges::any_of(staged, [&](const auto& row) { return row.id == event.list_id(); });
+        });
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
+}
+
+void VirtualListHost::release_lists(std::span<const std::string_view> list_ids)
+{
+    for (const auto id : list_ids) {
+        auto* state = get_state(id);
+        if (!state || !state->publication) { continue; }
+        std::erase_if(events_, [&](const UiListEvent& event) { return event.list_id() == id; });
+        state->items.clear();
+        state->key_to_index.clear();
+        state->title.clear();
+        state->hovered_index = state->selected_index = state->selected_cell = state->pending_reorder_selection = -1;
+        state->controller.set_total_rows(0);
+        state->publication = 0;
+        state->reorderable = false;
+        ++state->revision;
+    }
 }
 
 bool VirtualListHost::set_selected(std::string_view list_id, const UiListSelection& selection, bool emit_event)
@@ -189,7 +288,7 @@ bool VirtualListHost::set_selected(std::string_view list_id, const UiListSelecti
         logical_row_for_index(resolved_index, state->config.columns));
     state->selected_cell = resolved_index >= 0 ? resolved_cell : -1;
     ++state->revision;
-    if (emit_event && resolved_index >= 0 && !state->callbacks[event_slot(UiListEventType::select)].empty()) {
+    if (!state->publication && emit_event && resolved_index >= 0 && !state->callbacks[event_slot(UiListEventType::select)].empty()) {
         UiListEvent event;
         event.type = UiListEventType::select;
         event.selection = selection_from(
@@ -213,7 +312,7 @@ std::optional<UiListSelection> VirtualListHost::get_selected(std::string_view li
 bool VirtualListHost::set_visible(std::string_view list_id, bool visible)
 {
     auto* state = get_state(list_id);
-    if (!state) {
+    if (!state || state->publication) {
         return false;
     }
     if (state->visible != visible) {
@@ -226,7 +325,7 @@ bool VirtualListHost::set_visible(std::string_view list_id, bool visible)
 bool VirtualListHost::set_title(std::string_view list_id, std::string title)
 {
     auto* state = get_state(list_id);
-    if (!state) {
+    if (!state || state->publication) {
         return false;
     }
     if (state->title != title) {
@@ -234,6 +333,12 @@ bool VirtualListHost::set_title(std::string_view list_id, std::string title)
         ++state->revision;
     }
     return true;
+}
+
+std::span<const UiListItem> VirtualListHost::rows(std::string_view list_id) const
+{
+    const auto* state = get_state(list_id);
+    return state ? std::span<const UiListItem>{state->items} : std::span<const UiListItem>{};
 }
 
 std::optional<UiListWindow> VirtualListHost::window(
@@ -255,13 +360,16 @@ std::optional<UiListWindow> VirtualListHost::window(
         .row_height = state->config.row_height,
         .columns = state->config.columns,
         .visible = state->visible,
+        .external = state->publication != 0,
+        .generation = generation_,
+        .publication = state->publication,
     };
 }
 
 bool VirtualListHost::set_callback(std::string_view list_id, UiListEventType type, std::string function_name)
 {
     auto* state = get_state(list_id);
-    if (!state || !valid_event_type(type)) {
+    if (!state || state->publication || !valid_event_type(type)) {
         return false;
     }
     auto& callback = state->callbacks[event_slot(type)];
@@ -283,7 +391,7 @@ std::string VirtualListHost::callback(std::string_view list_id, UiListEventType 
 const std::string* VirtualListHost::callback_ptr(std::string_view list_id, UiListEventType type) const
 {
     const auto* state = get_state(list_id);
-    if (!state || !valid_event_type(type)) {
+    if (!state || state->publication || !valid_event_type(type)) {
         return nullptr;
     }
     const std::string& handler = state->callbacks[event_slot(type)];
@@ -298,7 +406,7 @@ bool VirtualListHost::push_hover(std::string_view list_id, int index)
     }
     state->hovered_index = (index >= 0 && index < static_cast<int>(state->items.size())) ? index : -1;
 
-    if (!state->callbacks[event_slot(UiListEventType::hover)].empty()) {
+    if (!state->publication && !state->callbacks[event_slot(UiListEventType::hover)].empty()) {
         UiListEvent event;
         event.type = UiListEventType::hover;
         event.selection = selection_from(
@@ -326,6 +434,7 @@ bool VirtualListHost::push_activate(std::string_view list_id, int index, int cel
         logical_row_for_index(index, state->config.columns));
     state->selected_cell = cell;
     ++state->revision;
+    if (state->publication) { return true; }
     if (!state->callbacks[event_slot(UiListEventType::select)].empty()) {
         UiListEvent select_event;
         select_event.type = UiListEventType::select;
@@ -393,7 +502,7 @@ bool VirtualListHost::push_scroll(std::string_view list_id, int top, int start, 
     if (!state) {
         return false;
     }
-    if (!state->callbacks[event_slot(UiListEventType::scroll)].empty()) {
+    if (!state->publication && !state->callbacks[event_slot(UiListEventType::scroll)].empty()) {
         UiListEvent event;
         event.type = UiListEventType::scroll;
         event.scroll = UiListScroll{std::string(list_id), top, start, end};
@@ -407,12 +516,14 @@ std::optional<UiListReorderSnapshot> VirtualListHost::reorder_snapshot(
 {
     const auto* state = get_state(list_id);
     if (!state || state->config.columns != 1 || state->items.size() < 2
-        || state->callbacks[event_slot(UiListEventType::reorder)].empty()) {
+        || (state->publication ? !state->reorderable : state->callbacks[event_slot(UiListEventType::reorder)].empty())) {
         return std::nullopt;
     }
     return UiListReorderSnapshot{
         .item_count = static_cast<int>(state->items.size()),
         .revision = state->revision,
+        .generation = generation_,
+        .publication = state->publication,
     };
 }
 
@@ -422,7 +533,7 @@ bool VirtualListHost::push_reorder(std::string_view list_id,
     uint64_t expected_revision)
 {
     auto* state = get_state(list_id);
-    if (!state || state->revision != expected_revision
+    if (!state || state->publication || state->revision != expected_revision
         || state->config.columns != 1
         || state->callbacks[event_slot(UiListEventType::reorder)].empty()
         || source_index < 0 || destination_index < 0
@@ -464,13 +575,13 @@ void VirtualListHost::drain_events(const std::function<void(const UiListEvent&)>
 
 VirtualListHost::ListState* VirtualListHost::get_state(std::string_view list_id)
 {
-    auto it = lists_.find(std::string(list_id));
+    auto it = lists_.find(list_id);
     return it != lists_.end() ? &it->second : nullptr;
 }
 
 const VirtualListHost::ListState* VirtualListHost::get_state(std::string_view list_id) const
 {
-    auto it = lists_.find(std::string(list_id));
+    auto it = lists_.find(list_id);
     return it != lists_.end() ? &it->second : nullptr;
 }
 

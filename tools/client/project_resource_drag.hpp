@@ -1,5 +1,6 @@
 #pragma once
 
+#include "browser_authoring.hpp"
 #include "object_edits.hpp"
 #include "object_workbench.hpp"
 
@@ -69,6 +70,8 @@ struct ProjectBlueprintDragState {
     int32_t height = 0;
     bool threshold_crossed = false;
     bool materialization_failed = false;
+    uint64_t resource_publication = 0, resource_generation = 0; // Received reference-list gesture; zero for native edits.
+    std::optional<BrowserRecordEdit> remote_records;            // Owned resource-key draft; never a native source instance.
 
     [[nodiscard]] bool active() const noexcept
     {
@@ -85,6 +88,11 @@ struct ProjectResourceDragContext {
     ObjectWorkbenchSurface surface = ObjectWorkbenchSurface::details;
     bool object_matches_tab = false;
     bool inventory_matches_tab = false;
+    uint64_t publication = 0, publication_generation = 0;
+    bool external_current = false;
+    int32_t inventory_pages = 0;
+    int32_t inventory_rows = 0;
+    int32_t inventory_columns = 0;
 };
 
 // Cancel clears DOM target markers before destroying the temporary item. Commit

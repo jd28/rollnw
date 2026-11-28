@@ -369,9 +369,13 @@ Mdl::Mdl(const std::filesystem::path& filename)
 {
 }
 
-Mdl::Mdl(ResourceData data)
+Mdl::Mdl(ResourceData data, MdlLoadMode mode)
     : data_{std::move(data)}
 {
+    if (mode != MdlLoadMode::with_supermodels && mode != MdlLoadMode::source_only) {
+        LOG_F(ERROR, "[model] invalid load mode");
+        return;
+    }
     if (data_.bytes.size() == 0) {
         LOG_F(ERROR, "[model] no data received");
         return;
@@ -395,7 +399,8 @@ Mdl::Mdl(ResourceData data)
         }
     }
 
-    if (!model.supermodel_name.empty() && !string::icmp(model.supermodel_name, "null")) {
+    if (mode == MdlLoadMode::with_supermodels
+        && !model.supermodel_name.empty() && !string::icmp(model.supermodel_name, "null")) {
         auto b = nw::kernel::resman().demand({model.supermodel_name, ResourceType::mdl});
         if (b.bytes.size()) {
             model.supermodel = std::make_unique<Mdl>(std::move(b));

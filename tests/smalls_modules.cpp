@@ -570,7 +570,7 @@ TEST(SmallsPackageConventions, SourceRootsConform)
         }
     }
 
-    EXPECT_EQ(propset_count, 17);
+    EXPECT_EQ(propset_count, 18);
 }
 
 TEST_F(SmallsModules, SelectiveImportFromFilesystemModule)
@@ -709,6 +709,47 @@ struct TestEntity {
     float health;
     nw::ObjectHandle owner;
 };
+
+struct NativeTextResult {
+    nw::smalls::ScriptString label;
+};
+
+TEST_F(SmallsModules, NativeStructResultRootsStringsDuringReturnAllocation)
+{
+    using namespace nw::smalls;
+    auto& rt = nw::kernel::runtime();
+    rt.module("test.native_text_result")
+        .native_struct<NativeTextResult>("Result")
+        .field("label", &NativeTextResult::label)
+        .end_struct()
+        .finalize();
+    auto* script = rt.load_module_from_source("test.native_text_result", R"(
+        [[native]] type Result { label: string; };
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    auto* gc = rt.gc();
+    const auto config = gc->config();
+    const auto restore = create_scope_exit([&] { gc->set_config(config); });
+    NativeTextResult native{ScriptString{rt.alloc_string("native return survives collection")}};
+    {
+        Runtime::ScopedRoots roots{rt, 1};
+        roots.add(Value::make_string(native.label.ptr));
+        gc->collect_minor();
+        gc->collect_minor();
+    }
+    ASSERT_TRUE(gc->is_old(native.label.ptr));
+    auto forced = config;
+    forced.major_threshold_percent = 0.0f;
+    forced.incremental_work_budget = SIZE_MAX / 2;
+    gc->set_config(forced);
+    const auto result = detail::make_value(&rt, native);
+    ASSERT_EQ(result.storage, ValueStorage::heap);
+    ASSERT_NE(rt.heap_.try_get_header(native.label.ptr), nullptr);
+    EXPECT_EQ(native.label.view(rt), "native return survives collection");
+    const auto copied = detail::value_cast<NativeTextResult>(&rt, result);
+    EXPECT_EQ(copied.label.ptr, native.label.ptr);
+}
 
 TEST_F(SmallsModules, NativeStructValidationCorrect)
 {

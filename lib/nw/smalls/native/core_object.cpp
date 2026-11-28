@@ -1,4 +1,5 @@
 #include "../stdlib.hpp"
+#include "core_text_values.hpp"
 
 #include "../../kernel/Kernel.hpp"
 #include "../../kernel/Strings.hpp"
@@ -6,9 +7,87 @@
 #include "../../objects/ObjectManager.hpp"
 #include "../../rules/effects.hpp"
 
+#include <array>
+#include <cstring>
+
 namespace nw::smalls {
 
 namespace {
+
+Value find_propsets(IArray* objects, ScriptString schema)
+{
+    auto& runtime = nw::kernel::runtime();
+    if (!objects || objects->element_type() != runtime.object_type() || objects->size() > 4096) {
+        return {}; // Invalid native result rejects the script call.
+    }
+    const auto type = runtime.type_id(runtime.get_string_view(schema.ptr), false);
+    const bool is_propset = runtime.is_propset_type(type);
+    const auto pointer = runtime.create_array_typed(runtime.bool_type(), objects->size());
+    auto* output = runtime.get_array_typed(pointer);
+    if (!output) { return {}; }
+    const auto result = Value::make_heap(pointer, runtime.type_id("array!(bool)", false));
+    Runtime::ScopedRoots roots{runtime, 1};
+    roots.add(result);
+    for (size_t i = 0; i < objects->size(); ++i) {
+        Value object;
+        if (!objects->get_value(i, object, runtime)) { return {}; }
+        const bool present = is_propset && nw::kernel::objects().valid(object.data.oval)
+            && runtime.find_propset_ref(type, object.data.oval).storage == ValueStorage::propset;
+        output->append_value(Value::make_bool(present), runtime);
+    }
+    return result;
+}
+
+Value describe_edit_fields(IArray* schemas, IArray* fields)
+{
+    auto& runtime = nw::kernel::runtime();
+    if (!schemas || !fields || schemas->element_type() != runtime.string_type()
+        || fields->element_type() != runtime.string_type() || schemas->size() != fields->size()
+        || schemas->size() > 128) { return {}; }
+    const auto type = runtime.type_id("core.object.FieldEdit", false);
+    const auto array_type = runtime.type_id("array!(core.object.FieldEdit)", false);
+    const auto* definition = runtime.get_struct_def(type);
+    if (!definition || !definition->is_value_type || definition->field_count != 4 || array_type == invalid_type_id
+        || definition->fields[0].name.view() != "editable" || definition->fields[0].type_id != runtime.bool_type()
+        || definition->fields[1].name.view() != "minimum" || definition->fields[1].type_id != runtime.int_type()
+        || definition->fields[2].name.view() != "maximum" || definition->fields[2].type_id != runtime.int_type()
+        || definition->fields[3].name.view() != "whole_array" || definition->fields[3].type_id != runtime.bool_type()) { return {}; }
+    const auto pointer = runtime.create_array_typed(type, schemas->size());
+    auto* output = dynamic_cast<StructArray*>(runtime.get_array_typed(pointer));
+    if (!output) { return {}; }
+    const std::array<size_t, 4> sizes{sizeof(bool), sizeof(int32_t), sizeof(int32_t), sizeof(bool)};
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        if (definition->fields[i].offset > output->elem_size
+            || sizes[i] > output->elem_size - definition->fields[i].offset) { return {}; }
+    }
+    output->resize(schemas->size());
+    const auto result = Value::make_heap(pointer, array_type);
+    Runtime::ScopedRoots roots{runtime, 1};
+    roots.add(result);
+    for (size_t i = 0; i < schemas->size(); ++i) {
+        Value schema, name;
+        if (!schemas->get_value(i, schema, runtime) || !fields->get_value(i, name, runtime)) { return {}; }
+        const auto schema_name = runtime.get_string_view(schema.data.hptr);
+        const auto field_name = runtime.get_string_view(name.data.hptr);
+        if (schema_name.size() > 256 || field_name.size() > 256) { return {}; }
+        const auto* source = runtime.get_struct_def(runtime.type_id(schema_name, false));
+        const FieldDef* member = nullptr;
+        if (source && source->is_propset) {
+            const auto index = source->field_index(field_name);
+            if (index < source->field_count) { member = &source->fields[index]; }
+        }
+        const bool editable = member && member->is_editable;
+        const bool whole_array = member && member->is_object_component_array;
+        const int32_t minimum = editable ? member->edit_min : 0;
+        const int32_t maximum = editable ? member->edit_max : 0;
+        auto* destination = output->buffer.data() + i * output->elem_size;
+        std::memcpy(destination + definition->fields[0].offset, &editable, sizeof(editable));
+        std::memcpy(destination + definition->fields[1].offset, &minimum, sizeof(minimum));
+        std::memcpy(destination + definition->fields[2].offset, &maximum, sizeof(maximum));
+        std::memcpy(destination + definition->fields[3].offset, &whole_array, sizeof(whole_array));
+    }
+    return result;
+}
 
 nw::Resref get_resref(nw::ObjectHandle obj)
 {
@@ -22,6 +101,50 @@ ScriptString get_name(nw::ObjectHandle obj)
     const auto* base = nw::kernel::objects().get_object_base(obj);
     return ScriptString{rt.alloc_string(
         base ? nw::kernel::strings().get(base->name) : nw::String{})};
+}
+
+template <bool Authored>
+Value get_names(IArray* objects, IArray* languages)
+{
+    auto& rt = nw::kernel::runtime();
+    if (!objects || !languages || objects->element_type() != rt.object_type()
+        || languages->element_type() != rt.int_type() || objects->size() != languages->size()
+        || objects->size() > 4096) { return {}; }
+    const auto pointer = rt.create_array_typed(rt.string_type(), objects->size());
+    auto* output = rt.get_array_typed(pointer);
+    if (!output) { return {}; }
+    const auto result = Value::make_heap(pointer, rt.type_id("array!(string)", false));
+    Runtime::ScopedRoots roots{rt, 1};
+    roots.add(result);
+    for (size_t i = 0; i < objects->size(); ++i) {
+        Value owner, locale;
+        if (!objects->get_value(i, owner, rt) || !languages->get_value(i, locale, rt)) { return {}; }
+        const auto language = static_cast<LanguageID>(locale.data.ival);
+        const auto* base = nw::kernel::objects().get_object_base(owner.data.oval);
+        if (!base || Language::to_string(language).empty()) { return {}; }
+        const auto& text = base->as_area() ? base->as_area()->name
+            : base->as_module()            ? base->as_module()->name
+                                           : base->name;
+        const auto name = [&] {
+            if constexpr (Authored) {
+                return nw::kernel::strings().get_authored(text, language);
+            } else {
+                return text.contains(language) ? text.get(language) : nw::kernel::strings().get(text.strref());
+            }
+        }();
+        output->append_value(Value::make_heap(rt.alloc_string(name), rt.string_type()), rt);
+    }
+    return result;
+}
+
+ScriptString get_authored_name(nw::ObjectHandle obj, int32_t language)
+{
+    auto& rt = nw::kernel::runtime();
+    const auto* base = nw::kernel::objects().get_object_base(obj);
+    const auto* text = !base ? nullptr : base->as_area() ? &base->as_area()->name
+        : base->as_module()                              ? &base->as_module()->name
+                                                         : &base->name;
+    return ScriptString{rt.alloc_string(text ? nw::kernel::strings().get_authored(*text, static_cast<LanguageID>(language)) : nw::String{})};
 }
 
 ScriptString get_tag(nw::ObjectHandle obj)
@@ -49,8 +172,16 @@ void register_core_object(Runtime& rt)
     rt.module("core.object")
         .function("make_invalid", +[]() -> nw::ObjectHandle { return nw::ObjectHandle{}; })
         .function("is_valid", +[](nw::ObjectHandle obj) -> bool { return nw::kernel::objects().get_object_base(obj) != nullptr; })
+        .function("find_propsets", &find_propsets)
+        .function("describe_edit_fields", &describe_edit_fields)
         .function("get_resref", &get_resref)
         .function("get_name", &get_name)
+        .function("get_names", &get_names<false>)
+        .function("get_authored_names", &get_names<true>)
+        .function("read_authored_names", &read_authored_names)
+        .function("text_read_selectors", &text_read_selectors)
+        .function("read_authored_fields", &read_authored_fields)
+        .function("get_authored_name", &get_authored_name)
         .function("get_tag", &get_tag)
         .function("get_comment", &get_comment)
         .function("apply_effect", +[](nw::ObjectHandle obj, nw::TypedHandle eff) -> bool {
@@ -94,23 +225,23 @@ void register_core_object(Runtime& rt)
             auto* base = nw::kernel::objects().get_object_base(obj);
             return base && base->as_creature(); })
         .function("get_position", +[](nw::ObjectHandle obj) -> glm::vec3 {
-            auto* row = nw::kernel::objects().components().get_or_create_spatial(obj);
+            const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->position : glm::vec3{0.0f}; })
         .function("set_position", +[](nw::ObjectHandle obj, glm::vec3 position) -> bool { return nw::kernel::objects().components().set_position(obj, position); })
         .function("get_orientation", +[](nw::ObjectHandle obj) -> glm::vec3 {
-            auto* row = nw::kernel::objects().components().get_or_create_spatial(obj);
+            const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->orientation : glm::vec3{0.0f}; })
         .function("set_orientation", +[](nw::ObjectHandle obj, glm::vec3 orientation) -> bool { return nw::kernel::objects().components().set_orientation(obj, orientation); })
         .function("get_scale", +[](nw::ObjectHandle obj) -> glm::vec3 {
-            auto* row = nw::kernel::objects().components().get_or_create_spatial(obj);
+            const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->scale : glm::vec3{1.0f}; })
         .function("set_scale", +[](nw::ObjectHandle obj, glm::vec3 scale) -> bool { return nw::kernel::objects().components().set_scale(obj, scale); })
         .function("get_velocity", +[](nw::ObjectHandle obj) -> glm::vec3 {
-            auto* row = nw::kernel::objects().components().get_or_create_spatial(obj);
+            const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->velocity : glm::vec3{0.0f}; })
         .function("set_velocity", +[](nw::ObjectHandle obj, glm::vec3 velocity) -> bool { return nw::kernel::objects().components().set_velocity(obj, velocity); })
         .function("get_angular_velocity", +[](nw::ObjectHandle obj) -> glm::vec3 {
-            auto* row = nw::kernel::objects().components().get_or_create_spatial(obj);
+            const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->angular_velocity : glm::vec3{0.0f}; })
         .function("set_angular_velocity", +[](nw::ObjectHandle obj, glm::vec3 velocity) -> bool { return nw::kernel::objects().components().set_angular_velocity(obj, velocity); })
         .finalize();

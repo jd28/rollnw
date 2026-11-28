@@ -1,0 +1,11 @@
+{
+  "source": { "kind": "twoda", "resource": "waypoint" },
+  "output": {
+    "config_path": "nwn1.data.waypoints",
+    "entry_type": "nwn1.display.WaypointDefinition",
+    "fields": [
+      { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "model", "value": { "kind": "column", "column": "RESREF", "type": "resref", "on_missing": "default", "default": "" } }
+    ]
+  }
+}

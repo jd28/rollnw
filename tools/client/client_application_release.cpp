@@ -21,6 +21,7 @@
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/protocol_json.hpp>
 #include <utility>
 
 namespace nw::toolset::client_application_detail {
@@ -107,9 +108,21 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
             || (state.managed_list_reorder.active()
                 && state.managed_list_reorder.dragging);
         if (dragged) {
-            if (nw::toolset::commit_managed_list_reorder(
-                    state.managed_list_reorder, doc,
-                    nw::toolset::ui_v1_host())) {
+            const auto& drag = state.managed_list_reorder;
+            if (drag.publication) {
+                const auto destination = managed_list_reorder_destination(drag);
+                if (destination && drag.list_id == state.browser_workbench.lists.target.list_id
+                    && state.browser_workbench.lists.target.surface == ObjectListSurface::sound_resources) {
+                    auto result = state.backend.execute_command("toolset.sound.resources.reorder",
+                        {std::to_string(drag.source_index), std::to_string(*destination),
+                            std::to_string(drag.generation), std::to_string(drag.publication)},
+                        command_context(state, CommandSource::widget));
+                    (void)resolve_command_result(state, std::move(result));
+                }
+                clear_managed_list_reorder(state.managed_list_reorder, doc);
+            } else if (nw::toolset::commit_managed_list_reorder(
+                           state.managed_list_reorder, doc,
+                           nw::toolset::ui_v1_host())) {
                 dispatch_managed_list_events(state);
                 refresh_smalls_elements(doc, state);
                 (void)nw::toolset::sync_managed_lists(doc,
@@ -158,8 +171,7 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
             const auto viewport = active_workspace_viewer_viewport_request(
                 doc, state, frame_width, frame_height);
             update_area_object_placement(renderer, state, point, viewport);
-            if (region_blueprint_resource(
-                    state.area_object_placement.resource)) {
+            if (region_blueprint_resource(state.area_object_placement.resource)) {
                 auto& placement = state.area_object_placement;
                 if (placement.phase
                         == AreaObjectPlacementPhase::ghost_valid
@@ -303,20 +315,25 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                 if (!release_workspace_mouse_up()) {
                     return ClientEventFlow::finish;
                 }
-                const auto effect = nw::toolset::apply_area_tile_light_click(
-                    *light_click, state.area_tile_editor,
-                    active_workspace_area(state),
-                    area_tile_editor_action_allowed(state), state.backend,
-                    command_context(
-                        state, nw::toolset::CommandSource::widget),
-                    state.shell);
+                const auto effect = state.backend.server_workspace()
+                    ? apply_received_tile_light_click(renderer, state, *light_click)
+                    : nw::toolset::apply_area_tile_light_click(
+                          *light_click, state.area_tile_editor,
+                          active_workspace_area(state),
+                          area_tile_editor_action_allowed(state), state.backend,
+                          command_context(
+                              state, nw::toolset::CommandSource::widget),
+                          state.shell);
                 if (effect != nw::toolset::AreaTileLightClickEffect::none) {
                     sync_area_tile_palette_window(doc, state, true);
                 }
                 handled = true;
             } else if (auto tile_click = nw::toolset::capture_area_tile_palette_click(hit, state.area_tile_editor)) {
                 if (!release_workspace_mouse_up()) { return ClientEventFlow::finish; }
-                const auto effect = nw::toolset::apply_area_tile_palette_click(*tile_click, state.area_tile_editor, active_workspace_area(state));
+                const auto effect = state.backend.server_workspace()
+                    ? nw::toolset::apply_area_tile_palette_click(*tile_click, state.area_tile_editor,
+                          active_workspace_area(state), received_area_tile_grid(state).has_value())
+                    : nw::toolset::apply_area_tile_palette_click(*tile_click, state.area_tile_editor, active_workspace_area(state));
                 if (effect == nw::toolset::AreaTilePaletteClickEffect::folder_changed) {
                     cancel_area_tile_stroke(renderer, state);
                     clear_area_tile_selection(renderer, state);
@@ -373,6 +390,28 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                 handled = true;
             } else if (auto workbench_click = nw::toolset::capture_object_workbench_click(hit, point,
                            state.workbench, state.workspace, state.backend.module_generation(), nw::kernel::resman().generation())) {
+                // Copy the external scope before RmlUi callbacks can replace the
+                // tab/scene. Revalidate it after release; never resolve a server
+                // handle through the native ObjectManager, even on collision.
+                const auto* tab = state.workspace.active_tab();
+                const bool external_area = state.workspace.read_only && tab && tab->kind == WorkspaceTabKind::area;
+                std::optional<BrowserAreaSelection> selection;
+                if (external_area) {
+                    const auto* click = std::get_if<PlacedAreaObjectClick>(&workbench_click->payload);
+                    const auto* viewer = renderer.browser_viewer_session();
+                    const auto* views = state.backend.server_views();
+                    if (click && click->kind != PlacedAreaObjectClickKind::none && viewer && views) {
+                        const auto& displayed = click->kind == PlacedAreaObjectClickKind::back
+                            ? state.browser_workbench.target
+                            : state.browser_area_objects.area;
+                        if (browser_area_selection_current(state.backend.server_session(), *views, *viewer,
+                                state.browser_area, tab->detail, displayed)) {
+                            selection = capture_browser_area_selection(state.backend.server_session(), *views, *viewer,
+                                state.browser_area, tab->detail,
+                                click->kind == PlacedAreaObjectClickKind::back ? state.browser_area.area : click->object);
+                        }
+                    }
+                }
                 const auto phase = workbench_click->release_phase;
                 if (phase == nw::toolset::ClientRmlForwardPhase::before_native
                     && !release_workspace_mouse_up()) { return ClientEventFlow::finish; }
@@ -382,11 +421,27 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                     command_context(state, nw::toolset::CommandSource::widget));
                 if (phase == nw::toolset::ClientRmlForwardPhase::after_native
                     && !release_workspace_mouse_up(phase)) { return ClientEventFlow::finish; }
-                if (effect.selection.kind == nw::toolset::PlacedAreaObjectClickKind::select) {
+                if (external_area && selection) {
+                    auto* viewer = renderer.browser_viewer_session();
+                    auto* views = state.backend.server_views();
+                    const auto* active = state.workspace.active_tab();
+                    std::string error;
+                    if (viewer && views && active && active->kind == WorkspaceTabKind::area
+                        && browser_area_selection_current(state.backend.server_session(), *views, *viewer,
+                            state.browser_area, active->detail, *selection)) {
+                        if (apply_browser_area_selection(*selection, state.backend.server_session(), *views, *viewer,
+                                state.browser_area, active->detail, server::detail::network_time_ms(), error)) {
+                            if (effect.selection.kind == PlacedAreaObjectClickKind::select) { (void)renderer.focus_viewer_area_object_selection(); }
+                        } else {
+                            append_output(state, "error", error);
+                            if (!state.browser_area.area_request) { fail_browser_session(state.backend.server_session(), error); }
+                        }
+                    }
+                } else if (!external_area && effect.selection.kind == nw::toolset::PlacedAreaObjectClickKind::select) {
                     if (renderer.set_viewer_area_object_selection(effect.selection.object)) {
                         (void)renderer.focus_viewer_area_object_selection();
                     }
-                } else if (effect.selection.kind == nw::toolset::PlacedAreaObjectClickKind::back) {
+                } else if (!external_area && effect.selection.kind == nw::toolset::PlacedAreaObjectClickKind::back) {
                     (void)renderer.clear_viewer_area_object_selection();
                 }
                 if (effect.sync_body && !sync_appearance_body_preview(renderer, state)) {
@@ -437,12 +492,23 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                             const auto message = project.error + ":\n" + project.path;
                             append_output(state, "error", message);
                             nw::toolset::show_command_message(state.command_view, "Unable to open project", message);
-                        } else if (ensure_backend_ready(state)) {
-                            if (!queue_project_open(state, project.path, nw::toolset::CommandSource::widget)) {
-                                append_output(state, "warn", "A project is already opening");
-                            }
                         } else {
-                            nw::toolset::show_command_message(state.command_view, "Unable to open project", "Backend initialization failed.");
+#ifdef ROLLNW_WITH_SERVER
+                            const auto result = state.backend.open_recent_workspace(project,
+                                state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions");
+                            append_output(state, result.status == nw::toolset::CommandStatus::rejected ? "error" : "info", result.message);
+                            if (result.status == nw::toolset::CommandStatus::rejected) {
+                                nw::toolset::show_command_message(state.command_view, "Unable to open workspace", result.message);
+                            }
+#else
+                            if (project.kind == nw::toolset::RecentProjectKind::server) {
+                                nw::toolset::show_command_message(state.command_view, "Unable to connect", "This client was built without edit server support");
+                            } else if (ensure_backend_ready(state)) {
+                                if (!queue_project_open(state, project.path, nw::toolset::CommandSource::widget)) {
+                                    append_output(state, "warn", "A project is already opening");
+                                }
+                            }
+#endif
                         }
                         refresh_workspace_view(doc, state);
                         break;
@@ -514,6 +580,13 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                     const auto kind = nw::toolset::consume_browser_row_click(click,
                         state.browser, state.backend, state.shell, state.play_preview.selecting_actor);
                     if (kind == nw::toolset::BrowserRowClickKind::preview_actor) {
+                        if (state.backend.server_workspace()) {
+                            const auto saved = state.backend.set_server_preview_test_actor(click.resource_path.generic_string());
+                            if (!saved.message.empty()) {
+                                state.shell.append_output(saved.ok() ? "info" : "warn", saved.message);
+                            }
+                            refresh_bottom_dock_view(doc, state);
+                        }
                         (void)prepare_play_preview(renderer, system_interface, doc, state, click.resource_path);
                     } else if (kind == nw::toolset::BrowserRowClickKind::open_resource
                         || kind == nw::toolset::BrowserRowClickKind::select_area) {

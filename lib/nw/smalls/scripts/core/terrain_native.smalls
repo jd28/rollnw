@@ -1,0 +1,11 @@
+import core.replication as R;
+
+[[native]] fn validate_rows(owners: array!(object), cells: array!(int),
+    before: array!(int), after: array!(int), removed: array!(object)): R.Validation;
+
+[[native]] fn validate_insertions(area: object, objects: array!(object),
+    cells: array!(int), after: array!(int)): R.Validation;
+
+[[native]] fn prepare_duplicates(area: object, sources: array!(object), copies: array!(object)): R.Validation;
+
+[[native]] fn prepare_placements(area: object, objects: array!(object), poses: array!(float)): R.Validation;

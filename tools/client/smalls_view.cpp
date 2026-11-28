@@ -31,8 +31,9 @@ bool synchronize_smalls_view(RmlSmallsBridge& bridge, RmlSmallsLanguageBinding* 
         return false;
     }
     auto& runtime = nw::kernel::runtime();
-    return language->initialize(runtime)
-        && model->synchronize(runtime);
+    if (!language->initialize(runtime) || !model->synchronize(runtime)) { return false; }
+    if (bridge.take_presentation_change()) { model->dirty_all(); }
+    return true;
 }
 
 void refresh_smalls_view(Rml::ElementDocument* document, RmlSmallsBridge& bridge, RmlSmallsLanguageBinding* language, RmlSmallsDataModel* model)

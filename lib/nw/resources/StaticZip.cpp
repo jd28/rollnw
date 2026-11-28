@@ -2,6 +2,7 @@
 
 #include "../log.hpp"
 #include "../util/ByteArray.hpp"
+#include "../util/error_context.hpp"
 #include "../util/macros.hpp"
 #include "../util/templates.hpp"
 
@@ -83,31 +84,38 @@ bool StaticZip::load()
     return true;
 }
 
-ResourceData StaticZip::demand(const ContainerKey* key) const
+ResourceData StaticZip::demand(const ContainerKey* key, size_t max_bytes) const
 {
     auto k = reinterpret_cast<const detail::StaticZipKey*>(key);
     if (!k) return {};
 
+    ERRARE("[resources/zip] path='{}' entry='{}' bytes={} limit={}", std::string_view{path_}, std::string_view{k->path}, k->size, max_bytes);
+    require_with_context(k->size <= max_bytes, "ZIP resource exceeds byte budget");
+
     ResourceData data;
     data.name = k->name;
+    data.bytes.resize(k->size); // Allocate before opening handles that need closing.
 
     int err = 0;
     zip_t* zip = zip_open(path_.c_str(), ZIP_RDONLY, &err);
     if (!zip) {
         LOG_F(ERROR, "Unable to reopen zip '{}' (err={})", path_, err);
+        data.bytes.clear();
         return data;
     }
 
     zip_file_t* zf = zip_fopen_index(zip, k->index, 0);
     if (zf) {
-        data.bytes.resize(k->size);
-        if (zip_fread(zf, data.bytes.data(), k->size) < 0) {
+        uint8_t extra = 0;
+        if (zip_fread(zf, data.bytes.data(), k->size) != static_cast<zip_int64_t>(k->size)
+            || zip_fread(zf, &extra, 1) != 0) {
             LOG_F(ERROR, "Failed to read file {} at index {}", k->path, k->index);
             data.bytes.clear();
         }
         zip_fclose(zf);
     } else {
         LOG_F(ERROR, "zip_fopen_index failed for {}", k->path);
+        data.bytes.clear();
     }
 
     zip_close(zip);

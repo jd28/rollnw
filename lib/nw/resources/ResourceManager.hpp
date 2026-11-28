@@ -19,6 +19,15 @@ enum class ModuleResourceFormat : uint8_t {
     native_json,
 };
 
+enum class ResourceLayer : uint8_t {
+    unknown,
+    custom,
+    override,
+    module_dependency,
+    module,
+    base,
+};
+
 using LocatorVariant = std::variant<Container*, unique_container>;
 
 struct LocatorPayload {
@@ -70,6 +79,13 @@ struct ResourceManager final : public kernel::Service {
     /// Demand some resource
     ResourceData demand(Resource uri) const;
 
+    /// Read nonempty winning resources in order, including duplicates. Owner-thread
+    /// batch, atomic output, aggregate data allocation <= max_bytes. Missing/empty,
+    /// failed or oversized winners reject without falling through to a parent.
+    /// Caller bounds key count and keeps containers/registries alive and unchanged.
+    bool read_resources(std::span<const Resource> keys, size_t max_bytes,
+        std::span<ResourceData> output, String& error) const;
+
     /// Demand the highest-priority 2DA below module and hak resources. This
     /// supports column-level compatibility when an overriding 2DA predates a
     /// column present in the installed game data.
@@ -81,12 +97,17 @@ struct ResourceManager final : public kernel::Service {
     /// Loads container resources for a module
     bool load_module(std::filesystem::path path);
 
-    /// Rebuild the active native module snapshot without unloading live objects
-    /// or other containers. Failure preserves the published registry/generation.
+    /// Rebuild the active directory-backed module snapshot without unloading live
+    /// objects or other containers. Failure preserves the registry/generation.
     [[nodiscard]] bool refresh_module_resources(String& error);
 
     /// Winning source under the current lookup precedence; borrowed until refresh.
     [[nodiscard]] const Container* resource_container(Resource uri) const noexcept;
+
+    /// Owner-thread winning-layer query, including parent registries. No allocation
+    /// or retained borrows. Unknown/invalid keys produce unknown; duplicates retain
+    /// order. Unequal spans return false without writes. Empty batches are valid.
+    bool resource_layers(std::span<const Resource> keys, std::span<ResourceLayer> output) const noexcept;
 
     /// Whether publishing this key in the module can win at existing precedence.
     [[nodiscard]] bool module_can_override(Resource uri) const noexcept;

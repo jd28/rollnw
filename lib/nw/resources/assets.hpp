@@ -666,7 +666,7 @@ private:
 public:
     void clear();
     bool contains(Resource uri) const noexcept;
-    ResourceData demand(Resource uri) const;
+    ResourceData demand(Resource uri, size_t max_bytes = SIZE_MAX) const;
     const Container* source(Resource uri) const noexcept;
     void insert(Resource uri, Container* container, const ContainerKey* key);
     void reserve(size_t size);

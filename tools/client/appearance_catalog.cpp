@@ -75,13 +75,7 @@ bool valid_source_row(AppearanceCatalogKind kind,
 
 void finish_catalog(AppearanceCatalog& catalog)
 {
-    std::sort(catalog.rows.begin(), catalog.rows.end(), [](const auto& lhs, const auto& rhs) {
-        if (lhs.sort_key != rhs.sort_key) {
-            return lhs.sort_key < rhs.sort_key;
-        }
-        return lhs.id < rhs.id;
-    });
-    catalog.status = AppearanceCatalogStatus::ready;
+    sort_appearance_catalogs({&catalog, 1});
 }
 
 void append_catalog_row(AppearanceCatalog& catalog,
@@ -107,8 +101,6 @@ void append_catalog_row(AppearanceCatalog& catalog,
     if (row.name.empty()) {
         row.name = row.model;
     }
-    row.sort_key = absl::AsciiStrToLower(row.name);
-    row.search_text = make_search_text(row);
     catalog.rows.push_back(std::move(row));
 }
 
@@ -227,6 +219,20 @@ bool build_native_catalog(AppearanceCatalogKind kind, AppearanceCatalog& output)
 }
 
 } // namespace
+
+void sort_appearance_catalogs(std::span<AppearanceCatalog> catalogs)
+{
+    for (auto& catalog : catalogs) {
+        for (auto& row : catalog.rows) {
+            row.sort_key = absl::AsciiStrToLower(row.name);
+            row.search_text = make_search_text(row);
+        }
+        std::sort(catalog.rows.begin(), catalog.rows.end(), [](const auto& lhs, const auto& rhs) {
+            return lhs.sort_key != rhs.sort_key ? lhs.sort_key < rhs.sort_key : lhs.id < rhs.id;
+        });
+        catalog.status = AppearanceCatalogStatus::ready;
+    }
+}
 
 size_t AppearanceCatalog::data_bytes() const noexcept
 {

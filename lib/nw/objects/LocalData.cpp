@@ -4,9 +4,25 @@
 #include "../serialization/Gff.hpp"
 #include "../serialization/GffBuilder.hpp"
 
+#include <absl/container/internal/hashtable_debug.h>
 #include <nlohmann/json.hpp>
 
+#include <limits>
+
 namespace nw {
+
+size_t LocalData::retained_bytes() const noexcept
+{
+    constexpr auto limit = std::numeric_limits<size_t>::max();
+    size_t result = absl::container_internal::AllocatedByteSize(vars_);
+    for (const auto& [name, value] : vars_) {
+        if (name.capacity() >= limit - result) { return limit; }
+        result += name.capacity() + 1;
+        if (value.string.capacity() >= limit - result) { return limit; }
+        result += value.string.capacity() + 1;
+    }
+    return result;
+}
 
 void LocalData::clear(StringView var, uint32_t type)
 {
@@ -257,16 +273,19 @@ nlohmann::json LocalData::to_json(SerializationProfile profile) const
 
         if (value.flags.test(LocalVarType::float_)) {
             payload["float"] = value.float_;
-        } else if (value.flags.test(LocalVarType::integer)) {
+        }
+        if (value.flags.test(LocalVarType::integer)) {
             payload["integer"] = value.integer;
-        } else if (value.flags.test(LocalVarType::string)) {
+        }
+        if (value.flags.test(LocalVarType::string)) {
             payload["string"] = value.string;
         }
         if (profile != SerializationProfile::blueprint) {
 
             if (value.flags.test(LocalVarType::object)) {
                 payload["object"] = value.object;
-            } else if (value.flags.test(LocalVarType::location)) {
+            }
+            if (value.flags.test(LocalVarType::location)) {
                 payload["location"] = value.loc;
             }
         }

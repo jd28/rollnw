@@ -17,6 +17,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <nlohmann/json.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/log.hpp>
@@ -25,6 +26,8 @@
 #include <nw/objects/Store.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/error_context.hpp>
+#include <nw/util/utf8.hpp>
 #include <type_traits>
 #include <utility>
 namespace nw::toolset {
@@ -57,6 +60,11 @@ std::string escape_html(std::string_view text)
         }
     }
     return out;
+}
+
+std::string workbench_object_title(const ObjectWorkbenchViewState& state)
+{
+    return state.object_details.external ? state.object_title : live_object_display_name(state.object_details.object);
 }
 
 std::string locstring_strref_preview_markup(std::optional<uint32_t> strref)
@@ -140,8 +148,10 @@ std::vector<VirtualComboBoxItem> locstring_source_options()
 class ObjectDetailsListAdapter final : public nw::toolset::VirtualListAdapter {
 public:
     explicit ObjectDetailsListAdapter(
-        const nw::toolset::ObjectDetailsSnapshot& snapshot)
+        const nw::toolset::ObjectDetailsSnapshot& snapshot, bool read_only = false, uint64_t publication = 0)
         : snapshot_{snapshot}
+        , read_only_{read_only}
+        , publication_{publication}
     {
     }
 
@@ -183,14 +193,26 @@ public:
         }
         markup += "\">";
         if (!section) {
-            if (row.editor == nw::toolset::ObjectDetailsEditorKind::boolean
+            if (read_only_ && row.editor != nw::toolset::ObjectDetailsEditorKind::locstring
+                && !(snapshot_.external && row.editor == ObjectDetailsEditorKind::integer_choice && row.authored_choice_source && row.authored_choice_property > 0)
+                && !(snapshot_.external && row.editor == ObjectDetailsEditorKind::plain_string && !snapshot_.text_view(row.authored_assignment).empty())
+                && !(snapshot_.external && row.authored_schema && row.authored_member && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state))) {
+                markup += "<span title=\"Read only — this field cannot be edited\">" + escape_html(value) + "</span>";
+            } else if (row.editor == ObjectDetailsEditorKind::plain_string && snapshot_.external) {
+                markup += "<textarea class=\"object_details_plain_string\" rows=\"1\" style=\"width:100%;height:24dp;\" data-row=\"";
+                markup += std::to_string(index);
+                markup += "\" data-publication=\"" + std::to_string(publication_);
+                markup += "\" title=\"Autosaves on leaving the field or Ctrl+Enter. Escape cancels.\">";
+                markup += escape_html(value);
+                markup += "</textarea>";
+            } else if (row.editor == nw::toolset::ObjectDetailsEditorKind::boolean
                 || row.editor
                     == nw::toolset::ObjectDetailsEditorKind::area_weather_boolean) {
                 markup += "<span class=\"object_details_boolean\" data-row=\"";
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
                 markup += std::to_string(row.edit_value);
-                markup += "\"><span class=\"object_details_boolean_box";
+                markup += "\" data-publication=\"" + std::to_string(publication_) + "\"><span class=\"object_details_boolean_box";
                 if (row.edit_value != 0) {
                     markup += " checked";
                 }
@@ -207,6 +229,7 @@ public:
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
                 markup += std::to_string(row.edit_value);
+                markup += "\" data-publication=\"" + std::to_string(publication_);
                 markup += "\" data-delta=\"-1\" title=\"Decrease; minimum ";
                 markup += std::to_string(row.edit_min);
                 markup += "\"";
@@ -217,6 +240,7 @@ public:
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
                 markup += std::to_string(row.edit_value);
+                markup += "\" data-publication=\"" + std::to_string(publication_);
                 markup += "\" data-min=\"";
                 markup += std::to_string(row.edit_min);
                 markup += "\" data-max=\"";
@@ -232,6 +256,7 @@ public:
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
                 markup += std::to_string(row.edit_value);
+                markup += "\" data-publication=\"" + std::to_string(publication_);
                 markup += "\" data-delta=\"1\" title=\"Increase; maximum ";
                 markup += std::to_string(row.edit_max);
                 markup += "\"";
@@ -244,11 +269,12 @@ public:
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
                 markup += std::to_string(row.edit_value);
+                markup += "\" data-publication=\"" + std::to_string(publication_);
                 markup += "\" title=\"Cycle authored state: Closed, Open 1, Open 2\">";
                 markup += escape_html(value);
                 markup += "</button>";
-            } else if (row.editor
-                == nw::toolset::ObjectDetailsEditorKind::sound_position) {
+            } else if (row.editor == ObjectDetailsEditorKind::sound_position
+                || row.editor == ObjectDetailsEditorKind::integer_choice) {
                 markup += "<button id=\"object_details_sound_position_field_";
                 markup += std::to_string(index);
                 markup += "\" type=\"button\" class=\"combobox_field "
@@ -256,7 +282,8 @@ public:
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
                 markup += std::to_string(row.edit_value);
-                markup += "\" title=\"Choose sound placement\">"
+                markup += "\" data-publication=\"" + std::to_string(publication_);
+                markup += "\" title=\"Choose value\">"
                           "<span class=\"combobox_value\">";
                 markup += escape_html(value);
                 markup += "</span><span class=\"combobox_arrow\">"
@@ -277,8 +304,8 @@ public:
                     markup += std::to_string(row.edit_value);
                     markup += "\" value=\"";
                     markup += std::to_string(*volume);
-                    markup += "\" title=\"Volume: 0 to 10\"/>"
-                              "<span class=\"object_details_sound_volume_value\">";
+                    markup += "\" data-publication=\"" + std::to_string(publication_) + "\" title=\"Volume: 0 to 10\"/>"
+                                                                                        "<span class=\"object_details_sound_volume_value\">";
                     markup += std::to_string(*volume);
                     markup += "</span></span>";
                 }
@@ -288,8 +315,11 @@ public:
                     = "<button class=\"action_line_edit_action object_workbench_surface_button\" "
                       "data-surface=\"locstring\" data-row=\"";
                 action += std::to_string(index);
-                action += "\" type=\"button\" "
-                          "title=\"Edit localized string\" aria-label=\"Edit localized string\">&#8230;</button>";
+                action += "\" data-publication=\"" + std::to_string(publication_) + "\" data-field=\"" + std::to_string(row.authored_field);
+                const auto label = snapshot_.external && !snapshot_.text_view(row.authored_assignment).empty() ? "Edit localized string"
+                    : read_only_ || snapshot_.external                                                         ? "Inspect localized string"
+                                                                                                               : "Edit localized string";
+                action += "\" type=\"button\" title=\"" + std::string{label} + "\" aria-label=\"" + label + "\">&#8230;</button>";
                 markup += render_rml_action_line_edit(
                     value, "Not set", action);
             } else {
@@ -302,13 +332,17 @@ public:
 
 private:
     const nw::toolset::ObjectDetailsSnapshot& snapshot_;
+    bool read_only_ = false;
+    uint64_t publication_ = 0;
 };
 
 class ObjectVariableListAdapter final : public nw::toolset::VirtualListAdapter {
 public:
     explicit ObjectVariableListAdapter(
-        const nw::toolset::ObjectVariableSnapshot& snapshot)
+        const nw::toolset::ObjectVariableSnapshot& snapshot, bool read_only = false, uint64_t publication = 0)
         : snapshot_{snapshot}
+        , read_only_{read_only || snapshot.read_only}
+        , publication_{publication}
     {
     }
 
@@ -355,18 +389,22 @@ public:
             markup += escape_html(warning);
             markup += "\">!</span>";
         }
-        markup += "<input class=\"object_variable_name\" type=\"text\" data-name=\"";
+        markup += "<input class=\"object_variable_name\" type=\"text\" data-publication=\"" + std::to_string(publication_) + "\"";
+        if (read_only_ && !publication_) { markup += " disabled"; }
+        markup += " data-name=\"";
         markup += escape_html(row.name);
         markup += "\" data-type=\"";
         markup += type;
         markup += "\" value=\"";
         markup += escape_html(row.name);
-        markup += "\" title=\"Press Enter to rename\"/></div><button type=\"button\" "
-                  "class=\"object_variable_type\" data-name=\"";
+        markup += (read_only_ && !publication_) ? "\" title=\"Read-only inspection\"/>" : "\" title=\"Press Enter to rename\"/>";
+        markup += "</div><button type=\"button\" class=\"object_variable_type\" data-publication=\"" + std::to_string(publication_) + "\"";
+        if (read_only_ && !publication_) { markup += " disabled"; }
+        markup += " data-name=\"";
         markup += escape_html(row.name);
         markup += "\" data-type=\"";
         markup += type;
-        markup += "\" title=\"Click to change type\">";
+        markup += (read_only_ && !publication_) ? "\" title=\"Read-only inspection\">" : "\" title=\"Click to change type\">";
         markup += nw::toolset::object_variable_type_name(row.type);
         markup += "</button><div class=\"object_variable_field object_variable_value_field";
         if (looks_integer || looks_floating) {
@@ -384,7 +422,11 @@ public:
             markup += escape_html(description);
             markup += "\">!</span>";
         }
-        markup += "<input class=\"object_variable_value\" type=\"text\" data-name=\"";
+        markup += "<input class=\"object_variable_value\" type=\"text\" data-publication=\"";
+        markup += std::to_string(publication_);
+        markup += "\"";
+        if (read_only_ && !publication_) { markup += " disabled"; }
+        markup += " data-name=\"";
         markup += escape_html(row.name);
         markup += "\" data-type=\"";
         markup += type;
@@ -394,8 +436,12 @@ public:
         }
         markup += "\" value=\"";
         markup += escape_html(value);
-        markup += "\" title=\"Press Enter to apply\"/></div><button type=\"button\" "
-                  "class=\"object_variable_remove icon_button_x\" data-name=\"";
+        markup += (read_only_ && !publication_) ? "\" title=\"Read-only inspection\"/>" : "\" title=\"Press Enter to apply\"/>";
+        markup += "</div><button type=\"button\" class=\"object_variable_remove icon_button_x\" data-publication=\"";
+        markup += std::to_string(publication_);
+        markup += "\"";
+        if (read_only_ && !publication_) { markup += " disabled"; }
+        markup += " data-name=\"";
         markup += escape_html(row.name);
         markup += "\" data-type=\"";
         markup += type;
@@ -405,7 +451,209 @@ public:
 
 private:
     const nw::toolset::ObjectVariableSnapshot& snapshot_;
+    bool read_only_ = false;
+    uint64_t publication_ = 0;
 };
+
+bool current_plain_control(Rml::Element* control, const ObjectWorkbenchViewState& state)
+{
+    if (!control || !control->IsClassSet("object_details_plain_string")
+        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return false; }
+    const auto index = parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
+    if (!index || *index < 0 || static_cast<size_t>(*index) >= state.object_details.rows.size()) { return false; }
+    const auto& row = state.object_details.rows[*index];
+    return row.editor == ObjectDetailsEditorKind::plain_string && !state.object_details.text_view(row.authored_assignment).empty();
+}
+
+bool queue_received_string_edit(Rml::Element* control, const ObjectWorkbenchViewState& state,
+    const WorkspaceState& workspace, ToolsetBackend& backend)
+{
+    if (!state.object_details.external || !active_object_details_matches_tab(state, workspace)
+        || !current_plain_control(control, state)) { return false; }
+    auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(control);
+    if (!input) { return false; }
+    const auto index = *parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
+    const auto& row = state.object_details.rows[index];
+    const auto expected = state.object_details.text_view(row.value);
+    const auto desired = input->GetValue();
+    if (expected == desired) { return true; }
+    auto* authoring = backend.server_authoring();
+    if (!authoring || authoring->integer_edit || authoring->string_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit || authoring->spatial_edit || authoring->pending || !authoring->outgoing.empty()
+        || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled
+            && authoring->phase != BrowserAuthoringPhase::disconnected)) { return false; }
+    if (desired.size() > object_locstring_text_limit) {
+        authoring->diagnostic = "Text exceeds the 16 KiB field limit";
+        return false;
+    }
+    authoring->string_edit = BrowserStringEdit{state.object_details.object,
+        std::string{state.object_details.text_view(row.authored_assignment)}, std::string{expected}, desired,
+        state.object_details_publication, 0};
+    return true;
+}
+
+enum class VariableDraftKind { value,
+    remove,
+    add,
+    rename,
+    type };
+
+bool queue_received_variable_edits(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
+    ToolsetBackend& backend, std::string_view name, int32_t type, std::string_view value, VariableDraftKind kind)
+{
+    const bool add = kind == VariableDraftKind::add;
+    const bool remove = kind == VariableDraftKind::remove;
+    if (!workspace.read_only || !active_object_variables_match_tab(state, workspace)
+        || !state.object_details.external || !state.object_variables_publication) { return false; }
+    const auto found = std::ranges::find_if(state.object_variables.rows, [&](const auto& row) {
+        return row.variable.name == name && static_cast<int32_t>(row.variable.type) == type;
+    });
+    if (!add && found == state.object_variables.rows.end()) { return false; }
+    auto* authoring = backend.server_authoring();
+    if (!authoring || authoring->integer_edit || authoring->string_edit || authoring->spatial_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit
+        || authoring->pending || !authoring->outgoing.empty()
+        || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled
+            && authoring->phase != BrowserAuthoringPhase::disconnected)) { return false; }
+    ScalarVariableAssignment row;
+    if (add) {
+        row.expected = {"variable", ScalarVariableType::integer};
+    } else {
+        const auto& displayed = found->variable;
+        row.expected = {displayed.name, static_cast<ScalarVariableType>(displayed.type), displayed.integer, displayed.floating, displayed.string};
+    }
+    row.desired = row.expected;
+    row.expected_present = !add;
+    row.desired_present = true;
+    if (kind == VariableDraftKind::rename || kind == VariableDraftKind::type) {
+        ScalarVariableAssignment inserted;
+        if (kind == VariableDraftKind::rename) {
+            if (value.empty() || value.size() > scalar_variable_text_limit || value.find('\0') != value.npos || !nw::string::valid_utf8(value)) {
+                authoring->diagnostic = "Variable name requires 1..16384 UTF-8 bytes without NUL";
+                return false;
+            }
+            if (value == row.expected.name) { return true; }
+            inserted.expected = {std::string{value}, row.expected.type};
+            inserted.desired = row.expected;
+            inserted.desired.name = value;
+        } else {
+            const auto desired = value == "integer" ? std::optional<int32_t>{1}
+                : value == "float"                  ? std::optional<int32_t>{2}
+                : value == "string"                 ? std::optional<int32_t>{3}
+                                                    : parse_decimal_int32(value);
+            if (!desired || *desired < 1 || *desired > 3) {
+                authoring->diagnostic = "Variable type must be integer, float or string";
+                return false;
+            }
+            if (*desired == type) { return true; }
+            inserted.expected = {row.expected.name, static_cast<ScalarVariableType>(*desired)};
+            inserted.desired = inserted.expected;
+        }
+        inserted.desired_present = true;
+        row.desired = {row.expected.name, row.expected.type};
+        row.desired_present = false;
+        authoring->variable_edit = BrowserVariableEdit{state.object_variables.object, state.object_variables_publication, 0, {std::move(row), std::move(inserted)}};
+        return true;
+    }
+    if (remove) {
+        row.desired = {row.expected.name, row.expected.type};
+        row.desired_present = false;
+    } else
+        switch (row.desired.type) {
+        case ScalarVariableType::integer: {
+            const auto parsed = parse_decimal_int32(value);
+            if (!parsed) {
+                authoring->diagnostic = "Variable requires a signed 32-bit integer";
+                return false;
+            }
+            row.desired.integer = *parsed;
+            break;
+        }
+        case ScalarVariableType::floating: {
+            float parsed = 0;
+            const auto converted = std::from_chars(value.data(), value.data() + value.size(), parsed);
+            if (converted.ec != std::errc{} || converted.ptr != value.data() + value.size() || !std::isfinite(parsed)) {
+                authoring->diagnostic = "Variable requires a finite float32 value";
+                return false;
+            }
+            row.desired.floating = parsed;
+            break;
+        }
+        case ScalarVariableType::string:
+            if (value.size() > scalar_variable_text_limit) {
+                authoring->diagnostic = "Variable text exceeds 16 KiB";
+                return false;
+            }
+            row.desired.string = value;
+            break;
+        }
+    if (!add && !remove && row.expected == row.desired) { return true; }
+    authoring->variable_edit = BrowserVariableEdit{state.object_variables.object, state.object_variables_publication, 0, {std::move(row)}};
+    return true;
+}
+
+bool queue_received_variable_values(Rml::Element* control, const ObjectWorkbenchViewState& state,
+    const WorkspaceState& workspace, ToolsetBackend& backend)
+{
+    if (!control || (!control->IsClassSet("object_variable_value") && !control->IsClassSet("object_variable_name"))
+        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_variables_publication)) { return false; }
+    auto* input = rmlui_dynamic_cast<Rml::ElementFormControlInput*>(control);
+    if (!input) { return false; }
+    const auto type = parse_decimal_int32(input->GetAttribute<Rml::String>("data-type", ""));
+    return type && queue_received_variable_edits(state, workspace, backend, input->GetAttribute<Rml::String>("data-name", ""), *type, input->GetValue(), control->IsClassSet("object_variable_name") ? VariableDraftKind::rename : VariableDraftKind::value);
+}
+
+bool current_choice_control(Rml::Element* control, const ObjectWorkbenchViewState& state, bool option = false)
+{
+    if (!control || !state.object_details.external
+        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return false; }
+    const auto parsed = parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
+    const auto index = option ? state.object_details_combobox_row
+                              : (parsed && *parsed >= 0 ? std::optional{static_cast<uint32_t>(*parsed)} : std::nullopt);
+    if (!index || *index >= state.object_details.rows.size()) { return false; }
+    const auto& row = state.object_details.rows[*index];
+    return row.editor == ObjectDetailsEditorKind::integer_choice && row.authored_choice_source && row.authored_choice_property > 0
+        && (option || control->GetAttribute<Rml::String>("data-current", "") == std::to_string(row.edit_value));
+}
+
+bool current_integer_control(Rml::Element* control, const ObjectWorkbenchViewState& state)
+{
+    if (!control || (!control->IsClassSet("object_details_integer") && !control->IsClassSet("object_details_sound_volume"))
+        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return false; }
+    const auto index = parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
+    if (!index || *index < 0 || static_cast<size_t>(*index) >= state.object_details.rows.size()) { return false; }
+    const auto& row = state.object_details.rows[*index];
+    return row.authored_schema && row.authored_member && row.editor == (control->IsClassSet("object_details_sound_volume") ? ObjectDetailsEditorKind::sound_volume : ObjectDetailsEditorKind::integer)
+        && control->GetAttribute<Rml::String>("data-current", "") == std::to_string(row.edit_value);
+}
+
+bool queue_received_integer_edit(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
+    ToolsetBackend& backend, uint32_t index, int32_t expected, int32_t desired)
+{
+    if (!state.object_details.external || !active_object_details_matches_tab(state, workspace)
+        || index >= state.object_details.rows.size()) { return false; }
+    const auto& row = state.object_details.rows[index];
+    if (!row.authored_schema || !row.authored_member || row.edit_value != expected
+        || (row.editor != ObjectDetailsEditorKind::boolean && row.editor != ObjectDetailsEditorKind::integer && row.editor != ObjectDetailsEditorKind::sound_volume && row.editor != ObjectDetailsEditorKind::door_state)) { return false; }
+    const auto minimum = row.editor == ObjectDetailsEditorKind::boolean ? 0 : row.edit_min;
+    const auto maximum = row.editor == ObjectDetailsEditorKind::boolean ? 1 : row.edit_max;
+    if (desired < minimum || desired > maximum) { return false; }
+    if (desired == expected) { return true; }
+    auto* authoring = backend.server_authoring();
+    if (!authoring || authoring->integer_edit || authoring->string_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit || authoring->spatial_edit || authoring->pending || !authoring->outgoing.empty()
+        || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled
+            && authoring->phase != BrowserAuthoringPhase::disconnected)) { return false; }
+    authoring->integer_edit = BrowserIntegerEdit{{{{state.object_details.object, row.authored_schema, row.authored_member},
+                                                     expected, desired, static_cast<uint32_t>(std::max(row.element_index, 0))}},
+        state.object_details_publication, 0};
+    return true;
+}
+
+bool current_text_control(Rml::Element* control, const ObjectWorkbenchViewState& state)
+{
+    const auto selected = selected_object_workbench_text(state);
+    return selected && control
+        && control->GetAttribute<Rml::String>("data-publication", "") == std::to_string(state.object_details_publication)
+        && control->GetAttribute<Rml::String>("data-field", "") == std::to_string(selected->field);
+}
 
 // Object variable text inputs commit on Enter or blur. RmlUi emits Sound
 // volume changes throughout a drag, so retain only the newest slider value and
@@ -425,6 +673,49 @@ public:
     void process_event(Rml::Event& event)
     {
         auto* target = event.GetTargetElement();
+        if (state_.object_details.external) {
+            if (target && (target->IsClassSet("object_variable_value") || target->IsClassSet("object_variable_name"))) {
+                if (event == Rml::EventId::Blur && target->IsClassSet("object_variable_value") && !state_.suppress_blur_commit) {
+                    (void)queue_received_variable_values(target, state_, workspace_, backend_);
+                } else if (event == Rml::EventId::Change) {
+                    if (event.GetParameter<bool>("linebreak", false)) {
+                        if (queue_received_variable_values(target, state_, workspace_, backend_)) {
+                            state_.suppress_blur_commit = true;
+                            target->Blur();
+                            state_.suppress_blur_commit = false;
+                        }
+                    } else {
+                        reject_invalid_numeric_input(target);
+                    }
+                }
+                return;
+            }
+            if (target && target->IsClassSet("object_details_plain_string")) {
+                if (event == Rml::EventId::Blur && !state_.suppress_blur_commit) {
+                    (void)queue_received_string_edit(target, state_, workspace_, backend_);
+                }
+                return;
+            }
+            if (event == Rml::EventId::Click && workspace_.read_only && locstring_panel_active()
+                && state_.locstring_language && Language::has_feminine(*state_.locstring_language)
+                && current_text_control(find_ancestor_with_class(target, "object_locstring_gender_toggle"), state_)) {
+                if (state_.locstring_authoring.editable && !commit_visible_locstring_draft(target)) { return; }
+                state_.locstring_feminine = !state_.locstring_feminine;
+                state_.locstring_choose_source = false;
+                state_.locstring_panel_rendered = false;
+                return;
+            }
+            if (target && target->IsClassSet("object_details_sound_volume")) {
+                if (event == Rml::EventId::Change) {
+                    (void)stage_sound_volume(event);
+                } else if (event == Rml::EventId::Blur && !state_.suppress_blur_commit) {
+                    (void)commit_sound_volume();
+                }
+                return;
+            }
+            const bool text_input = target && (target->IsClassSet("object_locstring_text_input") || target->IsClassSet("object_locstring_strref_input"));
+            if (!text_input || !state_.locstring_authoring.editable || !current_text_control(target, state_)) { return; }
+        }
         if (event == Rml::EventId::Click && target) {
             if (find_ancestor_with_class(target, "object_locstring_gender_toggle")) {
                 if (!locstring_panel_active()
@@ -482,7 +773,7 @@ public:
             || workspace_.active_tab_id() != pending.tab_id
             || context_.active_tab_id != pending.tab_id
             || backend_.module_generation() != pending.module_generation
-            || smalls_rmlui_host().active_object() != pending.object
+            || (!state_.object_details.external && smalls_rmlui_host().active_object() != pending.object)
             || pending.row >= state_.object_details.rows.size()) {
             return false;
         }
@@ -491,6 +782,12 @@ public:
             || row.editor != ObjectDetailsEditorKind::sound_volume
             || row.edit_value != pending.current) {
             return false;
+        }
+        if (state_.object_details.external) {
+            if (!workspace_.read_only || context_.workspace != &workspace_
+                || pending.publication != state_.object_details_publication
+                || row.authored_schema != pending.schema || row.authored_member != pending.member) { return false; }
+            return queue_received_integer_edit(state_, workspace_, backend_, pending.row, pending.current, pending.desired);
         }
         if (pending.current == pending.desired) {
             return true;
@@ -510,8 +807,14 @@ public:
     {
         std::optional<LanguageID> language;
         if (!locstring_panel_active()
-            || !locstring_source_language(key, language)
-            || !commit_visible_locstring_draft(source)) { return false; }
+            || !locstring_source_language(key, language)) { return false; }
+        if (state_.object_details.external) {
+            if (!workspace_.read_only || !current_text_control(source, state_)) { return false; }
+            if (state_.locstring_authoring.editable && !commit_visible_locstring_draft(source)) { return false; }
+        } else if (!commit_visible_locstring_draft(source)) {
+            return false;
+        }
+        state_.locstring_choose_source = false;
         state_.locstring_language = language;
         state_.locstring_feminine = false;
         state_.locstring_panel_rendered = false;
@@ -540,7 +843,8 @@ private:
             == ObjectDetailsEditorKind::locstring
             && active_object_details_matches_tab(state_, workspace_)
             && context_.active_tab_id == workspace_.active_tab_id()
-            && smalls_rmlui_host().active_object() == state_.object_details.object;
+            && (state_.object_details.external ? selected_object_workbench_text(state_).has_value()
+                                               : smalls_rmlui_host().active_object() == state_.object_details.object);
     }
 
     bool commit_visible_locstring_draft(Rml::Element* source)
@@ -595,7 +899,7 @@ private:
         if (!stored_value || !row || *row < 0 || !current
             || !active_object_details_matches_tab(state_, workspace_)
             || context_.active_tab_id != workspace_.active_tab_id()
-            || smalls_rmlui_host().active_object() != state_.object_details.object
+            || (!state_.object_details.external && smalls_rmlui_host().active_object() != state_.object_details.object)
             || static_cast<size_t>(*row) >= state_.object_details.rows.size()) {
             state_.pending_sound_volume.reset();
             return true;
@@ -608,7 +912,14 @@ private:
             state_.pending_sound_volume.reset();
             return true;
         }
+        if (state_.object_details.external && (!workspace_.read_only || context_.workspace != &workspace_ || !details_row.authored_schema || !details_row.authored_member || input->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state_.object_details_publication))) {
+            state_.pending_sound_volume.reset();
+            return true;
+        }
         state_.pending_sound_volume = PendingSoundVolume{
+            .publication = state_.object_details_publication,
+            .schema = details_row.authored_schema,
+            .member = details_row.authored_member,
             .object = state_.object_details.object,
             .tab_id = workspace_.active_tab_id(),
             .module_generation = backend_.module_generation(),
@@ -690,6 +1001,29 @@ private:
             const std::string row_text = std::to_string(*row_index);
             std::string desired = input->GetValue();
             CommandResult result;
+            if (state_.object_details.external) {
+#ifdef ROLLNW_WITH_SERVER
+                auto* authoring = backend_.server_authoring();
+                const auto selection = selected_object_workbench_assignment(state_);
+                if (!authoring || !selection || !current_text_control(target, state_)
+                    || panel_strref != (selection->translation == UINT32_MAX)) { return false; }
+                const auto expected = panel_text ? state_.locstring_text_before : target->GetAttribute<Rml::String>("data-current", "");
+                if (desired == expected || (panel_strref && desired.empty() && expected == std::to_string(UINT32_MAX))) { return true; }
+                std::string error;
+                if (!submit_browser_text_editor(*authoring, state_.locstring_authoring, *selection,
+                        expected, desired, server::detail::network_time_ms(), error)) {
+                    authoring->diagnostic = error;
+                    state_.locstring_diagnostic = std::move(error);
+                    state_.locstring_panel_rendered = false;
+                    return false;
+                }
+                state_.locstring_diagnostic = "Waiting for server confirmation...";
+                state_.locstring_panel_rendered = false;
+                return true;
+#else
+                return false;
+#endif
+            }
             if (panel_text) {
                 if (!state_.locstring_language) { return false; }
                 const auto runtime_id = Language::to_runtime_id(*state_.locstring_language,
@@ -735,7 +1069,8 @@ private:
         }
         const bool rename = target && target->IsClassSet("object_variable_name");
         const bool set_value = target && target->IsClassSet("object_variable_value");
-        if (!rename && !set_value) {
+        if (set_value && workspace_.read_only) { return queue_received_variable_values(target, state_, workspace_, backend_); }
+        if ((!rename && !set_value) || workspace_.read_only || state_.object_variables.read_only) {
             return false;
         }
 
@@ -807,7 +1142,7 @@ void hydrate_creature_workbench(Rml::ElementDocument* doc, const ObjectWorkbench
     const auto* active_tab = workspace.active_tab();
     const bool show_header = active_tab
         && active_tab->kind == nw::toolset::WorkspaceTabKind::area
-        && state.active_object_tab_id == active_tab->id
+        && active_object_matches_tab(state, workspace)
         && state.object_details.object.type == nw::ObjectType::creature;
     if (auto* header = find_el(doc, "creature_object_header")) {
         header->SetClass("visible", show_header);
@@ -815,7 +1150,7 @@ void hydrate_creature_workbench(Rml::ElementDocument* doc, const ObjectWorkbench
     if (show_header) {
         if (auto* title = find_el(doc, "creature_object_title")) {
             title->SetInnerRML(escape_html(
-                nw::toolset::live_object_display_name(state.object_details.object)));
+                workbench_object_title(state)));
         }
     }
 
@@ -829,6 +1164,15 @@ void hydrate_creature_workbench(Rml::ElementDocument* doc, const ObjectWorkbench
         break;
     case ObjectWorkbenchSurface::appearance:
         markup.clear();
+        // Native managed-list refresh may run before the selected server data
+        // arrives. Never expose those retained rows as this external owner.
+        if (auto* body = find_el(doc, "body_part_editor")) {
+            if (state.appearance_view.external && !state.appearance_view.received) {
+                body->SetProperty("display", "none");
+            } else {
+                body->RemoveProperty("display");
+            }
+        }
         if (active_color_editor_matches_tab(state.appearance_view, object_workbench_target(state, workspace))) {
             append_creature_color_selector_markup(markup, state.appearance_view, object_workbench_target(state, workspace));
         } else if (state.appearance_view.appearance_selector_open) {
@@ -850,7 +1194,7 @@ void hydrate_creature_workbench(Rml::ElementDocument* doc, const ObjectWorkbench
             }
             std::string secondary_markup;
             append_creature_accessories_markup(secondary_markup, state.appearance_view, object_workbench_target(state, workspace));
-            append_creature_colors_markup(secondary_markup, object_workbench_target(state, workspace));
+            append_creature_colors_markup(secondary_markup, state.appearance_view, object_workbench_target(state, workspace));
             if (auto* secondary = find_el(
                     doc, "creature_appearance_secondary_dynamic")) {
                 secondary->SetInnerRML(secondary_markup);
@@ -896,6 +1240,24 @@ void hydrate_creature_workbench(Rml::ElementDocument* doc, const ObjectWorkbench
 void hydrate_item_workbench(Rml::ElementDocument* doc, const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
 {
     if (!find_el(doc, "item_surface_details")) { return; }
+    const bool read_only = (workspace.read_only || state.object_details.external) && !state.item_properties_editable;
+    for (const auto& [id, title] : {std::pair{"item_property_add", "Add selected property"},
+             std::pair{"item_property_remove", "Remove selected property"}}) {
+        if (auto* button = find_el(doc, id)) {
+            if (read_only) {
+                button->SetAttribute("disabled", true);
+            } else {
+                button->RemoveAttribute("disabled");
+            }
+            button->SetAttribute("title", read_only ? "Read-only inspection" : title);
+        }
+    }
+    if (auto* hint = doc->QuerySelector(".item_property_edit_hint")) {
+        hint->SetInnerRML(read_only ? "Read-only inspection" : "Click highlighted values to edit");
+    }
+    if (auto* available = find_el(doc, "item_available_property_rows")) {
+        available->SetAttribute("data-empty-text", (state.object_details.external && !state.item_properties_editable) ? "Property assignment is unavailable in read-only inspection." : "No properties are available for this item type.");
+    }
     if (auto* inventory = find_el(doc, "item_surface_inventory")) {
         std::string markup;
         append_creature_inventory_markup(markup, state.inventory_view, object_workbench_target(state, workspace));
@@ -934,8 +1296,9 @@ void hydrate_item_workbench(Rml::ElementDocument* doc, const ObjectWorkbenchView
 
     const auto* active_tab = workspace.active_tab();
     const bool show_header = active_tab
-        && active_tab->kind == nw::toolset::WorkspaceTabKind::area
-        && state.active_object_tab_id == active_tab->id
+        && (active_tab->kind == nw::toolset::WorkspaceTabKind::area
+            || (active_tab->kind == WorkspaceTabKind::preview && state.object_details.external && !state.inventory_item_parents.empty()))
+        && active_object_matches_tab(state, workspace)
         && state.object_details.object.type == nw::ObjectType::item;
     if (auto* header = find_el(doc, "item_object_header")) {
         header->SetClass("visible", show_header);
@@ -944,12 +1307,12 @@ void hydrate_item_workbench(Rml::ElementDocument* doc, const ObjectWorkbenchView
         const bool nested = show_header && !state.inventory_item_parents.empty();
         back->SetClass("inventory_item_back", nested);
         back->SetClass("area_object_list_back", !nested);
-        back->SetAttribute("title", nested ? "Back to " + live_object_display_name(state.inventory_item_parents.back().object) : std::string{"Back to placed objects"});
+        back->SetAttribute("title", nested ? "Back to " + (state.object_details.external ? state.inventory_item_parents.back().title : live_object_display_name(state.inventory_item_parents.back().object)) : std::string{"Back to placed objects"});
     }
     if (show_header) {
         if (auto* title = find_el(doc, "item_object_title")) {
             title->SetInnerRML(escape_html(
-                nw::toolset::live_object_display_name(state.object_details.object)));
+                workbench_object_title(state)));
         }
     }
 }
@@ -989,7 +1352,7 @@ void hydrate_door_workbench(Rml::ElementDocument* doc, const ObjectWorkbenchView
     const auto* active_tab = workspace.active_tab();
     const bool show_header = active_tab
         && active_tab->kind == nw::toolset::WorkspaceTabKind::area
-        && state.active_object_tab_id == active_tab->id
+        && active_object_matches_tab(state, workspace)
         && state.object_details.object.type == nw::ObjectType::door;
     if (auto* header = find_el(doc, "door_object_header")) {
         header->SetClass("visible", show_header);
@@ -997,7 +1360,7 @@ void hydrate_door_workbench(Rml::ElementDocument* doc, const ObjectWorkbenchView
     if (show_header) {
         if (auto* title = find_el(doc, "door_object_title")) {
             title->SetInnerRML(escape_html(
-                nw::toolset::live_object_display_name(state.object_details.object)));
+                workbench_object_title(state)));
         }
     }
 
@@ -1051,7 +1414,7 @@ void hydrate_placeable_workbench(Rml::ElementDocument* doc, const ObjectWorkbenc
     const auto* active_tab = workspace.active_tab();
     const bool show_header = active_tab
         && active_tab->kind == nw::toolset::WorkspaceTabKind::area
-        && state.active_object_tab_id == active_tab->id
+        && active_object_matches_tab(state, workspace)
         && state.object_details.object.type == nw::ObjectType::placeable;
     if (auto* header = find_el(doc, "placeable_object_header")) {
         header->SetClass("visible", show_header);
@@ -1059,7 +1422,7 @@ void hydrate_placeable_workbench(Rml::ElementDocument* doc, const ObjectWorkbenc
     if (show_header) {
         if (auto* title = find_el(doc, "placeable_object_title")) {
             title->SetInnerRML(escape_html(
-                nw::toolset::live_object_display_name(state.object_details.object)));
+                workbench_object_title(state)));
         }
     }
 
@@ -1083,6 +1446,42 @@ void hydrate_placeable_workbench(Rml::ElementDocument* doc, const ObjectWorkbenc
 }
 
 } // namespace
+
+CommandResult submit_workbench_variable_commands(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
+    ToolsetBackend& backend, const CommandInvocation& invocation, const CommandContext& context)
+{
+    if (invocation.command_id == "object.variables.add" && invocation.args.empty()
+        && context.workspace == &workspace && context.active_tab_id == workspace.active_tab_id()) {
+        if (queue_received_variable_edits(state, workspace, backend, "variable", 1, "0", VariableDraftKind::add)) {
+            return {CommandStatus::pending, "", CommandOutputChannel::none};
+        }
+        return {CommandStatus::rejected, "Variable creation is unavailable or another edit is pending", CommandOutputChannel::warn};
+    }
+    const bool remove = invocation.command_id == "object.variables.remove";
+    const bool rename = invocation.command_id == "object.variables.rename";
+    const bool set_type = invocation.command_id == "object.variables.set_type";
+    if ((!remove && !rename && !set_type && invocation.command_id != "object.variables.set_value")
+        || context.workspace != &workspace || context.active_tab_id != workspace.active_tab_id()
+        || invocation.args.size() != (remove ? 2u : 3u)) {
+        return {CommandStatus::rejected, "Variable command or active selection is unavailable", CommandOutputChannel::warn};
+    }
+    const auto type_text = command_arg_string(invocation.args, 1);
+    const auto type = type_text == "integer" ? std::optional<int32_t>{1}
+        : type_text == "float"               ? std::optional<int32_t>{2}
+        : type_text == "string"              ? std::optional<int32_t>{3}
+                                             : parse_decimal_int32(type_text);
+    const auto kind = remove ? VariableDraftKind::remove
+        : rename             ? VariableDraftKind::rename
+        : set_type           ? VariableDraftKind::type
+                             : VariableDraftKind::value;
+    const auto value = remove ? std::string{} : command_arg_string(invocation.args, 2);
+    if (!type || !queue_received_variable_edits(state, workspace, backend, command_arg_string(invocation.args, 0), *type, value, kind)) {
+        const auto* authoring = backend.server_authoring();
+        return {CommandStatus::rejected, authoring && !authoring->diagnostic.empty() ? authoring->diagnostic : "Variable is unavailable, stale, or another edit is pending", CommandOutputChannel::warn};
+    }
+    return {backend.server_authoring()->variable_edit ? CommandStatus::pending : CommandStatus::noop,
+        "", CommandOutputChannel::none};
+}
 
 void hide_object_variable_warning_tooltip(
     Rml::ElementDocument* doc, ObjectWorkbenchViewState& state)
@@ -1169,9 +1568,12 @@ ObjectWorkbenchTarget object_workbench_target(const ObjectWorkbenchViewState& st
     const auto* tab = workspace.active_tab();
     return {.object = state.object_details.object,
         .surface = state.object_workbench_surface,
-        .matches_active_tab = active_tab_has_object_workbench(tab) && state.active_object_tab_id == tab->id,
+        .matches_active_tab = active_tab_has_object_workbench(tab) && state.active_object_tab_id == tab->id
+            && (!state.object_details.external || state.object_resource == tab->detail),
         .area_tab = tab && tab->kind == WorkspaceTabKind::area,
-        .details_ready = state.object_details.status == ObjectDetailsStatus::ready};
+        .details_ready = state.object_details.status == ObjectDetailsStatus::ready,
+        .external = state.object_details.external,
+        .preview_tab = tab && tab->kind == WorkspaceTabKind::preview};
 }
 
 bool active_object_details_matches_tab(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
@@ -1179,6 +1581,7 @@ bool active_object_details_matches_tab(const ObjectWorkbenchViewState& state, co
     const auto* active_tab = workspace.active_tab();
     return active_tab_has_object_workbench(active_tab)
         && state.active_object_tab_id == active_tab->id
+        && (!state.object_details.external || state.object_resource == active_tab->detail)
         && state.object_details.status == nw::toolset::ObjectDetailsStatus::ready;
 }
 
@@ -1245,6 +1648,7 @@ bool active_object_matches_tab(const ObjectWorkbenchViewState& state, const Work
     const auto* active_tab = workspace.active_tab();
     return active_tab_has_object_workbench(active_tab)
         && state.active_object_tab_id == active_tab->id
+        && (!state.object_details.external || state.object_resource == active_tab->detail)
         && state.object_details.object.type != nw::ObjectType::invalid;
 }
 
@@ -1255,9 +1659,7 @@ size_t active_details_row_count(const ObjectWorkbenchViewState& state, const Wor
 
 bool active_object_variables_match_tab(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
 {
-    const auto* active_tab = workspace.active_tab();
-    return active_tab_has_object_workbench(active_tab)
-        && state.active_object_tab_id == active_tab->id
+    return active_object_matches_tab(state, workspace)
         && state.object_variables.object == state.object_details.object
         && state.object_variables.status
         == nw::toolset::ObjectVariableSnapshotStatus::ready;
@@ -1308,6 +1710,9 @@ void invalidate_details_render(ObjectWorkbenchViewState& state)
 void clear_object_details_combobox_state(ObjectWorkbenchViewState& state)
 {
     state.object_details_combobox.close();
+    state.object_details_choices.reset();
+    state.object_details_choices_publication = 0;
+    state.object_details_choices_diagnostic.clear();
     state.creature_class_choice.reset();
     state.object_details_combobox_row.reset();
     state.object_details_combobox_placement.reset();
@@ -1339,17 +1744,43 @@ bool current_creature_class_choice(const ObjectWorkbenchViewState& state, const 
 {
     if (!state.creature_class_choice) { return false; }
     const auto& choice = *state.creature_class_choice;
-    return state.object_workbench_surface == ObjectWorkbenchSurface::classes
-        && active_object_matches_tab(state, workspace)
-        && state.object_details.object == choice.object && workspace.active_tab_id() == choice.tab_id
-        && choice.slot >= 0 && choice.slot < 8
-        && object_mutation_state().epoch == choice.mutation_epoch;
+    if (state.object_workbench_surface != ObjectWorkbenchSurface::classes || !active_object_matches_tab(state, workspace)
+        || state.object_details.object != choice.object || workspace.active_tab_id() != choice.tab_id) { return false; }
+    if (state.creature_view.creature_class_presentation.read_only) {
+        const auto* row = find_creature_class_row(state.creature_view.creature_class_presentation, choice.slot);
+        return state.object_details.external && row && row->choice_source && row->choice_property > 0
+            && choice.publication == state.creature_view.creature_class_publication
+            && row->class_id == choice.class_id && row->level == choice.level;
+    }
+    return choice.slot >= 0 && choice.slot < 8 && object_mutation_state().epoch == choice.mutation_epoch;
 }
 
 bool open_creature_class_combobox(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state,
     const WorkspaceState& workspace, const CreatureClassChoice& choice, ShellController& shell)
 {
-    if (state.object_workbench_surface != ObjectWorkbenchSurface::classes
+    if (state.creature_view.creature_class_presentation.read_only) {
+        const auto* row = find_creature_class_row(state.creature_view.creature_class_presentation, choice.slot);
+        if (!state.object_details.external || !active_object_matches_tab(state, workspace)
+            || state.object_workbench_surface != ObjectWorkbenchSurface::classes || state.object_details.object != choice.object
+            || workspace.active_tab_id() != choice.tab_id || choice.publication != state.creature_view.creature_class_publication
+            || !row || !row->choice_source || row->choice_property <= 0 || row->class_id != choice.class_id || row->level != choice.level) { return false; }
+        if (state.creature_class_choice == choice && state.object_details_combobox.is_active()) {
+            if (state.object_details_combobox.popup_visible()) {
+                state.object_details_combobox.hide_popup();
+            } else {
+                (void)state.object_details_combobox.show_popup();
+            }
+            return true;
+        }
+        close_object_details_combobox(doc, state);
+        state.object_details_combobox = VirtualComboBox{VirtualComboBoxConfig{.row_height = 30, .visible_rows = 8, .overscan = 0}};
+        (void)state.object_details_combobox.open({{.key = -1, .label = "Loading choices..."}}, -1);
+        state.object_details_choices_diagnostic = "Loading choices...";
+        state.object_details_combobox_row = uint32_t(choice.slot);
+        state.creature_class_choice = choice;
+        return true;
+    }
+    if (state.creature_view.creature_class_presentation.read_only || state.object_workbench_surface != ObjectWorkbenchSurface::classes
         || !active_object_matches_tab(state, workspace)
         || state.object_details.object != choice.object || workspace.active_tab_id() != choice.tab_id
         || choice.slot < 0 || choice.slot >= 8
@@ -1391,6 +1822,36 @@ bool commit_creature_class_combobox(Rml::ElementDocument* doc, ObjectWorkbenchVi
     const WorkspaceState& workspace, ToolsetBackend& backend, ShellController& shell,
     const CommandContext& context, int32_t value)
 {
+    if (state.creature_view.creature_class_presentation.read_only) {
+        if (!current_creature_class_choice(state, workspace)
+            || state.creature_class_choice->module_generation != backend.module_generation()
+            || context.workspace != &workspace || context.active_tab_id != workspace.active_tab_id()
+            || !state.object_details_choices || state.object_details_choices_publication != state.creature_view.creature_class_publication) { return false; }
+        const auto* row = find_creature_class_row(state.creature_view.creature_class_presentation, state.creature_class_choice->slot);
+        const auto& received = *state.object_details_choices;
+        if (!row || received.selection != WorkbenchChoiceSelection{state.object_details.object, row->choice_source, row->choice_property}
+            || received.current != row->choice_current) { return false; }
+        const auto option = std::ranges::find(received.options, value, &WorkbenchIntegerOption::key);
+        if (option == received.options.end() || !option->count || option->first > received.rows.size()
+            || option->count > received.rows.size() - option->first) { return false; }
+        if (value == received.current) {
+            close_object_details_combobox(doc, state);
+            return true;
+        }
+        auto* authoring = backend.server_authoring();
+        if (!authoring || authoring->phase != BrowserAuthoringPhase::ready || authoring->pending || !authoring->outgoing.empty()
+            || authoring->integer_edit || authoring->record_edit || authoring->array_edit || authoring->string_edit || authoring->spatial_edit
+            || authoring->variable_edit || authoring->tile_edit || authoring->placement_edit || authoring->member_edit) { return false; }
+        BrowserIntegerEdit edit;
+        const auto rows = std::span{received.rows}.subspan(option->first, option->count);
+        edit.rows.assign(rows.begin(), rows.end());
+        edit.publication = state.creature_view.creature_class_publication;
+        edit.choice = BrowserIntegerChoiceLease{received.selection.source, received.selection.property, received.current};
+        if (!current_creature_class_edits(edit, state.creature_view, object_workbench_target(state, workspace))) { return false; }
+        authoring->integer_edit = std::move(edit);
+        close_object_details_combobox(doc, state);
+        return true;
+    }
     if (!current_creature_class_choice(state, workspace)
         || state.creature_class_choice->module_generation != backend.module_generation()
         || context.workspace != &workspace || context.active_tab_id != workspace.active_tab_id()
@@ -1419,8 +1880,9 @@ bool open_object_details_sound_position_combobox(
     }
     const auto& row = state.object_details.rows[row_index];
     if (row.kind != nw::toolset::ObjectDetailsRowKind::value
-        || row.editor != nw::toolset::ObjectDetailsEditorKind::sound_position
-        || row.edit_value < 0 || row.edit_value > 2) {
+        || (row.editor != ObjectDetailsEditorKind::sound_position && row.editor != ObjectDetailsEditorKind::integer_choice)
+        || (row.editor == ObjectDetailsEditorKind::sound_position && (row.edit_value < 0 || row.edit_value > 2))
+        || (row.editor == ObjectDetailsEditorKind::integer_choice && (!state.object_details.external || !row.authored_choice_source || row.authored_choice_property <= 0))) {
         return false;
     }
     if (state.object_details_combobox_row == row_index
@@ -1431,6 +1893,15 @@ bool open_object_details_sound_position_combobox(
             (void)state.object_details_combobox.show_popup();
         }
         state.object_details_combobox_placement.reset();
+        return true;
+    }
+
+    if (row.editor == ObjectDetailsEditorKind::integer_choice) {
+        close_object_details_combobox(doc, state);
+        state.object_details_combobox = VirtualComboBox{VirtualComboBoxConfig{.row_height = 30, .visible_rows = 8, .overscan = 0}};
+        (void)state.object_details_combobox.open({{.key = -1, .label = "Loading choices..."}}, -1);
+        state.object_details_choices_diagnostic = "Loading choices...";
+        state.object_details_combobox_row = row_index;
         return true;
     }
 
@@ -1484,7 +1955,17 @@ bool sync_object_details_combobox(
 {
     if (!state.object_details_combobox.is_active()
         || !state.object_details_combobox_row) {
-        return false;
+        // Publication can clear owned state without a document. Retire any
+        // previously visible popup when this document next synchronizes.
+        bool changed = false;
+        for (const auto* id : {"object_details_combobox_popup", "creature_class_options"}) {
+            if (auto* popup = find_el(doc, id); popup && popup->IsClassSet("active")) {
+                popup->SetClass("active", false);
+                popup->SetInnerRML("");
+                changed = true;
+            }
+        }
+        return changed;
     }
     const auto row_index = *state.object_details_combobox_row;
     std::string field_id;
@@ -1493,6 +1974,31 @@ bool sync_object_details_combobox(
         if (!current_creature_class_choice(state, workspace)) {
             close_object_details_combobox(doc, state);
             return true;
+        }
+        if (state.creature_view.creature_class_presentation.read_only && state.object_details_choices) {
+            const auto* row = find_creature_class_row(state.creature_view.creature_class_presentation, state.creature_class_choice->slot);
+            const auto& received = *state.object_details_choices;
+            if (!row || state.object_details_choices_publication != state.creature_view.creature_class_publication
+                || received.selection != WorkbenchChoiceSelection{state.object_details.object, row->choice_source, row->choice_property}
+                || received.current != row->choice_current) {
+                close_object_details_combobox(doc, state);
+                return true;
+            }
+            if (state.object_details_combobox.selected_key() == -1) {
+                std::vector<VirtualComboBoxItem> options;
+                options.reserve(received.options.size());
+                for (const auto& option : received.options) {
+                    options.push_back({.key = option.key, .label = option.label});
+                }
+                const bool visible = state.object_details_combobox.popup_visible();
+                if (!state.object_details_combobox.open(std::move(options), received.current)) {
+                    close_object_details_combobox(doc, state);
+                    return true;
+                }
+                if (!visible) { state.object_details_combobox.hide_popup(); }
+                state.object_details_combobox_placement.reset();
+                force = true;
+            }
         }
         field_id = "creature_class_field_" + std::to_string(row_index);
         popup_id = "creature_class_options";
@@ -1503,6 +2009,32 @@ bool sync_object_details_combobox(
             return true;
         }
         const auto& row = state.object_details.rows[row_index];
+        const bool choice = row.editor == ObjectDetailsEditorKind::integer_choice
+            && state.object_details.external && state.object_workbench_surface == ObjectWorkbenchSurface::details;
+        if (choice && state.object_details_choices) {
+            const auto& received = *state.object_details_choices;
+            if (state.object_details_choices_publication != state.object_details_publication
+                || received.selection != WorkbenchChoiceSelection{state.object_details.object, row.authored_choice_source, row.authored_choice_property}
+                || received.current != row.edit_value) {
+                close_object_details_combobox(doc, state);
+                return true;
+            }
+            if (state.object_details_combobox.selected_key() == -1) {
+                std::vector<VirtualComboBoxItem> options;
+                options.reserve(received.options.size());
+                for (const auto& option : received.options) {
+                    options.push_back({.key = option.key, .label = option.label});
+                }
+                const bool visible = state.object_details_combobox.popup_visible();
+                if (!state.object_details_combobox.open(std::move(options), received.current)) {
+                    close_object_details_combobox(doc, state);
+                    return true;
+                }
+                if (!visible) { state.object_details_combobox.hide_popup(); }
+                state.object_details_combobox_placement.reset();
+                force = true;
+            }
+        }
         const auto selected = state.object_details_combobox.selected_key();
         std::optional<LanguageID> source_language;
         const bool sound = row.editor == ObjectDetailsEditorKind::sound_position
@@ -1512,7 +2044,7 @@ bool sync_object_details_combobox(
             && state.object_workbench_surface == ObjectWorkbenchSurface::locstring
             && state.locstring_row && *state.locstring_row == row_index
             && selected && locstring_source_language(*selected, source_language);
-        if (!sound && !locstring) {
+        if (!sound && !locstring && !choice) {
             close_object_details_combobox(doc, state);
             return true;
         }
@@ -1527,6 +2059,9 @@ bool sync_object_details_combobox(
         return true;
     }
 
+    const bool received_class = state.creature_class_choice && state.creature_view.creature_class_presentation.read_only;
+    const bool received_choice = received_class || (!state.creature_class_choice && row_index < state.object_details.rows.size() && state.object_details.rows[row_index].editor == ObjectDetailsEditorKind::integer_choice);
+    if (received_choice) { popup->SetAttribute("data-publication", std::to_string(received_class ? state.creature_view.creature_class_publication : state.object_details_publication)); }
     const bool visible = state.object_details_combobox.popup_visible();
     field->SetClass("open", visible);
     popup->SetClass("active", visible);
@@ -1568,7 +2103,14 @@ bool sync_object_details_combobox(
         static_cast<int>(std::lround(popup->GetScrollTop() / scale)));
     auto update = state.object_details_combobox.update(
         placement.height, observed_scroll_top, force);
-    if (update.replace_markup) {
+    if (received_choice && !state.object_details_choices) {
+        // A status row is not an option and cannot queue an edit.
+        const auto markup = "<div class=\"property_tree_empty\">" + escape_html(state.object_details_choices_diagnostic) + "</div>";
+        if (popup->GetInnerRML() != markup) {
+            popup->SetInnerRML(markup);
+            changed = true;
+        }
+    } else if (update.replace_markup) {
         popup->SetInnerRML(update.markup);
     }
     if (update.set_scroll) {
@@ -1600,7 +2142,9 @@ bool sync_object_variable_window(Rml::ElementDocument* doc, ObjectWorkbenchViewS
     const int row_count = active_object_variables_match_tab(state, workspace)
         ? static_cast<int>(state.object_variables.rows.size())
         : 0;
+    const bool read_only = workspace.read_only || state.object_variables.read_only;
     if (!force && state.object_variables_rendered
+        && read_only == state.rendered_object_variables_read_only
         && row_count == state.rendered_object_variable_row_count
         && range.start == state.rendered_object_variable_range.start
         && range.end == state.rendered_object_variable_range.end) {
@@ -1623,16 +2167,28 @@ bool sync_object_variable_window(Rml::ElementDocument* doc, ObjectWorkbenchViewS
     } else {
         markup = nw::toolset::render_virtual_list(
             state.object_variable_list,
-            ObjectVariableListAdapter{state.object_variables});
+            ObjectVariableListAdapter{state.object_variables, workspace.read_only, workspace.read_only ? state.object_variables_publication : 0});
     }
 
     list->SetInnerRML(markup);
+    if (auto* add = find_el(doc, "object_variable_add")) {
+        const bool server_add = workspace.read_only && state.object_details.external
+            && active_object_variables_match_tab(state, workspace) && state.object_variables_publication;
+        add->SetAttribute("data-publication", std::to_string(server_add ? state.object_variables_publication : 0));
+        if (read_only && !server_add) {
+            add->SetAttribute("disabled", true);
+        } else {
+            add->RemoveAttribute("disabled");
+        }
+        add->SetAttribute("title", read_only && !server_add ? "Read-only inspection" : "Add integer variable");
+    }
     list->SetScrollTop(static_cast<float>(scroll_top) * scale);
     if (auto* count = find_el(doc, "object_variable_count")) {
         count->SetInnerRML(std::to_string(row_count));
     }
     state.rendered_object_variable_range = range;
     state.rendered_object_variable_row_count = row_count;
+    state.rendered_object_variables_read_only = read_only;
     state.object_variables_rendered = true;
     return true;
 }
@@ -1641,82 +2197,106 @@ bool sync_object_locstring_panel(Rml::ElementDocument* doc,
     ObjectWorkbenchViewState& state, const WorkspaceState& workspace, bool force)
 {
     auto* rows = find_el(doc, "object_locstring_rows");
-    if (!rows || state.object_workbench_surface != ObjectWorkbenchSurface::locstring) {
-        return false;
-    }
+    if (!rows || state.object_workbench_surface != ObjectWorkbenchSurface::locstring) { return false; }
     if (!force && state.locstring_panel_rendered) { return false; }
-
     const auto row_index = state.locstring_row;
+    const bool external = state.object_details.external;
+    const auto selected = selected_object_workbench_text(state);
+    const auto* received = external && selected && state.locstring_publication == state.object_details_publication
+            && state.locstring_received && state.locstring_received->selection == selected
+        ? &*state.locstring_received
+        : nullptr;
     std::optional<LocString> current;
-    if (active_object_details_matches_tab(state, workspace) && row_index
-        && *row_index < state.object_details.rows.size()) {
+    bool valid = false;
+    if (active_object_details_matches_tab(state, workspace) && row_index && *row_index < state.object_details.rows.size()) {
         const auto& row = state.object_details.rows[*row_index];
         if (row.editor == ObjectDetailsEditorKind::locstring) {
-            current = read_object_locstring(kernel::runtime(),
-                {state.object_details.object, row.locstring_storage,
-                    row.propset_type, row.field_index});
+            if (!external) {
+                current = read_object_locstring(kernel::runtime(),
+                    {state.object_details.object, row.locstring_storage, row.propset_type, row.field_index});
+            }
+            valid = external ? selected.has_value() : current.has_value();
             if (auto* title = find_el(doc, "object_locstring_title")) {
                 title->SetInnerRML(escape_html(state.object_details.text_view(row.label)));
             }
         }
     }
-    auto* unavailable = find_el(doc, "object_locstring_unavailable");
-    auto* editor = find_el(doc, "object_locstring_editor");
-    const bool available = current.has_value() && row_index.has_value();
-    if (unavailable) { unavailable->SetClass("active", !available); }
-    if (editor) { editor->SetClass("active", available); }
-    if (!available) {
+    const bool ready = valid && (external ? received != nullptr : current.has_value());
+    if (auto* unavailable = find_el(doc, "object_locstring_unavailable")) {
+        unavailable->SetClass("active", !ready || (external && !state.locstring_diagnostic.empty()));
+        unavailable->SetInnerRML(escape_html(!valid  ? "Localized string is unavailable."
+                : state.locstring_diagnostic.empty() ? "Loading text..."
+                                                     : state.locstring_diagnostic));
+    }
+    if (auto* editor = find_el(doc, "object_locstring_editor")) { editor->SetClass("active", valid); }
+    if (!valid) {
         state.locstring_text_before.clear();
         state.locstring_panel_rendered = true;
         return true;
     }
-
     const auto row_value = std::to_string(*row_index);
-    auto* source = find_el(doc, "object_locstring_language");
-    if (source) { source->SetAttribute("data-row", row_value); }
-    if (auto* value = find_el(doc, "object_locstring_language_value")) {
-        value->SetInnerRML(state.locstring_language
-                ? escape_html(Language::to_string(*state.locstring_language, true))
-                : "String Reference");
+    for (const auto id : {"object_locstring_language", "object_locstring_gender_toggle", "object_details_combobox_popup"}) {
+        if (auto* control = find_el(doc, id)) {
+            control->SetAttribute("data-publication", std::to_string(state.object_details_publication));
+            control->SetAttribute("data-field", std::to_string(selected ? selected->field : 0));
+        }
     }
-
-    auto* strref_editor = find_el(doc, "object_locstring_strref_editor");
-    auto* text_editor = find_el(doc, "object_locstring_text_editor");
+    if (auto* source = find_el(doc, "object_locstring_language")) { source->SetAttribute("data-row", row_value); }
+    if (auto* value = find_el(doc, "object_locstring_language_value")) {
+        value->SetInnerRML(state.locstring_language ? escape_html(Language::to_string(*state.locstring_language, true)) : "String Reference");
+    }
     const bool editing_strref = !state.locstring_language;
-    if (strref_editor) { strref_editor->SetClass("active", editing_strref); }
-    if (text_editor) { text_editor->SetClass("active", !editing_strref); }
-
+    if (auto* editor = find_el(doc, "object_locstring_strref_editor")) { editor->SetClass("active", editing_strref); }
+    if (auto* editor = find_el(doc, "object_locstring_text_editor")) { editor->SetClass("active", !editing_strref); }
+    for (const auto id : {"object_locstring_strref", "object_locstring_text"}) {
+        if (auto* control = find_el(doc, id)) {
+            const bool remote_edit = external && ready && state.locstring_authoring.editable
+                && state.locstring_authoring.selection == selected_object_workbench_assignment(state)
+                && state.locstring_authoring_installed == state.locstring_authoring.request;
+            if (external ? !remote_edit : workspace.read_only) {
+                control->SetAttribute("disabled", true);
+                control->SetAttribute("title", state.locstring_diagnostic.empty() ? "Read-only inspection" : state.locstring_diagnostic);
+            } else {
+                control->RemoveAttribute("disabled");
+                if (std::string_view{id} == "object_locstring_strref") {
+                    control->SetAttribute("title", "Decimal strref (0 to 4294967294); clear to unset");
+                } else {
+                    control->RemoveAttribute("title");
+                }
+            }
+        }
+    }
     if (editing_strref) {
-        const auto strref = current->strref();
-        if (auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(
-                find_el(doc, "object_locstring_strref"))) {
-            const auto displayed = strref == UINT32_MAX
-                ? std::string{}
-                : std::to_string(strref);
+        const auto strref = !ready ? UINT32_MAX : external ? received->reference.value_or(UINT32_MAX)
+                                                           : current->strref();
+        if (auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(find_el(doc, "object_locstring_strref"))) {
+            const auto displayed = strref == UINT32_MAX ? std::string{} : std::to_string(strref);
             input->SetAttribute("data-row", row_value);
             input->SetAttribute("data-current", std::to_string(strref));
+            input->SetAttribute("data-publication", std::to_string(state.object_details_publication));
+            input->SetAttribute("data-field", std::to_string(selected ? selected->field : 0));
             input->SetAttribute("data-last-valid", displayed);
             input->SetValue(displayed);
         }
         if (auto* preview = find_el(doc, "object_locstring_resolved")) {
-            preview->SetInnerRML(locstring_strref_preview_markup(strref));
+            preview->SetInnerRML(!ready ? "" : external ? (received->resolved.empty() ? "No TLK text to preview." : escape_html(received->resolved))
+                                                        : locstring_strref_preview_markup(strref));
         }
     } else {
         const auto language = *state.locstring_language;
-        if (auto* gender = find_el(doc, "object_locstring_gender")) {
-            gender->SetClass("hidden", !Language::has_feminine(language));
-        }
+        if (auto* gender = find_el(doc, "object_locstring_gender")) { gender->SetClass("hidden", !Language::has_feminine(language)); }
         if (auto* toggle = find_el(doc, "object_locstring_gender_toggle")) {
             toggle->SetClass("active", state.locstring_feminine);
             toggle->SetInnerRML(state.locstring_feminine ? "Feminine" : "Masculine");
         }
-        state.locstring_text_before = current->get(language, state.locstring_feminine);
-        if (auto* text = rmlui_dynamic_cast<Rml::ElementFormControl*>(
-                find_el(doc, "object_locstring_text"))) {
+        state.locstring_text_before = !ready ? "" : external ? received->text
+                                                             : current->get(language, state.locstring_feminine);
+        if (auto* text = rmlui_dynamic_cast<Rml::ElementFormControl*>(find_el(doc, "object_locstring_text"))) {
             text->SetAttribute("data-row", row_value);
-            text->SetAttribute("data-runtime",
-                std::to_string(Language::to_runtime_id(language,
-                    state.locstring_feminine)));
+            text->SetAttribute("data-publication", std::to_string(state.object_details_publication));
+            text->SetAttribute("data-field", std::to_string(selected ? selected->field : 0));
+            text->SetAttribute("data-runtime", std::to_string(Language::to_runtime_id(language, state.locstring_feminine)));
+            text->SetAttribute("placeholder", external && ready && received->present ? "Empty authored text" : "No authored text for this language");
             text->SetValue(state.locstring_text_before);
         }
     }
@@ -1781,7 +2361,7 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
     } else {
         markup = nw::toolset::render_virtual_list(
             state.details_list,
-            ObjectDetailsListAdapter{snapshot});
+            ObjectDetailsListAdapter{snapshot, workspace.read_only, state.object_details_publication});
     }
 
     list->SetInnerRML(markup);
@@ -1796,8 +2376,48 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
     return true;
 }
 
+namespace {
+// One displayed section is a singleton. Hidden snapshots may retain their owned
+// rows, but entry always rebuilds them before display; no validity cache is needed.
+void rebuild_workbench_surface(ObjectWorkbenchViewState& state, ObjectHandle object)
+{
+    if (state.object_details.external) { return; }
+    switch (state.object_workbench_surface) {
+    case ObjectWorkbenchSurface::variables: {
+        if (state.object_variables.read_only) { break; }
+        const ScopedClientEditPhase trace{ClientEditPhase::variables};
+        snapshot_object_variables(object, state.object_variables);
+        if (state.object_variables.status == ObjectVariableSnapshotStatus::invalid_data) {
+            LOG_F(WARNING, "rollnw-client: %s", state.object_variables.diagnostic.c_str());
+        }
+        invalidate_object_variable_render(state);
+        break;
+    }
+    case ObjectWorkbenchSurface::classes:
+        if (!state.creature_view.creature_class_presentation.read_only) {
+            rebuild_creature_class_presentation(state.creature_view, object);
+        }
+        break;
+    case ObjectWorkbenchSurface::feats:
+        rebuild_active_creature_feats(state.creature_view, object);
+        break;
+    case ObjectWorkbenchSurface::spells:
+        rebuild_active_creature_spells(state.creature_view, object,
+            state.creature_view.creature_spells.selected_class,
+            state.creature_view.creature_spells.selected_metamagic);
+        break;
+    case ObjectWorkbenchSurface::inventory:
+        rebuild_active_creature_inventory(state.inventory_view, object);
+        break;
+    default:
+        break;
+    }
+}
+} // namespace
+
 void rebuild_object_workbench_snapshots(ObjectWorkbenchViewState& state, nw::ObjectHandle object)
 {
+    if (state.object_details.external) { return; }
     const ScopedClientEditPhase snapshot_trace{ClientEditPhase::snapshots};
     if (state.pending_sound_volume
         && (state.pending_sound_volume->object != object
@@ -1813,28 +2433,22 @@ void rebuild_object_workbench_snapshots(ObjectWorkbenchViewState& state, nw::Obj
     if (state.object_details.status == nw::toolset::ObjectDetailsStatus::invalid_data) {
         LOG_F(WARNING, "rollnw-client: %s", state.object_details.diagnostic.c_str());
     }
-    {
-        const ScopedClientEditPhase trace{ClientEditPhase::variables};
-        nw::toolset::snapshot_object_variables(object, state.object_variables);
-    }
-    if (state.object_variables.status
-        == nw::toolset::ObjectVariableSnapshotStatus::invalid_data) {
-        LOG_F(WARNING, "rollnw-client: %s",
-            state.object_variables.diagnostic.c_str());
-    }
     invalidate_details_render(state);
     state.locstring_panel_rendered = false;
-    invalidate_object_variable_render(state);
-    rebuild_creature_class_presentation(state.creature_view, object);
+    rebuild_workbench_surface(state, object);
 }
 
 void clear_object_workbench_snapshots(ObjectWorkbenchViewState& state)
 {
+    if (state.item_preview.external) { state.item_preview = {}; }
+    state.inventory_navigation.reset();
     state.inventory_item_parents.clear();
     state.inventory_item_area = ObjectHandle{};
     state.pending_sound_volume.reset();
     clear_object_details_combobox_state(state);
     state.object_details = {};
+    state.object_title.clear();
+    state.object_resource.clear();
     state.object_variables = {};
     configure_details_list(state);
     state.details_list.set_total_rows(0);
@@ -1842,6 +2456,10 @@ void clear_object_workbench_snapshots(ObjectWorkbenchViewState& state)
     state.details_rendered = false;
     state.locstring_panel_rendered = false;
     state.locstring_row.reset();
+    state.locstring_received.reset();
+    state.locstring_publication = 0;
+    state.locstring_diagnostic.clear();
+    state.locstring_choose_source = false;
     configure_object_variable_list(state);
     state.object_variable_list.set_total_rows(0);
     state.object_variable_list.set_scroll_top(0);
@@ -1864,6 +2482,33 @@ bool commit_object_details_sound_position(
         return false;
     }
     const auto& row = state.object_details.rows[row_index];
+    if (row.editor == ObjectDetailsEditorKind::integer_choice) {
+        if (!state.object_details.external || !state.object_details_choices
+            || state.object_details_choices_publication != state.object_details_publication) { return false; }
+        const auto& received = *state.object_details_choices;
+        if (received.selection != WorkbenchChoiceSelection{state.object_details.object, row.authored_choice_source, row.authored_choice_property}
+            || received.current != row.edit_value) { return false; }
+        const auto option = std::ranges::find(received.options, desired, &WorkbenchIntegerOption::key);
+        if (option == received.options.end() || !option->count
+            || option->first > received.rows.size() || option->count > received.rows.size() - option->first) { return false; }
+        if (desired == received.current) {
+            close_object_details_combobox(doc, state);
+            return true;
+        }
+        auto* authoring = backend.server_authoring();
+        if (!authoring || authoring->integer_edit || authoring->string_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit || authoring->spatial_edit || authoring->pending || !authoring->outgoing.empty()
+            || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled
+                && authoring->phase != BrowserAuthoringPhase::disconnected)) { return false; }
+        BrowserIntegerEdit edit;
+        const auto rows = std::span{received.rows}.subspan(option->first, option->count);
+        edit.rows.assign(rows.begin(), rows.end());
+        edit.publication = state.object_details_publication;
+        edit.choice = BrowserIntegerChoiceLease{received.selection.source, received.selection.property, received.current};
+        if (!current_workbench_integer_edits(edit, state.object_details, state.object_details_publication)) { return false; }
+        authoring->integer_edit = std::move(edit);
+        close_object_details_combobox(doc, state);
+        return true;
+    }
     if (row.editor != nw::toolset::ObjectDetailsEditorKind::sound_position
         || row.edit_value < 0 || row.edit_value > 2
         || desired < 0 || desired > 2) {
@@ -1944,14 +2589,16 @@ void append_placed_area_object_list_markup(std::string& content_markup,
     content_markup += "<div class=\"object_workbench_title\">Placed Objects</div>";
     content_markup += "<span class=\"area_object_list_count\">";
     content_markup += std::to_string(rows.size());
-    content_markup += "</span></div><div class=\"area_object_list\">";
+    content_markup += "</span></div><div id=\"area_object_list\" class=\"area_object_list\">";
     if (!area_available) {
         content_markup += "<div class=\"property_tree_empty\">Loading placed objects...</div>";
     } else if (rows.empty()) {
         content_markup += "<div class=\"property_tree_empty\">This area has no placed objects.</div>";
     } else {
-        for (const auto& row : rows) {
-            content_markup += "<button type=\"button\" class=\"area_object_row\" data-object=\"";
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            content_markup += "<button type=\"button\" id=\"area_object_row_" + std::to_string(i);
+            content_markup += "\" class=\"area_object_row\" data-object=\"";
             content_markup += std::to_string(row.object.to_ull());
             content_markup += "\"><span class=\"area_object_row_name\">";
             content_markup += escape_html(row.name);
@@ -1964,9 +2611,26 @@ void append_placed_area_object_list_markup(std::string& content_markup,
     content_markup += "</div></div>";
 }
 
-std::optional<PlacedAreaObjectClick> capture_placed_area_object_click(Rml::Element* hit)
+void sync_placed_area_object_names(Rml::ElementDocument* doc, std::span<const PlacedAreaObjectRow> rows, size_t first)
+{
+    auto* list = find_el(doc, "area_object_list");
+    if (!list || first > size_t(list->GetNumChildren()) || rows.size() > size_t(list->GetNumChildren()) - first) { return; }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        auto* row = list->GetChild(static_cast<int>(first + i));
+        if (!row || row->GetAttribute<Rml::String>("data-object", "") != std::to_string(rows[i].object.to_ull())) { continue; }
+        auto* name = row->GetChild(0);
+        if (!name || !name->IsClassSet("area_object_row_name")) { continue; }
+        const auto markup = escape_html(rows[i].name);
+        if (name->GetInnerRML() != markup) { name->SetInnerRML(markup); }
+    }
+}
+
+std::optional<PlacedAreaObjectClick> capture_placed_area_object_click(Rml::Element* hit, bool external)
 {
     if (auto* row = find_ancestor_with_class(hit, "area_object_row")) {
+        // Match Home cards: releasing a scrollbar drag over a row is not a click.
+        // Capture runs before forwarding mouse-up, while pressed ancestry is active.
+        if (!row->IsPseudoClassSet("active")) { return PlacedAreaObjectClick{}; }
         const auto value = row->GetAttribute<Rml::String>("data-object", "");
         uint64_t packed = 0;
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), packed);
@@ -1974,7 +2638,9 @@ std::optional<PlacedAreaObjectClick> capture_placed_area_object_click(Rml::Eleme
             return PlacedAreaObjectClick{};
         }
         const auto object = ObjectHandle::from_ull(packed);
-        if (!kernel::objects().valid(object)) { return PlacedAreaObjectClick{}; }
+        if (external ? object.type == ObjectType::invalid || object.id == object_invalid : !kernel::objects().valid(object)) {
+            return PlacedAreaObjectClick{};
+        }
         return PlacedAreaObjectClick{object, PlacedAreaObjectClickKind::select};
     }
     if (find_ancestor_with_class(hit, "area_object_list_back")) {
@@ -2006,12 +2672,11 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
     }
     const auto object_type = state.object_details.object.type;
     const bool project_module = object_type == nw::ObjectType::module
-        && !backend.current_project_dir().empty();
+        && (state.object_details.external || !backend.current_project_dir().empty());
     content_markup += "<div id=\"object_workbench\" class=\"object_workbench\">";
     if (area_tab && active_object_matches_tab(state, workspace)
         && state.object_details.object.type != nw::ObjectType::area) {
-        const std::string object_name = nw::toolset::live_object_display_name(
-            state.object_details.object);
+        const std::string object_name = workbench_object_title(state);
         content_markup += "<div class=\"object_workbench_header area_object_header\">";
         content_markup += "<button type=\"button\" "
                           "class=\"area_object_list_back panel_back_button\" "
@@ -2074,8 +2739,9 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
     if (state.object_workbench_surface == ObjectWorkbenchSurface::locstring) {
         content_markup += "<template src=\"object-locstring-editor\"></template>";
     } else if (state.object_workbench_surface == ObjectWorkbenchSurface::variables) {
-        content_markup += "<div class=\"object_variable_toolbar\"><button id=\"object_variable_add\" "
-                          "type=\"button\" title=\"Add integer variable\">Add Variable</button></div>"
+        content_markup += "<div class=\"object_variable_toolbar\"><button id=\"object_variable_add\" type=\"button\"";
+        if (workspace.read_only || state.object_variables.read_only) { content_markup += " disabled"; }
+        content_markup += " title=\"Add integer variable\">Add Variable</button></div>"
                           "<div class=\"object_variable_header\"><span class=\"object_variable_header_name\">Name</span>"
                           "<span class=\"object_variable_header_type\">Type</span>"
                           "<span class=\"object_variable_header_value\">Value</span>"
@@ -2176,17 +2842,20 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
                           "<div class=\"data_collection_rows store_inventory_rows managed_list_rows\" "
                           "tabindex=\"0\" "
                           "data-list-id=\"data.store.inventory\" "
+                          "data-scroll-selected=\"true\" "
                           "data-empty-text=\"This store has no inventory items.\"></div>"
                           "<div class=\"data_collection_action_bar\">";
-        if (object_workbench_target(state, workspace).area_tab) {
+        const auto target = object_workbench_target(state, workspace);
+        if (target.area_tab || (target.external && target.preview_tab)) {
             content_markup += "<button class=\"store_inventory_edit data_collection_action panel_edit_button\" "
-                              "type=\"button\" title=\"Edit selected item\">"
-                              "<span class=\"panel_edit_icon\"><span class=\"panel_edit_cap\"></span>"
+                              "type=\"button\" title=\"";
+            content_markup += workspace.read_only ? "Inspect selected item" : "Edit selected item";
+            content_markup += "\"><span class=\"panel_edit_icon\"><span class=\"panel_edit_cap\"></span>"
                               "<span class=\"panel_edit_body\"></span><span class=\"panel_edit_tip\"></span></span></button>";
         }
-        content_markup += "<button id=\"store_inventory_remove\" type=\"button\" "
-                          "class=\"data_collection_action remove\" title=\"Remove selected inventory item\" "
-                          "onclick=\"remove_selected_store_item()\">"
+        content_markup += "<button id=\"store_inventory_remove\" type=\"button\" class=\"data_collection_action remove\"";
+        content_markup += workspace.read_only ? " disabled title=\"Read-only inspection\"" : " title=\"Remove selected inventory item\"";
+        content_markup += " onclick=\"remove_selected_store_item()\">"
                           "<span class=\"data_collection_action_mark horizontal\"></span>"
                           "</button></div></div>";
     } else {
@@ -2218,35 +2887,238 @@ void clear_object_workbench_children(ObjectWorkbenchViewState& state)
 
 void activate_object_workbench(ObjectWorkbenchViewState& state, ObjectHandle object, std::string_view tab_id)
 {
-    state.inventory_item_parents.clear();
-    state.inventory_item_area = ObjectHandle{};
+    clear_object_workbench_snapshots(state);
+    clear_object_workbench_children(state);
     state.active_object_tab_id = tab_id;
     state.object_workbench_surface = default_object_workbench_surface();
-    clear_active_appearances(state.appearance_view);
-    clear_active_sound_catalog(state.appearance_view);
-    configure_details_list(state);
-    state.details_list.set_scroll_top(0);
     rebuild_object_workbench_snapshots(state, object);
-    if (object.type == ObjectType::creature) {
-        configure_creature_feat_list(state.creature_view);
-        state.creature_view.creature_feat_list.set_scroll_top(0);
-        rebuild_active_creature_feats(state.creature_view, object);
-        configure_creature_spell_list(state.creature_view);
-        state.creature_view.creature_spell_list.set_scroll_top(0);
-        rebuild_active_creature_spells(state.creature_view, object);
-        state.inventory_view.creature_inventory_page = 0;
-        state.inventory_view.creature_inventory_selection = -1;
-        rebuild_active_creature_inventory(state.inventory_view, object);
-    } else {
-        clear_active_creature_feats(state.creature_view);
-        clear_active_creature_spells(state.creature_view);
-        if (object_has_grid_inventory(object.type)) {
-            state.inventory_view.creature_inventory_page = 0;
-            state.inventory_view.creature_inventory_selection = -1;
-            rebuild_active_creature_inventory(state.inventory_view, object);
-        } else {
-            clear_active_creature_inventory(state.inventory_view);
+}
+
+std::optional<WorkbenchTextSelection> selected_object_workbench_text(const ObjectWorkbenchViewState& state)
+{
+    if (!state.object_details.external || state.object_details.status != ObjectDetailsStatus::ready
+        || !state.object_details_publication || state.object_workbench_surface != ObjectWorkbenchSurface::locstring
+        || !state.locstring_row || *state.locstring_row >= state.object_details.rows.size()) { return std::nullopt; }
+    const auto& row = state.object_details.rows[*state.locstring_row];
+    const auto language = state.locstring_language.value_or(state.toolset_language);
+    if (row.kind != ObjectDetailsRowKind::value || row.editor != ObjectDetailsEditorKind::locstring
+        || row.authored_field <= 0 || Language::to_string(language).empty()) { return std::nullopt; }
+    return WorkbenchTextSelection{state.object_details.object, row.authored_field, language, state.locstring_feminine};
+}
+
+std::optional<BrowserTextSelection> selected_object_workbench_assignment(const ObjectWorkbenchViewState& state)
+{
+    const auto selected = selected_object_workbench_text(state);
+    if (!selected) { return std::nullopt; }
+    const auto& row = state.object_details.rows[*state.locstring_row];
+    const auto name = state.object_details.text_view(row.authored_assignment);
+    if (name.empty()) { return std::nullopt; }
+    return BrowserTextSelection{selected->owner, std::string{name},
+        state.locstring_language ? Language::to_runtime_id(*state.locstring_language, state.locstring_feminine) : UINT32_MAX,
+        state.object_details_publication};
+}
+
+bool restore_object_workbench_assignment(ObjectWorkbenchViewState& state, const BrowserTextSelection& selection)
+{
+    if (!state.object_details.external || state.object_details.status != ObjectDetailsStatus::ready
+        || !state.object_details_publication || state.object_details.object != selection.owner
+        || selection.field.empty()) { return false; }
+    const auto [language, feminine] = Language::to_base_id(selection.translation);
+    if (selection.translation != UINT32_MAX && Language::to_string(language).empty()) { return false; }
+    for (size_t i = 0; i < state.object_details.rows.size(); ++i) {
+        const auto& row = state.object_details.rows[i];
+        if (row.kind != ObjectDetailsRowKind::value || row.editor != ObjectDetailsEditorKind::locstring
+            || row.authored_field <= 0 || state.object_details.text_view(row.authored_assignment) != selection.field) { continue; }
+        state.locstring_row = static_cast<uint32_t>(i);
+        state.locstring_language = selection.translation == UINT32_MAX ? std::nullopt : std::optional{language};
+        state.locstring_feminine = selection.translation != UINT32_MAX && feminine;
+        state.locstring_received.reset();
+        state.locstring_publication = 0;
+        state.locstring_authoring = {};
+        state.locstring_authoring_installed = 0;
+        state.locstring_text_before.clear();
+        state.locstring_diagnostic.clear();
+        state.locstring_choose_source = false;
+        state.object_workbench_surface = ObjectWorkbenchSurface::locstring;
+        state.locstring_panel_rendered = false;
+        return true;
+    }
+    return false;
+}
+
+void advance_object_workbench_authoring(ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
+    BrowserAuthoring& authoring, uint64_t now)
+{
+    const auto selected = active_object_details_matches_tab(state, workspace)
+        ? selected_object_workbench_assignment(state)
+        : std::nullopt;
+    const bool was_editable = state.locstring_authoring.editable;
+    const bool selection_changed = selected != state.locstring_authoring.selection;
+    const auto previous_request = state.locstring_authoring.request;
+    std::string error;
+    if (!advance_browser_text_editor(authoring, selected, state.locstring_authoring, now, error)) {
+        state.locstring_diagnostic = error;
+    }
+    if (was_editable != state.locstring_authoring.editable || previous_request != state.locstring_authoring.request) {
+        state.locstring_panel_rendered = false;
+    }
+    if (selection_changed || previous_request != state.locstring_authoring.request) { state.locstring_authoring_installed = 0; }
+    if (selected && authoring.phase != BrowserAuthoringPhase::disabled) {
+        std::string_view diagnostic = error.empty() ? std::string_view{authoring.diagnostic} : std::string_view{error};
+        if (authoring.pending && authoring.phase != BrowserAuthoringPhase::failed) {
+            diagnostic = "Waiting for server confirmation...";
+        } else if (authoring.outcome && authoring.outcome->outcome.status == server::WorkspaceOutcomeStatus::rejected) {
+            // Recapture clears the session's transient diagnostic, not the
+            // retained receipt. Keep rejection visible until the next attempt.
+            diagnostic = authoring.outcome->outcome.diagnostic;
+            if (diagnostic.empty()) { diagnostic = "The server rejected the last edit"; }
+        } else if (authoring.outcome && authoring.outcome->outcome.status == server::WorkspaceOutcomeStatus::not_committed) {
+            diagnostic = authoring.outcome->outcome.diagnostic;
+            if (diagnostic.empty()) { diagnostic = "The last edit was not committed; review current values before retrying"; }
         }
+        if (state.locstring_diagnostic != diagnostic) {
+            state.locstring_diagnostic = diagnostic;
+            state.locstring_panel_rendered = false;
+        }
+    }
+    // Install captured values once; never overwrite a user's in-progress draft
+    // every frame. Selecting another publication always acquired a new request.
+    if (!state.locstring_authoring.editable || state.locstring_authoring_installed == state.locstring_authoring.request
+        || !state.locstring_received || state.locstring_received->selection != selected_object_workbench_text(state)
+        || state.locstring_publication != state.object_details_publication) { return; }
+    const auto& captured = authoring.captured->assignments;
+    auto& value = *state.locstring_received;
+    if (selected->translation == UINT32_MAX) {
+        const auto reference = captured.strrefs[0].expected;
+        if (value.reference.value_or(UINT32_MAX) != reference) { value.resolved.clear(); }
+        value.reference = reference == UINT32_MAX ? std::nullopt : std::optional{reference};
+    } else {
+        value.text = captured.localized[0].expected;
+        value.present = captured.localized[0].expected_present;
+    }
+    state.locstring_authoring_installed = state.locstring_authoring.request;
+    state.locstring_panel_rendered = false;
+}
+
+bool publish_object_workbench_inspections(std::span<const ObjectInspection> input,
+    std::string_view title, ObjectWorkbenchViewState& output, const WorkspaceState& workspace, std::string& error)
+{
+    ERRARE("[client/workbench] publish inspection count {}", input.size());
+    error.clear();
+    try {
+        require_with_context(input.size() <= 1, "Only one displayed workbench inspection is supported");
+        if (input.empty()) {
+            if (output.object_details.external) {
+                clear_object_workbench_snapshots(output);
+                clear_object_workbench_children(output);
+                output.active_object_tab_id.clear();
+            }
+            return true;
+        }
+        require_with_context(input[0].selection.surface == ObjectInspectionSurface::details,
+            "External workbench requires the Details inspection");
+        ObjectDetailsSnapshot next;
+        if (!build_inspection_details(input, {&next, 1}, error)) { return false; }
+        return publish_object_workbench_details(std::move(next), title, output, workspace, error);
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool retire_object_workbench_details(ObjectWorkbenchViewState& output, std::string& error)
+{
+    ERRARE("[client/workbench] retire Details owner {} publication {}",
+        output.object_details.object.to_ull(), output.object_details_publication);
+    error.clear();
+    try {
+        require_with_context(output.object_details.external && output.object_details.status == ObjectDetailsStatus::ready,
+            "Details retirement requires a ready external snapshot");
+        require_with_context(output.object_details_publication && output.object_details_publication != UINT64_MAX,
+            "Details retirement requires an available publication counter");
+        for (auto& row : output.object_details.rows) {
+            row.editor = ObjectDetailsEditorKind::read_only;
+            row.authored_field = 0;
+            row.authored_assignment = {};
+            row.authored_schema = row.authored_member = 0;
+            row.authored_choice_source = 0;
+            row.authored_choice_property = 0;
+        }
+        ++output.object_details_publication;
+        clear_object_details_combobox_state(output);
+        output.locstring_received.reset();
+        output.locstring_publication = 0;
+        output.locstring_diagnostic.clear();
+        output.locstring_choose_source = false;
+        output.locstring_row.reset();
+        if (output.object_workbench_surface == ObjectWorkbenchSurface::locstring) { output.object_workbench_surface = ObjectWorkbenchSurface::details; }
+        invalidate_details_render(output);
+        output.locstring_panel_rendered = false;
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool publish_object_workbench_details(ObjectDetailsSnapshot next,
+    std::string_view title, ObjectWorkbenchViewState& output, const WorkspaceState& workspace, std::string& error)
+{
+    const auto* tab = workspace.active_tab();
+    ERRARE("[client/workbench] publish Details owner {} title bytes {} active tab '{}'",
+        next.object.to_ull(), title.size(), tab ? std::string_view{tab->id} : std::string_view{});
+    error.clear();
+    try {
+        require_with_context(next.external && next.status == ObjectDetailsStatus::ready,
+            "Details publication requires a validated external snapshot");
+        require_with_context(workspace.read_only && active_tab_has_object_workbench(tab) && !tab->id.empty(),
+            "External workbench requires an active read-only workbench tab");
+        require_with_context(title.size() <= object_inspection_text_limit && title.find('\0') == title.npos,
+            "Invalid external workbench title size or NUL");
+        require_with_context(output.object_details_publication != UINT64_MAX, "External workbench publication counter exhausted");
+        std::string next_title{title}, next_tab{tab->id}, next_resource{tab->detail};
+        (void)nlohmann::json(next_title).dump(); // Existing strict UTF-8 validation.
+        const bool same_owner = output.object_details.external && output.object_details.object == next.object
+            && output.active_object_tab_id == next_tab && output.object_resource == next_resource;
+        if (!same_owner) {
+            clear_object_workbench_snapshots(output);
+            clear_object_workbench_children(output);
+            // Empty child states cannot fall back to a colliding native owner
+            // while their independently admitted server data is still pending.
+            output.object_variables.object = next.object;
+            output.object_variables.read_only = true;
+            auto& creature = output.creature_view;
+            creature.creature_class_presentation.object = next.object;
+            creature.creature_class_presentation.read_only = true;
+            creature.creature_feats.object = next.object;
+            creature.creature_feats.read_only = true;
+            creature.creature_spells.object = next.object;
+            creature.creature_spells.read_only = true;
+            output.inventory_view.creature_inventory.object = next.object;
+            output.inventory_view.creature_inventory.read_only = true;
+            output.appearance_view.appearance_object = next.object;
+            output.appearance_view.external = true;
+        }
+        // A row index is meaningful only within its Details publication,
+        // including while its choice request is still loading.
+        clear_object_details_combobox_state(output);
+        output.locstring_received.reset();
+        output.locstring_publication = 0;
+        output.locstring_diagnostic.clear();
+        output.locstring_choose_source = false;
+        output.locstring_row.reset();
+        if (output.object_workbench_surface == ObjectWorkbenchSurface::locstring) { output.object_workbench_surface = ObjectWorkbenchSurface::details; }
+        output.object_details = std::move(next);
+        output.object_title = std::move(next_title);
+        output.object_resource = std::move(next_resource);
+        output.active_object_tab_id = std::move(next_tab);
+        ++output.object_details_publication;
+        invalidate_details_render(output);
+        output.locstring_panel_rendered = false;
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
     }
 }
 
@@ -2299,6 +3171,7 @@ void restore_inventory_item_parent(ObjectWorkbenchViewState& state, size_t index
     state.inventory_item_parents = std::move(parents);
     state.inventory_item_area = state.inventory_item_parents.empty() ? ObjectHandle{} : area;
     state.object_workbench_surface = parent.surface;
+    rebuild_workbench_surface(state, parent.object);
     const auto& inventory = state.inventory_view.creature_inventory;
     state.inventory_view.creature_inventory_page = parent.page >= 0 && parent.page < inventory.page_count ? parent.page : 0;
     // Returning after undo/removal must not select a different row at an old index.
@@ -2331,19 +3204,10 @@ bool reconcile_inventory_item_navigation(ObjectWorkbenchViewState& state, const 
 
 bool refresh_object_workbench_snapshots(ObjectWorkbenchViewState& state, ObjectHandle object)
 {
-    if (object != state.object_details.object || state.object_details.status != ObjectDetailsStatus::ready) {
+    if (state.object_details.external || object != state.object_details.object || state.object_details.status != ObjectDetailsStatus::ready) {
         return false;
     }
     rebuild_object_workbench_snapshots(state, object);
-    if (object.type == ObjectType::creature) {
-        const auto selected_class = state.creature_view.creature_spells.selected_class;
-        const auto selected_metamagic = state.creature_view.creature_spells.selected_metamagic;
-        rebuild_active_creature_feats(state.creature_view, object);
-        rebuild_active_creature_spells(state.creature_view, object, selected_class, selected_metamagic);
-        rebuild_active_creature_inventory(state.inventory_view, object);
-    } else if (object_has_grid_inventory(object.type)) {
-        rebuild_active_creature_inventory(state.inventory_view, object);
-    }
     return true;
 }
 std::optional<ObjectWorkbenchCommandClick> capture_object_workbench_command_click(
@@ -2352,6 +3216,9 @@ std::optional<ObjectWorkbenchCommandClick> capture_object_workbench_command_clic
 {
     ObjectWorkbenchCommandClick click;
     const auto finish = [&] {
+        if (state.object_details.external && !(click.kind == ObjectWorkbenchCommandKind::encounter_spawn_single && click.list_publication)
+            && !((click.kind == ObjectWorkbenchCommandKind::variable_remove || click.kind == ObjectWorkbenchCommandKind::variable_add || click.kind == ObjectWorkbenchCommandKind::variable_type) && click.variables_publication)
+            && (!click.authored_schema || !click.authored_member || (click.kind != ObjectWorkbenchCommandKind::boolean && click.kind != ObjectWorkbenchCommandKind::integer_step && click.kind != ObjectWorkbenchCommandKind::door_state))) { click.kind = ObjectWorkbenchCommandKind::none; }
         if (click.kind != ObjectWorkbenchCommandKind::none) {
             click.object = state.object_details.object;
             click.module_generation = module_generation;
@@ -2374,25 +3241,47 @@ std::optional<ObjectWorkbenchCommandClick> capture_object_workbench_command_clic
         const auto current = parse_decimal_int32(checkbox->GetAttribute<Rml::String>("data-current", ""));
         if (current && (*current == 0 || *current == 1)) {
             click.kind = ObjectWorkbenchCommandKind::encounter_spawn_single;
+            if (state.object_details.external) {
+                click.list_generation = ui_v1_host().generation();
+                click.list_publication = ui_v1_host().publication("data.encounter.spawns");
+                if (row->GetAttribute<Rml::String>("data-list-generation", "") != std::to_string(click.list_generation)
+                    || row->GetAttribute<Rml::String>("data-list-publication", "") != std::to_string(click.list_publication)) { return std::nullopt; }
+            }
             args({row->GetAttribute<Rml::String>("data-key", ""),
                 row->GetAttribute<Rml::String>("data-index", ""),
                 std::to_string(*current), std::to_string(1 - *current)});
         }
         return finish();
     }
-    bool add = false;
+    Rml::Element* add = nullptr;
     for (auto* cursor = hit; cursor; cursor = cursor->GetParentNode()) {
         if (cursor->GetId() == "object_variable_add") {
-            add = true;
+            add = cursor;
             break;
         }
     }
     if (add) {
+        if (state.object_details.external) {
+            if (!workspace.read_only || !active_object_variables_match_tab(state, workspace)
+                || !state.object_variables_publication
+                || add->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_variables_publication)) { return std::nullopt; }
+            click.variables_publication = state.object_variables_publication;
+        } else if (workspace.read_only || state.object_variables.read_only) {
+            return std::nullopt;
+        }
         click.kind = ObjectWorkbenchCommandKind::variable_add;
         click.release_phase = ClientRmlForwardPhase::before_native;
         return finish();
     }
     if (auto* remove = find_ancestor_with_class(hit, "object_variable_remove")) {
+        if (state.object_details.external) {
+            if (!workspace.read_only || !active_object_variables_match_tab(state, workspace)
+                || !state.object_variables_publication
+                || remove->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_variables_publication)) { return std::nullopt; }
+            click.variables_publication = state.object_variables_publication;
+        } else if (workspace.read_only || state.object_variables.read_only) {
+            return std::nullopt;
+        }
         click.kind = ObjectWorkbenchCommandKind::variable_remove;
         click.release_phase = ClientRmlForwardPhase::before_native;
         args({remove->GetAttribute<Rml::String>("data-name", ""),
@@ -2400,6 +3289,14 @@ std::optional<ObjectWorkbenchCommandClick> capture_object_workbench_command_clic
         return finish();
     }
     if (auto* type = find_ancestor_with_class(hit, "object_variable_type")) {
+        if (state.object_details.external) {
+            if (!workspace.read_only || !active_object_variables_match_tab(state, workspace)
+                || !state.object_variables_publication
+                || type->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_variables_publication)) { return std::nullopt; }
+            click.variables_publication = state.object_variables_publication;
+        } else if (workspace.read_only || state.object_variables.read_only) {
+            return std::nullopt;
+        }
         click.release_phase = ClientRmlForwardPhase::before_native;
         const auto current_text = type->GetAttribute<Rml::String>("data-type", "");
         const auto current = parse_decimal_int32(current_text);
@@ -2451,6 +3348,12 @@ std::optional<ObjectWorkbenchCommandClick> capture_object_workbench_command_clic
     } else {
         if (*current < 0 || *current > 2 || row.editor != ObjectDetailsEditorKind::door_state) { return finish(); }
         desired = (*current + 1) % 3;
+    }
+    if (state.object_details.external) {
+        if (control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return finish(); }
+        click.details_publication = state.object_details_publication;
+        click.authored_schema = row.authored_schema;
+        click.authored_member = row.authored_member;
     }
     click.kind = kind;
     click.property = ObjectWorkbenchCommandRow{
@@ -2506,6 +3409,12 @@ bool apply_object_workbench_surface_click(ObjectWorkbenchSurfaceClick& click,
     (void)close_active_smalls_selector(document);
     close_appearance_selector(state.appearance_view);
     close_sound_resource_selector(state.appearance_view);
+    if (click.surface == ObjectWorkbenchSurface::locstring && (click.details_publication || state.object_details.external)) {
+        if (!state.object_details.external || click.owner != state.object_details.object
+            || click.details_publication != state.object_details_publication || !click.row
+            || *click.row >= state.object_details.rows.size() || click.authored_field <= 0
+            || state.object_details.rows[*click.row].authored_field != click.authored_field) { return false; }
+    }
     const auto type = state.object_details.object.type;
     bool allowed = false;
     if (click.surface) {
@@ -2555,19 +3464,24 @@ bool apply_object_workbench_surface_click(ObjectWorkbenchSurfaceClick& click,
     if (allowed) {
         if (*click.surface == ObjectWorkbenchSurface::locstring) {
             const auto& row = state.object_details.rows[*click.row];
-            const auto current = read_object_locstring(kernel::runtime(),
-                {state.object_details.object, row.locstring_storage,
-                    row.propset_type, row.field_index});
-            if (!current) { return false; }
+            if (state.object_details.external) {
+                state.locstring_language = state.toolset_language;
+                state.locstring_choose_source = true;
+                state.locstring_received.reset();
+                state.locstring_diagnostic = "Loading text...";
+            } else {
+                const auto current = read_object_locstring(kernel::runtime(),
+                    {state.object_details.object, row.locstring_storage, row.propset_type, row.field_index});
+                if (!current) { return false; }
+                state.locstring_language = current->strref() != UINT32_MAX ? std::nullopt : std::optional<LanguageID>{state.toolset_language};
+            }
             state.locstring_row = click.row;
-            state.locstring_language = current->strref() != UINT32_MAX
-                ? std::nullopt
-                : std::optional<LanguageID>{state.toolset_language};
             state.locstring_feminine = false;
         }
         state.object_workbench_surface = *click.surface;
         state.locstring_panel_rendered = false;
-        if (*click.surface == ObjectWorkbenchSurface::appearance && appearance_catalog_kind(type)) {
+        rebuild_workbench_surface(state, state.object_details.object);
+        if (!state.object_details.external && *click.surface == ObjectWorkbenchSurface::appearance && appearance_catalog_kind(type)) {
             rebuild_active_appearances(state.appearance_view, backend.module_generation(), state.object_details.object);
         }
     }
@@ -2596,6 +3510,29 @@ bool current_command_property_matches(ObjectHandle object, const ObjectWorkbench
 }
 } // namespace
 
+CommandResult submit_workbench_class_commands(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state,
+    WorkspaceState& workspace, ToolsetBackend& backend, ShellController& shell,
+    const CommandInvocation& invocation, CommandContext& context)
+{
+    if (invocation.command_id != "object.creature.add_class") {
+        return submit_creature_class_level_commands(state.creature_view, object_workbench_target(state, workspace),
+            workspace, backend, shell, invocation, context);
+    }
+    const auto reject = [] { return CommandResult{CommandStatus::rejected, "Load Classes with an available slot and finish any pending edit; usage: object.creature.add_class", CommandOutputChannel::warn}; };
+    const auto& classes = state.creature_view.creature_class_presentation;
+    auto* authoring = backend.server_authoring();
+    if (!doc || !invocation.args.empty() || !classes.read_only || !state.object_details.external
+        || classes.available_slots.empty() || !authoring || authoring->phase != BrowserAuthoringPhase::ready
+        || authoring->pending || !authoring->outgoing.empty() || authoring->integer_edit || authoring->array_edit
+        || authoring->string_edit || authoring->spatial_edit || authoring->variable_edit || authoring->tile_edit
+        || authoring->placement_edit || authoring->member_edit) { return reject(); }
+    auto* field = doc->GetElementById("creature_class_field_" + std::to_string(classes.available_slots.front().slot));
+    if (!field) { return reject(); }
+    auto click = capture_object_workbench_combo_click(field, state, workspace, backend.module_generation(), kernel::resman().generation());
+    if (!click || apply_object_workbench_combo_click(*click, doc, state, workspace, backend, shell, context) != ObjectWorkbenchComboEffect::class_opened) { return reject(); }
+    return {CommandStatus::success, "Choose a class from the open Classes menu", CommandOutputChannel::info};
+}
+
 std::optional<ObjectWorkbenchComboClick> capture_object_workbench_combo_click(Rml::Element* hit,
     const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
     uint64_t module_generation, uint64_t resource_generation)
@@ -2622,7 +3559,13 @@ std::optional<ObjectWorkbenchComboClick> capture_object_workbench_combo_click(Rm
     if (!control) { return std::nullopt; }
     ObjectWorkbenchComboClick click;
     const auto target = object_workbench_target(state, workspace);
-    if (!active_object_matches_tab(state, workspace) || !workspace.active_tab() || !kernel::objects().valid(target.object)) { return click; }
+    if (!active_object_matches_tab(state, workspace) || !workspace.active_tab()) { return click; }
+    const bool remote_spell = !class_combo && !details_combo && state.creature_view.creature_spells.read_only;
+    const bool remote_class = class_combo && state.creature_view.creature_class_presentation.read_only && state.object_details.external;
+    const bool remote_text = details_combo && state.object_details.external && selected_object_workbench_text(state)
+        && current_text_control(option ? combo_ancestor_with_id(control, "object_details_combobox_popup") : control, state);
+    const bool remote_choice = details_combo && current_choice_control(option ? combo_ancestor_with_id(control, "object_details_combobox_popup") : control, state, option);
+    if (!remote_spell && !remote_text && !remote_choice && !remote_class && (state.object_details.external || !kernel::objects().valid(target.object))) { return click; }
     if (option) {
         const auto value = parse_decimal_int32(control->GetAttribute<Rml::String>("data-key", ""));
         if (!value) { return click; }
@@ -2633,14 +3576,26 @@ std::optional<ObjectWorkbenchComboClick> capture_object_workbench_combo_click(Rm
             || !active_creature_class_presentation_matches_tab(state.creature_view, target)) { return click; }
         if (option) {
             if (!current_creature_class_choice(state, workspace)) { return click; }
+            if (remote_class) {
+                const auto* popup = combo_ancestor_with_id(control, "creature_class_options");
+                if (!popup || popup->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.creature_view.creature_class_publication)) { return click; }
+            }
             click.class_choice = state.creature_class_choice;
         } else {
             const auto slot = parse_decimal_int32(control->GetAttribute<Rml::String>("data-slot", ""));
-            if (!slot || *slot < 0 || *slot >= 8) { return click; }
-            const auto current = editable_creature_class_slots(kernel::runtime(), target.object);
-            if (current.size() != 16 || current[2 * *slot] < 0 || current[2 * *slot + 1] <= 0) { return click; }
-            click.class_choice = CreatureClassChoice{target.object, module_generation,
-                object_mutation_state().epoch, workspace.active_tab_id(), *slot, current[2 * *slot], current[2 * *slot + 1]};
+            if (!slot || *slot < 0) { return click; }
+            if (remote_class) {
+                const auto* row = find_creature_class_row(state.creature_view.creature_class_presentation, *slot);
+                if (!row || !row->choice_source || row->choice_property <= 0) { return click; }
+                click.class_choice = CreatureClassChoice{target.object, module_generation,
+                    object_mutation_state().epoch, workspace.active_tab_id(), *slot, row->class_id, row->level, state.creature_view.creature_class_publication};
+            } else {
+                if (*slot >= 8) { return click; }
+                const auto current = editable_creature_class_slots(kernel::runtime(), target.object);
+                if (current.size() != 16 || current[2 * *slot] < 0 || current[2 * *slot + 1] <= 0) { return click; }
+                click.class_choice = CreatureClassChoice{target.object, module_generation,
+                    object_mutation_state().epoch, workspace.active_tab_id(), *slot, current[2 * *slot], current[2 * *slot + 1]};
+            }
             click.field_id = control->GetId();
         }
         click.source_row = state.object_details_combobox_row;
@@ -2666,13 +3621,22 @@ std::optional<ObjectWorkbenchComboClick> capture_object_workbench_combo_click(Rm
             && state.object_workbench_surface == ObjectWorkbenchSurface::locstring
             && state.locstring_row && *state.locstring_row == *row_index
             && (!option || locstring_source_language(click.value, source_language));
-        if (row.kind != ObjectDetailsRowKind::value || (!sound && !locstring)) { return click; }
+        if (row.kind != ObjectDetailsRowKind::value || (!sound && !locstring && !remote_choice)) { return click; }
+        if (remote_choice) {
+            click.choice_source = row.authored_choice_source;
+            click.choice_property = row.authored_choice_property;
+        }
+        if (remote_text || remote_choice) {
+            click.details_publication = state.object_details_publication;
+            click.authored_field = row.authored_field;
+            click.service_generation = kernel::services().generation();
+        }
         click.property = ObjectWorkbenchCommandRow{.propset_type = row.propset_type, .field_index = row.field_index, .element_index = row.element_index, .row = *row_index, .current = row.edit_value, .editor = row.editor};
         click.source_row = state.object_details_combobox_row;
         click.source_selection = state.object_details_combobox.selected_key();
         click.active = state.object_details_combobox.is_active();
         click.popup_visible = state.object_details_combobox.popup_visible();
-        click.kind = sound
+        click.kind = (sound || remote_choice)
             ? (option ? ObjectWorkbenchComboKind::sound_select : ObjectWorkbenchComboKind::sound_open)
             : (option ? ObjectWorkbenchComboKind::locstring_source_select
                       : ObjectWorkbenchComboKind::locstring_source_open);
@@ -2693,6 +3657,10 @@ std::optional<ObjectWorkbenchComboClick> capture_object_workbench_combo_click(Rm
         click.active = creature.creature_spell_combobox.is_active();
         click.popup_visible = creature.creature_spell_combobox.popup_visible();
         click.kind = option ? ObjectWorkbenchComboKind::spell_select : ObjectWorkbenchComboKind::spell_open;
+        click.spell_generation = creature.creature_spell_generation;
+        click.spell_read_only = creature.creature_spells.read_only;
+        click.pending_spell_selection = creature.creature_spell_selection;
+        click.service_generation = kernel::services().generation();
     }
     click.object = target.object;
     click.surface = target.surface;
@@ -2709,18 +3677,48 @@ ObjectWorkbenchComboEffect apply_object_workbench_combo_click(ObjectWorkbenchCom
 {
     const auto kind = std::exchange(click.kind, ObjectWorkbenchComboKind::none);
     const auto target = object_workbench_target(state, workspace);
+    const bool spell = kind == ObjectWorkbenchComboKind::spell_open || kind == ObjectWorkbenchComboKind::spell_select;
+    const bool remote_spell = spell && click.spell_read_only;
+    const bool remote_class = click.class_choice && click.class_choice->publication && state.object_details.external
+        && state.creature_view.creature_class_presentation.read_only
+        && (kind == ObjectWorkbenchComboKind::class_open || kind == ObjectWorkbenchComboKind::class_select);
+    const bool remote_text = click.details_publication && (kind == ObjectWorkbenchComboKind::locstring_source_open || kind == ObjectWorkbenchComboKind::locstring_source_select);
+    const bool remote_choice = click.details_publication && click.choice_source
+        && (kind == ObjectWorkbenchComboKind::sound_open || kind == ObjectWorkbenchComboKind::sound_select);
     if (kind == ObjectWorkbenchComboKind::none || kind > ObjectWorkbenchComboKind::spell_select
         || click.surface > ObjectWorkbenchSurface::store_inventory
         || click.field > CreatureSpellFilterField::metamagic || click.source_field > CreatureSpellFilterField::metamagic
         || !active_object_matches_tab(state, workspace) || target.object != click.object || target.surface != click.surface
         || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id || context.workspace != &workspace
-        || smalls_rmlui_host().active_object() != click.object || !kernel::objects().valid(click.object)
-        || backend.module_generation() != click.module_generation || kernel::resman().generation() != click.resource_generation
-        || ((kind != ObjectWorkbenchComboKind::locstring_source_open
-                && kind != ObjectWorkbenchComboKind::locstring_source_select)
-            && object_mutation_state().epoch != click.mutation_epoch)) { return ObjectWorkbenchComboEffect::none; }
+        || backend.module_generation() != click.module_generation || kernel::resman().generation() != click.resource_generation) { return ObjectWorkbenchComboEffect::none; }
+    if (remote_text) {
+        const auto selected = selected_object_workbench_text(state);
+        if (!workspace.read_only || !selected || selected->field != click.authored_field
+            || state.object_details_publication != click.details_publication || !click.property
+            || state.locstring_row != click.property->row || kernel::services().generation() != click.service_generation) { return ObjectWorkbenchComboEffect::none; }
+    }
+    if (remote_choice) {
+        if (!workspace.read_only || !state.object_details.external || !click.property
+            || state.object_details_publication != click.details_publication
+            || !active_object_details_matches_tab(state, workspace) || click.property->row >= state.object_details.rows.size()
+            || kernel::services().generation() != click.service_generation) { return ObjectWorkbenchComboEffect::none; }
+        const auto& row = state.object_details.rows[click.property->row];
+        if (row.editor != ObjectDetailsEditorKind::integer_choice || row.authored_choice_source != click.choice_source
+            || row.authored_choice_property != click.choice_property || row.edit_value != click.property->current) { return ObjectWorkbenchComboEffect::none; }
+    }
+    if (!remote_spell && !remote_text && !remote_choice && !remote_class) {
+        if (state.object_details.external || smalls_rmlui_host().active_object() != click.object || !kernel::objects().valid(click.object)) { return ObjectWorkbenchComboEffect::none; }
+        if (kind != ObjectWorkbenchComboKind::locstring_source_open && kind != ObjectWorkbenchComboKind::locstring_source_select
+            && object_mutation_state().epoch != click.mutation_epoch) { return ObjectWorkbenchComboEffect::none; }
+    }
+    if (spell) {
+        const auto& creature = state.creature_view;
+        if (creature.creature_spell_generation != click.spell_generation || creature.creature_spells.read_only != click.spell_read_only
+            || creature.creature_spell_selection != click.pending_spell_selection
+            || kernel::services().generation() != click.service_generation) { return ObjectWorkbenchComboEffect::none; }
+    }
     if (kind == ObjectWorkbenchComboKind::class_open || kind == ObjectWorkbenchComboKind::class_select) {
-        if (!click.class_choice || state.object_details_combobox_row != click.source_row
+        if (!click.class_choice || (remote_class && click.class_choice->publication != state.creature_view.creature_class_publication) || state.object_details_combobox_row != click.source_row
             || state.object_details_combobox.is_active() != click.active
             || state.object_details_combobox.popup_visible() != click.popup_visible
             || state.object_details_combobox.selected_key() != click.source_selection) { return ObjectWorkbenchComboEffect::none; }
@@ -2735,11 +3733,11 @@ ObjectWorkbenchComboEffect apply_object_workbench_combo_click(ObjectWorkbenchCom
             : ObjectWorkbenchComboEffect::none;
     }
     if (kind == ObjectWorkbenchComboKind::sound_open || kind == ObjectWorkbenchComboKind::sound_select) {
-        if (!click.property || click.property->editor != ObjectDetailsEditorKind::sound_position
+        if (!click.property || (!remote_choice && click.property->editor != ObjectDetailsEditorKind::sound_position)
             || state.object_details_combobox_row != click.source_row || state.object_details_combobox.is_active() != click.active
             || state.object_details_combobox.popup_visible() != click.popup_visible
             || state.object_details_combobox.selected_key() != click.source_selection
-            || !current_command_property_matches(click.object, *click.property)) { return ObjectWorkbenchComboEffect::none; }
+            || (!remote_choice && !current_command_property_matches(click.object, *click.property))) { return ObjectWorkbenchComboEffect::none; }
         if (kind == ObjectWorkbenchComboKind::sound_open) {
             return open_object_details_sound_position_combobox(doc, state, workspace, click.property->row)
                 ? ObjectWorkbenchComboEffect::sound_opened
@@ -2756,7 +3754,7 @@ ObjectWorkbenchComboEffect apply_object_workbench_combo_click(ObjectWorkbenchCom
             || state.object_details_combobox.is_active() != click.active
             || state.object_details_combobox.popup_visible() != click.popup_visible
             || state.object_details_combobox.selected_key() != click.source_selection
-            || !current_command_property_matches(click.object, *click.property)) {
+            || (!remote_text && !current_command_property_matches(click.object, *click.property))) {
             return ObjectWorkbenchComboEffect::none;
         }
         if (kind == ObjectWorkbenchComboKind::locstring_source_open) {
@@ -2820,6 +3818,46 @@ bool execute_object_workbench_command_click(ObjectWorkbenchCommandClick& click,
     const auto phase = kind <= ObjectWorkbenchCommandKind::integer_step
         ? ClientRmlForwardPhase::before_native
         : ClientRmlForwardPhase::after_native;
+    if (state.object_details.external && (kind == ObjectWorkbenchCommandKind::variable_remove || kind == ObjectWorkbenchCommandKind::variable_add || kind == ObjectWorkbenchCommandKind::variable_type)) {
+        if (!workspace.read_only || !active_object_variables_match_tab(state, workspace)
+            || click.release_phase != ClientRmlForwardPhase::before_native
+            || !click.variables_publication || click.variables_publication != state.object_variables_publication
+            || state.object_variables.object != click.object || workspace.active_tab_id() != click.tab_id
+            || context.active_tab_id != click.tab_id || context.workspace != &workspace
+            || backend.module_generation() != click.module_generation || click.args.size() != (kind == ObjectWorkbenchCommandKind::variable_add ? 0u : kind == ObjectWorkbenchCommandKind::variable_type ? 3u
+                                                                                                                                                                                                         : 2u)) { return false; }
+        const auto result = backend.execute_command({kind == ObjectWorkbenchCommandKind::variable_add ? "object.variables.add" : kind == ObjectWorkbenchCommandKind::variable_type ? "object.variables.set_type"
+                                                                                                                                                                                   : "object.variables.remove",
+                                                        std::move(click.args)},
+            context);
+        append_command_results(shell, {&result, 1});
+        return result.ok() || result.status == CommandStatus::pending;
+    }
+    if (state.object_details.external && kind == ObjectWorkbenchCommandKind::encounter_spawn_single) {
+        if (!workspace.read_only || !active_object_details_matches_tab(state, workspace)
+            || state.object_workbench_surface != ObjectWorkbenchSurface::spawns || click.object != state.object_details.object
+            || click.tab_id != workspace.active_tab_id() || context.active_tab_id != click.tab_id || context.workspace != &workspace
+            || backend.module_generation() != click.module_generation || click.release_phase != phase || click.args.size() != 4
+            || !click.list_publication || click.list_generation != ui_v1_host().generation()
+            || click.list_publication != ui_v1_host().publication("data.encounter.spawns")) { return false; }
+        const auto result = backend.execute_command({"toolset.encounter.spawns.set_single", std::move(click.args)}, context);
+        append_command_results(shell, {&result, 1});
+        return result.ok() || result.status == CommandStatus::pending;
+    }
+    if (state.object_details.external) {
+        if ((kind != ObjectWorkbenchCommandKind::boolean && kind != ObjectWorkbenchCommandKind::integer_step && kind != ObjectWorkbenchCommandKind::door_state) || click.release_phase != phase
+            || !active_object_details_matches_tab(state, workspace) || state.object_details.object != click.object
+            || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id
+            || context.workspace != &workspace || backend.module_generation() != click.module_generation
+            || click.details_publication != state.object_details_publication || !click.property
+            || click.property->row >= state.object_details.rows.size()) { return false; }
+        const auto& row = state.object_details.rows[click.property->row];
+        if (row.authored_schema != click.authored_schema || row.authored_member != click.authored_member
+            || row.editor != click.property->editor || click.args.size() != 3) { return false; }
+        const auto* desired_text = std::get_if<std::string>(&click.args[2].value);
+        const auto desired = desired_text ? parse_decimal_int32(*desired_text) : std::nullopt;
+        return desired && queue_received_integer_edit(state, workspace, backend, click.property->row, click.property->current, *desired);
+    }
     if (kind == ObjectWorkbenchCommandKind::none
         || kind > ObjectWorkbenchCommandKind::door_state || click.release_phase != phase
         || !active_object_matches_tab(state, workspace) || state.object_details.object != click.object
@@ -2830,6 +3868,9 @@ bool execute_object_workbench_command_click(ObjectWorkbenchCommandClick& click,
     }
     const char* command = nullptr;
     size_t arg_count = 3;
+    if ((kind == ObjectWorkbenchCommandKind::variable_add || kind == ObjectWorkbenchCommandKind::variable_remove
+            || kind == ObjectWorkbenchCommandKind::variable_type)
+        && (workspace.read_only || state.object_variables.read_only)) { return false; }
     switch (kind) {
     case ObjectWorkbenchCommandKind::encounter_spawn_single:
         command = "toolset.encounter.spawns.set_single";
@@ -2875,20 +3916,64 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     const CommandContext& command)
 {
     if (!context) { return ObjectWorkbenchFieldKeyEffect::none; }
+    auto* focused = context->GetFocusElement();
+    const bool remote_integer = current_integer_control(focused, state);
+    const bool remote_plain = current_plain_control(focused, state);
+    const bool remote_variable = focused && (focused->IsClassSet("object_variable_value") || focused->IsClassSet("object_variable_name"))
+        && active_object_variables_match_tab(state, workspace)
+        && focused->GetAttribute<Rml::String>("data-publication", "") == std::to_string(state.object_variables_publication);
+    const bool remote_input = state.locstring_authoring.editable
+        && (find_ancestor_with_class(focused, "object_locstring_text_input") || find_ancestor_with_class(focused, "object_locstring_strref_input"))
+        && current_text_control(focused, state);
+    const bool remote_choice = current_choice_control(find_ancestor_with_class(focused, "object_details_sound_position_field"), state);
+    if (state.object_details.external
+        && (!workspace.read_only || !active_object_details_matches_tab(state, workspace)
+            || command.workspace != &workspace || command.active_tab_id != workspace.active_tab_id()
+            || (!remote_input && !remote_integer && !remote_plain && !remote_variable && !remote_choice && !current_text_control(find_ancestor_with_class(focused, "object_locstring_source_field"), state)))) {
+        return ObjectWorkbenchFieldKeyEffect::none;
+    }
     const auto blur_focus = [&] { if (auto* focus = context->GetFocusElement()) { focus->Blur(); } };
+    if (remote_plain && !key.repeat && key.key == SDLK_ESCAPE) {
+        state.suppress_blur_commit = true;
+        blur_focus();
+        state.suppress_blur_commit = false;
+        sync_object_details_window(doc, state, workspace, true);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
+    if (remote_plain && !key.repeat && (key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER)
+        && (key.mod & SDL_KMOD_CTRL) && !(key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        (void)queue_received_string_edit(focused, state, workspace, backend);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
     auto* focused_variable_name = find_ancestor_with_class(
         context->GetFocusElement(), "object_variable_name");
     auto* focused_variable_value = find_ancestor_with_class(
         context->GetFocusElement(), "object_variable_value");
     if (!key.repeat && key.key == SDLK_ESCAPE
         && (focused_variable_name || focused_variable_value)) {
+        state.suppress_blur_commit = true;
         blur_focus();
+        state.suppress_blur_commit = false;
         sync_object_variable_window(doc, state, workspace, true);
         return ObjectWorkbenchFieldKeyEffect::handled;
     }
 
     auto* focused_details_integer = find_ancestor_with_class(
         context->GetFocusElement(), "object_details_integer");
+    auto* focused_volume = find_ancestor_with_class(context->GetFocusElement(), "object_details_sound_volume");
+    if (!key.repeat && focused_volume && key.key == SDLK_ESCAPE) {
+        state.pending_sound_volume.reset();
+        state.suppress_blur_commit = true;
+        blur_focus();
+        state.suppress_blur_commit = false;
+        sync_object_details_window(doc, state, workspace, true);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
+    if (!key.repeat && focused_volume && (key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER)
+        && !(key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        (void)commit_object_workbench_sound_volume(state, workspace, backend, shell, command);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
     auto* focused_panel_text = find_ancestor_with_class(
         context->GetFocusElement(), "object_locstring_text_input");
     auto* focused_panel_strref = find_ancestor_with_class(
@@ -2956,6 +4041,18 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
         auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(
             focused_details_integer);
         const std::string desired = input ? input->GetValue() : std::string{};
+        if (state.object_details.external) {
+            const auto index = parse_decimal_int32(row);
+            const auto before = parse_decimal_int32(current);
+            const auto after = parse_decimal_int32(desired);
+            const bool queued = remote_integer && index && *index >= 0 && before && after
+                && queue_received_integer_edit(state, workspace, backend, uint32_t(*index), *before, *after);
+            if (!queued) {
+                const CommandResult rejected{CommandStatus::rejected, "Integer edit was not queued; check its range and server status", CommandOutputChannel::warn};
+                append_command_results(shell, {&rejected, 1});
+            }
+            return ObjectWorkbenchFieldKeyEffect::handled;
+        }
         const auto result = backend.execute_command(
             "object.details.set_integer",
             {row, current, desired},
@@ -3002,6 +4099,10 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
         && *focused_sound_position_row >= 0
         && !(key.mod
             & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
+    if (sound_position_focused && !key.repeat && key.key == SDLK_ESCAPE) {
+        close_object_details_combobox(doc, state);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
     if (sound_position_focused
         && (key.key == SDLK_UP || key.key == SDLK_DOWN)) {
         const auto row_index = static_cast<uint32_t>(
@@ -3088,6 +4189,28 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     return ObjectWorkbenchFieldKeyEffect::none;
 }
 
+bool inventory_item_navigation_current(const InventoryItemNavigationClick& click,
+    const ObjectWorkbenchViewState& state, const VirtualListHost& lists)
+{
+    if (!click.external || !state.object_details.external
+        || click.kind == InventoryItemNavigationClick::Kind::none
+        || click.kind > InventoryItemNavigationClick::Kind::back
+        || click.owner != state.object_details.object || click.surface != state.object_workbench_surface
+        || click.tab_id != state.active_object_tab_id
+        || click.details_publication != state.object_details_publication) { return false; }
+    if (click.kind == InventoryItemNavigationClick::Kind::edit && click.surface == ObjectWorkbenchSurface::store_inventory) {
+        const auto selected = lists.get_selected("data.store.inventory");
+        return click.list_publication && click.list_generation == lists.generation()
+            && click.list_publication == lists.publication("data.store.inventory")
+            && selected && selected->index == click.selection && selected->key == click.store_key
+            && click.item.type == ObjectType::item && click.item.id != object_invalid
+            && click.store_key == std::to_string(click.item.to_ull());
+    }
+    return click.inventory_publication == state.inventory_view.presentation_generation
+        && click.selection == state.inventory_view.creature_inventory_selection
+        && click.page == state.inventory_view.creature_inventory_page;
+}
+
 namespace {
 std::optional<InventoryItemNavigationClick> capture_inventory_item_navigation(Rml::Element* hit,
     const ObjectWorkbenchViewState& state, const WorkspaceState& workspace, uint64_t module_generation)
@@ -3098,6 +4221,63 @@ std::optional<InventoryItemNavigationClick> capture_inventory_item_navigation(Rm
     auto* store_control = find_ancestor_with_class(hit, "store_inventory_edit");
     if (!back && !equipment && !inventory && !store_control) { return std::nullopt; }
     InventoryItemNavigationClick click;
+    if (state.object_details.external) {
+        click.external = true;
+        const auto target = object_workbench_target(state, workspace);
+        const auto* tab = workspace.active_tab();
+        const auto* control = back ? back : equipment ? equipment
+            : inventory                               ? inventory
+                                                      : store_control;
+        if (!workspace.read_only || !tab || (!target.area_tab && !target.preview_tab) || !target.matches_active_tab
+            || !control->IsPseudoClassSet("active")) { return click; }
+        click.owner = target.object;
+        click.surface = target.surface;
+        click.tab_id = tab->id;
+        click.details_publication = state.object_details_publication;
+        click.inventory_publication = state.inventory_view.presentation_generation;
+        click.selection = state.inventory_view.creature_inventory_selection;
+        click.page = state.inventory_view.creature_inventory_page;
+        if (back) {
+            if (!state.inventory_item_parents.empty()) {
+                click.item = state.inventory_item_parents.back().object;
+                click.kind = InventoryItemNavigationClick::Kind::back;
+            }
+            return click;
+        }
+        if (store_control) {
+            const auto& host = ui_v1_host();
+            const auto selected = host.get_selected("data.store.inventory");
+            if (!target.details_ready || target.object.type != ObjectType::store
+                || target.surface != ObjectWorkbenchSurface::store_inventory
+                || !host.externally_owned("data.store.inventory") || !selected || selected->index < 0) { return click; }
+            uint64_t packed = 0;
+            const auto parsed = std::from_chars(selected->key.data(), selected->key.data() + selected->key.size(), packed);
+            if (parsed.ec != std::errc{} || parsed.ptr != selected->key.data() + selected->key.size()) { return click; }
+            click.item = ObjectHandle::from_ull(packed);
+            click.store_key = selected->key;
+            click.selection = selected->index;
+            click.list_generation = host.generation();
+            click.list_publication = host.publication("data.store.inventory");
+            if (click.item.type == ObjectType::item && click.item.id != object_invalid) { click.kind = InventoryItemNavigationClick::Kind::edit; }
+            return click;
+        }
+        const auto& source = state.inventory_view.creature_inventory;
+        if (!target.details_ready
+            || target.surface != ObjectWorkbenchSurface::inventory || !source.read_only
+            || source.object != target.object || source.status != InventoryViewStatus::ready
+            || click.page != source.selected_page) { return click; }
+        if (equipment) {
+            const auto slot = parse_decimal_int32(equipment->GetAttribute<Rml::String>("data-slot", ""));
+            if (!slot || *slot < 0 || size_t(*slot) >= source.equipment.size()) { return click; }
+            click.item = source.equipment[*slot].item;
+        } else if (click.selection >= 0) {
+            const auto row = std::ranges::find(source.inventory, uint32_t(click.selection), &InventoryRow::source_index);
+            if (row != source.inventory.end() && row->page == click.page) { click.item = row->item; }
+        }
+        if (click.item.type == ObjectType::item) { click.kind = InventoryItemNavigationClick::Kind::edit; }
+        return click;
+    }
+    if (state.inventory_view.creature_inventory.read_only) { return click; }
     const auto target = object_workbench_target(state, workspace);
     const auto* tab = workspace.active_tab();
     if (!tab || !target.area_tab || !target.matches_active_tab || !target.details_ready
@@ -3162,6 +4342,7 @@ bool apply_inventory_item_navigation(InventoryItemNavigationClick& click, Object
     const auto kind = std::exchange(click.kind, InventoryItemNavigationClick::Kind::none);
     const auto* tab = workspace.active_tab();
     if (kind == InventoryItemNavigationClick::Kind::none || kind > InventoryItemNavigationClick::Kind::back
+        || state.inventory_view.creature_inventory.read_only
         || !tab || tab->kind != WorkspaceTabKind::area || tab->document.object() != click.area
         || tab->id != click.tab_id || state.active_object_tab_id != click.tab_id
         || state.object_workbench_surface != click.surface
@@ -3222,7 +4403,9 @@ std::optional<ObjectWorkbenchClick> capture_object_workbench_click(Rml::Element*
     if (auto click = capture_object_workbench_combo_click(hit, state, workspace, module_generation, resource_generation)) {
         return ObjectWorkbenchClick{std::move(*click)};
     }
-    if (auto click = capture_placed_area_object_click(hit)) {
+    const auto* tab = workspace.active_tab();
+    const bool external_area = workspace.read_only && tab && tab->kind == WorkspaceTabKind::area;
+    if (auto click = capture_placed_area_object_click(hit, external_area)) {
         const auto phase = click->kind == PlacedAreaObjectClickKind::none ? ClientRmlForwardPhase::none : ClientRmlForwardPhase::before_native;
         return ObjectWorkbenchClick{std::move(*click), phase};
     }
@@ -3237,6 +4420,18 @@ std::optional<ObjectWorkbenchClick> capture_object_workbench_click(Rml::Element*
         return ObjectWorkbenchClick{std::move(*click)};
     }
     if (auto click = capture_object_workbench_surface_click(hit)) {
+        if (state.object_details.external && click->surface == ObjectWorkbenchSurface::locstring) {
+            auto* control = find_ancestor_with_class(hit, "object_workbench_surface_button");
+            if (!target.details_ready || !target.matches_active_tab || !click->row || *click->row >= state.object_details.rows.size()
+                || !control || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)
+                || control->GetAttribute<Rml::String>("data-field", "") != std::to_string(state.object_details.rows[*click->row].authored_field)) {
+                click->surface.reset();
+            } else {
+                click->owner = target.object;
+                click->details_publication = state.object_details_publication;
+                click->authored_field = state.object_details.rows[*click->row].authored_field;
+            }
+        }
         return ObjectWorkbenchClick{std::move(*click)};
     }
     if (auto click = capture_appearance_catalog_click(hit, state.appearance_view, target, workspace, module_generation, resource_generation)) {
@@ -3337,7 +4532,13 @@ ObjectWorkbenchClickEffect apply_object_workbench_click(ObjectWorkbenchClick& cl
                 (void)select_item_preview_gender(state.item_preview, payload.item, payload.gender);
             }
         } else if constexpr (std::is_same_v<T, InventoryItemNavigationClick>) {
-            if (apply_inventory_item_navigation(payload, state, workspace, backend, context)) {
+            if (payload.external) {
+                const auto current = target();
+                if (workspace.read_only && current.matches_active_tab && (current.area_tab || current.preview_tab)
+                    && inventory_item_navigation_current(payload, state, ui_v1_host())) {
+                    state.inventory_navigation = std::move(payload);
+                }
+            } else if (apply_inventory_item_navigation(payload, state, workspace, backend, context)) {
                 effect.refresh_content = true;
                 effect.finish = ObjectWorkbenchClickFinish::all_windows;
             }

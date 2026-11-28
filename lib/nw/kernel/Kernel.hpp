@@ -48,6 +48,10 @@ struct ModuleLoadOptions {
     Vector<std::filesystem::path> hak_roots;
     Vector<std::filesystem::path> tlk_roots;
     ModuleLoadProgressSink progress;
+    // Fail before initializing rules/objects if a declared HAK or TLK cannot load.
+    bool require_dependencies = false;
+    // Reject legacy module containers before deserialization; import keeps the default.
+    bool require_native_module = false;
 };
 
 /// Guides services on load order.
@@ -112,6 +116,9 @@ struct Services {
 
     /// Initializes services for the selected process mode.
     void start(ServiceMode mode = ServiceMode::game);
+
+    /// Runs one existing initialization phase in service dependency order.
+    void initialize(ServiceInitTime time);
 
     /// Shutsdown kernel services
     void shutdown();

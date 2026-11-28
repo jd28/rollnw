@@ -36,7 +36,7 @@ struct Bif {
     Bif& operator=(Bif&& other) = default;
     // LCOV_EXCL_STOP
 
-    ByteArray demand(size_t index) const;
+    ByteArray demand(size_t index, size_t max_bytes = SIZE_MAX) const;
 
     StaticKey* key_ = nullptr;
     std::filesystem::path path_;
@@ -75,7 +75,7 @@ struct StaticKey final : public Container {
     virtual ~StaticKey() = default;
 
     /// Reads resource data, empty ResourceData if no match.
-    ResourceData demand(const ContainerKey* key) const override;
+    ResourceData demand(const ContainerKey* key, size_t max_bytes = SIZE_MAX) const override;
 
     /// Extracts resources by regex
     /// @note If one prefers glob syntax see `nw::string::glob_to_regex`

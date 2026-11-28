@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <nw/objects/ObjectHandle.hpp>
+#include <nw/objects/ObjectInspection.hpp>
 
 namespace nw::toolset {
 struct UiListEvent;
@@ -25,6 +25,16 @@ public:
     bool initialize();
     [[nodiscard]] bool initialized() const noexcept { return initialized_; }
 
+    // One displayed sheet: zero releases, one publishes an already admitted
+    // inspection. Only text enters Smalls; native object/area bindings clear on
+    // success. Caller releases on view invalidation. Failure preserves ownership.
+    bool publish_creature_sheet_inspections(std::span<const ObjectInspection> input, std::string& error);
+    // Coalesced model notification. Consume only after model synchronization.
+    bool take_presentation_change() noexcept;
+
+    // Publishing a native selection or clearing the displayed object releases
+    // an external sheet. Conditional native destruction does not: server and
+    // native handles are separate identity domains, even when their bits match.
     void publish_active_object(nw::ObjectHandle object);
     void clear_active_object();
     void clear_active_object(nw::ObjectHandle object);
@@ -45,10 +55,13 @@ public:
 
 private:
     bool ensure_current_runtime();
+    bool release_creature_sheet(std::string& error);
     SmallsInvocationResult execute_handler(
         std::string_view module_path, std::string_view function_name, const std::vector<std::string_view>& args);
 
     bool initialized_ = false;
+    bool external_creature_sheet_ = false;
+    bool presentation_changed_ = false;
     uint64_t runtime_generation_ = 0;
     nw::ObjectHandle active_area_{};
     std::string module_path_ = "toolset.ui";

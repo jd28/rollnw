@@ -79,7 +79,7 @@ nw::String preview_object_name_from_file(const std::filesystem::path& path,
     auto rdata = nw::ResourceData::from_file(path);
     if (rdata.bytes.size() <= 8) { return {}; }
 
-    if (has_gff_signature(rdata, gff_serial_id)) {
+    if (path.extension() != ".json" && has_gff_signature(rdata, gff_serial_id)) {
         nw::Gff gff(std::move(rdata));
         if (!gff.valid()) { return {}; }
         gff.toplevel().get_to(name_field_name(object_type), name);
@@ -102,7 +102,7 @@ nw::String preview_creature_name_from_file(const std::filesystem::path& path)
     auto rdata = nw::ResourceData::from_file(path);
     if (rdata.bytes.size() <= 8) { return {}; }
 
-    if (has_gff_signature(rdata, "UTC")) {
+    if (path.extension() != ".json" && has_gff_signature(rdata, "UTC")) {
         nw::Gff gff(std::move(rdata));
         if (!gff.valid()) { return {}; }
         gff.toplevel().get_to("FirstName", first);
@@ -132,7 +132,7 @@ nw::String preview_area_name_from_file(const std::filesystem::path& path)
     auto rdata = nw::ResourceData::from_file(path);
     if (rdata.bytes.size() <= 8) { return {}; }
 
-    if (has_gff_signature(rdata, "ARE")) {
+    if (path.extension() != ".json" && has_gff_signature(rdata, "ARE")) {
         nw::Gff gff(std::move(rdata));
         if (!gff.valid()) { return {}; }
         gff.toplevel().get_to("Name", name);

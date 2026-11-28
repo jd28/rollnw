@@ -282,6 +282,30 @@ TEST(ClientSmallsItemEditor, GeneralRowsRejectStaleItems)
     EXPECT_EQ(rows->size(), 0);
 }
 
+TEST(ClientSmallsItemEditor, ItemTypeLabelsMatchDetailsAndKeepUnknownIdsInspectable)
+{
+    ASSERT_TRUE(nwk::load_module("test_data/user/modules/DockerDemo.mod"));
+    auto* item = nwk::objects().load<nw::Item>("x2_it_mbelt001");
+    ASSERT_NE(item, nullptr);
+    auto& runtime = nwk::runtime();
+    const std::array ids{16, 0, -1, 999999};
+    const std::array expected{"Armor", "Short Sword", "Base Item -1", "Base Item 999999"};
+    for (size_t i = 0; i < ids.size(); ++i) {
+        ASSERT_TRUE(write_item_stats_int(runtime, item->handle(), "base_item", ids[i]));
+        const auto* rows = item_rows(runtime, item->handle(), "get_item_editor_general_rows");
+        ASSERT_NE(rows, nullptr);
+        const auto label = row_value_by_label(runtime, *rows, "Base Item Type");
+        EXPECT_EQ(label, expected[i]);
+        const nw::ObjectInspectionSelection selected{item->handle(), nw::ObjectInspectionSurface::details, nw::LanguageID::english};
+        nw::ObjectInspection details;
+        std::string error;
+        ASSERT_TRUE(runtime.profile_object_inspections({&selected, 1}, {&details, 1}, error)) << error;
+        const auto found = std::ranges::find(details.rows, "Base Item Type", &nw::ObjectInspectionRow::label);
+        ASSERT_NE(found, details.rows.end());
+        EXPECT_EQ(found->value, label);
+    }
+}
+
 TEST(ClientSmallsItemEditor, InventoryEligibilityComesFromNativeBaseItemData)
 {
     auto module = nwk::load_module("test_data/user/modules/DockerDemo.mod");

@@ -6,7 +6,7 @@ namespace nw::toolset {
 namespace {
 nw::ObjectHandle desired_appearance_body_preview(ObjectWorkbenchTarget target) noexcept
 {
-    if (target.surface == ObjectWorkbenchSurface::appearance
+    if (!target.external && target.surface == ObjectWorkbenchSurface::appearance
         && (target.matches_active_tab && target.details_ready)
         && target.object.type == nw::ObjectType::creature) {
         return target.object;

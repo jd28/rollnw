@@ -192,6 +192,34 @@ TEST(Encounter, InstanceJsonRoundTripStoresGeometryComponent)
     EXPECT_FLOAT_EQ(geometry->spawn_points[1].orientation, 1.5f);
 }
 
+TEST(Encounter, ExplicitEmptySpawnArraySurvivesNativeRoundTrip)
+{
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+    for (const auto profile : {nw::SerializationProfile::instance, nw::SerializationProfile::savegame}) {
+        auto* source = objects.make<nw::Encounter>();
+        ASSERT_NE(source, nullptr);
+        ASSERT_TRUE(components.set_spawn_points(source->handle(), {}));
+        ASSERT_NE(components.find_geometry(source->handle()), nullptr);
+        nlohmann::json archive;
+        ASSERT_TRUE(nw::serialize(source, archive, profile));
+        ASSERT_EQ(archive["components"]["spawn_points"], nlohmann::json::array());
+        auto* restored = objects.make<nw::Encounter>();
+        ASSERT_TRUE(nw::deserialize(restored, archive, profile));
+        ASSERT_NE(components.find_geometry(restored->handle()), nullptr);
+        EXPECT_TRUE(components.find_geometry(restored->handle())->spawn_points.empty());
+        const std::array points{nw::ObjectSpawnPoint{{1, 2, 3}, 0.5f}};
+        ASSERT_TRUE(components.set_spawn_points(restored->handle(), points));
+        ASSERT_TRUE(components.set_spawn_points(restored->handle(), {}));
+        ASSERT_NE(components.find_geometry(restored->handle()), nullptr);
+        EXPECT_TRUE(components.find_geometry(restored->handle())->spawn_points.empty());
+        components.remove_geometry(restored->handle());
+        EXPECT_EQ(components.find_geometry(restored->handle()), nullptr);
+        objects.destroy(source->handle());
+        objects.destroy(restored->handle());
+    }
+}
+
 TEST(Encounter, GffRoundTrip)
 {
     nw::Gff g("test_data/user/development/boundelementallo.ute");

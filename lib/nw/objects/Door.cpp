@@ -39,9 +39,8 @@ void Door::clear()
 bool Door::instantiate()
 {
     if (instantiated_) return true;
-    instantiated_ = true;
-    nw::kernel::objects().run_instantiate_callback(this);
-    return true;
+    instantiated_ = nw::kernel::objects().run_instantiate_callback(this);
+    return instantiated_;
 }
 
 String Door::get_name_from_file(const std::filesystem::path& path)

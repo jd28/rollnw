@@ -1,0 +1,191 @@
+import core.array as A;
+import core.object as O;
+from core.preview import { Resources };
+import core.preview as Preview;
+import core.types as T;
+from core.display import { MarkerDisplay, SoundDisplay };
+import nwn1.constants as Const;
+import nwn1.display as Display;
+from nwn1.propsets import { EncounterState };
+
+// Resource format belongs to this profile, not to the shared preview service.
+const creature_blueprint_type = 2027;
+
+fn resources(objects: array!(object)): array!(Resources) {
+    if (A.len(objects) > 16) { panic("Preview source selection exceeds 16 owners"); }
+    var present = O.find_propsets(objects, "nwn1.propsets.EncounterState");
+    var result: array!(Resources) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj)) { panic(f"Preview source selection {i} has a stale owner"); }
+        var row = Resources {resources = {}};
+        if (obj is Encounter) {
+            if (!present[i]) {
+                row.diagnostic = "Encounter spawn data could not be read";
+            } else {
+                var spawns = get_propset!(EncounterState)(obj as Encounter).creatures;
+                row.total = A.len(spawns);
+                var count = row.total;
+                if (count > 16) { count = 16; }
+                A.reserve(row.resources, count);
+                for (var j = 0; j < count; j += 1) {
+                    A.push(row.resources, T.resource(spawns[j].resref, creature_blueprint_type));
+                }
+            }
+        }
+        A.push(result, row);
+    }
+    return result;
+}
+
+[[value_type]]
+type GalleryEntry {
+    index: int;
+    total: int;
+    source: T.ResRef;
+    prepared: bool;
+    available: bool;
+    diagnostic: string;
+    child: object;
+};
+
+fn validate_gallery_contexts(objects: array!(object), arguments: array!(array!(int)),
+    contexts: array!(Preview.Context)) {
+    if (A.len(objects) != A.len(arguments) || A.len(objects) != A.len(contexts) || A.len(objects) > 16) {
+        panic("Preview gallery context batch mismatch or limit exceeded");
+    }
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Encounter) || !O.is_valid(objects[i]) || A.len(arguments[i]) != 0) {
+            panic(f"Preview gallery {i} requires a live Encounter and no arguments");
+        }
+        var context = contexts[i];
+        for (var r = 0; r < A.len(context.objects); r += 1) {
+            if (T.resource_type(context.resources[r]) != creature_blueprint_type) {
+                panic(f"Preview gallery {i} row {r} has an unexpected resource format");
+            }
+            var child = context.objects[r];
+            if (child != O.invalid && !(child is Creature)) { panic("Preview gallery child is not a Creature"); }
+        }
+    }
+}
+
+fn gallery_entries(objects: array!(object), arguments: array!(array!(int)),
+    contexts: array!(Preview.Context)): array!(array!(GalleryEntry)) {
+    validate_gallery_contexts(objects, arguments, contexts);
+    var result: array!(array!(GalleryEntry)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var context = contexts[i];
+        var rows: array!(GalleryEntry) = {};
+        if (A.len(context.objects) == 0) {
+            var message = context.prepared ? context.diagnostic : "Preview gallery has not been prepared";
+            A.push(rows, GalleryEntry {index = -1, total = context.total, prepared = context.prepared, diagnostic = message, child = O.invalid});
+        } else {
+            for (var r = 0; r < A.len(context.objects); r += 1) {
+                var child = context.objects[r];
+                A.push(rows, GalleryEntry {index = r, total = context.total,
+                    source = T.resource_resref(context.resources[r]), prepared = context.prepared,
+                    available = child != O.invalid, diagnostic = context.diagnostics[r], child = child});
+            }
+        }
+        A.push(result, rows);
+    }
+    return result;
+}
+
+[[value_type]]
+type Helper {
+    available: bool;
+    appearance: int;
+    model: T.ResRef;
+    diagnostic: string;
+    position: float[3];
+    orientation: float[3];
+    scale: float[3];
+    sound: float[3]; // Minimum/maximum distance and elevation.
+    positional: bool;
+    random_position: bool;
+};
+
+// Preserve raw spatial scale. The renderer applies standalone neutral placement
+// and its Sound marker scale; never multiply presentation policy into these rows.
+fn helpers(objects: array!(object), arguments: array!(array!(int))): array!(array!(Helper)) {
+    if (A.len(objects) != A.len(arguments) || A.len(objects) > 4096) {
+        panic("Standalone helper batch size mismatch or limit exceeded");
+    }
+    var waypoints: array!(object) = {};
+    var sounds: array!(object) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!O.is_valid(obj) || A.len(arguments[i]) != 0) {
+            panic(f"Standalone helper {i} requires a live owner and no arguments");
+        }
+        if (obj is Waypoint) { A.push(waypoints, objects[i]); }
+        elif (obj is Sound) { A.push(sounds, objects[i]); }
+        elif (!(obj is Store)) { panic(f"Standalone helper {i} has unsupported owner type"); }
+    }
+    var markers: array!(MarkerDisplay) = {};
+    var sound_rows: array!(SoundDisplay) = {};
+    if (A.len(waypoints) != 0) { markers = Display.marker_displays(waypoints); }
+    if (A.len(sounds) != 0) { sound_rows = Display.sound_displays(sounds); }
+    var rows: array!(Helper) = {};
+    var types: array!(int) = {};
+    var positional: array!(bool) = {};
+    var random_position: array!(bool) = {};
+    var next_marker = 0;
+    var next_sound = 0;
+    for (var obj in objects) {
+        var row = Helper {appearance = -1};
+        var kind = Const.object_type_waypoint as int;
+        if (obj is Waypoint) {
+            var marker = markers[next_marker];
+            next_marker += 1;
+            row.appearance = marker.appearance;
+            row.model = marker.model;
+            row.diagnostic = marker.error;
+            row.available = marker.error == "" && T.resref_to_string(marker.model) != "";
+        } elif (obj is Sound) {
+            kind = Const.object_type_sound as int;
+            var sound = sound_rows[next_sound];
+            next_sound += 1;
+            row.available = sound.valid;
+            if (sound.valid) {
+                if (sound.distance_min < 0.0 || sound.distance_max < sound.distance_min) {
+                    panic(f"Standalone Sound {next_sound - 1} has invalid distance range");
+                }
+                row.sound[0] = sound.distance_min;
+                row.sound[1] = sound.distance_max;
+                row.sound[2] = sound.elevation;
+                row.positional = sound.positional;
+                row.random_position = sound.random_position;
+            } else { row.diagnostic = "Sound display state is unavailable"; }
+        } else {
+            kind = Const.object_type_store as int;
+            row.available = true;
+        }
+        var position = O.get_position(obj);
+        var orientation = O.get_orientation(obj);
+        var scale = O.get_scale(obj);
+        if (scale.x <= 0.0 || scale.y <= 0.0 || scale.z <= 0.0) {
+            panic("Standalone helper scale must be positive");
+        }
+        row.position[0] = position.x; row.position[1] = position.y; row.position[2] = position.z;
+        row.orientation[0] = orientation.x; row.orientation[1] = orientation.y; row.orientation[2] = orientation.z;
+        row.scale[0] = scale.x; row.scale[1] = scale.y; row.scale[2] = scale.z;
+        A.push(rows, row);
+        A.push(types, kind);
+        A.push(positional, row.positional);
+        A.push(random_position, row.random_position);
+    }
+    var models = Display.toolset_models(types, positional, random_position);
+    var result: array!(array!(Helper)) = {};
+    for (var i = 0; i < A.len(rows); i += 1) {
+        var row = rows[i];
+        if (!(objects[i] is Waypoint) && row.available) {
+            var model = models[i];
+            row.model = T.resref(model.model);
+        }
+        var selected: array!(Helper) = {row};
+        A.push(result, selected);
+    }
+    return result;
+}

@@ -46,6 +46,41 @@ void ToolsetBackend::register_blueprint_reference_commands()
             std::move(handler), flags);
     };
     add("blueprint.references", "Update Blueprint References...", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) {
+            if (!workspace_ || browser_session_.phase != BrowserPhase::ready) { return failure("Server workspace is not ready"); }
+            if (blueprint_operation_active()) { return failure("Finish the current blueprint operation first"); }
+            Resource source{};
+            if (const auto* tab = workspace_->active_tab(); tab && tab->kind == WorkspaceTabKind::preview && !tab->detail.empty()) {
+                source = Resource::from_path(tab->detail, false);
+            }
+            if (!source.valid() || blueprint_object_type(source.type) == ObjectType::invalid) {
+                return failure("Open a supported blueprint tab on the server first");
+            }
+            const auto in_catalog = std::ranges::any_of(browser_session_.catalog, [&](const auto& row) {
+                return row.format == "json" && Resource::from_path(row.path, false) == source;
+            });
+            if (!in_catalog) { return failure("Save this object as a blueprint first"); }
+            blueprint_reference_source_ = source;
+            blueprint_reference_area_.clear();
+            for (const auto& tab : workspace_->tabs()) {
+                if (tab.kind == WorkspaceTabKind::area && !tab.detail.empty()) {
+                    blueprint_reference_area_ = tab.detail;
+                    break;
+                }
+            }
+            CommandPromptField scope{"Scope", blueprint_reference_area_.empty() ? "module" : "area", {}, false};
+            if (!blueprint_reference_area_.empty()) { scope.choices.push_back({"area", "Current Area"}); }
+            scope.choices.push_back({"module", "Whole Module"});
+            CommandResult result;
+            result.prompt = CommandPrompt{
+                .id = "blueprint.references.scope", .title = "Update Blueprint References",
+                .message = "Replace matching instances on the server with the saved blueprint's values, including their inventory and equipment. Placement is preserved.",
+                .detail = blueprint_reference_source_.filename() + (blueprint_reference_area_.empty() ? " — no current area is open" : " — current area: " + blueprint_reference_area_.generic_string()),
+                .actions = {{"scan", "Find Instances", "blueprint.references.scan", {}}, {"cancel", "Cancel", "blueprint.cancel", {}}},
+                .fields = {std::move(scope)},
+            };
+            return result;
+        }
         if (!workspace_ || !bridge_ || current_project_dir_.empty()) { return failure("Open a native project and select a blueprint or placed object"); }
         if (blueprint_operation_active()) { return failure("Finish the current blueprint operation first"); }
         const auto source = bridge_->active_object();
@@ -79,6 +114,7 @@ void ToolsetBackend::register_blueprint_reference_commands()
         return scan_blueprint_references(scope);
     });
     add("blueprint.references.resolve", "Resolve Unsaved Blueprint Documents", [this](const CommandInvocation& invocation, CommandContext&) {
+        if (server_workspace()) { return failure("Server checkpoints documents automatically"); }
         const auto action = command_arg_string(invocation.args, 0);
         if (blueprint_dirty_tabs_.empty()) { return failure("No unsaved documents are pending"); }
         if (action == "save") {
@@ -99,6 +135,16 @@ void ToolsetBackend::register_blueprint_reference_commands()
         return scan_blueprint_references(blueprint_reference_scope_);
     });
     add("blueprint.references.apply", "Apply Blueprint Replacements", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) {
+            if (server_reference_op_id_.empty() || blueprint_progress_.stage != "ready") {
+                return failure("The update is not ready");
+            }
+            server::WorkspaceLifecycleRequest req;
+            req.kind = server::WorkspaceLifecycleKind::apply_blueprint_references;
+            req.operation_id = server_reference_op_id_;
+            blueprint_progress_.stage = "committing";
+            return submit_server_lifecycle(std::move(req), "Applying blueprint reference updates on server...");
+        }
         if (blueprint_progress_.stage != "ready" || blueprint_job_.active()
             || blueprint_pending_phase_ != BlueprintUpdatePhase::none) {
             return failure("The update is not ready");
@@ -115,6 +161,17 @@ void ToolsetBackend::register_blueprint_reference_commands()
         return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none};
     });
     add("blueprint.references.cancel", "Cancel Blueprint Update", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) {
+            if (server_reference_op_id_.empty()) {
+                blueprint_progress_ = {};
+                blueprint_updated_documents_.clear();
+                return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none};
+            }
+            server::WorkspaceLifecycleRequest req;
+            req.kind = server::WorkspaceLifecycleKind::cancel_blueprint_references;
+            req.operation_id = server_reference_op_id_;
+            return submit_server_lifecycle(std::move(req), "Canceling blueprint reference update on server...");
+        }
         if (!blueprint_operation_active()) { return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none}; }
         if (blueprint_progress_.stage == "recovery" || blueprint_progress_.stage == "finalizing") { return failure("Restore or finish publishing the saved files before closing this operation"); }
         if (blueprint_job_.active()) {
@@ -131,6 +188,15 @@ void ToolsetBackend::register_blueprint_reference_commands()
         return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none};
     });
     add("blueprint.references.restore", "Restore Blueprint Reference Update...", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) {
+            if (browser_session_.phase != BrowserPhase::ready || blueprint_operation_active()) {
+                return failure("Server workspace is not ready or an operation is already active");
+            }
+            blueprint_progress_ = {};
+            blueprint_progress_.stage = "restore_ready";
+            blueprint_progress_.detail = "Restore the original files from the latest server operation. Files with subsequent edits will be reported as conflicts.";
+            return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none};
+        }
         if (current_project_dir_.empty() || blueprint_operation_active()) { return failure("Open a project and finish its current operation first"); }
         const auto unfinished = find_unfinished_blueprint_operations(current_project_dir_);
         const auto operation = unfinished.empty() ? latest_blueprint_operation(current_project_dir_) : unfinished.front();
@@ -142,6 +208,16 @@ void ToolsetBackend::register_blueprint_reference_commands()
         blueprint_progress_.detail = "Restore the original files from this operation. Files with subsequent edits will be reported as conflicts.";
         return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none}; }, CommandFlags::none);
     add("blueprint.references.restore_apply", "Restore Original Documents", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) {
+            if (blueprint_progress_.stage != "restore_ready" && blueprint_progress_.stage != "recovery") {
+                return failure("No operation is ready to restore");
+            }
+            server::WorkspaceLifecycleRequest req;
+            req.kind = server::WorkspaceLifecycleKind::restore_blueprint_references;
+            req.operation_id = server_reference_op_id_;
+            blueprint_progress_.stage = "restoring";
+            return submit_server_lifecycle(std::move(req), "Restoring blueprint references on server...");
+        }
         if (blueprint_operation_.empty() || blueprint_job_.active()
             || (blueprint_progress_.stage != "restore_ready" && blueprint_progress_.stage != "recovery" && blueprint_progress_.stage != "finalizing")) { return failure("No operation is ready to restore"); }
         const auto files = blueprint_operation_documents(blueprint_operation_);
@@ -157,6 +233,7 @@ void ToolsetBackend::register_blueprint_reference_commands()
         return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none};
     });
     add("blueprint.references.retry", "Retry Blueprint Publication", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) { return failure("Server publishes blueprint updates atomically"); }
         if (blueprint_progress_.stage != "finalizing" || blueprint_job_.active()) { return failure("No publication is pending"); }
         return finalize_blueprint_updates();
     });
@@ -165,6 +242,33 @@ void ToolsetBackend::register_blueprint_reference_commands()
 CommandResult ToolsetBackend::scan_blueprint_references(
     BlueprintReferenceScope scope)
 {
+    if (server_workspace()) {
+        if (blueprint_operation_active() || !workspace_ || !blueprint_reference_source_.valid()
+            || scope == BlueprintReferenceScope::none
+            || (scope == BlueprintReferenceScope::current_area && blueprint_reference_area_.empty())) {
+            return failure("Select a valid blueprint and update scope");
+        }
+        blueprint_reference_scope_ = scope;
+        server::WorkspaceLifecycleRequest req;
+        req.kind = server::WorkspaceLifecycleKind::scan_blueprint_references;
+        req.reference_scan.resref = std::string{blueprint_reference_source_.resref.view()};
+        req.reference_scan.resource_type = static_cast<uint32_t>(blueprint_reference_source_.type);
+        req.reference_scan.whole_module = (scope == BlueprintReferenceScope::module);
+        if (scope == BlueprintReferenceScope::current_area) {
+            const auto area_path = blueprint_reference_area_.generic_string();
+            const auto found = std::ranges::find_if(browser_session_.catalog, [&](const auto& row) {
+                return row.format == "json" && row.path == area_path;
+            });
+            if (found == browser_session_.catalog.end()) {
+                return failure("The current area is no longer in the server catalog");
+            }
+            req.reference_scan.area_resource_id = found->id;
+        }
+        blueprint_progress_ = {};
+        blueprint_progress_.stage = "starting";
+        blueprint_updated_documents_.clear();
+        return submit_server_lifecycle(std::move(req), "Scanning blueprint references on server...");
+    }
     if (blueprint_operation_active() || !workspace_ || !blueprint_reference_source_.valid()
         || scope == BlueprintReferenceScope::none
         || (scope == BlueprintReferenceScope::current_area

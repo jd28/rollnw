@@ -1735,46 +1735,38 @@ TEST_F(SmallsVirtualMachine, ModuleGlobalFixedArrayVariableIndexValueType)
 
 TEST_F(SmallsVirtualMachine, ForEachValueTypeArrayWithClosureField)
 {
-    using namespace nw::smalls;
-
-    auto script = make_script(R"(
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test.foreach_closure_values", R"(
         [[value_type]]
         type Step { f: fn(int): int; n: int; };
 
-        fn test(steps: array!(Step)): int {
+        fn sum(steps: array!(Step)): int {
             var total = 0;
             for (var s in steps) {
                 if (!s.f) {
-                    total = total + s.n;
+                    total += s.n;
+                } else {
+                    total += s.f(s.n);
                 }
+                s.n = 99;
             }
             return total;
         }
-    )"sv);
-
-    EXPECT_NO_THROW(script.parse());
-    ASSERT_NO_THROW(script.resolve());
-
-    BytecodeModule module("test");
-    AstCompiler compiler(&script, &module, &nw::kernel::runtime(), nw::kernel::runtime().diagnostic_context());
-    ASSERT_TRUE(compiler.compile()) << compiler.error_message_;
-
-    const CompiledFunction* fn = module.get_function("test");
-    ASSERT_NE(fn, nullptr);
-
-    bool saw_stack_alloc = false;
-    bool saw_stack_copy = false;
-    for (const auto& instr : fn->instructions) {
-        if (instr.opcode() == Opcode::STACK_ALLOC) {
-            saw_stack_alloc = true;
+        fn test(): int {
+            var steps: array!(Step) = {
+                Step {n = 3},
+                Step {n = 4, f = fn(n: int): int { return n * 2; }}
+            };
+            var result = sum(steps);
+            if (steps[0].n != 3 || steps[1].n != 4) { return -1; }
+            return result;
         }
-        if (instr.opcode() == Opcode::STACK_COPY) {
-            saw_stack_copy = true;
-        }
-    }
-
-    EXPECT_TRUE(saw_stack_alloc);
-    EXPECT_TRUE(saw_stack_copy);
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_NE(runtime.get_or_compile_module(script), nullptr);
+    const auto result = runtime.execute_script(script, "test");
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    EXPECT_EQ(result.value.data.ival, 11);
 }
 
 TEST_F(SmallsVirtualMachine, ForEachValueTypeArrayEmitsIterationRestore)

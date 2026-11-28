@@ -1,6 +1,9 @@
 #include "viewer_viewport.hpp"
+#include "area_tile_brush.hpp"
 
 #include "area_tile_interaction.hpp"
+#include "browser_area_loading.hpp"
+#include "browser_object_loading.hpp"
 #include "client_edit_trace.hpp"
 
 #include "object_document.hpp"
@@ -80,6 +83,20 @@ viewer::ViewerViewport to_viewer_viewport(ClientViewportRect viewport)
         viewport.width,
         viewport.height,
     };
+}
+
+void fit_item_preview_camera(viewer::ViewerSession& session, ClientViewportRect viewport, bool mannequin)
+{
+    session.fit_to_scene(to_viewer_viewport(viewport));
+    if (mannequin) { return; }
+    const auto bounds = session.scene()->current_bounds();
+    auto& camera = session.camera();
+    const float aspect = float(viewport.width) / float(viewport.height);
+    const float half_angle = std::atan(std::tan(glm::radians(camera.fov_degrees()) * 0.5f) * std::min(aspect, 1.0f));
+    // Fit the sphere against the narrower frustum dimension. A fixed multiple
+    // of radius clips horizontal weapons in the portrait Item pane.
+    const float distance = std::max(bounds.radius() * 2.5f, bounds.radius() * 1.05f / std::sin(half_angle));
+    camera.set_orbit_view(bounds.center(), distance, 135.0f, 20.0f);
 }
 
 void apply_preview_camera(
@@ -267,6 +284,116 @@ struct ClientViewerViewport::Impl {
         return true;
     }
 
+    bool render_browser_area(nw::gfx::CommandList* command_list,
+        nw::toolset::BrowserSession& browser, nw::toolset::BrowserViews& views,
+        nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+        uint64_t now, ClientViewportRect viewport, int32_t dt_ms)
+    {
+        if (!command_list || !viewport.valid()) { return false; }
+        return prepare_browser_area(browser, views, loading, presentation, now, viewport)
+            && draw_browser_area(command_list, browser, views, presentation, viewport, dt_ms);
+    }
+
+    viewer::ViewerSession* prepare_browser_area(
+        nw::toolset::BrowserSession& browser, nw::toolset::BrowserViews& views,
+        nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+        uint64_t now, ClientViewportRect viewport)
+    {
+        using Phase = nw::toolset::BrowserAreaLoadingPhase;
+        if (!context || !viewport.valid()
+            || (loading.phase != Phase::loading && !presentation.area_request)) { return nullptr; }
+        if (!mount_project(browser.resources_path, browser.generation) || !ensure_runtime()) {
+            std::string error;
+            (void)nw::toolset::cancel_browser_area_loading(browser, views, loading, now, error);
+            // Mount/device failure can invalidate an installed consumer. Its
+            // connection must reset even if the pending request cancelled.
+            loading.phase = Phase::reset_required;
+            loading.diagnostic = error.empty() ? "Cannot initialize the server area viewport" : std::move(error);
+            if (session) { session->clear(); }
+            presentation = {};
+            return nullptr;
+        }
+        const auto generation = session->scene_generation();
+        if (loading.phase == Phase::loading && loading.assets.tiles.phase == nw::toolset::NwnTileAssetPhase::ready
+            && views.outgoing.empty()) { store_loaded_camera(); }
+        (void)nw::toolset::advance_browser_area_loading(browser, views, loading, *session, presentation, now);
+        if (!presentation.area_request || !session->scene() || !session->scene()->external_object_identities) { return nullptr; }
+        if (generation != session->scene_generation()) {
+            forget_area_tile_grid();
+            loaded_area_resref = area_resref_from_resource(session->loaded_source());
+            loaded_preview_resource.clear();
+            clear_load_failures();
+            applied_area_time_generation = 0;
+            if (!restore_camera(ClientViewerSceneKind::area, loaded_area_resref, viewport)) { fit_camera_to_scene(viewport); }
+        }
+        update_camera_viewport(viewport);
+        apply_area_options_to_session();
+        return session.get();
+    }
+
+    bool draw_browser_area(nw::gfx::CommandList* command_list,
+        const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
+        nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
+    {
+        if (!context || !command_list || !viewport.valid() || !session || !presentation.area_request
+            || !session->scene() || !session->scene()->external_object_identities
+            || session->scene_generation() != presentation.scene_generation) { return false; }
+        (void)nw::toolset::reconcile_browser_area_presentation(browser, views, *session, presentation);
+        if (!presentation.area_request || !session->scene()) { return false; }
+        update_camera_viewport(viewport);
+        draw(command_list, viewport, dt_ms);
+        return true;
+    }
+
+    viewer::ViewerSession* prepare_browser_object(nw::toolset::BrowserSession& browser,
+        nw::toolset::BrowserViews& views, nw::toolset::BrowserObjectLoading& loading,
+        nw::toolset::BrowserAreaPresentation& presentation, uint64_t now, ClientViewportRect viewport)
+    {
+        using Phase = nw::toolset::BrowserObjectLoadingPhase;
+        if (!context || !viewport.valid() || (loading.phase != Phase::loading && loading.phase != Phase::installed)) { return nullptr; }
+        if (!mount_project(browser.resources_path, browser.generation) || !ensure_runtime()) {
+            loading.phase = Phase::reset_required;
+            loading.diagnostic = "Cannot initialize the server object viewport";
+            return nullptr;
+        }
+        const auto generation = session->scene_generation();
+        const auto retained_object = loading.retained_scene ? loading.retained_scene->owner : nw::ObjectHandle{};
+        (void)nw::toolset::advance_browser_object_loading(browser, views, loading, *session, presentation, now);
+        if (!presentation.area_request && !nw::toolset::retained_browser_object_scene_current(browser, views, *session, loading)) { return nullptr; }
+        if (generation != session->scene_generation() && loading.phase == Phase::installed) {
+            forget_area_tile_grid();
+            loaded_area_resref.clear();
+            loaded_preview_resource = session->loaded_source();
+            clear_load_failures();
+            if (retained_object != loading.owner
+                && !restore_camera(ClientViewerSceneKind::preview, loaded_preview_resource, viewport)) { fit_camera_to_scene(viewport); }
+        }
+        update_camera_viewport(viewport);
+        return session.get();
+    }
+
+    bool draw_browser_object(nw::gfx::CommandList* command_list,
+        const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
+        const nw::toolset::BrowserObjectLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+        ClientViewportRect viewport, int32_t dt_ms)
+    {
+        if (context && command_list && viewport.valid() && session
+            && nw::toolset::retained_browser_object_scene_current(browser, views, *session, loading)) {
+            update_camera_viewport(viewport);
+            draw(command_list, viewport, dt_ms);
+            return true;
+        }
+        if (!context || !command_list || !viewport.valid() || !session
+            || loading.phase != nw::toolset::BrowserObjectLoadingPhase::installed
+            || !session->scene() || !session->scene()->external_object_identities
+            || session->scene_generation() != loading.installed_scene || session->active_object() != loading.owner) { return false; }
+        (void)nw::toolset::reconcile_browser_area_presentation(browser, views, *session, presentation);
+        if (!presentation.area_request) { return false; }
+        update_camera_viewport(viewport);
+        draw(command_list, viewport, dt_ms);
+        return true;
+    }
+
     bool render_preview(nw::gfx::CommandList* command_list,
         const std::filesystem::path& project_dir,
         uint64_t module_generation,
@@ -343,15 +470,41 @@ struct ClientViewerViewport::Impl {
                 if (retain_camera) {
                     item_session->camera() = camera;
                 } else {
-                    item_session->fit_to_scene(to_viewer_viewport(viewport));
-                    if (object.type == nw::ObjectType::item) {
-                        // Flat weapons need an oblique view; fit small items without
-                        // the general object camera's one-meter minimum distance.
-                        const auto bounds = item_session->scene()->current_bounds();
-                        item_session->camera().set_orbit_view(
-                            bounds.center(), bounds.radius() * 2.5f, 135.0f, 20.0f);
-                    }
+                    fit_item_preview_camera(*item_session, viewport, object.type != nw::ObjectType::item);
                 }
+            }
+        }
+        if (!item_preview_ready) { return false; }
+        item_session->tick(dt_ms);
+        item_session->render(command_list, to_viewer_viewport(viewport));
+        return true;
+    }
+
+    nw::render::viewer::ViewerSession* prepare_item_viewport()
+    {
+        if (!ensure_runtime()) { return nullptr; }
+        if (!item_session) { item_session = device->make_session(); }
+        return item_session.get();
+    }
+
+    bool render_prepared_item(nw::gfx::CommandList* command_list, nw::ObjectHandle item,
+        uint64_t scene_generation, bool mannequin, ClientViewportRect viewport, int32_t dt_ms)
+    {
+        if (!item_session || !item_session->scene() || !item_session->scene()->external_object_identities
+            || !scene_generation || item_session->scene_generation() != scene_generation
+            || item_session->active_object() != item) {
+            item_preview_ready = false;
+            return false;
+        }
+        if (!command_list || !viewport.valid()) { return false; }
+        if (preview_item != item || preview_revision != scene_generation || !item_preview_ready) {
+            const bool retain_camera = preview_item == item && item_preview_ready;
+            preview_item = item;
+            preview_object = nw::ObjectHandle{};
+            preview_revision = scene_generation;
+            item_preview_ready = !item_session->scene()->static_models.empty();
+            if (item_preview_ready && !retain_camera) {
+                fit_item_preview_camera(*item_session, viewport, mannequin);
             }
         }
         if (!item_preview_ready) { return false; }
@@ -362,7 +515,7 @@ struct ClientViewerViewport::Impl {
 
     bool drag_item_preview(float dx, float dy)
     {
-        if (!item_session || !item_preview_ready) { return false; }
+        if (!item_session || !item_session->scene() || !item_preview_ready) { return false; }
         item_session->camera().yaw(-dx * 0.35f);
         item_session->camera().pitch(-dy * 0.25f);
         return true;
@@ -370,7 +523,7 @@ struct ClientViewerViewport::Impl {
 
     bool zoom_item_preview(float delta)
     {
-        if (!item_session || !item_preview_ready || delta == 0.0f) { return false; }
+        if (!item_session || !item_session->scene() || !item_preview_ready || delta == 0.0f) { return false; }
         item_session->camera().move_forward(delta > 0 ? 4.0f : -4.0f, true);
         return true;
     }
@@ -637,7 +790,9 @@ struct ClientViewerViewport::Impl {
 
     void store_loaded_camera()
     {
-        if (!session || !session->scene()) {
+        // A server consumer may release its scene before the viewport changes
+        // tabs. ViewerSession::clear retains the camera until that handoff.
+        if (!session) {
             return;
         }
         if (!loaded_area_resref.empty()) {
@@ -1270,8 +1425,27 @@ struct ClientViewerViewport::Impl {
         std::optional<uint32_t> anchor_tile_index,
         std::span<const nw::toolset::AreaTileCrosserEdge> crosser_edges)
     {
+        const auto* native = nw::kernel::objects().get<nw::Area>(area_handle);
+        const auto grid = native
+            ? nw::toolset::AreaTileGridSource{native->handle(), native->width, native->height, native->tiles, native->tileset}
+            : nw::toolset::AreaTileGridSource{};
+        return update_area_tile_preview(grid, rows, paintable, replace_tiles, anchor_tile_index, crosser_edges);
+    }
+
+    bool update_area_tile_preview(
+        const nw::toolset::AreaTileGridSource& grid,
+        std::span<const viewer::AreaTilePreviewRow> rows,
+        bool paintable,
+        bool replace_tiles,
+        std::optional<uint32_t> anchor_tile_index,
+        std::span<const nw::toolset::AreaTileCrosserEdge> crosser_edges)
+    {
         if (!session || loaded_area_resref.empty()) {
             return false;
+        }
+        if (area_tile_preview_generation != session->scene_generation()) {
+            area_tile_preview_lease = {};
+            area_tile_preview_generation = session->scene_generation();
         }
         if (rows.empty() && crosser_edges.empty()) {
             if (area_tile_preview_lease.active) {
@@ -1289,7 +1463,7 @@ struct ClientViewerViewport::Impl {
             return true;
         }
 
-        const auto* area = nw::kernel::objects().get<nw::Area>(area_handle);
+        const auto* area = &grid;
         const uint64_t tile_count = area && area->width > 0 && area->height > 0
             ? static_cast<uint64_t>(area->width)
                 * static_cast<uint64_t>(area->height)
@@ -1325,7 +1499,7 @@ struct ClientViewerViewport::Impl {
         bool preview_visible = paintable && !replace_tiles;
         if (paintable && replace_tiles && !rows.empty()) {
             const auto updated = session->update_area_tile_previews(
-                rows, area_tile_preview_lease);
+                viewer::AreaTilePreviewSource{grid.area, grid.width, grid.height, grid.tileset}, rows, area_tile_preview_lease);
             preview_visible = updated.ok();
             if (!preview_visible) {
                 LOG_F(WARNING, "Client tile preview update: {}",
@@ -1621,6 +1795,7 @@ struct ClientViewerViewport::Impl {
         applied_navigation_debug_revision = std::numeric_limits<uint64_t>::max();
         bool doors_restored = true;
         bool tiles_restored = true;
+        if (session && area_tile_preview_generation != session->scene_generation()) { area_tile_preview_lease = {}; }
         if (session && area_tile_preview_lease.active) {
             tiles_restored = session
                                  ->restore_area_tile_previews(
@@ -1832,13 +2007,12 @@ struct ClientViewerViewport::Impl {
 
     nw::ObjectHandle active_object() const noexcept
     {
-        return session ? session->active_object() : nw::ObjectHandle{};
+        return session ? session->local_active_object() : nw::ObjectHandle{};
     }
 
     nw::ObjectHandle area_object() const noexcept
     {
-        const auto* scene = session ? session->scene() : nullptr;
-        return scene && scene->is_area ? scene->root_object : nw::ObjectHandle{};
+        return session ? session->local_area_object() : nw::ObjectHandle{};
     }
 
     bool matches_area_resource(std::string_view area_resource) const
@@ -1949,6 +2123,7 @@ struct ClientViewerViewport::Impl {
     std::vector<viewer::AreaDoorAnimationInput> transient_door_animation_inputs;
     viewer::AreaDoorAnimationLease transient_door_animation_lease;
     viewer::AreaTilePreviewLease area_tile_preview_lease;
+    uint64_t area_tile_preview_generation = 0;
     std::vector<viewer::DebugShapeVertex> transient_debug_vertices;
     std::vector<uint32_t> transient_debug_indices;
     std::vector<uint8_t> area_tile_overlay_joined_edges;
@@ -1980,6 +2155,45 @@ bool ClientViewerViewport::render(nw::gfx::CommandList* command_list,
     return impl_
         && impl_->render(
             command_list, project_dir, module_generation, area_resource, document, viewport, dt_ms);
+}
+
+bool ClientViewerViewport::render_browser_area(nw::gfx::CommandList* command_list,
+    nw::toolset::BrowserSession& browser, nw::toolset::BrowserViews& views,
+    nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+    uint64_t now, ClientViewportRect viewport, int32_t dt_ms)
+{
+    return impl_ && impl_->render_browser_area(command_list, browser, views, loading, presentation, now, viewport, dt_ms);
+}
+
+nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_browser_area(
+    nw::toolset::BrowserSession& browser, nw::toolset::BrowserViews& views,
+    nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+    uint64_t now, ClientViewportRect viewport)
+{
+    return impl_ ? impl_->prepare_browser_area(browser, views, loading, presentation, now, viewport) : nullptr;
+}
+
+bool ClientViewerViewport::draw_browser_area(nw::gfx::CommandList* command_list,
+    const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
+    nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
+{
+    return impl_ && impl_->draw_browser_area(command_list, browser, views, presentation, viewport, dt_ms);
+}
+
+nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_browser_object(
+    nw::toolset::BrowserSession& browser, nw::toolset::BrowserViews& views,
+    nw::toolset::BrowserObjectLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+    uint64_t now, ClientViewportRect viewport)
+{
+    return impl_ ? impl_->prepare_browser_object(browser, views, loading, presentation, now, viewport) : nullptr;
+}
+
+bool ClientViewerViewport::draw_browser_object(nw::gfx::CommandList* command_list,
+    const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
+    const nw::toolset::BrowserObjectLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+    ClientViewportRect viewport, int32_t dt_ms)
+{
+    return impl_ && impl_->draw_browser_object(command_list, browser, views, loading, presentation, viewport, dt_ms);
 }
 
 bool ClientViewerViewport::render_preview(nw::gfx::CommandList* command_list,
@@ -2030,6 +2244,11 @@ bool ClientViewerViewport::select_area_object(
     ClientAreaSelectionTarget target)
 {
     return impl_ && impl_->select_area_object(pixel_x, pixel_y, viewport, target);
+}
+
+nw::render::viewer::ViewerSession* ClientViewerViewport::browser_viewer_session() noexcept
+{
+    return impl_ ? impl_->session.get() : nullptr;
 }
 
 std::optional<ClientAreaTileHit> ClientViewerViewport::area_tile_hit(
@@ -2158,6 +2377,20 @@ bool ClientViewerViewport::update_area_tile_preview(
             crosser_edges);
 }
 
+bool ClientViewerViewport::update_area_tile_preview(
+    const nw::toolset::AreaTileGridSource& area,
+    std::span<const nw::render::viewer::AreaTilePreviewRow> rows,
+    bool paintable,
+    bool replace_tiles,
+    std::optional<uint32_t> anchor_tile_index,
+    std::span<const nw::toolset::AreaTileCrosserEdge> crosser_edges)
+{
+    return impl_
+        && impl_->update_area_tile_preview(
+            area, rows, paintable, replace_tiles, anchor_tile_index,
+            crosser_edges);
+}
+
 bool ClientViewerViewport::end_toolset_preview_visuals() noexcept
 {
     return impl_ && impl_->end_toolset_preview_visuals();
@@ -2270,6 +2503,22 @@ bool ClientViewerViewport::render_item_preview(nw::gfx::CommandList* command_lis
     ClientViewportRect viewport, int32_t dt_ms)
 {
     return impl_->render_item_preview(command_list, object, item, revision, viewport, dt_ms);
+}
+
+nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_item_viewport()
+{
+    return impl_ ? impl_->prepare_item_viewport() : nullptr;
+}
+
+nw::render::viewer::ViewerSession* ClientViewerViewport::item_viewer_session() noexcept
+{
+    return impl_ ? impl_->item_session.get() : nullptr;
+}
+
+bool ClientViewerViewport::render_prepared_item(nw::gfx::CommandList* command_list,
+    nw::ObjectHandle item, uint64_t scene_generation, bool mannequin, ClientViewportRect viewport, int32_t dt_ms)
+{
+    return impl_ && impl_->render_prepared_item(command_list, item, scene_generation, mannequin, viewport, dt_ms);
 }
 
 bool ClientViewerViewport::drag_item_preview(float dx, float dy)

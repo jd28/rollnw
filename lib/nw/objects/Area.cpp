@@ -153,12 +153,19 @@ Area::Area()
 
 Area::Area(MemoryResource* allocator)
     : ObjectBase(allocator)
+    , flags{AreaFlags::none}
 {
     set_handle(ObjectHandle{object_invalid, ObjectType::area});
 }
 
 void Area::clear()
 {
+    const std::array counts{creatures.size(), doors.size(), encounters.size(), items.size(),
+        placeables.size(), sounds.size(), stores.size(), triggers.size(), waypoints.size()};
+    for (size_t i = 0; i < counts.size(); ++i) {
+        // Destruction must not throw or wrap a guard back to an earlier value.
+        if (counts[i] && membership_revisions[i] < UINT64_MAX) { ++membership_revisions[i]; }
+    }
 #define DESTROY_OBJECTS(thing)                           \
     for (auto* it : thing) {                             \
         if (it) {                                        \
@@ -298,23 +305,23 @@ bool deserialize(Area* obj, const GffStruct& are, const GffStruct& git, const Gf
     deserialize(obj->weather, are);
     gic.get_to("Comment", obj->comments, false);
 
-#define GIT_LIST(name, holder, type)                                   \
-    do {                                                               \
-        auto st = git[name];                                           \
-        auto comments = gic[name];                                     \
-        auto sz = st.size();                                           \
-        holder.reserve(sz);                                            \
-        for (size_t i = 0; i < sz; ++i) {                              \
-            auto o = nw::kernel::objects().load_instance<type>(st[i]); \
-            if (o) {                                                   \
-                if (i < comments.size()) {                             \
-                    comments[i].get_to("Comment", o->comment, false);  \
-                }                                                      \
-                holder.push_back(o);                                   \
-            } else {                                                   \
-                LOG_F(WARNING, "Something dreadfully wrong.");         \
-            }                                                          \
-        }                                                              \
+#define GIT_LIST(name, holder, type)                                                 \
+    do {                                                                             \
+        auto st = git[name];                                                         \
+        const auto comments = gic.valid() ? std::optional{gic[name]} : std::nullopt; \
+        auto sz = st.size();                                                         \
+        holder.reserve(sz);                                                          \
+        for (size_t i = 0; i < sz; ++i) {                                            \
+            auto o = nw::kernel::objects().load_instance<type>(st[i]);               \
+            if (o) {                                                                 \
+                if (comments && i < comments->size()) {                              \
+                    (*comments)[i].get_to("Comment", o->comment, false);             \
+                }                                                                    \
+                holder.push_back(o);                                                 \
+            } else {                                                                 \
+                LOG_F(WARNING, "Something dreadfully wrong.");                       \
+            }                                                                        \
+        }                                                                            \
     } while (0)
 
     GIT_LIST("Creature List", obj->creatures, Creature);

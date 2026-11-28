@@ -1088,7 +1088,7 @@ protected:
         if (nw::kernel::resman().demand({nw::Resref{"pmh0"}, nw::ResourceType::mdl}).bytes.size() == 0) {
             auto rig = std::make_unique<nw::model::Mdl>(std::filesystem::path{"test_data/renderer/pickup_rig.mdl"});
             ASSERT_TRUE(rig->valid());
-            fixture_rig = nw::kernel::models().map_.emplace("pmh0", nw::kernel::ModelPayload{std::move(rig), 1}).second;
+            fixture_rig = nw::kernel::models().map_.emplace("pmh0", nw::kernel::ModelPayload{std::move(rig), 1, nw::kernel::resman().generation(), nw::kernel::services().generation(), {}}).second;
             ASSERT_TRUE(fixture_rig);
         }
         auto* source = nw::kernel::objects().load<nw::Item>("x2_it_mbelt001");

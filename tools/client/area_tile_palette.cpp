@@ -351,17 +351,30 @@ bool build_area_tile_palette(ObjectHandle area_handle, AreaTilePalette& output)
         output.diagnostic = "Area or tileset is unavailable";
         return false;
     }
-    if (area->tileset->tiles.size()
+    return build_area_tile_palette(area_handle, area->tileset_resref.view(), *area->tileset, output);
+}
+
+bool build_area_tile_palette(ObjectHandle area_handle, std::string_view tileset_name,
+    const Tileset& tileset, AreaTilePalette& output)
+{
+    output = {};
+    if (area_handle.type != ObjectType::area || tileset_name.empty()
+        || tileset_name.size() > Resref::maximum_size || tileset_name.find('\0') != tileset_name.npos) {
+        output.status = AreaTilePaletteStatus::invalid_input;
+        output.diagnostic = "Area palette identity or tileset name is unavailable";
+        return false;
+    }
+    if (tileset.tiles.size()
             > static_cast<size_t>(std::numeric_limits<int32_t>::max())
-        || area->tileset->tile_topologies.size()
-            != area->tileset->tiles.size()) {
+        || tileset.tile_topologies.size()
+            != tileset.tiles.size()) {
         output.status = AreaTilePaletteStatus::invalid_input;
         output.diagnostic = "Tileset topology is unavailable";
         return false;
     }
 
     output.area = area_handle;
-    output.tileset = area->tileset_resref.string();
+    output.tileset = tileset_name;
     output.resource_generation = kernel::resman().generation();
     try {
         auto palette = load_tileset_palette(output.tileset);
@@ -379,7 +392,7 @@ bool build_area_tile_palette(ObjectHandle area_handle, AreaTilePalette& output)
             {palette->children.data(), palette->children.size()});
         for (const auto& node : ordered_children) {
             const uint32_t row_index = append_palette_node(output,
-                *area->tileset, *node.node, output.root_folder,
+                tileset, *node.node, output.root_folder,
                 std::numeric_limits<uint8_t>::max(), {}, false);
             if (row_index != invalid_palette_row) {
                 root_children.push_back(row_index);
@@ -390,7 +403,7 @@ bool build_area_tile_palette(ObjectHandle area_handle, AreaTilePalette& output)
             output.diagnostic = "Tileset palette contains no usable actions";
             return false;
         }
-        root_children.push_back(append_palette_row(output, *area->tileset,
+        root_children.push_back(append_palette_row(output, tileset,
             output.root_folder,
             {.kind = AreaTileBrushKind::void_tile},
             "Void Tiles", "Tools", "void"));

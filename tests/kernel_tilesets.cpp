@@ -236,3 +236,115 @@ Count=0
     nwk::resman().unload_module();
     fs::remove_all(temp_dir);
 }
+
+TEST(TilesetDecode, MatchesRegistryFixturesWithoutRegisteringOrRetainingInput)
+{
+    const std::array names{"ttr01", "bad_doors"};
+    std::array<nw::ResourceData, 2> input;
+    std::array<nw::Tileset, 2> output;
+    for (size_t i = 0; i < names.size(); ++i) {
+        input[i] = nwk::resman().demand({nw::Resref{names[i]}, nw::ResourceType::set});
+    }
+    const auto registered = nwk::tilesets().tileset_map_.size();
+    std::string error;
+    ASSERT_TRUE(nw::decode_tilesets(input, output, error)) << error;
+    EXPECT_EQ(nwk::tilesets().tileset_map_.size(), registered);
+    input = {}; // Decoded strings/vectors must survive destruction of input.
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto* expected = nwk::tilesets().load(names[i]);
+        ASSERT_NE(expected, nullptr);
+        const auto& actual = output[i];
+        EXPECT_EQ(actual.strref, expected->strref);
+        EXPECT_EQ(actual.name, expected->name);
+        EXPECT_EQ(actual.tile_height, expected->tile_height);
+        EXPECT_EQ(actual.default_terrain, expected->default_terrain);
+        EXPECT_EQ(actual.has_height_transition, expected->has_height_transition);
+        EXPECT_EQ(actual.group_tile_ids, expected->group_tile_ids);
+        EXPECT_EQ(actual.grouped_tiles, expected->grouped_tiles);
+        ASSERT_EQ(actual.groups.size(), expected->groups.size());
+        for (size_t j = 0; j < actual.groups.size(); ++j) {
+            EXPECT_EQ(actual.groups[j].rows, expected->groups[j].rows);
+            EXPECT_EQ(actual.groups[j].columns, expected->groups[j].columns);
+            EXPECT_EQ(actual.groups[j].tile_offset, expected->groups[j].tile_offset);
+            EXPECT_EQ(actual.groups[j].tile_count, expected->groups[j].tile_count);
+        }
+        ASSERT_EQ(actual.terrains.size(), expected->terrains.size());
+        ASSERT_EQ(actual.crossers.size(), expected->crossers.size());
+        for (size_t j = 0; j < actual.terrains.size(); ++j) {
+            EXPECT_EQ(actual.terrains[j].name, expected->terrains[j].name);
+        }
+        for (size_t j = 0; j < actual.crossers.size(); ++j) {
+            EXPECT_EQ(actual.crossers[j].name, expected->crossers[j].name);
+        }
+        ASSERT_EQ(actual.tiles.size(), expected->tiles.size());
+        ASSERT_EQ(actual.tile_topologies.size(), expected->tile_topologies.size());
+        for (size_t j = 0; j < actual.tiles.size(); ++j) {
+            EXPECT_EQ(actual.tiles[j].model, expected->tiles[j].model);
+            EXPECT_EQ(actual.tiles[j].image_map_2d, expected->tiles[j].image_map_2d);
+            EXPECT_EQ(actual.tiles[j].path_node, expected->tiles[j].path_node);
+            EXPECT_EQ(actual.tiles[j].path_node_orientation, expected->tiles[j].path_node_orientation);
+            EXPECT_EQ(actual.tile_topologies[j].terrain, expected->tile_topologies[j].terrain);
+            EXPECT_EQ(actual.tile_topologies[j].height, expected->tile_topologies[j].height);
+            EXPECT_EQ(actual.tile_topologies[j].crosser, expected->tile_topologies[j].crosser);
+            EXPECT_EQ(actual.tile_topologies[j].valid, expected->tile_topologies[j].valid);
+            ASSERT_EQ(actual.tiles[j].door_slots.size(), expected->tiles[j].door_slots.size());
+            for (size_t k = 0; k < actual.tiles[j].door_slots.size(); ++k) {
+                EXPECT_EQ(actual.tiles[j].door_slots[k].type, expected->tiles[j].door_slots[k].type);
+                EXPECT_EQ(actual.tiles[j].door_slots[k].position, expected->tiles[j].door_slots[k].position);
+                EXPECT_EQ(actual.tiles[j].door_slots[k].orientation, expected->tiles[j].door_slots[k].orientation);
+            }
+        }
+    }
+}
+
+namespace {
+nw::ResourceData set_data(std::string_view text)
+{
+    nw::ResourceData data;
+    data.name = {nw::Resref{"test"}, nw::ResourceType::set};
+    data.bytes.append(text.data(), text.size());
+    return data;
+}
+} // namespace
+
+TEST(TilesetDecode, InvalidBatchPreservesInputsAndOutputs)
+{
+    const auto valid = "[TILES]\nCount=1\n[TILE0]\nModel=test\n";
+    std::array input{set_data(valid), set_data(valid)};
+    std::array<nw::Tileset, 2> output;
+    output[0].name = "retained";
+    std::string error;
+    EXPECT_FALSE(nw::decode_tilesets(input, std::span{output}.first(1), error));
+    EXPECT_FALSE(error.empty());
+    input[1].name.type = nw::ResourceType::mdl;
+    EXPECT_FALSE(nw::decode_tilesets(input, output, error));
+    EXPECT_EQ(input[0].bytes.string_view(), valid);
+    EXPECT_EQ(input[1].bytes.string_view(), valid);
+    input[1] = set_data("");
+    EXPECT_FALSE(nw::decode_tilesets(input, output, error));
+    EXPECT_EQ(input[0].bytes.string_view(), valid);
+    input[1] = set_data(valid);
+    input[1].name = {};
+    EXPECT_FALSE(nw::decode_tilesets(input, output, error));
+    EXPECT_EQ(input[0].bytes.string_view(), valid);
+    EXPECT_EQ(output[0].name, "retained");
+    EXPECT_TRUE(nw::decode_tilesets({}, {}, error));
+    EXPECT_TRUE(error.empty());
+}
+
+TEST(TilesetDecode, MalformedLaterRowsDoNotPublishEarlierRows)
+{
+    for (const auto invalid : {"[TILES]\nCount=-1\n", "[TILES]\nCount=65537\n",
+             "[TILES]\nCount=1\n", "[broken\n"}) {
+        std::array input{set_data("[TILES]\nCount=1\n[TILE0]\nModel=test\n"), set_data(invalid)};
+        std::array<nw::Tileset, 2> output;
+        output[0].name = "first";
+        output[1].name = "second";
+        std::string error;
+        EXPECT_FALSE(nw::decode_tilesets(input, output, error));
+        EXPECT_FALSE(error.empty());
+        EXPECT_EQ(output[0].name, "first");
+        EXPECT_EQ(output[1].name, "second");
+        EXPECT_TRUE(output[0].tiles.empty());
+    }
+}

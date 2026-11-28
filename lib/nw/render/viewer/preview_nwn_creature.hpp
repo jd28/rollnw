@@ -1,10 +1,9 @@
 #pragma once
 
-#include <nw/profiles/nwn1/animation.hpp>
-
 #include <nw/formats/Plt.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/rules/attributes.hpp>
 #include <nw/rules/items.hpp>
@@ -30,39 +29,6 @@ struct ModelInstance;
 }
 
 namespace nw::render::viewer {
-
-struct PreviewCreatureModelLoad {
-    nw::Resref model;
-    nw::Resref race;
-    std::string error;
-    int32_t appearance = -1;
-    int32_t model_type = -1;
-    int32_t model_flags = 0;
-    int32_t hand_item_reason = 0;
-    float wing_tail_scale = 1.0f;
-    float helmet_scale_m = 1.0f;
-    float helmet_scale_f = 1.0f;
-    float hand_item_scale = 1.0f;
-    bool hand_item_visible = true;
-    bool humanoid = false;
-    bool resolved = false;
-
-    bool valid() const noexcept { return resolved; }
-    bool has_model() const noexcept { return !model.empty(); }
-};
-
-enum class NwnAppearanceHandItemVisualPolicyReason : uint8_t {
-    visible,
-    hidden_no_arms,
-    hidden_null_weapon_scale,
-    hidden_invalid_weapon_scale,
-};
-
-struct NwnAppearanceHandItemVisualPolicy {
-    bool visible = true;
-    float scale = 1.0f;
-    NwnAppearanceHandItemVisualPolicyReason reason = NwnAppearanceHandItemVisualPolicyReason::visible;
-};
 
 enum class NwnWingAttachmentVisualPolicyReason : uint8_t {
     default_visible,
@@ -95,17 +61,15 @@ std::string_view visual_creature_attachment_name(const nw::ObjectVisualModel& ro
 
 std::string anchor_name_for_equipped_item(nw::EquipIndex slot);
 
-PreviewCreatureModelLoad resolve_creature_model_from_appearance(nw::Appearance appearance);
-NwnAppearanceHandItemVisualPolicy hand_item_visual_policy_from_creature_model(
-    const PreviewCreatureModelLoad& model_ref);
-float helmet_scale_from_creature_model(const PreviewCreatureModelLoad& model_ref, uint8_t gender);
+// Local synchronous adapter. Network callers pass pre-acquired bindings to the
+// scene builder instead. Both paths consume the same selected-profile recipe.
+bool prepare_creature_models(std::span<const CreatureModelSelection> input,
+    std::span<CreatureModelBinding> output, std::string& error);
 
 NwnWingAttachmentVisualPolicy resolve_nwn_wing_attachment_visual_policy(
     nw::Appearance appearance_id,
     uint32_t wing_row);
 
 size_t count_nwn_wing_attachment_visual_policy_stripped_meshes(const nw::model::Mdl& mdl, NwnWingAttachmentVisualPolicy policy);
-
-using nwn1::resolve_creature_base_rig;
 
 } // namespace nw::render::viewer

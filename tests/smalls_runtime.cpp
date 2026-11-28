@@ -2,6 +2,7 @@
 
 #include <nw/log.hpp>
 #include <nw/smalls/Bytecode.hpp>
+#include <nw/smalls/GarbageCollector.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/propset_json.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -77,6 +78,138 @@ TEST_F(SmallsRuntime, TypedObjectSubtypeArrayStoresInlineHandles)
     Value wrong_type = Value::make_object(first);
     EXPECT_FALSE(items->set_value(0, wrong_type, rt));
     EXPECT_FALSE(items->get_value(1, result, rt));
+}
+
+TEST_F(SmallsRuntime, ObjectArrayInitializersAndWritesConvertSubtypes)
+{
+    using namespace nw::smalls;
+    auto& rt = nw::kernel::runtime();
+    const auto item_type = rt.register_object_subtype("ArrayItem", nw::ObjectType::item);
+    const auto door_type = rt.register_object_subtype("ArrayDoor", nw::ObjectType::door);
+    auto* script = rt.load_module_from_source("test.object_array_conversion", R"(
+fn first(rows: array!(object)): object { return rows[0]; }
+fn check(item: ArrayItem, door: ArrayDoor): bool {
+    var rows: array!(object) = {item, door};
+    var typed: array!(ArrayItem) = {item};
+    if (rows[0] != item || rows[1] != door) { return false; }
+    rows[0] = door;
+    rows[1] = item;
+    var nested: array!(array!(object)) = {{item}, {door}};
+    return rows[0] == door && rows[1] == item
+        && first({item}) == item && nested[1][0] == door && typed[0] == item;
+}
+)");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    nw::ObjectHandle item;
+    item.id = static_cast<nw::ObjectID>(17);
+    item.type = nw::ObjectType::item;
+    nw::ObjectHandle door;
+    door.id = static_cast<nw::ObjectID>(18);
+    door.type = nw::ObjectType::door;
+    auto item_value = Value::make_object(item);
+    item_value.type_id = item_type;
+    auto door_value = Value::make_object(door);
+    door_value.type_id = door_type;
+    const auto result = rt.execute_script(script, "check", {item_value, door_value});
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    EXPECT_TRUE(result.value.data.bval);
+
+    auto* invalid = rt.load_module_from_source("test.object_array_incompatible", R"(
+fn bad(door: ArrayDoor): array!(ArrayItem) { return {door}; }
+)");
+    ASSERT_NE(invalid, nullptr);
+    invalid->resolve();
+    EXPECT_GT(invalid->errors(), 0);
+}
+
+TEST_F(SmallsRuntime, InlineArrayReadsCopyWithoutPerReadHeapAllocation)
+{
+    using namespace nw::smalls;
+    auto& rt = nw::kernel::runtime();
+    auto* script = rt.load_module_from_source("test.inline_array_reads", R"(
+[[value_type]] type Row { value: int; label: string; };
+fn read_many(count: int): int {
+    var rows: array!(Row) = {Row {value = 7, label = "retained"}};
+    var total = 0;
+    var expected = "retained";
+    var copy = rows[0];
+    copy.value = 9;
+    if (rows[0].value != 7 || copy.label != expected) { return -1; }
+    for (var i = 0; i < count; i += 1) {
+        if (rows[0].value != 7 || rows[0].label != expected) { return -1; }
+        for (var row in rows) { total += row.value; }
+    }
+    var changed = rows[0];
+    changed.value = 11;
+    rows[0] = changed;
+    if (rows[0].value != 11) { return -2; }
+    return total;
+}
+fn bad_index(index: int): int {
+    var rows: array!(Row) = {Row {value = 7, label = "retained"}};
+    return rows[index].value;
+}
+)");
+    ASSERT_NE(script, nullptr);
+    ASSERT_NE(rt.get_or_compile_module(script), nullptr);
+    ASSERT_TRUE(rt.execute_script(script, "read_many", {Value::make_int(1)}).ok());
+    const auto allocations = [&] {
+        return rt.heap_.alloc_count() + rt.gc()->stats().objects_freed;
+    };
+    const auto before = allocations();
+    const auto once = rt.execute_script(script, "read_many", {Value::make_int(1)});
+    const auto after_once = allocations();
+    ASSERT_TRUE(once.ok()) << once.error_message;
+    EXPECT_EQ(once.value.data.ival, 7);
+    const auto many = rt.execute_script(script, "read_many", {Value::make_int(128)});
+    const auto after_many = allocations();
+    ASSERT_TRUE(many.ok()) << many.error_message;
+    EXPECT_EQ(many.value.data.ival, 896);
+    EXPECT_EQ(after_once - before, after_many - after_once);
+    EXPECT_FALSE(rt.execute_script(script, "bad_index", {Value::make_int(-1)}).ok());
+    EXPECT_FALSE(rt.execute_script(script, "bad_index", {Value::make_int(1)}).ok());
+    EXPECT_TRUE(rt.execute_script(script, "read_many", {Value::make_int(1)}).ok());
+}
+
+TEST_F(SmallsRuntime, NativeValueArgumentsCopyIntoFunctionsAndSortClosures)
+{
+    using namespace nw::smalls;
+    auto& rt = nw::kernel::runtime();
+    auto* script = rt.load_module_from_source("test.native_value_arguments", R"(
+import core.array as A;
+[[value_type]] type Row { value: int; label: string; };
+fn change(row: Row): int { row.value += 1; return row.value; }
+fn sorted(): string {
+    var rows: array!(Row) = {Row {value = 2, label = "b"}, Row {value = 1, label = "a"}};
+    A.sort(rows, fn(a: Row, b: Row): bool { return a.label < b.label; });
+    return rows[0].label;
+}
+)");
+    ASSERT_NE(script, nullptr);
+    ASSERT_NE(rt.get_or_compile_module(script), nullptr);
+    const auto type = rt.type_id("test.native_value_arguments.Row", false);
+    const auto* definition = rt.get_struct_def(type);
+    ASSERT_NE(definition, nullptr);
+    const auto row = Value::make_heap(rt.alloc_struct(type), type);
+    Runtime::ScopedRoots roots{rt, 1};
+    roots.add(row);
+    ASSERT_TRUE(rt.write_struct_value_field(row, definition, 0, Value::make_int(7)));
+    ASSERT_TRUE(rt.write_struct_value_field(row, definition, 1, Value::make_heap(rt.alloc_string("owned"), rt.string_type())));
+    const auto changed = rt.execute_script(script, "change", {row});
+    ASSERT_TRUE(changed.ok()) << changed.error_message;
+    EXPECT_EQ(changed.value.data.ival, 8);
+    const auto unchanged = rt.read_struct_value_field(row, definition, 0);
+    ASSERT_EQ(unchanged.type_id, rt.int_type());
+    EXPECT_EQ(unchanged.data.ival, 7);
+    const auto sorted = rt.execute_script(script, "sorted");
+    ASSERT_TRUE(sorted.ok()) << sorted.error_message;
+    EXPECT_EQ(rt.get_string_view(sorted.value.data.hptr), "a");
+    const auto rejected = rt.execute_script(script, "change", {Value::make_heap({}, type)});
+    EXPECT_FALSE(rejected.ok());
+    EXPECT_NE(rejected.error_message.find("invalid storage"), rejected.error_message.npos);
+    // A failed native entry must not poison the following invocation.
+    EXPECT_TRUE(rt.execute_script(script, "change", {row}).ok());
 }
 
 TEST_F(SmallsRuntime, CapturesGenericFunctionTemplates)

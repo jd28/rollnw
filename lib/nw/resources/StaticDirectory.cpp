@@ -37,13 +37,14 @@ StaticDirectory::StaticDirectory(const fs::path& path, nw::MemoryResource* alloc
     is_valid_ = true;
 }
 
-ResourceData StaticDirectory::demand(const ContainerKey* key) const
+ResourceData StaticDirectory::demand(const ContainerKey* key, size_t max_bytes) const
 {
     auto k = static_cast<const detail::StaticDirectoryKey*>(key);
+    if (!k) { return {}; }
 
     ResourceData data;
     data.name = k->name;
-    data.bytes = ByteArray::from_file(k->path);
+    data.bytes = ByteArray::from_file(path_from_string(k->path), max_bytes);
     return data;
 }
 

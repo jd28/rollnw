@@ -773,6 +773,31 @@ TEST(ModelParticles, ImportLightningEmitter)
     EXPECT_FLOAT_EQ(result.emitter_inits[0].default_target_offset.z, 2.0f);
 }
 
+TEST(ModelParticles, LightningWithoutP2PUsesAuthoredTarget)
+{
+    nw::model::Mdl mdl{"../tests/test_data/user/development/vfx_lightning_test.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    for (auto& node : mdl.model.nodes) {
+        if (node->type != nw::model::NodeType::emitter) { continue; }
+        auto& emitter = static_cast<nw::model::EmitterNode&>(*node);
+        emitter.flags &= ~(nw::model::EmitterFlag::P2P | nw::model::EmitterFlag::P2PSel);
+    }
+
+    auto import = nw::model::import_particle_effect(mdl);
+    ASSERT_EQ(import.effect.emitters.size(), 1u);
+    const auto& emitter = import.effect.emitters[0];
+    EXPECT_EQ(emitter.targeting.mode, nw::render::ParticleTargetingMode::beam_lightning);
+    EXPECT_TRUE(emitter.attachment.has_default_target_offset);
+    EXPECT_NE(emitter.attachment.target_attachment_point, nw::model::kInvalidParticleImportNodeIndex);
+
+    auto compiled = nw::render::compile_particle_effect(import.effect).effect;
+    auto system = nw::render::create_particle_system(compiled);
+    nw::model::apply_particle_import_inits(import, system);
+    nw::render::tick_particle_system(system, 0.25f);
+    ASSERT_EQ(system.particles.beams.target_position.size(), 1u);
+    EXPECT_EQ(system.particles.beams.target_position[0], glm::vec3(0.0f, 0.0f, 2.0f));
+}
+
 TEST(ModelParticles, ImportInheritPartProducesDeferredWarning)
 {
     nw::model::Mdl mdl{"../tests/test_data/user/development/c_mindflayer.mdl"};

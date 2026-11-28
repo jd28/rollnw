@@ -4,6 +4,7 @@
 #include "../objects/ObjectBase.hpp"
 #include "../serialization/Serialization.hpp"
 #include "../util/enum_flags.hpp"
+#include "AreaMembership.hpp"
 
 namespace nw {
 
@@ -31,6 +32,7 @@ struct AreaScripts {
 };
 
 struct AreaWeather {
+    bool operator==(const AreaWeather&) const = default;
     AreaWeather() = default;
 
     bool from_json(const nlohmann::json& archive);
@@ -58,6 +60,7 @@ struct AreaWeather {
 };
 
 struct AreaTile {
+    bool operator==(const AreaTile&) const = default;
     bool from_json(const nlohmann::json& archive);
     nlohmann::json to_json() const;
 
@@ -117,6 +120,9 @@ struct Area : public ObjectBase {
     Vector<Store*> stores;
     Vector<Trigger*> triggers;
     Vector<Waypoint*> waypoints;
+    // Runtime-only structural guards, indexed by area_membership_types. Direct
+    // collection writes are initialization only; live edits use prepared batches.
+    std::array<uint64_t, area_membership_types.size()> membership_revisions{1, 1, 1, 1, 1, 1, 1, 1, 1};
     String comments;
     Tileset* tileset = nullptr;
     Resref tileset_resref;

@@ -68,8 +68,9 @@ struct ByteArray {
     /// Write contents to file
     bool write_to(const std::filesystem::path& path) const;
 
-    /// Load a file into memory
-    static ByteArray from_file(const std::filesystem::path& path);
+    /// Load a file into memory; a finite limit rejects before allocation and
+    /// checks size/mtime stability. Limit/stability failures throw with context.
+    static ByteArray from_file(const std::filesystem::path& path, size_t max_bytes = SIZE_MAX);
 
 private:
     Vector<uint8_t> array_;

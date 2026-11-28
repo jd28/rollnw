@@ -54,6 +54,10 @@ struct AreaTilePalette {
 
 [[nodiscard]] bool build_area_tile_palette(
     ObjectHandle area, AreaTilePalette& output);
+// One active palette is singleton UI state. Borrows an installed SET asset only
+// during construction; the handle labels the output and is never resolved.
+[[nodiscard]] bool build_area_tile_palette(ObjectHandle area, std::string_view tileset_name,
+    const Tileset& tileset, AreaTilePalette& output);
 
 [[nodiscard]] bool filter_area_tile_palette(
     AreaTilePalette& palette, std::string_view query);

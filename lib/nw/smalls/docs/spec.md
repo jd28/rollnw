@@ -618,6 +618,10 @@ Properties:
 
 Strings in Smalls are heap-allocated, immutable sequences of characters.
 
+**Raw literals**: Both `r"..."` and `R"..."` preserve the string body verbatim,
+including backslashes, and support multiline content. This syntax belongs to
+Smalls and does not depend on the selected game profile or game version.
+
 **Representation**: Strings are stored as `StringRepr` objects on the `ScriptHeap`. Each `StringRepr` contains a backing buffer pointer, offset, and length — enabling zero-copy substrings (views into existing string data).
 
 **Script-side**: The `string` type is a 4-byte `HeapPtr` — a handle into the script heap.

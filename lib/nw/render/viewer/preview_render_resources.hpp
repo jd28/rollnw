@@ -66,6 +66,7 @@ private:
 
     nw::gfx::Context* ctx_ = nullptr;
     nw::render::RenderService* render_service_ = nullptr;
+    uint64_t area_static_model_service_generation_ = std::numeric_limits<uint64_t>::max();
     uint64_t area_static_model_resource_generation_ = std::numeric_limits<uint64_t>::max();
     absl::flat_hash_map<nw::Resref, std::weak_ptr<nw::render::RenderModel>> area_static_models_;
 };

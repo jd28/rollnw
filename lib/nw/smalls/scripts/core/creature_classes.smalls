@@ -1,0 +1,15 @@
+// In-process schema 1. Character state has numeric profile-defined IDs only.
+// Local rules provide labels/bounds without looking up a native Creature.
+type Level {
+    slot: int;
+    class_id: int;
+    level: int;
+};
+type State {
+    rows: array!(Level);
+};
+type Rule {
+    label: string;
+    minimum_level: int;
+    maximum_level: int;
+};

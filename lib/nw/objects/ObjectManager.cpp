@@ -174,9 +174,10 @@ bool ObjectArray::destroy(ObjectHandle hndl)
         items_.free(static_cast<Item*>(o));
     } break;
     case ObjectType::module: {
-        module_->~Module();
-        allocator_->deallocate(module_);
-        module_ = nullptr;
+        auto* mod = static_cast<Module*>(o);
+        if (module_ == mod) { module_ = nullptr; }
+        mod->~Module();
+        allocator_->deallocate(mod);
     } break;
     case ObjectType::store: {
         stores_.free(static_cast<Store*>(o));
@@ -293,7 +294,7 @@ ObjectBase* ObjectManager::get_by_tag(StringView tag, int nth) const
         it++;
         --nth;
     }
-    if (it == std::end(object_tag_map_)) { return nullptr; }
+    if (it == std::end(object_tag_map_) || it->first != str) { return nullptr; }
 
     return get_object_base(it->second);
 }
@@ -429,10 +430,9 @@ Module* ObjectManager::make_module()
     return obj;
 }
 
-void ObjectManager::run_instantiate_callback(ObjectBase* obj)
+bool ObjectManager::run_instantiate_callback(ObjectBase* obj)
 {
-    if (!obj) { return; }
-    kernel::runtime().profile_object_instantiated(obj->handle());
+    return obj && kernel::runtime().profile_object_instantiated(obj->handle());
 }
 
 void ObjectManager::set_destroy_callback(void (*callback)(ObjectBase*))

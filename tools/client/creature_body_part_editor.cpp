@@ -41,12 +41,8 @@ UiListSelection list_selection(
 
 } // namespace
 
-bool CreatureBodyPartEditor::ensure_lists(VirtualListHost& host)
+bool ensure_creature_body_part_lists(VirtualListHost& host)
 {
-    if (host_generation_ == host.generation()) {
-        return true;
-    }
-
     const UiListConfig parts_config{
         .row_height = 30,
         .overscan = 6,
@@ -57,18 +53,28 @@ bool CreatureBodyPartEditor::ensure_lists(VirtualListHost& host)
         .overscan = 4,
         .columns = 1,
     };
-    if (!host.create(std::string{body_parts_list}, parts_config)
-        || !host.create(std::string{body_part_options_list}, options_config)
-        || !host.set_title(body_part_options_list, "Body Part Models")
-        || !host.set_visible(body_parts_list, false)
-        || !host.set_visible(body_part_options_list, false)
-        || !host.register_refresh_callback("toolset.creature_editor.refresh")
-        || !host.set_callback(body_parts_list, UiListEventType::activate,
-            "toolset.creature_editor.on_body_part_activate")
-        || !host.set_callback(body_part_options_list, UiListEventType::activate,
-            "toolset.creature_editor.on_body_part_option_activate")) {
+    if (!host.contains(body_parts_list)
+        && (!host.create(std::string{body_parts_list}, parts_config)
+            || !host.set_visible(body_parts_list, false)
+            || !host.set_callback(body_parts_list, UiListEventType::activate, "toolset.creature_editor.on_body_part_activate"))) {
         return false;
     }
+    if (!host.contains(body_part_options_list)
+        && (!host.create(std::string{body_part_options_list}, options_config)
+            || !host.set_title(body_part_options_list, "Body Part Models")
+            || !host.set_visible(body_part_options_list, false)
+            || !host.set_callback(body_part_options_list, UiListEventType::activate, "toolset.creature_editor.on_body_part_option_activate"))) {
+        return false;
+    }
+    const auto callbacks = host.refresh_callbacks();
+    return std::ranges::find(callbacks, "toolset.creature_editor.refresh") != callbacks.end()
+        || host.register_refresh_callback("toolset.creature_editor.refresh");
+}
+
+bool CreatureBodyPartEditor::ensure_lists(VirtualListHost& host)
+{
+    if (host_generation_ == host.generation() && host.contains(body_parts_list) && host.contains(body_part_options_list)) { return true; }
+    if (!ensure_creature_body_part_lists(host)) { return false; }
     host_generation_ = host.generation();
     return true;
 }

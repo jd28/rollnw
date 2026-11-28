@@ -16,6 +16,7 @@
 #include <nw/render/nwn/model_loader.hpp>
 #include <nw/render/render_context.hpp>
 #include <nw/render/shader_provider.hpp>
+#include <nw/util/error_context.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <glm/glm.hpp>
@@ -611,7 +612,7 @@ bool append_debug_shape_selection_range(
     std::span<const glm::vec3> polygon,
     uint32_t subindex = UINT32_MAX)
 {
-    if (!nw::kernel::objects().valid(object)
+    if (!scene.valid_object_identity(object)
         || debug_shape_range_index >= scene.debug_shape_ranges.size()
         || scene.debug_shape_selection_ranges.size() >= kInvalidAreaRenderRecordIndex
         || scene.debug_shape_selection_points.size() > std::numeric_limits<uint32_t>::max()
@@ -681,12 +682,12 @@ bool append_debug_shape_selection_range(
     return true;
 }
 
-std::vector<glm::vec3> load_spawn_marker_triangles()
+std::vector<glm::vec3> load_spawn_marker_triangles(std::string_view model, float scale)
 {
     auto& models = nw::kernel::models();
-    const auto* mdl = models.load("spawnpoint");
+    const auto* mdl = models.load(model);
     if (!mdl) { return {}; }
-    const auto release = create_scope_exit([&] { models.release("spawnpoint"); });
+    const auto release = create_scope_exit([&] { models.release(model); });
     auto imported = nw::render::nwn::import_nwn_model_asset(*mdl);
     if (!imported.asset) { return {}; }
 
@@ -697,7 +698,7 @@ std::vector<glm::vec3> load_spawn_marker_triangles()
         }
         for (const auto index : primitive.indices) {
             if (index >= primitive.vertices.size()) { return {}; }
-            const auto position = glm::vec3{primitive.transform * glm::vec4{primitive.vertices[index].position, 1.0f}};
+            const auto position = glm::vec3{primitive.transform * glm::vec4{primitive.vertices[index].position, 1.0f}} * scale;
             if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
                 return {};
             }
@@ -708,7 +709,7 @@ std::vector<glm::vec3> load_spawn_marker_triangles()
 }
 
 void append_debug_spawn_markers(PreviewScene& scene, nw::ObjectHandle encounter,
-    std::span<const nw::ObjectSpawnPoint> spawn_points)
+    std::span<const nw::ObjectSpawnPoint> spawn_points, std::string_view model, float scale)
 {
     // Seven-segment digits are baked with the marker, with no font/texture or
     // per-frame label work. Segment order: top, upper right, lower right,
@@ -729,9 +730,9 @@ void append_debug_spawn_markers(PreviewScene& scene, nw::ObjectHandle encounter,
         LOG_F(ERROR, "Encounter spawn-point markers exceed the picking index range");
         return;
     }
-    const auto triangles = load_spawn_marker_triangles();
+    const auto triangles = model.empty() ? std::vector<glm::vec3>{} : load_spawn_marker_triangles(model, scale);
     if (triangles.empty()) {
-        LOG_F(WARNING, "Encounter spawn-point model 'spawnpoint' has no usable static triangles");
+        LOG_F(WARNING, "Encounter spawn-point model '{}' has no usable static triangles", model);
         return;
     }
     // At most ten decimal digits, seven strokes each, two triangles per stroke.
@@ -962,10 +963,9 @@ uint32_t append_debug_shape_range(PreviewScene& scene, DebugShapeCategory catego
     return range_index;
 }
 
-bool append_trigger_debug_geometry(PreviewScene& scene, const nw::Trigger& trigger)
+static bool append_trigger_values(PreviewScene& scene, const PreparedObjectOverlay& row)
 {
-    const auto* geometry = nw::kernel::objects().components().find_geometry(trigger.handle());
-    if (!geometry || geometry->points.empty()) {
+    if (row.points.empty()) {
         return false;
     }
 
@@ -975,41 +975,40 @@ bool append_trigger_debug_geometry(PreviewScene& scene, const nw::Trigger& trigg
     constexpr float k_floor_z_offset = 0.08f;
     constexpr float k_outline_width = 0.07f;
     const glm::vec4 outline_color{0.12f, 0.92f, 1.0f, 0.9f};
-    const glm::mat4 placement = object_spatial_transform(trigger);
-    const auto floor_points = normalize_debug_polygon_points(geometry->points, placement, k_floor_z_offset);
+    const glm::mat4 placement = row.placement;
+    const auto floor_points = normalize_debug_polygon_points(row.points, placement, k_floor_z_offset);
     append_debug_polygon_outline(scene, floor_points, outline_color, k_outline_width);
 
-    if (geometry->highlight_height > 0.25f) {
+    if (row.highlight_height > 0.25f) {
         const auto highlight_points = normalize_debug_polygon_points(
-            geometry->points,
+            row.points,
             placement,
-            k_floor_z_offset + geometry->highlight_height);
+            k_floor_z_offset + row.highlight_height);
         append_debug_polygon_outline(
             scene, highlight_points, {0.12f, 0.92f, 1.0f, 0.55f}, k_outline_width * 0.8f);
     }
     const uint32_t debug_range_index = append_debug_shape_range(
         scene, DebugShapeCategory::trigger, first_debug_index);
     const bool selectable = append_debug_shape_selection_range(
-        scene, DebugShapeCategory::trigger, trigger.handle(), debug_range_index, floor_points);
+        scene, DebugShapeCategory::trigger, row.object, debug_range_index, floor_points);
     return selectable
         && append_debug_object_range(scene,
-            trigger.handle(), object_spatial_location(trigger).position,
+            row.object, row.position,
             first_object_vertex, first_sound_dot);
 }
 
-bool append_encounter_debug_geometry(PreviewScene& scene, const nw::Encounter& encounter)
+static bool append_encounter_values(PreviewScene& scene, const PreparedObjectOverlay& row)
 {
     const size_t first_object_vertex = scene.debug_shape_vertices.size();
     const size_t first_sound_dot = scene.sound_debug_dot_instances.size();
     const size_t first_debug_index = scene.debug_shape_indices.size();
-    const auto* geometry = nw::kernel::objects().components().find_geometry(encounter.handle());
     std::vector<glm::vec3> floor_points;
-    if (geometry && !geometry->points.empty()) {
+    if (!row.points.empty()) {
         constexpr float k_floor_z_offset = 0.12f;
         constexpr float k_outline_width = 0.07f;
         floor_points = normalize_debug_polygon_points(
-            geometry->points,
-            object_spatial_transform(encounter),
+            row.points,
+            row.placement,
             k_floor_z_offset);
         append_debug_polygon_outline(
             scene, floor_points, kEncounterColor, k_outline_width);
@@ -1022,27 +1021,22 @@ bool append_encounter_debug_geometry(PreviewScene& scene, const nw::Encounter& e
         append_debug_shape_selection_range(
             scene,
             DebugShapeCategory::encounter,
-            encounter.handle(),
+            row.object,
             footprint_range_index,
             floor_points);
     }
 
-    if (geometry) {
-        append_debug_spawn_markers(scene, encounter.handle(), geometry->spawn_points);
-    }
+    append_debug_spawn_markers(scene, row.object, row.spawns, row.spawn_model, row.spawn_scale);
     return scene.debug_shape_indices.size() > first_debug_index
         && append_debug_object_range(scene,
-            encounter.handle(), object_spatial_location(encounter).position,
+            row.object, row.position,
             first_object_vertex, first_sound_dot);
 }
 
-bool append_sound_debug_geometry(
-    PreviewScene& scene,
-    const nw::Sound& sound,
-    const nwn1::SoundToolsetVisualState* visual,
-    bool marker_model_loaded)
+static bool append_sound_values(PreviewScene& scene, const PreparedObjectOverlay& row)
 {
-    const nw::Location location = object_spatial_location(sound);
+    const auto* visual = row.sound.empty() ? nullptr : &row.sound.front();
+    const bool marker_model_loaded = row.marker_model_loaded;
     const size_t first_object_vertex = scene.debug_shape_vertices.size();
     const size_t first_sound_dot = scene.sound_debug_dot_instances.size();
 
@@ -1052,30 +1046,30 @@ bool append_sound_debug_geometry(
         }
         const size_t first_marker_index = scene.debug_shape_indices.size();
         append_point_marker(
-            scene, location.position, {1.0f, 0.18f, 0.14f, 0.95f});
+            scene, row.position, {1.0f, 0.18f, 0.14f, 0.95f});
         const uint32_t marker_range = append_debug_shape_range(
             scene, DebugShapeCategory::sound, first_marker_index);
         return marker_range != kInvalidAreaRenderRecordIndex
             && append_debug_shape_selection_range(scene,
                 DebugShapeCategory::sound,
-                sound.handle(),
+                row.object,
                 marker_range,
                 {})
             && append_debug_object_range(
-                scene, sound.handle(), location.position,
+                scene, row.object, row.position,
                 first_object_vertex, first_sound_dot);
     }
 
     if (!marker_model_loaded) {
         const size_t first_marker_index = scene.debug_shape_indices.size();
         append_point_marker(
-            scene, location.position, {1.0f, 0.18f, 0.14f, 0.95f});
+            scene, row.position, {1.0f, 0.18f, 0.14f, 0.95f});
         const uint32_t marker_range = append_debug_shape_range(
             scene, DebugShapeCategory::sound, first_marker_index);
         if (marker_range == kInvalidAreaRenderRecordIndex
             || !append_debug_shape_selection_range(scene,
                 DebugShapeCategory::sound,
-                sound.handle(),
+                row.object,
                 marker_range,
                 {})) {
             return false;
@@ -1085,7 +1079,7 @@ bool append_sound_debug_geometry(
     if (visual->distance_min > 0.0f) {
         append_sound_dotted_surface(
             scene,
-            location.position,
+            row.position,
             visual->distance_min,
             -glm::half_pi<float>(),
             glm::half_pi<float>(),
@@ -1097,7 +1091,7 @@ bool append_sound_debug_geometry(
     if (visual->distance_max > visual->distance_min) {
         append_sound_dotted_surface(
             scene,
-            location.position,
+            row.position,
             visual->distance_max,
             -glm::half_pi<float>(),
             glm::half_pi<float>(),
@@ -1110,28 +1104,27 @@ bool append_sound_debug_geometry(
         return marker_model_loaded;
     }
     return append_debug_object_range(
-        scene, sound.handle(), location.position,
+        scene, row.object, row.position,
         first_object_vertex, first_sound_dot);
 }
 
-bool append_store_debug_geometry(PreviewScene& scene, const nw::Store& store)
+static bool append_store_values(PreviewScene& scene, const PreparedObjectOverlay& row)
 {
-    const nw::Location location = object_spatial_location(store);
     const size_t first_object_vertex = scene.debug_shape_vertices.size();
     const size_t first_sound_dot = scene.sound_debug_dot_instances.size();
     const size_t first_marker_index = scene.debug_shape_indices.size();
     append_point_marker(
-        scene, location.position, {0.94f, 0.70f, 0.18f, 0.95f});
+        scene, row.position, {0.94f, 0.70f, 0.18f, 0.95f});
     const uint32_t marker_range = append_debug_shape_range(
         scene, DebugShapeCategory::store, first_marker_index);
     return marker_range != kInvalidAreaRenderRecordIndex
         && append_debug_shape_selection_range(scene,
             DebugShapeCategory::store,
-            store.handle(),
+            row.object,
             marker_range,
             {})
         && append_debug_object_range(
-            scene, store.handle(), location.position,
+            scene, row.object, row.position,
             first_object_vertex, first_sound_dot);
 }
 
@@ -1254,16 +1247,20 @@ ObjectVisualRefreshResult refresh_area_debug_geometry(
     }
 }
 
-ObjectVisualRefreshResult replace_area_debug_geometry(
-    PreviewScene& scene, std::span<const nw::ObjectHandle> objects,
-    const PreviewScene& replacement, bool replace_lights)
+namespace {
+
+ObjectVisualRefreshResult copy_debug_geometry_subset(
+    const PreviewScene& scene, std::span<const nw::ObjectHandle> objects,
+    bool retain_selected, bool replace_lights, PreviewScene& retained)
 {
+    ERRARE("[viewer/overlays] subset owners {} selected {} vertices {} indices {} points {}",
+        objects.size(), retain_selected, scene.debug_shape_vertices.size(), scene.debug_shape_indices.size(), scene.debug_shape_selection_points.size());
     const auto reject = [](const char* diagnostic) {
         return ObjectVisualRefreshResult{.status = ObjectVisualRefreshStatus::invalid_input,
-            .diagnostic = diagnostic};
+            .diagnostic = error_with_context(diagnostic)};
     };
-    const auto changed = [objects](nw::ObjectHandle object) {
-        return std::find(objects.begin(), objects.end(), object) != objects.end();
+    const auto changed = [objects, retain_selected](nw::ObjectHandle object) {
+        return (std::find(objects.begin(), objects.end(), object) != objects.end()) != retain_selected;
     };
     const auto valid_range = [](uint32_t first, uint32_t count, size_t size) {
         return first <= size && count <= size - first;
@@ -1276,10 +1273,11 @@ ObjectVisualRefreshResult replace_area_debug_geometry(
         }
         // Before compaction UINT32_MAX marks removed rows. Afterward each entry
         // gives the number of retained rows preceding it, including an end slot.
-        std::vector<uint32_t> vertices(scene.debug_shape_vertices.size() + 1);
-        std::vector<uint32_t> dots(scene.sound_debug_dot_instances.size() + 1);
-        std::vector<uint32_t> points(scene.debug_shape_selection_points.size() + 1);
-        if (replace_lights) {
+        const auto initial = retain_selected ? UINT32_MAX : 0;
+        std::vector<uint32_t> vertices(scene.debug_shape_vertices.size() + 1, initial);
+        std::vector<uint32_t> dots(scene.sound_debug_dot_instances.size() + 1, initial);
+        std::vector<uint32_t> points(scene.debug_shape_selection_points.size() + 1, initial);
+        if (replace_lights || retain_selected) {
             for (const auto& range : scene.debug_shape_ranges) {
                 if (range.category != DebugShapeCategory::light) { continue; }
                 if (!valid_range(range.first_index, range.index_count, scene.debug_shape_indices.size())) {
@@ -1300,6 +1298,9 @@ ObjectVisualRefreshResult replace_area_debug_geometry(
             if (changed(range.object)) {
                 std::fill_n(vertices.begin() + range.first_vertex, range.vertex_count, UINT32_MAX);
                 std::fill_n(dots.begin() + range.first_sound_dot, range.sound_dot_count, UINT32_MAX);
+            } else if (retain_selected) {
+                std::fill_n(vertices.begin() + range.first_vertex, range.vertex_count, 0);
+                std::fill_n(dots.begin() + range.first_sound_dot, range.sound_dot_count, 0);
             }
         }
         for (const auto& range : scene.debug_shape_selection_ranges) {
@@ -1308,11 +1309,12 @@ ObjectVisualRefreshResult replace_area_debug_geometry(
             }
             if (changed(range.object)) {
                 std::fill_n(points.begin() + range.first_point, range.point_count, UINT32_MAX);
+            } else if (retain_selected) {
+                std::fill_n(points.begin() + range.first_point, range.point_count, 0);
             }
         }
-        PreviewScene retained;
         const auto compact = [](const auto& source, auto& destination, auto& offsets) {
-            destination.reserve(source.size());
+            destination.reserve(static_cast<size_t>(std::count(offsets.begin(), offsets.end() - 1, 0u)));
             for (size_t index = 0; index < source.size(); ++index) {
                 const bool remove = offsets[index] == UINT32_MAX;
                 offsets[index] = static_cast<uint32_t>(destination.size());
@@ -1325,7 +1327,7 @@ ObjectVisualRefreshResult replace_area_debug_geometry(
         compact(scene.debug_shape_selection_points, retained.debug_shape_selection_points, points);
 
         std::vector<uint32_t> indices(scene.debug_shape_indices.size() + 1);
-        retained.debug_shape_indices.reserve(scene.debug_shape_indices.size());
+        if (!retain_selected) { retained.debug_shape_indices.reserve(scene.debug_shape_indices.size()); }
         for (size_t index = 0; index < scene.debug_shape_indices.size(); ++index) {
             const uint32_t vertex = scene.debug_shape_indices[index];
             if (vertex >= scene.debug_shape_vertices.size()) {
@@ -1377,21 +1379,116 @@ ObjectVisualRefreshResult replace_area_debug_geometry(
             range.first_sound_dot = dots[range.first_sound_dot];
             retained.debug_shape_object_ranges.push_back(range);
         }
-        if (!append_debug_geometry(retained, replacement)) {
-            return reject("Debug geometry replacement exceeds the index range");
-        }
-        scene.debug_shape_vertices.swap(retained.debug_shape_vertices);
-        scene.debug_shape_indices.swap(retained.debug_shape_indices);
-        scene.debug_shape_ranges.swap(retained.debug_shape_ranges);
-        scene.sound_debug_dot_instances.swap(retained.sound_debug_dot_instances);
-        scene.debug_shape_selection_points.swap(retained.debug_shape_selection_points);
-        scene.debug_shape_selection_ranges.swap(retained.debug_shape_selection_ranges);
-        scene.debug_shape_object_ranges.swap(retained.debug_shape_object_ranges);
         return {.status = ObjectVisualRefreshStatus::success, .object_count = static_cast<uint32_t>(objects.size())};
     } catch (const std::bad_alloc&) {
         return {.status = ObjectVisualRefreshStatus::failed, .diagnostic = "Debug geometry refresh allocation failed"};
     } catch (const std::length_error&) {
         return {.status = ObjectVisualRefreshStatus::failed, .diagnostic = "Debug geometry refresh exceeds container capacity"};
+    }
+}
+
+void swap_debug_geometry(PreviewScene& lhs, PreviewScene& rhs) noexcept
+{
+    lhs.debug_shape_vertices.swap(rhs.debug_shape_vertices);
+    lhs.debug_shape_indices.swap(rhs.debug_shape_indices);
+    lhs.debug_shape_ranges.swap(rhs.debug_shape_ranges);
+    lhs.sound_debug_dot_instances.swap(rhs.sound_debug_dot_instances);
+    lhs.debug_shape_selection_points.swap(rhs.debug_shape_selection_points);
+    lhs.debug_shape_selection_ranges.swap(rhs.debug_shape_selection_ranges);
+    lhs.debug_shape_object_ranges.swap(rhs.debug_shape_object_ranges);
+}
+
+} // namespace
+
+ObjectVisualRefreshResult replace_area_debug_geometry(
+    PreviewScene& scene, std::span<const nw::ObjectHandle> objects,
+    const PreviewScene& replacement, bool replace_lights)
+{
+    try {
+        PreviewScene retained;
+        auto result = copy_debug_geometry_subset(scene, objects, false, replace_lights, retained);
+        if (!result.ok()) { return result; }
+        PreviewScene validated;
+        result = copy_debug_geometry_subset(replacement, {}, false, false, validated);
+        if (!result.ok()) { return result; }
+        if (!append_debug_geometry(retained, validated)) {
+            return {.status = ObjectVisualRefreshStatus::invalid_input, .diagnostic = "Debug geometry replacement exceeds the index range"};
+        }
+        swap_debug_geometry(scene, retained);
+        return {.status = ObjectVisualRefreshStatus::success, .object_count = static_cast<uint32_t>(objects.size())};
+    } catch (const std::exception& ex) {
+        return {.status = ObjectVisualRefreshStatus::failed, .diagnostic = ex.what()};
+    }
+}
+
+ObjectVisualRefreshResult exchange_area_debug_geometry(PreviewScene& area,
+    std::span<const std::unique_ptr<PreviewScene>> replacements,
+    std::span<std::unique_ptr<PreviewScene>> displaced)
+{
+    ERRARE("[viewer/overlays] exchange {} owners output {}", replacements.size(), displaced.size());
+    const auto reject = [](const char* diagnostic) {
+        return ObjectVisualRefreshResult{.status = ObjectVisualRefreshStatus::invalid_input, .diagnostic = error_with_context(diagnostic)};
+    };
+    try {
+        if (replacements.empty() || replacements.size() > 16 || replacements.size() != displaced.size()) {
+            return reject("Overlay exchange requires 1..16 matching scene slots");
+        }
+        std::array<ObjectHandle, 16> owners{};
+        for (size_t i = 0; i < replacements.size(); ++i) {
+            if (!replacements[i] || !displaced[i] || replacements[i].get() == &area || displaced[i].get() == &area
+                || replacements[i]->active_object != displaced[i]->active_object
+                || !replacements[i]->external_object_identities
+                || !replacements[i]->valid_object_identity(replacements[i]->active_object)) {
+                return reject("Overlay exchange scene or owner is invalid");
+            }
+            owners[i] = replacements[i]->active_object;
+            for (const auto& output : displaced) {
+                if (output.get() == replacements[i].get()) { return reject("Overlay exchange inputs and outputs alias"); }
+            }
+            for (size_t j = 0; j < i; ++j) {
+                if (owners[i] == owners[j]) { return reject("Overlay exchange owners are repeated"); }
+            }
+        }
+        PreviewScene retained;
+        auto result = copy_debug_geometry_subset(area, std::span{owners}.first(replacements.size()), false, false, retained);
+        if (!result.ok()) { return result; }
+        std::vector<std::unique_ptr<PreviewScene>> previous(replacements.size());
+        for (size_t i = 0; i < replacements.size(); ++i) {
+            const auto& incoming = *replacements[i];
+            ERRARE("[viewer/overlays] incoming row {} owner {}", i, owners[i].to_ull());
+            for (const auto& row : incoming.debug_shape_object_ranges) {
+                if (row.object != owners[i]) { return reject("Incoming overlay belongs to another object"); }
+            }
+            for (const auto& row : incoming.debug_shape_selection_ranges) {
+                if (row.object != owners[i]) { return reject("Incoming picking geometry belongs to another object"); }
+            }
+            for (const auto& row : incoming.debug_shape_ranges) {
+                if (row.selected_object != ObjectHandle{} && row.selected_object != owners[i]) {
+                    return reject("Incoming overlay visibility belongs to another object");
+                }
+            }
+            PreviewScene validated;
+            result = copy_debug_geometry_subset(incoming, {&owners[i], 1}, true, false, validated);
+            if (!result.ok()) { return result; }
+            if (validated.debug_shape_vertices.size() != incoming.debug_shape_vertices.size()
+                || validated.debug_shape_indices.size() != incoming.debug_shape_indices.size()
+                || validated.debug_shape_ranges.size() != incoming.debug_shape_ranges.size()
+                || validated.sound_debug_dot_instances.size() != incoming.sound_debug_dot_instances.size()
+                || validated.debug_shape_selection_points.size() != incoming.debug_shape_selection_points.size()) {
+                return reject("Incoming overlay contains geometry without object ownership");
+            }
+            if (!append_debug_geometry(retained, validated)) { return reject("Overlay exchange exceeds the index range"); }
+            previous[i] = std::make_unique<PreviewScene>();
+            result = copy_debug_geometry_subset(area, {&owners[i], 1}, true, false, *previous[i]);
+            if (!result.ok()) { return result; }
+        }
+        swap_debug_geometry(area, retained);
+        for (size_t i = 0; i < displaced.size(); ++i) {
+            swap_debug_geometry(*displaced[i], *previous[i]);
+        }
+        return {.status = ObjectVisualRefreshStatus::success, .object_count = static_cast<uint32_t>(replacements.size())};
+    } catch (const std::exception& ex) {
+        return {.status = ObjectVisualRefreshStatus::failed, .diagnostic = error_with_context(ex.what())};
     }
 }
 
@@ -1687,26 +1784,143 @@ void SceneDebugRenderer::render_selection_bounds(
     nw::gfx::cmd_draw_indexed(cmd, geometry.index_count);
 }
 
-bool append_waypoint_debug_geometry(
-    PreviewScene& scene, const nw::Waypoint& waypoint)
+static bool append_waypoint_values(PreviewScene& scene, const PreparedObjectOverlay& row)
 {
-    const nw::Location location = object_spatial_location(waypoint);
     const size_t first_object_vertex = scene.debug_shape_vertices.size();
     const size_t first_sound_dot = scene.sound_debug_dot_instances.size();
     const size_t first_marker_index = scene.debug_shape_indices.size();
     append_point_marker(
-        scene, location.position, {0.32f, 0.95f, 0.48f, 0.95f});
+        scene, row.position, {0.32f, 0.95f, 0.48f, 0.95f});
     const uint32_t marker_range = append_debug_shape_range(
         scene, DebugShapeCategory::waypoint, first_marker_index);
     return marker_range != kInvalidAreaRenderRecordIndex
         && append_debug_shape_selection_range(scene,
             DebugShapeCategory::waypoint,
-            waypoint.handle(),
+            row.object,
             marker_range,
             {})
         && append_debug_object_range(scene,
-            waypoint.handle(), location.position,
+            row.object, row.position,
             first_object_vertex, first_sound_dot);
+}
+
+static bool append_overlay_values(PreviewScene& scene, std::span<const PreparedObjectOverlay> input)
+{
+    bool appended = false;
+    for (const auto& row : input) {
+        switch (row.object.type) {
+        case nw::ObjectType::trigger:
+            appended |= append_trigger_values(scene, row);
+            break;
+        case nw::ObjectType::encounter:
+            appended |= append_encounter_values(scene, row);
+            break;
+        case nw::ObjectType::sound:
+            appended |= append_sound_values(scene, row);
+            break;
+        case nw::ObjectType::store:
+            if (!row.marker_model_loaded) { appended |= append_store_values(scene, row); }
+            break;
+        case nw::ObjectType::waypoint:
+            if (!row.marker_model_loaded) { appended |= append_waypoint_values(scene, row); }
+            break;
+        default:
+            throw std::runtime_error("Unsupported overlay object type");
+        }
+    }
+    return appended;
+}
+
+static bool append_native_overlay(PreviewScene& scene, const PreparedObjectOverlay& input)
+{
+    return append_overlay_values(scene, std::span{&input, 1});
+}
+
+bool append_trigger_debug_geometry(PreviewScene& scene, const nw::Trigger& trigger)
+{
+    const auto* geometry = nw::kernel::objects().components().find_geometry(trigger.handle());
+    if (!geometry) { return false; }
+    return append_native_overlay(scene, {.object = trigger.handle(), .position = object_spatial_location(trigger).position, .placement = object_spatial_transform(trigger), .points = geometry->points, .highlight_height = geometry->highlight_height});
+}
+
+bool append_encounter_debug_geometry(PreviewScene& scene, const nw::Encounter& encounter)
+{
+    const auto* geometry = nw::kernel::objects().components().find_geometry(encounter.handle());
+    if (!geometry) { return false; }
+    return append_native_overlay(scene, {.object = encounter.handle(), .position = object_spatial_location(encounter).position, .placement = object_spatial_transform(encounter), .points = geometry->points, .spawns = geometry->spawn_points, .spawn_model = "spawnpoint"});
+}
+
+bool append_sound_debug_geometry(PreviewScene& scene, const nw::Sound& sound,
+    const nw::ObjectSoundDisplay* visual, bool marker_model_loaded)
+{
+    return append_native_overlay(scene, {.object = sound.handle(), .position = object_spatial_location(sound).position, .sound = visual ? std::span{visual, 1} : std::span<const nw::ObjectSoundDisplay>{}, .marker_model_loaded = marker_model_loaded});
+}
+
+bool append_store_debug_geometry(PreviewScene& scene, const nw::Store& store)
+{
+    return append_native_overlay(scene, {.object = store.handle(), .position = object_spatial_location(store).position});
+}
+
+bool append_waypoint_debug_geometry(PreviewScene& scene, const nw::Waypoint& waypoint)
+{
+    return append_native_overlay(scene, {.object = waypoint.handle(), .position = object_spatial_location(waypoint).position});
+}
+
+bool build_object_overlays(std::span<const PreparedObjectOverlay> input,
+    PreviewScene& output, std::string& diagnostic)
+{
+    diagnostic.clear();
+    try {
+        const auto require = [](bool value, const char* error) { if (!value) { throw std::runtime_error(error); } };
+        const auto finite = [](glm::vec3 value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); };
+        require(input.size() <= 4096, "Overlay batch exceeds object limit");
+        size_t points = 0, spawns = 0;
+        std::vector<uint64_t> identities;
+        for (const auto& row : input) {
+            require(output.valid_object_identity(row.object) && finite(row.position), "Invalid overlay identity or position");
+            identities.push_back(row.object.to_ull());
+            for (int col = 0; col < 4; ++col) {
+                for (int part = 0; part < 4; ++part) {
+                    require(std::isfinite(row.placement[col][part]), "Invalid overlay placement");
+                }
+            }
+            require(row.points.size() <= 65536 - points && row.spawns.size() <= 65536 - spawns, "Overlay geometry limit exceeded");
+            points += row.points.size();
+            spawns += row.spawns.size();
+            require(row.sound.size() <= 1 && std::isfinite(row.highlight_height)
+                    && std::isfinite(row.spawn_scale) && row.spawn_scale > 0
+                    && row.spawn_model.size() <= Resref::maximum_size && row.spawn_model.find('\0') == row.spawn_model.npos,
+                "Invalid overlay recipe");
+            for (auto point : row.points) {
+                require(finite(point), "Non-finite overlay point");
+            }
+            for (const auto& spawn : row.spawns) {
+                require(finite(spawn.position) && std::isfinite(spawn.orientation), "Non-finite spawn point");
+            }
+            for (const auto& sound : row.sound) {
+                require(std::isfinite(sound.distance_min) && std::isfinite(sound.distance_max)
+                        && sound.distance_min >= 0 && sound.distance_max >= sound.distance_min,
+                    "Invalid sound range");
+            }
+        }
+        std::ranges::sort(identities);
+        require(std::adjacent_find(identities.begin(), identities.end()) == identities.end(), "Duplicate overlay identity");
+        PreviewScene staged;
+        staged.owns_root_object = false;
+        staged.external_object_identities = output.external_object_identities;
+        (void)append_overlay_values(staged, input);
+        output.debug_shape_vertices.swap(staged.debug_shape_vertices);
+        output.debug_shape_indices.swap(staged.debug_shape_indices);
+        output.debug_shape_ranges.swap(staged.debug_shape_ranges);
+        output.sound_debug_dot_instances.swap(staged.sound_debug_dot_instances);
+        output.debug_shape_selection_points.swap(staged.debug_shape_selection_points);
+        output.debug_shape_selection_ranges.swap(staged.debug_shape_selection_ranges);
+        output.debug_shape_object_ranges.swap(staged.debug_shape_object_ranges);
+        return true;
+    } catch (const std::exception& error) {
+        diagnostic = error.what();
+        return false;
+    }
 }
 
 } // namespace nw::render::viewer

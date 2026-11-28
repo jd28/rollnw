@@ -152,6 +152,9 @@ struct EffectArray {
     /// Gets the number of applied effects
     size_t size() const noexcept;
 
+    /// Allocated handle slots, including unused capacity retained after clear.
+    size_t capacity() const noexcept;
+
     uint32_t effect_version = 0;
 
 private:

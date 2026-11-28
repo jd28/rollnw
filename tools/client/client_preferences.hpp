@@ -36,6 +36,7 @@ RecentProjectForgetStatus forget_recent_project_preferences(const std::filesyste
 // One preference history update: canonicalize the opened project, deduplicate
 // its row, move it first, bound history and persist the existing dock/history.
 void remember_recent_project(const std::filesystem::path& path, const DockLayout& docks,
-    std::vector<RecentProjectEntry>& recent_projects, const std::filesystem::path& project_dir);
+    std::vector<RecentProjectEntry>& recent_projects, const std::filesystem::path& project_dir,
+    RecentProjectKind kind = RecentProjectKind::project, std::string_view display_name = {});
 
 } // namespace nw::toolset

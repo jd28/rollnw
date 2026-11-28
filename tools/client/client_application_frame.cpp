@@ -1,4 +1,5 @@
 #include "client_application_frame.hpp"
+#include "client_application_browser.hpp"
 #include "client_application_commands.hpp"
 #include "client_application_editor.hpp"
 #include "client_application_input.hpp"
@@ -8,6 +9,7 @@
 #include "client_application_workspace.hpp"
 #include "client_edit_trace.hpp"
 #include "client_frame.hpp"
+#include "client_preferences.hpp"
 #include "client_runtime.hpp"
 #include "client_ui_action.hpp"
 #include "play_preview_inventory.hpp"
@@ -46,6 +48,26 @@ void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
     auto* palette_context = surfaces.palette_context;
     auto* doc = surfaces.doc;
     auto* palette_doc = surfaces.palette_doc;
+    state.backend.request_area_maps(workspace_home_active(state) ? visible_home_areas(doc, state.browser) : std::span<const LoadedAreaEntry>{});
+    const auto server_updates = state.backend.poll_server_workspace();
+    if (server_updates.workspace_changed) {
+        if (const auto recent = state.backend.take_recent_workspace()) {
+            nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks,
+                state.browser.recent_projects, recent->path, recent->kind, recent->name);
+        }
+        const auto& target = state.backend.workspace_target();
+        for (auto& row : state.browser.recent_projects) {
+            if (row.kind == target.kind && row.path == target.path) { row.activity = target.activity; }
+        }
+        refresh_recent_list(doc, state);
+        nw::toolset::refresh_home_area_catalog(state.browser, state.backend, true);
+        // Asynchronous server metadata must preserve controls for the active
+        // object. Navigation keeps its separate full-refresh path.
+        refresh_workspace_tabs(doc, state);
+        refresh_workspace_content(doc, state);
+    } else {
+        nw::toolset::update_home_area_maps(doc, state.browser, server_updates.area_maps);
+    }
     if (const auto result = state.backend.poll_blueprint_updates(state.client_executable)) {
         if (!result->message.empty()) { append_output(state, result->ok() ? "info" : "error", result->message); }
         refresh_workspace_view(doc, state);
@@ -55,6 +77,7 @@ void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
     poll_project_open(window, context, palette_context,
         doc, palette_doc, renderer, state);
     sync_command_form(state);
+    sync_project_load_overlay(state);
     synchronize_smalls_runtime(state);
 }
 
@@ -79,10 +102,9 @@ void refresh_client_queries(ClientApplicationSurfaces& surfaces, ClientRenderer&
         && !area_tile_stroke_context_valid(state)) {
         cancel_area_tile_stroke(renderer, state);
     }
-    nw::toolset::refresh_area_tile_palette_query(doc, state.area_tile_editor,
-        active_workspace_area(state), state.area_workspace_surface == AreaWorkspaceSurface::tiles,
-        area_tile_pointer_modifier(SDL_GetModState()));
+    refresh_area_tile_palette_query(doc, state);
     nw::toolset::refresh_home_area_query(doc, state.browser, state.backend, workspace_home_active(state));
+    sync_home_area_window(doc, state, false);
 
     const std::string recent_query = get_input_value(doc, "recent_search");
     sync_command_form(state);
@@ -157,9 +179,18 @@ void render_client_layout(ClientApplicationSurfaces& surfaces, ClientRenderer& r
     const ScopedClientEditPhase layout_trace{ClientEditPhase::layout};
     auto* context = surfaces.context;
     auto* doc = surfaces.doc;
+    const auto target = nw::toolset::object_workbench_target(state.workbench, state.workspace);
+    state.backend.set_server_selected_object(
+        target.external && target.matches_active_tab ? target.object : nw::ObjectHandle{});
+    state.backend.sync_external_item_appearance(target.external && target.matches_active_tab
+                && target.details_ready && target.object.type == nw::ObjectType::item
+                && target.surface == nw::toolset::ObjectWorkbenchSurface::appearance
+            ? &state.workbench.appearance_view
+            : nullptr);
     nw::ObjectHandle item{};
     nw::ObjectHandle source{};
-    if (nw::toolset::active_object_matches_tab(state.workbench, state.workspace)
+    if (!state.workbench.object_details.external
+        && nw::toolset::active_object_matches_tab(state.workbench, state.workspace)
         && state.workbench.object_details.object.type == nw::ObjectType::item) {
         item = state.workbench.object_details.object;
         for (auto it = state.workbench.inventory_item_parents.rbegin();
@@ -170,8 +201,12 @@ void render_client_layout(ClientApplicationSurfaces& surfaces, ClientRenderer& r
             }
         }
     }
-    (void)nw::toolset::refresh_item_preview(state.workbench.item_preview, item, source,
-        nw::toolset::object_mutation_state().epoch);
+    if (!state.workbench.object_details.external || !state.workbench.item_preview.external
+        || state.workbench.item_preview.item != state.workbench.object_details.object
+        || !nw::toolset::active_object_matches_tab(state.workbench, state.workspace)) {
+        (void)nw::toolset::refresh_item_preview(state.workbench.item_preview, item, source,
+            nw::toolset::object_mutation_state().epoch);
+    }
     nw::toolset::hydrate_item_preview(doc, state.workbench.item_preview);
     const auto update_layout = [&] {
         const ScopedClientEditPhase trace{ClientEditPhase::rml_update};
@@ -281,6 +316,17 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
             system_interface.SetMouseCursor(hovered.type == nw::ObjectType::item ? "pointer"
                                                                                  : nw::toolset::play_preview_pointer_cursor(renderer, state.play_preview, *hover_pixel, viewer_viewport->rect));
         }
+    }
+    sync_viewer_render_options(renderer, state);
+    if (render_client_browser_area(surfaces, renderer, state, viewer_viewport, frame_delta_ms)) {
+        auto& preview = state.workbench.item_preview;
+        const auto rect = nw::toolset::element_viewport_rect(doc, "item_preview_viewport",
+            surfaces.frame_width, surfaces.frame_height);
+        if (preview.external && preview.received_scene && rect
+            && preview.item == state.workbench.object_details.object) {
+            (void)renderer.render_prepared_item(preview.item, preview.received_scene, preview.armor, *rect, frame_delta_ms);
+        }
+        return viewer_viewport;
     }
     auto* viewer_tab = state.workspace.active_tab();
     const auto viewer_project_dir = state.backend.current_project_dir();
@@ -506,7 +552,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         Uint64 palette_end_counter = overlay_end_counter;
         if (state.shell.command_palette_visible || state.command_view.command_form
             || state.play_preview.inventory_visible
-            || state.loading.project_load.active()
+            || project_load_overlay_active(state)
             || state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending()) {
             const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
             palette_context->Update();

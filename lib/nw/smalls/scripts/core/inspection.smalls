@@ -1,0 +1,15 @@
+// Read-only presentation vocabulary. Profile code supplies labels and values;
+// no native edit targets or VM-local identities enter these owned rows.
+[[value_type]]
+type Row {
+    group: string;
+    label: string;
+    value: string;
+};
+[[value_type]]
+type View {
+    rows: array!(Row);
+};
+
+const details = 0;
+const creature_sheet = 1;

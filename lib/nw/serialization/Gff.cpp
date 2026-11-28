@@ -125,6 +125,11 @@ bool GffStruct::has_field(StringView label) const
     return operator[](label).valid();
 }
 
+uint32_t GffStruct::index() const noexcept
+{
+    return valid() ? static_cast<uint32_t>(entry_ - parent_->structs_) : UINT32_MAX;
+}
+
 GffField GffStruct::operator[](StringView label) const
 {
     if (!valid()) {
@@ -225,6 +230,12 @@ bool Gff::valid() const
     return is_loaded_;
 }
 
+std::span<const uint8_t> Gff::field_data() const noexcept
+{
+    return valid() ? std::span<const uint8_t>{data_.bytes.data() + head_->field_data_offset, head_->field_data_count}
+                   : std::span<const uint8_t>{};
+}
+
 bool Gff::fail(std::string message)
 {
     error_ = std::move(message);
@@ -232,11 +243,11 @@ bool Gff::fail(std::string message)
     return false;
 }
 
-#define CHECK_OFF(cond)                                           \
-    do {                                                          \
-        if (!(cond)) {                                            \
+#define CHECK_OFF(cond)                                          \
+    do {                                                         \
+        if (!(cond)) {                                           \
             return fail("Corrupt GFF: " ROLLNW_STRINGIFY(cond)); \
-        }                                                         \
+        }                                                        \
     } while (0)
 
 bool Gff::parse()

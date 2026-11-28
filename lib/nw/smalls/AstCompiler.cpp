@@ -1576,7 +1576,6 @@ void AstCompiler::visit(ForEachStatement* stmt)
         emit_abc(Opcode::CALLINTR, cleanup_reg, static_cast<uint8_t>(IntrinsicId::MapIterEnd), 2);
         registers_.free(cleanup_reg);
 
-
         // Patch exit jump and breaks to cleanup
         patch_jump(exit_jump_idx, static_cast<int32_t>(cleanup_pc));
         for (uint32_t idx : control_stack_.back().break_jumps) {
@@ -1607,7 +1606,9 @@ void AstCompiler::visit(ForEachStatement* stmt)
         control_stack_.push_back(scope);
 
         // len = array_len(collection)
-        uint8_t len_reg = registers_.allocate();
+        // CALLINTR consumes result+1 as its argument. Reserve both slots so a
+        // reused free register cannot put that argument over the live index.
+        uint8_t len_reg = registers_.allocate_contiguous(2);
         emit_abc(Opcode::MOVE, len_reg + 1, collection_reg, 0);
         emit_abc(Opcode::CALLINTR, len_reg, static_cast<uint8_t>(IntrinsicId::ArrayLen), 1);
 
@@ -1617,22 +1618,13 @@ void AstCompiler::visit(ForEachStatement* stmt)
         emit_asbx(Opcode::JMPF, cmp_reg, 0);
         uint32_t exit_jump_idx = static_cast<uint32_t>(current_func_->instructions.size() - 1);
         registers_.free(cmp_reg);
+        registers_.free(static_cast<uint8_t>(len_reg + 1));
         registers_.free(len_reg);
 
         // elem = collection[index]
         uint8_t elem_reg = allocate_local(stmt->var->identifier_.loc.view(), false);
-        if (is_value_type(stmt->element_type)) {
-            uint16_t type_idx = static_cast<uint16_t>(module_->type_refs.size());
-            module_->type_refs.push_back(stmt->element_type);
-            emit_abx(Opcode::STACK_ALLOC, elem_reg, type_idx);
-
-            uint8_t tmp_reg = registers_.allocate();
-            emit_abc(Opcode::GETARRAY, tmp_reg, collection_reg, index_reg);
-            emit_abc(Opcode::STACK_COPY, elem_reg, tmp_reg, 0);
-            registers_.free(tmp_reg);
-        } else {
-            emit_abc(Opcode::GETARRAY, elem_reg, collection_reg, index_reg);
-        }
+        // GETARRAY materializes inline values into independent frame storage.
+        emit_abc(Opcode::GETARRAY, elem_reg, collection_reg, index_reg);
 
         // Body
         if (stmt->block) {
@@ -2738,7 +2730,8 @@ void AstCompiler::visit(AssignExpression* expr)
         if (type->type_kind == TK_map) {
             emit_abc(Opcode::MAPSET, target_reg, key_reg, value_reg);
         } else if (type->type_kind == TK_array) {
-            emit_abc(Opcode::SETARRAY, target_reg, key_reg, value_reg);
+            emit_array_set(target_reg, key_reg, value_reg,
+                type->type_params[0].as<TypeID>(), expr->rhs->type_id_);
         } else {
             fail("Index assignment only supported for maps and arrays");
         }
@@ -3210,7 +3203,7 @@ void AstCompiler::visit(IndexExpression* expr)
         expr->index->accept(this);
         uint8_t idx_reg = result_reg_;
 
-        // 3. Emit GETARRAY
+        // GETARRAY owns the copy for inline elements; no default row is needed.
         uint8_t dest_reg = registers_.allocate();
         emit_abc(Opcode::GETARRAY, dest_reg, target_reg, idx_reg);
 
@@ -4167,7 +4160,8 @@ void AstCompiler::visit(BraceInitLiteral* expr)
             }
 
             // SETARRAY rA[rB] = rC
-            emit_abc(Opcode::SETARRAY, dest_reg, idx_reg, val_reg);
+            emit_array_set(dest_reg, idx_reg, val_reg,
+                type->type_params[0].as<TypeID>(), expr->items[i].value->type_id_);
 
             registers_.free(idx_reg);
             registers_.free(val_reg);
@@ -4178,6 +4172,24 @@ void AstCompiler::visit(BraceInitLiteral* expr)
     }
 
     result_reg_ = dest_reg;
+}
+
+void AstCompiler::emit_array_set(uint8_t array_reg, uint8_t index_reg, uint8_t value_reg,
+    TypeID element_type, TypeID value_type)
+{
+    if (element_type == runtime_->object_type() && runtime_->is_object_subtype(value_type)) {
+        // Array storage requires the declared element type, not the source subtype.
+        // Cast a copy so a local used by the initializer keeps its original type.
+        const uint8_t converted = registers_.allocate();
+        const uint16_t type_idx = static_cast<uint16_t>(module_->type_refs.size());
+        module_->type_refs.push_back(element_type);
+        emit_abc(Opcode::MOVE, converted, value_reg, 0);
+        emit_abx(Opcode::CAST, converted, type_idx);
+        emit_abc(Opcode::SETARRAY, array_reg, index_reg, converted);
+        registers_.free(converted);
+    } else {
+        emit_abc(Opcode::SETARRAY, array_reg, index_reg, value_reg);
+    }
 }
 
 void AstCompiler::visit(FStringExpression* expr)

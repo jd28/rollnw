@@ -1,4 +1,5 @@
 #include "area_tile_interaction.hpp"
+#include "area_tile_brush.hpp"
 
 #include <nw/formats/Tileset.hpp>
 
@@ -21,7 +22,7 @@ bool finite(glm::vec3 value) noexcept
         && std::isfinite(value.z);
 }
 
-bool valid_area_cells(const Area& area, uint32_t& count) noexcept
+bool valid_area_cells(const AreaTileGridSource& area, uint32_t& count) noexcept
 {
     if (area.width <= 0 || area.height <= 0 || !area.tileset
         || !std::isfinite(area.tileset->tile_height)
@@ -42,6 +43,16 @@ bool valid_area_cells(const Area& area, uint32_t& count) noexcept
     }
     count = static_cast<uint32_t>(count_64);
     return true;
+}
+
+AreaTileGridSource borrowed_grid(const Area& area) noexcept
+{
+    return {area.handle(), area.width, area.height, area.tiles, area.tileset};
+}
+
+bool valid_area_cells(const Area& area, uint32_t& count) noexcept
+{
+    return valid_area_cells(borrowed_grid(area), count);
 }
 
 bool valid_cell(
@@ -308,6 +319,14 @@ void pick_area_tile_cells(
     std::span<const AreaTileCellRay> rays,
     std::span<AreaTileCellPick> output) noexcept
 {
+    pick_area_tile_cells(borrowed_grid(area), rays, output);
+}
+
+void pick_area_tile_cells(
+    const AreaTileGridSource& area,
+    std::span<const AreaTileCellRay> rays,
+    std::span<AreaTileCellPick> output) noexcept
+{
     std::fill(output.begin(), output.end(), AreaTileCellPick{});
     uint32_t tile_count = 0;
     if (rays.size() != output.size()
@@ -382,6 +401,12 @@ void pick_area_tile_cells(
 AreaTileCellPick pick_area_tile_cell(
     const Area& area, const AreaTileCellRay& ray) noexcept
 {
+    return pick_area_tile_cell(borrowed_grid(area), ray);
+}
+
+AreaTileCellPick pick_area_tile_cell(
+    const AreaTileGridSource& area, const AreaTileCellRay& ray) noexcept
+{
     AreaTileCellPick result;
     pick_area_tile_cells(
         area,
@@ -392,6 +417,14 @@ AreaTileCellPick pick_area_tile_cell(
 
 void pick_area_tile_crosser_targets(
     const Area& area,
+    std::span<const AreaTileCellPick> cell_hits,
+    std::span<AreaTileCrosserTarget> output) noexcept
+{
+    pick_area_tile_crosser_targets(borrowed_grid(area), cell_hits, output);
+}
+
+void pick_area_tile_crosser_targets(
+    const AreaTileGridSource& area,
     std::span<const AreaTileCellPick> cell_hits,
     std::span<AreaTileCrosserTarget> output) noexcept
 {
@@ -410,6 +443,12 @@ void pick_area_tile_crosser_targets(
 
 AreaTileCrosserTarget pick_area_tile_crosser_target(
     const Area& area, const AreaTileCellPick& cell_hit) noexcept
+{
+    return pick_area_tile_crosser_target(borrowed_grid(area), cell_hit);
+}
+
+AreaTileCrosserTarget pick_area_tile_crosser_target(
+    const AreaTileGridSource& area, const AreaTileCellPick& cell_hit) noexcept
 {
     AreaTileCrosserTarget result;
     pick_area_tile_crosser_targets(area,
@@ -448,6 +487,14 @@ void pick_area_tile_corners(
     std::span<const AreaTileCellPick> cell_hits,
     std::span<uint32_t> output) noexcept
 {
+    pick_area_tile_corners(borrowed_grid(area), cell_hits, output);
+}
+
+void pick_area_tile_corners(
+    const AreaTileGridSource& area,
+    std::span<const AreaTileCellPick> cell_hits,
+    std::span<uint32_t> output) noexcept
+{
     std::fill(output.begin(), output.end(), UINT32_MAX);
     uint32_t tile_count = 0;
     if (cell_hits.size() != output.size()
@@ -482,6 +529,12 @@ void pick_area_tile_corners(
 
 uint32_t pick_area_tile_corner(
     const Area& area, const AreaTileCellPick& cell_hit) noexcept
+{
+    return pick_area_tile_corner(borrowed_grid(area), cell_hit);
+}
+
+uint32_t pick_area_tile_corner(
+    const AreaTileGridSource& area, const AreaTileCellPick& cell_hit) noexcept
 {
     uint32_t result = UINT32_MAX;
     pick_area_tile_corners(area,

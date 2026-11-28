@@ -1,16 +1,20 @@
 #pragma once
 
 #include "appearance_view.hpp"
+#include "browser_authoring.hpp"
 #include "client_input_routes.hpp"
 #include "creature_workbench_view.hpp"
 #include "inventory_workbench_view.hpp"
 #include "item_preview.hpp"
+#include "object_document.hpp"
 #include "object_edits.hpp"
 #include "object_workbench.hpp"
 #include "rml_managed_list.hpp"
 #include "smalls_object_properties.hpp"
 #include "virtual_combobox.hpp"
 #include "virtual_list.hpp"
+#include "workbench_choices.hpp"
+#include "workbench_text.hpp"
 
 #include <RmlUi/Core/Types.h>
 #include <optional>
@@ -39,6 +43,8 @@ struct PlacedAreaObjectRow;
 // displayed area workbench distinguishes unavailable from loaded-empty input.
 void append_placed_area_object_list_markup(std::string& markup,
     std::span<const PlacedAreaObjectRow> rows, bool area_available);
+// Patch owned names in place; preserve list scroll/focus while batches arrive.
+void sync_placed_area_object_names(Rml::ElementDocument* doc, std::span<const PlacedAreaObjectRow> rows, size_t first = 0);
 enum class PlacedAreaObjectClickKind : uint8_t { none,
     select,
     back };
@@ -47,8 +53,9 @@ struct PlacedAreaObjectClick {
     PlacedAreaObjectClickKind kind = PlacedAreaObjectClickKind::none;
 };
 // Matched malformed/invalid rows return kind=none, preserving consume without
-// SDK release. Cold engine identity is copied; renderer validates it after release.
-[[nodiscard]] std::optional<PlacedAreaObjectClick> capture_placed_area_object_click(Rml::Element* hit);
+// SDK release. External identities require scoped server selection capture and
+// validation around SDK release; they must never be resolved through ObjectManager.
+[[nodiscard]] std::optional<PlacedAreaObjectClick> capture_placed_area_object_click(Rml::Element* hit, bool external = false);
 
 enum class ObjectWorkbenchCommandKind : uint8_t {
     none,
@@ -76,6 +83,9 @@ struct ObjectWorkbenchCommandRow {
 
 struct ObjectWorkbenchCommandClick {
     ObjectHandle object{};
+    uint64_t details_publication = 0, variables_publication = 0;
+    uint64_t list_generation = 0, list_publication = 0;
+    uint32_t authored_schema = 0, authored_member = 0;
     uint64_t module_generation = 0;
     ObjectWorkbenchCommandKind kind = ObjectWorkbenchCommandKind::none;
     ClientRmlForwardPhase release_phase = ClientRmlForwardPhase::none;
@@ -113,6 +123,7 @@ struct CreatureClassChoice {
     int32_t slot = -1;
     int32_t class_id = -1;
     int32_t level = 0;
+    uint64_t publication = 0;
     bool operator==(const CreatureClassChoice&) const = default;
 };
 
@@ -121,6 +132,12 @@ struct ObjectWorkbenchComboClick {
     uint64_t module_generation = 0;
     uint64_t resource_generation = 0;
     uint64_t mutation_epoch = 0;
+    uint64_t spell_generation = 0, service_generation = 0;
+    uint64_t details_publication = 0;
+    uint32_t choice_source = 0;
+    int32_t choice_property = 0;
+    int32_t authored_field = 0;
+    std::optional<CreatureSpellSelection> pending_spell_selection;
     std::optional<ObjectWorkbenchCommandRow> property;
     std::optional<CreatureClassChoice> class_choice;
     std::optional<uint32_t> source_row;
@@ -135,6 +152,7 @@ struct ObjectWorkbenchComboClick {
     ObjectWorkbenchComboKind kind = ObjectWorkbenchComboKind::none;
     bool active = false;
     bool popup_visible = false;
+    bool spell_read_only = false;
     std::string tab_id;
     std::string query;
     std::string field_id;
@@ -149,6 +167,9 @@ ObjectWorkbenchComboEffect apply_object_workbench_combo_click(ObjectWorkbenchCom
     ShellController&, const CommandContext&);
 bool focus_object_workbench_combo_field(Rml::ElementDocument*, const ObjectWorkbenchComboClick&,
     const ObjectWorkbenchViewState&, const WorkspaceState&);
+
+CommandResult submit_workbench_class_commands(Rml::ElementDocument*, ObjectWorkbenchViewState&,
+    WorkspaceState&, ToolsetBackend&, ShellController&, const CommandInvocation&, CommandContext&);
 
 // One displayed UI click is a true singleton. A matched invalid control returns
 // a kind=none descriptor so the root preserves its original release/consume path.
@@ -165,6 +186,8 @@ bool execute_object_workbench_command_click(ObjectWorkbenchCommandClick&,
 // No DOM pointer survives presentation calls. Engine handles keep their existing
 // validated identity contract; visible rows use dense indices/ranges.
 struct PendingSoundVolume {
+    uint64_t publication = 0;
+    uint32_t schema = 0, member = 0;
     nw::ObjectHandle object;
     std::string tab_id;
     uint64_t module_generation = 0;
@@ -178,10 +201,11 @@ struct InventoryItemParentView {
     ObjectWorkbenchSurface surface = ObjectWorkbenchSurface::inventory;
     int32_t page = 0;
     ObjectHandle selected_item{};
+    std::string title; // Owned server title; native parents resolve locally.
 };
 
-// One displayed nested Item borrows the Area document's tree. Parent records
-// own presentation facts only, never objects or undo history.
+// One displayed nested Item uses the native Area tree or a retained server page.
+// External edges own publication identities and never resolve native objects.
 struct InventoryItemNavigationClick {
     enum class Kind : uint8_t { none,
         edit,
@@ -195,7 +219,15 @@ struct InventoryItemNavigationClick {
     std::string store_key;
     int32_t selection = -1;
     int32_t page = 0;
+    bool external = false;
+    uint64_t details_publication = 0, inventory_publication = 0;
+    uint64_t list_generation = 0, list_publication = 0;
 };
+
+// Revalidate an owned external click against the current display. Store rows
+// use host publication/selection; grid and Back edges use the grid revision.
+bool inventory_item_navigation_current(const InventoryItemNavigationClick& click,
+    const ObjectWorkbenchViewState& state, const VirtualListHost& lists);
 
 struct ItemPreviewGenderClick {
     ObjectHandle item{};
@@ -203,12 +235,18 @@ struct ItemPreviewGenderClick {
 };
 
 struct ObjectWorkbenchViewState {
+    std::vector<PlacedAreaObjectRow> placed_objects;
+    std::string placed_objects_resource;
+    uint64_t placed_objects_publication = 0; // Persists across clear; never wraps.
     CreatureWorkbenchViewState creature_view;
     InventoryWorkbenchViewState inventory_view;
     ItemPreviewState item_preview;
     AppearanceViewState appearance_view;
     ManagedListRenderState managed_lists;
     nw::toolset::ObjectDetailsSnapshot object_details;
+    uint64_t object_details_publication = 0; // External publishers; persists across clear, never wraps.
+    std::string object_title;                // Owned external name; never inferred from Details labels.
+    std::string object_resource;             // External tab detail: Area/Preview tabs reuse their IDs.
     nw::toolset::VirtualListController details_list;
     nw::toolset::VirtualComboBox object_details_combobox{
         nw::toolset::VirtualComboBoxConfig{
@@ -217,20 +255,31 @@ struct ObjectWorkbenchViewState {
             .overscan = 0,
         }};
     std::optional<uint32_t> object_details_combobox_row;
+    std::optional<WorkbenchIntegerChoices> object_details_choices;
+    uint64_t object_details_choices_publication = 0;
+    std::string object_details_choices_diagnostic;
     std::optional<CreatureClassChoice> creature_class_choice;
     std::optional<nw::toolset::VirtualComboBoxPopupPlacement>
         object_details_combobox_placement;
     nw::toolset::ObjectVariableSnapshot object_variables;
+    uint64_t object_variables_publication = 0; // External demand ownership; persists across clear, never wraps.
     nw::toolset::VirtualListController object_variable_list;
     std::string active_object_tab_id;
     ObjectHandle inventory_item_area{};
     std::vector<InventoryItemParentView> inventory_item_parents;
+    std::optional<InventoryItemNavigationClick> inventory_navigation;
     LanguageID toolset_language = LanguageID::english;
     // No language means the String Reference editor is selected.
     std::optional<uint32_t> locstring_row;
     std::optional<LanguageID> locstring_language;
     bool locstring_feminine = false;
     std::string locstring_text_before;
+    std::optional<WorkbenchTextValue> locstring_received;
+    uint64_t locstring_publication = 0;
+    BrowserTextEditor locstring_authoring;
+    uint64_t locstring_authoring_installed = 0;
+    std::string locstring_diagnostic;
+    bool locstring_choose_source = false;
     ObjectWorkbenchSurface object_workbench_surface = ObjectWorkbenchSurface::details;
     std::string active_object_variable_warning;
     float object_workbench_tab_scroll_x = 0.0f;
@@ -244,6 +293,8 @@ struct ObjectWorkbenchViewState {
     int rendered_details_row_count = 0;
     nw::toolset::VirtualListRange rendered_object_variable_range{};
     int rendered_object_variable_row_count = 0;
+    bool rendered_object_variables_read_only = false;
+    bool item_properties_editable = false;
     std::optional<PendingSoundVolume> pending_sound_volume;
     bool suppress_blur_commit = false;
 };
@@ -254,6 +305,9 @@ struct ObjectWorkbenchSurfaceClick {
     std::optional<ObjectWorkbenchSurface> surface;
     std::optional<uint32_t> row;
     bool pending = true;
+    ObjectHandle owner{};
+    uint64_t details_publication = 0;
+    int32_t authored_field = 0;
 };
 std::optional<ObjectWorkbenchSurfaceClick> capture_object_workbench_surface_click(Rml::Element* hit);
 // Caller verifies the common UI owner after SDK release. Presentation only;
@@ -308,6 +362,14 @@ void finish_object_workbench_click(ObjectWorkbenchClickEffect&, const ObjectWork
 // which may replace those nodes. RmlUi's control protocol requires live pointers.
 bool close_active_smalls_selector(Rml::ElementDocument* document);
 
+// Syntactic selected-field demand only. Caller supplies the root/page lifetime.
+std::optional<WorkbenchTextSelection> selected_object_workbench_text(const ObjectWorkbenchViewState& state);
+std::optional<BrowserTextSelection> selected_object_workbench_assignment(const ObjectWorkbenchViewState& state);
+// Navigation only: caller must revalidate the root/resource before restoring.
+bool restore_object_workbench_assignment(ObjectWorkbenchViewState& state, const BrowserTextSelection& selection);
+void advance_object_workbench_authoring(ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
+    BrowserAuthoring& authoring, uint64_t now);
+
 // Active tab must be home/area/preview with matching ID and ready snapshots.
 bool active_tab_has_object_workbench(const WorkspaceTab* tab);
 ObjectWorkbenchTarget object_workbench_target(const ObjectWorkbenchViewState&, const WorkspaceState&);
@@ -323,6 +385,8 @@ void configure_details_list(ObjectWorkbenchViewState&);
 void configure_object_variable_list(ObjectWorkbenchViewState&);
 void invalidate_details_render(ObjectWorkbenchViewState&);
 void invalidate_object_variable_render(ObjectWorkbenchViewState&);
+// Details plus the currently selected child only. Hidden owned rows rebuild on
+// their next surface entry; native refresh never overwrites remote child rows.
 void rebuild_object_workbench_snapshots(ObjectWorkbenchViewState&, nw::ObjectHandle object);
 void clear_object_workbench_snapshots(ObjectWorkbenchViewState&);
 void clear_object_details_combobox_state(ObjectWorkbenchViewState&);
@@ -331,6 +395,9 @@ bool open_object_details_sound_position_combobox(Rml::ElementDocument*, ObjectWo
 bool sync_object_details_combobox(Rml::ElementDocument*, ObjectWorkbenchViewState&, const WorkspaceState&, bool force = false);
 bool sync_object_variable_window(Rml::ElementDocument*, ObjectWorkbenchViewState&, const WorkspaceState&, bool force);
 bool sync_object_details_window(Rml::ElementDocument*, ObjectWorkbenchViewState&, const WorkspaceState&, bool force);
+CommandResult submit_workbench_variable_commands(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
+    ToolsetBackend& backend, const CommandInvocation& invocation, const CommandContext& context);
+
 void hide_object_variable_warning_tooltip(Rml::ElementDocument*, ObjectWorkbenchViewState&);
 void sync_object_variable_warning_tooltip(Rml::ElementDocument*, ObjectWorkbenchViewState&, bool palette_visible,
     Rml::Element* hit, Rml::Vector2f point, int width, int height);
@@ -354,10 +421,27 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     Rml::Context*, Rml::ElementDocument*, ObjectWorkbenchViewState&, const WorkspaceState&,
     ToolsetBackend&, ShellController&, const CommandContext&);
 
-// One displayed object's activation resets original scroll/page/surface state;
-// switching creatures retains existing feat/spell queries. Mutation refresh keeps
-// source selection/page and class/metamagic. Stale mutation objects reject.
+// One displayed object's activation clears children and builds only Details;
+// switching creatures retains existing feat/spell queries. Surface entry builds
+// its child; mutation refresh keeps source selection/page and class/metamagic
+// while rebuilding only Details and that child. Stale mutation objects reject.
 void activate_object_workbench(ObjectWorkbenchViewState&, ObjectHandle object, std::string_view tab_id);
+// One displayed consumer over the existing inspection batch adapter: zero
+// releases external state only, one publishes Details/title into a read-only
+// active Home/Area/Preview tab. Changed owner/tab/resource/source clears child state;
+// same-owner replacement preserves navigation. Invalid input preserves output.
+// Caller admits exact session/sequence/selection and releases on invalidation,
+// including reconnects with identical handles. No native/script publication.
+// Consumes a validated, owned external Details snapshot. This displayed slot is
+// a true singleton; acquisition/decoding remain batches. Publishes before applied.
+bool publish_object_workbench_details(ObjectDetailsSnapshot input, std::string_view title,
+    ObjectWorkbenchViewState& output, const WorkspaceState& workspace, std::string& error);
+// Retire this singleton display's editing authority without clearing its owned
+// values/navigation. Caller fences the session and owner before retaining it.
+// Reject absent/native snapshots and exhausted publication counters unchanged.
+bool retire_object_workbench_details(ObjectWorkbenchViewState& output, std::string& error);
+bool publish_object_workbench_inspections(std::span<const ObjectInspection> input,
+    std::string_view title, ObjectWorkbenchViewState& output, const WorkspaceState& workspace, std::string& error);
 // Frame routing is O(1): cold click/mutation boundaries validate attachments.
 [[nodiscard]] ObjectHandle displayed_area_workbench_object(const ObjectWorkbenchViewState&,
     const WorkspaceState&, ObjectHandle placed_selection);

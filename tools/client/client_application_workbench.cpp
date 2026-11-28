@@ -1,8 +1,11 @@
 #include "client_application_workbench.hpp"
 #include "appearance_view.hpp"
+#include "browser_record_candidates.hpp"
 #include "client_application_commands.hpp"
+#include "client_application_shell.hpp"
 #include "creature_workbench_view.hpp"
 #include "inventory_workbench_view.hpp"
+#include "workbench_choices.hpp"
 #include <RmlUi/Core.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -49,11 +52,22 @@ void refresh_smalls_elements(Rml::ElementDocument* document, ClientApplicationSt
 
 nw::toolset::SmallsListActivation activate_managed_list(Rml::ElementDocument* document, ClientApplicationState& state, Rml::Element* hit)
 {
+    if (const auto result = nw::toolset::activate_received_body_part_lists(hit, state.workbench.appearance_view,
+            object_workbench_target(state.workbench, state.workspace), state.backend, state.shell, command_context(state, nw::toolset::CommandSource::widget))) {
+        const auto focus = nw::toolset::managed_list_focus_target(hit);
+        nw::toolset::sync_managed_lists(document, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
+        return {.focus_target = focus, .activated = true};
+    }
     return nw::toolset::activate_smalls_list(document, hit, state.smalls, state.rml_smalls_binding.get(), state.rml_smalls_data_model.get(), state.shell, state.workbench.managed_lists);
 }
 
 bool cycle_managed_list(Rml::ElementDocument* document, ClientApplicationState& state, Rml::Element* element, int delta)
 {
+    if (const auto result = nw::toolset::cycle_received_body_part_lists(element, delta, state.workbench.appearance_view,
+            object_workbench_target(state.workbench, state.workspace), state.backend, state.shell, command_context(state, nw::toolset::CommandSource::widget))) {
+        nw::toolset::sync_managed_lists(document, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
+        return *result;
+    }
     return nw::toolset::cycle_smalls_list(document, element, delta, state.smalls, state.rml_smalls_binding.get(), state.rml_smalls_data_model.get(), state.shell, state.workbench.managed_lists);
 }
 
@@ -102,6 +116,14 @@ bool sync_active_module_object(ClientApplicationState& state)
         return false;
     }
 
+    if (state.backend.server_workspace()) {
+        state.smalls.clear_active_object();
+        state.smalls.clear_active_area();
+        return state.workbench.object_details.external
+            && state.workbench.object_details.object.type == ObjectType::module
+            && state.workbench.active_object_tab_id == active_tab->id;
+    }
+
     const nw::ObjectHandle object = state.backend.module_object();
     if (object.type != nw::ObjectType::module) {
         if (state.workbench.active_object_tab_id == active_tab->id) {
@@ -132,6 +154,125 @@ bool sync_active_module_object(ClientApplicationState& state)
 
 bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force)
 {
+#ifdef ROLLNW_WITH_SERVER
+    if (auto* authoring = state.backend.server_authoring()) {
+        const auto now = server::detail::network_time_ms();
+        const auto& metadata = state.backend.server_metadata();
+        if ((state.workbench.creature_view.creature_spells.known_editable || state.workbench.creature_view.creature_spells.prepared_editable || state.workbench.creature_view.creature_feat_baseline || authoring->record_edit || authoring->array_edit || selected_object_workbench_assignment(state.workbench) || authoring->integer_edit || authoring->string_edit || authoring->variable_edit || authoring->placement_edit) && metadata.phase == BrowserMetadataPhase::ready
+            && (authoring->phase == BrowserAuthoringPhase::disabled || authoring->phase == BrowserAuthoringPhase::disconnected)) {
+            std::string error;
+            if (!begin_browser_authoring(*authoring, metadata.world, metadata.generations[0], now, error)) {
+                state.workbench.locstring_diagnostic = std::move(error);
+            }
+        }
+        if (authoring->record_edit) {
+            const auto& widget = state.workbench;
+            const auto& spells = widget.creature_view;
+            bool current = false;
+            if (authoring->record_edit->origin == BrowserRecordOrigin::lists) {
+                if (const auto* views = state.backend.server_views()) {
+                    current = authoring->record_edit->publication_generation == state.browser_workbench.lists.host_generation
+                        && current_browser_list_edits(state.backend.server_session(), *views, ui_v1_host(), widget,
+                            state.workspace, state.browser_workbench.lists, authoring->record_edit->publication)
+                        && current_browser_record_edits(*authoring->record_edit, state.browser_workbench.lists.object,
+                            state.browser_workbench.lists.publication);
+                }
+            } else if (authoring->record_edit->origin == BrowserRecordOrigin::spells) {
+                current = state.workspace.read_only && spells.creature_spells.read_only
+                    && (spells.creature_spells.known_editable || spells.creature_spells.prepared_editable)
+                    && !spells.creature_spell_selection
+                    && active_creature_spells_match_tab(spells, object_workbench_target(widget, state.workspace))
+                    && current_browser_record_edits(*authoring->record_edit, spells.creature_spells.object, spells.creature_spell_generation);
+            } else {
+                current = state.workspace.read_only && widget.object_details.external && active_object_details_matches_tab(widget, state.workspace)
+                    && current_browser_record_edits(*authoring->record_edit, widget.object_details.object, widget.object_details_publication);
+            }
+            std::string error;
+            if (auto* views = state.backend.server_views()) {
+                if (!advance_browser_record_candidates(state.backend.server_session(), *views, *authoring, current, now, error)) {
+                    append_output(state, "error", error);
+                }
+            }
+            if (!advance_browser_record_edits(*authoring, current, now, error)) { append_output(state, "error", error); }
+        } else if (authoring->array_edit) {
+            const auto& widget = state.workbench.creature_view;
+            const auto& edit = *authoring->array_edit;
+            bool current = state.workspace.read_only && widget.creature_feat_baseline
+                && widget.creature_feat_generation == edit.publication
+                && active_creature_feats_match_tab(widget, object_workbench_target(state.workbench, state.workspace));
+            if (edit.list_generation) {
+                const auto* views = state.backend.server_views();
+                current = views && edit.list_generation == state.browser_workbench.lists.host_generation
+                    && current_browser_list_edits(state.backend.server_session(), *views, ui_v1_host(), state.workbench,
+                        state.workspace, state.browser_workbench.lists, edit.publication)
+                    && std::ranges::all_of(edit.values.fields, [&](const auto& row) {
+                           return row.target.owner == state.browser_workbench.lists.object;
+                       });
+            }
+            std::string error;
+            if (!advance_browser_array_edits(*authoring, current, now, error)) { append_output(state, "error", error); }
+        } else if (authoring->placement_edit) {
+            const auto& edit = *authoring->placement_edit;
+            const auto& inventory = state.workbench.inventory_view;
+            const auto target = object_workbench_target(state.workbench, state.workspace);
+            const bool current = edit.store_list
+                ? (state.workspace.read_only
+                      && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::store_inventory
+                      && state.browser_workbench.lists.publication == edit.publication
+                      && state.backend.server_views()
+                      && current_browser_list_edits(state.backend.server_session(), *state.backend.server_views(),
+                          ui_v1_host(), state.workbench, state.workspace, state.browser_workbench.lists, edit.publication))
+                : (state.workspace.read_only && inventory.creature_inventory.read_only
+                      && active_creature_inventory_matches_tab(inventory, target)
+                      && inventory.creature_inventory.status == InventoryViewStatus::ready
+                      && inventory.creature_inventory.selected_page == inventory.creature_inventory_page
+                      && inventory.presentation_generation == edit.publication);
+            std::string error;
+            if (!advance_browser_placement_edits(*authoring, current, now, error)) { append_output(state, "error", error); }
+        } else if (authoring->variable_edit) {
+            const auto& edit = *authoring->variable_edit;
+            const auto& widget = state.workbench;
+            const bool current = state.workspace.read_only && active_object_variables_match_tab(widget, state.workspace)
+                && widget.object_variables.object == edit.owner && widget.object_variables_publication == edit.publication;
+            std::string error;
+            if (!advance_browser_variable_edits(*authoring, current, now, error)) { append_output(state, "error", error); }
+        } else if (authoring->string_edit) {
+            const auto& edit = *authoring->string_edit;
+            const auto& widget = state.workbench;
+            const bool current = active_object_details_matches_tab(widget, state.workspace)
+                && widget.object_details.external && widget.object_details.object == edit.owner
+                && widget.object_details_publication == edit.publication
+                && std::ranges::any_of(widget.object_details.rows, [&](const auto& row) {
+                       return row.editor == ObjectDetailsEditorKind::plain_string
+                           && widget.object_details.text_view(row.authored_assignment) == edit.field
+                           && widget.object_details.text_view(row.value) == edit.expected;
+                   });
+            std::string error;
+            if (!advance_browser_string_edit(*authoring, current, now, error)) { append_output(state, "error", error); }
+        } else if (authoring->integer_edit) {
+            const auto& edit = *authoring->integer_edit;
+            const auto& widget = state.workbench;
+            const bool current = current_browser_appearance_edits(edit, state.browser_workbench.appearances, widget, state.workspace)
+                || current_creature_class_edits(edit, widget.creature_view, object_workbench_target(widget, state.workspace))
+                || (edit.dependencies.empty() && active_object_details_matches_tab(widget, state.workspace)
+                    && current_workbench_integer_edits(edit, widget.object_details, widget.object_details_publication));
+            std::string error;
+            if (auto* views = state.backend.server_views()) {
+                if (!advance_browser_integer_candidates(state.backend.server_session(), *views, *authoring, current, now, error)) { append_output(state, "error", error); }
+            }
+            if (!advance_browser_integer_edits(*authoring, current, now, error)) { append_output(state, "error", error); }
+        } else if (!authoring->member_edit && !authoring->tile_edit && !authoring->spatial_edit && !state.area_object_drag.active && !state.area_object_drag.awaiting_authority) {
+            advance_object_workbench_authoring(state.workbench, state.workspace, *authoring, now);
+        }
+        const auto notice = browser_authoring_notice(*authoring);
+        if (doc && notice != state.rendered_authoring_notice) {
+            if (auto* element = doc->GetElementById("workspace_authoring_notice")) {
+                state.rendered_authoring_notice = notice;
+                element->SetInnerRML(Rml::StringUtilities::EncodeRml(state.rendered_authoring_notice));
+            }
+        }
+    }
+#endif
     return nw::toolset::sync_object_details_window(doc, state.workbench, state.workspace, force);
 }
 
@@ -199,6 +340,7 @@ bool sync_sound_catalog_window(
 
 bool sync_appearance_body_preview(ClientRenderer& renderer, ClientApplicationState& state)
 {
+    if (state.workbench.object_details.external) { return true; }
     return nw::toolset::sync_appearance_body_preview(renderer, state.workbench.appearance_view, nw::toolset::object_workbench_target(state.workbench, state.workspace));
 }
 

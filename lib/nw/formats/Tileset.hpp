@@ -6,10 +6,13 @@
 
 #include <array>
 #include <limits>
+#include <span>
 #include <stdint.h>
 #include <string>
 
 namespace nw {
+
+struct ResourceData;
 
 struct TileDoorSlot {
     glm::vec3 position{0.0f};
@@ -78,5 +81,13 @@ struct Tileset {
     bool has_height_transition = false;
     bool primary_rules_valid = true;
 };
+
+// Parallel batches of complete named SET bytes. Input is consumed during parsing;
+// count/type/empty-byte failures precede consumption. Output changes only on total
+// success and owns all decoded data. Optional topology/door/group errors retain
+// the existing rendering fallback; invalid counts or missing model fields fail.
+// No resource lookup or registry publication. Empty batches are valid.
+[[nodiscard]] bool decode_tilesets(std::span<ResourceData> input,
+    std::span<Tileset> output, std::string& error);
 
 } // namespace nw

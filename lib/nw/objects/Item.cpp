@@ -64,7 +64,7 @@ bool Item::instantiate()
         instantiated_ = true;
     }
 
-    nw::kernel::objects().run_instantiate_callback(this);
+    instantiated_ = instantiated_ && nw::kernel::objects().run_instantiate_callback(this);
     return instantiated_;
 }
 

@@ -2,6 +2,8 @@
 
 #include "../log.hpp"
 #include "../util/ByteArray.hpp"
+#include "../util/error_context.hpp"
+#include "../util/platform.hpp"
 #include "../util/templates.hpp"
 
 #include <nowide/convert.hpp>
@@ -111,7 +113,7 @@ bool Bif::load()
     return true;
 }
 
-ByteArray Bif::demand(size_t index) const
+ByteArray Bif::demand(size_t index, size_t max_bytes) const
 {
     ByteArray ba;
 
@@ -123,10 +125,13 @@ ByteArray Bif::demand(size_t index) const
         LOG_F(ERROR, "{}: Invalid range offset={}, size={}, file size={}", path_,
             elements[index].offset, elements[index].size, fsize_);
     } else {
+        const auto path = path_to_string(path_);
+        ERRARE("[resources/bif] path='{}' index={} bytes={} limit={}", std::string_view{path}, index, elements[index].size, max_bytes);
+        require_with_context(elements[index].size <= max_bytes, "BIF resource exceeds byte budget");
         std::ifstream file_{path_, std::ios_base::binary};
         ba.resize(elements[index].size);
         file_.seekg(elements[index].offset, std::ios_base::beg);
-        istream_read(file_, ba.data(), elements[index].size);
+        if (!istream_read(file_, ba.data(), elements[index].size)) { ba.clear(); }
     }
 
     return ba;
@@ -180,7 +185,7 @@ StaticKey::StaticKey(fs::path path, nw::MemoryResource* allocator)
     is_loaded_ = load();
 }
 
-ResourceData StaticKey::demand(const ContainerKey* key) const
+ResourceData StaticKey::demand(const ContainerKey* key, size_t max_bytes) const
 {
     if (!is_loaded_) { return {}; }
 
@@ -193,7 +198,7 @@ ResourceData StaticKey::demand(const ContainerKey* key) const
 
     ResourceData data;
     data.name = k->name;
-    data.bytes = bifs_[k->element.bif].demand(k->element.index);
+    data.bytes = bifs_[k->element.bif].demand(k->element.index, max_bytes);
     return data;
 }
 

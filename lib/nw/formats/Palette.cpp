@@ -163,10 +163,8 @@ PaletteTreeNode* read_node(Palette& self, const nlohmann::json& archive)
         node->type = PaletteNodeType::blueprint;
         node->resref = Resref(archive.at("resref").get<std::string>());
 
-        if (self.resource_type == ResourceType::utc) {
-            node->cr = archive.at("cr").get<float>();
-            node->faction = archive.at("faction").get<std::string>();
-        }
+        node->cr = archive.value("cr", 0.0f);
+        node->faction = archive.value("faction", std::string{});
     } else {
         node->type = PaletteNodeType::branch;
 
@@ -226,8 +224,10 @@ nlohmann::json process_node(nw::ResourceType::type restype, const PaletteTreeNod
     if (node.type == PaletteNodeType::blueprint) {
         res["resref"] = node.resref;
 
-        if (restype == ResourceType::utc) {
+        if (restype == ResourceType::utc || node.cr != 0.0f) {
             res["cr"] = node.cr;
+        }
+        if (restype == ResourceType::utc || !node.faction.empty()) {
             res["faction"] = node.faction;
         }
     }

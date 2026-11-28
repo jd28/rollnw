@@ -234,6 +234,14 @@ ServiceMode Services::mode() const noexcept
     return mode_;
 }
 
+void Services::initialize(ServiceInitTime time)
+{
+    for (auto& entry : services_) {
+        if (!entry.service) { break; }
+        profile_service_init(entry, time);
+    }
+}
+
 void Services::shutdown()
 {
     if (!serices_started_ && !services_created_) { return; }
@@ -377,12 +385,8 @@ Module* load_module(const std::filesystem::path& path, bool instantiate, const M
 
     {
         NW_PROFILE_SCOPE_N("kernel.load_module.init.module_pre_load");
-        for (auto& s : services().services_) {
-            if (!s.service) { break; }
-            report_module_load_progress(
-                options, ModuleLoadProgressStage::initialize_services);
-            profile_service_init(s, ServiceInitTime::module_pre_load);
-        }
+        report_module_load_progress(options, ModuleLoadProgressStage::initialize_services);
+        services().initialize(ServiceInitTime::module_pre_load);
     }
 
     {
@@ -396,6 +400,15 @@ Module* load_module(const std::filesystem::path& path, bool instantiate, const M
             services().start();
             return nullptr;
         }
+    }
+
+    if (options.require_native_module && resman().module_format() != ModuleResourceFormat::native_json) {
+        LOG_F(ERROR, "kernel: native JSON module required; import the legacy module before starting the server");
+        services().module_loading_ = false;
+        services().module_loaded_ = false;
+        services().shutdown();
+        services().start();
+        return nullptr;
     }
 
     Module* mod = nullptr;
@@ -416,7 +429,13 @@ Module* load_module(const std::filesystem::path& path, bool instantiate, const M
         report_module_load_progress(
             options, ModuleLoadProgressStage::load_dependencies);
         const auto hak_roots = dependency_roots_or_default(options.hak_roots, "hak");
-        nw::kernel::resman().load_module_haks(mod->haks, hak_roots);
+        const auto loaded = nw::kernel::resman().load_module_haks(mod->haks, hak_roots);
+        if (options.require_dependencies && loaded != mod->haks.size()) {
+            LOG_F(ERROR, "kernel: failed to load required module HAKs");
+            services().shutdown();
+            services().start();
+            return nullptr;
+        }
     }
 
     if (mod->tlk.size()) {
@@ -425,9 +444,14 @@ Module* load_module(const std::filesystem::path& path, bool instantiate, const M
             options, ModuleLoadProgressStage::load_dependencies);
         const auto tlk_roots = dependency_roots_or_default(options.tlk_roots, "tlk");
         const auto tlk_path = resolve_custom_tlk_path(mod->tlk, tlk_roots);
-        if (!tlk_path.empty()) {
-            nw::kernel::strings().load_custom_tlk(tlk_path);
-        } else {
+        const bool loaded = !tlk_path.empty() && nw::kernel::strings().load_custom_tlk(tlk_path);
+        if (options.require_dependencies && !loaded) {
+            LOG_F(ERROR, "kernel: failed to load required custom tlk '{}'", mod->tlk);
+            services().shutdown();
+            services().start();
+            return nullptr;
+        }
+        if (tlk_path.empty()) {
             LOG_F(WARNING, "kernel: missing custom tlk '{}' (searched: {})",
                 mod->tlk, format_search_roots(tlk_roots));
         }
@@ -435,12 +459,8 @@ Module* load_module(const std::filesystem::path& path, bool instantiate, const M
 
     {
         NW_PROFILE_SCOPE_N("kernel.load_module.init.module_post_load");
-        for (auto& s : services().services_) {
-            if (!s.service) { break; }
-            report_module_load_progress(
-                options, ModuleLoadProgressStage::initialize_services);
-            profile_service_init(s, ServiceInitTime::module_post_load);
-        }
+        report_module_load_progress(options, ModuleLoadProgressStage::initialize_services);
+        services().initialize(ServiceInitTime::module_post_load);
     }
 
     if (instantiate) {
@@ -457,12 +477,8 @@ Module* load_module(const std::filesystem::path& path, bool instantiate, const M
 
         {
             NW_PROFILE_SCOPE_N("kernel.load_module.init.module_post_instantiation");
-            for (auto& s : services().services_) {
-                if (!s.service) { break; }
-                report_module_load_progress(
-                    options, ModuleLoadProgressStage::initialize_services);
-                profile_service_init(s, ServiceInitTime::module_post_instantiation);
-            }
+            report_module_load_progress(options, ModuleLoadProgressStage::initialize_services);
+            services().initialize(ServiceInitTime::module_post_instantiation);
         }
     }
 

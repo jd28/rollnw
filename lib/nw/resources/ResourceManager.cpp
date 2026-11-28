@@ -9,12 +9,14 @@
 #include "../formats/palette_textures.hpp"
 #include "../kernel/Strings.hpp"
 #include "../smalls/runtime.hpp"
+#include "../util/error_context.hpp"
 #include "../util/macros.hpp"
 #include "../util/platform.hpp"
 #include "../util/profile.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <filesystem>
@@ -241,8 +243,8 @@ bool ResourceManager::load_module(std::filesystem::path path)
 bool ResourceManager::refresh_module_resources(String& error)
 {
     error.clear();
-    if (!frozen_ || !module_ || module_format_ != ModuleResourceFormat::native_json) {
-        error = "Resource refresh requires a loaded native module and a frozen registry";
+    if (!frozen_ || !dynamic_cast<const StaticDirectory*>(module_.get())) {
+        error = "Resource refresh requires a directory-backed module and a frozen registry";
         return false;
     }
 
@@ -256,7 +258,7 @@ bool ResourceManager::refresh_module_resources(String& error)
             throw;
         }
         if (!next_module->valid()) {
-            error = "Failed to enumerate the native module directory";
+            error = "Failed to enumerate the module directory";
             return false;
         }
 
@@ -301,6 +303,35 @@ const Container* ResourceManager::resource_container(Resource uri) const noexcep
 {
     const auto* source = registry_.source(uri);
     return source || !parent_ ? source : parent_->resource_container(uri);
+}
+
+bool ResourceManager::resource_layers(std::span<const Resource> keys, std::span<ResourceLayer> output) const noexcept
+{
+    if (keys.size() != output.size()) { return false; }
+    for (size_t i = 0; i < keys.size(); ++i) {
+        output[i] = ResourceLayer::unknown;
+        const auto* owner = this;
+        const Container* winner = nullptr;
+        while (owner && !(winner = owner->registry_.source(keys[i]))) {
+            owner = owner->parent_;
+        }
+        if (!winner) { continue; }
+        const auto contains = [winner](const auto& rows) {
+            return std::ranges::any_of(rows, [winner](const auto& row) { return get_container(row.container) == winner; });
+        };
+        if (contains(owner->custom_)) {
+            output[i] = ResourceLayer::custom;
+        } else if (contains(owner->override_)) {
+            output[i] = ResourceLayer::override;
+        } else if (std::ranges::any_of(owner->module_haks_, [winner](const auto& row) { return row.get() == winner; })) {
+            output[i] = ResourceLayer::module_dependency;
+        } else if (owner->module_.get() == winner) {
+            output[i] = ResourceLayer::module;
+        } else if (contains(owner->game_)) {
+            output[i] = ResourceLayer::base;
+        }
+    }
+    return true;
 }
 
 bool ResourceManager::module_can_override(Resource uri) const noexcept
@@ -535,6 +566,38 @@ ResourceData ResourceManager::demand(Resource uri) const
         result = parent_->demand(uri);
     }
     return result;
+}
+
+bool ResourceManager::read_resources(std::span<const Resource> keys, size_t max_bytes,
+    std::span<ResourceData> output, String& error) const
+{
+    ERRARE("[resources] read batch={} output={} limit={}", keys.size(), output.size(), max_bytes);
+    error.clear();
+    try {
+        require_with_context(keys.size() == output.size(), "Resource read batch capacity mismatch");
+        std::vector<ResourceData> staged;
+        staged.reserve(keys.size());
+        size_t remaining = max_bytes;
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const auto key = keys[i];
+            ERRARE("[resources] batch={} resource='{}' type={} remaining={}", i, key.resref.view(), static_cast<uint32_t>(key.type), remaining);
+            require_with_context(key.valid(), "Invalid resource read key");
+            const auto* owner = this;
+            while (owner && !owner->registry_.contains(key)) {
+                owner = owner->parent_;
+            }
+            require_with_context(owner != nullptr, "Resource read key unavailable");
+            auto data = owner->registry_.demand(key, remaining);
+            require_with_context(data.name == key && data.bytes.size() && data.bytes.size() <= remaining, "Resource read failed or returned empty/invalid data");
+            remaining -= data.bytes.size();
+            staged.push_back(std::move(data));
+        }
+        std::move(staged.begin(), staged.end(), output.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
 }
 
 ResourceData ResourceManager::demand_base_twoda(Resref resref) const

@@ -15,6 +15,11 @@ checkpoint history. Related work that remains unresolved stays active.
 - [Metal indirect draw count via `MTLIndirectCommandBuffer`](metal-indirect-draw-count-icb.md) — deferred device-private GPU-written count buffer support for `cmd_draw_indexed_indirect_count` on Metal.
 - [macOS Developer ID signing and notarization](macos-signing-and-notarization.md) — `macos-tools-sign` job wired in CI; waiting on Apple Developer Program activation to populate `macos-signing` secrets, dry-run `sign_macos`, and enable `MACOS_SIGNING_ENABLED`.
 
+## Server work
+
+- [Server-owned client workspace](server-client-plan.md) — current status and roadmap index, with linked requirements, editing coverage and historical evidence.
+- [Server inspector validation regressions](server-inspector-validation-regressions.md) — eleven Details failures corrected; layout passes with loopback permission; connected Module authoring remains incomplete.
+
 ## Gameplay work
 
 - [Ability use pipeline](server-ability-use-pipeline.md) — design plus first slice; profile-agnostic "use ability" action, handler dispatch with no ambient context, and the spatial-query boundary that blocks point/area targeting and telegraphs.
@@ -54,6 +59,11 @@ risks and deferred opportunities are explicit on the current status page.
 ## Smalls runtime
 
 - [`load_config!` early-call corruption](smalls-load-config-early-call-corruption.md) — fixed in `ResourceManager`; root cause confirmed and closed, not just avoided.
+- [Temporary struct field access](smalls-temporary-struct-field-access.md) — observed returned-appearance field failure; local-variable workaround in use.
+- [Implicit user-prelude constants](smalls-user-prelude-constants.md) — resolution succeeds but bytecode compilation rejects a prelude constant.
+
+## Resource formats
+
+- [TLK save boundaries](tlk-save-boundaries.md) — highest new entry and temporary-directory destination failures.
 
 ## Engine / memory
-

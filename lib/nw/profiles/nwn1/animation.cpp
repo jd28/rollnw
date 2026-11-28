@@ -1,10 +1,9 @@
 #include "animation.hpp"
 
 #include "../../kernel/ModelCache.hpp"
-#include "../../kernel/Rules.hpp"
 #include "../../objects/ObjectManager.hpp"
 #include "../../resources/ResourceManager.hpp"
-#include "../../util/string.hpp"
+#include "../../smalls/runtime.hpp"
 
 #include <fmt/format.h>
 
@@ -14,56 +13,43 @@
 
 namespace nwn1 {
 
-std::optional<std::string> resolve_creature_base_rig(const nw::AppearanceInfo& appearance, std::string_view race, char sex)
-{
-    nw::String label = appearance.label;
-    nw::string::tolower(&label);
-    for (auto& ch : label) {
-        if (ch == ' ' || ch == '-') {
-            ch = '_';
-        }
-    }
-
-    const std::array<std::string, 3> candidates = {
-        fmt::format("p{}{}0", sex, race),
-        fmt::format("a_{}", label.c_str()),
-        fmt::format("a_{}a", sex),
-    };
-
-    for (const auto& candidate : candidates) {
-        if (nw::kernel::resman().contains({nw::Resref{candidate}, nw::ResourceType::mdl})) {
-            return candidate;
-        }
-    }
-    return std::nullopt;
-}
-
 bool resolve_creature_action_animation_timings(std::span<const nw::ObjectHandle> actors,
     std::span<CreatureActionAnimationTimings> timings)
 {
     std::fill(timings.begin(), timings.end(), CreatureActionAnimationTimings{});
     if (actors.size() != timings.size()) { return false; }
+    std::vector<nw::CreatureModelSelection> selections;
+    std::vector<size_t> indices;
     for (size_t index = 0; index < actors.size(); ++index) {
         const auto actor = actors[index];
         const auto* visual = actor.type == nw::ObjectType::creature && nw::kernel::objects().valid(actor)
             ? nw::kernel::objects().components().find_visual(actor)
             : nullptr;
         if (!visual) { continue; }
-        const auto* appearance = nw::kernel::rules().appearances.get(nw::Appearance::make(visual->appearance));
-        if (!appearance) { continue; }
+        selections.push_back({visual->appearance, visual->body_variant});
+        indices.push_back(index);
+    }
+    std::vector<nw::CreatureModelDisplay> displays(selections.size());
+    for (size_t begin = 0; begin < selections.size(); begin += 4096) {
+        const size_t count = std::min(size_t{4096}, selections.size() - begin);
+        nw::String error;
+        if (!nw::kernel::runtime().profile_creature_models(std::span{selections}.subspan(begin, count),
+                std::span{displays}.subspan(begin, count), error)) {
+            // Failed rows retain the existing immediate-action fallback.
+            LOG_F(WARNING, "Creature action model projection failed: {}", error);
+        }
+    }
+    for (size_t row = 0; row < displays.size(); ++row) {
+        if (!displays[row].valid()) { continue; }
+        const size_t index = indices[row];
         std::optional<std::string> resource;
-        if (appearance->model_type == nw::AppearanceModelType::parts) {
-            resource = resolve_creature_base_rig(*appearance, appearance->model.view(),
-                visual->body_variant == 1 ? 'f' : 'm');
-        } else {
-            for (const auto& row : visual->models) {
-                if (row.kind == nw::ObjectVisualModelKind::root) {
-                    resource = std::string{row.model.view()};
-                    break;
-                }
+        for (const auto& candidate : displays[row].models) {
+            if (nw::kernel::resman().contains({nw::Resref{candidate}, nw::ResourceType::mdl})) {
+                resource = candidate;
+                break;
             }
         }
-        if (!resource || resource->empty()) { continue; }
+        if (!resource) { continue; }
         auto* mdl = nw::kernel::models().load(*resource);
         if (!mdl) { continue; }
         constexpr std::array names{"getlow", "drwright", "drwleft"};

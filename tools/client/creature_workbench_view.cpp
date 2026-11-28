@@ -24,6 +24,10 @@ constexpr int kCreatureFeatRowHeightDp = 30;
 constexpr int kCreatureFeatOverscanRows = 8;
 constexpr int kCreatureSpellRowHeightDp = 30;
 constexpr int kCreatureSpellOverscanRows = 8;
+bool matches_class_presentation(const CreatureClassPresentationSnapshot& snapshot, ObjectWorkbenchTarget target)
+{
+    return target.matches_active_tab && snapshot.object == target.object && snapshot.status == ObjectDetailsStatus::ready;
+}
 std::string escape_html(std::string_view text)
 {
     std::string out;
@@ -169,7 +173,7 @@ public:
                       "class=\"creature_spell_decrement\" data-spell=\"";
             markup += std::to_string(row.spell_id);
             markup += "\"";
-            if (row.uses == 0) {
+            if ((snapshot_.read_only && !snapshot_.prepared_editable) || row.uses == 0) {
                 markup += " disabled";
             }
             markup += ">-</button><span>";
@@ -177,7 +181,7 @@ public:
             markup += "</span><button type=\"button\" class=\"creature_spell_increment\" "
                       "data-spell=\"";
             markup += std::to_string(row.spell_id);
-            markup += "\">+</button></span>";
+            markup += (snapshot_.read_only && !snapshot_.prepared_editable) ? "\" disabled>+</button></span>" : "\">+</button></span>";
         } else {
             markup += "<span class=\"creature_spell_known\">";
             if (row.known) {
@@ -273,25 +277,39 @@ void configure_creature_spell_list(CreatureWorkbenchViewState& state)
 bool active_creature_feats_match_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
     return target.matches_active_tab
+        && state.creature_feats.object == target.object
         && state.creature_feats.status == nw::toolset::CreatureFeatViewStatus::ready;
 }
 
 bool active_creature_feat_object_matches_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
     return target.matches_active_tab
+        && state.creature_feats.object == target.object
         && state.creature_feats.object.type == nw::ObjectType::creature;
 }
 
 void rebuild_active_creature_feats(CreatureWorkbenchViewState& state, nw::ObjectHandle object)
 {
+    if (state.creature_feats.read_only) { return; }
     const ScopedClientEditPhase trace{ClientEditPhase::feats};
     nw::toolset::build_creature_feat_rows(
         nw::kernel::runtime(), object, state.creature_feat_query, state.creature_feats);
+    ++state.creature_feat_generation;
+    invalidate_creature_feat_render(state);
+}
+
+void publish_creature_feats(CreatureWorkbenchViewState& state, CreatureFeatViewSnapshot snapshot)
+{
+    state.creature_feat_baseline.reset();
+    state.creature_feats = std::move(snapshot);
+    ++state.creature_feat_generation;
     invalidate_creature_feat_render(state);
 }
 
 void clear_active_creature_feats(CreatureWorkbenchViewState& state)
 {
+    ++state.creature_feat_generation;
+    state.creature_feat_baseline.reset();
     state.creature_feats = {};
     configure_creature_feat_list(state);
     state.creature_feat_list.set_total_rows(0);
@@ -339,6 +357,11 @@ bool sync_creature_feat_window(Rml::ElementDocument* doc, CreatureWorkbenchViewS
             state.creature_feat_list, CreatureFeatListAdapter{state.creature_feats});
     }
 
+    if (state.creature_feats.read_only && !state.creature_feat_baseline && active_creature_feats_match_tab(state, target)) {
+        list->SetAttribute("title", state.creature_feats.diagnostic.empty() ? std::string{"Read-only inspection"} : state.creature_feats.diagnostic);
+    } else {
+        list->RemoveAttribute("title");
+    }
     list->SetInnerRML(markup);
     list->SetScrollTop(static_cast<float>(scroll_top) * scale);
     if (auto* count = find_el(doc, "creature_feat_count")) {
@@ -355,12 +378,14 @@ bool sync_creature_feat_window(Rml::ElementDocument* doc, CreatureWorkbenchViewS
 bool active_creature_spells_match_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
     return target.matches_active_tab
+        && state.creature_spells.object == target.object
         && state.creature_spells.status == nw::toolset::CreatureSpellViewStatus::ready;
 }
 
 bool active_creature_spell_object_matches_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
     return target.matches_active_tab
+        && state.creature_spells.object == target.object
         && state.creature_spells.object.type == nw::ObjectType::creature;
 }
 
@@ -396,19 +421,31 @@ void rebuild_active_creature_spells(CreatureWorkbenchViewState& state,
     int32_t selected_class,
     int32_t selected_metamagic)
 {
+    if (state.creature_spells.read_only) { return; }
     const ScopedClientEditPhase trace{ClientEditPhase::spells};
-    clear_creature_spell_filter(state);
+    CreatureSpellViewSnapshot snapshot;
     nw::toolset::build_creature_spell_rows(nw::kernel::runtime(),
         object,
         selected_class,
         selected_metamagic,
-        state.creature_spells);
+        snapshot);
+    publish_creature_spells(state, std::move(snapshot));
+}
+
+void publish_creature_spells(CreatureWorkbenchViewState& state, CreatureSpellViewSnapshot snapshot)
+{
+    clear_creature_spell_filter(state);
+    state.creature_spells = std::move(snapshot);
+    ++state.creature_spell_generation;
+    state.creature_spell_selection.reset();
     filter_active_creature_spells(state);
 }
 
 void clear_active_creature_spells(CreatureWorkbenchViewState& state)
 {
     clear_creature_spell_filter(state);
+    ++state.creature_spell_generation;
+    state.creature_spell_selection.reset();
     state.creature_spells = {};
     state.creature_spell_matches.clear();
     configure_creature_spell_list(state);
@@ -484,8 +521,10 @@ bool commit_creature_spell_filter(CreatureWorkbenchViewState& state, ObjectWorkb
         return false;
     }
 
-    int32_t selected_class = state.creature_spells.selected_class;
-    int32_t selected_metamagic = state.creature_spells.selected_metamagic;
+    const auto selection = state.creature_spell_selection.value_or(
+        CreatureSpellSelection{state.creature_spells.selected_class, state.creature_spells.selected_metamagic});
+    int32_t selected_class = selection.class_id;
+    int32_t selected_metamagic = selection.modifier;
     if (state.creature_spell_filter_field == CreatureSpellFilterField::class_) {
         const auto choice = std::ranges::find(
             state.creature_spells.classes, value, &nw::toolset::CreatureSpellChoice::value);
@@ -509,6 +548,8 @@ bool commit_creature_spell_filter(CreatureWorkbenchViewState& state, ObjectWorkb
 
     if (state.creature_spell_filter_field == CreatureSpellFilterField::level) {
         filter_active_creature_spells(state);
+    } else if (state.creature_spells.read_only) {
+        state.creature_spell_selection = CreatureSpellSelection{selected_class, selected_metamagic};
     } else {
         rebuild_active_creature_spells(state,
             state.creature_spells.object,
@@ -620,6 +661,11 @@ bool sync_creature_spell_window(Rml::ElementDocument* doc, CreatureWorkbenchView
             CreatureSpellListAdapter{state.creature_spells, state.creature_spell_matches});
     }
 
+    if (state.creature_spells.read_only && (state.creature_spells.memorizes ? !state.creature_spells.prepared_editable : !state.creature_spells.known_editable) && active_creature_spells_match_tab(state, target)) {
+        list->SetAttribute("title", "Read-only inspection");
+    } else {
+        list->RemoveAttribute("title");
+    }
     list->SetInnerRML(markup);
     list->SetScrollTop(static_cast<float>(scroll_top) * scale);
     if (auto* count = find_el(doc, "creature_spell_count")) {
@@ -693,7 +739,12 @@ void append_creature_spell_markup(std::string& markup, const CreatureWorkbenchVi
     markup += "<div class=\"creature_spell_editor\"><div class=\"creature_spell_toolbar\">";
     markup += "<input id=\"creature_spell_search\" type=\"text\" placeholder=\"Filter spells...\" value=\"";
     markup += escape_html(state.creature_spell_query);
-    markup += "\" /></div><div class=\"creature_spell_header\">";
+    markup += "\" />";
+    if (active_creature_spells_match_tab(state, target) && state.creature_spell_selection
+        && *state.creature_spell_selection != CreatureSpellSelection{state.creature_spells.selected_class, state.creature_spells.selected_metamagic}) {
+        markup += "<span class=\"property_tree_count\">Loading spells...</span>";
+    }
+    markup += "</div><div class=\"creature_spell_header\">";
     markup += "<span class=\"creature_spell_header_name\">Spell</span>";
     markup += "<span class=\"creature_spell_header_level\">Level</span>";
     markup += "<span id=\"creature_spell_value_header\" class=\"creature_spell_header_value\">";
@@ -730,33 +781,58 @@ void append_creature_spell_markup(std::string& markup, const CreatureWorkbenchVi
     markup += "</div></div>";
 }
 
+const CreatureClassPresentationRow* find_creature_class_row(const CreatureClassPresentationSnapshot& snapshot, int32_t slot)
+{
+    for (const auto* rows : {&snapshot.rows, &snapshot.available_slots}) {
+        const auto found = std::ranges::find(*rows, slot, &CreatureClassPresentationRow::slot);
+        if (found != rows->end()) { return &*found; }
+    }
+    return nullptr;
+}
+
 void append_creature_classes_markup(std::string& markup, const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
-    markup += "<div class=\"creature_classes_editor\">";
-    if (!active_creature_class_presentation_matches_tab(state, target)) {
+    append_creature_classes_markup(markup, state.creature_class_presentation, target);
+}
+
+void append_creature_classes_markup(std::string& markup, const CreatureClassPresentationSnapshot& snapshot, ObjectWorkbenchTarget target)
+{
+    const bool editable_levels = snapshot.read_only && std::ranges::any_of(snapshot.rows, &CreatureClassPresentationRow::level_editable);
+    markup += editable_levels
+        ? "<div class=\"creature_classes_editor\" title=\"Class levels are editable; class choices and removal follow server policy\">"
+        : snapshot.read_only ? "<div class=\"creature_classes_editor\" title=\"Read-only inspection\">"
+                             : "<div class=\"creature_classes_editor\">";
+    if (!matches_class_presentation(snapshot, target)) {
         markup += "<div class=\"property_tree_empty";
-        if (state.creature_class_presentation.status
+        if (snapshot.status
             == nw::toolset::ObjectDetailsStatus::invalid_data) {
             markup += " error";
         }
         markup += "\">";
-        markup += escape_html(state.creature_class_presentation.diagnostic.empty()
+        markup += escape_html(snapshot.diagnostic.empty()
                 ? std::string_view{"Waiting for a live Creature."}
-                : std::string_view{state.creature_class_presentation.diagnostic});
+                : std::string_view{snapshot.diagnostic});
         markup += "</div></div>";
         return;
     }
 
-    markup += "<div class=\"creature_classes_toolbar\"><button type=\"button\" class=\"creature_class_add panel_action_button\" title=\"Add class at level 1\"";
-    if (state.creature_class_presentation.rows.size() >= 8) { markup += " disabled"; }
+    const bool read_only = snapshot.read_only;
+    const auto available = std::ranges::find_if(snapshot.available_slots, [](const auto& row) { return row.choice_source && row.choice_property > 0; });
+    markup += "<div class=\"creature_classes_toolbar\"><button type=\"button\" class=\"creature_class_add panel_action_button";
+    if (read_only && available != snapshot.available_slots.end()) {
+        markup += " creature_class_select\" id=\"creature_class_field_" + std::to_string(available->slot)
+            + "\" data-slot=\"" + std::to_string(available->slot);
+    }
+    markup += "\" title=\"Add class at level 1\"";
+    if (read_only ? available == snapshot.available_slots.end() : snapshot.rows.size() >= 8) { markup += " disabled"; }
     markup += ">Add Class</button></div>";
     markup += "<div class=\"creature_classes_header\"><span>Class</span><span>Level</span><span class=\"creature_class_actions\"></span></div>";
-    if (state.creature_class_presentation.rows.empty()) {
+    if (snapshot.rows.empty()) {
         markup += "<div class=\"property_tree_empty\">No classes assigned.</div></div>";
         return;
     }
     size_t row_index = 0;
-    for (const auto& row : state.creature_class_presentation.rows) {
+    for (const auto& row : snapshot.rows) {
         markup += "<div class=\"creature_class_row";
         if ((row_index & 1u) != 0) {
             markup += " alternate";
@@ -767,26 +843,26 @@ void append_creature_classes_markup(std::string& markup, const CreatureWorkbench
         markup += std::to_string(row.slot);
         markup += "\" data-slot=\"";
         markup += std::to_string(row.slot);
-        markup += "\"><span class=\"combobox_value\">";
-        markup += escape_html(state.creature_class_presentation.text_view(row.label));
+        markup += read_only && !row.choice_source ? "\" disabled><span class=\"combobox_value\">" : "\"><span class=\"combobox_value\">";
+        markup += escape_html(snapshot.text_view(row.label));
         markup += "</span><span class=\"combobox_arrow\"><span class=\"combobox_arrow_indicator\"></span></span></button><span class=\"quantity_stepper creature_class_level_controls\">"
                   "<button type=\"button\" class=\"creature_class_level_adjust\" data-slot=\"";
         markup += std::to_string(row.slot);
         markup += "\" data-delta=\"-1\"";
-        if (row.level <= row.minimum_level) {
+        if ((read_only && !row.level_editable) || row.level <= row.minimum_level) {
             markup += " disabled";
         }
         markup += ">-</button><span>";
-        markup += std::to_string(row.level);
+        markup += read_only ? escape_html(snapshot.text_view(row.value)) : std::to_string(row.level);
         markup += "</span><button type=\"button\" class=\"creature_class_level_adjust\" data-slot=\"";
         markup += std::to_string(row.slot);
         markup += "\" data-delta=\"1\"";
-        if (row.level >= row.maximum_level) {
+        if ((read_only && !row.level_editable) || row.level >= row.maximum_level) {
             markup += " disabled";
         }
         markup += ">+</button></span><span class=\"creature_class_actions\"><button type=\"button\" class=\"creature_class_remove icon_button_x\" title=\"Remove class and its spells\" data-slot=\"";
         markup += std::to_string(row.slot);
-        markup += "\"><span>&#215;</span></button></span></div>";
+        markup += read_only && !row.removable ? "\" disabled><span>&#215;</span></button></span></div>" : "\"><span>&#215;</span></button></span></div>";
         ++row_index;
     }
     markup += "</div>";
@@ -818,13 +894,12 @@ void append_creature_workbench_overlay_markup(
 
 bool active_creature_class_presentation_matches_tab(const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
-    return target.matches_active_tab
-        && state.creature_class_presentation.object == target.object
-        && state.creature_class_presentation.status == nw::toolset::ObjectDetailsStatus::ready;
+    return matches_class_presentation(state.creature_class_presentation, target);
 }
 
 void rebuild_creature_class_presentation(CreatureWorkbenchViewState& state, nw::ObjectHandle object)
 {
+    if (state.creature_class_presentation.read_only) { return; }
     const ScopedClientEditPhase trace{ClientEditPhase::classes};
     auto& runtime = nw::kernel::runtime();
     if (object.type == nw::ObjectType::creature) {
@@ -886,12 +961,14 @@ std::optional<CreatureWorkbenchCommandClick> capture_creature_workbench_command_
     click.key = *key;
     click.delta = delta;
     if (kind == CreatureWorkbenchCommandKind::add_class) {
-        if (!active_creature_class_presentation_matches_tab(state, target)
+        if (state.creature_class_presentation.read_only || !active_creature_class_presentation_matches_tab(state, target)
             || state.creature_class_presentation.rows.size() >= 8) { return click; }
     } else if (class_row) {
         if (!active_creature_class_presentation_matches_tab(state, target)) { return click; }
         const auto row = std::ranges::find(state.creature_class_presentation.rows, *key, &CreatureClassPresentationRow::slot);
-        if (row == state.creature_class_presentation.rows.end()) { return click; }
+        if (row == state.creature_class_presentation.rows.end()
+            || (state.creature_class_presentation.read_only && (kind == CreatureWorkbenchCommandKind::class_level ? !row->level_editable : !row->removable))) { return click; }
+        click.class_id = row->class_id;
         click.current = row->level;
         if (kind == CreatureWorkbenchCommandKind::class_level) {
             const auto adjustment = control_integer(control, "data-delta");
@@ -900,12 +977,12 @@ std::optional<CreatureWorkbenchCommandClick> capture_creature_workbench_command_
             click.delta = *adjustment;
         }
     } else if (kind == CreatureWorkbenchCommandKind::feat) {
-        if (!active_creature_feats_match_tab(state, target) || state.creature_feats.object != target.object) { return click; }
+        if ((state.creature_feats.read_only && !state.creature_feat_baseline) || !active_creature_feats_match_tab(state, target) || state.creature_feats.object != target.object) { return click; }
         const auto row = std::ranges::find(state.creature_feats.rows, static_cast<uint32_t>(*key), &CreatureFeatRow::feat_id);
         if (row == state.creature_feats.rows.end()) { return click; }
         click.current = row->assigned ? 1 : 0;
     } else {
-        if (!active_creature_spells_match_tab(state, target) || state.creature_spells.object != target.object
+        if ((state.creature_spells.read_only && (kind == CreatureWorkbenchCommandKind::known_spell ? !state.creature_spells.known_editable : !state.creature_spells.prepared_editable)) || !active_creature_spells_match_tab(state, target) || state.creature_spells.object != target.object
             || state.creature_spells.memorizes != (kind == CreatureWorkbenchCommandKind::memorized_spell)) { return click; }
         const auto row = std::ranges::find(state.creature_spells.rows, *key, &CreatureSpellRow::spell_id);
         if (row == state.creature_spells.rows.end()
@@ -914,12 +991,142 @@ std::optional<CreatureWorkbenchCommandClick> capture_creature_workbench_command_
         click.class_id = state.creature_spells.selected_class;
         click.metamagic = state.creature_spells.selected_metamagic;
     }
+    click.publication = class_row                    ? state.creature_class_publication
+        : kind == CreatureWorkbenchCommandKind::feat ? state.creature_feat_generation
+                                                     : state.creature_spell_generation;
     click.object = target.object;
     click.module_generation = module_generation;
     click.mutation_epoch = object_mutation_state().epoch;
     click.tab_id = workspace.active_tab_id();
     click.kind = kind;
     return click;
+}
+
+bool current_creature_class_edits(const BrowserIntegerEdit& edit, const CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target)
+{
+    if (!target.external || target.surface != ObjectWorkbenchSurface::classes || !active_creature_class_presentation_matches_tab(state, target)
+        || !state.creature_class_presentation.read_only || edit.publication != state.creature_class_publication
+        || edit.rows.empty()) { return false; }
+    const auto& write = edit.rows[0];
+    const auto* row = find_creature_class_row(state.creature_class_presentation, int32_t(write.element));
+    if (!row) { return false; }
+    if (edit.choice) {
+        if (edit.rows.size() != 2 || !edit.dependencies.empty() || edit.choice->source != row->choice_source
+            || edit.choice->property != row->choice_property || edit.choice->current != row->choice_current
+            || edit.rows[0].target == edit.rows[1].target) { return false; }
+        return std::ranges::all_of(edit.rows, [&](const auto& field) {
+            return field.element == uint32_t(row->slot) && field.target.owner == target.object
+                && field.target.schema == row->authored_schema
+                && ((field.target.field == row->authored_identity_field && field.expected == row->class_id)
+                    || (field.target.field == row->authored_level_field && field.expected == row->level));
+        });
+    }
+    if (edit.rows.size() == 2 && edit.dependencies.empty()) {
+        const auto& identity = edit.rows[1];
+        return row->removable
+            && write.target == server::PropsetGrantedField{target.object, row->authored_schema, row->authored_level_field}
+        && identity.target == server::PropsetGrantedField{target.object, row->authored_schema, row->authored_identity_field}
+        && identity.element == write.element && identity.expected == row->class_id && identity.desired == -1
+            && write.expected == row->level && write.desired == 0;
+    }
+    if (edit.rows.size() != 1 || edit.dependencies.size() != 1) { return false; }
+    const auto& dependency = edit.dependencies[0];
+    if (write.target.field == row->authored_identity_field) {
+        return row->choice_source && write.desired >= 0
+            && write.target == server::PropsetGrantedField{target.object, row->authored_schema, row->authored_identity_field}
+        && dependency.target == server::PropsetGrantedField{target.object, row->authored_schema, row->authored_level_field}
+        && dependency.element == write.element && dependency.expected == row->level && write.expected == row->class_id;
+    }
+    const auto delta = int64_t(write.desired) - write.expected;
+    return row->level_editable && write.target == server::PropsetGrantedField{target.object, row->authored_schema, row->authored_level_field}
+    && dependency.target == server::PropsetGrantedField{target.object, row->authored_schema, row->authored_identity_field}
+    && dependency.element == write.element && dependency.expected == row->class_id && write.expected == row->level
+        && (delta == -1 || delta == 1) && write.desired >= row->minimum_level && write.desired <= row->maximum_level;
+}
+
+CommandResult submit_creature_class_level_commands(CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target,
+    WorkspaceState& workspace, ToolsetBackend& backend, ShellController& shell,
+    const CommandInvocation& invocation, CommandContext& context)
+{
+    const bool removal = invocation.command_id == "object.creature.remove_class";
+    const bool replacement = invocation.command_id == "object.creature.set_class";
+    const auto reject = [] { return CommandResult{CommandStatus::rejected, "Load the selected creature's Classes; use set_class <slot> <id>, remove_class <slot> or adjust_class_level <slot> <-1|1>; another edit may be pending", CommandOutputChannel::warn}; };
+    if ((!removal && !replacement && invocation.command_id != "object.creature.adjust_class_level")
+        || invocation.args.size() != (removal ? 1u : 2u) || !state.creature_class_presentation.read_only || !target.external) { return reject(); }
+    const auto slot_text = command_arg_string(invocation.args, 0), delta_text = command_arg_string(invocation.args, 1);
+    int32_t slot = -1;
+    const auto parsed = std::from_chars(slot_text.data(), slot_text.data() + slot_text.size(), slot);
+    if (parsed.ec != std::errc{} || parsed.ptr != slot_text.data() + slot_text.size() || slot < 0
+        || (!removal && !replacement && delta_text != "-1" && delta_text != "1")) { return reject(); }
+    const auto row = std::ranges::find(state.creature_class_presentation.rows, slot, &CreatureClassPresentationRow::slot);
+    if (row == state.creature_class_presentation.rows.end()) { return reject(); }
+    if (replacement) {
+        int32_t desired = -1;
+        const auto value = std::from_chars(delta_text.data(), delta_text.data() + delta_text.size(), desired);
+        auto* authoring = backend.server_authoring();
+        if (value.ec != std::errc{} || value.ptr != delta_text.data() + delta_text.size() || desired < 0
+            || context.workspace != &workspace || context.active_tab_id != workspace.active_tab_id()
+            || !active_creature_class_presentation_matches_tab(state, target) || !row->choice_source
+            || !authoring || authoring->phase != BrowserAuthoringPhase::ready || authoring->pending
+            || authoring->record_edit || authoring->array_edit || authoring->integer_edit || authoring->string_edit || authoring->spatial_edit
+            || authoring->variable_edit || authoring->placement_edit || authoring->tile_edit || authoring->member_edit
+            || !authoring->outgoing.empty()) { return reject(); }
+        if (desired == row->class_id) { return {CommandStatus::noop, "Creature class is already set", CommandOutputChannel::none}; }
+        BrowserIntegerEdit edit;
+        edit.publication = state.creature_class_publication;
+        edit.rows = {{{target.object, row->authored_schema, row->authored_identity_field}, row->class_id, desired, uint32_t(row->slot)}};
+        edit.dependencies = {{{target.object, row->authored_schema, row->authored_level_field}, row->level, uint32_t(row->slot)}};
+        if (!current_creature_class_edits(edit, state, target)) { return reject(); }
+        authoring->integer_edit = std::move(edit);
+        return {CommandStatus::pending, "", CommandOutputChannel::none};
+    }
+    CreatureWorkbenchCommandClick click;
+    click.object = target.object;
+    click.module_generation = backend.module_generation();
+    click.mutation_epoch = object_mutation_state().epoch;
+    click.publication = state.creature_class_publication;
+    click.key = slot;
+    click.current = row->level;
+    click.class_id = row->class_id;
+    click.delta = removal ? 0 : delta_text == "-1" ? -1
+                                                   : 1;
+    click.kind = removal ? CreatureWorkbenchCommandKind::remove_class : CreatureWorkbenchCommandKind::class_level;
+    click.release_phase = ClientRmlForwardPhase::before_native;
+    click.tab_id = workspace.active_tab_id();
+    if (!execute_creature_workbench_command_click(click, state, target, workspace, backend, shell, context)) { return reject(); }
+    return {CommandStatus::pending, "", CommandOutputChannel::none};
+}
+
+CommandResult submit_creature_feat_commands(CreatureWorkbenchViewState& state, ObjectWorkbenchTarget target,
+    WorkspaceState& workspace, ToolsetBackend& backend, ShellController& shell,
+    const CommandInvocation& invocation, CommandContext& context)
+{
+    const auto reject = [] { return CommandResult{CommandStatus::rejected, "Load the selected creature's Feats list and provide <feat-id> <0|1>; another edit may be pending", CommandOutputChannel::warn}; };
+    if (invocation.command_id != "object.creature.set_feat" || invocation.args.size() != 2
+        || !state.creature_feats.read_only || !state.creature_feat_baseline
+        || !active_creature_feats_match_tab(state, target) || context.workspace != &workspace
+        || context.active_tab_id != workspace.active_tab_id()) { return reject(); }
+    const auto id = command_arg_string(invocation.args, 0);
+    const auto assigned = command_arg_string(invocation.args, 1);
+    int32_t feat = -1;
+    const auto parsed = std::from_chars(id.data(), id.data() + id.size(), feat);
+    if (parsed.ec != std::errc{} || parsed.ptr != id.data() + id.size() || feat < 0
+        || (assigned != "0" && assigned != "1")) { return reject(); }
+    const auto row = std::ranges::find(state.creature_feats.rows, uint32_t(feat), &CreatureFeatRow::feat_id);
+    if (row == state.creature_feats.rows.end()) { return reject(); }
+    if (row->assigned == (assigned == "1")) { return {CommandStatus::noop, "Creature feat assignment is already set", CommandOutputChannel::none}; }
+    CreatureWorkbenchCommandClick click;
+    click.object = target.object;
+    click.module_generation = backend.module_generation();
+    click.mutation_epoch = object_mutation_state().epoch;
+    click.publication = state.creature_feat_generation;
+    click.key = feat;
+    click.current = row->assigned ? 1 : 0;
+    click.kind = CreatureWorkbenchCommandKind::feat;
+    click.release_phase = ClientRmlForwardPhase::before_native;
+    click.tab_id = workspace.active_tab_id();
+    if (!execute_creature_workbench_command_click(click, state, target, workspace, backend, shell, context)) { return reject(); }
+    return {CommandStatus::pending, "", CommandOutputChannel::none};
 }
 
 bool execute_creature_workbench_command_click(CreatureWorkbenchCommandClick& click,
@@ -933,7 +1140,80 @@ bool execute_creature_workbench_command_click(CreatureWorkbenchCommandClick& cli
         || !target.matches_active_tab || target.object != click.object || click.object.type != ObjectType::creature
         || backend.module_generation() != click.module_generation || object_mutation_state().epoch != click.mutation_epoch
         || !workspace.active_tab() || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id
-        || context.workspace != &workspace || smalls_rmlui_host().active_object() != click.object) { return false; }
+        || context.workspace != &workspace
+        || (!(kind == CreatureWorkbenchCommandKind::feat && state.creature_feats.read_only)
+            && !((kind == CreatureWorkbenchCommandKind::class_level || kind == CreatureWorkbenchCommandKind::remove_class) && state.creature_class_presentation.read_only)
+            && !((kind == CreatureWorkbenchCommandKind::known_spell || kind == CreatureWorkbenchCommandKind::memorized_spell) && state.creature_spells.read_only)
+            && smalls_rmlui_host().active_object() != click.object)) { return false; }
+    if ((kind == CreatureWorkbenchCommandKind::class_level || kind == CreatureWorkbenchCommandKind::remove_class) && state.creature_class_presentation.read_only) {
+        auto* authoring = backend.server_authoring();
+        if (!authoring || authoring->phase != BrowserAuthoringPhase::ready || authoring->pending
+            || authoring->record_edit || authoring->array_edit || authoring->integer_edit || authoring->string_edit || authoring->spatial_edit
+            || authoring->variable_edit || authoring->placement_edit || authoring->tile_edit || authoring->member_edit
+            || !authoring->outgoing.empty() || click.publication != state.creature_class_publication
+            || !active_creature_class_presentation_matches_tab(state, target) || (kind == CreatureWorkbenchCommandKind::class_level && click.delta != -1 && click.delta != 1)) { return false; }
+        const auto row = std::ranges::find(state.creature_class_presentation.rows, click.key, &CreatureClassPresentationRow::slot);
+        if (row == state.creature_class_presentation.rows.end() || row->level != click.current
+            || row->class_id != click.class_id || !row->authored_schema || !row->authored_level_field || !row->authored_identity_field
+            || (kind == CreatureWorkbenchCommandKind::class_level
+                    ? !row->level_editable || (click.delta < 0 ? row->level <= row->minimum_level : row->level >= row->maximum_level)
+                    : !row->removable)) { return false; }
+        BrowserIntegerEdit edit;
+        edit.publication = click.publication;
+        edit.rows = {{{target.object, row->authored_schema, row->authored_level_field}, row->level, row->level + click.delta, uint32_t(row->slot)}};
+        edit.dependencies = {{{target.object, row->authored_schema, row->authored_identity_field}, row->class_id, uint32_t(row->slot)}};
+        if (kind == CreatureWorkbenchCommandKind::remove_class) {
+            edit.rows[0].desired = 0;
+            edit.rows.push_back({{target.object, row->authored_schema, row->authored_identity_field}, row->class_id, -1, uint32_t(row->slot)});
+            edit.dependencies.clear();
+        }
+        if (!current_creature_class_edits(edit, state, target)) { return false; }
+        authoring->integer_edit = std::move(edit);
+        return true;
+    }
+    if (kind == CreatureWorkbenchCommandKind::feat && state.creature_feats.read_only) {
+        auto* authoring = backend.server_authoring();
+        if (!authoring || !state.creature_feat_baseline || click.publication != state.creature_feat_generation
+            || !active_creature_feats_match_tab(state, target) || authoring->phase != BrowserAuthoringPhase::ready
+            || authoring->pending || authoring->record_edit || authoring->array_edit || authoring->integer_edit || authoring->string_edit
+            || authoring->spatial_edit || authoring->variable_edit || authoring->placement_edit
+            || authoring->tile_edit || authoring->member_edit || !authoring->outgoing.empty()) { return false; }
+        const auto row = std::ranges::find(state.creature_feats.rows, uint32_t(click.key), &CreatureFeatRow::feat_id);
+        if (row == state.creature_feats.rows.end() || int(row->assigned) != click.current) { return false; }
+        BrowserArrayEdit edit{*state.creature_feat_baseline, click.publication};
+        auto& values = edit.values.desired.integers;
+        const auto at = std::ranges::lower_bound(values, click.key);
+        if (click.current) {
+            if (at == values.end() || *at != click.key) { return false; }
+            values.erase(at);
+        } else {
+            if (at != values.end() && *at == click.key) { return false; }
+            values.insert(at, click.key);
+        }
+        edit.values.fields[0].after_count = static_cast<uint32_t>(values.size());
+        authoring->array_edit = std::move(edit);
+        return true;
+    }
+    if ((kind == CreatureWorkbenchCommandKind::known_spell || kind == CreatureWorkbenchCommandKind::memorized_spell) && state.creature_spells.read_only) {
+        const bool prepared = kind == CreatureWorkbenchCommandKind::memorized_spell;
+        if (!(prepared ? state.creature_spells.prepared_editable : state.creature_spells.known_editable) || state.creature_spell_selection
+            || !active_creature_spells_match_tab(state, target) || click.publication != state.creature_spell_generation
+            || click.class_id != state.creature_spells.selected_class || click.metamagic != state.creature_spells.selected_metamagic
+            || state.creature_spells.memorizes != prepared) { return false; }
+        const auto row = std::ranges::find(state.creature_spells.rows, click.key, &CreatureSpellRow::spell_id);
+        if (row == state.creature_spells.rows.end()) { return false; }
+        if (prepared ? (click.delta != -1 && click.delta != 1) || row->uses != click.current || (click.delta < 0 && row->uses <= 0)
+                     : (click.current != 0 && click.current != 1) || int(row->known) != click.current) { return false; }
+        CommandArgs arguments;
+        for (const auto value : {click.class_id, click.key}) {
+            arguments.push_back(CommandArg::positional_string(std::to_string(value)));
+        }
+        if (prepared) { arguments.push_back(CommandArg::positional_string(std::to_string(click.metamagic))); }
+        arguments.push_back(CommandArg::positional_string(std::to_string(prepared ? click.delta : 1 - click.current)));
+        const auto result = backend.execute_command({prepared ? "object.creature.adjust_memorized_spell" : "object.creature.set_known_spell", std::move(arguments)}, context);
+        append_command_results(shell, {&result, 1});
+        return result.ok() || result.status == CommandStatus::pending;
+    }
     CommandArgs args;
     const auto append = [&](std::initializer_list<int32_t> values) {
         args.reserve(values.size());
@@ -943,11 +1223,11 @@ bool execute_creature_workbench_command_click(CreatureWorkbenchCommandClick& cli
     };
     const char* command = nullptr;
     if (kind == CreatureWorkbenchCommandKind::add_class) {
-        if (!active_creature_class_presentation_matches_tab(state, target)) { return false; }
+        if (state.creature_class_presentation.read_only || !active_creature_class_presentation_matches_tab(state, target)) { return false; }
         command = "object.creature.add_class";
     } else if (kind == CreatureWorkbenchCommandKind::class_level
         || kind == CreatureWorkbenchCommandKind::remove_class) {
-        if (click.key >= 8 || !active_creature_class_presentation_matches_tab(state, target)) { return false; }
+        if (state.creature_class_presentation.read_only || click.key >= 8 || !active_creature_class_presentation_matches_tab(state, target)) { return false; }
         CreatureClassPresentationSnapshot current;
         build_creature_class_presentation(nw::kernel::runtime(), click.object, current);
         const auto row = std::ranges::find(current.rows, click.key, &CreatureClassPresentationRow::slot);
@@ -962,7 +1242,7 @@ bool execute_creature_workbench_command_click(CreatureWorkbenchCommandClick& cli
             append({click.key});
         }
     } else if (kind == CreatureWorkbenchCommandKind::feat) {
-        if ((click.current != 0 && click.current != 1) || !active_creature_feats_match_tab(state, target)
+        if (state.creature_feats.read_only || (click.current != 0 && click.current != 1) || !active_creature_feats_match_tab(state, target)
             || state.creature_feats.object != click.object) { return false; }
         CreatureFeatViewSnapshot current;
         build_creature_feat_rows(nw::kernel::runtime(), click.object, {}, current);
@@ -972,7 +1252,7 @@ bool execute_creature_workbench_command_click(CreatureWorkbenchCommandClick& cli
         command = "object.creature.set_feat";
         append({click.key, 1 - click.current});
     } else {
-        if (!active_creature_spells_match_tab(state, target) || state.creature_spells.object != click.object
+        if (state.creature_spells.read_only || !active_creature_spells_match_tab(state, target) || state.creature_spells.object != click.object
             || state.creature_spells.selected_class != click.class_id || state.creature_spells.selected_metamagic != click.metamagic
             || state.creature_spells.memorizes != (kind == CreatureWorkbenchCommandKind::memorized_spell)) { return false; }
         CreatureSpellViewSnapshot current;

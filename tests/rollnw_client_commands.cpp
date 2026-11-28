@@ -9,6 +9,7 @@
 #include "workspace.hpp"
 
 #include "nw/formats/Image.hpp"
+#include "nw/formats/Palette.hpp"
 #include "nw/kernel/Kernel.hpp"
 #include "nw/objects/Area.hpp"
 #include "nw/objects/Module.hpp"
@@ -496,6 +497,31 @@ TEST(ClientProject, RecentPreferencesSkipMalformedRowsAndBoundHistory)
     EXPECT_TRUE(projects.empty());
 }
 
+TEST(ClientProject, ServerRecentsRoundTripWithoutFilesystemChecksOrCredentials)
+{
+    const nlohmann::json preferences{{"projects", {{"recent", nlohmann::json::array({{{"name", "Local project"}, {"path", "/some/project"}}, {{"name", "Local server"}, {"kind", "server"}, {"path", "localhost:5121"}}, {{"kind", "server"}, {"path", "127.0.0.1:5121"}}, {{"kind", "server"}, {"path", "example.org:5121"}}, {{"kind", "server"}, {"path", "127.0.0.1:0"}}, {{"kind", "unknown"}, {"path", "/some/other/project"}}})}}}};
+    std::vector<RecentProjectEntry> rows;
+    load_recent_project_preferences(preferences, rows);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].kind, RecentProjectKind::project);
+    EXPECT_EQ(rows[1].kind, RecentProjectKind::server);
+    EXPECT_EQ(rows[1].path, "127.0.0.1:5121");
+    rows[1].activity = "Connected";
+    refresh_recent_projects(rows);
+    EXPECT_TRUE(rows[1].error.empty());
+    EXPECT_EQ(rows[1].activity, "Connected");
+    nlohmann::json saved;
+    write_recent_project_preferences(saved, rows);
+    EXPECT_EQ(saved["projects"]["recent"][1].size(), 3u);
+    EXPECT_EQ(saved["projects"]["recent"][1]["kind"], "server");
+    load_recent_project_preferences(saved, rows);
+    EXPECT_TRUE(rows[1].activity.empty());
+    EXPECT_TRUE(loopback_server_port("127.0.0.1:65535"));
+    for (const auto invalid : {"127.0.0.1:65536", "localhost:-1", "localhost:12x", "localhost:", "127.0.0.2:5121"}) {
+        EXPECT_FALSE(loopback_server_port(invalid));
+    }
+}
+
 TEST(ClientProject, BrowserOmitsCacheDirectoriesAndGitMetadata)
 {
     const std::filesystem::path root = "tmp/client_project_hidden_git";
@@ -663,8 +689,7 @@ TEST(ClientProject, PersistsValidatedPreviewTestActorWithoutChangingManifestVers
     ASSERT_TRUE(empty.ok) << empty.message;
     EXPECT_TRUE(empty.test_actor.empty());
 
-    const std::filesystem::path actor_path =
-        "shared/blueprints/creatures/test_actor.utc.json";
+    const std::filesystem::path actor_path = "shared/blueprints/creatures/test_actor.utc.json";
     {
         std::ofstream actor{root / actor_path, std::ios::binary};
         ASSERT_TRUE(actor);
@@ -700,9 +725,11 @@ TEST(ClientProject, PersistsValidatedPreviewTestActorWithoutChangingManifestVers
     EXPECT_EQ(manifest["preview"]["test_actor"], actor_path.generic_string());
 
     EXPECT_FALSE(save_project_preview_test_actor(
-        root, "../outside.utc.json").ok);
+        root, "../outside.utc.json")
+            .ok);
     EXPECT_FALSE(save_project_preview_test_actor(
-        root, "shared/blueprints/items/not_a_creature.uti.json").ok);
+        root, "shared/blueprints/items/not_a_creature.uti.json")
+            .ok);
 }
 
 TEST(ClientProject, JsonImportAutoInitializesTargetDirectory)
@@ -710,10 +737,13 @@ TEST(ClientProject, JsonImportAutoInitializesTargetDirectory)
     const std::filesystem::path root = "tmp/client_project_import";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto module_path = docker_demo_module_path();
-    const auto result = import_module_project(module_path, root, options);
+    const std::filesystem::path module_path = "tmp/client_project_import.mod";
+    const auto palette_path = docker_demo_module_path().parent_path().parent_path() / "scratch/creaturepalcus.itp";
+    nw::Erf source_module{docker_demo_module_path()};
+    ASSERT_TRUE(source_module.valid());
+    ASSERT_TRUE(source_module.add(palette_path));
+    ASSERT_TRUE(source_module.save_as(module_path));
+    const auto result = import_module_project(module_path, root);
     ASSERT_TRUE(result.ok) << result.message;
     EXPECT_TRUE(result.initialized);
     EXPECT_GT(result.resource_count, 0);
@@ -732,10 +762,40 @@ TEST(ClientProject, JsonImportAutoInitializesTargetDirectory)
     EXPECT_FALSE(std::filesystem::exists(root / "shared" / "areas" / "start.are"));
     EXPECT_FALSE(std::filesystem::exists(root / "shared" / "areas" / "start.git"));
     EXPECT_FALSE(std::filesystem::exists(root / "shared" / "areas" / "start.gic"));
-    EXPECT_TRUE(std::filesystem::exists(root / "shared" / "palettes" / "creaturepalcus.itp"));
+    EXPECT_FALSE(std::filesystem::exists(root / "shared" / "palettes" / "creaturepalcus.itp"));
     EXPECT_TRUE(std::filesystem::exists(root / "shared" / "factions" / "repute.fac.json"));
     EXPECT_FALSE(std::filesystem::exists(root / "shared" / "module.ifo.gffjson"));
-    EXPECT_FALSE(std::filesystem::exists(root / "shared" / "palettes" / "creaturepalcus.itp.json"));
+    EXPECT_TRUE(std::filesystem::exists(root / "shared" / "palettes" / "creaturepalcus.itp.json"));
+    const nw::Gff source_palette{palette_path};
+    ASSERT_TRUE(source_palette.valid());
+    const nw::Palette expected_palette{source_palette};
+    ASSERT_TRUE(expected_palette.valid());
+    nlohmann::json palette_json;
+    std::ifstream{root / "shared/palettes/creaturepalcus.itp.json"} >> palette_json;
+    EXPECT_EQ(palette_json, expected_palette.to_json());
+    nw::Palette imported_palette;
+    imported_palette.from_json(palette_json);
+    ASSERT_TRUE(imported_palette.valid());
+    EXPECT_EQ(imported_palette.to_json(), expected_palette.to_json());
+    ASSERT_EQ(imported_palette.children.size(), expected_palette.children.size());
+    std::vector<std::pair<const nw::PaletteTreeNode*, const nw::PaletteTreeNode*>> nodes;
+    for (size_t i = 0; i < expected_palette.children.size(); ++i) {
+        nodes.emplace_back(expected_palette.children[i], imported_palette.children[i]);
+    }
+    size_t metadata_nodes = 0;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const auto [expected, actual] = nodes[i];
+        EXPECT_EQ(actual->type, expected->type);
+        EXPECT_EQ(actual->resref, expected->resref);
+        EXPECT_FLOAT_EQ(actual->cr, expected->cr);
+        EXPECT_EQ(actual->faction, expected->faction);
+        metadata_nodes += expected->cr != 0.0f || !expected->faction.empty();
+        ASSERT_EQ(actual->children.size(), expected->children.size());
+        for (size_t child = 0; child < expected->children.size(); ++child) {
+            nodes.emplace_back(expected->children[child], actual->children[child]);
+        }
+    }
+    EXPECT_GT(metadata_nodes, 0);
 
     std::ifstream input{root / "rollnw.json"};
     ASSERT_TRUE(input);
@@ -743,9 +803,88 @@ TEST(ClientProject, JsonImportAutoInitializesTargetDirectory)
     input >> manifest;
     EXPECT_EQ(manifest["module"], "shared/module.ifo.json");
 
-    const auto import_again = import_module_project(module_path, root, options);
+    const auto import_again = import_module_project(module_path, root);
     EXPECT_TRUE(import_again.ok);
     EXPECT_FALSE(import_again.initialized);
+}
+
+TEST(ClientProject, NativeReimportPreservesManifestFieldsAndExistingLegacyFiles)
+{
+    const std::filesystem::path root = "tmp/client_project_reimport_manifest";
+    std::filesystem::remove_all(root);
+    ASSERT_TRUE(initialize_project(root, "Keep project name").ok);
+    auto manifest = nlohmann::json::parse(std::ifstream{root / "rollnw.json"});
+    manifest["module"] = "shared/module.ifo";
+    manifest["preview"] = {{"test_actor", "shared/custom.utc.json"}};
+    manifest["custom"] = {{"setting", 17}};
+    std::ofstream{root / "rollnw.json"} << manifest.dump(2);
+    nw::Erf source{docker_demo_module_path()};
+    ASSERT_TRUE(source.valid());
+    const auto legacy_module = source.demand({nw::Resref{"module"}, nw::ResourceType::ifo});
+    ASSERT_TRUE(legacy_module.bytes.write_to(root / "shared/module.ifo"));
+    std::ofstream{root / "shared/areas/start.are"} << "Keep previous area source";
+    std::ofstream{root / "notes.txt"} << "Keep unrelated notes";
+    const auto source_bytes = nw::ByteArray::from_file(docker_demo_module_path());
+
+    const auto result = import_module_project(docker_demo_module_path(), root);
+    ASSERT_TRUE(result.ok) << result.message;
+    EXPECT_FALSE(result.initialized);
+    auto expected = manifest;
+    expected["module"] = "shared/module.ifo.json";
+    EXPECT_EQ(nlohmann::json::parse(std::ifstream{root / "rollnw.json"}), expected);
+    EXPECT_EQ(nw::ByteArray::from_file(root / "shared/module.ifo"), legacy_module.bytes);
+    EXPECT_EQ(nw::ByteArray::from_file(root / "shared/areas/start.are").string_view(), "Keep previous area source");
+    EXPECT_EQ(nw::ByteArray::from_file(root / "notes.txt").string_view(), "Keep unrelated notes");
+    EXPECT_EQ(nw::ByteArray::from_file(docker_demo_module_path()), source_bytes);
+}
+
+TEST(ClientProject, FailedNativeConversionKeepsPriorManifestAndSourceModule)
+{
+    const std::filesystem::path root = "tmp/client_project_import_failed_conversion";
+    const auto destination = root / "project";
+    std::filesystem::remove_all(root);
+    ASSERT_TRUE(initialize_project(destination, "Keep project name").ok);
+    auto manifest = nlohmann::json::parse(std::ifstream{destination / "rollnw.json"});
+    manifest["module"] = "shared/module.ifo";
+    manifest["custom"] = "Keep custom data";
+    std::ofstream{destination / "rollnw.json"} << manifest.dump(2);
+    const auto prior_manifest = nw::ByteArray::from_file(destination / "rollnw.json");
+    std::ofstream{destination / "notes.txt"} << "Keep notes";
+    nw::Erf source{docker_demo_module_path()};
+    ASSERT_TRUE(source.valid());
+    nw::ByteArray invalid;
+    const std::string_view invalid_text = "Not a valid GFF blueprint";
+    invalid.append(invalid_text.data(), invalid_text.size());
+    ASSERT_TRUE(source.add({nw::Resref{"broken"}, nw::ResourceType::uti}, invalid));
+    const auto module = root / "malformed.mod";
+    ASSERT_TRUE(source.save_as(module));
+    const auto source_bytes = nw::ByteArray::from_file(module);
+
+    const auto result = import_module_project(module, destination);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.message.find("broken.uti"), std::string::npos) << result.message;
+    EXPECT_EQ(nw::ByteArray::from_file(destination / "rollnw.json"), prior_manifest);
+    EXPECT_EQ(nw::ByteArray::from_file(module), source_bytes);
+    EXPECT_EQ(nw::ByteArray::from_file(destination / "notes.txt").string_view(), "Keep notes");
+    EXPECT_FALSE(std::filesystem::exists(destination / "shared/blueprints/items/broken.uti.json"));
+}
+
+TEST(ClientProject, FailedNativeWriteDoesNotSwitchTheManifest)
+{
+    const std::filesystem::path root = "tmp/client_project_import_failed_write";
+    std::filesystem::remove_all(root);
+    ASSERT_TRUE(initialize_project(root).ok);
+    auto manifest = nlohmann::json::parse(std::ifstream{root / "rollnw.json"});
+    manifest["module"] = "shared/module.ifo";
+    std::ofstream{root / "rollnw.json"} << manifest.dump(2);
+    const auto prior_manifest = nw::ByteArray::from_file(root / "rollnw.json");
+    // A directory cannot be opened as a native document output file on any platform.
+    std::filesystem::create_directory(root / "shared/module.ifo.json");
+    const auto result = import_module_project(docker_demo_module_path(), root);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.message.find("module.ifo.json"), std::string::npos) << result.message;
+    EXPECT_EQ(nw::ByteArray::from_file(root / "rollnw.json"), prior_manifest);
+    EXPECT_TRUE(std::filesystem::is_directory(root / "shared/module.ifo.json"));
 }
 
 TEST(ClientProject, AreaMapOutputKeepsWholeLargeAreasWithinBound)
@@ -784,9 +923,7 @@ TEST(ClientProject, JsonImportWritesManagedCreaturePropsets)
     ASSERT_TRUE(module.add(development_resource_path("pl_agent_001.utc")));
     ASSERT_TRUE(module.save_as(module_path));
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(module_path, root, options);
+    const auto result = import_module_project(module_path, root);
     ASSERT_TRUE(result.ok) << result.message;
 
     std::ifstream input{root / "shared" / "blueprints" / "creatures" / "pl_agent_001.utc.json"};
@@ -804,9 +941,7 @@ TEST(ClientProject, JsonImportLoadsThroughResourceManager)
     const std::filesystem::path root = "tmp/client_project_import_loadable";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     ASSERT_TRUE(std::filesystem::exists(root / "shared" / "module.ifo.json"));
 
@@ -846,9 +981,7 @@ TEST(ClientProject, JsonImportRejectsIncompleteModuleHakStack)
     ASSERT_TRUE(module.add(module_resource, serialized_module.to_byte_array()));
     ASSERT_TRUE(module.save_as(module_path));
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(module_path, root, options);
+    const auto result = import_module_project(module_path, root);
     EXPECT_FALSE(result.ok);
     EXPECT_EQ(result.resource_count, 0);
     EXPECT_NE(result.message.find("Failed to open all module haks"), std::string::npos);
@@ -859,9 +992,7 @@ TEST(ClientProject, NativeProjectDoesNotFallBackToLegacyAreaResources)
     const std::filesystem::path root = "tmp/client_project_no_area_fallback";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
 
     const auto area_dir = root / "shared" / "areas";
@@ -891,9 +1022,7 @@ TEST(ClientProject, KernelLoadUsesProjectHakRoot)
     const std::filesystem::path root = "tmp/client_project_kernel_local_hak";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     update_imported_module_metadata(root, {"project_dep"});
 
@@ -918,9 +1047,7 @@ TEST(ClientProject, KernelLoadProjectHakAcceptsExtensionAndCaseVariants)
     const std::filesystem::path root = "tmp/client_project_kernel_hak_extension_case";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     update_imported_module_metadata(root, {"project_dep.hak"});
 
@@ -945,9 +1072,7 @@ TEST(ClientProject, KernelLoadProjectHakWinsOverFallbackRoot)
     std::filesystem::remove_all(root);
     std::filesystem::remove_all(fallback);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     update_imported_module_metadata(root, {"priority_dep"});
 
@@ -979,9 +1104,7 @@ TEST(ClientProject, KernelLoadUsesProjectTlkRoot)
     const std::filesystem::path root = "tmp/client_project_kernel_local_tlk";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     update_imported_module_metadata(root, {}, "project_dialog");
 
@@ -1002,9 +1125,7 @@ TEST(ClientProject, KernelLoadProjectTlkAcceptsExtensionAndCaseVariants)
     const std::filesystem::path root = "tmp/client_project_kernel_tlk_extension_case";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     update_imported_module_metadata(root, {}, "project_dialog.tlk");
 
@@ -1027,9 +1148,7 @@ TEST(ClientProject, KernelLoadCustomTlkUsesFallbackRoot)
     std::filesystem::remove_all(root);
     std::filesystem::remove_all(fallback);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
     update_imported_module_metadata(root, {}, "fallback_dialog");
 
@@ -1047,27 +1166,24 @@ TEST(ClientProject, KernelLoadCustomTlkUsesFallbackRoot)
     EXPECT_EQ(nw::kernel::strings().get(0x01001000), "Stay here and don't move until I return.");
 }
 
-TEST(ClientProject, LegacyImportKeepsBinaryGffResources)
+TEST(ClientProject, DefaultImportProducesNativeDocumentsAndNativeManifest)
 {
-    const std::filesystem::path root = "tmp/client_project_import_legacy";
+    const std::filesystem::path root = "tmp/client_project_import_default";
     std::filesystem::remove_all(root);
-
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::legacy;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    ASSERT_TRUE(initialize_project(root).ok);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
-    EXPECT_TRUE(result.initialized);
-    EXPECT_TRUE(is_project_directory(root));
-    EXPECT_TRUE(std::filesystem::exists(root / "shared" / "module.ifo"));
-    EXPECT_TRUE(std::filesystem::exists(root / "shared" / "areas" / "start.are"));
-    EXPECT_TRUE(std::filesystem::exists(root / "shared" / "areas" / "start.git"));
-    EXPECT_TRUE(std::filesystem::exists(root / "shared" / "areas" / "start.gic"));
-    EXPECT_FALSE(std::filesystem::exists(root / "shared" / "module.ifo.json"));
-    EXPECT_FALSE(std::filesystem::exists(root / "shared" / "areas" / "start.are.gffjson"));
-
-    const auto summary = load_project_module_summary(root);
-    EXPECT_TRUE(summary.ok) << summary.message;
-    EXPECT_TRUE(summary.haks.empty());
+    EXPECT_FALSE(std::filesystem::exists(root / "shared/module.ifo"));
+    EXPECT_FALSE(std::filesystem::exists(root / "shared/areas/start.are"));
+    EXPECT_FALSE(std::filesystem::exists(root / "shared/areas/start.git"));
+    EXPECT_TRUE(std::filesystem::exists(root / "shared/module.ifo.json"));
+    EXPECT_TRUE(std::filesystem::exists(root / "shared/areas/start.caf.json"));
+    EXPECT_EQ(project_module_resource_path(root), std::filesystem::weakly_canonical(root / "shared/module.ifo.json"));
+    nw::kernel::ModuleLoadOptions options;
+    options.require_native_module = true;
+    ASSERT_NE(nw::kernel::load_module(root, false, options), nullptr);
+    EXPECT_EQ(nw::kernel::resman().module_format(), nw::ModuleResourceFormat::native_json);
+    EXPECT_EQ(nw::kernel::load_module(docker_demo_module_path(), false, options), nullptr);
 }
 
 TEST(ClientProject, ReadsModuleHakListFromJsonMetadata)
@@ -1109,9 +1225,7 @@ TEST(ClientProject, BuildsResourceAwareProjectTree)
     const std::filesystem::path root = "tmp/client_project_tree";
     std::filesystem::remove_all(root);
 
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto result = import_module_project(docker_demo_module_path(), root, options);
+    const auto result = import_module_project(docker_demo_module_path(), root);
     ASSERT_TRUE(result.ok) << result.message;
 
     std::filesystem::create_directories(root / "shared" / "blueprints" / "creatures");
@@ -1707,6 +1821,39 @@ TEST(ClientScriptCommands, RegistersExecutesAndUsesUndoToken)
     const auto redo = workspace.redo(test_context(&workspace));
     EXPECT_TRUE(redo.ok());
     EXPECT_EQ(redo.message, "redo:token:one");
+}
+
+} // namespace nw::toolset
+
+namespace nw::toolset {
+
+TEST(ClientCommandBus, ConnectedAuthoringOptInDoesNotBypassScriptsOrDisabledCommands)
+{
+    const std::array flags{
+        CommandFlags::authoring,
+        CommandFlags::authoring | CommandFlags::server_authoring,
+        CommandFlags::script | CommandFlags::server_authoring,
+        CommandFlags::authoring | CommandFlags::server_authoring | CommandFlags::disabled,
+    };
+    for (size_t i = 0; i < flags.size(); ++i) {
+        SCOPED_TRACE(i);
+        CommandBus bus;
+        auto command = spec("test.edit", {"edit"});
+        command.flags = flags[i];
+        unsigned calls = 0;
+        ASSERT_TRUE(bus.register_command(std::move(command), [&](const CommandInvocation& invocation, CommandContext&) {
+            ++calls;
+            EXPECT_EQ(invocation.command_id, "test.edit");
+            return test_result();
+        }));
+        bus.set_read_only(true);
+        const auto listed = bus.list_commands();
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(has_flag(listed[0].flags, CommandFlags::disabled), i != 1);
+        const auto result = bus.execute("edit", {}, test_context());
+        EXPECT_EQ(result.ok(), i == 1);
+        EXPECT_EQ(calls, i == 1 ? 1u : 0u);
+    }
 }
 
 } // namespace nw::toolset

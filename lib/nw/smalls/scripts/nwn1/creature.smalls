@@ -1,4 +1,8 @@
-from nwn1.propsets import { CreatureDescriptor, CreatureAppearance, CreatureStats, CreatureCombat, CreatureHealth, CreatureLevels, SpecialAbility };
+import nwn1.spellbook as Spellbooks;
+from nwn1.spellbook import { SlotCount };
+import core.creature_classes as ClassRows;
+from core.creature_classes import { Level, State, Rule };
+from nwn1.propsets import { CreatureDescriptor, CreatureAppearance, CreatureStats, CreatureCombat, CreatureHealth, CreatureLevels, CreatureSpellbook, SpellEntry, SpecialAbility };
 from core.item import { BaseItemType };
 from core.types import { Class, Feat, Skill, Spell };
 import nwn1.constants as Const;
@@ -61,6 +65,32 @@ type CreatureResolvedModel {
     humanoid:          bool;
     valid:             bool;
     error:             string;
+};
+
+[[value_type]]
+type CreatureBodyVisualRow {
+    model: T.ResRef;
+    plt_texture: T.ResRef;
+    attach_to: T.ResRef;
+    attach_from: T.ResRef;
+    kind: int;
+    slot: int;
+    part: int;
+    source_part: int;
+    model_part: int;
+    flags: int;
+};
+
+// Value inputs for a private Item mannequin; no live object is modified.
+[[value_type]]
+type ItemPreviewBody {
+    appearance: int;
+    phenotype: int;
+    gender: int;
+    wings: int;
+    tail: int;
+    parts: int[20];
+    colors: int[4];
 };
 
 [[value_type]]
@@ -134,10 +164,8 @@ const property_editor_kind_integer = 2;
 const property_editor_kind_locstring = 3;
 const property_editor_class_level_min = 1;
 const property_editor_class_level_max = 60;
-const property_editor_int16_min = -32768;
-const property_editor_int16_max = 32767;
-const property_editor_uint8_min = 0;
-const property_editor_uint8_max = 255;
+const skill_rank_min = 0;
+const skill_rank_max = 255;
 
 const creature_color_palette_skin = 0;
 const creature_color_palette_hair = 1;
@@ -208,7 +236,7 @@ fn _boolean_property_editor_row(group: string, label: string,
 
 fn _integer_property_editor_row(group: string, label: string,
     field: string, element: int, value: int,
-    minimum: int, maximum: int): CreaturePropertyEditorRow {
+    minimum: int = 0, maximum: int = 0): CreaturePropertyEditorRow {
     return CreaturePropertyEditorRow {
         surface = property_editor_surface_properties,
         group = group,
@@ -271,7 +299,30 @@ fn _bool_editor_value(value: int): string {
     return "False";
 }
 
+// Keep the native caller's one-argument entry point; defaults are supplied by
+// compiled script calls, not Runtime::execute_script.
 fn get_property_editor_rows(obj: Creature): array!(CreaturePropertyEditorRow) {
+    return get_property_editor_rows_for_language(obj, 0);
+}
+
+fn get_property_editor_rows_for_language(obj: Creature, language: int): array!(CreaturePropertyEditorRow) {
+    var rows = get_property_display_rows_for_language(obj, language);
+    var schemas: array!(string) = {};
+    var fields: array!(string) = {};
+    for (var row in rows) { arr.push(schemas, row.propset); arr.push(fields, row.field); }
+    var metadata = O.describe_edit_fields(schemas, fields);
+    for (var i = 0; i < arr.len(rows); i += 1) {
+        if (metadata[i].editable && (rows[i].editor == property_editor_kind_integer
+            || rows[i].editor == property_editor_kind_boolean)) {
+            rows[i].edit_min = metadata[i].minimum;
+            rows[i].edit_max = metadata[i].maximum;
+        }
+    }
+    return rows;
+}
+
+// Presentation producer; callers that need editor bounds reflect them once.
+fn get_property_display_rows_for_language(obj: Creature, language: int): array!(CreaturePropertyEditorRow) {
     var descriptor = get_propset!(CreatureDescriptor)(obj);
     var appearance = get_propset!(CreatureAppearance)(obj);
     var stats = get_propset!(CreatureStats)(obj);
@@ -280,9 +331,9 @@ fn get_property_editor_rows(obj: Creature): array!(CreaturePropertyEditorRow) {
     var rows: array!(CreaturePropertyEditorRow) = {};
 
     arr.push(rows, _locstring_property_editor_row("Identity", "First Name",
-        "name_first", T.resolve_text(descriptor.name_first, 0)));
+        "name_first", T.resolve_authored_text(descriptor.name_first, language)));
     arr.push(rows, _locstring_property_editor_row("Identity", "Last Name",
-        "name_last", T.resolve_text(descriptor.name_last, 0)));
+        "name_last", T.resolve_authored_text(descriptor.name_last, language)));
     arr.push(rows, _property_editor_row(property_editor_surface_properties, "Identity", "Gender", _gender_editor_name(stats.gender)));
     arr.push(rows, _property_editor_row(property_editor_surface_properties, "Identity", "Race",
         _localized_editor_name(races.name_strref(stats.race) as int, f"Race {stats.race}")));
@@ -294,24 +345,24 @@ fn get_property_editor_rows(obj: Creature): array!(CreaturePropertyEditorRow) {
     arr.push(rows, _property_editor_row(property_editor_surface_properties, "Identity", "Default Package", f"{health.starting_package}"));
 
     arr.push(rows, _integer_property_editor_row("Abilities", "Strength", "abilities", 0,
-        stats.abilities[0], property_editor_uint8_min, property_editor_uint8_max));
+        stats.abilities[0]));
     arr.push(rows, _integer_property_editor_row("Abilities", "Dexterity", "abilities", 1,
-        stats.abilities[1], property_editor_uint8_min, property_editor_uint8_max));
+        stats.abilities[1]));
     arr.push(rows, _integer_property_editor_row("Abilities", "Constitution", "abilities", 2,
-        stats.abilities[2], property_editor_uint8_min, property_editor_uint8_max));
+        stats.abilities[2]));
     arr.push(rows, _integer_property_editor_row("Abilities", "Intelligence", "abilities", 3,
-        stats.abilities[3], property_editor_uint8_min, property_editor_uint8_max));
+        stats.abilities[3]));
     arr.push(rows, _integer_property_editor_row("Abilities", "Wisdom", "abilities", 4,
-        stats.abilities[4], property_editor_uint8_min, property_editor_uint8_max));
+        stats.abilities[4]));
     arr.push(rows, _integer_property_editor_row("Abilities", "Charisma", "abilities", 5,
-        stats.abilities[5], property_editor_uint8_min, property_editor_uint8_max));
+        stats.abilities[5]));
 
     arr.push(rows, _integer_property_editor_row("Save Bonus", "Fortitude", "save_fort", -1,
-        stats.save_fort, property_editor_int16_min, property_editor_int16_max));
+        stats.save_fort));
     arr.push(rows, _integer_property_editor_row("Save Bonus", "Reflex", "save_reflex", -1,
-        stats.save_reflex, property_editor_int16_min, property_editor_int16_max));
+        stats.save_reflex));
     arr.push(rows, _integer_property_editor_row("Save Bonus", "Will", "save_will", -1,
-        stats.save_will, property_editor_int16_min, property_editor_int16_max));
+        stats.save_will));
 
     arr.push(rows, _property_editor_row(property_editor_surface_properties, "Scripts", "On Blocked", T.resref_to_string(descriptor.on_blocked)));
     arr.push(rows, _property_editor_row(property_editor_surface_properties, "Scripts", "On Combat End Round", T.resref_to_string(descriptor.on_endround)));
@@ -340,7 +391,7 @@ fn get_property_editor_rows(obj: Creature): array!(CreaturePropertyEditorRow) {
             if (skill_id < arr.len(stats.skills)) {
                 arr.push(skill_rows, _integer_property_editor_row("Skills", skill_label,
                     "skills", skill_id, skill_value,
-                    property_editor_uint8_min, property_editor_uint8_max));
+                    skill_rank_min, skill_rank_max));
             } else {
                 arr.push(skill_rows, _property_editor_row(
                     property_editor_surface_properties, "Skills", skill_label, f"{skill_value}"));
@@ -365,19 +416,49 @@ fn get_property_editor_rows(obj: Creature): array!(CreaturePropertyEditorRow) {
     arr.push(rows, _property_editor_row(property_editor_surface_properties, "Advanced", "Perception Range", f"{stats.perception_range}"));
 
     arr.push(rows, _locstring_property_editor_row("Description", "Description",
-        "description", T.resolve_text(descriptor.description, 0)));
+        "description", T.resolve_authored_text(descriptor.description, language)));
 
-    for (var slot = 0; slot < 8; slot += 1) {
-        var class_id = levels.classes[slot];
-        var level = levels.class_levels[slot];
-        if (class_id >= 0 && level > 0) {
-            var class_name = _localized_editor_name(
-                Classes.name_strref(Class(class_id)) as int, f"Class {class_id}");
-            arr.push(rows, _property_editor_row(property_editor_surface_classes, "", class_name, f"{level}",
-                slot, level, property_editor_class_level_min, property_editor_class_level_max));
-        }
+    var classes = get_class_state(obj);
+    for (var row in classes.rows) {
+        var rule = _class_rule(row.class_id);
+        arr.push(rows, _property_editor_row(property_editor_surface_classes, "", rule.label, f"{row.level}",
+            row.slot, row.level, rule.minimum_level, rule.maximum_level));
     }
     return rows;
+}
+
+// Capture only numeric assigned state. Rule tables and unrelated propsets are
+// not consulted; these rows can be interpreted on a different client process.
+fn get_class_state(creature: Creature): State {
+    var levels = get_propset!(CreatureLevels)(creature);
+    var rows: array!(ClassRows.Level) = {};
+    for (var slot = 0; slot < 8; slot += 1) {
+        var id = levels.classes[slot];
+        var level = levels.class_levels[slot];
+        if (id >= 0 && level > 0) {
+            arr.push(rows, Level {slot = slot, class_id = id, level = level});
+        }
+    }
+    return State {rows = rows};
+}
+
+fn get_class_states(objects: array!(object)): array!(ClassRows.State) {
+    var result: array!(ClassRows.State) = {};
+    arr.reserve(result, arr.len(objects));
+    for (var obj in objects) { arr.push(result, get_class_state(obj as Creature)); }
+    return result;
+}
+
+fn _class_rule(id: int): Rule {
+    return Rule {label = _localized_editor_name(Classes.name_strref(Class(id)) as int, f"Class {id}"),
+        minimum_level = property_editor_class_level_min, maximum_level = property_editor_class_level_max};
+}
+
+fn class_rules(ids: array!(int)): array!(ClassRows.Rule) {
+    var result: array!(ClassRows.Rule) = {};
+    arr.reserve(result, arr.len(ids));
+    for (var id in ids) { arr.push(result, _class_rule(id)); }
+    return result;
 }
 
 // Eight slots, interleaved as class ID then level. Empty slots are (-1, 0).
@@ -859,29 +940,38 @@ fn _set_creature_base_plt_colors(creature: Creature, equipment_visible: bool): b
         appearance.color_tattoo2);
 }
 
-fn _update_humanoid_visual_robe(
-    creature: Creature,
-    assembly: int,
-    chest_item: Item,
-    robe_part: int): bool {
+fn _humanoid_visual_robe_row(assembly: int, robe_part: int): CreatureBodyVisualRow {
     if (robe_part <= 0 || robe_part == 255) {
-        return true;
+        return CreatureBodyVisualRow {};
     }
 
     var robe_model = NativeCreature.body_part_model(
         assembly, Cre.body_part_robe, robe_part);
     if (_resref_empty(robe_model)) {
-        return true;
+        return CreatureBodyVisualRow {};
     }
+
+    return CreatureBodyVisualRow {model = robe_model,
+        kind = Visual.visual_model_kind_creature_model_part, slot = Const.equip_index_chest as int,
+        part = NwnItem.item_model_part_armor_robe, source_part = robe_part, model_part = robe_part};
+}
+
+fn _update_humanoid_visual_robe(
+    creature: Creature,
+    assembly: int,
+    chest_item: Item,
+    robe_part: int): bool {
+    var row = _humanoid_visual_robe_row(assembly, robe_part);
+    if (_resref_empty(row.model)) { return true; }
 
     if (!_append_humanoid_visual_row(
         creature,
-        robe_model,
-        _empty_resref(),
-        Const.equip_index_chest as int,
-        NwnItem.item_model_part_armor_robe,
-        robe_part,
-        robe_part)) {
+        row.model,
+        row.attach_to,
+        row.slot,
+        row.part,
+        row.source_part,
+        row.model_part)) {
         return false;
     }
     return NwnItem.set_visual_plt_colors_for_row(
@@ -892,16 +982,15 @@ fn _update_humanoid_visual_robe(
         NwnItem.item_model_part_armor_robe);
 }
 
-fn _update_humanoid_visual_body_part(
-    creature: Creature,
+fn _humanoid_visual_body_part_row(
+    creature_model_part: int,
     assembly: int,
     part: int,
     chest_is_armor: bool,
-    chest_item: Item): bool {
-    var creature_model_part = _normalized_body_part(creature, assembly, part);
+    chest_item: Item): CreatureBodyVisualRow {
     if ((creature_model_part == 0 || creature_model_part == 255)
         && !_armor_can_supply_missing_body_part(part)) {
-        return true;
+        return CreatureBodyVisualRow {};
     }
     var model_part = creature_model_part;
     var slot = Visual.visual_model_slot_none;
@@ -924,26 +1013,30 @@ fn _update_humanoid_visual_body_part(
     var resolved = NativeCreature.body_part_model(
         assembly, part, model_part);
     if (_resref_empty(resolved)) {
-        return true;
+        return CreatureBodyVisualRow {};
     }
 
-    if (!_append_humanoid_visual_row(
-        creature,
-        resolved,
-        NativeCreature.body_part_anchor(assembly, part),
-        slot,
-        item_part,
-        creature_model_part,
-        model_part)) {
+    return CreatureBodyVisualRow {model = resolved,
+        attach_to = NativeCreature.body_part_anchor(assembly, part),
+        kind = Visual.visual_model_kind_creature_model_part, slot = slot,
+        part = item_part, source_part = creature_model_part, model_part = model_part};
+}
+
+fn _update_humanoid_visual_body_part(
+    creature: Creature, assembly: int, part: int, chest_is_armor: bool, chest_item: Item): bool {
+    var row = _humanoid_visual_body_part_row(_normalized_body_part(creature, assembly, part), assembly, part, chest_is_armor, chest_item);
+    if (_resref_empty(row.model)) { return true; }
+    if (!_append_humanoid_visual_row(creature, row.model, row.attach_to, row.slot,
+        row.part, row.source_part, row.model_part)) {
         return false;
     }
-    if (slot == Const.equip_index_chest as int && item_part >= 0) {
+    if (row.slot == Const.equip_index_chest as int && row.part >= 0) {
         return NwnItem.set_visual_plt_colors_for_row(
             creature,
             chest_item,
-            slot,
+            row.slot,
             Visual.visual_model_kind_creature_model_part,
-            item_part);
+            row.part);
     }
     return true;
 }
@@ -1043,28 +1136,164 @@ fn _creature_attachment_is_null(part: int, row: int): bool {
     return _attachment_model_name_is_null(model);
 }
 
-fn _update_creature_attachment_visual(creature: Creature, part: int, row: int): bool {
+fn _creature_attachment_visual_row(part: int, row: int): CreatureBodyVisualRow {
     if (row <= 0 || _creature_attachment_is_null(part, row)) {
-        return true;
+        return CreatureBodyVisualRow {};
     }
 
     var anchor = _creature_attachment_anchor(part);
-    if (T.resref_to_string(anchor) == "") {
-        return false;
-    }
+    return CreatureBodyVisualRow {model = _creature_attachment_model(part, row),
+        attach_to = anchor, attach_from = anchor, kind = Visual.visual_model_kind_creature_attachment,
+        slot = Visual.visual_model_slot_none, part = part, source_part = row, model_part = row};
+}
 
+fn _update_creature_attachment_visual(creature: Creature, part: int, row: int): bool {
+    var value = _creature_attachment_visual_row(part, row);
+    if (value.kind != Visual.visual_model_kind_creature_attachment) { return true; }
+    if (_resref_empty(value.attach_to)) { return false; }
     return Visual.add_visual_model_row(
-        creature,
-        _creature_attachment_model(part, row),
-        _empty_resref(),
-        anchor,
-        anchor,
-        Visual.visual_model_kind_creature_attachment,
-        Visual.visual_model_slot_none,
-        part,
-        row,
-        row,
-        Visual.visual_model_flag_none);
+        creature, value.model, value.plt_texture, value.attach_to, value.attach_from,
+        value.kind, value.slot, value.part, value.source_part, value.model_part, value.flags);
+}
+
+fn item_preview_bodies(sources: array!(Creature), genders: array!(int)): array!(ItemPreviewBody) {
+    if (arr.len(sources) != arr.len(genders) || arr.len(sources) > 16) {
+        panic("Item preview body batch size mismatch or limit exceeded");
+    }
+    var present: array!(object) = {};
+    for (var source in sources) {
+        if (source != O.invalid) { arr.push(present, source as object); }
+    }
+    var appearances = O.find_propsets(present, "nwn1.propsets.CreatureAppearance");
+    var stats = O.find_propsets(present, "nwn1.propsets.CreatureStats");
+    for (var i = 0; i < arr.len(present); i += 1) {
+        if (!appearances[i] || !stats[i]) { panic(f"Item preview source {i} lacks Appearance/Stats"); }
+    }
+    var result: array!(ItemPreviewBody) = {};
+    for (var i = 0; i < arr.len(sources); i += 1) {
+        if (genders[i] < -1 || genders[i] > 1) { panic(f"Item preview body {i}: invalid gender {genders[i]}"); }
+        var source = sources[i];
+        var use_source = source != O.invalid;
+        if (use_source) { use_source = resolve_creature_model(Cre.get_appearance(source)).humanoid; }
+        // NWN's human mannequin is the fallback for standalone/nonhumanoid owners.
+        var body = ItemPreviewBody {appearance = 6};
+        for (var part = 0; part < Cre.body_part_count; part += 1) {
+            var value = 1;
+            if (part == Cre.body_part_belt || part == Cre.body_part_shoulder_left
+                || part == Cre.body_part_shoulder_right || part == Cre.body_part_robe) { value = 0; }
+            if (use_source) { value = Cre.get_body_part(source, part); }
+            if (value < 0 || value > 255) { panic(f"Item preview body {i}: part {part} value {value} outside [0,255]"); }
+            body.parts[part] = value;
+        }
+        if (use_source) {
+            var original = get_propset!(CreatureAppearance)(source);
+            body.appearance = original.appearance;
+            body.phenotype = original.phenotype;
+            body.wings = original.wings;
+            body.tail = original.tail;
+            body.gender = Cre.get_gender(source);
+            for (var color = 0; color < Cre.color_count; color += 1) {
+                var value = Cre.get_color(source, color);
+                if (value < 0 || value > 255) { panic(f"Item preview body {i}: color {color} value {value} outside [0,255]"); }
+                body.colors[color] = value;
+            }
+        }
+        if (genders[i] >= 0) { body.gender = genders[i]; }
+        if (body.gender != 0 && body.gender != 1) { body.gender = 0; }
+        arr.push(result, body);
+    }
+    return result;
+}
+
+fn _preview_body_part(body: ItemPreviewBody, part: int): int {
+    // Match creature_state's unset result for unknown profile part IDs.
+    return part >= 0 && part < Cre.body_part_count ? body.parts[part] : 0;
+}
+
+fn item_preview_body_models(bodies: array!(ItemPreviewBody), items: array!(Item)): array!(array!(CreatureBodyVisualRow)) {
+    if (arr.len(bodies) != arr.len(items) || arr.len(items) > 16) { panic("Item preview model batch size mismatch or limit exceeded"); }
+    var result: array!(array!(CreatureBodyVisualRow)) = {};
+    for (var i = 0; i < arr.len(items); i += 1) {
+        var body = bodies[i];
+        var item = items[i];
+        var model = resolve_creature_model(body.appearance);
+        if (!model.valid || !model.humanoid) { panic(f"Item preview {i}: invalid mannequin appearance {body.appearance}: {model.error}"); }
+        var assembly = NativeCreature.body_part_assembly(body.appearance, body.gender, body.phenotype, _phenotype_fallback(body.phenotype));
+        if (assembly < 0) { panic(f"Item preview {i}: unavailable body assembly"); }
+        var count = NativeCreature.body_part_count(assembly);
+        if (count > 128) { panic(f"Item preview {i}: body part count {count} exceeds 128"); }
+        var chest_is_armor = NwnItem.get_baseitem_type(item) == Const.base_item_armor;
+        var robe_part = 0;
+        if (chest_is_armor) {
+            robe_part = body.parts[Cre.body_part_robe];
+            if (robe_part == 0) { robe_part = NwnItem.get_visual_model_part(item, NwnItem.item_model_part_armor_robe); }
+        }
+        var rows: array!(CreatureBodyVisualRow) = {};
+        for (var index = 0; index < count; index += 1) {
+            var part = NativeCreature.body_part_id_at(assembly, index);
+            if (bit.and(NativeCreature.body_part_flags(assembly, part), NativeCreature.body_part_info_flag_robe) != 0
+                || _robe_hides_body_part(robe_part, part)) { continue; }
+            var value = _preview_body_part(body, part);
+            var mirror = NativeCreature.body_part_mirror(assembly, part);
+            if (mirror >= 0) { value = _resolve_body_part_value(value, _preview_body_part(body, mirror)); }
+            var row = _humanoid_visual_body_part_row(value, assembly, part, chest_is_armor, item);
+            if (!_resref_empty(row.model)) { arr.push(rows, row); }
+        }
+        var robe = _humanoid_visual_robe_row(assembly, robe_part);
+        if (!_resref_empty(robe.model)) { arr.push(rows, robe); }
+        var wing = _creature_attachment_visual_row(Visual.visual_creature_attachment_wing, body.wings);
+        var tail = _creature_attachment_visual_row(Visual.visual_creature_attachment_tail, body.tail);
+        if (!_resref_empty(wing.attach_to)) {
+            if (_resref_empty(wing.model)) { panic(f"Item preview {i}: wing model is unavailable"); }
+            arr.push(rows, wing);
+        }
+        if (!_resref_empty(tail.attach_to)) {
+            if (_resref_empty(tail.model)) { panic(f"Item preview {i}: tail model is unavailable"); }
+            arr.push(rows, tail);
+        }
+        if (arr.len(rows) > 130) { panic(f"Item preview {i}: resolved models exceed 130"); }
+        arr.push(result, rows);
+    }
+    return result;
+}
+
+// Pure selected-body projection. Admission checks propsets before this batch;
+// native visual application uses the same part/attachment row producers above.
+fn body_preview_models(creatures: array!(Creature)): array!(array!(CreatureBodyVisualRow)) {
+    var result: array!(array!(CreatureBodyVisualRow)) = {};
+    for (var i = 0; i < arr.len(creatures); i += 1) {
+        var creature = creatures[i];
+        var model = resolve_creature_model(Cre.get_appearance(creature));
+        if (!model.valid) { panic(f"Body preview {i}: {model.error}"); }
+        var rows: array!(CreatureBodyVisualRow) = {};
+        if (model.humanoid) {
+            var assembly = _body_part_assembly(creature, model);
+            if (assembly < 0) { panic(f"Body preview {i}: unavailable body assembly"); }
+            var count = NativeCreature.body_part_count(assembly);
+            if (count > 128) { panic(f"Body preview {i}: body part count {count} exceeds 128"); }
+            for (var index = 0; index < count; index += 1) {
+                var part = NativeCreature.body_part_id_at(assembly, index);
+                if (bit.and(NativeCreature.body_part_flags(assembly, part), NativeCreature.body_part_info_flag_robe) != 0) { continue; }
+                var row = _humanoid_visual_body_part_row(_normalized_body_part(creature, assembly, part), assembly, part, false, O.invalid as Item);
+                if (!_resref_empty(row.model)) { arr.push(rows, row); }
+            }
+        } else {
+            arr.push(rows, CreatureBodyVisualRow {model = model.model,
+                kind = Visual.visual_model_kind_root, slot = Visual.visual_model_slot_none});
+        }
+        var wing = _creature_attachment_visual_row(Visual.visual_creature_attachment_wing, Cre.get_wings(creature));
+        var tail = _creature_attachment_visual_row(Visual.visual_creature_attachment_tail, Cre.get_tail(creature));
+        if (!_resref_empty(wing.attach_to)) {
+            if (_resref_empty(wing.model)) { panic(f"Body preview {i}: wing model is unavailable"); }
+            arr.push(rows, wing);
+        }
+        if (!_resref_empty(tail.attach_to)) {
+            if (_resref_empty(tail.model)) { panic(f"Body preview {i}: tail model is unavailable"); }
+            arr.push(rows, tail);
+        }
+        arr.push(result, rows);
+    }
+    return result;
 }
 
 fn _update_visual_by_appearance(
@@ -1668,6 +1897,7 @@ fn initialize_blueprint(creature: Creature, first_name: string, last_name: strin
 fn _compute_ability_scores(obj: Creature, combat: CreatureCombat) {
     var stats = get_propset!(CreatureStats)(obj);
     for (var i = 0; i < 6; i += 1) {
+        combat.ability_cache_raw_scores[i] = stats.abilities[i];
         var score = stats.abilities[i];
         score = score + races.ability_modifier(stats.race, i);
         score = score + Mod.sum_modifiers(obj, Const.mod_type_ability, i, O.invalid);
@@ -1675,9 +1905,18 @@ fn _compute_ability_scores(obj: Creature, combat: CreatureCombat) {
         var decrease = Comb.aggregate_effect_int(obj, Const.effect_type_ability_decrease, i, O.invalid, 0, stack_sum);
         combat.ability_scores[i] = score + Math.clamp(bonus - decrease, -12, 12);
     }
+    combat.ability_cache_race = stats.race;
     combat.ability_cache_valid = true;
     combat.ability_cache_effect_epoch = combat.effect_epoch;
     combat.ability_cache_progression_epoch = combat.progression_epoch;
+}
+
+fn _ability_cache_inputs_changed(stats: CreatureStats, combat: CreatureCombat): bool {
+    if (combat.ability_cache_race != stats.race) { return true; }
+    for (var i = 0; i < 6; i += 1) {
+        if (combat.ability_cache_raw_scores[i] != stats.abilities[i]) { return true; }
+    }
+    return false;
 }
 
 fn get_ability_score(obj: Creature, ability: Const.Ability, base: bool = false): int {
@@ -1693,6 +1932,7 @@ fn get_ability_score(obj: Creature, ability: Const.Ability, base: bool = false):
     var progression_epoch = Cre.progression_version(obj);
     var effect_epoch = NativeCombat.creature_effect_version(obj);
     if (!combat.ability_cache_valid
+        || _ability_cache_inputs_changed(get_propset!(CreatureStats)(obj), combat)
         || combat.ability_cache_effect_epoch != effect_epoch
         || combat.ability_cache_progression_epoch != progression_epoch) {
         combat.effect_epoch = effect_epoch;
@@ -1751,9 +1991,11 @@ fn _challenge_rating_special_ability_levels(stats: CreatureStats): float {
 
 fn _challenge_rating_total_spell_levels(obj: Creature): float {
     var result = 0.0;
-    var count = NativeCreature.get_ability_loadout_count(obj);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var entries = book.entries;
+    var count = arr.len(entries);
     for (var i = 0; i < count; i += 1) {
-        var ability = NativeCreature.get_ability_loadout_ability(obj, i);
+        var ability = entries[i].spell_id;
         if (ability < 0) { continue; }
 
         var innate = Spells.innate_level(Spell(ability));
@@ -1961,14 +2203,16 @@ fn get_available_spell_uses(obj: Creature, class_: Class, spell: Spell, min_spel
     var result = 0;
     var class_id = class_ as int;
     var spell_id = spell as int;
-    var count = NativeCreature.get_ability_loadout_count(obj);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var entries = book.entries;
+    var count = arr.len(entries);
 
     for (var i = 0; i < count; i = i + 1) {
-        if (NativeCreature.get_ability_loadout_slot(obj, i) < 0) { continue; }
-        if (NativeCreature.get_ability_loadout_source(obj, i) != class_id) { continue; }
-        if (NativeCreature.get_ability_loadout_tier(obj, i) < min_spell_level) { continue; }
-        if (NativeCreature.get_ability_loadout_ability(obj, i) != spell_id) { continue; }
-        if (meta != Metamagic.metamagic_any && NativeCreature.get_ability_loadout_modifier(obj, i) != meta) { continue; }
+        if (entries[i].slot < 0) { continue; }
+        if (entries[i].class_id != class_id) { continue; }
+        if (entries[i].spell_level < min_spell_level) { continue; }
+        if (entries[i].spell_id != spell_id) { continue; }
+        if (meta != Metamagic.metamagic_any && entries[i].metamagic != meta) { continue; }
         result = result + 1;
     }
 
@@ -1982,28 +2226,36 @@ fn effective_spell_level(class_: Class, spell: Spell, meta: int): int {
 fn _unslotted_spell_tier_count(obj: Creature, class_: Class, spell_level: int): int {
     var result = 0;
     var class_id = class_ as int;
-    var count = NativeCreature.get_ability_loadout_count(obj);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var entries = book.entries;
+    var count = arr.len(entries);
     for (var i = 0; i < count; i = i + 1) {
-        if (NativeCreature.get_ability_loadout_slot(obj, i) >= 0) { continue; }
-        if (NativeCreature.get_ability_loadout_source(obj, i) != class_id) { continue; }
-        if (NativeCreature.get_ability_loadout_tier(obj, i) != spell_level) { continue; }
+        if (entries[i].slot >= 0) { continue; }
+        if (entries[i].class_id != class_id) { continue; }
+        if (entries[i].spell_level != spell_level) { continue; }
         result = result + 1;
     }
     return result;
 }
 
 fn _available_spell_slot_count(obj: Creature, class_: Class, spell_level: int): int {
-    var result = 0;
-    var class_id = class_ as int;
-    var count = NativeCreature.get_ability_loadout_count(obj);
-    for (var i = 0; i < count; i = i + 1) {
-        if (NativeCreature.get_ability_loadout_slot(obj, i) < 0) { continue; }
-        if (NativeCreature.get_ability_loadout_source(obj, i) != class_id) { continue; }
-        if (NativeCreature.get_ability_loadout_tier(obj, i) != spell_level) { continue; }
-        if (NativeCreature.get_ability_loadout_ability(obj, i) >= 0) { continue; }
-        result = result + 1;
-    }
-    return result;
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var slots = Spellbooks.available_prepared_slots(book.entries, {SlotCount {
+        class_id = class_ as int, spell_level = spell_level,
+        count = compute_total_spell_slots(obj, class_, spell_level)}});
+    return slots[0].count;
+}
+
+// Single-creature rule API; delegates to the shared batch slot query.
+fn get_first_available_spell_slot(obj: Creature, class_: Class, spell_level: int): int {
+    if (!Classes.spellcaster(class_) || !Classes.memorizes_spells(class_)
+        || Cre.get_level_by_class(obj, class_) <= 0 || spell_level < 0
+        || spell_level >= Classes.spell_progression_tier_count) { return -1; }
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var slots = Spellbooks.available_prepared_slots(book.entries, {SlotCount {
+        class_id = class_ as int, spell_level = spell_level,
+        count = compute_total_spell_slots(obj, class_, spell_level)}});
+    return slots[0].first;
 }
 
 fn _bonus_spell_slot_count(obj: Creature, class_: Class, spell_level: int): int {
@@ -2075,7 +2327,9 @@ fn recompute_all_available_spell_slots(obj: Creature) {
         }
 
         for (var tier = 0; tier < Classes.spell_progression_tier_count; tier = tier + 1) {
-            NativeCreature.set_slotted_ability_count(obj, class_, tier, compute_total_spell_slots(obj, class_, tier));
+            var book = get_propset!(CreatureSpellbook)(obj);
+            Spellbooks.resize_prepared_slots(book.entries, {SlotCount {class_id = class_ as int,
+                spell_level = tier, count = compute_total_spell_slots(obj, class_, tier)}});
         }
     }
 }
@@ -2106,6 +2360,157 @@ fn can_add_known_spell(obj: Creature, class_: Class, spell: Spell): bool {
     return true;
 }
 
+// Candidate arrays are detached values; preparation never changes the owners.
+fn prepare_known_spell_edits(objects: array!(object), classes: array!(int), spells: array!(int),
+    known: array!(bool)): array!(array!(SpellEntry)) {
+    if (arr.len(objects) > 16 || arr.len(objects) != arr.len(classes)
+        || arr.len(objects) != arr.len(spells) || arr.len(objects) != arr.len(known)) {
+        panic("Known spell candidate batch shape is invalid");
+    }
+    var result: array!(array!(SpellEntry)) = {};
+    for (var i = 0; i < arr.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || classes[i] < 0 || spells[i] < 0) {
+            panic("Known spell candidate target is invalid");
+        }
+        for (var j = 0; j < i; j += 1) {
+            if (objects[j] == objects[i]) { panic("Known spell candidate repeats an owner"); }
+        }
+        var creature = objects[i] as Creature;
+        var class_id = Class(classes[i]);
+        var spell = Spell(spells[i]);
+        var level = Classes.spell_level(class_id, spell);
+        if (Cre.get_level_by_class(creature, class_id) <= 0 || level < 0
+            || get_knows_spell(creature, class_id, spell) == known[i]
+            || (known[i] && !can_add_known_spell(creature, class_id, spell))) {
+            panic("Known spell candidate is unavailable or unchanged");
+        }
+        var source = get_propset!(CreatureSpellbook)(creature).entries;
+        var entries: array!(SpellEntry) = {};
+        arr.reserve(entries, arr.len(source));
+        for (var row in source) { arr.push(entries, row); }
+        var requests: array!(SpellEntry) = {SpellEntry {class_id = classes[i], spell_level = level,
+            slot = -1, spell_id = spells[i], metamagic = 0, flags = 0}};
+        if (known[i]) {
+            if (!Spellbooks.add_known_spells(entries, requests)) { panic("Known spell candidate insertion failed"); }
+        } else {
+            Spellbooks.remove_known_spells(entries, requests);
+            Spellbooks.clear_prepared_uses(entries, requests);
+        }
+        arr.push(result, entries);
+    }
+    return result;
+}
+
+fn prepare_memorized_spell_edits(objects: array!(object), classes: array!(int), spells: array!(int),
+    modifiers: array!(int), deltas: array!(int)): array!(array!(SpellEntry)) {
+    if (arr.len(objects) > 16 || arr.len(objects) != arr.len(classes)
+        || arr.len(objects) != arr.len(spells) || arr.len(objects) != arr.len(modifiers)
+        || arr.len(objects) != arr.len(deltas)) {
+        panic("Prepared spell candidate batch shape is invalid");
+    }
+    var result: array!(array!(SpellEntry)) = {};
+    for (var i = 0; i < arr.len(objects); i += 1) {
+        if (!(objects[i] is Creature) || classes[i] < 0 || spells[i] < 0
+            || (deltas[i] != -1 && deltas[i] != 1)) {
+            panic("Prepared spell candidate target or delta is invalid");
+        }
+        for (var j = 0; j < i; j += 1) {
+            if (objects[j] == objects[i]) { panic("Prepared spell candidate repeats an owner"); }
+        }
+        var creature = objects[i] as Creature;
+        var class_id = Class(classes[i]);
+        var spell = Spell(spells[i]);
+        var meta = modifiers[i];
+        if (meta == Metamagic.metamagic_any) { meta = Metamagic.metamagic_none; }
+        var current = get_memorized_spell_editor_value(creature, class_id, spell, meta);
+        if (current < 0 || (deltas[i] < 0 && current == 0)) {
+            panic("Prepared spell candidate is unavailable");
+        }
+        var level = Metamagic.effective_spell_level(class_id, spell, meta);
+        var source = get_propset!(CreatureSpellbook)(creature).entries;
+        var request = SpellEntry {class_id = classes[i], spell_level = level,
+            slot = -1, spell_id = spells[i], metamagic = meta, flags = spell_flag_readied};
+        if (deltas[i] > 0) {
+            request.slot = get_first_available_spell_slot(creature, class_id, level);
+        } else {
+            var slots = Spellbooks.find_prepared_slots(source, {request});
+            request.slot = slots[0];
+        }
+        if (request.slot < 0) { panic("Prepared spell candidate has no available slot"); }
+        var entries: array!(SpellEntry) = {};
+        arr.reserve(entries, arr.len(source));
+        for (var row in source) { arr.push(entries, row); }
+        if (deltas[i] > 0) {
+            if (!Spellbooks.set_prepared_spells(entries, {request})) { panic("Prepared spell candidate insertion failed"); }
+        } else {
+            if (!Spellbooks.clear_prepared_spells(entries, {request})) { panic("Prepared spell candidate removal failed"); }
+        }
+        arr.push(result, entries);
+    }
+    return result;
+}
+
+// Complete value comparison also protects unrelated imported rows and flags.
+fn _spellbook_rows_equal(left: array!(SpellEntry), right: array!(SpellEntry)): bool {
+    if (arr.len(left) != arr.len(right)) { return false; }
+    for (var i = 0; i < arr.len(left); i += 1) {
+        if (left[i].class_id != right[i].class_id || left[i].spell_level != right[i].spell_level
+            || left[i].slot != right[i].slot || left[i].spell_id != right[i].spell_id
+            || left[i].metamagic != right[i].metamagic || left[i].flags != right[i].flags) { return false; }
+    }
+    return true;
+}
+
+// New authoring gestures only. Retained history uses structural record policy.
+fn validate_spellbook_edits(objects: array!(object), desired: array!(array!(SpellEntry))): bool {
+    if (arr.len(objects) > 16 || arr.len(objects) != arr.len(desired)) { return false; }
+    for (var i = 0; i < arr.len(objects); i += 1) {
+        if (!(objects[i] is Creature)) { return false; }
+        var creature = objects[i] as Creature;
+        var source = get_propset!(CreatureSpellbook)(creature).entries;
+        var target = desired[i];
+        var changed = 0;
+        for (; changed < arr.len(source) && changed < arr.len(target);) {
+            var before = source[changed];
+            var after = target[changed];
+            if (before.class_id != after.class_id || before.spell_level != after.spell_level
+                || before.slot != after.slot || before.spell_id != after.spell_id
+                || before.metamagic != after.metamagic || before.flags != after.flags) { break; }
+            changed += 1;
+        }
+        if (changed == arr.len(source) && changed == arr.len(target)) { continue; }
+        var matched = false;
+        for (var side = 0; side < 2; side += 1) {
+            var rows = target;
+            if (side == 1) { rows = source; }
+            if (changed >= arr.len(rows)) { continue; }
+            var row = rows[changed];
+            if (row.class_id < 0 || row.spell_id < 0) { continue; }
+            var class_id = Class(row.class_id);
+            var spell = Spell(row.spell_id);
+            var additions = side == 0;
+            var candidates: array!(array!(SpellEntry)) = {};
+            if (row.slot == -1) {
+                if (Cre.get_level_by_class(creature, class_id) <= 0 || Classes.spell_level(class_id, spell) < 0
+                    || get_knows_spell(creature, class_id, spell) == additions
+                    || (additions && !can_add_known_spell(creature, class_id, spell))) { continue; }
+                candidates = prepare_known_spell_edits({creature}, {row.class_id}, {row.spell_id}, {additions});
+            } else {
+                var current = get_memorized_spell_editor_value(creature, class_id, spell, row.metamagic);
+                var level = Metamagic.effective_spell_level(class_id, spell, row.metamagic);
+                if (current < 0 || (!additions && current == 0)
+                    || (additions && get_first_available_spell_slot(creature, class_id, level) < 0)) { continue; }
+                var delta = -1;
+                if (additions) { delta = 1; }
+                candidates = prepare_memorized_spell_edits({creature}, {row.class_id}, {row.spell_id}, {row.metamagic}, {delta});
+            }
+            if (_spellbook_rows_equal(candidates[0], target)) { matched = true; break; }
+        }
+        if (!matched) { return false; }
+    }
+    return true;
+}
+
 fn add_known_spell(obj: Creature, class_: Class, spell: Spell): bool {
     if (!can_add_known_spell(obj, class_, spell)) {
         return false;
@@ -2115,7 +2520,9 @@ fn add_known_spell(obj: Creature, class_: Class, spell: Spell): bool {
     if (spell_level < 0) {
         return false;
     }
-    return NativeCreature.add_unslotted_ability(obj, class_, spell_level, spell);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    return Spellbooks.add_known_spells(book.entries, {SpellEntry {class_id = class_ as int,
+        spell_level = spell_level, slot = -1, spell_id = spell as int, metamagic = 0, flags = 0}});
 }
 
 fn add_memorized_spell(obj: Creature, class_: Class, spell: Spell, meta: int): bool {
@@ -2132,10 +2539,11 @@ fn add_memorized_spell(obj: Creature, class_: Class, spell: Spell, meta: int): b
         return false;
     }
 
-    if (NativeCreature.available_ability_slots(obj, class_, spell_level) == 0) {
-        return false;
-    }
-    return NativeCreature.add_slotted_ability(obj, class_, spell_level, spell, meta, spell_flag_readied);
+    var slot = get_first_available_spell_slot(obj, class_, spell_level);
+    if (slot < 0) { return false; }
+    var book = get_propset!(CreatureSpellbook)(obj);
+    return Spellbooks.set_prepared_spells(book.entries, {SpellEntry {class_id = class_ as int,
+        spell_level = spell_level, slot = slot, spell_id = spell as int, metamagic = meta, flags = spell_flag_readied}});
 }
 
 fn get_memorized_spell_uses(obj: Creature, class_: Class, spell: Spell, meta: int): int {
@@ -2175,7 +2583,13 @@ fn remove_memorized_spell(obj: Creature, class_: Class, spell: Spell, meta: int)
     if (spell_level < 0) {
         return false;
     }
-    return NativeCreature.remove_slotted_ability(obj, class_, spell_level, spell, meta);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var request = SpellEntry {class_id = class_ as int, spell_level = spell_level,
+        slot = -1, spell_id = spell as int, metamagic = meta, flags = 0};
+    var slots = Spellbooks.find_prepared_slots(book.entries, {request});
+    if (slots[0] < 0) { return false; }
+    request.slot = slots[0];
+    return Spellbooks.clear_prepared_spells(book.entries, {request});
 }
 
 fn set_memorized_spell_slot(obj: Creature, class_: Class, spell: Spell, meta: int,
@@ -2193,10 +2607,17 @@ fn set_memorized_spell_slot(obj: Creature, class_: Class, spell: Spell, meta: in
     if (effective_level < 0 || effective_level > spell_level || spell_level >= 10) {
         return false;
     }
-    if (assigned) {
-        return NativeCreature.set_slotted_ability(obj, class_, spell_level, slot, spell, meta, flags);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var request = SpellEntry {class_id = class_ as int, spell_level = spell_level,
+        slot = slot, spell_id = spell as int, metamagic = meta, flags = flags};
+    if (assigned) { return Spellbooks.set_prepared_spells(book.entries, {request}); }
+    for (var entry in book.entries) {
+        if (entry.class_id == request.class_id && entry.spell_level == spell_level && entry.slot == slot) {
+            if (entry.spell_id != request.spell_id || entry.metamagic != meta || entry.flags != flags) { return false; }
+            return Spellbooks.clear_prepared_spells(book.entries, {request});
+        }
     }
-    return NativeCreature.clear_slotted_ability(obj, class_, spell_level, slot, spell, meta, flags);
+    return false;
 }
 
 fn remove_known_spell(obj: Creature, class_: Class, spell: Spell): bool {
@@ -2209,8 +2630,11 @@ fn remove_known_spell(obj: Creature, class_: Class, spell: Spell): bool {
     if (spell_level < 0 || !get_knows_spell(obj, class_, spell)) {
         return false;
     }
-    NativeCreature.remove_unslotted_ability(obj, class_, spell_level, spell);
-    NativeCreature.clear_slotted_ability_from_tier(obj, class_, spell_level, spell);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var requests: array!(SpellEntry) = {SpellEntry {class_id = class_ as int, spell_level = spell_level,
+        slot = -1, spell_id = spell as int, metamagic = 0, flags = 0}};
+    Spellbooks.remove_known_spells(book.entries, requests);
+    Spellbooks.clear_prepared_uses(book.entries, requests);
     return true;
 }
 
@@ -2229,12 +2653,14 @@ fn get_knows_spell(obj: Creature, class_: Class, spell: Spell): bool {
 
     var class_id = class_ as int;
     var spell_id = spell as int;
-    var count = NativeCreature.get_ability_loadout_count(obj);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var entries = book.entries;
+    var count = arr.len(entries);
     for (var i = 0; i < count; i = i + 1) {
-        if (NativeCreature.get_ability_loadout_slot(obj, i) >= 0) { continue; }
-        if (NativeCreature.get_ability_loadout_source(obj, i) != class_id) { continue; }
-        if (NativeCreature.get_ability_loadout_tier(obj, i) != spell_level) { continue; }
-        if (NativeCreature.get_ability_loadout_ability(obj, i) == spell_id) {
+        if (entries[i].slot >= 0) { continue; }
+        if (entries[i].class_id != class_id) { continue; }
+        if (entries[i].spell_level != spell_level) { continue; }
+        if (entries[i].spell_id == spell_id) {
             return true;
         }
     }
@@ -2334,27 +2760,29 @@ fn get_spell_editor_rows(obj: Creature, class_: Class, meta: int): array!(Creatu
     }
 
     var class_id = class_ as int;
-    var loadout_count = NativeCreature.get_ability_loadout_count(obj);
+    var book = get_propset!(CreatureSpellbook)(obj);
+    var entries = book.entries;
+    var loadout_count = arr.len(entries);
     for (var index = 0; index < loadout_count; index += 1) {
-        if (NativeCreature.get_ability_loadout_source(obj, index) != class_id) { continue; }
-        var spell_id = NativeCreature.get_ability_loadout_ability(obj, index);
+        if (entries[index].class_id != class_id) { continue; }
+        var spell_id = entries[index].spell_id;
         if (spell_id < 0 || spell_id >= count) { continue; }
         var row_index = arr.get(row_indices, spell_id);
         if (row_index < 0) { continue; }
 
         var row = arr.get(rows, row_index);
-        var slot = NativeCreature.get_ability_loadout_slot(obj, index);
+        var slot = entries[index].slot;
         if (slot < 0) {
             if (restricted
-                && NativeCreature.get_ability_loadout_tier(obj, index) == row.level - level_adjustment) {
+                && entries[index].spell_level == row.level - level_adjustment) {
                 row.known = true;
                 arr.set(rows, row_index, row);
             }
             continue;
         }
         if (memorizes
-            && NativeCreature.get_ability_loadout_tier(obj, index) >= row.level
-            && NativeCreature.get_ability_loadout_modifier(obj, index) == meta) {
+            && entries[index].spell_level >= row.level
+            && entries[index].metamagic == meta) {
             row.uses += 1;
             arr.set(rows, row_index, row);
         }

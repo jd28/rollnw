@@ -7,6 +7,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/util/game_install.hpp>
+#include <nw/util/platform.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -26,8 +27,10 @@ void print_cli_usage(std::ostream& out)
     out << "Usage:\n"
         << "  rollnw-client --version\n"
         << "  rollnw-client --build-info\n"
+        << "  rollnw-client --connect <127.0.0.1:port|connection.json>\n"
+        << "  rollnw-client --module <project-directory>\n"
         << "  rollnw-client init <project-dir>\n"
-        << "  rollnw-client import (--json|--legacy) <module.mod> [project-dir]\n";
+        << "  rollnw-client import <module.mod> [project-dir]\n";
 }
 
 std::filesystem::path default_import_project_dir(const std::filesystem::path& module_path)
@@ -45,17 +48,13 @@ int run_project_init_cli(int argc, char* argv[])
         return 2;
     }
 
-    const auto result = nw::toolset::initialize_project(std::filesystem::path{argv[2]});
+    const auto result = nw::toolset::initialize_project(nw::path_from_string(argv[2]));
     (result.ok ? std::cout : std::cerr) << result.message << '\n';
     return result.ok ? 0 : 1;
 }
 
-bool ensure_project_import_kernel(nw::toolset::ProjectImportFormat format, std::ostream& err)
+bool ensure_project_import_kernel(std::ostream& err)
 {
-    if (format != nw::toolset::ProjectImportFormat::json) {
-        return true;
-    }
-
     if (nw::kernel::services().get<nw::kernel::Rules>()) {
         return true;
     }
@@ -78,19 +77,10 @@ bool ensure_project_import_kernel(nw::toolset::ProjectImportFormat format, std::
 
 int run_project_import_cli(int argc, char* argv[])
 {
-    nw::toolset::ProjectImportOptions options;
-    bool json = false;
-    bool legacy = false;
     std::vector<std::string_view> positional;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg{argv[i]};
-        if (arg == "--json") {
-            json = true;
-            options.format = nw::toolset::ProjectImportFormat::json;
-        } else if (arg == "--legacy") {
-            legacy = true;
-            options.format = nw::toolset::ProjectImportFormat::legacy;
-        } else if (!arg.empty() && arg.front() == '-') {
+        if (!arg.empty() && arg.front() == '-') {
             print_cli_usage(std::cerr);
             return 2;
         } else {
@@ -98,22 +88,22 @@ int run_project_import_cli(int argc, char* argv[])
         }
     }
 
-    if (json == legacy || positional.empty() || positional.size() > 2) {
+    if (positional.empty() || positional.size() > 2) {
         print_cli_usage(std::cerr);
         return 2;
     }
 
-    const std::filesystem::path module_path{positional[0]};
+    const auto module_path = nw::path_from_string(positional[0]);
     const std::filesystem::path project_dir = positional.size() == 2
-        ? std::filesystem::path{positional[1]}
+        ? nw::path_from_string(positional[1])
         : default_import_project_dir(module_path);
 
-    if (!ensure_project_import_kernel(options.format, std::cerr)) {
+    if (!ensure_project_import_kernel(std::cerr)) {
         return 1;
     }
 
     try {
-        const auto result = nw::toolset::import_module_project(module_path, project_dir, options);
+        const auto result = nw::toolset::import_module_project(module_path, project_dir);
         (result.ok ? std::cout : std::cerr) << result.message << '\n';
         return result.ok ? 0 : 1;
     } catch (const std::exception& error) {

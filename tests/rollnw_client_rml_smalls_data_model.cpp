@@ -1,9 +1,19 @@
+#include "creature_sheet_presentation.hpp"
+#include "rml_smalls_bridge.hpp"
 #include "rml_smalls_data_model.hpp"
+#include "rml_smalls_language_binding.hpp"
+#include "script_commands.hpp"
+#include "smalls_view.hpp"
+#include "toolset_backend.hpp"
 
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/Area.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/server/view_protocol.hpp>
+#include <nw/smalls/GarbageCollector.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <RmlUi/Core.h>
 
@@ -370,8 +380,236 @@ TEST(ClientRmlSmallsDataModel,
     context->Update();
     EXPECT_NE(rows->GetInnerRML().find("Summary"), Rml::String::npos);
 
+    // The profile's real sheet survives the wire and publishes into the same
+    // template without creating a native counterpart for the server owner.
+    const auto native_markup = rows->GetInnerRML();
+    const auto object_count = nw::kernel::objects().object_count();
+    const nw::ObjectHandle remote{nw::ObjectID{500}, nw::ObjectType::creature, 17};
+    ASSERT_FALSE(nw::kernel::objects().valid(remote));
+    std::string error;
+    {
+        const nw::ObjectInspectionSelection selected{creature->handle(), nw::ObjectInspectionSurface::creature_sheet};
+        nw::ObjectInspection captured;
+        ASSERT_TRUE(runtime.profile_object_inspections({&selected, 1}, {&captured, 1}, error)) << error;
+        captured.selection.object = remote;
+        const nw::server::InspectionViewSnapshot snapshot{{7, 2, 1},
+            {nw::ObjectID{499}, nw::ObjectType::area, 17}, {std::move(captured)}};
+        std::string bytes;
+        ASSERT_TRUE(nw::server::encode_inspection_views({&snapshot, 1}, {&bytes, 1}, error)) << error;
+        const std::string_view wire = bytes;
+        nw::server::InspectionViewSnapshot received;
+        ASSERT_TRUE(nw::server::decode_inspection_views({&wire, 1}, {&received, 1}, error)) << error;
+        ASSERT_TRUE(nw::toolset::publish_creature_sheet_inspections(runtime, received.views, error)) << error;
+    }
+    const auto render_model = [&] {
+        model.dirty_all();
+        context->Update();
+        return rows->GetInnerRML();
+    };
+    runtime.gc()->collect_full();
+    EXPECT_EQ(render_model(), native_markup);
+    EXPECT_EQ(nw::kernel::objects().object_count(), object_count);
+    EXPECT_FALSE(nw::kernel::objects().valid(remote));
+
+    const nw::ObjectInspection server_sheet{{remote, nw::ObjectInspectionSurface::creature_sheet},
+        {{"Identity <A>", "Name & title", "José <button>server</button>"},
+            {"Identity <A>", "Empty", ""}, {"Rules", "Rank", "seventh"}}};
+    ASSERT_TRUE(nw::toolset::publish_creature_sheet_inspections(runtime, {&server_sheet, 1}, error)) << error;
+    const auto server_markup = render_model();
+    EXPECT_NE(server_markup.find("José &lt;button&gt;server&lt;/button&gt;"), Rml::String::npos);
+    EXPECT_NE(server_markup.find("Identity &lt;A&gt;"), Rml::String::npos);
+    EXPECT_NE(server_markup.find("Name &amp; title"), Rml::String::npos);
+    Rml::ElementList controls, sections, alternates;
+    rows->GetElementsByTagName(controls, "button");
+    rows->GetElementsByClassName(sections, "section");
+    rows->GetElementsByClassName(alternates, "alternate");
+    EXPECT_TRUE(controls.empty());
+    EXPECT_EQ(sections.size(), 2);
+    ASSERT_EQ(alternates.size(), 1);
+    EXPECT_NE(alternates[0]->GetInnerRML().find("Empty"), Rml::String::npos);
+    for (const auto source_object : {object, invalid}) {
+        const auto ignored = runtime.execute_script("toolset.ui", "refresh_creature_sheet_model", {source_object});
+        ASSERT_TRUE(ignored.ok()) << ignored.error_message;
+        EXPECT_EQ(render_model(), server_markup);
+    }
+
+    // Boundary rejection is atomic, including storage capacity and presentation
+    // headings. A bad reply must not release the external source's ownership.
+    for (int failure = 0; failure < 10; ++failure) {
+        auto rejected = server_sheet;
+        if (failure == 0) { rejected.selection.surface = nw::ObjectInspectionSurface::details; }
+        if (failure == 1) { rejected.selection.object.type = nw::ObjectType::door; }
+        if (failure == 2) { rejected.selection.object.version = nw::ObjectHandle::max_version; }
+        if (failure == 3) { rejected.selection.language = static_cast<nw::LanguageID>(UINT32_MAX); }
+        if (failure == 4) { rejected.rows[0].value = std::string{"invalid\0text", 12}; }
+        if (failure == 5) { rejected.rows[0].value = "\xff"; }
+        if (failure == 6) { rejected.rows[0].value.assign(nw::object_inspection_text_limit + 1, 'x'); }
+        if (failure == 7) { rejected.rows.assign(nw::object_inspection_rows_limit, {"Group", "Label", "Value"}); }
+        if (failure == 8) { rejected.rows[0].value.reserve(nw::object_inspection_bytes_limit); }
+        if (failure == 9) { rejected.rows[0].label.clear(); }
+        EXPECT_FALSE(nw::toolset::publish_creature_sheet_inspections(runtime, {&rejected, 1}, error)) << failure;
+        EXPECT_NE(error.find("[client/sheet]"), error.npos) << error;
+        EXPECT_EQ(render_model(), server_markup) << failure;
+    }
+    const std::array duplicate{server_sheet, server_sheet};
+    EXPECT_FALSE(nw::toolset::publish_creature_sheet_inspections(runtime, duplicate, error));
+    EXPECT_EQ(render_model(), server_markup);
+    ASSERT_TRUE(runtime.execute_script("toolset.ui", "refresh_creature_sheet_model", {object}).ok());
+    EXPECT_EQ(render_model(), server_markup);
+
+    // A valid empty sheet still owns the surface. Only explicit release permits
+    // native refresh again; recreating the template does not change the source.
+    const nw::ObjectInspection empty_sheet{server_sheet.selection, {}};
+    ASSERT_TRUE(nw::toolset::publish_creature_sheet_inspections(runtime, {&empty_sheet, 1}, error)) << error;
+    const auto empty_markup = render_model();
+    ASSERT_TRUE(runtime.execute_script("toolset.ui", "refresh_creature_sheet_model", {object}).ok());
+    EXPECT_EQ(render_model(), empty_markup);
+    ASSERT_TRUE(nw::toolset::publish_creature_sheet_inspections(runtime, {&server_sheet, 1}, error)) << error;
+    workspace->SetInnerRML("<template src=\"creature-workbench\"></template>");
+    rows = document->GetElementById("creature_sheet_rows");
+    ASSERT_NE(rows, nullptr);
+    EXPECT_EQ(render_model(), server_markup);
+    ASSERT_TRUE(nw::toolset::publish_creature_sheet_inspections(runtime, {}, error)) << error;
+    EXPECT_EQ(render_model(), empty_markup);
+    ASSERT_TRUE(runtime.execute_script("toolset.ui", "refresh_creature_sheet_model", {object}).ok());
+    EXPECT_EQ(render_model(), native_markup);
+    EXPECT_EQ(warning_capture.count, 0);
+    EXPECT_EQ(nw::kernel::objects().object_count(), object_count);
+
     document->Close();
     model.shutdown();
     EXPECT_TRUE(Rml::RemoveContext("creature-sheet-data-model-test"));
     nw::kernel::objects().destroy(creature->handle());
+}
+
+TEST(ClientRmlSmallsDataModel, BridgeOwnsServerSheetAcrossSelectionDisconnectAndRuntimeReplacement)
+{
+    using namespace nw::toolset;
+    KernelServiceScope kernel;
+    RmlSmallsBridge bridge;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(&bridge, nullptr, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    ASSERT_TRUE(backend.initialize());
+    auto* native = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/pl_agent_001.utc");
+    auto* area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(native, nullptr);
+    ASSERT_NE(area, nullptr);
+    const auto native_handle = native->handle();
+    const auto area_handle = area->handle();
+    nw::kernel::runtime().init_object_propsets(native_handle);
+    bridge.publish_active_area(area_handle);
+    bridge.publish_active_object(native_handle);
+
+    NullRenderInterface renderer;
+    RmlScope rml{renderer};
+    ASSERT_TRUE(rml.initialized());
+    const std::string source_root = ROLLNW_TEST_SOURCE_DIR;
+    ASSERT_TRUE(Rml::LoadFontFace(source_root + "/tools/client/assets/fonts/inter/Inter-Regular.ttf"));
+    auto* context = Rml::CreateContext("creature-sheet-bridge", {800, 600});
+    ASSERT_NE(context, nullptr);
+    RmlSmallsLanguageBinding language;
+    RmlSmallsDataModel model;
+    const std::array bindings{RmlSmallsGlobalBinding{"toolset", "toolset.ui", "rml_model"}};
+    ASSERT_TRUE(model.initialize(*context, nw::kernel::runtime(), "toolset_presentation", bindings));
+    ASSERT_TRUE(synchronize_smalls_view(bridge, &language, &model));
+    const auto markup = "<rml><head><link type='text/template' href='tools/client/ui/creature_editor.rml' />"
+                        "<script>from toolset.rmlui import { refresh_creature_sheet_model };"
+                        "from toolset.creature_editor import { body_parts_refresh, close_body_part_options };</script>"
+                        "<style>body, button, input { font-family: Inter; font-weight: normal; }</style></head>"
+                        "<body data-model='toolset_presentation'><template src='creature-workbench'></template></body></rml>";
+    Rml::ElementDocument* document = nullptr;
+    const auto cleanup = create_scope_exit([&] {
+        if (document) { document->Close(); }
+        model.shutdown();
+        EXPECT_TRUE(Rml::RemoveContext("creature-sheet-bridge"));
+    });
+    {
+        CurrentPathScope source_directory{source_root};
+        document = context->LoadDocumentFromMemory(markup);
+    }
+    ASSERT_NE(document, nullptr);
+    document->Show();
+    auto* rows = document->GetElementById("creature_sheet_rows");
+    ASSERT_NE(rows, nullptr);
+    const auto render = [&](RmlSmallsBridge& current) {
+        EXPECT_TRUE(synchronize_smalls_view(current, &language, &model));
+        context->Update(); // The application sync dirties the model, never this test.
+        return rows->GetInnerRML();
+    };
+    const nw::ObjectInspection sheet{{native_handle, nw::ObjectInspectionSurface::creature_sheet},
+        {{"Server", "Name", "External sheet"}}}; // Deliberate native/server handle collision.
+    std::string error;
+    auto invalid = sheet;
+    invalid.selection.surface = nw::ObjectInspectionSurface::details;
+    EXPECT_FALSE(bridge.publish_creature_sheet_inspections({&invalid, 1}, error));
+    EXPECT_EQ(bridge.active_object(), native_handle);
+    EXPECT_EQ(bridge.active_area(), area_handle);
+    EXPECT_FALSE(bridge.take_presentation_change());
+
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({&sheet, 1}, error)) << error;
+    EXPECT_EQ(bridge.active_object(), nw::ObjectHandle{});
+    EXPECT_EQ(bridge.active_area(), nw::ObjectHandle{});
+    EXPECT_FALSE(synchronize_smalls_view(bridge, nullptr, &model)); // Keep notification pending.
+    EXPECT_FALSE(synchronize_smalls_view(bridge, &language, nullptr));
+    const auto external_markup = render(bridge);
+    EXPECT_NE(external_markup.find("External sheet"), external_markup.npos);
+    EXPECT_FALSE(bridge.take_presentation_change());
+    EXPECT_EQ(render(bridge), external_markup);
+    EXPECT_FALSE(bridge.take_presentation_change());
+    bridge.clear_active_object(native_handle); // Native destruction cannot claim the external source.
+    EXPECT_EQ(render(bridge), external_markup);
+    EXPECT_FALSE(bridge.take_presentation_change());
+    refresh_smalls_view(document, bridge, &language, &model);
+    EXPECT_EQ(render(bridge), external_markup);
+    EXPECT_FALSE(bridge.publish_creature_sheet_inspections({&invalid, 1}, error));
+    EXPECT_FALSE(bridge.take_presentation_change());
+    EXPECT_EQ(render(bridge), external_markup);
+
+    bridge.clear_active_object(); // Tab change / view invalidation.
+    const auto empty_markup = render(bridge);
+    EXPECT_EQ(empty_markup.find("External sheet"), empty_markup.npos);
+    bridge.clear_active_object();
+    EXPECT_FALSE(bridge.take_presentation_change());
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({&sheet, 1}, error)) << error;
+    bridge.publish_active_object(native_handle);
+    EXPECT_EQ(bridge.active_object(), native_handle);
+    refresh_smalls_view(document, bridge, &language, &model);
+    EXPECT_NE(render(bridge).find("Agent"), std::string::npos);
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({&sheet, 1}, error)) << error;
+    bridge.publish_active_area(area_handle);
+    EXPECT_EQ(bridge.active_area(), area_handle);
+    EXPECT_EQ(render(bridge), empty_markup);
+
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({&sheet, 1}, error)) << error;
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({}, error)) << error;
+    EXPECT_EQ(render(bridge), empty_markup);
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({&sheet, 1}, error)) << error;
+    backend.disconnect_workspace();
+    EXPECT_EQ(render(bridge), empty_markup);
+    EXPECT_FALSE(bridge.take_presentation_change());
+
+    ASSERT_TRUE(bridge.publish_creature_sheet_inspections({&sheet, 1}, error)) << error;
+    auto& services = nw::kernel::services();
+    services.shutdown();
+    services.start();
+    RmlSmallsBridge replacement;
+    backend.bind(&replacement, nullptr, &workspace);
+    ASSERT_TRUE(backend.initialize());
+    auto newer = sheet;
+    newer.rows[0].value = "New runtime";
+    ASSERT_TRUE(replacement.publish_creature_sheet_inspections({&newer, 1}, error)) << error;
+    bridge.clear_active_object(); // Must not clear another generation's UI model.
+    EXPECT_NE(render(replacement).find("New runtime"), std::string::npos);
+    ASSERT_TRUE(bridge.initialize());
+    bridge.clear_active_object(); // The old ownership was discarded, never adopted.
+    EXPECT_NE(render(replacement).find("New runtime"), std::string::npos);
+    services.shutdown();
+    replacement.clear_active_object(); // Teardown must not bootstrap services.
+    EXPECT_EQ(services.get<nw::smalls::Runtime>(), nullptr);
+    ASSERT_TRUE(replacement.publish_creature_sheet_inspections({}, error)) << error;
+    EXPECT_EQ(services.get<nw::smalls::Runtime>(), nullptr);
+    services.start();
+    EXPECT_EQ(render(replacement), empty_markup);
 }

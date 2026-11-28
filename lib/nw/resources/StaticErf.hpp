@@ -36,7 +36,7 @@ public:
     virtual ~StaticErf() = default;
 
     /// Reads resource data, empty ResourceData if no match.
-    ResourceData demand(const ContainerKey* key) const override;
+    ResourceData demand(const ContainerKey* key, size_t max_bytes = SIZE_MAX) const override;
 
     /// Gets the shortend name of the container, should be analog to `basename container`
     const String& name() const override { return name_; }

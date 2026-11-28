@@ -304,11 +304,29 @@ size_t Inventory::size() const noexcept
     return items.size();
 }
 
+namespace {
+std::pair<uint16_t, uint16_t> slot_position(InventorySlot slot, int rows) noexcept
+{
+    return {static_cast<uint16_t>(slot.col), static_cast<uint16_t>(slot.page * rows + (rows - 1 - slot.row))};
+}
+} // namespace
+
+bool inventory_slots_to_xy(int rows, std::span<const InventorySlot> slots,
+    std::span<std::pair<uint16_t, uint16_t>> positions) noexcept
+{
+    if (rows <= 0 || rows > Inventory::max_rows || slots.size() > 128 || slots.size() != positions.size()) { return false; }
+    for (const auto slot : slots) {
+        if (slot.page < 0 || slot.page >= 255 || slot.row < 0 || slot.row >= rows || slot.col < 0 || slot.col >= Inventory::max_columns) { return false; }
+    }
+    for (size_t i = 0; i < slots.size(); ++i) {
+        positions[i] = slot_position(slots[i], rows);
+    }
+    return true;
+}
+
 std::pair<uint16_t, uint16_t> Inventory::slot_to_xy(InventorySlot slot) const noexcept
 {
-    uint16_t x = static_cast<uint16_t>(slot.col);
-    uint16_t y = static_cast<uint16_t>(slot.page * rows_ + (rows_ - 1 - slot.row));
-    return {x, y};
+    return slot_position(slot, rows_);
 }
 
 InventorySlot Inventory::xy_to_slot(uint16_t x, uint16_t y) const noexcept

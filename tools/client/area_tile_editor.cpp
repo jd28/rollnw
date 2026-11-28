@@ -23,6 +23,12 @@
 
 namespace nw::toolset {
 namespace {
+AreaTileGridSource native_tile_grid(ObjectHandle handle)
+{
+    const auto* area = kernel::objects().get<Area>(handle);
+    return area ? AreaTileGridSource{handle, area->width, area->height, area->tiles, area->tileset, area->tileset_resref.view()}
+                : AreaTileGridSource{.area = handle};
+}
 
 constexpr int kAreaTilePaletteRowHeightDp = 58;
 constexpr int kAreaTilePaletteOverscanRows = 3;
@@ -167,7 +173,7 @@ std::string tile_light_css_color(
 }
 
 std::optional<uint8_t> selected_tile_light_value(
-    const Area& area,
+    const AreaTileGridSource& area,
     const AreaTileSelection& selection,
     AreaTileLightSlot slot) noexcept
 {
@@ -198,7 +204,7 @@ AreaTileLightSlot tile_light_slot_from_attribute(
 
 void append_tile_light_fields_markup(
     std::string& markup,
-    const Area& area,
+    const AreaTileGridSource& area,
     const AreaTileSelection& selection)
 {
     constexpr std::array slots{
@@ -242,7 +248,7 @@ void append_tile_light_fields_markup(
 
 void append_tile_light_palette_markup(
     std::string& markup,
-    const Area& area,
+    const AreaTileGridSource& area,
     const AreaTileSelection& selection,
     AreaTileLightSlot slot)
 {
@@ -429,11 +435,17 @@ std::optional<AreaTilePaletteClick> capture_area_tile_palette_click(Rml::Element
 AreaTilePaletteClickEffect apply_area_tile_palette_click(AreaTilePaletteClick& click,
     AreaTileEditorState& editor, ObjectHandle active_area)
 {
+    return apply_area_tile_palette_click(click, editor, active_area, kernel::objects().valid(active_area));
+}
+
+AreaTilePaletteClickEffect apply_area_tile_palette_click(AreaTilePaletteClick& click,
+    AreaTileEditorState& editor, ObjectHandle active_area, bool source_current)
+{
     const auto kind = std::exchange(click.kind, AreaTilePaletteClickKind::none);
     auto& palette = editor.palette;
     if (kind == AreaTilePaletteClickKind::none || kind > AreaTilePaletteClickKind::action
         || palette.status != AreaTilePaletteStatus::ready || palette.area != click.area || active_area != click.area
-        || !kernel::objects().valid(click.area) || palette.resource_generation != click.resource_generation
+        || !source_current || palette.resource_generation != click.resource_generation
         || kernel::resman().generation() != click.resource_generation || palette.current_folder != click.folder
         || editor.query != click.query) { return AreaTilePaletteClickEffect::none; }
     if (kind == AreaTilePaletteClickKind::back) {
@@ -524,7 +536,20 @@ void reset_area_tile_palette_folder_view(AreaTileEditorState& editor)
 
 bool rebuild_area_tile_palette(AreaTileEditorState& editor, nw::ObjectHandle area)
 {
-    if (!nw::toolset::build_area_tile_palette(area, editor.palette)) {
+    return rebuild_area_tile_palette(editor, native_tile_grid(area));
+}
+
+bool rebuild_area_tile_palette(AreaTileEditorState& editor, const AreaTileGridSource& source)
+{
+    if (!source.tileset) {
+        editor.palette = {};
+        editor.palette.area = source.area;
+        editor.palette.tileset = source.tileset_name;
+        editor.palette.resource_generation = kernel::resman().generation();
+        editor.palette.status = AreaTilePaletteStatus::invalid_input;
+        editor.palette.diagnostic = "Tileset is unavailable";
+    }
+    if (!source.tileset || !nw::toolset::build_area_tile_palette(source.area, source.tileset_name, *source.tileset, editor.palette)) {
         editor.list.set_total_rows(0);
         editor.rendered = false;
         return false;
@@ -555,13 +580,19 @@ bool rebuild_area_tile_palette(AreaTileEditorState& editor, nw::ObjectHandle are
 void sync_area_tile_selection_info(
     Rml::ElementDocument* doc, const AreaTileEditorState& editor, nw::ObjectHandle area_handle)
 {
+    sync_area_tile_selection_info(doc, editor, native_tile_grid(area_handle));
+}
+
+void sync_area_tile_selection_info(Rml::ElementDocument* doc, const AreaTileEditorState& editor, const AreaTileGridSource& source)
+{
+    const auto area_handle = source.area;
+    const auto* area = &source;
     auto* selection_element = find_el(doc, "area_tile_selection_info");
     auto* light_element = find_el(doc, "area_tile_light_panel");
     if (!selection_element || !light_element) {
         return;
     }
     const auto& selection = editor.selection;
-    const auto* area = nw::kernel::objects().get<nw::Area>(area_handle);
     if (!selection.active() || selection.area != area_handle || !area
         || !area->tileset || area->width <= 0 || area->height <= 0
         || selection.source_tile_index >= area->tiles.size()) {
@@ -639,6 +670,12 @@ void sync_area_tile_selection_info(
 void refresh_area_tile_palette_query(Rml::ElementDocument* doc, AreaTileEditorState& editor,
     ObjectHandle area, bool tiles_visible, AreaTilePointerModifier modifier)
 {
+    refresh_area_tile_palette_query(doc, editor, native_tile_grid(area), tiles_visible, modifier);
+}
+
+void refresh_area_tile_palette_query(Rml::ElementDocument* doc, AreaTileEditorState& editor,
+    const AreaTileGridSource& source, bool tiles_visible, AreaTilePointerModifier modifier)
+{
     if (!tiles_visible) { return; }
     std::string query;
     if (auto* field = find_el(doc, "area_tile_palette_search")) {
@@ -659,13 +696,20 @@ void refresh_area_tile_palette_query(Rml::ElementDocument* doc, AreaTileEditorSt
         editor.list.set_scroll_top(0);
         editor.rendered = false;
     }
-    (void)sync_area_tile_palette_window(doc, editor, area, tiles_visible, modifier, changed);
+    (void)sync_area_tile_palette_window(doc, editor, source, tiles_visible, modifier, changed);
 }
 
 bool sync_area_tile_palette_window(
     Rml::ElementDocument* doc, AreaTileEditorState& editor, ObjectHandle area,
     bool tiles_visible, AreaTilePointerModifier modifier, bool force)
 {
+    return sync_area_tile_palette_window(doc, editor, native_tile_grid(area), tiles_visible, modifier, force);
+}
+
+bool sync_area_tile_palette_window(Rml::ElementDocument* doc, AreaTileEditorState& editor,
+    const AreaTileGridSource& source, bool tiles_visible, AreaTilePointerModifier modifier, bool force)
+{
+    const auto area = source.area;
     auto* list = find_el(doc, "area_tile_palette_rows");
     if (!tiles_visible || !list || area.type != ObjectType::area) {
         return false;
@@ -675,12 +719,12 @@ bool sync_area_tile_palette_window(
             modifier
                 == nw::toolset::AreaTilePointerModifier::select);
     }
-    sync_area_tile_selection_info(doc, editor, area);
+    sync_area_tile_selection_info(doc, editor, source);
 
-    if (editor.palette.area != area
+    if (editor.palette.area != area || editor.palette.tileset != source.tileset_name
         || editor.palette.resource_generation
             != nw::kernel::resman().generation()) {
-        (void)rebuild_area_tile_palette(editor, area);
+        (void)rebuild_area_tile_palette(editor, source);
         force = true;
     }
     configure_area_tile_palette_list(editor);

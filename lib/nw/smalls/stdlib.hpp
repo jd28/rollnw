@@ -15,6 +15,7 @@ void register_core_effects(Runtime& rt);
 void register_core_item(Runtime& rt);
 void register_core_object(Runtime& rt);
 void register_core_area(Runtime& rt);
+void register_core_replication(Runtime& rt);
 void register_core_creature(Runtime& rt);
 void register_core_door(Runtime& rt);
 void register_core_placeable(Runtime& rt);

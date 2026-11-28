@@ -22,6 +22,11 @@ one recorded experiment. Run only with disposable project/preferences copies.
 The authored area remains outside the repository; its expected hash and path
 are in `input-hashes.json`.
 
+The reproduction below records the command syntax and legacy fixtures used by
+that revision. Current builds use `rollnw-client import <module.mod> [project-dir]`
+and accept only native JSON project documents on the server; keep this historical
+procedure tied to its recorded revision.
+
 Prepare `/tmp/rollnw-edit-profile-project` using the client's `import --json`
 command with `tests/test_data/user/modules/DockerDemo.mod`. Copy `wizard_pm.utc`,
 `pl_agent_001.utc` and `cloth028.uti` from `tests/test_data/user/development` into

@@ -1,4 +1,16 @@
+from nwn1.propsets import { SpellEntry, EncounterSpawn };
+import core.creature_classes as ClassRows;
+import core.item as CoreItem;
+import nwn1.inspection as Inspection;
+import nwn1.object_list as ObjectLists;
+import core.object_list as ListRows;
+import core.inspection as InspectionRows;
+import nwn1.display as Display;
+import core.display as DisplayRows;
+import core.types as T;
+import core.visual as Visual;
 import nwn1.appearances as Appearances;
+import nwn1.appearance_authoring as AppearanceAuthoring;
 import nwn1.baseitems as BaseItems;
 import nwn1.combat as Combat;
 import nwn1.creature as CreatureRules;
@@ -13,10 +25,272 @@ import nwn1.requirement_matching as RequirementMatching;
 import nwn1.requirements as Requirements;
 import nwn1.skills as Skills;
 import nwn1.spells as Spells;
+import nwn1.feats as Feats;
 import nwn1.spellschools as SpellSchools;
 import nwn1.tail_models as TailModels;
 import nwn1.wing_models as WingModels;
 import core.array as Array;
+import core.replication as ReplicationRows;
+import nwn1.replication as Replication;
+import nwn1.terrain as Terrain;
+import nwn1.information as Information;
+import nwn1.information_records as InformationRecords;
+import nwn1.authored_text as AuthoredText;
+import nwn1.item_preview as ItemPreview;
+import nwn1.appearance_records as AppearanceRecords;
+import core.visual as VisualRows;
+import nwn1.visual_records as VisualRecords;
+import nwn1.standalone_preview as StandalonePreview;
+import nwn1.gallery_records as GalleryRecords;
+import core.preview as Preview;
+
+fn preview_resources(objects: array!(object)): array!(Preview.Resources) {
+    return StandalonePreview.resources(objects);
+}
+
+fn replication_views(): array!(ReplicationRows.View) {
+    return Replication.views();
+}
+
+fn text_assignments(): array!(ReplicationRows.TextAssignment) {
+    return {
+        ReplicationRows.text_assignment("area_name", ReplicationRows.text_area_name),
+        ReplicationRows.text_assignment("module_name", ReplicationRows.text_module_name),
+        ReplicationRows.text_assignment("module_description", ReplicationRows.text_module_description),
+        ReplicationRows.text_assignment("object_name", ReplicationRows.text_object_name),
+        ReplicationRows.text_assignment("object_tag", ReplicationRows.text_object_tag),
+        ReplicationRows.text_assignment("object_comment", ReplicationRows.text_object_comment)
+    };
+}
+
+fn text_read_intrinsics(): array!(int) {
+    return {ReplicationRows.text_object_name, ReplicationRows.text_area_name,
+        ReplicationRows.text_module_name, ReplicationRows.text_module_description};
+}
+
+fn rule_catalogues(): array!(ReplicationRows.Catalogue) {
+    return Replication.catalogues();
+}
+
+fn feat_catalogue_rows(): array!(Feats.FeatEditorRow) {
+    return Feats.editor_rows();
+}
+
+fn spell_catalogue_rows(): array!(Spells.SpellCatalogueRow) {
+    return Spells.editor_rows();
+}
+
+fn information_records(): array!(ReplicationRows.Records) {
+    return InformationRecords.declarations();
+}
+
+fn resource_preparations(): array!(ReplicationRows.ResourcePreparation) {
+    return {ReplicationRows.resource_preparation("encounter_spawn_insert_v1", "encounter_spawn_insert_records",
+        "nwn1.propsets.EncounterState", "creatures")};
+}
+
+fn encounter_spawn_insert_records(objects: array!(object), sources: array!(object),
+    first: array!(int), counts: array!(int)): array!(array!(EncounterSpawn)) {
+    return InformationRecords.encounter_spawn_insert_candidates(objects, sources, first, counts);
+}
+
+fn object_visual_setup_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(VisualRecords.Setup)) {
+    return VisualRecords.setups(objects, arguments);
+}
+
+fn object_visual_model_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(VisualRows.VisualModelState)) {
+    return VisualRecords.models(objects, arguments);
+}
+
+fn object_visual_light_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(VisualRows.VisualLightRow)) {
+    return VisualRecords.lights(objects, arguments);
+}
+
+fn object_toolset_preview_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(StandalonePreview.Helper)) {
+    return StandalonePreview.helpers(objects, arguments);
+}
+
+fn preview_gallery_entries(objects: array!(object), arguments: array!(array!(int)), parents: array!(object),
+    container_roots: array!(object), previews: array!(Preview.Context)): array!(array!(StandalonePreview.GalleryEntry)) {
+    return StandalonePreview.gallery_entries(objects, arguments, previews);
+}
+
+fn preview_gallery_setups(objects: array!(object), arguments: array!(array!(int)), parents: array!(object),
+    container_roots: array!(object), previews: array!(Preview.Context)): array!(array!(GalleryRecords.Setup)) {
+    return GalleryRecords.setups(objects, arguments, previews);
+}
+
+fn preview_gallery_models(objects: array!(object), arguments: array!(array!(int)), parents: array!(object),
+    container_roots: array!(object), previews: array!(Preview.Context)): array!(array!(GalleryRecords.Model)) {
+    return GalleryRecords.models(objects, arguments, previews);
+}
+
+fn preview_gallery_lights(objects: array!(object), arguments: array!(array!(int)), parents: array!(object),
+    container_roots: array!(object), previews: array!(Preview.Context)): array!(array!(GalleryRecords.Light)) {
+    return GalleryRecords.lights(objects, arguments, previews);
+}
+
+fn object_title_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(InformationRecords.ObjectTitle)) {
+    return InformationRecords.titles(objects, arguments);
+}
+
+fn authored_object_title_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(InformationRecords.ObjectTitle)) {
+    return InformationRecords.authored_titles(objects, arguments);
+}
+
+fn authored_object_detail_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.Detail)) {
+    return AuthoredText.details(objects, arguments);
+}
+
+fn authored_object_choice_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AuthoredText.choices(objects, arguments);
+}
+
+fn appearance_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.candidates(objects, arguments);
+}
+
+fn appearance_color_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.color_candidates(objects, arguments);
+}
+
+fn appearance_accessory_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.accessory_candidates(objects, arguments);
+}
+fn appearance_wing_option_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceAuthoring.Option)) {
+    return AppearanceAuthoring.accessory_options(objects, arguments, 0);
+}
+fn appearance_tail_option_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceAuthoring.Option)) {
+    return AppearanceAuthoring.accessory_options(objects, arguments, 1);
+}
+
+fn appearance_body_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.body_candidates(objects, arguments);
+}
+fn appearance_body_option_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceAuthoring.BodyOption)) {
+    return AppearanceAuthoring.body_options(objects, arguments);
+}
+
+fn appearance_item_model_option_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(Item.ItemEditorModelOptionRow)) {
+    return AppearanceAuthoring.item_model_options(objects, arguments);
+}
+
+fn appearance_item_model_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.item_model_candidates(objects, arguments);
+}
+
+fn appearance_item_reset_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.item_reset_candidates(objects, arguments);
+}
+
+fn appearance_item_color_candidate_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return AppearanceAuthoring.item_color_candidates(objects, arguments);
+}
+
+fn item_available_property_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(Item.ItemEditorPropertyDefinitionRow)) {
+    return InformationRecords.item_available_properties(objects, arguments);
+}
+
+fn item_property_option_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(Item.ItemEditorPropertyOptionRow)) {
+    return InformationRecords.item_property_options(objects, arguments);
+}
+
+fn item_property_add_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CoreItem.ItemProperty)) {
+    return InformationRecords.item_property_add_candidates(objects, arguments);
+}
+
+fn item_property_remove_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CoreItem.ItemProperty)) {
+    return InformationRecords.item_property_remove_candidates(objects, arguments);
+}
+
+fn item_property_set_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CoreItem.ItemProperty)) {
+    return InformationRecords.item_property_set_candidates(objects, arguments);
+}
+
+fn appearance_option_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceAuthoring.Option)) {
+    return AppearanceAuthoring.options(objects, arguments);
+}
+
+fn authored_text_value_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(T.AuthoredText)) {
+    return AuthoredText.values(objects, arguments);
+}
+
+fn appearance_field_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceRecords.Field)) {
+    return AppearanceRecords.fields(objects, arguments);
+}
+
+fn appearance_item_part_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(Item.ItemEditorPartRow)) {
+    return AppearanceRecords.item_parts(objects, arguments);
+}
+
+fn appearance_item_color_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(Item.ItemEditorColorRow)) {
+    return AppearanceRecords.item_colors(objects, arguments);
+}
+
+fn item_preview_setup_records(objects: array!(object), arguments: array!(array!(int)), parents: array!(object), container_roots: array!(object)): array!(array!(ItemPreview.Setup)) {
+    return ItemPreview.setups(objects, arguments, parents, container_roots);
+}
+
+fn item_preview_model_records(objects: array!(object), arguments: array!(array!(int)), parents: array!(object), container_roots: array!(object)): array!(array!(ItemPreview.Model)) {
+    return ItemPreview.models(objects, arguments, parents, container_roots);
+}
+
+fn appearance_color_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CreatureRules.CreatureColorEditorRow)) {
+    return AppearanceRecords.colors(objects, arguments);
+}
+
+fn appearance_body_part_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceRecords.BodyPart)) {
+    return AppearanceRecords.body_parts(objects, arguments);
+}
+
+fn appearance_body_setup_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AppearanceRecords.BodyPreviewSetup)) {
+    return AppearanceRecords.body_preview_setups(objects, arguments);
+}
+
+fn appearance_body_model_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CreatureRules.CreatureBodyVisualRow)) {
+    return AppearanceRecords.body_preview_models(objects, arguments);
+}
+
+fn encounter_spawn_remove_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(EncounterSpawn)) {
+    return InformationRecords.encounter_spawn_candidates(objects, arguments, true);
+}
+
+fn encounter_spawn_single_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(EncounterSpawn)) {
+    return InformationRecords.encounter_spawn_candidates(objects, arguments, false);
+}
+
+fn prepared_spell_add_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(SpellEntry)) {
+    return InformationRecords.prepared_spell_candidates(objects, arguments, 1);
+}
+
+fn prepared_spell_remove_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(SpellEntry)) {
+    return InformationRecords.prepared_spell_candidates(objects, arguments, -1);
+}
+
+fn known_spell_add_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(SpellEntry)) {
+    return InformationRecords.known_spell_candidates(objects, arguments, true);
+}
+
+fn known_spell_remove_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(SpellEntry)) {
+    return InformationRecords.known_spell_candidates(objects, arguments, false);
+}
+
+fn spell_class_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CreatureRules.CreatureSpellClassEditorRow)) {
+    return InformationRecords.classes(objects, arguments);
+}
+
+fn spell_modifier_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CreatureRules.CreatureSpellMetamagicEditorRow)) {
+    return InformationRecords.modifiers(objects, arguments);
+}
+
+fn spell_state_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(CreatureRules.CreatureSpellEditorRow)) {
+    return InformationRecords.states(objects, arguments);
+}
+
+fn project_information(objects: array!(object), names: array!(string), clients: array!(int),
+    languages: array!(int)): array!(InspectionRows.View) {
+    return Information.project(objects, names, clients, languages);
+}
 
 fn init(): bool {
     var result = true;
@@ -43,7 +317,6 @@ fn object_instantiated(obj: object) {
         var creature = obj;
         Item.initialize_equipped_item_properties(creature);
         Hitpoints.initialize_creature_health(creature);
-        CreatureRules.recompute_all_available_spell_slots(creature);
         Combat.refresh_combat_weapon_cache(creature);
         CreatureRules.update_visual(creature);
         Item.update_creature_visual_equipment(creature);
@@ -106,4 +379,138 @@ fn match_qualifier(obj: object, req_type: int, subtype: int, match: int, value: 
     if (!(obj is Creature)) { return false; }
     return RequirementMatching.match_qualifier(
         obj as Creature, req_type, subtype, match, value);
+}
+
+fn project_object_animations(objects: array!(object)): array!(string) {
+    return Display.object_animations(objects, Visual.get_visual_states(objects));
+}
+fn project_item_displays(objects: array!(object)): array!(int) {
+    return Display.item_displays(objects);
+}
+fn project_marker_displays(objects: array!(object)): array!(DisplayRows.MarkerDisplay) {
+    return Display.marker_displays(objects);
+}
+fn project_sound_displays(objects: array!(object)): array!(DisplayRows.SoundDisplay) {
+    return Display.sound_displays(objects);
+}
+fn project_creature_names(objects: array!(object), last: array!(bool)): array!(T.TextRef) {
+    return Display.creature_names(objects, last);
+}
+
+// Shared toolset markers observed in the NWN viewer. These are optional preload
+// hints; missing models retain the renderer's normal warning/fallback behavior.
+fn startup_models(): array!(string) {
+    return Display.startup_models();
+}
+
+fn project_creature_models(appearances: array!(int), variants: array!(int)): array!(DisplayRows.CreatureModelDisplay) {
+    return Display.creature_models(appearances, variants);
+}
+
+fn project_model_uses(types: array!(int), kinds: array!(int), slots: array!(int), parts: array!(int),
+    humanoid: array!(bool), hands: array!(bool)): array!(int) {
+    return Display.model_uses(types, kinds, slots, parts, humanoid, hands);
+}
+fn project_toolset_models(types: array!(int), positional: array!(bool), random_position: array!(bool)): array!(DisplayRows.ToolsetModelDisplay) {
+    return Display.toolset_models(types, positional, random_position);
+}
+
+fn project_object_inspections(objects: array!(object), surfaces: array!(int), languages: array!(int)): array!(InspectionRows.View) {
+    return Inspection.project_object_inspections(objects, surfaces, languages);
+}
+
+fn project_object_lists(objects: array!(object), surfaces: array!(int), languages: array!(int),
+    first: array!(int), counts: array!(int)): array!(ListRows.Page) {
+    return ObjectLists.project_object_lists(objects, surfaces, languages, first, counts);
+}
+
+fn project_creature_classes(objects: array!(object)): array!(ClassRows.State) {
+    return CreatureRules.get_class_states(objects);
+}
+
+fn class_rules(ids: array!(int)): array!(ClassRows.Rule) {
+    return CreatureRules.class_rules(ids);
+}
+
+fn tile_assignments(): array!(ReplicationRows.TileAssignment) { return Terrain.assignments(); }
+
+fn validate_tile_rows(owners: array!(object), cells: array!(int),
+    before: array!(int), after: array!(int), removed: array!(object)): ReplicationRows.Validation {
+    return Terrain.validate_rows(owners, cells, before, after, removed);
+}
+
+fn validate_area_insertions(area: object, objects: array!(object), cells: array!(int), after: array!(int)): ReplicationRows.Validation {
+    return Terrain.validate_insertions(area, objects, cells, after);
+}
+
+fn prepare_area_duplicates(area: object, sources: array!(object), copies: array!(object)): ReplicationRows.Validation {
+    return Terrain.prepare_duplicates(area, sources, copies);
+}
+
+fn prepare_area_placements(area: object, objects: array!(object), poses: array!(float)): ReplicationRows.Validation {
+    return Terrain.prepare_placements(area, objects, poses);
+}
+
+fn validate_array_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    kinds: array!(int), cuts: array!(int), before_i: array!(int), after_i: array!(int),
+    before_f: array!(float), after_f: array!(float), before_b: array!(bool), after_b: array!(bool),
+    before_s: array!(string), after_s: array!(string)): ReplicationRows.Validation {
+    return Replication.validate_array_assignments(owners, schemas, fields, kinds, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b, before_s, after_s);
+}
+
+fn validate_primitive_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): ReplicationRows.Validation {
+    return Replication.validate_primitive_assignments(owners, schemas, fields, elements, kinds, reads, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b);
+}
+
+fn authored_class_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(InformationRecords.AuthoredClass)) {
+    return InformationRecords.authored_classes(objects, arguments);
+}
+
+fn prepare_primitive_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): ReplicationRows.PrimitivePreparation {
+    return Replication.prepare_primitive_assignments(owners, schemas, fields, elements, kinds, reads, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b);
+}
+
+fn authored_class_choice_records(objects: array!(object), arguments: array!(array!(int))): array!(array!(AuthoredText.IntegerChoice)) {
+    return InformationRecords.class_choices(objects, arguments);
+}
+
+
+fn class_spellbook_candidates(indices: array!(int), owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): array!(array!(SpellEntry)) {
+    return Replication.class_spellbook_candidates(indices, owners, schemas, fields, elements, kinds, reads, cuts, before_i, after_i, before_f, after_f, before_b, after_b);
+}
+
+fn validate_record_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    columns: array!(string), kinds: array!(int), extents: array!(int), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool), before_s: array!(string), after_s: array!(string)): ReplicationRows.Validation {
+    return Replication.validate_record_assignments(owners, schemas, fields, columns, kinds, extents, cuts, before_i, after_i, before_f, after_f, before_b, after_b, before_s, after_s);
+}
+
+fn validate_record_edits(owners: array!(object), schemas: array!(string), fields: array!(string),
+    columns: array!(string), kinds: array!(int), extents: array!(int), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool), before_s: array!(string), after_s: array!(string)): ReplicationRows.Validation {
+    return Replication.validate_record_edits(owners, schemas, fields, columns, kinds, extents, cuts, before_i, after_i, before_f, after_f, before_b, after_b, before_s, after_s);
+}
+
+// Record collections use a profile policy rather than scalar edit bounds.
+fn propset_assignments(): array!(ReplicationRows.Assignment) {
+    return {ReplicationRows.assignment("nwn1.propsets.CreatureSpellbook", "entries"),
+        ReplicationRows.assignment("nwn1.propsets.EncounterState", "creatures"),
+        ReplicationRows.assignment("core.item.ItemProperties", "entries"),
+        ReplicationRows.assignment("core.item.ItemVisuals", "model_colors", 0, 255),
+        ReplicationRows.assignment("core.item.ItemVisuals", "model_parts", 0, 65535),
+        ReplicationRows.assignment("core.item.ItemVisuals", "part_colors", 0, 255)};
 }

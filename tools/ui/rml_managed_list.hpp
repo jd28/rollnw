@@ -47,6 +47,7 @@ struct ManagedListReorderState {
     int source_index = -1;
     int insertion_index = -1;
     uint64_t revision = 0;
+    uint64_t generation = 0, publication = 0;
     float start_x = 0.0f;
     float start_y = 0.0f;
     bool dragging = false;

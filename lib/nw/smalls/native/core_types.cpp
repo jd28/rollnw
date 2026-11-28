@@ -1,4 +1,5 @@
 #include "../stdlib.hpp"
+#include "core_text_values.hpp"
 
 #include "../../kernel/Kernel.hpp"
 #include "../../kernel/Strings.hpp"
@@ -131,6 +132,12 @@ ScriptString resolve_text(nw::TextRef ref, int32_t language)
     return ScriptString{rt.alloc_string(nw::kernel::strings().get(ref, language_from_int(language)))};
 }
 
+ScriptString resolve_authored_text(nw::TextRef ref, int32_t language)
+{
+    auto& rt = nw::kernel::runtime();
+    return ScriptString{rt.alloc_string(nw::kernel::strings().get_authored(ref, language_from_int(language)))};
+}
+
 ScriptString resolve_strref(int32_t strref)
 {
     auto& rt = nw::kernel::runtime();
@@ -169,6 +176,8 @@ void register_core_types(Runtime& rt)
         .function("set_text_override", &set_text_override)
         .function("clear_text_override", &clear_text_override)
         .function("resolve_text", &resolve_text)
+        .function("resolve_authored_text", &resolve_authored_text)
+        .function("read_authored_texts", &read_authored_texts)
         .function("resolve_strref", &resolve_strref)
         .finalize();
 

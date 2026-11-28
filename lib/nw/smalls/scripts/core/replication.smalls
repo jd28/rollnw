@@ -1,0 +1,169 @@
+// Read views describe information needs; assignments describe raw eligibility.
+// The host separately grants access to selected owners and operations.
+const game = 1;
+const toolset = 2;
+const shared = 3;
+
+[[value_type]]
+type Field {
+    schema: string;
+    field: string;
+    clients: int;
+    maximum: int;
+};
+
+[[value_type]]
+type View {
+    name: string;
+    fields: array!(Field);
+    presentation_clients: int; // 0 disables presentation; otherwise game/toolset/shared.
+};
+
+fn field(schema: string, name: string, clients: int, maximum: int = 65536): Field {
+    return Field {schema = schema, field = name, clients = clients, maximum = maximum};
+}
+
+// Explicit raw native-domain assignment without a required profile callback or
+// dependent authored write. This declaration never grants an owner permission.
+[[value_type]]
+type Assignment {
+    schema: string;
+    field: string;
+    minimum: int;
+    maximum: int;
+};
+
+// Inclusive desired integer bounds; other primitives require the default domain.
+fn assignment(schema: string, field: string, minimum: int = -2147483647 - 1, maximum: int = 2147483647): Assignment {
+    return Assignment {schema = schema, field = field, minimum = minimum, maximum = maximum};
+}
+
+// Existing generic native storage, not profile field IDs or read permissions.
+const text_object_name = 1;
+const text_area_name = 2;
+const text_module_name = 3;
+const text_module_description = 4;
+const text_propset = 5;
+const text_object_tag = 6;
+const text_object_comment = 7;
+
+[[value_type]]
+type TextAssignment {
+    name: string;
+    storage: int;
+    schema: string;
+    field: string;
+};
+
+fn text_assignment(name: string, storage: int, schema: string = "", field: string = ""): TextAssignment {
+    return TextAssignment {name = name, storage = storage, schema = schema, field = field};
+}
+
+// Shared ordinary records. source names a zero-argument typed array provider in
+// the selected profile module. The first selected field is the record key.
+[[value_type]]
+type Catalogue {
+    name: string;
+    source: string;
+    fields: array!(string);
+    clients: int;
+    language: int; // -1 is language-independent; otherwise an existing language ID.
+};
+
+fn catalogue(name: string, source: string, fields: array!(string),
+    clients: int = shared, language: int = -1): Catalogue {
+    return Catalogue {name = name, source = source, fields = fields,
+        clients = clients, language = language};
+}
+
+// Object-scoped computed records. Provider signatures batch owners and their
+// integer argument arrays, returning one typed record array per selection.
+// An optional third array!(object) receives host-admitted parents (invalid for
+// top-level owners). This context is never a client-selected argument or field.
+// An optional fourth array!(object) receives outermost admitted container roots,
+// not Area scopes. Root context requires parent context; both remain host-owned.
+// An optional fifth array!(core.preview.Context) receives retained child previews.
+// These server-local objects are context, not client-selected owners or grants.
+[[value_type]]
+type Records {
+    name: string;
+    source: string;
+    fields: array!(string);
+    clients: int;
+    parameters: array!(string);
+};
+
+// Empty fields selects every return-struct field, in declaration order.
+fn records(name: string, source: string, fields: array!(string) = {},
+    parameters: array!(string) = {}, clients: int = shared): Records {
+    return Records {name = name, source = source, fields = fields,
+        parameters = parameters, clients = clients};
+}
+
+// Typed policy outcome; diagnostics never determine rejection classification.
+const validation_accepted = 0;
+const validation_rejected = 1;
+const validation_conflict = 2;
+const validation_unavailable = 3;
+
+[[native]]
+type Validation {
+    status: int;
+    diagnostic: string;
+};
+
+fn validation(status: int = validation_accepted, diagnostic: string = ""): Validation {
+    return Validation {status = status, diagnostic = diagnostic};
+}
+
+// Resource preparation receives host-resolved source objects and source ranges.
+[[value_type]]
+type ResourcePreparation { name: string; source: string; schema: string; field: string; };
+
+fn resource_preparation(name: string, source: string, schema: string, field: string): ResourcePreparation {
+    return ResourcePreparation {name = name, source = source, schema = schema, field = field};
+}
+
+// Derived records name admitted primitive write rows, never arbitrary objects.
+// The provider receives a batch of those row indices plus candidate columns and
+// returns one detached typed record array per selection.
+type DerivedRecords { row: int; schema: string; field: string; source: string; };
+
+type PrimitivePreparation {
+    status: int;
+    diagnostic: string;
+    records: array!(DerivedRecords);
+};
+
+fn primitive_preparation(status: int = validation_accepted, diagnostic: string = "",
+    records: array!(DerivedRecords) = {}): PrimitivePreparation {
+    return PrimitivePreparation {status = status, diagnostic = diagnostic, records = records};
+}
+
+// Native grid storage selectors, not public field IDs or gameplay rules.
+const tile_id = 0;
+const tile_height = 1;
+const tile_orientation = 2;
+const tile_animloop1 = 3;
+const tile_animloop2 = 4;
+const tile_animloop3 = 5;
+const tile_mainlight1 = 6;
+const tile_mainlight2 = 7;
+const tile_srclight1 = 8;
+const tile_srclight2 = 9;
+
+[[value_type]]
+type TileAssignment {
+    schema: string;
+    field: string;
+    storage: int;
+    bounded: bool;
+    minimum: int;
+    maximum: int;
+};
+
+fn tile_assignment(schema: string, field: string, storage: int,
+    bounded: bool = false, minimum: int = 0, maximum: int = 0): TileAssignment {
+    return TileAssignment {schema = schema, field = field, storage = storage,
+        bounded = bounded, minimum = minimum, maximum = maximum};
+}

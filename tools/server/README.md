@@ -1,0 +1,110 @@
+# rollnw | server
+
+We want people to build a world together, jump in and play it together, and
+keep it running after the editor closes. `rollnw-server` is being built to make
+that work, from a module on your own computer to a shared persistent world.
+
+The editor protocol is our first step. It's one way of working with the server.
+The server will grow into a full game server, running movement, combat, AI,
+scripts, and world state for single-player and multiplayer.
+
+The server opens native JSON projects. Import is the explicit conversion step
+for legacy modules; installed HAK/base-game resources can still supply legacy
+blueprints. Import has no legacy-output option.
+
+## A shared project
+
+The editing experience we're aiming for is like Google Docs for a game project.
+You open a workspace and work on its areas, creatures, conversations, scripts,
+and resources. Other people can join that workspace and work alongside you.
+Everyone sees the same current project, with changes appearing as they're made.
+
+The project is saved as you work. You can close it, come back later, or open
+that hosted workspace from another computer and pick up where you left off.
+There's no separate step to turn your accepted edits into the real project.
+The editor should make it clear when changes are still saving or the connection
+is interrupted. "Saved" means the server has stored them.
+
+The server owns the whole workspace. Clients get the documents and assets they
+need, while keeping their own selection, camera, and undo history. People
+connected to the same workspace shouldn't need to pass module files around or
+manually synchronize copies.
+
+Working alone should feel like using a normal desktop editor. Opening a local
+project starts its server in the background. Joining a hosted workspace connects
+to the server that's already running. Ordinary local work shouldn't require
+a terminal, connection settings, or an external account service.
+
+Importing a module brings its content into an editable project. Exporting makes
+a package from the project's current contents. Neither is a substitute for
+saving the work you're doing. Version control and merging independently edited
+local and remote workspaces remain separate questions for later.
+
+## From editing to playing
+
+Playtesting should be a natural part of working on the project. Start a game
+from its current saved contents, play alone or invite collaborators, and keep
+editing while that test runs. The test has its own game state: fighting an NPC
+or picking up an item doesn't change the authored project or live characters.
+
+That playtest should use the same game server that runs a finished module.
+Local single-player, co-op, and dedicated hosting should all use that path.
+A single-player module should be something friends can join. A dedicated host
+should keep running independently of the people using the editor.
+
+We want area instancing to be an ordinary part of building those games. Two
+parties could enter separate copies of a dungeon, each with its own creatures
+and state. For larger communities, a server group could host different modules
+or more copies of the same module, share a character vault, and let players
+move between them through portals.
+
+Those are the goals. Instance costs, player capacity, and threading still need
+to be measured; the [architecture plan](../../issues/rollnw-server-live-world-architecture.md#rollnw-server-live-world-architecture)
+covers those details.
+
+## Where we are
+
+The current milestone restores the normal client as a read-only browser of a
+server-owned module. Startup authenticates, validates installed HAKs/custom TLK,
+loads module runtime assets, and populates the existing tree and workbenches.
+Documents open only when selected. Each client uses a private disposable cache;
+the server never needs to create an editor database to serve resources.
+
+The former equipment editor prototype has been removed. Its demonstrations are
+historical evidence, not a foundation for authoring. Editing, saving, personal
+history and collaboration require later gated work in the
+[authoritative plan](../../issues/server-client-plan.md).
+
+## Try the current build
+
+From the repository root, with the normal project dependencies plus OpenSSL,
+protobuf, and `protoc`:
+
+```sh
+cmake -S . -B build-server -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DROLLNW_BUILD_SERVER=ON -DROLLNW_BUILD_RENDERER=OFF
+cmake --build build-server --target rollnw-server -j4
+rollnw-client import /path/to/module.mod /path/to/project
+./build-server/tools/server/rollnw-server --module /path/to/project
+```
+
+A module directory works too. NWN resources need to be available through
+installation discovery or `NWN_ROOT`; `--install` and `--user` let you set the
+paths explicitly. GNS is vendored, so configuring the build doesn't download it.
+
+`--profile ROOT` selects an installed Smalls profile; the default is `nwn1`.
+Standalone startup freezes that profile's declared shared rule catalogues after
+module resources load and before publishing readiness. Invalid declarations stop
+startup with a diagnostic. Authenticated clients that finish dependency loading
+can discover catalogue access, install its manifest, and request granted pages
+through the existing paced transfer. Ordinary object edits preserve these shared
+records; catalogue generation or grant changes invalidate their subscriptions.
+Normal client widget integration remains in progress.
+
+This starts a local browsing host at `127.0.0.1:5121`, accepts up to eight clients,
+and prints a process-lifetime token. For local development, use
+`--bypass-authentication` and connect with
+`rollnw-client --connect 127.0.0.1:5121`. Opening a filesystem project in the
+client starts and owns a local child server automatically.
+
+See the [development reference](DEVELOPMENT.md) for connection files and limits.

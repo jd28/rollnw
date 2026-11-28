@@ -1,11 +1,12 @@
 # Shared by configuration, the build-time refresh, and release preparation.
-# Contract: five numeric VERSION.txt files + one checkout + one optional approval
+# Contract: numeric VERSION.txt files + one checkout + one optional approval
 # manifest -> build-owned, immutable tool identities. No runtime Git dependency.
 if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
     cmake_minimum_required(VERSION 3.21)
 endif()
-set(ROLLNW_VERSIONED_TOOLS rollnw-client mudl smalls smalls-lsp smalls-datagen)
-set(ROLLNW_TOOL_DIRECTORIES client mudl smalls smalls-lsp smalls-datagen)
+include("${CMAKE_CURRENT_LIST_DIR}/NativeBuildInputs.cmake")
+set(ROLLNW_VERSIONED_TOOLS rollnw-client mudl smalls smalls-lsp smalls-datagen rollnw-server)
+set(ROLLNW_TOOL_DIRECTORIES client mudl smalls smalls-lsp smalls-datagen server)
 
 function(rollnw_check_numeric_version version)
     if(NOT "${version}" MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
@@ -20,9 +21,7 @@ function(rollnw_check_numeric_version version)
 endfunction()
 
 function(rollnw_read_tool_versions)
-    foreach(index RANGE 0 4)
-        list(GET ROLLNW_VERSIONED_TOOLS ${index} tool)
-        list(GET ROLLNW_TOOL_DIRECTORIES ${index} directory)
+    foreach(tool directory IN ZIP_LISTS ROLLNW_VERSIONED_TOOLS ROLLNW_TOOL_DIRECTORIES)
         file(READ "${ROLLNW_SOURCE_DIR}/tools/${directory}/VERSION.txt" version)
         string(STRIP "${version}" version)
         rollnw_check_numeric_version("${version}")
@@ -144,6 +143,7 @@ endfunction()
 
 function(rollnw_generate_tool_versions)
     rollnw_read_tool_versions()
+    rollnw_capture_native_inputs(native_inputs)
     set(revision unknown)
     set(source_state unknown)
     set(snapshot "")
@@ -199,23 +199,31 @@ function(rollnw_generate_tool_versions)
             set(channel release)
             set(version_flags "0x0L")
         endif()
-        set(tool_build_info "{\"schema\":1,\"tool\":\"${tool_name}\",\"base_version\":\"${base_version}\",\"version\":\"${tool_version}\",\"channel\":\"${channel}\",\"revision\":\"${revision}\",\"source_state\":\"${source_state}\",\"release_tag\":\"${ROLLNW_RELEASE_TAG}\",\"snapshot\":\"${snapshot}\"}")
+        set(tool_build_info "{\"schema\":1,\"tool\":\"${tool_name}\",\"base_version\":\"${base_version}\",\"version\":\"${tool_version}\",\"channel\":\"${channel}\",\"revision\":\"${revision}\",\"source_state\":\"${source_state}\",\"release_tag\":\"${ROLLNW_RELEASE_TAG}\",\"snapshot\":\"${snapshot}\",\"native_inputs\":${native_inputs}}")
         string(JSON build_identity SET "${build_identity}" tools "${tool_name}" "${tool_build_info}")
         string(REPLACE "." ";" components "${base_version}")
         list(GET components 0 version_major)
         list(GET components 1 version_minor)
         list(GET components 2 version_patch)
-        configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tool_version.hpp.in"
-            "${ROLLNW_IDENTITY_DIR}/${tool_name}/rollnw_tool_version.hpp" @ONLY)
-        configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tool_version.rc.in"
-            "${ROLLNW_IDENTITY_DIR}/${tool_name}/tool_version.rc" @ONLY)
+        # Configuration validates release/source inputs and creates missing files.
+        # Only the post-native-build refresh replaces existing compiled metadata.
+        if(NOT "${ARGV0}" STREQUAL "CONFIGURE" OR NOT EXISTS "${ROLLNW_IDENTITY_DIR}/${tool_name}/rollnw_tool_version.hpp")
+            configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tool_version.hpp.in"
+                "${ROLLNW_IDENTITY_DIR}/${tool_name}/rollnw_tool_version.hpp" @ONLY)
+        endif()
+        if(NOT "${ARGV0}" STREQUAL "CONFIGURE" OR NOT EXISTS "${ROLLNW_IDENTITY_DIR}/${tool_name}/tool_version.rc")
+            configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tool_version.rc.in"
+                "${ROLLNW_IDENTITY_DIR}/${tool_name}/tool_version.rc" @ONLY)
+        endif()
     endforeach()
     file(READ "${ROLLNW_SOURCE_DIR}/tools/vscode-smalls/package.json" extension)
     string(JSON extension_version GET "${extension}" version)
     rollnw_check_numeric_version("${extension_version}")
     string(JSON build_identity SET "${build_identity}" extension_version "\"${extension_version}\"")
     # file(CONFIGURE), like configure_file, preserves mtime when bytes match.
-    file(CONFIGURE OUTPUT "${ROLLNW_IDENTITY_DIR}/build-identity.json" CONTENT "${build_identity}\n" @ONLY)
+    if(NOT "${ARGV0}" STREQUAL "CONFIGURE" OR NOT EXISTS "${ROLLNW_IDENTITY_DIR}/build-identity.json")
+        file(CONFIGURE OUTPUT "${ROLLNW_IDENTITY_DIR}/build-identity.json" CONTENT "${build_identity}\n" @ONLY)
+    endif()
 endfunction()
 
 if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)

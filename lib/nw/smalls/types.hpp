@@ -9,6 +9,8 @@
 
 #include <absl/container/flat_hash_map.h>
 
+#include <limits>
+
 namespace nw::smalls {
 
 // Forwardl Decls
@@ -45,6 +47,9 @@ struct FieldDef {
     uint32_t offset;
     int16_t generic_param_index = -1;
     bool is_object_component_array = false;
+    bool is_editable = false;
+    int32_t edit_min = std::numeric_limits<int32_t>::min();
+    int32_t edit_max = std::numeric_limits<int32_t>::max();
 
     bool operator==(const FieldDef& rhs) const noexcept = default;
 };

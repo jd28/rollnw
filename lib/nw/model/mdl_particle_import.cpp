@@ -170,8 +170,9 @@ ParticleSimulationSpace map_simulation_space(const EmitterNode& emitter)
 
 ParticleTargetingMode map_targeting_mode(const EmitterNode& emitter)
 {
-    if ((emitter.flags & EmitterFlag::P2P) == 0) { return ParticleTargetingMode::none; }
+    // Lightning uses its reference target even when the P2P flag is disabled.
     if (string::icmp(emitter.update, "lightning")) return ParticleTargetingMode::beam_lightning;
+    if ((emitter.flags & EmitterFlag::P2P) == 0) { return ParticleTargetingMode::none; }
     if (string::icmp(emitter.p2p_type, "gravity")) return ParticleTargetingMode::point_gravity;
     if (string::icmp(emitter.p2p_type, "bezier")) return ParticleTargetingMode::point_bezier;
     if ((emitter.flags & EmitterFlag::P2PSel) != 0) return ParticleTargetingMode::point_bezier;

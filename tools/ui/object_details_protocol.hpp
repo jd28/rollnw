@@ -14,6 +14,8 @@ enum class ObjectDetailsEditorKind : uint8_t {
     sound_volume,
     locstring,
     area_weather_boolean,
+    plain_string,
+    integer_choice, // Received profile-defined atomic integer/boolean replacement.
 };
 
 // Stable field identifiers for the area-weather rows in the Details edit

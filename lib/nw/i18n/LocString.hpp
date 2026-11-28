@@ -38,6 +38,10 @@ struct LocString {
     /// Gets number of localized strings
     size_type size() const;
 
+    // Conservative owned storage, excluding this object. Includes vector/string
+    // capacities (also small-string capacity); saturates on size_t overflow.
+    size_t retained_bytes() const noexcept;
+
     /// Gets string reference
     uint32_t strref() const;
 

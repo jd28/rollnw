@@ -1,0 +1,35 @@
+import core.replication as R;
+import core.terrain_native as Native;
+
+fn validate_rows(owners: array!(object), cells: array!(int),
+    before: array!(int), after: array!(int), removed: array!(object)): R.Validation {
+    return Native.validate_rows(owners, cells, before, after, removed);
+}
+
+fn assignments(): array!(R.TileAssignment) {
+    var schema = "nwn1.terrain.Tile";
+    return {
+        R.tile_assignment(schema, "id", R.tile_id),
+        R.tile_assignment(schema, "height", R.tile_height),
+        R.tile_assignment(schema, "orientation", R.tile_orientation, true, 0, 3),
+        R.tile_assignment(schema, "animloop1", R.tile_animloop1, true, 0, 1),
+        R.tile_assignment(schema, "animloop2", R.tile_animloop2, true, 0, 1),
+        R.tile_assignment(schema, "animloop3", R.tile_animloop3, true, 0, 1),
+        R.tile_assignment(schema, "mainlight1", R.tile_mainlight1, true, 0, 31),
+        R.tile_assignment(schema, "mainlight2", R.tile_mainlight2, true, 0, 31),
+        R.tile_assignment(schema, "srclight1", R.tile_srclight1, true, 0, 15),
+        R.tile_assignment(schema, "srclight2", R.tile_srclight2, true, 0, 15)
+    };
+}
+
+fn validate_insertions(area: object, objects: array!(object), cells: array!(int), after: array!(int)): R.Validation {
+    return Native.validate_insertions(area, objects, cells, after);
+}
+
+fn prepare_duplicates(area: object, sources: array!(object), copies: array!(object)): R.Validation {
+    return Native.prepare_duplicates(area, sources, copies);
+}
+
+fn prepare_placements(area: object, objects: array!(object), poses: array!(float)): R.Validation {
+    return Native.prepare_placements(area, objects, poses);
+}

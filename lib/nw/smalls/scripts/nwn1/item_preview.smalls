@@ -1,0 +1,201 @@
+import core.array as A;
+import core.bit as Bit;
+import core.object as O;
+import core.types as T;
+import core.visual as V;
+import nwn1.constants as Const;
+import nwn1.creature as C;
+import nwn1.creature_state as Body;
+import nwn1.display as Display;
+import nwn1.item as I;
+import nwn1.rules as Rules;
+
+[[value_type]]
+type Setup {
+    appearance: int;
+    body_variant: int;
+    roots: T.ResRef[3];
+    palette_mask: int;
+    colors: int[10];
+    wing_tail_scale: float;
+    helmet_scale: float;
+    hand_item_scale: float;
+    humanoid: bool;
+    hand_item_visible: bool;
+    mannequin: bool;
+};
+
+[[value_type]]
+type Model {
+    model: T.ResRef;
+    plt_texture: T.ResRef;
+    attach_to: T.ResRef;
+    attach_from: T.ResRef;
+    kind: int;
+    slot: int;
+    part: int;
+    source_part: int;
+    model_part: int;
+    flags: int;
+    palette_mask: int;
+    colors: int[10];
+};
+
+[[value_type]]
+type Selection {
+    item: Item;
+    mannequin: bool;
+    source: Creature;
+    gender: int;
+};
+
+fn _selections(objects: array!(object), arguments: array!(array!(int)), parents: array!(object), container_roots: array!(object)): array!(Selection) {
+    if (A.len(objects) != A.len(arguments) || A.len(objects) != A.len(parents)
+        || A.len(objects) != A.len(container_roots) || A.len(objects) > 16) {
+        panic("Item preview selection batch size mismatch or limit exceeded");
+    }
+    var present = O.find_propsets(objects, "nwn1.propsets.ItemStats");
+    var result: array!(Selection) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (!(objects[i] is Item) || !present[i] || A.len(arguments[i]) != 1) {
+            panic(f"Item preview selection {i} requires Item stats and one gender argument");
+        }
+        var gender = arguments[i][0];
+        if (gender < -1 || gender > 1) { panic(f"Item preview selection {i}: invalid gender {gender}"); }
+        var item = objects[i] as Item;
+        var visual = I.resolve_visual(item);
+        if (!visual.baseitem_valid) { panic(f"Item preview selection {i}: invalid base item"); }
+        var mannequin = I.get_model_type(item) == Rules.item_model_type_armor;
+        // Interior containers are Items. Only the admitted outer owner can be
+        // a Creature; trusted local captures may supply just the direct parent.
+        var owner = container_roots[i] != O.invalid ? container_roots[i] : parents[i];
+        var source = owner is Creature ? owner as Creature : O.invalid as Creature;
+        A.push(result, Selection {item = item, mannequin = mannequin, source = source, gender = gender});
+    }
+    return result;
+}
+
+fn _material_colors(row: Model, item: Item, part: int): Model {
+    row.palette_mask = V.visual_plt_mask_material;
+    row.colors[V.visual_plt_layer_metal1] = I.get_visual_plt_color(item, part, I.item_color_metal1);
+    row.colors[V.visual_plt_layer_metal2] = I.get_visual_plt_color(item, part, I.item_color_metal2);
+    row.colors[V.visual_plt_layer_cloth1] = I.get_visual_plt_color(item, part, I.item_color_cloth1);
+    row.colors[V.visual_plt_layer_cloth2] = I.get_visual_plt_color(item, part, I.item_color_cloth2);
+    row.colors[V.visual_plt_layer_leather1] = I.get_visual_plt_color(item, part, I.item_color_leather1);
+    row.colors[V.visual_plt_layer_leather2] = I.get_visual_plt_color(item, part, I.item_color_leather2);
+    for (var j = 0; j < 10; j += 1) {
+        if (row.colors[j] < 0 || row.colors[j] > 255) { panic(f"Item preview part {part}: palette channel {j} outside [0,255]"); }
+    }
+    return row;
+}
+
+fn setups(objects: array!(object), arguments: array!(array!(int)), parents: array!(object), container_roots: array!(object)): array!(array!(Setup)) {
+    var selected = _selections(objects, arguments, parents, container_roots);
+    var sources: array!(Creature) = {};
+    var genders: array!(int) = {};
+    for (var selection in selected) {
+        if (selection.mannequin) {
+            A.push(sources, selection.source);
+            A.push(genders, selection.gender);
+        }
+    }
+    var bodies = C.item_preview_bodies(sources, genders);
+    var appearances: array!(int) = {};
+    var variants: array!(int) = {};
+    for (var body in bodies) {
+        A.push(appearances, body.appearance);
+        A.push(variants, body.gender);
+    }
+    var rigs = Display.creature_models(appearances, variants);
+    var rig_index = 0;
+    var result: array!(array!(Setup)) = {};
+    for (var i = 0; i < A.len(selected); i += 1) {
+        var selection = selected[i];
+        var row = Setup {appearance = -1, wing_tail_scale = 1.0, helmet_scale = 1.0, hand_item_scale = 1.0};
+        if (selection.mannequin) {
+            var body = bodies[rig_index];
+            var rig = rigs[rig_index];
+            rig_index += 1;
+            if (rig.error != "" || !rig.humanoid || A.len(rig.models) == 0 || A.len(rig.models) > 3
+                || rig.wing_tail_scale < 0.0 || rig.helmet_scale < 0.0 || rig.hand_item_scale < 0.0) {
+                panic(f"Item preview setup {i}: invalid mannequin rig: {rig.error}");
+            }
+            row.mannequin = true;
+            row.appearance = body.appearance;
+            row.body_variant = body.gender;
+            row.palette_mask = V.visual_plt_mask_creature;
+            if (I.get_baseitem_type(selection.item) == Const.base_item_armor) {
+                var material = _material_colors(Model {}, selection.item, -1);
+                row.palette_mask = Bit.or(row.palette_mask, material.palette_mask);
+                row.colors = material.colors;
+            }
+            row.colors[V.visual_plt_layer_skin] = body.colors[Body.color_skin];
+            row.colors[V.visual_plt_layer_hair] = body.colors[Body.color_hair];
+            row.colors[V.visual_plt_layer_tattoo1] = body.colors[Body.color_tattoo1];
+            row.colors[V.visual_plt_layer_tattoo2] = body.colors[Body.color_tattoo2];
+            for (var j = 0; j < A.len(rig.models); j += 1) { row.roots[j] = T.resref(rig.models[j]); }
+            row.wing_tail_scale = rig.wing_tail_scale;
+            row.helmet_scale = rig.helmet_scale;
+            row.hand_item_scale = rig.hand_item_scale;
+            row.humanoid = rig.humanoid;
+            row.hand_item_visible = rig.hand_item_visible;
+        }
+        var rows: array!(Setup) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn models(objects: array!(object), arguments: array!(array!(int)), parents: array!(object), container_roots: array!(object)): array!(array!(Model)) {
+    var selected = _selections(objects, arguments, parents, container_roots);
+    var armors: array!(Item) = {};
+    var sources: array!(Creature) = {};
+    var genders: array!(int) = {};
+    var armor_indices: array!(int) = {};
+    var items: array!(Item) = {};
+    var item_indices: array!(int) = {};
+    var result: array!(array!(Model)) = {};
+    for (var i = 0; i < A.len(selected); i += 1) {
+        var empty: array!(Model) = {};
+        A.push(result, empty);
+        var selection = selected[i];
+        if (selection.mannequin) {
+            A.push(armors, selection.item);
+            A.push(sources, selection.source);
+            A.push(genders, selection.gender);
+            A.push(armor_indices, i);
+        } else {
+            A.push(items, selection.item);
+            A.push(item_indices, i);
+        }
+    }
+    var ordinary = I.standalone_visual_rows(items);
+    for (var i = 0; i < A.len(ordinary); i += 1) {
+        var rows: array!(Model) = {};
+        for (var value in ordinary[i]) {
+            var row = Model {model = value.model, plt_texture = value.plt_texture, attach_to = value.attach_to,
+                attach_from = value.attach_from, kind = value.kind, slot = value.slot, part = value.part,
+                source_part = value.source_part, model_part = value.model_part, flags = value.flags};
+            A.push(rows, _material_colors(row, items[i], row.part));
+        }
+        var index = item_indices[i];
+        result[index] = rows;
+    }
+    var bodies = C.item_preview_bodies(sources, genders);
+    var mannequins = C.item_preview_body_models(bodies, armors);
+    for (var i = 0; i < A.len(mannequins); i += 1) {
+        var rows: array!(Model) = {};
+        for (var value in mannequins[i]) {
+            var row = Model {model = value.model, plt_texture = value.plt_texture, attach_to = value.attach_to,
+                attach_from = value.attach_from, kind = value.kind, slot = value.slot, part = value.part,
+                source_part = value.source_part, model_part = value.model_part, flags = value.flags};
+            if (row.kind == V.visual_model_kind_creature_model_part && row.slot == Const.equip_index_chest as int && row.part >= 0) {
+                row = _material_colors(row, armors[i], row.part);
+            }
+            A.push(rows, row);
+        }
+        var index = armor_indices[i];
+        result[index] = rows;
+    }
+    return result;
+}

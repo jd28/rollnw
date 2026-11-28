@@ -12,6 +12,7 @@ add_library(nw STATIC
     formats/Palette.cpp
     formats/Plt.cpp
     formats/StaticTwoDA.cpp
+    formats/Tileset.cpp
     formats/Txi.cpp
     formats/TwoDA.cpp
 
@@ -45,8 +46,10 @@ add_library(nw STATIC
     # Objects
     objects/equipment_changes.cpp
     objects/Area.cpp
+    objects/AreaMembership.cpp
     objects/AreaTransforms.cpp
     objects/Creature.cpp
+    objects/CreatureClasses.cpp
     objects/Door.cpp
     objects/Encounter.cpp
     objects/Item.cpp
@@ -54,7 +57,18 @@ add_library(nw STATIC
     objects/ObjectBase.cpp
     objects/ObjectComponentSystem.cpp
     objects/ObjectHandle.cpp
+    objects/ObjectInspection.cpp
+    objects/ObjectList.cpp
     objects/ObjectManager.cpp
+    objects/ObjectAbilityEdits.cpp
+    objects/ObjectGeometryEdits.cpp
+    objects/InventoryPlacements.cpp
+    objects/AreaTileFields.cpp
+    objects/ObjectSpatialEdits.cpp
+    objects/ObjectItemVisualEdits.cpp
+    objects/ObjectItemPropertyEdits.cpp
+    objects/ObjectText.cpp
+    objects/ScalarVariables.cpp
     objects/Placeable.cpp
     objects/Player.cpp
     objects/Sound.cpp
@@ -68,8 +82,15 @@ add_library(nw STATIC
     objects/Location.cpp
 
     profiles/nwn1/animation.cpp
+    profiles/nwn1/area_door_hooks.cpp
+    profiles/nwn1/area_duplication.cpp
+    profiles/nwn1/area_regions.cpp
+    profiles/nwn1/area_tile_validation.cpp
+    profiles/nwn1/terrain_native.cpp
+    profiles/nwn1/area_gff_ownership.cpp
     profiles/nwn1/body_part_catalog.cpp
     profiles/nwn1/creature_ability_loadout.cpp
+    profiles/nwn1/spellbook_migration.cpp
     profiles/nwn1/equipment_gff.cpp
     profiles/nwn1/gff_propset_component_json.cpp
     profiles/nwn1/geometry_component_gff.cpp
@@ -133,6 +154,7 @@ add_library(nw STATIC
     smalls/Context.cpp
     smalls/ObjectValueComponent.cpp
     smalls/data_spec.cpp
+    smalls/data_sources.cpp
     smalls/data_transform.cpp
     smalls/Diagnostic.cpp
     smalls/GarbageCollector.cpp
@@ -140,6 +162,7 @@ add_library(nw STATIC
     smalls/NameResolver.cpp
     smalls/native/core_array.cpp
     smalls/native/core_area.cpp
+    smalls/native/core_replication.cpp
     smalls/native/core_creature.cpp
     smalls/native/core_door.cpp
     smalls/native/core_combat.cpp
@@ -154,10 +177,19 @@ add_library(nw STATIC
     smalls/native/core_string.cpp
     smalls/native/core_test.cpp
     smalls/native/core_types.cpp
+    smalls/native/core_text_values.cpp
     smalls/native/core_visual.cpp
     smalls/Parser.cpp
     smalls/PropsetPool.cpp
+    smalls/propset_edits.cpp
     smalls/propset_json.cpp
+    smalls/propset_snapshot.cpp
+    smalls/propset_records.cpp
+    smalls/record_snapshot.cpp
+    smalls/profile_displays.cpp
+    smalls/profile_archives.cpp
+    smalls/profile_preparation.cpp
+    smalls/script_sources.cpp
     smalls/runtime.cpp
     smalls/ScriptHeap.cpp
     smalls/Smalls.cpp
@@ -170,6 +202,7 @@ add_library(nw STATIC
     util/base64.cpp
     util/ByteArray.cpp
     util/compression.cpp
+    util/content_receipt.cpp
     util/error_context.cpp
     util/game_install.cpp
     util/HandlePool.cpp
@@ -260,3 +293,4 @@ enable_sanitizers(nw)
 
 add_subdirectory(nav)
 add_subdirectory(gameplay)
+add_subdirectory(server)

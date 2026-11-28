@@ -53,6 +53,7 @@ struct ItemEditorDataModel::Impl {
         std::string label;
         std::string palette;
         std::string rect;
+        std::string tooltip;
         bool inherited = false;
         bool active = false;
     };
@@ -101,6 +102,7 @@ struct ItemEditorDataModel::Impl {
             .label = input.label,
             .palette = std::string{item_editor_palette_asset(input.palette)},
             .rect = swatch_rect(input.value),
+            .tooltip = "Color " + std::to_string(input.value) + (input.inherited ? " (inherited)" : ""),
             .inherited = input.inherited,
             .active = active,
         };
@@ -256,10 +258,28 @@ struct ItemEditorDataModel::Impl {
         }
     }
 
+    ItemEditorAppearanceInput external_input(ItemEditorAppearanceMode next_mode) const
+    {
+        return {.object = external_object, .parts = external_parts, .colors = external_colors, .mode = next_mode, .color_part = external_color_part, .color_channel = external_color_channel};
+    }
+
+    void show_external_colors(int32_t part, int32_t channel)
+    {
+        const auto found = std::ranges::find_if(external_colors, [&](const auto& row) {
+            return row.part == part && row.color == channel && valid_color_row(row);
+        });
+        if (found == external_colors.end()) { return; }
+        external_color_part = part;
+        external_color_channel = channel;
+        refresh(external_input(ItemEditorAppearanceMode::color));
+        pending_focus = "item_color_selector_close";
+    }
+
     void dispatch_command(std::string_view command,
         std::span<const int32_t> arguments,
         std::string_view focus)
     {
+        if (external && read_only) { return; }
         std::string diagnostic;
         if (!dispatch || !dispatch(command, arguments, diagnostic)) {
             set_error(diagnostic.empty()
@@ -289,8 +309,11 @@ struct ItemEditorDataModel::Impl {
     {
         std::array<int32_t, 0> arguments{};
         if (read_arguments(input, arguments)) {
-            dispatch_command(
-                "toolset.item.appearance.close", arguments, {});
+            if (external && read_only) {
+                refresh(external_input(ItemEditorAppearanceMode::main));
+            } else {
+                dispatch_command("toolset.item.appearance.close", arguments, {});
+            }
         }
     }
 
@@ -319,8 +342,11 @@ struct ItemEditorDataModel::Impl {
     {
         std::array<int32_t, 2> arguments{};
         if (read_arguments(input, arguments)) {
-            dispatch_command("toolset.item.appearance.open_color", arguments,
-                "item_color_selector_close");
+            if (external && read_only) {
+                show_external_colors(arguments[0], arguments[1]);
+            } else {
+                dispatch_command("toolset.item.appearance.open_color", arguments, "item_color_selector_close");
+            }
         }
     }
 
@@ -329,8 +355,11 @@ struct ItemEditorDataModel::Impl {
     {
         std::array<int32_t, 1> arguments{};
         if (read_arguments(input, arguments)) {
-            dispatch_command("toolset.item.appearance.select_color", arguments,
-                "item_color_selector_close");
+            if (external && read_only) {
+                show_external_colors(external_color_part, arguments[0]);
+            } else {
+                dispatch_command("toolset.item.appearance.select_color", arguments, "item_color_selector_close");
+            }
         }
     }
 
@@ -363,6 +392,7 @@ struct ItemEditorDataModel::Impl {
             || !color.RegisterMember("label", &ColorRow::label)
             || !color.RegisterMember("palette", &ColorRow::palette)
             || !color.RegisterMember("rect", &ColorRow::rect)
+            || !color.RegisterMember("tooltip", &ColorRow::tooltip)
             || !color.RegisterMember("inherited", &ColorRow::inherited)
             || !color.RegisterMember("active", &ColorRow::active)
             || !constructor.RegisterArray<std::vector<ColorRow>>()) {
@@ -395,6 +425,7 @@ struct ItemEditorDataModel::Impl {
     bool bind(Rml::DataModelConstructor& constructor)
     {
         return constructor.Bind("live", &live)
+            && constructor.Bind("read_only", &read_only)
             && constructor.Bind("mode", &mode)
             && constructor.Bind("has_parts", &has_parts)
             && constructor.Bind("global_color", &global_color)
@@ -443,6 +474,15 @@ struct ItemEditorDataModel::Impl {
     std::string error;
     int32_t mode = static_cast<int32_t>(ItemEditorAppearanceMode::main);
     int32_t global_color = -1;
+    bool external = false;
+    bool read_only = false;
+    ObjectHandle external_object{};
+    uint64_t external_publication = 0;
+    uint64_t external_revision = 0;
+    std::string external_diagnostic;
+    std::vector<ItemEditorPart> external_parts;
+    std::vector<ItemEditorColor> external_colors;
+    int32_t external_color_part = -1, external_color_channel = 0;
     bool live = false;
     bool has_parts = false;
     bool color_valid = false;
@@ -486,8 +526,51 @@ bool ItemEditorDataModel::initialize(
 
 void ItemEditorDataModel::refresh(ItemEditorAppearanceInput input)
 {
-    impl_->refresh(input);
+    if (!impl_->external) { impl_->refresh(input); }
 }
+
+void ItemEditorDataModel::refresh_external(ItemEditorAppearanceInput input, uint64_t publication, std::string_view diagnostic,
+    bool editable, uint64_t revision)
+{
+    if (impl_->external && impl_->external_object == input.object && impl_->external_publication == publication
+        && impl_->external_revision == revision && impl_->external_diagnostic == diagnostic
+        && impl_->read_only == !editable) { return; }
+    impl_->external_parts.assign(input.parts.begin(), input.parts.end());
+    impl_->external_colors.assign(input.colors.begin(), input.colors.end());
+    impl_->external_diagnostic = diagnostic;
+    impl_->external_object = input.object;
+    impl_->external_publication = publication;
+    impl_->external_revision = revision;
+    impl_->external = true;
+    impl_->read_only = !editable;
+    if (editable) {
+        ItemEditorAppearanceInput owned = input;
+        owned.parts = impl_->external_parts;
+        owned.colors = impl_->external_colors;
+        impl_->refresh(owned);
+    } else {
+        impl_->pending_focus.clear();
+        impl_->refresh(impl_->external_input(ItemEditorAppearanceMode::main));
+    }
+    impl_->set_error(impl_->external_diagnostic);
+}
+
+void ItemEditorDataModel::release_external()
+{
+    if (!impl_->external) { return; }
+    impl_->external = false;
+    impl_->read_only = false;
+    impl_->external_object = ObjectHandle{};
+    impl_->external_publication = 0;
+    impl_->external_revision = 0;
+    impl_->external_parts.clear();
+    impl_->external_colors.clear();
+    impl_->external_diagnostic.clear();
+    impl_->pending_focus.clear();
+    impl_->refresh({});
+}
+
+bool ItemEditorDataModel::external() const noexcept { return impl_->external; }
 
 void ItemEditorDataModel::request_model_focus()
 {
@@ -515,6 +598,7 @@ bool ItemEditorDataModel::apply_pending_focus(
 
 void ItemEditorDataModel::shutdown()
 {
+    release_external();
     if (impl_->context && !impl_->context_name.empty()
         && Rml::GetContext(impl_->context_name) == impl_->context) {
         impl_->context->RemoveDataModel(data_model_name);

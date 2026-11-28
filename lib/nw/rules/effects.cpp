@@ -387,6 +387,11 @@ size_t EffectArray::size() const noexcept
     return effects_.size();
 }
 
+size_t EffectArray::capacity() const noexcept
+{
+    return effects_.capacity();
+}
+
 // == EffectSystem ============================================================
 // ============================================================================
 

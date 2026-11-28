@@ -3,6 +3,7 @@
 #include "string.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace nw {
 
@@ -44,6 +45,19 @@ std::string get_error_context()
 
     std::reverse(result.begin(), result.end());
     return string::join(result, "\n");
+}
+
+std::string error_with_context(std::string_view message)
+{
+    if (!error_context_stack) { return std::string{message}; }
+    const auto context = get_error_context();
+    if (message.find(context) != message.npos) { return std::string{message}; }
+    return fmt::format("{}\n{}", message, context);
+}
+
+void require_with_context(bool condition, std::string_view message)
+{
+    if (!condition) { throw std::runtime_error(error_with_context(message)); }
 }
 
 } // namespace nw

@@ -800,6 +800,7 @@ fn initialize_blueprint(item_obj: Item, base_item: int): bool {
 
     var stats = get_propset!(ItemStats)(item_obj);
     stats.base_item = base_item;
+    stats.stack_size = 1;
     if (!sync_native_layout(item_obj)) {
         return false;
     }
@@ -1475,6 +1476,20 @@ fn _item_editor_general_row(
     };
 }
 
+fn baseitem_display_names(types: array!(int)): array!(string) {
+    var result: array!(string) = {};
+    Array.reserve(result, Array.len(types));
+    for (var value in types) {
+        var name = f"Base Item {value}";
+        var base_item_type = base.BaseItemType(value);
+        if (BaseItems.exists(base_item_type)) {
+            name = _localized_item_editor_name(BaseItems.get_info(base_item_type).name, name);
+        }
+        Array.push(result, name);
+    }
+    return result;
+}
+
 fn get_item_editor_general_rows(item_obj: Item): array!(ItemEditorGeneralRow) {
     var rows: array!(ItemEditorGeneralRow) = {};
     if (!O.is_valid(item_obj as object)) {
@@ -1484,13 +1499,7 @@ fn get_item_editor_general_rows(item_obj: Item): array!(ItemEditorGeneralRow) {
     var base_object = item_obj as object;
     var descriptor = get_propset!(ItemDescriptor)(item_obj);
     var stats = get_propset!(ItemStats)(item_obj);
-    var baseitem_name = f"Base Item {stats.base_item}";
-    var base_item_type = base.BaseItemType(stats.base_item);
-    if (BaseItems.exists(base_item_type)) {
-        var info = BaseItems.get_info(base_item_type);
-        baseitem_name = _localized_item_editor_name(
-            info.name, baseitem_name);
-    }
+    var baseitem_names = baseitem_display_names({stats.base_item});
 
     Array.reserve(rows, 9);
     Array.push(rows, _item_editor_general_row(
@@ -1500,7 +1509,7 @@ fn get_item_editor_general_rows(item_obj: Item): array!(ItemEditorGeneralRow) {
     Array.push(rows, _item_editor_general_row(
         "Identity", "Resref", T.resref_to_string(O.get_resref(base_object))));
     Array.push(rows, _item_editor_general_row(
-        "Basic", "Base Item Type", baseitem_name));
+        "Basic", "Base Item Type", baseitem_names[0]));
     Array.push(rows, _item_editor_general_row(
         "Basic", "Additional Cost", f"{stats.cost_additional}"));
     Array.push(rows, _item_editor_general_row(
@@ -1524,16 +1533,22 @@ fn item_editor_has_inventory(item_obj: Item): bool {
         && BaseItems.get_info(base_item_type).is_container;
 }
 
-fn get_inventory_editor_rows(items: array!(Item)): array!(ItemEditorInventoryRow) {
+// -1 preserves the local editor's legacy name lookup. A collection inspection
+// supplies its requested language and uses the same authored-text fallback as Details.
+fn get_inventory_display_rows_for_languages(items: array!(Item), languages: array!(int)): array!(ItemEditorInventoryRow) {
     var rows: array!(ItemEditorInventoryRow) = {};
+    if (Array.len(items) != Array.len(languages)) { return rows; }
     Array.reserve(rows, Array.len(items));
-    for (var item_obj in items) {
+    for (var i = 0; i < Array.len(items); i += 1) {
+        var item_obj = items[i];
+        var language = languages[i];
         if (!O.is_valid(item_obj as object)) {
             continue;
         }
         var stats = get_propset!(ItemStats)(item_obj);
         var resref = T.resref_to_string(O.get_resref(item_obj as object));
-        var name = O.get_name(item_obj as object);
+        var name = language < 0 ? O.get_name(item_obj as object)
+            : O.get_authored_name(item_obj as object, language);
         if (name == "") {
             name = O.get_tag(item_obj as object);
         }
@@ -1549,6 +1564,18 @@ fn get_inventory_editor_rows(items: array!(Item)): array!(ItemEditorInventoryRow
         Array.push(rows, row);
     }
     return rows;
+}
+
+fn get_inventory_display_rows(items: array!(Item), language: int): array!(ItemEditorInventoryRow) {
+    var languages: array!(int) = {};
+    Array.reserve(languages, Array.len(items));
+    for (var i = 0; i < Array.len(items); i += 1) { Array.push(languages, language); }
+    return get_inventory_display_rows_for_languages(items, languages);
+}
+
+// Keep the one-argument native UI call contract as well as script callers.
+fn get_inventory_editor_rows(items: array!(Item)): array!(ItemEditorInventoryRow) {
+    return get_inventory_display_rows(items, -1);
 }
 
 fn _item_property_option_label(prop_type: int, field: int, value: int): string {
@@ -1582,6 +1609,43 @@ fn _valid_item_property_option(prop_type: int, field: int, value: int): bool {
     }
     return value >= 0 && value < count
         && base.ip_option_name(prop_type, field, value) >= 0;
+}
+
+fn valid_item_property_option(prop_type: int, field: int, value: int): bool {
+    return _valid_item_property_option(prop_type, field, value);
+}
+
+fn valid_new_item_property(item_obj: Item, prop_type: int, subtype: int, cost_table: int,
+    cost_value: int, param_table: int, param_value: int, tag: string): bool {
+    return tag == "" && prop_type >= 0 && prop_type < base.ip_definition_count()
+        && _item_property_type_allowed(item_obj, prop_type)
+        && subtypes_and_tables_valid(prop_type, subtype, cost_table, cost_value, param_table, param_value);
+}
+
+fn subtypes_and_tables_valid(prop_type: int, subtype: int, cost_table: int,
+    cost_value: int, param_table: int, param_value: int): bool {
+    return subtype >= 0 && subtype <= item_property_value_invalid
+        && cost_table >= 0 && cost_table <= 255
+        && cost_value >= 0 && cost_value <= item_property_value_invalid
+        && param_table >= 0 && param_table <= 255
+        && param_value >= 0 && param_value <= 255
+        && cost_table == base.ip_definition_table(prop_type, item_property_field_cost)
+        && param_table == base.ip_definition_table(prop_type, item_property_field_param)
+        && _valid_item_property_option(prop_type, item_property_field_subtype, subtype)
+        && _valid_item_property_option(prop_type, item_property_field_param, param_value)
+        && _valid_item_property_option(prop_type, item_property_field_cost, cost_value);
+}
+
+fn default_item_property(item_obj: Item, prop_type: int): base.ItemProperty {
+    return {
+        prop_type = prop_type,
+        subtype = _first_item_property_option(prop_type, item_property_field_subtype),
+        cost_table = base.ip_definition_table(prop_type, item_property_field_cost),
+        cost_value = _first_item_property_option(prop_type, item_property_field_cost),
+        param_table = base.ip_definition_table(prop_type, item_property_field_param),
+        param_value = _first_item_property_option(prop_type, item_property_field_param),
+        tag = "",
+    };
 }
 
 fn _item_property_type_allowed(item_obj: Item, prop_type: int): bool {
@@ -1638,12 +1702,8 @@ fn _item_property_value_display(prop_type: int, field: int, value: int): string 
     return _item_property_option_label(prop_type, field, value);
 }
 
-fn get_applied_item_property_rows(item_obj: Item): array!(ItemEditorPropertyRow) {
+fn project_applied_item_property_rows(properties: array!(base.ItemProperty), first: int): array!(ItemEditorPropertyRow) {
     var rows: array!(ItemEditorPropertyRow) = {};
-    if (item_obj == O.invalid) {
-        return rows;
-    }
-    var properties = base.item_properties(item_obj);
     Array.reserve(rows, Array.len(properties));
     for (var index = 0; index < Array.len(properties); index += 1) {
         var ip = properties[index];
@@ -1655,7 +1715,7 @@ fn get_applied_item_property_rows(item_obj: Item): array!(ItemEditorPropertyRow)
             label = f"Unknown item property ({ip.prop_type})";
         }
         var row: ItemEditorPropertyRow = {
-            index = index,
+            index = first + index,
             prop_type = ip.prop_type,
             tag = ip.tag,
             label = label,
@@ -1677,6 +1737,12 @@ fn get_applied_item_property_rows(item_obj: Item): array!(ItemEditorPropertyRow)
         Array.push(rows, row);
     }
     return rows;
+}
+
+// Preserve the native UI's one-argument complete-list contract and tags.
+fn get_applied_item_property_rows(item_obj: Item): array!(ItemEditorPropertyRow) {
+    if (item_obj == O.invalid) { return {}; }
+    return project_applied_item_property_rows(base.item_properties(item_obj), 0);
 }
 
 // One editor refresh copies one complete profile-policy batch. The native
@@ -2211,7 +2277,7 @@ fn _visual_socket_for_slot(slot: base.EquipIndex): T.ResRef {
     return _empty_resref();
 }
 
-fn _item_plt_color(item: Item, part: int, color: int): int {
+fn get_visual_plt_color(item: Item, part: int, color: int): int {
     var result = get_visual_model_color(item, color);
     if (valid_visual_part_index(part)) {
         var part_color = get_visual_part_color(item, part, color);
@@ -2235,12 +2301,12 @@ fn set_visual_plt_colors_for_row(obj: object, item: Item, slot: int, kind: int, 
         Visual.visual_plt_mask_material,
         0,
         0,
-        _item_plt_color(item, part, item_color_metal1),
-        _item_plt_color(item, part, item_color_metal2),
-        _item_plt_color(item, part, item_color_cloth1),
-        _item_plt_color(item, part, item_color_cloth2),
-        _item_plt_color(item, part, item_color_leather1),
-        _item_plt_color(item, part, item_color_leather2),
+        get_visual_plt_color(item, part, item_color_metal1),
+        get_visual_plt_color(item, part, item_color_metal2),
+        get_visual_plt_color(item, part, item_color_cloth1),
+        get_visual_plt_color(item, part, item_color_cloth2),
+        get_visual_plt_color(item, part, item_color_leather1),
+        get_visual_plt_color(item, part, item_color_leather2),
         0,
         0);
 }
@@ -2293,6 +2359,29 @@ fn get_ground_rotation(item: Item): int {
     var base_item_type = base.BaseItemType(stats.base_item);
     if (!BaseItems.exists(base_item_type)) { return -1; }
     return BaseItems.get_info(base_item_type).rotate_on_ground;
+}
+
+// Same model/default resolution as native standalone visuals, without applying
+// rows, refreshing icons or changing the live Item's visual component.
+fn standalone_visual_rows(items: array!(Item)): array!(array!(VisualModelRow)) {
+    if (Array.len(items) > 16) { panic("Standalone Item visual batch exceeds 16"); }
+    var result: array!(array!(VisualModelRow)) = {};
+    for (var i = 0; i < Array.len(items); i += 1) {
+        var item = items[i];
+        var visual = resolve_visual(item);
+        if (!visual.baseitem_valid) { panic(f"Standalone Item visual {i}: invalid base item"); }
+        var rows: array!(VisualModelRow) = {};
+        for (var j = 0; j < visual.attachment_count; j += 1) {
+            var row = resolve_visual_row(item, j);
+            if (row.kind == Visual.visual_model_kind_item_model) { Array.push(rows, row); }
+        }
+        if (Array.len(rows) == 0 && T.resref_to_string(visual.default_model) != "") {
+            Array.push(rows, _model_visual_row(visual.default_model, item_model_part_model1,
+                base.EquipIndex(equip_index_invalid), _empty_resref()));
+        }
+        Array.push(result, rows);
+    }
+    return result;
 }
 
 fn update_standalone_visual(item: Item, use_default_fallback: bool): bool {
@@ -2540,12 +2629,12 @@ fn _publish_icon_row(item: Item, part: int, variant: int, female: bool): bool {
     var leather1 = 0;
     var leather2 = 0;
     if (icon.is_plt) {
-        metal1 = _item_plt_color(item, part, item_color_metal1);
-        metal2 = _item_plt_color(item, part, item_color_metal2);
-        cloth1 = _item_plt_color(item, part, item_color_cloth1);
-        cloth2 = _item_plt_color(item, part, item_color_cloth2);
-        leather1 = _item_plt_color(item, part, item_color_leather1);
-        leather2 = _item_plt_color(item, part, item_color_leather2);
+        metal1 = get_visual_plt_color(item, part, item_color_metal1);
+        metal2 = get_visual_plt_color(item, part, item_color_metal2);
+        cloth1 = get_visual_plt_color(item, part, item_color_cloth1);
+        cloth2 = get_visual_plt_color(item, part, item_color_cloth2);
+        leather1 = get_visual_plt_color(item, part, item_color_leather1);
+        leather2 = get_visual_plt_color(item, part, item_color_leather2);
     }
     return Visual.add_item_icon_layer(
         item,

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,9 @@ struct GffStruct {
     /// Get struct id.
     uint32_t id() const { return valid() ? entry_->type : 0; }
 
+    /// Index in the owning Gff's struct table, or UINT32_MAX when invalid.
+    uint32_t index() const noexcept;
+
     /// Gets a value from a field in the struct
     template <typename T>
     std::optional<T> get(StringView label, bool warn_missing = true) const;
@@ -120,6 +124,9 @@ struct Gff {
 
     /// Parse error message when ``valid()`` is false.
     const std::string& error() const noexcept { return error_; }
+
+    /// Validated field-data section, borrowed until this Gff is destroyed.
+    std::span<const uint8_t> field_data() const noexcept;
 
     /// Get the Gff Version
     StringView version() const { return valid() && head_ ? StringView{head_->version, 4} : StringView{}; }

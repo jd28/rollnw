@@ -35,7 +35,7 @@ protected:
     {
         project = fs::absolute(fs::path{"tmp/blueprint_jobs"} / testing::UnitTest::GetInstance()->current_test_info()->name());
         fs::remove_all(project);
-        const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project, {ProjectImportFormat::json});
+        const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project);
         ASSERT_TRUE(imported.ok) << imported.message;
         ASSERT_NE(kernel::load_module(project, false, kernel::module_load_options_for_project(project)), nullptr);
         source = Resource{std::string_view{"job_item"}, ResourceType::uti};

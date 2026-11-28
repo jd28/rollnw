@@ -182,7 +182,7 @@ struct ObjectManager : public kernel::Service {
     Module* make_module();
 
     /// Run instantiate callback
-    void run_instantiate_callback(ObjectBase* obj);
+    bool run_instantiate_callback(ObjectBase* obj);
 
     /// Set destroy callback — called just before an object is freed
     void set_destroy_callback(void (*callback)(ObjectBase*));
@@ -397,45 +397,59 @@ template <typename T>
 T* ObjectManager::load_instance(const GffStruct& archive)
 {
     auto ob = make<T>();
-    if (ob && deserialize(ob, archive, SerializationProfile::instance) && ob->instantiate()) {
-        if (auto tag = ob->tag) {
-            object_tag_map_.insert({tag, ob->handle()});
+    try {
+        if (ob && deserialize(ob, archive, SerializationProfile::instance) && ob->instantiate()) {
+            if (auto tag = ob->tag) {
+                object_tag_map_.insert({tag, ob->handle()});
+            }
+            return ob;
         }
-        return ob;
+        LOG_F(WARNING, "Something dreadfully wrong.");
+        if (ob) { destroy(ob->handle()); }
+        return nullptr;
+    } catch (...) {
+        // Failed instantiation may already own inventory/equipment descendants.
+        // Release the whole object before propagating to the area loader.
+        if (ob) { destroy(ob->handle()); }
+        throw;
     }
-    LOG_F(WARNING, "Something dreadfully wrong.");
-    if (ob) { destroy(ob->handle()); }
-    return nullptr;
 }
 
 template <typename T>
 T* ObjectManager::load_instance(const nlohmann::json& archive)
 {
     auto ob = make<T>();
-    bool good = false;
-    if (ob) {
-        if (archive.contains("$type")) {
-            LOG_F(ERROR, "legacy '$type' object JSON is not supported for embedded instances");
-        } else {
-            auto result = object_from_component_propset_json(
-                ob, archive, &kernel::runtime(), SerializationProfile::instance);
-            good = result && ob->instantiate();
-            if (!result) {
-                LOG_F(ERROR, "component/propset JSON load failed for object type {}: {}",
-                    int(result.object_type), result.error);
+    try {
+        bool good = false;
+        if (ob) {
+            if (archive.contains("$type")) {
+                LOG_F(ERROR, "legacy '$type' object JSON is not supported for embedded instances");
+            } else {
+                auto result = object_from_component_propset_json(
+                    ob, archive, &kernel::runtime(), SerializationProfile::instance);
+                good = result && ob->instantiate();
+                if (!result) {
+                    LOG_F(ERROR, "component/propset JSON load failed for object type {}: {}",
+                        int(result.object_type), result.error);
+                }
             }
         }
-    }
 
-    if (good) {
-        if (auto tag = ob->tag) {
-            object_tag_map_.insert({tag, ob->handle()});
+        if (good) {
+            if (auto tag = ob->tag) {
+                object_tag_map_.insert({tag, ob->handle()});
+            }
+            return ob;
         }
-        return ob;
+        LOG_F(WARNING, "Something dreadfully wrong.");
+        if (ob) { destroy(ob->handle()); }
+        return nullptr;
+    } catch (...) {
+        // Failed instantiation may already own inventory/equipment descendants.
+        // Release the whole object before propagating to the area loader.
+        if (ob) { destroy(ob->handle()); }
+        throw;
     }
-    LOG_F(WARNING, "Something dreadfully wrong.");
-    if (ob) { destroy(ob->handle()); }
-    return nullptr;
 }
 
 } // namespace nw

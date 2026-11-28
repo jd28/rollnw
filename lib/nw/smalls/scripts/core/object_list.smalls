@@ -1,0 +1,21 @@
+// In-process selected-profile collection projection v1. No UI callbacks,
+// native pointers, edit targets or profile field identifiers cross this boundary.
+const store_inventory = 1;
+const encounter_spawns = 2;
+const sound_resources = 3;
+const item_properties = 4;
+// Store rows carry Item identity. Value rows carry core.object.invalid and are
+// identified by first+row index at the caller's exact source sequence.
+type Row {
+    member: object;
+    cell0: string;
+    cell1: string;
+    cell2: string;
+    cell3: string;
+    // Item-property presentation availability only; zero for other surfaces.
+    enabled_mask: int;
+};
+type Page {
+    total: int;
+    rows: array!(Row);
+};

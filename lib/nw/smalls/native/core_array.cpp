@@ -391,10 +391,9 @@ void register_core_array(Runtime& rt)
         .name = "core.array.sort",
         .wrapper = +[](Runtime* runtime, const Value* args, uint8_t argc) -> Value {
             if (!runtime || argc != 2) { return Value{}; }
-            if (args[0].storage != ValueStorage::heap || args[0].data.hptr.value == 0) { return Value{}; }
             if (args[1].storage != ValueStorage::heap || args[1].data.hptr.value == 0) { return Value{}; }
 
-            IArray* arr = runtime->get_array_typed(args[0].data.hptr);
+            IArray* arr = runtime->resolve_array(args[0]);
             if (!arr) { return Value{}; }
             TypeID elem_type = arr->element_type();
 
@@ -412,7 +411,11 @@ void register_core_array(Runtime& rt)
             call_args.reserve(2);
 
             SortContext ctx{arr, runtime, &closure, &call_args};
-            introsort(ctx, arr->size());
+            const auto count = arr->size();
+            introsort(ctx, count);
+            // A failing comparator may leave partial writes; publish their dirtiness
+            // too. Zero/one-element sorts perform no writes.
+            if (count > 1) { runtime->mark_array_mutation(args[0]); }
             if (ctx.failed) { return Value{}; }
 
             return Value(runtime->void_type());

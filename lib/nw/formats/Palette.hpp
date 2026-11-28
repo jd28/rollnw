@@ -54,7 +54,7 @@ struct PaletteTreeNode {
     // and Raise/Lower
     Resref resref;
 
-    // Only if restype == ResourceType::utc
+    // Optional blueprint metadata; custom palettes may not declare a resource type.
     float cr = 0.0;
     String faction;
 

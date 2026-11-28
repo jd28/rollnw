@@ -253,6 +253,7 @@ Script::Script(const std::filesystem::path& filename, Context* ctx)
     : ctx_{ctx}
     , data_{ResourceData::from_file(filename)}
     , text_{data_.bytes.string_view()}
+    , source_receipt_{content_receipt(text_)}
     , ast_(ctx_)
 {
     CHECK_F(!!ctx_, "[script] invalid script context");
@@ -266,6 +267,7 @@ Script::Script(StringView name, StringView script, Context* ctx)
     // Own the source text so Script lifetime is independent of the caller's buffer.
     data_.bytes = ByteArray{reinterpret_cast<const uint8_t*>(script.data()), script.size()};
     text_ = data_.bytes.string_view();
+    source_receipt_ = content_receipt(text_);
     CHECK_F(!!ctx_, "[script] invalid script context");
     CHECK_F(!name.empty(), "[script] script name cannot be empty");
 
@@ -282,6 +284,7 @@ Script::Script(ResourceData data, Context* ctx)
     : ctx_{ctx}
     , data_{std::move(data)}
     , text_{data_.bytes.string_view()}
+    , source_receipt_{content_receipt(text_)}
     , ast_(ctx_)
 {
     CHECK_F(!!ctx_, "[script] invalid script context");
@@ -685,7 +688,7 @@ Symbol Script::export_to_symbol(StringView name, const Export& exp) const
     return result;
 }
 
-Vector<String> Script::dependencies() const
+const Vector<String>& Script::dependencies() const noexcept
 {
     return dependency_paths_;
 }

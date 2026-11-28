@@ -1,0 +1,39 @@
+from core.types import { ResRef };
+
+// Owned producer results. These fields describe consumer needs, not a profile
+// propset. A missing marker has an explicit diagnostic and uses marker fallback.
+[[value_type]]
+type MarkerDisplay {
+    model: ResRef;
+    appearance: int;
+    error: string;
+};
+
+[[value_type]]
+type SoundDisplay {
+    distance_min: float;
+    distance_max: float;
+    elevation: float;
+    positional: bool;
+    random_position: bool;
+    valid: bool;
+};
+
+// Local assembly recipe from the selected profile. No live object is required.
+[[value_type]]
+type CreatureModelDisplay {
+    models: array!(string);
+    error: string;
+    wing_tail_scale: float;
+    helmet_scale: float;
+    hand_item_scale: float;
+    humanoid: bool;
+    hand_item_visible: bool;
+};
+
+[[value_type]]
+type ToolsetModelDisplay {
+    model: string;
+    scale: float;
+    render: bool;
+};

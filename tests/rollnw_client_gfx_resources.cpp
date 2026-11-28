@@ -280,6 +280,9 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     ASSERT_NE(ctx, nullptr);
     auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
     ASSERT_NE(module, nullptr);
+    if (nw::kernel::resman().demand({nw::Resref{"tic01_j01_01"}, nw::ResourceType::mdl}).bytes.size() == 0) {
+        GTEST_SKIP() << "DockerDemo desktop tile assets unavailable";
+    }
     auto* area = module->get_area(0);
     ASSERT_NE(area, nullptr);
     auto* source = nw::kernel::objects().load<nw::Item>("nw_wdbqs001");
@@ -822,6 +825,9 @@ TEST(ClientGfxResources, PickupApproachRendersAndPublishesInventory)
     ASSERT_NE(ctx, nullptr);
     auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
     ASSERT_NE(module, nullptr);
+    if (nw::kernel::resman().demand({nw::Resref{"tic01_j01_01"}, nw::ResourceType::mdl}).bytes.size() == 0) {
+        GTEST_SKIP() << "DockerDemo desktop tile assets unavailable";
+    }
     auto* area = module->get_area(0);
     ASSERT_NE(area, nullptr);
     auto* source = nw::kernel::objects().load<nw::Item>("nw_waxbt001");

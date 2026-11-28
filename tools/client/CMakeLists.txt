@@ -1,9 +1,7 @@
 add_library(rollnw_client_core STATIC
     area_creation.cpp
-    area_door_hooks.cpp
     area_tile_interaction.cpp
     area_tile_palette.cpp
-    area_regions.cpp
     area_map.cpp
     area_navigation.cpp
     area_tile_edits.cpp
@@ -19,9 +17,30 @@ add_library(rollnw_client_core STATIC
     command_bus.cpp
     dialog_document.cpp
     dock_layout.cpp
+    browser_session.cpp
+    browser_assets.cpp
+    browser_authoring.cpp
+    browser_record_candidates.cpp
+    browser_tile_edits.cpp
+    browser_views.cpp
+    browser_preview.cpp
+    browser_metadata.cpp
+    browser_catalogues.cpp
+    browser_module_presentation.cpp
+    ${CMAKE_SOURCE_DIR}/tools/ui/object_inspection_details.cpp
+    ${CMAKE_SOURCE_DIR}/tools/ui/object_list_presentation.cpp
+    ${CMAKE_SOURCE_DIR}/tools/ui/creature_class_presentation.cpp
+    ${CMAKE_SOURCE_DIR}/tools/ui/creature_sheet_presentation.cpp
     forward_plus_debug.cpp
     object_document.cpp
     object_edits.cpp
+    object_edits_spatial.cpp
+    object_edits_inventory.cpp
+    object_edits_encounter_sound.cpp
+    object_edits_variables.cpp
+    object_edits_appearance.cpp
+    object_edits_spells.cpp
+    object_edits_item_visuals.cpp
     object_locstring.cpp
     object_workbench.cpp
     pc_input.cpp
@@ -32,8 +51,24 @@ add_library(rollnw_client_core STATIC
     script_commands.cpp
     shell_controller.cpp
     sound_catalog.cpp
+    startup_models.cpp
     terminal.cpp
     workspace.cpp
+    workbench_information.cpp
+    workbench_lists.cpp
+    workbench_catalogues.cpp
+    workbench_spells.cpp
+    workbench_titles.cpp
+    workbench_choices.cpp
+    workbench_text.cpp
+    workbench_appearance.cpp
+    workbench_body_preview.cpp
+    workbench_preview_records.cpp
+    workbench_item_preview.cpp
+    workbench_object_preview.cpp
+    workbench_helper_preview.cpp
+    ${CMAKE_SOURCE_DIR}/tools/ui/creature_feat_presentation.cpp
+    ${CMAKE_SOURCE_DIR}/tools/ui/creature_spell_presentation.cpp
 )
 
 target_include_directories(rollnw_client_core PUBLIC
@@ -41,10 +76,27 @@ target_include_directories(rollnw_client_core PUBLIC
     ${CMAKE_SOURCE_DIR}/lib
 )
 
-target_link_libraries(rollnw_client_core PUBLIC nw nw-nav nw-gameplay)
+target_link_libraries(rollnw_client_core PUBLIC nw nw-nav nw-gameplay nw-server)
+if(TARGET nw-server-gns)
+    target_sources(rollnw_client_core PRIVATE browser_connection.cpp)
+    target_link_libraries(rollnw_client_core PUBLIC nw-server-gns)
+    target_compile_definitions(rollnw_client_core PUBLIC ROLLNW_WITH_SERVER=1)
+endif()
 
 if(UNIX)
     target_link_libraries(rollnw_client_core PUBLIC dl)
+endif()
+
+if(TARGET nw-render-nwn)
+    add_library(rollnw_client_nwn STATIC nwn_preview_assets.cpp nwn_object_assets.cpp nwn_item_assets.cpp nwn_body_assets.cpp nwn_model_assets.cpp nwn_tile_assets.cpp nwn_creature_assets.cpp nwn_area_assets.cpp)
+    target_link_libraries(rollnw_client_nwn PUBLIC rollnw_client_core nw-render-nwn)
+    set_project_warnings(rollnw_client_nwn OWN_SOURCES)
+endif()
+
+if(TARGET rollnw_client_nwn AND TARGET nw-render-viewer)
+    add_library(rollnw_client_scene STATIC nwn_object_scene.cpp nwn_item_scene.cpp nwn_body_scene.cpp nwn_area_scene.cpp browser_area_presentation.cpp browser_area_loading.cpp browser_membership_assets.cpp browser_preview_assets.cpp browser_object_loading.cpp browser_body_preview.cpp viewer_viewport.cpp)
+    target_link_libraries(rollnw_client_scene PUBLIC rollnw_client_nwn nw-render-viewer)
+    set_project_warnings(rollnw_client_scene OWN_SOURCES)
 endif()
 
 if(NOT ROLLNW_BUILD_CLIENT)
@@ -63,11 +115,28 @@ add_executable(rollnw-client
     blueprint_commands.cpp
     blueprint_reference_commands.cpp
     blueprint_update_job.cpp
+    local_server.cpp
     browser_view.cpp
+    browser_sheet.cpp
+    browser_details.cpp
+    browser_home.cpp
+    browser_item_preview.cpp
+    browser_workbench.cpp
+    browser_area_objects.cpp
+    browser_classes.cpp
+    browser_variables.cpp
+    browser_appearance.cpp
+    browser_inventory.cpp
+    browser_icons.cpp
+    browser_lists.cpp
+    browser_feats.cpp
+    browser_spells.cpp
     client_application.cpp
+    client_application_browser.cpp
     client_application_frame.cpp
     client_application_input.cpp
     client_application_editor.cpp
+    client_application_placement.cpp
     client_application_preview.cpp
     client_application_shell.cpp
     client_application_workbench.cpp
@@ -92,12 +161,12 @@ add_executable(rollnw-client
     appearance_view_runtime.cpp
     dialog_view.cpp
     editor_input.cpp
+    browser_commands.cpp
     item_editor.cpp
     item_preview.cpp
     item_editor_data_model.cpp
     loading_view.cpp
     loading_runtime.cpp
-    viewer_viewport.cpp
     workspace_view.cpp
     main.cpp
     object_workbench_view.cpp
@@ -112,6 +181,10 @@ add_executable(rollnw-client
     smalls_view.cpp
     renderer.cpp
     toolset_backend.cpp
+    toolset_backend_editor_commands.cpp
+    toolset_backend_shell_commands.cpp
+    toolset_backend_property_commands.cpp
+    toolset_backend_object_commands.cpp
     ${CMAKE_SOURCE_DIR}/tools/ui/rml_smalls_bridge.cpp
     ${CMAKE_SOURCE_DIR}/tools/ui/rml_smalls_data_model.cpp
     ${CMAKE_SOURCE_DIR}/tools/ui/rml_smalls_expression_binding.cpp
@@ -133,6 +206,12 @@ add_executable(rollnw-client
     ${RMLUI_BACKENDS_DIR}/RmlUi_Platform_SDL.cpp
 )
 
+add_dependencies(rollnw-client rollnw-server)
+if(WIN32)
+    add_custom_command(TARGET rollnw-client POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw-client>)
+endif()
 rollnw_use_tool_version(rollnw-client)
 
 target_include_directories(rollnw-client PRIVATE
@@ -161,6 +240,9 @@ target_sources(rollnw-client PRIVATE
 target_compile_definitions(rollnw-client PRIVATE ROLLNW_CLIENT_USE_NWGFX_BACKEND=1)
 
 target_link_libraries(rollnw-client PRIVATE rollnw_client_core SDL3::SDL3)
+if(TARGET rollnw_client_nwn)
+    target_link_libraries(rollnw-client PRIVATE rollnw_client_nwn)
+endif()
 target_link_libraries(rollnw-client PRIVATE nw-gfx)
 target_link_libraries(rollnw-client PRIVATE
     nw-render
@@ -168,6 +250,7 @@ target_link_libraries(rollnw-client PRIVATE
     nw-render-nwn
     nw-render-ozz
     nw-render-viewer
+    rollnw_client_scene
 )
 
 if(TARGET RmlUi::RmlUi)

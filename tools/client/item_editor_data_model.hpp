@@ -33,6 +33,14 @@ public:
 
     bool initialize(Rml::Context& context, Dispatch dispatch);
     void refresh(ItemEditorAppearanceInput input);
+    // One displayed external root consumes a validated owned Appearance batch.
+    // Only a new identity/publication/revision/diagnostic copies rows. While
+    // installed, native refresh cannot replace it; read-only roots navigate
+    // copied colors locally while editable roots dispatch server commands.
+    void refresh_external(ItemEditorAppearanceInput input, uint64_t publication, std::string_view diagnostic,
+        bool editable = false, uint64_t revision = 0);
+    void release_external();
+    [[nodiscard]] bool external() const noexcept;
     // Queues the retained model field for focus after RML has materialized the
     // refreshed document. No active model field leaves the request unchanged.
     void request_model_focus();

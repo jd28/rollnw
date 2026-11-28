@@ -2395,3 +2395,170 @@ fn test(): int {
     EXPECT_EQ(script.errors(), 0);
     EXPECT_GT(script.warnings(), 0u);
 }
+
+TEST_F(SmallsResolver, EditAnnotationsRetainResolvedMetadata)
+{
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test.edit_metadata", R"(
+        type Switch(bool);
+        [[propset]] type Data {
+            [[edit(-2147483648, 2147483647)]] full: int;
+            [[edit(0, 255)]] abilities: int[6];
+            [[edit]] enabled: bool;
+            [[edit]] weight: float;
+            untouched: int;
+            [[edit(-1, 2147483647)]] sentinel: int;
+            [[edit(-32768, 32767)]] signed_short: int;
+            [[edit]] switches: Switch[2];
+            [[edit]] switch_value: Switch;
+            [[edit]] integer: int;
+        };
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    const auto* type = runtime.get_type(runtime.type_id("test.edit_metadata.Data", false));
+    ASSERT_NE(type, nullptr);
+    const auto* def = runtime.type_table_.get(type->type_params[0].as<nw::smalls::StructID>());
+    ASSERT_NE(def, nullptr);
+    ASSERT_EQ(def->field_count, 10u);
+    EXPECT_TRUE(def->fields[0].is_editable);
+    EXPECT_EQ(def->fields[0].edit_min, INT32_MIN);
+    EXPECT_EQ(def->fields[0].edit_max, INT32_MAX);
+    EXPECT_TRUE(def->fields[1].is_editable);
+    EXPECT_EQ(def->fields[1].edit_min, 0);
+    EXPECT_EQ(def->fields[1].edit_max, 255);
+    for (const auto index : {2u, 7u, 8u}) {
+        EXPECT_TRUE(def->fields[index].is_editable);
+        EXPECT_EQ(def->fields[index].edit_min, 0);
+        EXPECT_EQ(def->fields[index].edit_max, 1);
+    }
+    EXPECT_TRUE(def->fields[9].is_editable);
+    EXPECT_EQ(def->fields[9].edit_min, INT32_MIN);
+    EXPECT_EQ(def->fields[9].edit_max, INT32_MAX);
+    EXPECT_TRUE(def->fields[3].is_editable);
+    EXPECT_TRUE(def->fields[4].is_editable);
+    EXPECT_TRUE(def->fields[5].is_editable);
+    EXPECT_EQ(def->fields[5].edit_min, -1);
+    EXPECT_EQ(def->fields[5].edit_max, INT32_MAX);
+    EXPECT_TRUE(def->fields[6].is_editable);
+    EXPECT_EQ(def->fields[6].edit_min, -32768);
+    EXPECT_EQ(def->fields[6].edit_max, 32767);
+
+    // The separate add path must preserve identical metadata, too.
+    const auto added = runtime.type_table_.add(def->decl, "test.edit_metadata_copy");
+    const auto* copied_type = runtime.get_type(added);
+    ASSERT_NE(copied_type, nullptr);
+    const auto* copy = runtime.type_table_.get(copied_type->type_params[0].as<nw::smalls::StructID>());
+    ASSERT_NE(copy, nullptr);
+    ASSERT_EQ(copy->field_count, def->field_count);
+    for (uint32_t i = 0; i < def->field_count; ++i) {
+        EXPECT_EQ(copy->fields[i], def->fields[i]);
+    }
+}
+
+TEST_F(SmallsResolver, EditAnnotationsRejectInvalidDeclarations)
+{
+    const std::string_view sources[] = {
+        "type Data { [[edit]] value: int; };",
+        "[[propset]] type Data { [[edit(2, 1)]] value: int; };",
+        "[[propset]] type Data { [[edit(0)]] value: int; };",
+        "[[propset]] type Data { [[edit(0, 1, 2)]] value: int; };",
+        "[[propset]] type Data { [[edit(0, 1)]] value: float; };",
+        "[[propset]] type Data { [[edit(0, 1)]] value: bool; };",
+        "[[propset]] type Data { [[edit(0.0, 1.0)]] value: int; };",
+        "[[propset]] type Data { [[edit(min=0, max=1)]] value: int; };",
+        "[[propset]] type Data { [[edit, edit]] value: int; };",
+        "[[propset]] type Data { [[edit]] value: string; };",
+        "[[propset]] type Data { [[edit]] value: array!(array!(int)); };",
+    };
+    for (const auto source : sources) {
+        SCOPED_TRACE(source);
+        auto script = make_script(source);
+        script.parse();
+        ASSERT_EQ(script.errors(), 0);
+        script.resolve();
+        EXPECT_GT(script.errors(), 0);
+        EXPECT_TRUE(std::ranges::any_of(script.diagnostics(), [](const auto& diagnostic) {
+            return diagnostic.message.find("[[edit") != nw::String::npos;
+        }));
+    }
+}
+
+TEST_F(SmallsResolver, EditAnnotationsAreOptionalForSupportedTransientFields)
+{
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test.default_assignments", R"(
+        import core.types as T;
+        [[propset, transient]] type Data {
+            enabled: bool;
+            integers: int[3];
+            structural: array!(int);
+            label: T.TextRef;
+            [[edit(0, 7)]] bounded: int;
+        };
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    const auto* definition = runtime.get_struct_def(runtime.type_id("test.default_assignments.Data", false));
+    ASSERT_NE(definition, nullptr);
+    EXPECT_TRUE(definition->is_transient);
+    ASSERT_EQ(definition->field_count, 5u);
+    for (const auto index : {0u, 1u, 3u, 4u}) {
+        EXPECT_TRUE(definition->fields[index].is_editable);
+    }
+    EXPECT_TRUE(definition->fields[2].is_editable);
+    EXPECT_EQ(definition->fields[0].edit_min, 0);
+    EXPECT_EQ(definition->fields[0].edit_max, 1);
+    EXPECT_EQ(definition->fields[1].edit_min, INT32_MIN);
+    EXPECT_EQ(definition->fields[1].edit_max, INT32_MAX);
+    EXPECT_EQ(definition->fields[4].edit_min, 0);
+    EXPECT_EQ(definition->fields[4].edit_max, 7);
+}
+
+TEST_F(SmallsResolver, EditAnnotationsGenericFieldsRetainDefaults)
+{
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test.edit_generic", R"(
+        type Box!($T) { value: $T; };
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    const auto generic = runtime.type_id("test.edit_generic.Box", false);
+    const auto instantiated = runtime.get_or_instantiate_type(generic, {runtime.int_type()});
+    const auto* definition = runtime.get_struct_def(instantiated);
+    ASSERT_NE(definition, nullptr);
+    ASSERT_EQ(definition->field_count, 1u);
+    EXPECT_EQ(definition->fields[0].type_id, runtime.int_type());
+    EXPECT_FALSE(definition->fields[0].is_editable);
+    EXPECT_FALSE(definition->fields[0].is_object_component_array);
+    EXPECT_EQ(definition->fields[0].edit_min, INT32_MIN);
+    EXPECT_EQ(definition->fields[0].edit_max, INT32_MAX);
+    RecordProperty("FieldDef_bytes", sizeof(nw::smalls::FieldDef));
+}
+
+TEST_F(SmallsResolver, PrimitiveArrayAssignmentsRetainElementDomains)
+{
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test.array_assignments", R"(
+        type Switch(bool);
+        [[propset]] type Data {
+            [[edit(0, 255)]] integers: array!(int);
+            flags: array!(Switch);
+            [[edit]] weights: array!(float);
+            nested: array!(array!(int));
+        };
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    const auto* definition = runtime.get_struct_def(runtime.type_id("test.array_assignments.Data", false));
+    ASSERT_NE(definition, nullptr);
+    ASSERT_EQ(definition->field_count, 4u);
+    for (uint32_t index = 0; index < 3; ++index) {
+        EXPECT_TRUE(definition->fields[index].is_editable);
+    }
+    EXPECT_EQ(definition->fields[0].edit_min, 0);
+    EXPECT_EQ(definition->fields[0].edit_max, 255);
+    EXPECT_EQ(definition->fields[1].edit_min, 0);
+    EXPECT_EQ(definition->fields[1].edit_max, 1);
+    EXPECT_FALSE(definition->fields[3].is_editable);
+}

@@ -1,0 +1,520 @@
+import nwn1.creature as CreaturePolicy;
+import nwn1.appearance_authoring as AppearanceAuthoring;
+import nwn1.item as ItemPolicy;
+from nwn1.propsets import { CreatureLevels, CreatureSpellbook, SpellEntry };
+from core.replication import { DerivedRecords };
+import nwn1.spellbook as Spellbooks;
+import core.array as A;
+import core.replication as R;
+from core.replication import { View };
+
+// Names and fields belong to this profile; source functions are typed exports
+// in nwn1.profile. Character-dependent choices remain separate server results.
+fn catalogues(): array!(R.Catalogue) {
+    return {
+        R.catalogue("creature.feats", "feat_catalogue_rows", {"id", "name_strref"}),
+        R.catalogue("creature.spells", "spell_catalogue_rows", {"id", "name_strref"}),
+    };
+}
+
+// Raw state used by both consumers, plus authored health settings for the toolset.
+// Rule-derived current/maximum HP presentation still comes from inspection.smalls;
+// the cached hp_max field is deliberately not treated as a fresh rules result.
+fn views(): array!(R.View) {
+    var health = "nwn1.propsets.CreatureHealth";
+    return {View {name = "creature_health", presentation_clients = R.shared, fields = {
+        R.field(health, "hp_current", R.shared),
+        R.field(health, "hp_temp", R.shared),
+        R.field(health, "hp", R.toolset),
+        R.field(health, "hp_base_for_max", R.toolset),
+    }}, View {name = "creature_progression", presentation_clients = R.shared, fields = {
+        R.field("nwn1.propsets.CreatureLevels", "classes", R.shared, 8),
+        R.field("nwn1.propsets.CreatureLevels", "class_levels", R.shared, 8),
+    }}, View {name = "creature_feats", fields = {
+        R.field("nwn1.propsets.CreatureStats", "feats", R.shared),
+    }}, View {name = "inventory_item", presentation_clients = R.shared, fields = {
+        R.field("nwn1.propsets.ItemStats", "stack_size", R.shared),
+    }}, View {name = "object_details", presentation_clients = R.toolset, fields = {}},
+        View {name = "creature_sheet", presentation_clients = R.toolset, fields = {}}};
+}
+
+// Collection authoring follows native storage contracts, not level-up rules.
+fn validate_array_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    kinds: array!(int), cuts: array!(int), before_i: array!(int), after_i: array!(int),
+    before_f: array!(float), after_f: array!(float), before_b: array!(bool), after_b: array!(bool),
+    before_s: array!(string), after_s: array!(string)): R.Validation {
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (schemas[row] == "nwn1.propsets.SoundState" && fields[row] == "sounds" && kinds[row] == 3) {
+            if (!(owners[row] is Sound)) {
+                return R.validation(R.validation_rejected, "Sound resources require a sound owner");
+            }
+            var offset = cuts[row * 4 + 2];
+            var count = cuts[row * 4 + 3];
+            if (count > 1024) {
+                return R.validation(R.validation_rejected, "Sound resources exceed 1024 entries");
+            }
+            for (var index = 0; index < count; index += 1) {
+                if (after_s[offset + index] == "") {
+                    return R.validation(R.validation_rejected, "Sound resources cannot be empty references");
+                }
+            }
+            continue;
+        }
+        if (schemas[row] != "nwn1.propsets.CreatureStats" || fields[row] != "feats" || kinds[row] != 0) {
+            return R.validation(R.validation_rejected, "Collection authoring policy is not available for this field");
+        }
+        var offset = cuts[row * 4 + 2];
+        var count = cuts[row * 4 + 3];
+        var previous = -1;
+        for (var index = 0; index < count; index += 1) {
+            var feat = after_i[offset + index];
+            if (feat <= previous) {
+                return R.validation(R.validation_rejected, "Feats must be sorted, unique, nonnegative IDs");
+            }
+            previous = feat;
+        }
+    }
+    return R.validation();
+}
+
+// Class identity is a read dependency, not a second mutable field in a level edit.
+// Replacement/removal needs spellbook lifecycle handling and is not admitted here.
+fn validate_primitive_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): R.Validation {
+    var appearance = AppearanceAuthoring.validate_assignments(owners, schemas, fields, elements, kinds, reads, cuts, before_i, after_i);
+    if (appearance.status != R.validation_accepted) { return appearance; }
+    var preparation = prepare_primitive_assignments(owners, schemas, fields, elements, kinds, reads, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b);
+    if (preparation.status != R.validation_accepted) {
+        return R.validation(preparation.status, preparation.diagnostic);
+    }
+    var changes: array!(int) = {};
+    var guards: array!(int) = {};
+    var creatures: array!(object) = {};
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (schemas[row] != "nwn1.propsets.CreatureLevels") { continue; }
+        if (fields[row] == "classes") {
+            if (reads[row]) { A.push(guards, row); }
+        } elif (fields[row] == "class_levels" && !reads[row]) {
+            if (!(owners[row] is Creature) || kinds[row] != 0) {
+                return R.validation(R.validation_rejected, "Class levels require a creature integer field");
+            }
+            A.push(changes, row);
+            var seen = false;
+            for (var i = 0; i < A.len(creatures); i += 1) {
+                if (creatures[i] == owners[row]) { seen = true; }
+            }
+            if (!seen) { A.push(creatures, owners[row]); }
+        }
+    }
+    // At most 16 creatures with eight class slots; unrelated candidate rows are
+    // excluded before matching dependencies or constructing per-creature batches.
+    for (var i = 0; i < A.len(creatures); i += 1) {
+        var lifecycle = false;
+        for (var row = 0; row < A.len(owners); row += 1) {
+            if (owners[row] == creatures[i] && schemas[row] == "nwn1.propsets.CreatureLevels"
+                && fields[row] == "classes" && !reads[row]) { lifecycle = true; }
+        }
+        // Full lifecycle candidates were validated together above. Level-only
+        // edits still need a captured class identity dependency.
+        if (lifecycle) { continue; }
+        var owner = creatures[i] as Creature;
+        var levels = get_propset!(CreatureLevels)(owner);
+        var slots: array!(int) = {};
+        var values: array!(int) = {};
+        for (var j = 0; j < A.len(changes); j += 1) {
+            var row = changes[j];
+            if (owners[row] != creatures[i]) { continue; }
+            var guarded = false;
+            var slot = elements[row];
+            for (var k = 0; k < A.len(guards); k += 1) {
+                var guard = guards[k];
+                var expected_offset = cuts[guard * 2];
+                if (owners[guard] == creatures[i] && elements[guard] == elements[row]
+                    && kinds[guard] == 0 && before_i[expected_offset] == levels.classes[slot]) {
+                    guarded = true;
+                }
+            }
+            if (!guarded) {
+                return R.validation(R.validation_rejected, "Class level requires a matching class-slot dependency");
+            }
+            A.push(slots, elements[row]);
+            var desired_offset = cuts[row * 2 + 1];
+            A.push(values, after_i[desired_offset]);
+        }
+        if (!CreaturePolicy.can_set_class_levels(owner, slots, values)) {
+            return R.validation(R.validation_rejected, "Class level candidate is outside the profile policy");
+        }
+    }
+    return R.validation();
+}
+
+type ClassSources { status: int; diagnostic: string; rows: array!(int); sources: array!(int); };
+
+fn _prepare_class_sources(owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): ClassSources {
+    var creatures: array!(object) = {};
+    for (var row = 0; row < A.len(owners); row += 1) {
+        if (schemas[row] != "nwn1.propsets.CreatureLevels" || fields[row] != "classes" || reads[row]) { continue; }
+        if (!(owners[row] is Creature) || kinds[row] != 0) {
+            return ClassSources {status = R.validation_rejected, diagnostic = "Class candidate requires a creature integer field"};
+        }
+        var seen = false;
+        for (var owner in creatures) { if (owner == owners[row]) { seen = true; } }
+        if (!seen) { A.push(creatures, owners[row]); }
+    }
+    var removed_rows: array!(int) = {};
+    var removed_sources: array!(int) = {};
+    for (var object in creatures) {
+        var owner = object as Creature;
+        var candidate = CreaturePolicy.get_class_slots(owner);
+        var changed_fields: array!(int) = {};
+        var changed_values: array!(int) = {};
+        var class_rows: array!(int) = {};
+        for (var row = 0; row < A.len(owners); row += 1) {
+            if (owners[row] != object || schemas[row] != "nwn1.propsets.CreatureLevels" || reads[row]) { continue; }
+            if (fields[row] != "classes" && fields[row] != "class_levels") { continue; }
+            if (kinds[row] != 0 || elements[row] < 0 || elements[row] >= 8) {
+                return ClassSources {status = R.validation_rejected, diagnostic = "Invalid class candidate field"};
+            }
+            var field = elements[row] * 2;
+            if (fields[row] == "class_levels") { field += 1; }
+            else { A.push(class_rows, row); }
+            var desired_offset = cuts[row * 2 + 1];
+            var value = after_i[desired_offset];
+            A.push(changed_fields, field);
+            A.push(changed_values, value);
+            candidate[field] = value;
+        }
+        if (!CreaturePolicy.can_set_class_slots(owner, changed_fields, changed_values)) {
+            return ClassSources {status = R.validation_rejected, diagnostic = "Class candidate is outside the profile policy"};
+        }
+        var current = get_propset!(CreatureLevels)(owner);
+        for (var row in class_rows) {
+            var changed_slot = elements[row];
+            var source = current.classes[changed_slot];
+            if (source < 0) { continue; }
+            var retained = false;
+            for (var slot = 0; slot < 8; slot += 1) {
+                if (candidate[slot * 2] == source) { retained = true; }
+            }
+            if (retained) { continue; }
+            var emitted = false;
+            for (var i = 0; i < A.len(removed_rows); i += 1) {
+                var emitted_row = removed_rows[i];
+                if (owners[emitted_row] == object && removed_sources[i] == source) { emitted = true; }
+            }
+            if (!emitted) { A.push(removed_rows, row); A.push(removed_sources, source); }
+        }
+    }
+    return ClassSources {status = R.validation_accepted, rows = removed_rows, sources = removed_sources};
+}
+
+
+fn prepare_primitive_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): R.PrimitivePreparation {
+    var source = _prepare_class_sources(owners, schemas, fields, elements, kinds, reads, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b);
+    if (source.status != R.validation_accepted) { return R.primitive_preparation(source.status, source.diagnostic); }
+    var selected: array!(DerivedRecords) = {};
+    for (var row in source.rows) {
+        var found = false;
+        for (var prior in selected) { if (owners[prior.row] == owners[row]) { found = true; } }
+        if (!found) { A.push(selected, DerivedRecords {row = row,
+            schema = "nwn1.propsets.CreatureSpellbook", field = "entries", source = "class_spellbook_candidates"}); }
+    }
+    return R.primitive_preparation(R.validation_accepted, "", selected);
+}
+
+fn class_spellbook_candidates(indices: array!(int), owners: array!(object), schemas: array!(string), fields: array!(string),
+    elements: array!(int), kinds: array!(int), reads: array!(bool), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool)): array!(array!(SpellEntry)) {
+    var source = _prepare_class_sources(owners, schemas, fields, elements, kinds, reads, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b);
+    var result: array!(array!(SpellEntry)) = {};
+    for (var index in indices) {
+        var owner = owners[index];
+        var book = get_propset!(CreatureSpellbook)(owner as Creature);
+        var entries: array!(SpellEntry) = {};
+        for (var entry in book.entries) { A.push(entries, entry); }
+        var classes: array!(int) = {};
+        for (var i = 0; i < A.len(source.rows); i += 1) {
+            var row = source.rows[i];
+            if (owners[row] == owner) { A.push(classes, source.sources[i]); }
+        }
+        Spellbooks.remove_spellbook_classes(entries, classes);
+        A.push(result, entries);
+    }
+    return result;
+}
+
+// Stored spell rows preserve imported content; authoring uses exact storage
+// domains and unique canonical keys. Character rule checks belong to gestures.
+fn validate_record_assignments(owners: array!(object), schemas: array!(string), fields: array!(string),
+    columns: array!(string), kinds: array!(int), extents: array!(int), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool), before_s: array!(string), after_s: array!(string)): R.Validation {
+    var names: array!(string) = {"class_id", "spell_level", "slot", "spell_id", "metamagic", "flags"};
+    var group = 0;
+    for (; group < A.len(owners);) {
+        var count = cuts[group * 4 + 3];
+        if (schemas[group] == "nwn1.propsets.EncounterState" && fields[group] == "creatures") {
+            if (group + 4 > A.len(owners) || count > 1024) {
+                return R.validation(R.validation_rejected, "Encounter record columns or count are invalid");
+            }
+            var encounter_names: array!(string) = {"appearance", "cr", "resref", "single_spawn"};
+            var encounter_kinds: array!(int) = {0, 1, 3, 0};
+            for (var c = 0; c < 4; c += 1) {
+                var index = group + c;
+                if (!(owners[index] is Encounter) || owners[index] != owners[group]
+                    || schemas[index] != schemas[group] || fields[index] != fields[group]
+                    || columns[index] != encounter_names[c] || kinds[index] != encounter_kinds[c]
+                    || extents[index] != 1 || cuts[index * 4 + 3] != count
+                    || cuts[index * 4 + 1] != cuts[group * 4 + 1]) {
+                    return R.validation(R.validation_rejected, "Invalid Encounter record target or columns");
+                }
+            }
+            // The generic typed boundary rejects nonfinite floats and invalid ResRefs.
+            var resources = cuts[(group + 2) * 4 + 2];
+            var singles = cuts[(group + 3) * 4 + 2];
+            for (var row = 0; row < count; row += 1) {
+                if (after_s[resources + row] == "" || (after_i[singles + row] != 0 && after_i[singles + row] != 1)) {
+                    return R.validation(R.validation_rejected, "Invalid Encounter spawn values");
+                }
+            }
+            group += 4;
+            continue;
+        }
+        if (schemas[group] == "core.item.ItemProperties" && fields[group] == "entries") {
+            if (group + 7 > A.len(owners) || count > 1024) {
+                return R.validation(R.validation_rejected, "Item property record columns or count are invalid");
+            }
+            var ip_names: array!(string) = {"prop_type", "subtype", "cost_table", "cost_value", "param_table", "param_value", "tag"};
+            var ip_kinds: array!(int) = {0, 0, 0, 0, 0, 0, 3};
+            for (var c = 0; c < 7; c += 1) {
+                var index = group + c;
+                if (!(owners[index] is Item) || owners[index] != owners[group]
+                    || schemas[index] != schemas[group] || fields[index] != fields[group]
+                    || columns[index] != ip_names[c] || kinds[index] != ip_kinds[c]
+                    || extents[index] != 1 || cuts[index * 4 + 3] != count
+                    || cuts[index * 4 + 1] != cuts[group * 4 + 1]) {
+                    return R.validation(R.validation_rejected, "Invalid Item property record target or columns");
+                }
+            }
+            var max_values: array!(int) = {65535, 65535, 255, 65535, 255, 255};
+            for (var c = 0; c < 6; c += 1) {
+                var offset = cuts[(group + c) * 4 + 2];
+                for (var row = 0; row < count; row += 1) {
+                    var value = after_i[offset + row];
+                    if (value < 0 || value > max_values[c]) {
+                        return R.validation(R.validation_rejected, "Item property integer value out of range");
+                    }
+                }
+            }
+            group += 7;
+            continue;
+        }
+        if (group + 6 > A.len(owners)) { return R.validation(R.validation_rejected, "Incomplete spellbook columns"); }
+        for (var c = 0; c < 6; c += 1) {
+            var index = group + c;
+            if (owners[index] != owners[group] || !(owners[index] is Creature)
+                || schemas[index] != "nwn1.propsets.CreatureSpellbook" || fields[index] != "entries"
+                || columns[index] != names[c] || kinds[index] != 0 || extents[index] != 1
+                || cuts[index * 4 + 3] != count) {
+                return R.validation(R.validation_rejected, "Invalid spellbook record target or columns");
+            }
+        }
+        for (var row = 0; row < count; row += 1) {
+            for (var c = 0; c < 5; c += 1) {
+                var offset = cuts[(group + c) * 4 + 2];
+                var minimum = 0;
+                if (c == 2 || c == 3) { minimum = -1; }
+                if (after_i[offset + row] < minimum) {
+                    return R.validation(R.validation_rejected, "Invalid spellbook record values");
+                }
+            }
+            if (row > 0) {
+                var ordered = false;
+                var compared = false;
+                var same_slot = true;
+                for (var c = 0; c < 4; c += 1) {
+                    var offset = cuts[(group + c) * 4 + 2];
+                    var current = after_i[offset + row];
+                    var previous = after_i[offset + row - 1];
+                    if (c < 3 && current != previous) { same_slot = false; }
+                    if (!compared && current != previous) {
+                        ordered = current > previous;
+                        compared = true;
+                    }
+                }
+                var slot_offset = cuts[(group + 2) * 4 + 2];
+                if (!ordered || (same_slot && after_i[slot_offset + row] >= 0)) {
+                    return R.validation(R.validation_rejected, "Spellbook keys are duplicated or unsorted");
+                }
+            }
+        }
+        group += 6;
+    }
+    return R.validation();
+}
+
+
+fn valid_encounter_record_edits(group: int, cuts: array!(int), before_i: array!(int), after_i: array!(int),
+    before_f: array!(float), after_f: array!(float), before_s: array!(string), after_s: array!(string)): bool {
+    var before_count = cuts[group * 4 + 1];
+    var after_count = cuts[group * 4 + 3];
+    if (before_count > 1024 || (after_count != before_count && after_count != before_count - 1)) { return false; }
+    var appearance_before = cuts[group * 4];
+    var appearance_after = cuts[group * 4 + 2];
+    var cr_before = cuts[(group + 1) * 4];
+    var cr_after = cuts[(group + 1) * 4 + 2];
+    var resref_before = cuts[(group + 2) * 4];
+    var resref_after = cuts[(group + 2) * 4 + 2];
+    var single_before = cuts[(group + 3) * 4];
+    var single_after = cuts[(group + 3) * 4 + 2];
+    var next = 0;
+    var changes = 0;
+    for (var prior = 0; prior < before_count; prior += 1) {
+        if (next == after_count) { changes += 1; continue; }
+        var same_data = before_i[appearance_before + prior] == after_i[appearance_after + next]
+            && before_f[cr_before + prior] == after_f[cr_after + next]
+            && before_s[resref_before + prior] == after_s[resref_after + next];
+        var same_single = before_i[single_before + prior] == after_i[single_after + next];
+        if (before_count == after_count) {
+            if (!same_data) { return false; }
+            if (!same_single) { changes += 1; }
+            next += 1;
+        } else {
+            if (same_data && same_single) { next += 1; }
+            else { changes += 1; }
+        }
+        if (changes > 1) { return false; }
+    }
+    return next == after_count && changes <= 1;
+}
+
+fn valid_item_property_record_edits(item: Item, group: int, cuts: array!(int), before_i: array!(int), after_i: array!(int),
+    before_s: array!(string), after_s: array!(string)): bool {
+    var before_count = cuts[group * 4 + 1];
+    var after_count = cuts[group * 4 + 3];
+    if (before_count > 1024 || after_count > 1024) { return false; }
+    var b0 = cuts[group * 4];
+    var a0 = cuts[group * 4 + 2];
+    var b1 = cuts[(group + 1) * 4];
+    var a1 = cuts[(group + 1) * 4 + 2];
+    var b2 = cuts[(group + 2) * 4];
+    var a2 = cuts[(group + 2) * 4 + 2];
+    var b3 = cuts[(group + 3) * 4];
+    var a3 = cuts[(group + 3) * 4 + 2];
+    var b4 = cuts[(group + 4) * 4];
+    var a4 = cuts[(group + 4) * 4 + 2];
+    var b5 = cuts[(group + 5) * 4];
+    var a5 = cuts[(group + 5) * 4 + 2];
+    var b6 = cuts[(group + 6) * 4];
+    var a6 = cuts[(group + 6) * 4 + 2];
+    if (after_count == before_count + 1) {
+        for (var i = 0; i < before_count; i += 1) {
+            if (before_i[b0 + i] != after_i[a0 + i] || before_i[b1 + i] != after_i[a1 + i]
+                || before_i[b2 + i] != after_i[a2 + i] || before_i[b3 + i] != after_i[a3 + i]
+                || before_i[b4 + i] != after_i[a4 + i] || before_i[b5 + i] != after_i[a5 + i]
+                || before_s[b6 + i] != after_s[a6 + i]) { return false; }
+        }
+        return ItemPolicy.valid_new_item_property(item, after_i[a0 + before_count], after_i[a1 + before_count],
+            after_i[a2 + before_count], after_i[a3 + before_count], after_i[a4 + before_count],
+            after_i[a5 + before_count], after_s[a6 + before_count]);
+    }
+    if (after_count == before_count - 1) {
+        var next = 0;
+        var skipped = 0;
+        for (var i = 0; i < before_count; i += 1) {
+            if (next < after_count
+                && before_i[b0 + i] == after_i[a0 + next] && before_i[b1 + i] == after_i[a1 + next]
+                && before_i[b2 + i] == after_i[a2 + next] && before_i[b3 + i] == after_i[a3 + next]
+                && before_i[b4 + i] == after_i[a4 + next] && before_i[b5 + i] == after_i[a5 + next]
+                && before_s[b6 + i] == after_s[a6 + next]) {
+                next += 1;
+            } else {
+                skipped += 1;
+                if (skipped > 1) { return false; }
+            }
+        }
+        return next == after_count && skipped == 1;
+    }
+    if (after_count == before_count) {
+        var changed = 0;
+        for (var i = 0; i < before_count; i += 1) {
+            if (before_i[b0 + i] != after_i[a0 + i] || before_i[b2 + i] != after_i[a2 + i]
+                || before_i[b4 + i] != after_i[a4 + i] || before_s[b6 + i] != after_s[a6 + i]) {
+                return false;
+            }
+            var diff_sub = before_i[b1 + i] != after_i[a1 + i];
+            var diff_cost = before_i[b3 + i] != after_i[a3 + i];
+            var diff_param = before_i[b5 + i] != after_i[a5 + i];
+            var field_diffs = (diff_sub ? 1 : 0) + (diff_cost ? 1 : 0) + (diff_param ? 1 : 0);
+            if (field_diffs == 0) { continue; }
+            if (field_diffs > 1) { return false; }
+            changed += 1;
+            if (changed > 1) { return false; }
+            var prop_type = after_i[a0 + i];
+            if (diff_sub && !ItemPolicy.valid_item_property_option(prop_type, 0, after_i[a1 + i])) { return false; }
+            if (diff_param && !ItemPolicy.valid_item_property_option(prop_type, 1, after_i[a5 + i])) { return false; }
+            if (diff_cost && !ItemPolicy.valid_item_property_option(prop_type, 2, after_i[a3 + i])) { return false; }
+        }
+        return changed <= 1;
+    }
+    return false;
+}
+
+fn validate_record_edits(owners: array!(object), schemas: array!(string), fields: array!(string),
+    columns: array!(string), kinds: array!(int), extents: array!(int), cuts: array!(int),
+    before_i: array!(int), after_i: array!(int), before_f: array!(float), after_f: array!(float),
+    before_b: array!(bool), after_b: array!(bool), before_s: array!(string), after_s: array!(string)): R.Validation {
+    var structural = validate_record_assignments(owners, schemas, fields, columns, kinds, extents, cuts,
+        before_i, after_i, before_f, after_f, before_b, after_b, before_s, after_s);
+    if (structural.status != R.validation_accepted) { return structural; }
+    var objects: array!(object) = {};
+    var desired: array!(array!(SpellEntry)) = {};
+    var group = 0;
+    for (; group < A.len(owners);) {
+        if (schemas[group] == "nwn1.propsets.EncounterState") {
+            if (!valid_encounter_record_edits(group, cuts, before_i, after_i, before_f, after_f, before_s, after_s)) {
+                return R.validation(R.validation_rejected, "Encounter edit must remove one row or change one Single Spawn value");
+            }
+            group += 4;
+            continue;
+        }
+        if (schemas[group] == "core.item.ItemProperties") {
+            if (!valid_item_property_record_edits(owners[group] as Item, group, cuts, before_i, after_i, before_s, after_s)) {
+                return R.validation(R.validation_rejected, "Item property edit must add, remove, or change one valid property field");
+            }
+            group += 7;
+            continue;
+        }
+        var rows: array!(SpellEntry) = {};
+        var count = cuts[group * 4 + 3];
+        A.reserve(rows, count);
+        for (var row = 0; row < count; row += 1) {
+            A.push(rows, SpellEntry {
+                class_id = after_i[cuts[group * 4 + 2] + row],
+                spell_level = after_i[cuts[(group + 1) * 4 + 2] + row],
+                slot = after_i[cuts[(group + 2) * 4 + 2] + row],
+                spell_id = after_i[cuts[(group + 3) * 4 + 2] + row],
+                metamagic = after_i[cuts[(group + 4) * 4 + 2] + row],
+                flags = after_i[cuts[(group + 5) * 4 + 2] + row]});
+        }
+        A.push(objects, owners[group]);
+        A.push(desired, rows);
+        group += 6;
+    }
+    if (!CreaturePolicy.validate_spellbook_edits(objects, desired)) {
+        return R.validation(R.validation_rejected, "Spellbook edit is unavailable under current character rules");
+    }
+    return R.validation();
+}

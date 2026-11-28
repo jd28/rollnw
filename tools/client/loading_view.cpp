@@ -141,7 +141,7 @@ void sync_loading_overlay(Rml::ElementDocument* document, const ProjectLoadReque
     if (!host) { return; }
     host->SetClass("active", load.active());
     if (!load.active()) {
-        host->SetInnerRML("");
+        if (host->HasChildNodes()) { host->SetInnerRML(""); }
         return;
     }
 
@@ -150,18 +150,29 @@ void sync_loading_overlay(Rml::ElementDocument* document, const ProjectLoadReque
     if (!message) {
         std::string markup
             = "<div class=\"command_form project_load_panel\">"
-              "<div class=\"command_form_title\">Opening Project</div>"
+              "<div id=\"project_load_title\" class=\"command_form_title\"></div>"
               "<div id=\"project_load_message\" class=\"command_form_message\"></div>"
               "<div class=\"home_import_progress\"><div class=\"home_import_progress_fill\"></div></div>"
-              "<div class=\"project_load_path\">";
-        markup += escape_html(load.path);
-        markup += "</div></div>";
+              "<div id=\"project_load_path\" class=\"project_load_path\"></div>"
+              "<div id=\"project_load_actions\" class=\"command_form_actions\"></div></div>";
         host->SetInnerRML(markup);
-        message = find_el(document,
-            "project_load_message");
     }
-    if (message) {
-        message->SetInnerRML(escape_html(load.stage));
+    const std::array texts{std::pair{"project_load_title", std::string_view{load.title}},
+        std::pair{"project_load_message", std::string_view{load.stage}},
+        std::pair{"project_load_path", std::string_view{load.path}}};
+    for (const auto& [id, text] : texts) {
+        if (auto* element = find_el(document, id)) {
+            const auto markup = escape_html(text);
+            if (element->GetInnerRML() != markup) { element->SetInnerRML(markup); }
+        }
+    }
+    if (auto* actions = find_el(document, "project_load_actions")) {
+        actions->SetClass("active", load.cancelable);
+        if (load.cancelable && !actions->HasChildNodes()) {
+            actions->SetInnerRML("<button id=\"workspace_load_cancel\" class=\"command_form_action command_form_action_secondary\">Cancel</button>");
+        } else if (!load.cancelable && actions->HasChildNodes()) {
+            actions->SetInnerRML("");
+        }
     }
 }
 

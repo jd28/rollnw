@@ -52,6 +52,7 @@ struct ItemEditorPart {
     bool per_part_colors = false;
     bool split_model_variation = false;
     int32_t reset_value = 1;
+    bool operator==(const ItemEditorPart&) const = default;
 };
 
 struct ItemEditorColor {
@@ -62,6 +63,7 @@ struct ItemEditorColor {
     int32_t palette = -1;
     std::string label;
     bool inherited = false;
+    bool operator==(const ItemEditorColor&) const = default;
 };
 
 struct ItemEditorModelOption {

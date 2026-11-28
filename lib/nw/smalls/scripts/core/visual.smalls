@@ -62,6 +62,40 @@ type VisualLightRow {
     offset_z: float;
 };
 
+[[value_type]]
+type VisualStateRow {
+    available: bool;
+    appearance: int;
+    body_variant: int;
+    hold_animation: ResRef;
+    palette_mask: int;
+    colors: int[10];
+};
+
+[[value_type]]
+type VisualModelState {
+    model: ResRef;
+    plt_texture: ResRef;
+    attach_to: ResRef;
+    attach_from: ResRef;
+    kind: int;
+    slot: int;
+    part: int;
+    source_part: int;
+    model_part: int;
+    flags: int;
+    palette_mask: int;
+    colors: int[10];
+};
+
+// Read-only copies of resolved components, in input order. Up to 4096 live
+// owners and 16384 model/light rows per call; invalid input fails atomically.
+// Missing components have one unavailable state row and no model/light rows.
+// Empty batches are valid. Nothing recalculates visuals or changes native state.
+[[native]] fn get_visual_states(objects: array!(object)): array!(array!(VisualStateRow));
+[[native]] fn get_visual_models(objects: array!(object)): array!(array!(VisualModelState));
+[[native]] fn get_visual_lights(objects: array!(object)): array!(array!(VisualLightRow));
+
 [[native]] fn clear_visual(obj: object, appearance: int): bool;
 
 [[native]] fn clear_visual_slot(obj: object, slot: int): bool;

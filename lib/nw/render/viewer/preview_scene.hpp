@@ -4,6 +4,7 @@
 #include "preview_load_report.hpp"
 #include "preview_nwn_creature.hpp"
 #include "preview_render_resources.hpp"
+#include "scene_debug.hpp"
 
 #include <nw/model/mdl_particle_import.hpp>
 #include <nw/render/gltf/import_gltf.hpp>
@@ -13,7 +14,9 @@
 #include <nw/render/particle_system.hpp>
 
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 
 #include <absl/container/flat_hash_map.h>
 
@@ -42,6 +45,41 @@ enum class PreferredModelAnimationContext {
 struct PreviewSceneLoadOptions {
     nw::ObjectVisualRenderMode visual_render_mode = nw::ObjectVisualRenderMode::toolset;
     bool area_object_editing = false;
+};
+
+// Setup-only owned visual rows and borrowed overlay payloads. Recipe edges are
+// indices; UINT32_MAX means absent. No native pool identity is resolved.
+struct PreparedAreaObject {
+    ObjectVisualState visual;
+    AreaObjectTransformInput spatial;
+    int32_t ground_rotation = 0;
+    uint32_t creature = UINT32_MAX, helper = UINT32_MAX;
+    bool helper_available = false, has_overlay = false;
+    PreparedObjectOverlay overlay;
+    std::string_view visual_error;
+};
+struct PreparedAreaVisual {
+    int32_t width = 0, height = 0;
+    AreaFlags flags = AreaFlags::none;
+    AreaWeather weather;
+    float tile_height = 0.0f;
+    std::span<const AreaTile> tiles;
+    std::span<const std::string> tile_model_names;
+    std::span<const uint32_t> tile_models; // UINT32_MAX is void/no model.
+    std::span<const PreparedAreaObject> objects;
+    std::span<const CreatureModelBinding> creatures;
+    std::span<const ToolsetModelDisplay> helpers;
+};
+
+// Call-borrowed standalone helper values. Model placement is neutral as in live
+// standalone previews; position is used only by Sound/Store overlays.
+struct PreparedHelperVisual {
+    ObjectHandle owner{};
+    std::string_view model, diagnostic;
+    glm::vec3 position{0};
+    ObjectSoundDisplay sound;
+    int32_t appearance = -1;
+    bool available = false;
 };
 
 struct PreviewRuntimeModelReport {
@@ -220,6 +258,15 @@ struct AreaTilePreviewRow {
     int32_t tile_id = -1;
     int32_t height = 0;
     int32_t orientation = 0;
+};
+
+// Borrowed for one batch; SET assets must already be available to synchronous
+// model loading. The installed scene owns the original tile/model rows.
+struct AreaTilePreviewSource {
+    nw::ObjectHandle area{};
+    int32_t width = 0;
+    int32_t height = 0;
+    const nw::Tileset* tileset = nullptr;
 };
 
 struct AreaTilePreviewLease {
@@ -436,6 +483,9 @@ struct PreviewScene {
     std::vector<SceneLocalLight> local_lights;
     std::vector<nw::render::LocalLight> render_local_lights;
     std::string hold_animation;
+    // A composed gallery has already selected each child's pose/particle state.
+    // Installing it must not choose one default animation across all children.
+    bool playback_prepared = false;
     size_t vertex_count = 0;
     size_t index_count = 0;
     Bounds bounds{};
@@ -459,6 +509,9 @@ struct PreviewScene {
     nw::ObjectHandle root_object;
     nw::ObjectHandle active_object;
     bool owns_root_object = true;
+    // Presentation identities supplied by an external authority. Never resolve
+    // these against the native pool, even if their bits happen to match.
+    bool external_object_identities = false;
 
     // Standalone live-object palette recipe. Each model maps to a resolved
     // visual row, base colors, or an unavailable mapping. Topology changes
@@ -479,6 +532,7 @@ struct PreviewScene {
     void set_particle_target_point(
         nw::render::ModelInstanceHandle owner_handle, uint32_t owner_model_index, const glm::vec3& target_point);
     Bounds current_bounds() const;
+    bool valid_object_identity(nw::ObjectHandle object) const noexcept;
     bool contains_water() const noexcept;
     nw::render::ModelInstance* static_model_instance(size_t model_index) noexcept;
     const nw::render::ModelInstance* static_model_instance(size_t model_index) const noexcept;
@@ -541,6 +595,22 @@ std::unique_ptr<PreviewScene> load_preview_scene(
     PreviewRenderResources& resources, std::string_view source, PreviewSceneLoadOptions options);
 std::unique_ptr<PreviewScene> load_preview_scene(PreviewRenderResources& resources, std::span<const std::string> sources);
 std::unique_ptr<PreviewScene> load_area_scene(PreviewRenderResources& resources, std::string_view area_resref);
+// <=16 areas, <=65536 cells/4096 objects/16384 visual rows per area. Inputs
+// borrow for this call only; synchronous resource loading requires completed
+// publication first. Atomic output replacement, no native objects or ownership.
+// Required tiles/rigs fail assembly; optional rows use existing model fallbacks.
+bool build_area_visual_scenes(PreviewRenderResources& resources,
+    std::span<const PreparedAreaVisual> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic,
+    PreviewSceneLoadOptions options = {});
+// 1..16 already-acquired placed objects -> detached external scenes, using the
+// same model placement/overlay construction as initial areas. Recipes and input
+// borrow for this call; outputs own their render data. No tiles, native object
+// lookup or network acquisition. Invalid batches preserve all output slots.
+bool build_placed_object_visual_scenes(PreviewRenderResources& resources,
+    std::span<const PreparedAreaObject> input, std::span<const CreatureModelBinding> creatures,
+    std::span<const ToolsetModelDisplay> helpers, std::span<std::unique_ptr<PreviewScene>> output,
+    std::string& diagnostic, PreviewSceneLoadOptions options = {});
 std::unique_ptr<PreviewScene> load_area_scene(
     PreviewRenderResources& resources, std::string_view area_resref, PreviewSceneLoadOptions options);
 // Builds render rows from an already-instantiated Area without taking ownership.
@@ -550,10 +620,21 @@ std::unique_ptr<PreviewScene> build_live_area_scene(
     nw::Area& area,
     std::string_view source,
     PreviewSceneLoadOptions options);
+struct AreaTileRefreshRow {
+    uint32_t index = 0;
+    nw::AreaTile tile;
+};
+// Explicit received-data path. Source/rows borrow only for this call; changed
+// indices are sorted/unique and belong to the installed fixed grid. Assets must
+// already be mounted. Uses the same model/light/render-record refresh as native
+// editing, without resolving source.area through ObjectManager.
+[[nodiscard]] AreaTransientVisualResult refresh_area_tiles(
+    PreviewScene& scene, PreviewRenderResources& resources,
+    const AreaTilePreviewSource& source, std::span<const AreaTileRefreshRow> rows);
 // Replaces a sorted batch of already-committed live area tile rows in place.
-// Stable scene model indices and instance handles are retained. Invalid input,
-// missing models, or debug-light geometry reject before scene mutation so the
-// caller can rebuild the complete live area.
+// Stable scene model indices and instance handles are retained. Invalid input
+// and missing models reject during preparation. Failures during publication
+// require the caller to rebuild the complete scene before using it again.
 [[nodiscard]] AreaTransientVisualResult refresh_live_area_tiles(
     PreviewScene& scene,
     PreviewRenderResources& resources,
@@ -565,6 +646,13 @@ std::unique_ptr<PreviewScene> build_live_object_scene(
     nw::ObjectHandle object,
     std::string_view source,
     PreviewSceneLoadOptions options);
+// Convert 1..16 detached externally identified scenes to ghosts using instance
+// material overrides; shared model assets remain unchanged. Finite opacity (0,1).
+// Invalid input preserves all scenes; allocation failure requires discarding
+// staging. Call once before insertion. No native lookup or viewport mutation.
+bool prepare_object_ghosts(std::span<std::unique_ptr<PreviewScene>> scenes,
+    float opacity, std::string& diagnostic);
+
 // Appends detached live Creature/Placeable/Item visuals as one translucent preview
 // batch. Inputs are validated and built before the destination scene changes.
 [[nodiscard]] AreaObjectPreviewAppendResult append_area_object_previews(
@@ -579,6 +667,11 @@ std::unique_ptr<PreviewScene> build_live_object_scene(
 // owns appended rows until the lease is restored. An active lease with the
 // same ordered model layout is repositioned without rebuilding the area
 // render cache or changing authored ModelInstance state.
+[[nodiscard]] AreaTransientVisualResult update_area_tile_previews(
+    PreviewScene& scene, PreviewRenderResources& resources,
+    const AreaTilePreviewSource& source,
+    std::span<const AreaTilePreviewRow> rows, AreaTilePreviewLease& lease);
+
 [[nodiscard]] AreaTransientVisualResult update_area_tile_previews(
     PreviewScene& scene,
     PreviewRenderResources& resources,
@@ -607,6 +700,29 @@ std::unique_ptr<PreviewScene> build_live_object_scene(
     std::span<const nw::ObjectHandle> removed,
     std::span<const nw::ObjectHandle> added, PreviewSceneLoadOptions options,
     nw::ObjectHandle source_area = nw::ObjectHandle{});
+
+// Prepared render-owner transforms; no native identity/resource lookup. Place
+// 1..16 detached external Creature scenes using matching finite positive spatial
+// rows. Invalid input preserves every scene; failure requires discarding them.
+[[nodiscard]] ObjectVisualRefreshResult place_prepared_creature_scenes(
+    std::span<const AreaObjectTransformInput> transforms,
+    std::span<std::unique_ptr<PreviewScene>> scenes);
+// Exchange 1..16 external object model visuals with matching area members.
+// Input scenes are already placed. On success slots own the displaced visuals,
+// ready for restoration through this same path. Owned overlays/picking ranges
+// exchange with the models; tiles and unselected owners are retained.
+// Invalid input preserves both sides; failed means a partial
+// mutation is possible and the caller must clear the area. Prior GPU use must
+// have completed before calling. Never owns or looks up native game objects.
+[[nodiscard]] ObjectVisualRefreshResult exchange_prepared_area_visuals(
+    PreviewScene& area, std::span<std::unique_ptr<PreviewScene>> scenes);
+// Apply 1..128 disjoint removals/insertions to an external area. Insertions are
+// detached, already placed scenes and are consumed on success. No native lookup.
+// Invalid input preserves both sides; failure may partially mutate them and
+// requires clearing the area. Prior GPU use must have completed before calling.
+[[nodiscard]] ObjectVisualRefreshResult update_prepared_area_memberships(
+    PreviewScene& area, std::span<const ObjectHandle> removed,
+    std::span<std::unique_ptr<PreviewScene>> inserted);
 // Main-thread batch contract: sorted authored membership is compared with
 // scene-owned snapshots, and only changed object/tile rows are replaced.
 // Stale removed handles are identities only; additions must be live members.
@@ -615,6 +731,76 @@ std::unique_ptr<PreviewScene> build_live_object_scene(
 [[nodiscard]] ObjectVisualRefreshResult synchronize_area_rows(
     PreviewScene& scene, PreviewRenderResources& resources,
     PreviewSceneLoadOptions options = {});
+
+// Consume already prepared creature visual rows, without native object lookup,
+// instantiation or gameplay policy. Input ResRefs and resources remain valid on
+// the kernel owner for the call. The input owner handle is not a local lookup.
+// Outputs have no native root/active object or ownership; the caller maintains
+// presentation identity separately. Model loading retains its normal resource
+// warnings/fallbacks. Empty batches succeed; capacity mismatch, invalid flags /
+// palettes or failed assembly leave every output unchanged. Resource cache
+// acquisitions during staging may survive a failed batch.
+// Appearance must resolve in loaded rules. Other row selection and missing
+// optional model behavior use the existing NWN adapter: unrelated kinds/slots
+// are ignored and body variant 1 selects female, all others select male.
+[[nodiscard]] bool build_creature_visual_scenes(
+    PreviewRenderResources& resources,
+    std::span<const nw::ObjectVisualState> input,
+    std::span<std::unique_ptr<PreviewScene>> output,
+    std::string& diagnostic,
+    PreviewSceneLoadOptions options = {});
+
+// Exact bindings from completed acquisition; no base-rig policy lookup or root
+// selection occurs during assembly. Caller validates the resource generation
+// at its publication boundary. Mismatched selection/policy rejects atomically.
+[[nodiscard]] bool build_creature_visual_scenes(
+    PreviewRenderResources& resources,
+    std::span<const nw::ObjectVisualState> input,
+    std::span<const CreatureModelBinding> models,
+    std::span<std::unique_ptr<PreviewScene>> output,
+    std::string& diagnostic,
+    PreviewSceneLoadOptions options = {});
+
+// Consume 0..16 detached external Creature scenes into the native encounter
+// gallery grid. Models, attachments, materials, particles, lights and warnings
+// retain their child associations. No native lookup or ownership; the caller
+// supplies the gallery's presentation identity. Input ownership is surrendered
+// even on failure; output is replaced only after complete composition.
+[[nodiscard]] bool compose_creature_gallery_scenes(
+    std::vector<std::unique_ptr<PreviewScene>> input,
+    std::unique_ptr<PreviewScene>& output, std::string& diagnostic);
+
+// Prepared standalone Item rows reuse the native Item assembler, with no native
+// object/rules lookup. No placement/ground rotation is applied. Empty or missing
+// optional model sets retain normal warnings/empty scenes. Valid Item identities,
+// <=4096 outputs, <=16384 total model rows and valid render metadata are required.
+// Output scenes have no native root/ownership; caller supplies external identity.
+// Failure preserves all outputs; model cache acquisitions may survive staging.
+[[nodiscard]] bool build_item_visual_scenes(PreviewRenderResources& resources,
+    std::span<const ObjectVisualState> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic,
+    PreviewSceneLoadOptions options = {});
+
+// Prepared Door/Placeable/Waypoint previews reuse the native blueprint loader.
+// <=4096 owners and <=16384 model/light rows; empty batches succeed. Toolset
+// Placeables use the neutral pose; received state is never modified. Door and
+// Placeable require a loadable first visible model; Waypoint retains the native
+// warning/empty fallback. No native object/profile lookup or scene ownership.
+// All outputs remain unchanged on failure; staged resource acquisitions may
+// survive. The caller publishes resources and supplies external scene identity.
+[[nodiscard]] bool build_static_object_visual_scenes(PreviewRenderResources& resources,
+    std::span<const ObjectVisualState> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic,
+    PreviewSceneLoadOptions options = {});
+
+// 0..16 distinct Sound/Store/Waypoint owners -> owned external scenes in order.
+// Shares native marker/Waypoint assembly, standalone placement and light policy.
+// Missing models retain procedural Sound/Store or empty/warning Waypoint scenes.
+// No native lookup, rules or root ownership. Validate the whole batch before model
+// work; invalid inputs preserve every output (staged cache acquisitions may stay).
+[[nodiscard]] bool build_helper_visual_scenes(PreviewRenderResources& resources,
+    std::span<const PreparedHelperVisual> input,
+    std::span<std::unique_ptr<PreviewScene>> output, std::string& diagnostic);
 
 // Borrowed unique live handles: replace their models and overlays, including
 // missing area visuals. Standalone previews accept their single root only.

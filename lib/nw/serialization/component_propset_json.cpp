@@ -170,11 +170,6 @@ void serialize_component_json_sections(const ObjectBase* obj,
     component_system.to_json_spatial(obj->handle(), components, profile);
     component_system.to_json_locals(obj->handle(), components, profile);
 
-    nlohmann::json ability_loadout = component_system.ability_loadout_to_json(obj->handle());
-    if (!ability_loadout.empty()) {
-        components["ability_loadout"] = std::move(ability_loadout);
-    }
-
     if (const auto* geometry = component_system.find_geometry(obj->handle())) {
         if (geometry->highlight_height != 0.0f) {
             components["geometry_highlight_height"] = geometry->highlight_height;
@@ -189,11 +184,9 @@ void serialize_component_json_sections(const ObjectBase* obj,
                 }
             }
 
-            if (!geometry->spawn_points.empty()) {
-                auto& spawn_points = components["spawn_points"] = nlohmann::json::array();
-                for (const auto& point : geometry->spawn_points) {
-                    spawn_points.push_back(spawn_point_to_json(point));
-                }
+            auto& spawn_points = components["spawn_points"] = nlohmann::json::array();
+            for (const auto& point : geometry->spawn_points) {
+                spawn_points.push_back(spawn_point_to_json(point));
             }
         }
     }
@@ -420,9 +413,8 @@ bool deserialize_component_json_sections(ObjectBase* obj, const nlohmann::json& 
         error = "failed to deserialize local data component";
         return false;
     }
-    if (auto loadout = components_it->find("ability_loadout"); loadout != components_it->end()
-        && !components.from_json_ability_loadout(obj->handle(), *loadout)) {
-        error = "failed to deserialize ability loadout component";
+    if (components_it->contains("ability_loadout")) {
+        error = "legacy ability component requires profile archive conversion";
         return false;
     }
 
@@ -602,10 +594,16 @@ ComponentPropsetJsonResult object_from_component_propset_json(
     }
 
     std::string error;
-    if (!deserialize_component_json_sections(obj, in, profile, error)) {
+    nlohmann::json normalized;
+    if (rt->profile_archive_migration_available()
+        && !rt->migrate_profile_archives({&in, 1}, {&normalized, 1}, error)) {
         return failed(profile, error, type);
     }
-    if (!deserialize_propset_json_sections(obj, in, rt, error)) {
+    const auto& source = normalized.is_null() ? in : normalized;
+    if (!deserialize_component_json_sections(obj, source, profile, error)) {
+        return failed(profile, error, type);
+    }
+    if (!deserialize_propset_json_sections(obj, source, rt, error)) {
         return failed(profile, error, type);
     }
 

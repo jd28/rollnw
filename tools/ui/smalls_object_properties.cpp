@@ -7,6 +7,8 @@
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -17,7 +19,6 @@ namespace {
 constexpr size_t max_property_group_count = 64;
 constexpr size_t max_presentation_input_row_count = 128;
 constexpr size_t max_property_presentation_row_count = 128;
-constexpr size_t max_class_presentation_row_count = 8;
 
 bool read_int_field(smalls::Runtime& runtime,
     const smalls::Value& row,
@@ -118,14 +119,6 @@ std::string_view CreaturePropertyGroupSnapshot::text_view(PropertyTextSlice slic
     return std::string_view{text}.substr(slice.offset, slice.length);
 }
 
-std::string_view ObjectDetailsSnapshot::text_view(PropertyTextSlice slice) const noexcept
-{
-    if (slice.offset > text.size() || slice.length > text.size() - slice.offset) {
-        return {};
-    }
-    return std::string_view{text}.substr(slice.offset, slice.length);
-}
-
 void build_creature_property_groups(
     smalls::Runtime& runtime, CreaturePropertyGroupSnapshot& output)
 {
@@ -179,14 +172,6 @@ void build_creature_property_groups(
     }
 
     output.status = CreaturePropertyGroupStatus::ready;
-}
-
-std::string_view CreatureClassPresentationSnapshot::text_view(PropertyTextSlice slice) const noexcept
-{
-    if (slice.offset > text.size() || slice.length > text.size() - slice.offset) {
-        return {};
-    }
-    return std::string_view{text}.substr(slice.offset, slice.length);
 }
 
 namespace {
@@ -269,7 +254,7 @@ void build_details_snapshot(smalls::Runtime& runtime,
         ObjectDetailsEditorKind editor_kind = ObjectDetailsEditorKind::read_only;
         smalls::TypeID propset_type{};
         uint32_t field_index = UINT32_MAX;
-        ObjectLocStringStorage locstring_storage = ObjectLocStringStorage::none;
+        ObjectTextStorage locstring_storage = ObjectTextStorage::none;
         std::optional<LocString> locstring_value;
         if (!allow_edits
             && editor != static_cast<int32_t>(ObjectDetailsEditorKind::read_only)) {
@@ -385,7 +370,11 @@ void build_details_snapshot(smalls::Runtime& runtime,
                         || element_index != -1 || edit_min != 0
                         || edit_max != 127))) {
                 invalidate_details_snapshot(
-                    active_object, presentation, " integer editor is invalid", output);
+                    active_object, presentation,
+                    fmt::format(" integer editor is invalid: object={} row={} field={}.{} element={} value={} bounds=[{},{}] target_valid={}",
+                        active_object.to_ull(), index, propset_name, field_name, element_index,
+                        edit_value, edit_min, edit_max, valid_target),
+                    output);
                 return;
             }
             if (current != edit_value) {
@@ -396,17 +385,17 @@ void build_details_snapshot(smalls::Runtime& runtime,
             editor_kind = static_cast<ObjectDetailsEditorKind>(editor);
         } else if (locstring_editor) {
             if (locstring_storage_value
-                    <= static_cast<int32_t>(ObjectLocStringStorage::none)
+                    <= static_cast<int32_t>(ObjectTextStorage::none)
                 || locstring_storage_value
-                    > static_cast<int32_t>(ObjectLocStringStorage::propset_text_ref)) {
+                    > static_cast<int32_t>(ObjectTextStorage::propset_text_ref)) {
                 invalidate_details_snapshot(active_object, presentation,
                     " localized-string storage is invalid", output);
                 return;
             }
-            locstring_storage = static_cast<ObjectLocStringStorage>(
+            locstring_storage = static_cast<ObjectTextStorage>(
                 locstring_storage_value);
             const bool propset_storage
-                = locstring_storage == ObjectLocStringStorage::propset_text_ref;
+                = locstring_storage == ObjectTextStorage::propset_text_ref;
             if (propset_storage) {
                 propset_type = runtime.type_id(propset_name, false);
                 const auto* definition = runtime.get_struct_def(propset_type);
@@ -418,15 +407,15 @@ void build_details_snapshot(smalls::Runtime& runtime,
                 ? !propset_name.empty() && !field_name.empty()
                 : propset_name.empty() && field_name.empty();
             const bool storage_matches_object
-                = (locstring_storage == ObjectLocStringStorage::object_name
+                = (locstring_storage == ObjectTextStorage::object_name
                       && active_object.type != ObjectType::area
                       && active_object.type != ObjectType::creature
                       && active_object.type != ObjectType::module)
-                || (locstring_storage == ObjectLocStringStorage::area_name
+                || (locstring_storage == ObjectTextStorage::area_name
                     && active_object.type == ObjectType::area)
-                || ((locstring_storage == ObjectLocStringStorage::module_name
+                || ((locstring_storage == ObjectTextStorage::module_name
                         || locstring_storage
-                            == ObjectLocStringStorage::module_description)
+                            == ObjectTextStorage::module_description)
                     && active_object.type == ObjectType::module)
                 || propset_storage;
             const ObjectLocStringTarget target{
@@ -447,6 +436,14 @@ void build_details_snapshot(smalls::Runtime& runtime,
                 return;
             }
             editor_kind = ObjectDetailsEditorKind::locstring;
+        } else if (editor == static_cast<int32_t>(ObjectDetailsEditorKind::plain_string)) {
+            if (!propset_name.empty() || field_name.empty() || element_index != -1
+                || edit_value != 0 || edit_min != 0 || edit_max != 0 || locstring_storage_value != 0) {
+                invalidate_details_snapshot(active_object, presentation, " plain-string metadata is invalid", output);
+                return;
+            }
+            // Native inspection has no server publication or authoring grant.
+            editor_kind = ObjectDetailsEditorKind::read_only;
         } else if (editor != static_cast<int32_t>(ObjectDetailsEditorKind::read_only)
             || !propset_name.empty() || !field_name.empty()
             || element_index != -1
@@ -493,17 +490,7 @@ void build_details_snapshot(smalls::Runtime& runtime,
 
 std::string locstring_resting_value(const LocString& value, LanguageID toolset_language)
 {
-    if (value.strref() != UINT32_MAX) {
-        const auto resolved = kernel::strings().get(value.strref());
-        if (!resolved.empty()) { return resolved; }
-    }
-    const auto preferred = value.get(toolset_language);
-    if (!preferred.empty()) { return preferred; }
-    for (const auto& [language, text] : value) {
-        (void)language;
-        if (!text.empty()) { return text; }
-    }
-    return {};
+    return kernel::strings().get_authored(value, toolset_language);
 }
 
 void build_object_details(smalls::Runtime& runtime,
@@ -842,77 +829,6 @@ prepare_object_details_sound_position_edit(
         .random_position_after = desired == 2 ? 1 : 0,
         .label = "Set Sound placement",
     };
-}
-
-void build_creature_class_presentation(smalls::Runtime& runtime,
-    ObjectHandle active_object,
-    CreatureClassPresentationSnapshot& output)
-{
-    output = {};
-    output.object = active_object;
-    if (active_object.type != ObjectType::creature
-        || !kernel::objects().valid(active_object)) {
-        output.status = ObjectDetailsStatus::invalid_object;
-        output.diagnostic = "Active object is not a live Creature";
-        return;
-    }
-
-    const auto result = runtime.execute_script("nwn1.creature",
-        "get_property_editor_rows", {object_value(runtime, active_object)});
-    auto* rows = result.ok()
-            && result.value.storage == smalls::ValueStorage::heap
-            && result.value.data.hptr.value != 0
-        ? runtime.get_array_typed(result.value.data.hptr)
-        : nullptr;
-    if (!rows || rows->size() > max_presentation_input_row_count) {
-        output.status = ObjectDetailsStatus::invalid_data;
-        output.diagnostic = "Smalls Creature class rows are unavailable or exceed 128 rows";
-        return;
-    }
-
-    output.rows.reserve(max_class_presentation_row_count);
-    int32_t previous_class_slot = -1;
-    for (size_t index = 0; index < rows->size(); ++index) {
-        smalls::Value row;
-        int32_t surface = -1;
-        if (!rows->get_value(index, row, runtime)
-            || !read_int_field(runtime, row, "surface", surface)
-            || surface < 0 || surface > 1) {
-            output = {};
-            output.object = active_object;
-            output.status = ObjectDetailsStatus::invalid_data;
-            output.diagnostic = "Smalls Creature class row is invalid";
-            return;
-        }
-        if (surface == 0) {
-            continue;
-        }
-
-        CreatureClassPresentationRow class_row;
-        std::string label;
-        if (output.rows.size() >= max_class_presentation_row_count
-            || !read_string_field(runtime, row, "label", label)
-            || label.empty()
-            || !read_int_field(runtime, row, "class_slot", class_row.slot)
-            || !read_int_field(runtime, row, "class_level", class_row.level)
-            || !read_int_field(runtime, row, "class_level_min", class_row.minimum_level)
-            || !read_int_field(runtime, row, "class_level_max", class_row.maximum_level)
-            || class_row.slot <= previous_class_slot || class_row.slot >= 8
-            || class_row.minimum_level < 1
-            || class_row.maximum_level < class_row.minimum_level
-            || class_row.level < class_row.minimum_level
-            || class_row.level > class_row.maximum_level) {
-            output = {};
-            output.object = active_object;
-            output.status = ObjectDetailsStatus::invalid_data;
-            output.diagnostic = "Smalls Creature class row is invalid or unordered";
-            return;
-        }
-        previous_class_slot = class_row.slot;
-        class_row.label = append_text(label, output.text);
-        output.rows.push_back(class_row);
-    }
-    output.status = ObjectDetailsStatus::ready;
 }
 
 } // namespace nw::toolset

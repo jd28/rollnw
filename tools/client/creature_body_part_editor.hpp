@@ -13,6 +13,10 @@ namespace nw::toolset {
 class VirtualListHost;
 struct UiListSelection;
 
+// Configure the existing pair of widgets without reading a native object or
+// rules. Existing lists/publications are preserved; new lists start hidden.
+bool ensure_creature_body_part_lists(VirtualListHost& host);
+
 struct CreatureBodyPartEditorInput {
     ObjectHandle object{};
     int32_t assembly = -1;

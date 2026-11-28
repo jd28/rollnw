@@ -2,6 +2,7 @@
 
 #include "Ast.hpp"
 #include "VirtualMachine.hpp"
+#include "propset_records.hpp"
 #include "runtime.hpp"
 
 #include "../kernel/Kernel.hpp"
@@ -11,6 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <limits>
+#include <type_traits>
 
 namespace nw::smalls {
 
@@ -388,9 +391,9 @@ PropsetPoolManager::Pool* PropsetPoolManager::ensure_pool(Runtime& rt, TypeID ty
     pool.entry_stride = align_up_u32(
         static_cast<uint32_t>(sizeof(PropsetHeader)) + def->size,
         static_cast<uint32_t>(alignof(PropsetHeader)));
-    pool.info.field_ids.reserve(def->field_count);
+    pool.info.field_types.reserve(def->field_count);
     for (uint32_t i = 0; i < def->field_count; ++i) {
-        pool.info.field_ids.push_back(i);
+        pool.info.field_types.push_back(def->fields[i].type_id);
         pool.info.offset_to_field[def->fields[i].offset] = i;
         if (def->fields[i].is_object_component_array) {
             pool.info.component_array_offsets.push_back(def->fields[i].offset);
@@ -455,7 +458,7 @@ void PropsetPoolManager::free_entry(Runtime& rt, Pool& pool, uint32_t /*object_i
     hdr->flags = 0; // Clears HDR_ALIVE and all other flags
 }
 
-void PropsetPoolManager::mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool /*is_heap_field*/)
+void PropsetPoolManager::mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool /*is_heap_field*/) noexcept
 {
     if (field_index < 64) {
         hdr->dirty_bits |= (uint64_t{1} << field_index);
@@ -687,6 +690,13 @@ Value PropsetPoolManager::read_field(Runtime& rt, const Value& propset_ref, uint
     if (rt.type_table_.is_heap_type(field_type)) {
         auto* ptr = reinterpret_cast<HeapPtr*>(data + offset);
 
+        if (!mark_heap_get_dirty) {
+            const auto* header = rt.heap_.try_get_header(*ptr);
+            return header && header->type_id == field_type
+                ? read_field_value(rt, data + offset, field_type)
+                : Value{};
+        }
+
         const auto ensure_initialized = [&]() {
             if (ptr->value == 0) {
                 rt.initialize_zero_defaults(field_type, reinterpret_cast<uint8_t*>(ptr));
@@ -732,6 +742,179 @@ Value PropsetPoolManager::read_field(Runtime& rt, const Value& propset_ref, uint
 }
 
 // == write_field ==============================================================
+
+bool PropsetPoolManager::prepare_record_array(Runtime& rt, const PropsetRecordDescription& binding,
+    ObjectHandle owner, uint32_t count, FieldStorage& output, FieldEditFailure& failure)
+{
+    auto* pool = get_pool(binding.schema);
+    const auto* definition = rt.get_struct_def(binding.schema);
+    const auto* record = rt.get_struct_def(binding.record_type);
+    const auto* object = nw::kernel::objects().get_object_base(owner);
+    if (!object || object->handle() != owner) {
+        failure = FieldEditFailure::target_changed;
+        return false;
+    }
+    if (!pool || !definition || pool->info.def != definition || !definition->is_propset || definition->is_transient
+        || binding.field >= definition->field_count || pool->info.field_types.size() != definition->field_count
+        || pool->info.object_type != definition->propset_object_type
+        || uint64_t{sizeof(PropsetHeader)} + definition->size > pool->entry_stride
+        || !propset_accepts_object_type(pool->info.object_type, owner.type)
+        || !record || !record->is_value_type || count > propset_snapshot_array_limit) { return false; }
+    const auto& field = definition->fields[binding.field];
+    const auto* array_type = rt.get_type(field.type_id);
+    if (field.type_id != binding.array_type || pool->info.field_types[binding.field] != field.type_id
+        || !field.is_object_component_array || uint64_t{field.offset} + sizeof(HeapPtr) > definition->size
+        || !array_type || array_type->type_kind != TK_array || !array_type->type_params[0].is<TypeID>()
+        || array_type->type_params[0].as<TypeID>() != binding.record_type) { return false; }
+    auto* entry = get_entry(*pool, uint32_t(owner.id));
+    if (!entry) {
+        failure = FieldEditFailure::target_changed;
+        return false;
+    }
+    auto* header = reinterpret_cast<PropsetHeader*>(entry);
+    if (!header->alive() || header->owner_bits != owner.to_ull()) {
+        failure = FieldEditFailure::target_changed;
+        return false;
+    }
+    HeapPtr pointer;
+    std::memcpy(&pointer, entry + sizeof(PropsetHeader) + field.offset, sizeof(pointer));
+    FieldStorage staged{header, {}, pointer};
+    failure = FieldEditFailure::value_changed;
+    if (!object_values_.flat_elements(pointer, {owner, binding.schema, binding.field}, binding.record_type,
+            record->size, 0, count, count, staged.values)) { return false; }
+    output = staged;
+    failure = FieldEditFailure::unavailable;
+    return true;
+}
+
+bool PropsetPoolManager::prepare_primitive_field(Runtime& rt,
+    const PropsetFieldDescription& binding, const PropsetSnapshotField& selection,
+    FieldStorage& output, FieldEditFailure& failure)
+{
+    auto* pool = get_pool(binding.schema);
+    const auto* definition = rt.get_struct_def(binding.schema);
+    const auto* object = nw::kernel::objects().get_object_base(selection.owner);
+    if (!pool || !definition || pool->info.def != definition || !definition->is_propset
+        || binding.field >= definition->field_count
+        || pool->info.field_types.size() != definition->field_count
+        || pool->info.object_type != definition->propset_object_type
+        || uint64_t{sizeof(PropsetHeader)} + definition->size > pool->entry_stride
+        || !propset_accepts_object_type(pool->info.object_type, selection.owner.type)
+        || selection.primitive != binding.primitive || !selection.present
+        || (!selection.count && binding.shape != PropsetFieldShape::dynamic_array) || selection.total > propset_snapshot_array_limit
+        || selection.first > selection.total || selection.count > selection.total - selection.first) {
+        return false;
+    }
+    if (!object || object->handle() != selection.owner) {
+        failure = FieldEditFailure::target_changed;
+        return false;
+    }
+    TypeID storage;
+    size_t stride = 0;
+    switch (binding.primitive) {
+    case PropsetPrimitive::integer:
+        storage = rt.int_type();
+        stride = sizeof(int32_t);
+        break;
+    case PropsetPrimitive::real:
+        storage = rt.float_type();
+        stride = sizeof(float);
+        break;
+    case PropsetPrimitive::boolean:
+        storage = rt.bool_type();
+        stride = sizeof(bool);
+        break;
+    case PropsetPrimitive::resref:
+        if (binding.shape != PropsetFieldShape::dynamic_array) { return false; }
+        storage = rt.type_id("core.types.ResRef", false);
+        stride = sizeof(Resref);
+        break;
+    default:
+        return false;
+    }
+    const auto* element = rt.get_type(binding.element_type);
+    const auto* primitive = rt.get_type(storage);
+    const auto& field = definition->fields[binding.field];
+    const auto original = pool->info.offset_to_field.find(field.offset);
+    if (!element || !primitive || binding.storage_type != storage
+        || element->size != stride || primitive->size != stride || field.type_id != binding.field_type
+        || pool->info.field_types[binding.field] != field.type_id
+        || original == pool->info.offset_to_field.end() || original->second != binding.field) {
+        return false;
+    }
+    auto* entry = get_entry(*pool, static_cast<uint32_t>(selection.owner.id));
+    if (!entry) {
+        failure = FieldEditFailure::target_changed;
+        return false;
+    }
+    auto* header = reinterpret_cast<PropsetHeader*>(entry);
+    if (!header->alive() || header->owner_bits != selection.owner.to_ull()) {
+        failure = FieldEditFailure::target_changed;
+        return false;
+    }
+    auto* data = entry + sizeof(PropsetHeader);
+    FieldStorage prepared{header, {}};
+    if (binding.shape == PropsetFieldShape::dynamic_array) {
+        if (!field.is_object_component_array || uint64_t{field.offset} + sizeof(HeapPtr) > definition->size) { return false; }
+        HeapPtr pointer;
+        std::memcpy(&pointer, data + field.offset, sizeof(pointer));
+        if (!object_values_.flat_elements(pointer,
+                {selection.owner, binding.schema, binding.field}, binding.element_type, stride,
+                selection.first, selection.count, selection.total, prepared.values)) { return false; }
+        prepared.array = pointer;
+    } else {
+        if (field.is_object_component_array || selection.total != binding.extent
+            || (binding.shape != PropsetFieldShape::scalar && binding.shape != PropsetFieldShape::fixed_array)
+            || uint64_t{field.offset} + uint64_t{binding.extent} * stride > definition->size) {
+            return false;
+        }
+        prepared.values = {data + field.offset + selection.first * stride, selection.count * stride};
+    }
+    output = prepared;
+    return true;
+}
+
+bool PropsetPoolManager::prepare_text_ref_field(Runtime& rt, TypeID schema, uint32_t field_index,
+    ObjectHandle owner, TextRefFieldStorage& output)
+{
+    static_assert(std::is_trivially_copyable_v<TextRef>);
+    auto* pool = get_pool(schema);
+    const auto* definition = rt.get_struct_def(schema);
+    const auto* object = nw::kernel::objects().get_object_base(owner);
+    if (!pool || !definition || pool->info.def != definition || !definition->is_propset
+        || !definition->fields || field_index >= definition->field_count
+        || pool->info.field_types.size() != definition->field_count
+        || pool->info.object_type != definition->propset_object_type
+        || uint64_t{sizeof(PropsetHeader)} + definition->size > pool->entry_stride
+        || !object || object->handle() != owner
+        || !propset_accepts_object_type(pool->info.object_type, owner.type)) {
+        return false;
+    }
+    const auto type_id = rt.type_id("core.types.TextRef", false);
+    const auto* type = rt.get_type(type_id);
+    const auto& field = definition->fields[field_index];
+    const auto original = pool->info.offset_to_field.find(field.offset);
+    if (!type || !rt.is_native_value_type(type_id) || type->type_kind != TK_opaque
+        || type->size != sizeof(TextRef)
+        || type->alignment != alignof(TextRef) || type->contains_heap_refs
+        || field.type_id != type_id || pool->info.field_types[field_index] != type_id
+        || field.is_object_component_array
+        || original == pool->info.offset_to_field.end() || original->second != field_index
+        || field.offset % alignof(TextRef) != 0
+        || uint64_t{field.offset} + sizeof(TextRef) > definition->size) {
+        return false;
+    }
+    auto* entry = get_entry(*pool, static_cast<uint32_t>(owner.id));
+    if (!entry) { return false; }
+    auto* header = reinterpret_cast<PropsetHeader*>(entry);
+    if (!header->alive() || header->owner_bits != owner.to_ull()) { return false; }
+    auto* value = entry + sizeof(PropsetHeader) + field.offset;
+    if (reinterpret_cast<uintptr_t>(value) % alignof(TextRef) != 0) { return false; }
+    TextRefFieldStorage prepared{header, value, {}};
+    std::memcpy(&prepared.current, value, sizeof(TextRef));
+    output = prepared;
+    return true;
+}
 
 bool PropsetPoolManager::write_field(Runtime& rt, const Value& propset_ref, uint32_t offset, TypeID field_type, const Value& value)
 {
@@ -944,7 +1127,54 @@ size_t PropsetPoolManager::component_retained_bytes() const noexcept
     return object_values_.retained_bytes();
 }
 
+bool PropsetPoolManager::measure_object_storage(std::span<const ObjectHandle> input,
+    std::span<ObjectValueStorage> output) const noexcept
+{
+    return object_values_.measure_objects(input, output);
+}
+
 // == Pruning ==================================================================
+
+bool PropsetPoolManager::measure_object_storage(const Runtime& rt, std::span<const ObjectHandle> input,
+    std::span<ObjectValueStorage> output) const noexcept
+{
+    if (input.size() != output.size() || input.size() > 128) { return false; }
+    std::array<ObjectValueStorage, 128> staged{};
+    if (!object_values_.measure_objects(input, std::span{staged}.first(input.size()))) { return false; }
+    std::array<HeapPtr, 128> strings{};
+    std::array<size_t, 128> bytes{};
+    for (const auto& [_, pool] : pools_) {
+        for (uint32_t field = 0; field < pool.info.def->field_count; ++field) {
+            const auto& definition = pool.info.def->fields[field];
+            auto type = definition.type_id;
+            const Type* descriptor = rt.get_type(type);
+            while (descriptor && descriptor->type_kind == TK_newtype && descriptor->type_params[0].is<TypeID>()) {
+                type = descriptor->type_params[0].as<TypeID>();
+                descriptor = rt.get_type(type);
+            }
+            if (type != rt.string_type()) { continue; }
+            if (definition.offset > pool.info.def->size
+                || sizeof(HeapPtr) > pool.info.def->size - definition.offset) { return false; }
+            strings.fill({});
+            for (size_t i = 0; i < input.size(); ++i) {
+                const auto id = static_cast<uint32_t>(input[i].id);
+                const auto chunk = id / chunk_size;
+                if (chunk >= pool.chunks.size() || !pool.chunks[chunk]) { continue; }
+                const auto* entry = pool.chunks[chunk].get() + size_t{id % chunk_size} * pool.entry_stride;
+                const auto* header = reinterpret_cast<const PropsetHeader*>(entry);
+                if (!header->alive() || header->owner_bits != input[i].to_ull()) { continue; }
+                std::memcpy(&strings[i], entry + sizeof(PropsetHeader) + definition.offset, sizeof(HeapPtr));
+            }
+            if (!rt.measure_strings(std::span{strings}.first(input.size()), std::span{bytes}.first(input.size()))) { return false; }
+            for (size_t i = 0; i < input.size(); ++i) {
+                if (bytes[i] > std::numeric_limits<size_t>::max() - staged[i].bytes) { return false; }
+                staged[i].bytes += bytes[i];
+            }
+        }
+    }
+    std::copy_n(staged.begin(), input.size(), output.begin());
+    return true;
+}
 
 void PropsetPoolManager::prune_invalid_owners(Runtime& rt)
 {

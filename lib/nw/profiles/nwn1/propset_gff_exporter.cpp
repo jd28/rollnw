@@ -21,6 +21,7 @@
 #include "../../serialization/GffBuilder.hpp"
 #include "../../smalls/runtime.hpp"
 #include "../../util/HandlePool.hpp"
+#include "creature_ability_loadout.hpp"
 #include "legacy_spellbook_gff.hpp"
 #include "propset_gff_object_io.hpp"
 
@@ -81,12 +82,15 @@ LegacySpellBook export_ability_loadout_as_spellbook(nw::ObjectHandle owner, nw::
     LegacySpellBook result;
     if (class_id == nw::Class::invalid()) { return result; }
 
-    const auto* loadout = nw::kernel::objects().components().find_ability_loadout(owner);
-    if (!loadout) { return result; }
+    nw::ObjectAbilityAssignment loadout;
+    std::string error;
+    if (!capture_creature_spellbooks({&owner, 1}, {&loadout, 1}, error)) {
+        throw std::runtime_error(error);
+    }
 
     const int32_t source = *class_id;
     const size_t levels = nw::kernel::rules().maximum_spell_levels();
-    for (const nw::ObjectAbilityLoadoutEntry& entry : loadout->entries) {
+    for (const nw::ObjectAbilityLoadoutEntry& entry : loadout.expected) {
         if (entry.source != source
             || entry.tier < 0
             || static_cast<size_t>(entry.tier) >= levels) {

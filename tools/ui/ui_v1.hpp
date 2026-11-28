@@ -28,6 +28,18 @@ struct UiListItem {
     uint8_t enabled_mask = 1;
 };
 
+// Trusted presentation input, borrowed only during publication. Wire/schema and
+// owner admission belong to the caller. IDs name existing, locally configured lists.
+struct UiListPublication {
+    std::string_view list_id, title;
+    std::span<const UiListItem> items;
+    // Omitted keeps the configured visibility. Supplied visibility is installed
+    // atomically with received rows, including hidden native editor popups.
+    std::optional<bool> visible;
+    // Expose drag geometry only. External native callbacks/writes stay disabled.
+    bool reorderable = false;
+};
+
 struct UiListSelection {
     std::string list_id;
     std::string key;
@@ -51,6 +63,7 @@ struct UiListReorder {
 struct UiListReorderSnapshot {
     int item_count = 0;
     uint64_t revision = 0;
+    uint64_t generation = 0, publication = 0;
 };
 
 enum class UiListEventType : uint8_t {
@@ -86,6 +99,8 @@ struct UiListWindow {
     int row_height = 30;
     int columns = 1;
     bool visible = true;
+    bool external = false;
+    uint64_t generation = 0, publication = 0;
 };
 
 struct StringHash {
@@ -109,13 +124,28 @@ public:
     void reset() noexcept;
     [[nodiscard]] uint64_t generation() const noexcept { return generation_; }
     [[nodiscard]] bool contains(std::string_view list_id) const;
+    [[nodiscard]] bool externally_owned(std::string_view list_id) const;
+    // Stable across selection/scroll. Zero means native; pair with generation().
+    [[nodiscard]] uint64_t publication(std::string_view list_id) const;
 
     bool create(std::string list_id, const UiListConfig& cfg);
     bool destroy(std::string_view list_id);
 
     bool set_items(std::string_view list_id, std::vector<UiListItem> items);
+    // <=16 distinct existing lists, <=65535 rows each. Copies titles/items and
+    // stages the entire batch before replacing any list. Same external source
+    // retains selection by key; native selection never crosses into this source.
+    // Native setters/callbacks and reorder cannot change external contents.
+    // Caller releases on owner/session/generation change before republishing.
+    bool publish_lists(std::span<const UiListPublication> input, std::string& error);
+    // Drops only external contents/events, preserving local configuration and
+    // callback registrations for the next native refresh. Missing/native IDs no-op.
+    void release_lists(std::span<const std::string_view> list_ids);
     bool set_selected(std::string_view list_id, const UiListSelection& selection, bool emit_event = true);
     std::optional<UiListSelection> get_selected(std::string_view list_id) const;
+    // Borrow the displayed row batch without changing scroll/selection state.
+    // Valid until the named list is replaced or released on the UI thread.
+    [[nodiscard]] std::span<const UiListItem> rows(std::string_view list_id) const;
     bool set_visible(std::string_view list_id, bool visible);
     bool set_title(std::string_view list_id, std::string title);
     std::optional<UiListWindow> window(
@@ -158,8 +188,11 @@ private:
         std::string title;
         uint64_t revision = 1;
         bool visible = true;
+        uint64_t publication = 0;
+        bool reorderable = false;
     };
 
+    static bool replace_items(ListState& state, std::vector<UiListItem> items, std::string& error);
     ListState* get_state(std::string_view list_id);
     const ListState* get_state(std::string_view list_id) const;
     static UiListSelection selection_from(
@@ -172,6 +205,7 @@ private:
     std::vector<UiListEvent> events_;
     std::vector<std::string> refresh_callbacks_;
     uint64_t generation_ = 1;
+    uint64_t last_publication_ = 0;
 };
 
 VirtualListHost& ui_v1_host();

@@ -68,6 +68,11 @@ struct LocalData {
 
     size_t size() const noexcept { return vars_.size(); }
 
+    /// Conservative owned storage excluding sizeof(LocalData) and allocator overhead.
+    /// Includes string capacities even when stored inline; saturates on overflow.
+    /// Singleton storage introspection; does not change variable contents.
+    size_t retained_bytes() const noexcept;
+
     friend bool deserialize(LocalData& self, const GffStruct& archive);
     friend bool serialize(const LocalData& self, GffBuilderStruct& archive, SerializationProfile profile);
 

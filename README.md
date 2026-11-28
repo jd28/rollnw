@@ -38,6 +38,11 @@ other supported object data.
 
 **Watch the demos:** [Overview](https://youtu.be/1zftndVT2Is) · [Area Editing](https://youtu.be/PvT9pjiYuU0) · [Item Interactions](https://youtu.be/EhH9qhWr8ok)
 
+## [server](tools/server/README.md)
+
+A game server in development for single-player, co-op, and persistent worlds. Installed as `rollnw-server`.
+It will also support shared, collaborative editing of modules, and isolated playtests.
+
 ## [mudl](tools/mudl/README.md)
 
 A model and effects viewer for NWN and glTF assets. Inspect model hierarchies,

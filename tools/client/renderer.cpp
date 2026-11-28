@@ -130,6 +130,105 @@ bool ClientRenderer::render_area_viewport(const std::filesystem::path& project_d
     return false;
 }
 
+bool ClientRenderer::render_browser_area_viewport(nw::toolset::BrowserSession& session,
+    nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
+    nw::toolset::BrowserAreaPresentation& presentation, uint64_t now,
+    ClientViewportRect viewport, int32_t dt_ms)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.render_browser_area_viewport(session, views, loading, presentation, now, viewport, dt_ms);
+    }
+#endif
+    (void)session;
+    (void)views;
+    (void)loading;
+    (void)presentation;
+    (void)now;
+    (void)viewport;
+    (void)dt_ms;
+    return false;
+}
+
+nw::render::viewer::ViewerSession* ClientRenderer::prepare_browser_object_viewport(nw::toolset::BrowserSession& session,
+    nw::toolset::BrowserViews& views, nw::toolset::BrowserObjectLoading& loading,
+    nw::toolset::BrowserAreaPresentation& presentation, uint64_t now, ClientViewportRect viewport)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.prepare_browser_object_viewport(session, views, loading, presentation, now, viewport);
+    }
+#endif
+    (void)session;
+    (void)views;
+    (void)loading;
+    (void)presentation;
+    (void)now;
+    (void)viewport;
+    return nullptr;
+}
+
+bool ClientRenderer::draw_browser_object_viewport(const nw::toolset::BrowserSession& session,
+    const nw::toolset::BrowserViews& views, const nw::toolset::BrowserObjectLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
+    ClientViewportRect viewport, int32_t dt_ms)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.draw_browser_object_viewport(session, views, loading, presentation, viewport, dt_ms);
+    }
+#endif
+    (void)loading;
+    (void)session;
+    (void)views;
+    (void)presentation;
+    (void)viewport;
+    (void)dt_ms;
+    return false;
+}
+
+nw::render::viewer::ViewerSession* ClientRenderer::browser_viewer_session() noexcept
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) { return nwgfx_.browser_viewer_session(); }
+#endif
+    return nullptr;
+}
+
+nw::render::viewer::ViewerSession* ClientRenderer::prepare_browser_area_viewport(nw::toolset::BrowserSession& session,
+    nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
+    nw::toolset::BrowserAreaPresentation& presentation, uint64_t now, ClientViewportRect viewport)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.prepare_browser_area_viewport(session, views, loading, presentation, now, viewport);
+    }
+#endif
+    (void)session;
+    (void)views;
+    (void)loading;
+    (void)presentation;
+    (void)now;
+    (void)viewport;
+    return nullptr;
+}
+
+bool ClientRenderer::draw_browser_area_viewport(const nw::toolset::BrowserSession& session,
+    const nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaPresentation& presentation,
+    ClientViewportRect viewport, int32_t dt_ms)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.draw_browser_area_viewport(session, views, presentation, viewport, dt_ms);
+    }
+#endif
+    (void)session;
+    (void)views;
+    (void)presentation;
+    (void)viewport;
+    (void)dt_ms;
+    return false;
+}
+
 bool ClientRenderer::render_preview_viewport(const std::filesystem::path& project_dir,
     uint64_t module_generation,
     std::string_view resource_path,
@@ -170,6 +269,13 @@ bool ClientRenderer::prepare_preview_object(const std::filesystem::path& project
     (void)resource_path;
     (void)document;
     return false;
+}
+
+void ClientRenderer::release_viewer_resources()
+{
+#ifdef ROLLNW_CLIENT_USE_NWGFX_BACKEND
+    nwgfx_.release_viewer_resources();
+#endif
 }
 
 void ClientRenderer::clear_viewer_viewport()
@@ -444,6 +550,31 @@ bool ClientRenderer::update_viewer_area_region_preview(
 
 bool ClientRenderer::update_viewer_area_tile_preview(
     nw::ObjectHandle area,
+    std::span<const nw::render::viewer::AreaTilePreviewRow> rows,
+    bool paintable,
+    bool replace_tiles,
+    std::optional<uint32_t> anchor_tile_index,
+    std::span<const nw::toolset::AreaTileCrosserEdge> crosser_edges)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.update_viewer_area_tile_preview(
+            area, rows, paintable, replace_tiles, anchor_tile_index,
+            crosser_edges);
+    }
+#endif
+
+    (void)area;
+    (void)rows;
+    (void)paintable;
+    (void)replace_tiles;
+    (void)anchor_tile_index;
+    (void)crosser_edges;
+    return false;
+}
+
+bool ClientRenderer::update_viewer_area_tile_preview(
+    const nw::toolset::AreaTileGridSource& area,
     std::span<const nw::render::viewer::AreaTilePreviewRow> rows,
     bool paintable,
     bool replace_tiles,
@@ -794,6 +925,36 @@ bool ClientRenderer::render_item_preview(nw::ObjectHandle object, nw::ObjectHand
     (void)object;
     (void)item;
     (void)revision;
+    (void)viewport;
+    (void)dt_ms;
+    return false;
+}
+
+nw::render::viewer::ViewerSession* ClientRenderer::prepare_item_viewport()
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) { return nwgfx_.prepare_item_viewport(); }
+#endif
+    return nullptr;
+}
+
+nw::render::viewer::ViewerSession* ClientRenderer::item_viewer_session() noexcept
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) { return nwgfx_.item_viewer_session(); }
+#endif
+    return nullptr;
+}
+
+bool ClientRenderer::render_prepared_item(nw::ObjectHandle item, uint64_t scene_generation,
+    bool mannequin, ClientViewportRect viewport, int32_t dt_ms)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) { return nwgfx_.render_prepared_item(item, scene_generation, mannequin, viewport, dt_ms); }
+#endif
+    (void)item;
+    (void)scene_generation;
+    (void)mannequin;
     (void)viewport;
     (void)dt_ms;
     return false;

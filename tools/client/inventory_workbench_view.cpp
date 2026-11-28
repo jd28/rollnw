@@ -1,4 +1,5 @@
 #include "inventory_workbench_view.hpp"
+#include "browser_authoring.hpp"
 #include "client_edit_trace.hpp"
 #include "command_view.hpp"
 #include "object_edits.hpp"
@@ -10,8 +11,11 @@
 #include <RmlUi/Core.h>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/server/view_protocol.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/error_context.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <fmt/format.h>
 #include <utility>
@@ -93,6 +97,21 @@ ObjectHandle live_inventory_item(const Inventory& inventory, int32_t index)
     return ObjectHandle{};
 }
 
+bool received_inventory_destination(const InventoryWorkbenchViewState& state, const InventoryRow& source, InventorySlot slot)
+{
+    const auto& grid = state.creature_inventory;
+    if (grid.status != InventoryViewStatus::ready || slot.page != grid.selected_page
+        || slot.page != state.creature_inventory_page || slot.page >= grid.page_count
+        || source.width == 0 || source.height == 0 || slot.col < 0 || slot.row < source.height - 1
+        || slot.col + source.width > grid.column_count || slot.row >= grid.row_count) { return false; }
+    for (const auto& row : grid.inventory) {
+        if (row.item == source.item || row.page != slot.page) { continue; }
+        if (slot.col < row.column + row.width && row.column < slot.col + source.width
+            && slot.row - source.height + 1 <= row.row && row.row - row.height + 1 <= slot.row) { return false; }
+    }
+    return true;
+}
+
 constexpr std::array<std::string_view, 18> kCreatureEquipmentSlotLabels{
     "Head",
     "Chest",
@@ -160,15 +179,30 @@ constexpr std::array<size_t, 4> kCreatureNaturalEquipmentOrder{15, 14, 16, 17};
 
 bool active_creature_inventory_object_matches_tab(const InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
-    return target.matches_active_tab
+    return target.matches_active_tab && target.object == state.creature_inventory.object
         && object_has_grid_inventory(state.creature_inventory.object.type);
+}
+
+const InventoryRow* displayed_item(const InventoryWorkbenchViewState& state, int32_t index)
+{
+    if (index < 0) { return nullptr; }
+    const auto& rows = state.creature_inventory.inventory;
+    if (!state.creature_inventory.read_only) {
+        const auto offset = static_cast<size_t>(index);
+        return offset < rows.size() && rows[offset].source_index == offset
+                && rows[offset].page == state.creature_inventory_page
+            ? &rows[offset]
+            : nullptr;
+    }
+    const auto found = std::ranges::find(rows, static_cast<uint32_t>(index), &InventoryRow::source_index);
+    return found != rows.end() && found->page == state.creature_inventory_page ? &*found : nullptr;
 }
 
 std::string render_creature_inventory_page(const InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
     std::string markup;
     if (active_creature_inventory_object_matches_tab(state, target)
-        && state.creature_inventory.status != nw::toolset::InventoryViewStatus::ready) {
+        && !active_creature_inventory_matches_tab(state, target)) {
         markup = "<div class=\"property_tree_empty error\">";
         markup += escape_html(state.creature_inventory.diagnostic.empty()
                 ? std::string_view{"Inventory data is unavailable."}
@@ -176,6 +210,10 @@ std::string render_creature_inventory_page(const InventoryWorkbenchViewState& st
         markup += "</div>";
     } else if (!active_creature_inventory_matches_tab(state, target)) {
         markup = "<div class=\"property_tree_empty\">Waiting for a live object inventory.</div>";
+    } else if (state.creature_inventory.read_only && state.creature_inventory.page_count == 0) {
+        markup = state.creature_inventory.status == InventoryViewStatus::loading
+            ? "<div class=\"property_tree_empty\">Loading inventory...</div>"
+            : "<div class=\"property_tree_empty\">No inventory items.</div>";
     } else {
         markup.reserve(9000);
         const int board_width = state.creature_inventory.column_count * kCreatureInventoryCellDp;
@@ -209,7 +247,7 @@ std::string render_creature_inventory_page(const InventoryWorkbenchViewState& st
                 label = state.creature_inventory.text_view(row.resref);
             }
             markup += "<div class=\"creature_inventory_item";
-            if (state.creature_inventory.object.type == ObjectType::creature) { markup += " inventory_draggable"; }
+            if (state.creature_inventory.read_only || state.creature_inventory.object.type == ObjectType::creature) { markup += " inventory_draggable"; }
             if (state.creature_inventory_selection >= 0
                 && row.source_index
                     == static_cast<uint32_t>(state.creature_inventory_selection)) {
@@ -245,7 +283,11 @@ std::string render_creature_inventory_page(const InventoryWorkbenchViewState& st
             }
             markup += "</div>";
         }
-        markup += "<span class=\"inventory_drop_outline\"></span></div><div class=\"creature_inventory_pages\">";
+        markup += "<span class=\"inventory_drop_outline\"></span></div>";
+        if (state.creature_inventory.read_only && (state.creature_inventory.status == InventoryViewStatus::loading || state.creature_inventory_page != state.creature_inventory.selected_page)) {
+            markup += "<div class=\"property_tree_empty\">Loading inventory page...</div>";
+        }
+        markup += "<div class=\"creature_inventory_pages\">";
         for (int page = 0; page < state.creature_inventory.page_count; ++page) {
             markup += "<button class=\"creature_inventory_page";
             if (page == state.creature_inventory_page) {
@@ -268,18 +310,51 @@ std::string render_creature_inventory_page(const InventoryWorkbenchViewState& st
 
 bool active_creature_inventory_matches_tab(const InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
-    return target.matches_active_tab
-        && state.creature_inventory.status == nw::toolset::InventoryViewStatus::ready;
+    return active_creature_inventory_object_matches_tab(state, target)
+        && (state.creature_inventory.status == InventoryViewStatus::ready
+            || (state.creature_inventory.read_only && state.creature_inventory.status == InventoryViewStatus::loading));
+}
+
+bool publish_selected_inventory_page(const server::InventoryPageSnapshot& pages,
+    std::span<const NamedInspection> summaries, const server::ItemIconViewSnapshot& icons,
+    InventoryWorkbenchViewState& state, std::string& error)
+{
+    return publish_selected_inventory_page(pages, summaries, icons, state.item_icon_cache, state, error);
+}
+
+bool publish_selected_inventory_page(const server::InventoryPageSnapshot& pages,
+    std::span<const NamedInspection> summaries, const server::ItemIconViewSnapshot& icons,
+    ItemIconTextureCache& cache, InventoryWorkbenchViewState& state, std::string& error)
+{
+    ERRARE("[client/inventory] publish selected page world={} scope={} pages={}",
+        pages.context.world, pages.scope.to_ull(), pages.pages.size());
+    error.clear();
+    if (pages.pages.size() != 1) {
+        error = error_with_context("The active inventory widget requires exactly one selected page");
+        return false;
+    }
+    InventoryViewSnapshot next;
+    if (!build_selected_inventory_rows(pages, summaries, icons, cache, {&next, 1}, error)) { return false; }
+    state.creature_inventory = std::move(next);
+    ++state.presentation_generation;
+    state.creature_inventory_page = state.creature_inventory.selected_page;
+    state.creature_inventory_selection = -1;
+    state.creature_inventory_rendered = false;
+    state.drag_source.reset();
+    state.pending_drop.reset();
+    return true;
 }
 
 void rebuild_active_creature_inventory(InventoryWorkbenchViewState& state, nw::ObjectHandle object)
 {
+    if (state.creature_inventory.read_only) { return; }
     // Keep ownership of a held pointer until release, even if a refresh removes
     // its DOM source. The captured epoch/identities will reject stale drops.
     state.pending_drop.reset();
     const ScopedClientEditPhase trace{ClientEditPhase::inventory};
     nw::toolset::build_object_inventory_rows(
         nw::kernel::runtime(), object, state.item_icon_cache, state.creature_inventory);
+    ++state.presentation_generation;
     if (state.creature_inventory_page < 0
         || state.creature_inventory_page >= state.creature_inventory.page_count) {
         state.creature_inventory_page = 0;
@@ -294,6 +369,7 @@ void rebuild_active_creature_inventory(InventoryWorkbenchViewState& state, nw::O
 
 void clear_active_creature_inventory(InventoryWorkbenchViewState& state)
 {
+    ++state.presentation_generation;
     state.pending_drop.reset();
     state.creature_inventory = {};
     state.creature_inventory_page = 0;
@@ -321,11 +397,13 @@ bool sync_creature_inventory_window(Rml::ElementDocument* doc, InventoryWorkbenc
 void append_creature_inventory_markup(std::string& content_markup, const InventoryWorkbenchViewState& state, ObjectWorkbenchTarget target)
 {
     const bool creature = state.creature_inventory.object.type == nw::ObjectType::creature;
+    const bool read_only = state.creature_inventory.read_only;
     content_markup += "<div class=\"creature_inventory_editor";
     if (!creature) {
         content_markup += " item_inventory_editor";
     }
     content_markup += "\">";
+    if (read_only) { content_markup += "<div class=\"workspace_read_only\">Drag items to move within this inventory. Equipment and removal are read-only.</div>"; }
     if (creature) {
         content_markup += "<div class=\"creature_inventory_section_header\">Equipment</div>";
     }
@@ -334,7 +412,7 @@ void append_creature_inventory_markup(std::string& content_markup, const Invento
             const auto& row = state.creature_inventory.equipment[index];
             content_markup += "<div class=\"creature_equipment_slot";
             if (row.assigned()) {
-                content_markup += " assigned inventory_draggable";
+                content_markup += read_only ? " assigned" : " assigned inventory_draggable";
             } else {
                 content_markup += " empty";
             }
@@ -373,11 +451,13 @@ void append_creature_inventory_markup(std::string& content_markup, const Invento
                 content_markup += kCreatureEquipmentSlotAssets[index];
                 content_markup += "\"/>";
             }
-            if (target.area_tab && row.item.type == ObjectType::item) {
-                content_markup += "<button class=\"creature_equipment_edit panel_edit_button\" type=\"button\" "
-                                  "title=\"Edit equipped item\" data-slot=\"";
+            if ((target.area_tab || (target.external && target.preview_tab)) && row.item.type == ObjectType::item) {
+                content_markup += "<button class=\"creature_equipment_edit panel_edit_button\" type=\"button\" title=\"";
+                content_markup += read_only ? "Inspect equipped item" : "Edit equipped item";
+                content_markup += "\" data-slot=\"";
                 content_markup += std::to_string(index);
-                content_markup += "\"><span class=\"panel_edit_icon\"><span class=\"panel_edit_cap\"></span>"
+                content_markup += "\"";
+                content_markup += "><span class=\"panel_edit_icon\"><span class=\"panel_edit_cap\"></span>"
                                   "<span class=\"panel_edit_body\"></span><span class=\"panel_edit_tip\"></span></span></button>";
             }
             content_markup += "<span class=\"inventory_drop_outline\"></span></div>";
@@ -424,16 +504,18 @@ void append_creature_inventory_markup(std::string& content_markup, const Invento
                       "class=\"creature_inventory_page_surface\">";
     content_markup += render_creature_inventory_page(state, target);
     content_markup += "</div><div class=\"data_collection_action_bar\">";
-    if (target.area_tab) {
-        content_markup += "<button class=\"inventory_item_edit data_collection_action panel_edit_button\" "
-                          "type=\"button\" title=\"Edit selected item\">"
-                          "<span class=\"panel_edit_icon\"><span class=\"panel_edit_cap\"></span>"
+    if (target.area_tab || (target.external && target.preview_tab)) {
+        content_markup += "<button class=\"inventory_item_edit data_collection_action panel_edit_button\" type=\"button\" title=\"";
+        content_markup += read_only ? "Inspect selected item" : "Edit selected item";
+        content_markup += "\"";
+        content_markup += "><span class=\"panel_edit_icon\"><span class=\"panel_edit_cap\"></span>"
                           "<span class=\"panel_edit_body\"></span><span class=\"panel_edit_tip\"></span></span></button>";
     }
     content_markup += "<button id=\"creature_inventory_remove\" type=\"button\" "
                       "class=\"creature_inventory_remove data_collection_action remove\" "
-                      "title=\"Remove selected inventory item\">"
-                      "<span class=\"data_collection_action_mark horizontal\"></span>"
+                      "title=\"Remove selected inventory item\"";
+    if (read_only) { content_markup += " disabled"; }
+    content_markup += "><span class=\"data_collection_action_mark horizontal\"></span>"
                       "</button></div></div>";
 }
 
@@ -465,22 +547,22 @@ static std::optional<InventoryWorkbenchClick> capture_inventory_control(
     if (!index || *index < 0 || !workspace.active_tab() || !active_creature_inventory_matches_tab(state, target)
         || state.creature_inventory.object != target.object || !object_has_grid_inventory(target.object.type)) { return click; }
     const auto& inventory = state.creature_inventory;
+    if (inventory.read_only && kind != InventoryWorkbenchClickKind::item && kind != InventoryWorkbenchClickKind::page
+        && (!workspace.read_only || (kind != InventoryWorkbenchClickKind::equipment && kind != InventoryWorkbenchClickKind::remove))) { return click; }
     if (kind == InventoryWorkbenchClickKind::equipment) {
         if (static_cast<size_t>(*index) >= inventory.equipment.size()) { return click; }
         if (target.object.type != ObjectType::creature) { return click; }
         click.equipped_item = inventory.equipment[static_cast<size_t>(*index)].item;
         if (click.equipped_item.type != ObjectType::invalid && click.equipped_item.type != ObjectType::item) { return click; }
         if (state.creature_inventory_selection >= 0) {
-            const auto selected = static_cast<size_t>(state.creature_inventory_selection);
-            if (selected >= inventory.inventory.size() || inventory.inventory[selected].source_index != selected
-                || inventory.inventory[selected].item.type != ObjectType::item) { return click; }
-            click.inventory_item = inventory.inventory[selected].item;
+            const auto* row = displayed_item(state, state.creature_inventory_selection);
+            if (!row || row->item.type != ObjectType::item) { return click; }
+            click.inventory_item = row->item;
         }
     } else if (kind == InventoryWorkbenchClickKind::item || kind == InventoryWorkbenchClickKind::remove) {
-        if (static_cast<size_t>(*index) >= inventory.inventory.size()) { return click; }
-        const auto& row = inventory.inventory[static_cast<size_t>(*index)];
-        if (row.source_index != static_cast<uint32_t>(*index) || row.item.type != ObjectType::item) { return click; }
-        click.inventory_item = row.item;
+        const auto* row = displayed_item(state, *index);
+        if (!row || row->item.type != ObjectType::item) { return click; }
+        click.inventory_item = row->item;
     } else {
         if (*index >= inventory.page_count) { return click; }
     }
@@ -488,6 +570,7 @@ static std::optional<InventoryWorkbenchClick> capture_inventory_control(
     click.object = target.object;
     click.module_generation = module_generation;
     click.mutation_epoch = object_mutation_state().epoch;
+    click.presentation_generation = state.presentation_generation;
     click.index = *index;
     click.selection = state.creature_inventory_selection;
     click.page = state.creature_inventory_page;
@@ -541,12 +624,21 @@ void process_inventory_workbench_drag(Rml::Event& event, InventoryWorkbenchViewS
         return;
     }
     if (type == "dragstart") {
-        if (target.object.type != ObjectType::creature) { return; }
+        if (!state.creature_inventory.read_only && target.object.type != ObjectType::creature) { return; }
         auto source = capture_inventory_control(hit, state, target, workspace, module_generation);
         if (!source || (source->kind != InventoryWorkbenchClickKind::item && source->kind != InventoryWorkbenchClickKind::equipment)) { return; }
         if (source->kind == InventoryWorkbenchClickKind::equipment && source->equipped_item.type != ObjectType::item) { return; }
         const bool carried = source->kind == InventoryWorkbenchClickKind::item;
-        if (!begin_inventory_drag(state.drag_geometry, carried ? source->inventory_item : source->equipped_item, *hit, event, carried)) { return; }
+        if (state.creature_inventory.read_only) {
+            if (carried) {
+                const auto* row = displayed_item(state, source->index);
+                if (!row || !begin_inventory_drag(state.drag_geometry, row->width, row->height, *hit, event, true)) { return; }
+            } else {
+                if (!begin_inventory_drag(state.drag_geometry, 1, 1, *hit, event, false)) { return; }
+            }
+        } else if (!begin_inventory_drag(state.drag_geometry, carried ? source->inventory_item : source->equipped_item, *hit, event, carried)) {
+            return;
+        }
         state.creature_inventory_selection = carried ? source->index : -1;
         source->selection = state.creature_inventory_selection;
         state.pending_drop.reset();
@@ -559,7 +651,8 @@ void process_inventory_workbench_drag(Rml::Event& event, InventoryWorkbenchViewS
     const auto& source = *state.drag_source;
     if (!target.matches_active_tab || source.object != target.object || state.creature_inventory.object != source.object
         || workspace.active_tab_id() != source.tab_id || module_generation != source.module_generation
-        || object_mutation_state().epoch != source.mutation_epoch
+        || source.presentation_generation != state.presentation_generation
+        || (!state.creature_inventory.read_only && object_mutation_state().epoch != source.mutation_epoch)
         || state.creature_inventory_selection != source.selection || state.creature_inventory_page != source.page) { return; }
     std::optional<InventoryWorkbenchClick> request;
     Rml::Element* destination = nullptr;
@@ -574,6 +667,30 @@ void process_inventory_workbench_drag(Rml::Event& event, InventoryWorkbenchViewS
     }
     if (!request || (request->kind != InventoryWorkbenchClickKind::equipment && request->kind != InventoryWorkbenchClickKind::placement)) { return; }
     event.StopPropagation();
+    if (state.creature_inventory.read_only) {
+        if (request->kind == InventoryWorkbenchClickKind::equipment && source.kind == InventoryWorkbenchClickKind::item) {
+            destination->SetClass("inventory_drop_target", type != "dragdrop");
+            destination->SetClass("inventory_drop_invalid", false);
+            if (type == "dragdrop") { state.pending_drop = std::move(request); }
+            return;
+        }
+        if (request->kind != InventoryWorkbenchClickKind::placement) { return; }
+        if (source.kind == InventoryWorkbenchClickKind::equipment) {
+            const auto cell = request->inventory_cell;
+            const bool in_bounds = cell.page >= 0 && cell.page < state.creature_inventory.page_count
+                && cell.row >= 0 && cell.row < state.creature_inventory.row_count
+                && cell.col >= 0 && cell.col < state.creature_inventory.column_count;
+            show_inventory_drag_cells(*destination, state.drag_geometry, cell, in_bounds);
+            if (type == "dragdrop" && in_bounds) { state.pending_drop = std::move(request); }
+            return;
+        }
+        const auto* row = displayed_item(state, source.index);
+        if (!row || row->item != source.inventory_item) { return; }
+        const bool allowed = received_inventory_destination(state, *row, request->inventory_cell);
+        show_inventory_drag_cells(*destination, state.drag_geometry, request->inventory_cell, allowed);
+        if (type == "dragdrop" && allowed) { state.pending_drop = std::move(request); }
+        return;
+    }
     const auto* creature = kernel::objects().get<Creature>(source.object);
     if (!creature || request->index < 0) { return; }
     std::optional<CreatureInventoryEditBatch> edit;
@@ -612,9 +729,91 @@ bool apply_inventory_workbench_click(InventoryWorkbenchClick& click,
         || click.release_phase != ClientRmlForwardPhase::before_native || !active_creature_inventory_matches_tab(state, target)
         || target.object != click.object || state.creature_inventory.object != click.object
         || !workspace.active_tab() || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id
-        || context.workspace != &workspace || smalls_rmlui_host().active_object() != click.object
-        || backend.module_generation() != click.module_generation || object_mutation_state().epoch != click.mutation_epoch
+        || context.workspace != &workspace || click.presentation_generation != state.presentation_generation
+        || backend.module_generation() != click.module_generation
         || state.creature_inventory_selection != click.selection || state.creature_inventory_page != click.page) { return false; }
+    if (state.creature_inventory.read_only) {
+        auto* authoring = backend.server_authoring();
+        const auto authoring_idle = [&]() {
+            return workspace.read_only && authoring && !authoring->pending && authoring->outgoing.empty()
+                && !authoring->integer_edit && !authoring->string_edit && !authoring->variable_edit
+                && !authoring->spatial_edit && !authoring->member_edit && !authoring->tile_edit
+                && !authoring->placement_edit
+                && (authoring->phase == BrowserAuthoringPhase::ready || authoring->phase == BrowserAuthoringPhase::disabled);
+        };
+        if (kind == InventoryWorkbenchClickKind::placement) {
+            if (!authoring_idle()) { return false; }
+            if (click.selection < 0) {
+                if (click.object.type != ObjectType::creature || click.index >= 18
+                    || click.equipped_item.type != ObjectType::item
+                    || state.creature_inventory.equipment[static_cast<size_t>(click.index)].item != click.equipped_item) { return false; }
+                std::array<std::pair<uint16_t, uint16_t>, 1> positions;
+                if (!inventory_slots_to_xy(state.creature_inventory.row_count, {&click.inventory_cell, 1}, positions)) { return false; }
+                authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {},
+                    {{click.object, click.equipped_item, static_cast<uint8_t>(click.index), false, true, positions[0].first, positions[0].second, click.equipped_item}}};
+                return true;
+            }
+            const auto* row = displayed_item(state, click.index);
+            if (!row || row->item != click.inventory_item
+                || !received_inventory_destination(state, *row, click.inventory_cell)) { return false; }
+            const std::array slots{InventorySlot{row->page, row->row, row->column}, click.inventory_cell};
+            std::array<std::pair<uint16_t, uint16_t>, 2> positions;
+            if (!inventory_slots_to_xy(state.creature_inventory.row_count, slots, positions)) { return false; }
+            const InventoryPosition before{positions[0].first, positions[0].second}, after{positions[1].first, positions[1].second};
+            if (before != after) {
+                authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {{{click.object, click.inventory_item}, before, after}}};
+            }
+            return true;
+        }
+        if (kind == InventoryWorkbenchClickKind::equipment) {
+            if (!authoring_idle() || click.object.type != ObjectType::creature || click.index >= 18) { return false; }
+            const auto expected_equipped = state.creature_inventory.equipment[static_cast<size_t>(click.index)].item;
+            if (expected_equipped != click.equipped_item) { return false; }
+            if (click.selection >= 0) {
+                const auto* row = displayed_item(state, click.selection);
+                if (!row || row->item != click.inventory_item) { return false; }
+                const InventorySlot src{row->page, row->row, row->column};
+                std::array<std::pair<uint16_t, uint16_t>, 1> positions;
+                if (!inventory_slots_to_xy(state.creature_inventory.row_count, {&src, 1}, positions)) { return false; }
+                authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {},
+                    {{click.object, click.inventory_item, static_cast<uint8_t>(click.index), true, false, positions[0].first, positions[0].second, expected_equipped}}};
+                state.creature_inventory_selection = -1;
+                return true;
+            }
+            if (expected_equipped.type == ObjectType::item) {
+                authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {},
+                    {{click.object, expected_equipped, static_cast<uint8_t>(click.index), false, false, 0, 0, expected_equipped}}};
+                return true;
+            }
+            return false;
+        }
+        if (kind == InventoryWorkbenchClickKind::remove) {
+            if (!authoring_idle() || click.index != click.selection || click.inventory_item.type != ObjectType::item) { return false; }
+            const auto* row = displayed_item(state, click.index);
+            if (!row || row->item != click.inventory_item) { return false; }
+            const InventorySlot src{row->page, row->row, row->column};
+            std::array<std::pair<uint16_t, uint16_t>, 1> positions;
+            if (!inventory_slots_to_xy(state.creature_inventory.row_count, {&src, 1}, positions)) { return false; }
+            authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {}, {},
+                {{click.object, click.inventory_item, server::WorkspaceCollection::inventory, positions[0].first, positions[0].second, inventory_slot_grid}}};
+            state.creature_inventory_selection = -1;
+            return true;
+        }
+        if (kind == InventoryWorkbenchClickKind::page) {
+            if (click.index >= state.creature_inventory.page_count) { return false; }
+            state.creature_inventory_page = click.index;
+            state.creature_inventory_selection = -1;
+        } else if (kind == InventoryWorkbenchClickKind::item) {
+            const auto* row = displayed_item(state, click.index);
+            if (!row || row->item != click.inventory_item) { return false; }
+            state.creature_inventory_selection = click.index;
+        } else {
+            return false;
+        }
+        state.creature_inventory_rendered = false;
+        return true;
+    }
+    if (smalls_rmlui_host().active_object() != click.object || object_mutation_state().epoch != click.mutation_epoch) { return false; }
     const auto* inventory = live_grid_inventory(click.object);
     if (!inventory || inventory->pages() <= 0 || inventory->pages() > UINT8_MAX
         || inventory->rows() <= 0 || inventory->rows() > Inventory::max_rows
@@ -687,6 +886,98 @@ bool apply_inventory_workbench_click(InventoryWorkbenchClick& click,
     if (result.ok()) { state.creature_inventory_selection = -1; }
     append_command_results(shell, {&result, 1});
     return true;
+}
+
+CommandResult submit_inventory_workbench_commands(InventoryWorkbenchViewState& state,
+    ObjectWorkbenchTarget target, const WorkspaceState& workspace, ToolsetBackend& backend,
+    const CommandInvocation& invocation, CommandContext&)
+{
+    const auto reject = [](std::string message) {
+        return CommandResult{CommandStatus::rejected, std::move(message), CommandOutputChannel::warn};
+    };
+    auto* authoring = backend.server_authoring();
+    if (!workspace.read_only || !state.creature_inventory.read_only
+        || !active_creature_inventory_matches_tab(state, target)
+        || state.creature_inventory.status != InventoryViewStatus::ready
+        || state.creature_inventory.selected_page != state.creature_inventory_page
+        || !authoring) {
+        return reject("Server inventory selection is unavailable");
+    }
+    if (authoring->pending || !authoring->outgoing.empty()
+        || authoring->integer_edit || authoring->string_edit || authoring->variable_edit
+        || authoring->spatial_edit || authoring->member_edit || authoring->tile_edit
+        || authoring->placement_edit || authoring->array_edit || authoring->record_edit
+        || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled)) {
+        return reject("Wait for the current edit before changing Creature equipment");
+    }
+    const auto parse_u32 = [](std::string_view text) -> std::optional<uint32_t> {
+        if (text.empty()) { return std::nullopt; }
+        uint32_t value = 0;
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (ec != std::errc{} || ptr != text.data() + text.size()) { return std::nullopt; }
+        return value;
+    };
+    const auto owner = state.creature_inventory.object;
+    if (invocation.command_id == "object.creature.equip_inventory_item") {
+        const auto inv_index = parse_u32(command_arg_string(invocation.args, 0));
+        const auto slot_index = parse_u32(command_arg_string(invocation.args, 1));
+        if (invocation.args.size() != 2 || !inv_index || !slot_index || *slot_index >= 18) {
+            return reject("Usage: object.creature.equip_inventory_item <inventory-index> <slot-index>");
+        }
+        if (owner.type != ObjectType::creature) {
+            return reject("Only Creatures have equipment slots");
+        }
+        const auto* row = displayed_item(state, static_cast<int32_t>(*inv_index));
+        if (!row || row->item.type != ObjectType::item) {
+            return reject("Inventory selection is stale or not on the displayed page");
+        }
+        const InventorySlot src{row->page, row->row, row->column};
+        std::array<std::pair<uint16_t, uint16_t>, 1> positions;
+        if (!inventory_slots_to_xy(state.creature_inventory.row_count, {&src, 1}, positions)) {
+            return reject("Inventory coordinates are invalid");
+        }
+        const auto expected_equipped = state.creature_inventory.equipment[*slot_index].item;
+        authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {},
+            {{owner, row->item, static_cast<uint8_t>(*slot_index), true, false, positions[0].first, positions[0].second, expected_equipped}}};
+        state.creature_inventory_selection = -1;
+        return CommandResult{CommandStatus::pending, "Submitting Creature equipment edit...", CommandOutputChannel::none};
+    }
+    if (invocation.command_id == "object.creature.unequip_slot") {
+        const auto slot_index = parse_u32(command_arg_string(invocation.args, 0));
+        if (invocation.args.size() != 1 || !slot_index || *slot_index >= 18) {
+            return reject("Usage: object.creature.unequip_slot <slot-index>");
+        }
+        if (owner.type != ObjectType::creature) {
+            return reject("Only Creatures have equipment slots");
+        }
+        const auto expected_equipped = state.creature_inventory.equipment[*slot_index].item;
+        if (expected_equipped.type != ObjectType::item) {
+            return reject("Equipment slot is empty or stale");
+        }
+        authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {},
+            {{owner, expected_equipped, static_cast<uint8_t>(*slot_index), false, false, 0, 0, expected_equipped}}};
+        return CommandResult{CommandStatus::pending, "Submitting Creature unequip edit...", CommandOutputChannel::none};
+    }
+    if (invocation.command_id == "object.inventory.remove") {
+        const auto inv_index = parse_u32(command_arg_string(invocation.args, 0));
+        if (invocation.args.size() != 1 || !inv_index) {
+            return reject("Select a current inventory item before removing it");
+        }
+        const auto* row = displayed_item(state, static_cast<int32_t>(*inv_index));
+        if (!row || row->item.type != ObjectType::item) {
+            return reject("Inventory selection is stale or not on the displayed page");
+        }
+        const InventorySlot src{row->page, row->row, row->column};
+        std::array<std::pair<uint16_t, uint16_t>, 1> positions;
+        if (!inventory_slots_to_xy(state.creature_inventory.row_count, {&src, 1}, positions)) {
+            return reject("Inventory coordinates are invalid");
+        }
+        authoring->placement_edit = BrowserPlacementEdit{state.presentation_generation, 0, {}, {},
+            {{owner, row->item, server::WorkspaceCollection::inventory, positions[0].first, positions[0].second, inventory_slot_grid}}};
+        state.creature_inventory_selection = -1;
+        return CommandResult{CommandStatus::pending, "Submitting inventory removal...", CommandOutputChannel::none};
+    }
+    return reject("Unsupported server inventory command");
 }
 
 } // namespace nw::toolset

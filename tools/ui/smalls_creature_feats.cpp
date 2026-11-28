@@ -1,7 +1,6 @@
 #include "smalls_creature_feats.hpp"
 
 #include <nw/kernel/Kernel.hpp>
-#include <nw/kernel/Strings.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -11,54 +10,7 @@
 
 namespace nw::toolset {
 namespace {
-
-unsigned char fold_ascii(unsigned char value) noexcept
-{
-    if (value >= 'A' && value <= 'Z') {
-        return static_cast<unsigned char>(value + ('a' - 'A'));
-    }
-    return value;
-}
-
-bool contains_casefold_ascii(std::string_view haystack, std::string_view needle)
-{
-    if (needle.empty()) {
-        return true;
-    }
-    return std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
-               [](unsigned char lhs, unsigned char rhs) {
-                   return fold_ascii(lhs) == fold_ascii(rhs);
-               })
-        != haystack.end();
-}
-
-int compare_casefold_ascii(std::string_view lhs, std::string_view rhs) noexcept
-{
-    const size_t count = std::min(lhs.size(), rhs.size());
-    for (size_t index = 0; index < count; ++index) {
-        const auto left = fold_ascii(static_cast<unsigned char>(lhs[index]));
-        const auto right = fold_ascii(static_cast<unsigned char>(rhs[index]));
-        if (left != right) {
-            return left < right ? -1 : 1;
-        }
-    }
-    if (lhs.size() == rhs.size()) {
-        return 0;
-    }
-    return lhs.size() < rhs.size() ? -1 : 1;
-}
-
-CreatureFeatTextSlice append_text(std::string_view value, std::string& output)
-{
-    if (output.size() >= std::numeric_limits<uint32_t>::max()) {
-        return {};
-    }
-    const size_t available = std::numeric_limits<uint32_t>::max() - output.size();
-    const size_t length = std::min(value.size(), available);
-    const auto offset = static_cast<uint32_t>(output.size());
-    output.append(value.data(), length);
-    return {offset, static_cast<uint32_t>(length)};
-}
+constexpr size_t max_feat_entries = 65536;
 
 bool read_assigned_feats(smalls::Runtime& runtime,
     ObjectHandle object,
@@ -86,7 +38,7 @@ bool read_assigned_feats(smalls::Runtime& runtime,
         diagnostic = "CreatureStats.feats storage unavailable";
         return false;
     }
-    if (array->size() > std::numeric_limits<uint32_t>::max()) {
+    if (array->size() > max_feat_entries) {
         diagnostic = "CreatureStats.feats exceeds the snapshot count range";
         return false;
     }
@@ -127,14 +79,6 @@ bool read_int_field(smalls::Runtime& runtime,
 
 } // namespace
 
-std::string_view CreatureFeatViewSnapshot::text_view(CreatureFeatTextSlice slice) const noexcept
-{
-    if (slice.offset > text.size() || slice.length > text.size() - slice.offset) {
-        return {};
-    }
-    return std::string_view{text}.substr(slice.offset, slice.length);
-}
-
 void build_creature_feat_rows(smalls::Runtime& runtime,
     ObjectHandle active_object,
     std::string_view query,
@@ -160,65 +104,30 @@ void build_creature_feat_rows(smalls::Runtime& runtime,
     auto* entries = editor_rows.ok()
         ? runtime.get_array_typed(editor_rows.value.data.hptr)
         : nullptr;
-    constexpr size_t max_feat_entries = static_cast<size_t>(std::numeric_limits<int32_t>::max());
     if (!entries || entries->size() > max_feat_entries) {
         output.status = CreatureFeatViewStatus::invalid_data;
         output.diagnostic = "Smalls feat editor rows are unavailable";
         return;
     }
-    output.rows.reserve(entries->size());
-    size_t assigned_index = 0;
-    int32_t previous_feat_id = -1;
+    std::vector<CreatureFeatDefinition> definitions;
+    definitions.reserve(entries->size());
     for (size_t index = 0; index < entries->size(); ++index) {
         smalls::Value row;
-        int32_t feat_id = -1;
-        int32_t name_strref = -1;
+        CreatureFeatDefinition definition;
         if (!entries->get_value(index, row, runtime)
-            || !read_int_field(runtime, row, "id", feat_id)
-            || !read_int_field(runtime, row, "name_strref", name_strref)
-            || feat_id <= previous_feat_id || name_strref < 0) {
-            output = {};
-            output.object = active_object;
+            || !read_int_field(runtime, row, "id", definition.id)
+            || !read_int_field(runtime, row, "name_strref", definition.name_strref)) {
             output.status = CreatureFeatViewStatus::invalid_data;
             output.diagnostic = "Smalls feat editor rows contain invalid data";
             return;
         }
-        previous_feat_id = feat_id;
-
-        std::string name = kernel::strings().get(
-            static_cast<uint32_t>(name_strref));
-        if (name.empty() || name.starts_with("Bad Strref")) {
-            name = "Feat " + std::to_string(feat_id);
-        }
-        if (!contains_casefold_ascii(name, query)) {
-            continue;
-        }
-
-        const auto feat_index = static_cast<uint32_t>(feat_id);
-        while (assigned_index < assigned.size()
-            && assigned[assigned_index] < feat_index) {
-            ++assigned_index;
-        }
-        const bool is_assigned = assigned_index < assigned.size() && assigned[assigned_index] == feat_index;
-        output.rows.push_back({
-            feat_index,
-            append_text(name, output.text),
-            is_assigned,
-        });
+        definitions.push_back(definition);
     }
-
-    std::sort(output.rows.begin(), output.rows.end(), [&output](const auto& lhs, const auto& rhs) {
-        const auto left = output.text_view(lhs.name);
-        const auto right = output.text_view(rhs.name);
-        if (left.empty() != right.empty()) {
-            return !left.empty();
-        }
-        const int name_order = compare_casefold_ascii(left, right);
-        return name_order == 0 ? lhs.feat_id < rhs.feat_id : name_order < 0;
-    });
-
-    output.assigned_count = static_cast<uint32_t>(assigned.size());
-    output.status = CreatureFeatViewStatus::ready;
+    std::string error;
+    if (!build_creature_feat_rows(definitions, assigned, active_object, query, false, output, error)) {
+        output.status = CreatureFeatViewStatus::invalid_data;
+        output.diagnostic = std::move(error);
+    }
 }
 
 } // namespace nw::toolset

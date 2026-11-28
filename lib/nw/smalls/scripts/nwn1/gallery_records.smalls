@@ -1,0 +1,166 @@
+import core.array as A;
+import core.object as O;
+import core.preview as Preview;
+import core.types as T;
+import nwn1.standalone_preview as Standalone;
+import nwn1.visual_records as Visuals;
+
+// Flat projections keep existing visual values and add only a dense entry index.
+// Identities and diagnostics remain in the gallery entry records.
+
+[[value_type]]
+type Setup {
+    available: bool;
+    appearance: int;
+    body_variant: int;
+    hold_animation: T.ResRef;
+    palette_mask: int;
+    colors: int[10];
+    roots: T.ResRef[3];
+    wing_tail_scale: float;
+    helmet_scale: float;
+    hand_item_scale: float;
+    humanoid: bool;
+    hand_item_visible: bool;
+    entry: int;
+};
+
+[[value_type]]
+type Model {
+    model: T.ResRef;
+    plt_texture: T.ResRef;
+    attach_to: T.ResRef;
+    attach_from: T.ResRef;
+    kind: int;
+    slot: int;
+    part: int;
+    source_part: int;
+    model_part: int;
+    flags: int;
+    palette_mask: int;
+    colors: int[10];
+    entry: int;
+};
+
+[[value_type]]
+type Light {
+    color: int;
+    offset_x: float;
+    offset_y: float;
+    offset_z: float;
+    entry: int;
+};
+
+type Children {
+    objects: array!(object);
+    arguments: array!(array!(int));
+    parents: array!(int);
+    entries: array!(int);
+};
+
+fn children(objects: array!(object), arguments: array!(array!(int)),
+    contexts: array!(Preview.Context)): Children {
+    Standalone.validate_gallery_contexts(objects, arguments, contexts);
+    var result = Children {objects = {}, arguments = {}, parents = {}, entries = {}};
+    var args: array!(int) = {}; // Shared read-only empty arguments for every child.
+    for (var p = 0; p < A.len(contexts); p += 1) {
+        var context = contexts[p];
+        for (var e = 0; e < A.len(context.objects); e += 1) {
+            var child = context.objects[e];
+            if (child == O.invalid) { continue; }
+            A.push(result.objects, child);
+            A.push(result.arguments, args);
+            A.push(result.parents, p);
+            A.push(result.entries, e);
+        }
+    }
+    return result;
+}
+
+fn setups(objects: array!(object), arguments: array!(array!(int)),
+    contexts: array!(Preview.Context)): array!(array!(Setup)) {
+    var selected = children(objects, arguments, contexts);
+    var values = Visuals.setups(selected.objects, selected.arguments);
+    var result: array!(array!(Setup)) = {};
+    for (var p = 0; p < A.len(objects); p += 1) {
+        var rows: array!(Setup) = {};
+        A.push(result, rows);
+    }
+    for (var i = 0; i < A.len(selected.objects); i += 1) {
+        var parent = selected.parents[i];
+        var target = result[parent];
+        for (var source in values[i]) {
+            var row = Setup {entry = selected.entries[i]};
+            row.available = source.available;
+            row.appearance = source.appearance;
+            row.body_variant = source.body_variant;
+            row.hold_animation = source.hold_animation;
+            row.palette_mask = source.palette_mask;
+            row.colors = source.colors;
+            row.roots = source.roots;
+            row.wing_tail_scale = source.wing_tail_scale;
+            row.helmet_scale = source.helmet_scale;
+            row.hand_item_scale = source.hand_item_scale;
+            row.humanoid = source.humanoid;
+            row.hand_item_visible = source.hand_item_visible;
+            A.push(target, row);
+        }
+    }
+    return result;
+}
+
+fn models(objects: array!(object), arguments: array!(array!(int)),
+    contexts: array!(Preview.Context)): array!(array!(Model)) {
+    var selected = children(objects, arguments, contexts);
+    var values = Visuals.models(selected.objects, selected.arguments);
+    var result: array!(array!(Model)) = {};
+    for (var p = 0; p < A.len(objects); p += 1) {
+        var rows: array!(Model) = {};
+        A.push(result, rows);
+    }
+    for (var i = 0; i < A.len(selected.objects); i += 1) {
+        var parent = selected.parents[i];
+        var target = result[parent];
+        for (var source in values[i]) {
+            var row = Model {entry = selected.entries[i]};
+            row.model = source.model;
+            row.plt_texture = source.plt_texture;
+            row.attach_to = source.attach_to;
+            row.attach_from = source.attach_from;
+            row.kind = source.kind;
+            row.slot = source.slot;
+            row.part = source.part;
+            row.source_part = source.source_part;
+            row.model_part = source.model_part;
+            row.flags = source.flags;
+            row.palette_mask = source.palette_mask;
+            row.colors = source.colors;
+            A.push(target, row);
+        }
+    }
+    return result;
+}
+
+fn lights(objects: array!(object), arguments: array!(array!(int)),
+    contexts: array!(Preview.Context)): array!(array!(Light)) {
+    var selected = children(objects, arguments, contexts);
+    var values = Visuals.lights(selected.objects, selected.arguments);
+    var result: array!(array!(Light)) = {};
+    for (var p = 0; p < A.len(objects); p += 1) {
+        var rows: array!(Light) = {};
+        A.push(result, rows);
+    }
+    for (var i = 0; i < A.len(selected.objects); i += 1) {
+        var parent = selected.parents[i];
+        var target = result[parent];
+        for (var source in values[i]) {
+            var row = Light {entry = selected.entries[i]};
+            row.color = source.color;
+            row.offset_x = source.offset_x;
+            row.offset_y = source.offset_y;
+            row.offset_z = source.offset_z;
+            A.push(target, row);
+        }
+    }
+    return result;
+}

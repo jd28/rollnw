@@ -234,6 +234,37 @@ public:
 
     bool load_model(std::string_view resref);
     bool load_area(std::string_view resref);
+    // One active scene is a singleton. Takes a completed external area from the
+    // shared batch builder; no native roots or ownership. Invalid input preserves
+    // both scenes. Resources used to build it must belong to this viewer and
+    // outlive it. Allocation failure during handoff requires clear/reset.
+    bool install_prepared_area(std::unique_ptr<PreviewScene>& scene, std::string source);
+    // One standalone viewport installs one complete external object scene. Invalid
+    // identity/ownership/kind preserves both scenes; successful handoff consumes
+    // the input and bootstraps playback through the normal session path. Caller
+    // fences acquisition/publication and retains the server interest/cache.
+    bool install_prepared_object(std::unique_ptr<PreviewScene>& scene, std::string source);
+    // Same-owner standalone refresh at the render-safe boundary. One viewport is
+    // a singleton; input comes from the existing batch builders. Preserves camera,
+    // source and session clock, invalidates per-scene caches and advances generation.
+    // Invalid input preserves both scenes; failure requires reset and clears this one.
+    [[nodiscard]] ObjectVisualRefreshResult replace_prepared_object(
+        uint64_t expected_scene, std::unique_ptr<PreviewScene>& scene);
+    // Reversible prepared visual handoff within one area. Exact scene and visual
+    // publication fence prevents stale cancellation from restoring over a newer
+    // handoff. Success preserves camera/selection/time; failure clears the area.
+    // Invalid input preserves area and incoming/displaced scene slots.
+    [[nodiscard]] ObjectVisualRefreshResult exchange_prepared_area_visuals(
+        uint64_t expected_scene, uint64_t expected_publication,
+        std::span<std::unique_ptr<PreviewScene>> scenes);
+    // The same publication fence for 1..128 disjoint membership changes.
+    // Consumes prepared insertions on success; retains surviving selection.
+    [[nodiscard]] ObjectVisualRefreshResult update_prepared_area_memberships(
+        uint64_t expected_scene, uint64_t expected_publication,
+        std::span<const ObjectHandle> removed, std::span<std::unique_ptr<PreviewScene>> inserted);
+    [[nodiscard]] uint64_t prepared_visual_publication() const noexcept { return prepared_visual_publication_; }
+    [[nodiscard]] PreviewRenderResources& render_resources() noexcept { return *preview_resources_; }
+    [[nodiscard]] const PreviewRenderResources& render_resources() const noexcept { return *preview_resources_; }
     // The single active scene borrows this live root. Keep it alive while using
     // the scene; after document close, clear/replace before the next tick/draw.
     // Teardown does not access borrowed roots. Invalid or scene-owned roots
@@ -248,6 +279,8 @@ public:
     [[nodiscard]] AreaTransientVisualResult refresh_live_area_tiles(
         nw::ObjectHandle area,
         std::span<const uint32_t> tile_indices);
+    [[nodiscard]] AreaTransientVisualResult refresh_area_tiles(
+        const AreaTilePreviewSource& source, std::span<const AreaTileRefreshRow> rows);
     bool refresh_live_area_weather(nw::ObjectHandle area);
     bool rebuild_live_object(nw::ObjectHandle object);
     [[nodiscard]] ObjectVisualRefreshResult refresh_live_area_debug_geometry(
@@ -308,6 +341,10 @@ public:
     [[nodiscard]] AreaObjectPreviewAppendResult append_area_object_previews(
         std::span<const nw::ObjectHandle> objects, float opacity);
     [[nodiscard]] AreaTransientVisualResult update_area_tile_previews(
+        const AreaTilePreviewSource& source,
+        std::span<const AreaTilePreviewRow> rows,
+        AreaTilePreviewLease& lease);
+    [[nodiscard]] AreaTransientVisualResult update_area_tile_previews(
         std::span<const AreaTilePreviewRow> rows,
         AreaTilePreviewLease& lease);
     [[nodiscard]] AreaTransientVisualResult restore_area_tile_previews(
@@ -349,6 +386,17 @@ public:
     [[nodiscard]] const PreviewScene* scene() const noexcept { return scene_.get(); }
     [[nodiscard]] ViewerSceneKind scene_kind() const noexcept { return scene_kind_; }
     [[nodiscard]] std::string_view loaded_source() const noexcept { return loaded_source_; }
+    // Replacements and clears invalidate consumer bindings even when the source
+    // name is unchanged. Local accessors never expose external scene identities.
+    [[nodiscard]] uint64_t scene_generation() const noexcept { return scene_generation_; }
+    [[nodiscard]] nw::ObjectHandle local_active_object() const noexcept
+    {
+        return scene_ && !scene_->external_object_identities ? scene_->active_object : nw::ObjectHandle{};
+    }
+    [[nodiscard]] nw::ObjectHandle local_area_object() const noexcept
+    {
+        return scene_ && scene_->is_area && !scene_->external_object_identities ? scene_->root_object : nw::ObjectHandle{};
+    }
     [[nodiscard]] nw::ObjectHandle active_object() const noexcept
     {
         return scene_ ? scene_->active_object : nw::ObjectHandle{};
@@ -435,7 +483,10 @@ public:
     }
 
 private:
-    bool set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKind kind, std::string source);
+    ObjectVisualRefreshResult publish_prepared_area_visuals(
+        uint64_t expected_scene, uint64_t expected_publication, bool membership,
+        std::span<const ObjectHandle> removed, std::span<std::unique_ptr<PreviewScene>> scenes);
+    bool set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKind kind, std::string source, bool retain_view = false);
     void fit_loaded_scene();
     [[nodiscard]] nw::render::RenderContext make_render_context() const;
 
@@ -446,6 +497,8 @@ private:
     ViewerViewport viewport_;
     ViewerSceneKind scene_kind_ = ViewerSceneKind::none;
     std::string loaded_source_;
+    uint64_t scene_generation_ = 0;
+    uint64_t prepared_visual_publication_ = 0;
     float scene_time_seconds_ = 0.0f;
     float area_day_night_elapsed_seconds_ = 0.0f;
     float last_tick_seconds_ = 0.0f;

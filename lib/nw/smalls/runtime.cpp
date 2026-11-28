@@ -3,11 +3,14 @@
 #include "../kernel/Kernel.hpp"
 #include "../kernel/Strings.hpp"
 #include "../log.hpp"
+#include "../profiles/nwn1/spellbook_migration.hpp"
+#include "../profiles/nwn1/terrain_native.hpp"
 #include "../resources/StaticDirectory.hpp"
 #include "../rules/combat_scheduler.hpp"
 #include "../util/macros.hpp"
 #include "../util/platform.hpp"
 #include "../util/profile.hpp"
+#include "../util/scope_exit.hpp"
 #include "AstCompiler.hpp"
 #include "AstResolver.hpp"
 #include "BytecodeVerifier.hpp"
@@ -315,18 +318,26 @@ void Runtime::initialize(nw::kernel::ServiceInitTime time)
         register_core_item(*this);
         register_core_object(*this);
         register_core_area(*this);
+        register_core_replication(*this);
         register_core_creature(*this);
         register_core_door(*this);
         register_core_placeable(*this);
         register_core_module(*this);
         register_core_combat(*this);
         register_core_visual(*this);
+        nwn1::register_terrain_native(*this);
 
         if (language_only) {
             return;
         }
 
         const auto& profile_root = *kernel::config().profile();
+        if (profile_root == "nwn1" && !profile_archive_migration_available()) {
+            std::string error;
+            if (!register_profile_archive_migration(profile_root, nwn1::migrate_creature_spellbook_archives, error)) {
+                throw std::runtime_error(error);
+            }
+        }
         const auto propsets_module = fmt::format("{}.propsets", profile_root);
         auto* propsets = load_module(propsets_module);
         if (!propsets || propsets->errors() != 0) {
@@ -477,6 +488,202 @@ void Runtime::load_profile_hooks()
     profile_object_instantiated_hook_ = object_instantiated;
     profile_initialize_blueprints_hook_ = initialize_blueprints;
     profile_match_qualifier_hook_ = match_qualifier;
+    load_profile_display_hooks();
+}
+
+void Runtime::load_profile_display_hooks()
+{
+    constexpr std::array names{"project_item_displays", "project_marker_displays", "project_sound_displays", "project_creature_names", "project_object_animations"};
+    constexpr std::array results{"array!(int)", "array!(core.display.MarkerDisplay)", "array!(core.display.SoundDisplay)", "array!(core.types.TextRef)", "array!(string)"};
+    const std::array parameters{type_id("array!(object)", false), type_id("array!(bool)", false)};
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto* function = profile_hook_module_->get_function(names[i]);
+        if (function && !function_has_signature(*this, function, std::span{parameters}.first(i == 3 ? 2 : 1), type_id(results[i], false))) {
+            throw std::runtime_error(fmt::format("runtime: invalid selected-profile display hook '{}'", names[i]));
+        }
+        profile_display_hooks_[i] = function;
+    }
+    const auto* startup = profile_hook_module_->get_function("startup_models");
+    if (startup && !function_has_signature(*this, startup, {}, type_id("array!(string)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile startup_models hook");
+    }
+    profile_startup_models_hook_ = startup;
+    const auto* previews = profile_hook_module_->get_function("preview_resources");
+    if (previews && !function_has_signature(*this, previews, std::span{parameters}.first(1), type_id("array!(core.preview.Resources)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile preview_resources hook");
+    }
+    profile_preview_resources_hook_ = previews;
+    const auto* creatures = profile_hook_module_->get_function("project_creature_models");
+    const std::array creature_parameters{type_id("array!(int)", false), type_id("array!(int)", false)};
+    if (creatures && !function_has_signature(*this, creatures, creature_parameters, type_id("array!(core.display.CreatureModelDisplay)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_creature_models hook");
+    }
+    profile_creature_models_hook_ = creatures;
+    const auto integers = type_id("array!(int)", false);
+    const auto booleans = type_id("array!(bool)", false);
+    const std::array use_parameters{integers, integers, integers, integers, booleans, booleans};
+    const auto* uses = profile_hook_module_->get_function("project_model_uses");
+    if (uses && !function_has_signature(*this, uses, use_parameters, integers)) {
+        throw std::runtime_error("runtime: invalid selected-profile project_model_uses hook");
+    }
+    profile_model_uses_hook_ = uses;
+    const std::array helper_parameters{integers, booleans, booleans};
+    const auto* helpers = profile_hook_module_->get_function("project_toolset_models");
+    if (helpers && !function_has_signature(*this, helpers, helper_parameters, type_id("array!(core.display.ToolsetModelDisplay)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_toolset_models hook");
+    }
+    profile_toolset_models_hook_ = helpers;
+    const std::array inspection_parameters{type_id("array!(object)", false), integers, integers};
+    const auto* inspections = profile_hook_module_->get_function("project_object_inspections");
+    if (inspections && !function_has_signature(*this, inspections, inspection_parameters, type_id("array!(core.inspection.View)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_object_inspections hook");
+    }
+    profile_object_inspections_hook_ = inspections;
+    const std::array list_parameters{type_id("array!(object)", false), integers, integers, integers, integers};
+    const auto* lists = profile_hook_module_->get_function("project_object_lists");
+    if (lists && !function_has_signature(*this, lists, list_parameters, type_id("array!(core.object_list.Page)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_object_lists hook");
+    }
+    profile_object_lists_hook_ = lists;
+    const auto* classes = profile_hook_module_->get_function("project_creature_classes");
+    const std::array class_parameters{type_id("array!(object)", false)};
+    if (classes && !function_has_signature(*this, classes, class_parameters, type_id("array!(core.creature_classes.State)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_creature_classes hook");
+    }
+    profile_creature_classes_hook_ = classes;
+    const auto* class_rules = profile_hook_module_->get_function("class_rules");
+    const std::array rule_parameters{integers};
+    if (class_rules && !function_has_signature(*this, class_rules, rule_parameters, type_id("array!(core.creature_classes.Rule)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile class_rules hook");
+    }
+    profile_class_rules_hook_ = class_rules;
+    const auto* replication = profile_hook_module_->get_function("replication_views");
+    if (replication && !function_has_signature(*this, replication, {}, type_id("array!(core.replication.View)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile replication_views hook");
+    }
+    profile_replication_views_hook_ = replication;
+    const auto* assignments = profile_hook_module_->get_function("propset_assignments");
+    if (assignments && !function_has_signature(*this, assignments, {}, type_id("array!(core.replication.Assignment)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile propset_assignments hook");
+    }
+    profile_propset_assignments_hook_ = assignments;
+    const auto* text_assignments = profile_hook_module_->get_function("text_assignments");
+    if (text_assignments && !function_has_signature(*this, text_assignments, {}, type_id("array!(core.replication.TextAssignment)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile text_assignments hook");
+    }
+    profile_text_assignments_hook_ = text_assignments;
+    const auto* tile_assignments = profile_hook_module_->get_function("tile_assignments");
+    if (tile_assignments && !function_has_signature(*this, tile_assignments, {}, type_id("array!(core.replication.TileAssignment)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile tile_assignments hook");
+    }
+    profile_tile_assignments_hook_ = tile_assignments;
+    const auto* validate_arrays = profile_hook_module_->get_function("validate_array_assignments");
+    const auto string_arrays = type_id("array!(string)", false);
+    const auto float_arrays = type_id("array!(float)", false);
+    const auto bool_arrays = type_id("array!(bool)", false);
+    const std::array array_parameters{type_id("array!(object)", false), string_arrays, string_arrays, integers, integers,
+        integers, integers, float_arrays, float_arrays, bool_arrays, bool_arrays, string_arrays, string_arrays};
+    if (validate_arrays && !function_has_signature(*this, validate_arrays, array_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile validate_array_assignments hook");
+    }
+    profile_validate_array_assignments_hook_ = validate_arrays;
+    const auto* validate_records = profile_hook_module_->get_function("validate_record_assignments");
+    const std::array record_parameters{type_id("array!(object)", false), string_arrays, string_arrays, string_arrays,
+        integers, integers, integers, integers, integers, float_arrays, float_arrays, bool_arrays, bool_arrays, string_arrays, string_arrays};
+    if (validate_records && !function_has_signature(*this, validate_records, record_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile validate_record_assignments hook");
+    }
+    profile_validate_record_assignments_hook_ = validate_records;
+    const auto* validate_record_edits = profile_hook_module_->get_function("validate_record_edits");
+    if (validate_record_edits && !function_has_signature(*this, validate_record_edits, record_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile validate_record_edits hook");
+    }
+    profile_validate_record_edits_hook_ = validate_record_edits;
+    const auto* validate_primitives = profile_hook_module_->get_function("validate_primitive_assignments");
+    const std::array primitive_parameters{type_id("array!(object)", false), string_arrays, string_arrays,
+        integers, integers, bool_arrays, integers, integers, integers, float_arrays, float_arrays, bool_arrays, bool_arrays};
+    if (validate_primitives && !function_has_signature(*this, validate_primitives, primitive_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile validate_primitive_assignments hook");
+    }
+    profile_validate_primitive_assignments_hook_ = validate_primitives;
+    const auto* prepare_primitives = profile_hook_module_->get_function("prepare_primitive_assignments");
+    if (prepare_primitives && !function_has_signature(*this, prepare_primitives, primitive_parameters, type_id("core.replication.PrimitivePreparation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile prepare_primitive_assignments hook");
+    }
+    profile_prepare_primitive_assignments_hook_ = prepare_primitives;
+
+    const auto* validate_tiles = profile_hook_module_->get_function("validate_tile_rows");
+    const std::array tile_parameters{type_id("array!(object)", false), integers, integers, integers, type_id("array!(object)", false)};
+    if (validate_tiles && !function_has_signature(*this, validate_tiles, tile_parameters, type_id("core.replication.Validation", false))
+        && !function_has_signature(*this, validate_tiles, std::span{tile_parameters}.first(4), type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile validate_tile_rows hook");
+    }
+    profile_validate_tile_rows_hook_ = validate_tiles;
+    const auto* insertions = profile_hook_module_->get_function("validate_area_insertions");
+    const std::array insertion_parameters{object_type(), type_id("array!(object)", false), integers, integers};
+    if (insertions && !function_has_signature(*this, insertions, insertion_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile validate_area_insertions hook");
+    }
+    profile_validate_area_insertions_hook_ = insertions;
+    const auto* duplicates = profile_hook_module_->get_function("prepare_area_duplicates");
+    const std::array duplicate_parameters{object_type(), type_id("array!(object)", false), type_id("array!(object)", false)};
+    if (duplicates && !function_has_signature(*this, duplicates, duplicate_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile prepare_area_duplicates hook");
+    }
+    profile_prepare_area_duplicates_hook_ = duplicates;
+    const auto* placements = profile_hook_module_->get_function("prepare_area_placements");
+    const std::array placement_parameters{object_type(), type_id("array!(object)", false), type_id("array!(float)", false)};
+    if (placements && !function_has_signature(*this, placements, placement_parameters, type_id("core.replication.Validation", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile prepare_area_placements hook");
+    }
+    profile_prepare_area_placements_hook_ = placements;
+    const auto* text_reads = profile_hook_module_->get_function("text_read_intrinsics");
+    if (text_reads && !function_has_signature(*this, text_reads, {}, integers)) {
+        throw std::runtime_error("runtime: invalid selected-profile text_read_intrinsics hook");
+    }
+    compile_profile_text_sources(text_reads);
+    const auto* catalogues = profile_hook_module_->get_function("rule_catalogues");
+    if (catalogues && !function_has_signature(*this, catalogues, {}, type_id("array!(core.replication.Catalogue)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile rule_catalogues hook");
+    }
+    profile_rule_catalogues_hook_ = catalogues;
+    const auto* records = profile_hook_module_->get_function("information_records");
+    if (records && !function_has_signature(*this, records, {}, type_id("array!(core.replication.Records)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile information_records hook");
+    }
+    profile_record_views_hook_ = records;
+    const auto* information = profile_hook_module_->get_function("project_information");
+    const std::array information_parameters{type_id("array!(object)", false), type_id("array!(string)", false), integers, integers};
+    if (information && !function_has_signature(*this, information, information_parameters, type_id("array!(core.inspection.View)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_information hook");
+    }
+    profile_information_hook_ = information;
+    compile_profile_resource_preparations();
+}
+
+bool Runtime::profile_displays_available() const noexcept
+{
+    return std::ranges::all_of(std::span{profile_display_hooks_}.first(4), [](const auto* hook) { return hook != nullptr; });
+}
+
+bool Runtime::profile_inspections_available() const noexcept
+{
+    return profile_object_inspections_hook_ != nullptr;
+}
+
+bool Runtime::profile_lists_available() const noexcept
+{
+    return profile_object_lists_hook_ != nullptr;
+}
+
+bool Runtime::profile_information_available() const noexcept
+{
+    return profile_information_hook_ != nullptr;
+}
+
+bool Runtime::profile_classes_available() const noexcept
+{
+    return profile_creature_classes_hook_ != nullptr;
 }
 
 void Runtime::execute_profile_init()
@@ -503,12 +710,12 @@ void Runtime::execute_profile_init()
     }
 }
 
-void Runtime::profile_object_instantiated(ObjectHandle object)
+bool Runtime::profile_object_instantiated(ObjectHandle object)
 {
     if (!profile_hook_module_ || !profile_object_instantiated_hook_) {
         LOG_F(ERROR,
             "runtime: selected package object-instantiated hook is unavailable");
-        return;
+        return false;
     }
     Value object_value{object_type()};
     object_value.data.oval = object;
@@ -520,6 +727,7 @@ void Runtime::profile_object_instantiated(ObjectHandle object)
             "runtime: selected package object-instantiated hook failed for 0x{:016x}: {}",
             object.to_ull(), result.error_message);
     }
+    return result.ok();
 }
 
 bool Runtime::profile_initialize_blueprints(
@@ -2426,6 +2634,10 @@ size_t Runtime::evict_cached_modules(const absl::flat_hash_set<String>& module_n
             continue;
         }
 
+        // Retained consumers may contain constants/inlined code from this source.
+        // Local provenance requires a fresh Runtime until reload is fully tracked.
+        if (script_sources_evicted_module_.empty()) { script_sources_evicted_module_ = module_name; }
+
         auto bytecode_it = bytecode_cache_.find(script_it->second);
         if (bytecode_it != bytecode_cache_.end()) {
             if (bytecode_it->second) {
@@ -3252,7 +3464,11 @@ void Runtime::add_module_path(const std::filesystem::path& path)
         }
         resman_.add_custom_container(new (ptr) StaticDirectory(path, allocator()));
         resman_needs_build_ = true;
+        if (!config_array_cache_.empty() && config_sources_invalidated_path_.empty()) {
+            config_sources_invalidated_path_ = path_to_string(canonical);
+        }
         config_array_cache_.clear();
+        config_source_cache_.clear();
         LOG_F(INFO, "[runtime] Added module path: {}", path_to_string(path));
     } else {
         LOG_F(WARNING, "[runtime] Module path does not exist or is not a directory: {}", path_to_string(path));
@@ -3594,6 +3810,30 @@ HeapPtr Runtime::alloc_string_view(HeapPtr backing, uint32_t offset, uint32_t le
     return repr;
 }
 
+bool Runtime::measure_strings(std::span<const HeapPtr> input, std::span<size_t> output) const noexcept
+{
+    if (input.size() != output.size() || input.size() > 128) { return false; }
+    std::array<size_t, 128> staged{};
+    auto available = [](HeapPtr ptr, const ScriptHeap::ObjectHeader& header) -> uint64_t {
+        const uint64_t end = uint64_t{header.alloc.offset} + header.alloc_size;
+        return ptr.value <= end ? end - ptr.value : 0;
+    };
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (!input[i].value) { continue; }
+        const auto* header = heap_.try_get_header(input[i]);
+        if (!header || header->type_id != string_id_
+            || available(input[i], *header) < sizeof(StringRepr)) { return false; }
+        const auto* repr = static_cast<const StringRepr*>(heap_.get_ptr(input[i]));
+        const auto* backing = heap_.try_get_header(repr->backing);
+        if (!backing || backing->type_id != string_backing_id_
+            || uint64_t{repr->offset} + repr->length > available(repr->backing, *backing)
+            || backing->alloc_size > std::numeric_limits<size_t>::max() - size_t{header->alloc_size}) { return false; }
+        staged[i] = size_t{header->alloc_size} + backing->alloc_size;
+    }
+    std::copy_n(staged.begin(), input.size(), output.begin());
+    return true;
+}
+
 const char* Runtime::get_string_data(HeapPtr str_ptr) const
 {
     StringRepr* sr = static_cast<StringRepr*>(heap_.get_ptr(str_ptr));
@@ -3775,7 +4015,7 @@ void write_value_to_field(void* ptr, TypeID type_id, const Value& value, const R
         std::memcpy(ptr, &value.data.hptr, sizeof(value.data.hptr));
     } else if (rt.is_object_like_type(type_id)) {
         std::memcpy(ptr, &value.data.oval, sizeof(value.data.oval));
-    } else if (rt.is_native_value_type(type_id)) {
+    } else if (rt.is_native_value_type(type_id) || (rt.get_type(type_id) && rt.get_type(type_id)->type_kind == TK_fixed_array)) {
         Runtime& mut_rt = const_cast<Runtime&>(rt);
         const Type* type = rt.get_type(type_id);
         void* src = mut_rt.get_value_data_ptr(value);
@@ -4394,6 +4634,12 @@ bool Runtime::write_struct_field_by_index(HeapPtr struct_ptr, const StructDef* s
 
     if (gc_ && type_table_.is_heap_type(field.type_id) && coerced_value.storage == ValueStorage::heap) {
         gc_->write_barrier(struct_ptr, coerced_value.data.hptr);
+    } else if (gc_ && (coerced_value.storage == ValueStorage::stack || coerced_value.storage == ValueStorage::heap)) {
+        const auto* type = get_type(field.type_id);
+        if (type && type->type_kind == TK_fixed_array && type->contains_heap_refs) {
+            scan_value_heap_refs(field.type_id, static_cast<uint8_t*>(field_ptr),
+                [&](HeapPtr* pointer) { gc_->write_barrier(struct_ptr, *pointer); });
+        }
     }
 
     return true;
@@ -4430,6 +4676,12 @@ bool Runtime::write_field_at_offset(HeapPtr struct_ptr, uint32_t offset, TypeID 
 
     if (gc_ && type_table_.is_heap_type(type_id) && coerced_value.storage == ValueStorage::heap) {
         gc_->write_barrier(struct_ptr, coerced_value.data.hptr);
+    } else if (gc_ && (coerced_value.storage == ValueStorage::stack || coerced_value.storage == ValueStorage::heap)) {
+        const auto* type = get_type(type_id);
+        if (type && type->type_kind == TK_fixed_array && type->contains_heap_refs) {
+            scan_value_heap_refs(type_id, static_cast<uint8_t*>(field_ptr),
+                [&](HeapPtr* pointer) { gc_->write_barrier(struct_ptr, *pointer); });
+        }
     }
 
     return true;
@@ -4478,6 +4730,11 @@ bool Runtime::write_struct_field(HeapPtr struct_ptr, TypeID struct_type_id, Stri
 bool Runtime::is_propset_type(TypeID type_id) const
 {
     return propsets_ && propsets_->is_propset_type(*this, type_id);
+}
+
+uint64_t Runtime::propset_generation() const noexcept
+{
+    return propsets_ ? propsets_->generation() : 0;
 }
 
 Value Runtime::find_propset_ref(TypeID propset_type, ObjectHandle obj)
@@ -4556,6 +4813,13 @@ bool Runtime::write_value_field_at_offset(const Value& struct_val, uint32_t offs
     if (gc_ && type_table_.is_heap_type(type_id) && value.storage == ValueStorage::heap) {
         if (struct_val.storage == ValueStorage::heap) {
             gc_->write_barrier(struct_val.data.hptr, value.data.hptr);
+        }
+    } else if (gc_ && struct_val.storage == ValueStorage::heap
+        && (value.storage == ValueStorage::stack || value.storage == ValueStorage::heap)) {
+        const auto* type = get_type(type_id);
+        if (type && type->type_kind == TK_fixed_array && type->contains_heap_refs) {
+            scan_value_heap_refs(type_id, static_cast<uint8_t*>(data) + offset,
+                [&](HeapPtr* pointer) { gc_->write_barrier(struct_val.data.hptr, *pointer); });
         }
     }
     return true;
@@ -6948,8 +7212,7 @@ TypeID Runtime::get_or_instantiate_type(TypeID generic_type_id, const Vector<Typ
                 const auto& src_field = generic_def->fields[i];
                 auto& dst_field = new_def->fields[i];
 
-                dst_field.name = src_field.name;
-                dst_field.generic_param_index = src_field.generic_param_index;
+                dst_field = src_field;
 
                 TypeID field_type = src_field.type_id;
                 if (src_field.generic_param_index >= 0
@@ -7026,6 +7289,9 @@ Value Runtime::call_closure(ScriptClosure closure, const Vector<Value>& args)
 Value Runtime::load_config_value(StringView path, StringView prelude_module)
 {
     Script* prev_prelude = user_prelude_;
+    const auto restore_prelude = create_scope_exit([&] {
+        if (!prelude_module.empty()) { user_prelude_ = prev_prelude; }
+    });
 
     if (!prelude_module.empty()) {
         set_user_prelude(prelude_module);
@@ -7053,9 +7319,6 @@ Value Runtime::load_config_value(StringView path, StringView prelude_module)
                 if (script && script->errors() == 0) {
                     auto* module = get_or_compile_module(script);
                     if (module && module->global_count > 0) {
-                        if (!prelude_module.empty()) {
-                            user_prelude_ = prev_prelude;
-                        }
                         return module->globals[0];
                     }
                 } else if (script) {
@@ -7063,18 +7326,12 @@ Value Runtime::load_config_value(StringView path, StringView prelude_module)
                         path, script->errors());
                 }
 
-                if (!prelude_module.empty()) {
-                    user_prelude_ = prev_prelude;
-                }
                 return Value{};
             }
         }
     }
 
     LOG_F(ERROR, "[config] Config file '{}' not found in module paths", path);
-    if (!prelude_module.empty()) {
-        user_prelude_ = prev_prelude;
-    }
     return Value{};
 }
 
@@ -7239,6 +7496,10 @@ Value Runtime::load_config_array_value(StringView path, TypeID config_type)
     String resref_prefix = path_to_string(module_name_to_path(canonical_path, "")) + "/";
 
     // Collect all .smalls resources directly under this prefix (no deeper nesting).
+    CachedConfigSource provenance;
+    provenance.resource_generation = kernel::resman().generation();
+    provenance.script_resource_generation = resman_.generation();
+    provenance.error.clear();
     Vector<String> matching_resrefs;
     resman_.visit([&](Resource res) {
         if (res.type != ResourceType::smalls) { return; }
@@ -7249,25 +7510,16 @@ Value Runtime::load_config_array_value(StringView path, TypeID config_type)
         matching_resrefs.push_back(String(rv));
     });
 
-    auto make_empty_array = [&]() -> Value {
-        HeapPtr empty = create_array_typed(config_type, 0);
-        if (empty.value == 0) { return Value{}; }
-        auto* header = heap_.get_header(empty);
-        config_roots_.push_back(empty);
-        config_array_cache_.emplace(cache_key, empty);
-        return header ? Value::make_heap(empty, header->type_id) : Value{};
-    };
-
     if (matching_resrefs.empty()) {
         LOG_F(WARNING, "[config] load_config! no entries found for path '{}'", canonical_path);
-        return make_empty_array();
     }
 
     std::sort(matching_resrefs.begin(), matching_resrefs.end());
 
     // Set user prelude so the struct type is in scope when parsing config files
     Script* prev_prelude = user_prelude_;
-    if (!module_name.empty()) {
+    const auto restore_prelude = create_scope_exit([&] { user_prelude_ = prev_prelude; });
+    if (!matching_resrefs.empty() && !module_name.empty()) {
         set_user_prelude(module_name);
     }
 
@@ -7279,6 +7531,12 @@ Value Runtime::load_config_array_value(StringView path, TypeID config_type)
     int32_t max_index = -1;
 
     absl::flat_hash_map<int32_t, String> seen_indices;
+    const auto incomplete = [&](StringView member, StringView reason) {
+        if (provenance.error.empty()) {
+            provenance.error = fmt::format("Script config member '{}' ({} bytes): {}",
+                member.substr(0, 256), member.size(), reason);
+        }
+    };
 
     for (const auto& resref_str : matching_resrefs) {
         // Convert resref "nwn1/data/classes/fighter" → module path "nwn1.data.classes.fighter"
@@ -7290,18 +7548,27 @@ Value Runtime::load_config_array_value(StringView path, TypeID config_type)
         Value entry_val = load_config_value(entry_path, "");
         if (entry_val.type_id == invalid_type_id) {
             LOG_F(WARNING, "[config] load_config! failed to load entry '{}'", entry_path);
+            incomplete(entry_path, "entry failed to load");
+            continue;
+        }
+        if (entry_val.type_id != config_type) {
+            LOG_F(WARNING, "[config] load_config! entry '{}' has type {}, expected {}",
+                entry_path, entry_val.type_id.value, config_type.value);
+            incomplete(entry_path, fmt::format("entry type {} does not match expected config type {}", entry_val.type_id.value, config_type.value));
             continue;
         }
 
         Value idx_val = read_struct_value_field(entry_val, def, index_field_idx);
         if (idx_val.type_id != int_type()) {
             LOG_F(WARNING, "[config] load_config! entry '{}' [[index]] field is not int", entry_path);
+            incomplete(entry_path, fmt::format("entry index has type {}, expected integer type {}", idx_val.type_id.value, int_type().value));
             continue;
         }
 
         int32_t entry_index = idx_val.data.ival;
         if (entry_index < 0) {
             LOG_F(WARNING, "[config] load_config! entry '{}' has negative index {}", entry_path, entry_index);
+            incomplete(entry_path, fmt::format("entry index is negative: {}", entry_index));
             continue;
         }
 
@@ -7318,11 +7585,8 @@ Value Runtime::load_config_array_value(StringView path, TypeID config_type)
         entries.push_back({entry_index, entry_val});
     }
 
-    // Restore prelude
-    user_prelude_ = prev_prelude;
-
     const size_t initial_size = max_index >= 0
-        ? static_cast<size_t>(max_index + 1)
+        ? static_cast<size_t>(max_index) + 1
         : 0;
     HeapPtr array_ptr = create_array_typed(config_type, initial_size);
     if (array_ptr.value == 0) { return Value{}; }
@@ -7332,14 +7596,40 @@ Value Runtime::load_config_array_value(StringView path, TypeID config_type)
 
     // For duplicate indices, later entries (sorted by filename) win
     for (const auto& e : entries) {
-        arr->set_value(static_cast<size_t>(e.index), e.val, *this);
+        if (!arr->set_value(static_cast<size_t>(e.index), e.val, *this)) {
+            LOG_F(ERROR, "[config] load_config! '{}' failed to publish index {} into array of size {}",
+                canonical_path, e.index, initial_size);
+            return Value{};
+        }
     }
 
     auto* header = heap_.get_header(array_ptr);
     if (!header) return Value{};
 
+    if (provenance.error.empty()) {
+        if (matching_resrefs.size() > data_sources_resources_limit) {
+            provenance.error = fmt::format("Script config has {} members; source metadata limit is {}",
+                matching_resrefs.size(), data_sources_resources_limit);
+        } else {
+            Vector<int32_t> indices;
+            indices.reserve(entries.size());
+            for (const auto& entry : entries) {
+                indices.push_back(entry.index);
+            }
+            capture_script_config_inputs(canonical_path, type_name_str, matching_resrefs, indices,
+                provenance.description, provenance.error);
+        }
+    }
+    if (provenance.resource_generation != kernel::resman().generation()
+        || provenance.script_resource_generation != resman_.generation()) {
+        provenance.error = fmt::format("Script config '{}' ({} bytes) registry changed during load (resources {} -> {}, scripts {} -> {})",
+            StringView{canonical_path}.substr(0, 256), canonical_path.size(), provenance.resource_generation, kernel::resman().generation(),
+            provenance.script_resource_generation, resman_.generation());
+    }
     config_roots_.push_back(array_ptr);
     config_array_cache_.emplace(cache_key, array_ptr);
+    provenance.array = array_ptr;
+    config_source_cache_.insert_or_assign(std::move(cache_key), std::move(provenance));
 
     return Value::make_heap(array_ptr, header->type_id);
 }
@@ -7377,6 +7667,8 @@ Value Runtime::load_data_spec_as_config_array(
     StringView path, TypeID config_type, const DataSpec& spec)
 {
     auto cache_key = std::make_pair(String(path), config_type);
+    CachedConfigSource provenance;
+    provenance.resource_generation = kernel::resman().generation();
     const auto make_empty_array = [&]() -> Value {
         const HeapPtr empty = create_array_typed(config_type, 0);
         if (!empty.value) { return {}; }
@@ -7384,6 +7676,8 @@ Value Runtime::load_data_spec_as_config_array(
         if (!header) { return {}; }
         config_roots_.push_back(empty);
         config_array_cache_.emplace(cache_key, empty);
+        provenance.array = empty;
+        config_source_cache_.insert_or_assign(cache_key, std::move(provenance));
         data_spec_retained_vm_bytes_.insert_or_assign(
             String{path}, header->alloc_size);
         return Value::make_heap(empty, header->type_id);
@@ -7409,19 +7703,29 @@ Value Runtime::load_data_spec_as_config_array(
     for (const auto& diagnostic : diagnostics) {
         if (diagnostic.severity == DiagnosticSeverity::warning) {
             LOG_F(WARNING, "[config] data spec '{}', row {}, target '{}': {}",
-                diagnostic.source.string(), diagnostic.row,
+                path_to_string(diagnostic.source), diagnostic.row,
                 diagnostic.target, diagnostic.message);
         } else {
             LOG_F(ERROR, "[config] data spec '{}', row {}, target '{}': {}",
-                diagnostic.source.string(), diagnostic.row,
+                path_to_string(diagnostic.source), diagnostic.row,
                 diagnostic.target, diagnostic.message);
         }
     }
     if (!materialization_succeeded) {
         LOG_F(WARNING,
             "[config] data spec '{}' could not structurally materialize '{}'; continuing with an empty config array",
-            spec.source_path.string(), path);
+            path_to_string(spec.source_path), path);
+        provenance.error = fmt::format("Structured config '{}' ({} bytes) source '{}' ({} bytes): materialization failed: {}",
+            path.substr(0, 256), path.size(), StringView{spec.source_resource}.substr(0, 256), spec.source_resource.size(),
+            diagnostics.empty() ? StringView{"no source diagnostic"} : StringView{diagnostics.front().message}.substr(0, 2048));
         return make_empty_array();
+    }
+
+    const DataSourceSelection source_selection{&spec, &sources};
+    describe_data_sources(std::span{&source_selection, 1}, std::span{&provenance.description, 1}, provenance.error);
+    if (provenance.resource_generation != kernel::resman().generation()) {
+        provenance.error = fmt::format("Structured config '{}' ({} bytes) resource generation changed during load ({} -> {})",
+            path.substr(0, 256), path.size(), provenance.resource_generation, kernel::resman().generation());
     }
 
     const size_t array_size = batch.indexed_size;
@@ -7670,6 +7974,8 @@ Value Runtime::load_data_spec_as_config_array(
                 std::memcpy(field_data,
                     &std::get<Resref>(materialized.value), sizeof(Resref));
                 return true;
+            case DataValueType::object:
+                return false; // Static config materialization cannot create runtime identities.
             }
             return false;
         }
@@ -7689,8 +7995,11 @@ Value Runtime::load_data_spec_as_config_array(
                 return Value{};
             }
         }
-        array->set_value(static_cast<size_t>(row.id),
-            Value::make_heap(entry, config_type), *this);
+        if (!array->set_value(static_cast<size_t>(row.id), Value::make_heap(entry, config_type), *this)) {
+            LOG_F(ERROR, "[config] data spec '{}': failed to publish row {} into array of size {}",
+                path, row.id, array_size);
+            return Value{};
+        }
     }
 
     auto* header = heap_.get_header(array_ptr);
@@ -7701,7 +8010,9 @@ Value Runtime::load_data_spec_as_config_array(
         retained_bytes += struct_array->buffer.capacity();
     }
     config_roots_.push_back(array_ptr);
-    config_array_cache_.emplace(std::move(cache_key), array_ptr);
+    config_array_cache_.emplace(cache_key, array_ptr);
+    provenance.array = array_ptr;
+    config_source_cache_.insert_or_assign(std::move(cache_key), std::move(provenance));
     data_spec_retained_vm_bytes_.insert_or_assign(String{path}, retained_bytes);
     return array_value;
 }

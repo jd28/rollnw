@@ -433,7 +433,9 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         }
         case nw::toolset::EditorKeyActionKind::remove_object:
         case nw::toolset::EditorKeyActionKind::randomize_object_orientation:
-            if (!synchronize_area_viewport_structure(renderer, state, true)) {
+            if (apply_browser_object_key_action(renderer, state, key_action.kind)) {
+                dispatch.native_handled = true;
+            } else if (!synchronize_area_viewport_structure(renderer, state, true)) {
                 dispatch.native_handled = true;
             } else {
                 if (!state.workbench.inventory_item_parents.empty()) {

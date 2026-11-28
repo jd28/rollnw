@@ -144,8 +144,12 @@ std::string recent_projects_markup(std::span<const RecentProjectEntry> projects)
         markup += "\" data-key=\"" + index + "\"><div class=\"home_project_name\">";
         markup += Rml::StringUtilities::EncodeRml(project.name);
         markup += "</div><div class=\"home_project_path\">";
+        if (project.kind == RecentProjectKind::server) { markup += "Server connection · "; }
         markup += Rml::StringUtilities::EncodeRml(project.path);
         markup += "</div>";
+        if (!project.activity.empty()) {
+            markup += "<div class=\"home_project_path\">" + Rml::StringUtilities::EncodeRml(project.activity) + "</div>";
+        }
         if (!project.error.empty()) {
             markup += "<div class=\"home_project_error\">";
             markup += Rml::StringUtilities::EncodeRml(project.error);
@@ -276,6 +280,12 @@ void append_workspace_object_workbench_markup(std::string& content_markup,
     const auto* tab = workspace.active_tab();
     if (tab && tab->kind == WorkspaceTabKind::area && surface == AreaWorkspaceSurface::objects
         && !active_object_matches_tab(workbench, workspace)) {
+        if (workspace.read_only) {
+            const bool available = !workbench.placed_objects_resource.empty() && workbench.placed_objects_resource == tab->detail;
+            append_placed_area_object_list_markup(content_markup,
+                available ? std::span{workbench.placed_objects} : std::span<const PlacedAreaObjectRow>{}, available);
+            return;
+        }
         std::vector<PlacedAreaObjectRow> rows;
         const auto* area = kernel::objects().get<Area>(active_area);
         if (area) { build_placed_area_object_rows(*area, rows); }
@@ -1040,17 +1050,23 @@ std::optional<WorkspaceViewerViewportRequest> active_workspace_viewer_viewport_r
 }
 
 bool append_workspace_home_start_markup(std::string& content_markup, BrowserViewState& browser,
-    const ToolsetBackend& backend, const LoadingViewState& loading, std::string_view version)
+    const ToolsetBackend& backend, const LoadingViewState& loading, std::string_view version,
+    std::optional<std::string_view> received_title)
 {
     const auto project_dir = backend.current_project_dir();
-    const nw::ObjectHandle module_object = backend.module_object();
+    const nw::ObjectHandle module_object = received_title || backend.server_workspace() ? nw::ObjectHandle{} : backend.module_object();
     const bool project_open = !project_dir.empty();
-    const bool module_open = module_object.type == nw::ObjectType::module;
+    const bool module_open = received_title.has_value()
+        || (backend.server_workspace() ? backend.server_session().phase == BrowserPhase::ready : module_object.type == nw::ObjectType::module);
 
     content_markup += "<div class=\"workspace_home_surface\"><div id=\"workspace_home\">";
     content_markup += "<div class=\"workspace_home_content\"><div id=\"workspace_home_header\">";
     content_markup += "<div><div id=\"workspace_home_title\">";
-    if (project_open) {
+    if (received_title) {
+        content_markup += escape_html(*received_title);
+    } else if (backend.server_workspace()) {
+        content_markup += escape_html(backend.workspace_target().name);
+    } else if (project_open) {
         content_markup += escape_html(nw::toolset::project_display_name(project_dir));
     } else if (module_open) {
         content_markup += escape_html(nw::toolset::live_object_display_name(module_object));
@@ -1060,7 +1076,7 @@ bool append_workspace_home_start_markup(std::string& content_markup, BrowserView
     content_markup += "</div>";
     if (project_open) {
         content_markup += "<div id=\"workspace_home_subtitle\">";
-        content_markup += escape_html(project_dir.string());
+        content_markup += escape_html(backend.server_workspace() ? backend.workspace_target().path : project_dir.string());
         content_markup += "</div>";
     }
     content_markup += "</div></div>";

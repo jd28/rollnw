@@ -2,7 +2,15 @@
 
 #include "area_object_editor.hpp"
 #include "area_tile_editor.hpp"
+#include "browser_area_loading.hpp"
+#include "browser_area_objects.hpp"
+#include "browser_home.hpp"
+#include "browser_membership_assets.hpp"
+#include "browser_object_loading.hpp"
+#include "browser_preview_assets.hpp"
+#include "browser_tile_edits.hpp"
 #include "browser_view.hpp"
+#include "browser_workbench.hpp"
 #include "client_input.hpp"
 #include "client_metrics.hpp"
 #include "command_view.hpp"
@@ -66,6 +74,32 @@ struct ClientApplicationState {
     bool workspace_hover_refresh_pending = false;
     Rml::Vector2f workspace_hover_refresh_point;
     nw::toolset::ObjectWorkbenchViewState workbench;
+    BrowserAreaLoading browser_area_loading;
+    std::optional<NwnTileAssets> browser_tile_assets;
+    BrowserMembershipAssets browser_membership_assets;
+    BrowserPreviewAssets browser_placement_assets;
+    uint64_t browser_placement_request = 0;
+    Rml::Vector2f browser_placement_point;
+    bool browser_placement_released = false;
+    server::ViewTransferKey browser_tile_assets_key;
+    BrowserObjectLoading browser_object_loading;
+    BrowserAreaPresentation browser_area;
+    std::optional<BrowserAreaSelection> browser_drag_selection;
+    std::optional<BrowserAreaSelection> browser_member_selection;
+    std::optional<BrowserCreationSelection> browser_creation_selection;
+    std::optional<BrowserAreaSelection> browser_tile_selection;
+    std::optional<BrowserTilePreview> browser_tile_preview;
+    std::optional<BrowserAreaSelection> browser_area_refresh_selection;
+    std::optional<BrowserTextSelection> browser_area_refresh_text;
+    std::optional<BrowserWorkbenchRestore> browser_workbench_restore;
+    BrowserAreaObjects browser_area_objects;
+    BrowserWorkbench browser_workbench;
+    BrowserHome browser_home;
+    BrowserWorkbenchBindings browser_bindings;
+    uint64_t browser_bindings_generation = 0, browser_area_open = 0;
+    ClientViewportRect browser_viewport_rect{0, 0, 1, 1};
+    std::string browser_area_path, browser_diagnostic;
+    std::string rendered_authoring_notice;
 };
 
 } // namespace nw::toolset::client_application_detail

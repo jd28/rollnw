@@ -72,7 +72,7 @@ void append_sound_row(SoundCatalog& catalog,
 
 } // namespace
 
-bool build_sound_catalog(SoundCatalog& output)
+bool build_sound_catalog(SoundCatalog& output, std::span<const Resource> additional)
 {
     SoundCatalog result;
     absl::flat_hash_set<Resref> seen;
@@ -95,12 +95,18 @@ bool build_sound_catalog(SoundCatalog& output)
     }
 
     kernel::resman().visit([&](Resource resource) {
-        if (resource.type != ResourceType::wav) {
+        if (resource.type != ResourceType::wav && resource.type != ResourceType::bmu) {
             return;
         }
-        ++result.visible_wav_count;
+        if (resource.type == ResourceType::wav) { ++result.visible_wav_count; }
         append_sound_row(result, seen, resource.resref, {});
     });
+
+    for (const auto& resource : additional) {
+        if (resource.type == ResourceType::wav || resource.type == ResourceType::bmu) {
+            append_sound_row(result, seen, resource.resref, {});
+        }
+    }
 
     std::sort(result.rows.begin(), result.rows.end(), [](const auto& lhs, const auto& rhs) {
         if (lhs.sort_key != rhs.sort_key) {
@@ -110,7 +116,7 @@ bool build_sound_catalog(SoundCatalog& output)
     });
     if (!table.is_valid() && result.rows.empty()) {
         result.status = SoundCatalogStatus::unavailable;
-        result.diagnostic = "No ambient sound table or WAV resources are available";
+        result.diagnostic = "No ambient sound table or audio resources are available";
         output = std::move(result);
         return false;
     }

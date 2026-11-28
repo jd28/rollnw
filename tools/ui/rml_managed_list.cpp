@@ -304,6 +304,12 @@ void append_item(std::string& markup,
     markup += std::to_string(index);
     markup += "\" data-key=\"";
     markup += escape_markup(item.key);
+    if (window.external) {
+        markup += "\" data-list-generation=\"";
+        markup += std::to_string(window.generation);
+        markup += "\" data-list-publication=\"";
+        markup += std::to_string(window.publication);
+    }
     markup += "\">";
     if (!item.icon_source.empty()) {
         markup += "<img class=\"managed_list_icon\" src=\"";
@@ -350,7 +356,7 @@ std::string render_window(std::string_view list_id,
 {
     if (window.items.empty()) {
         std::string markup = "<div class=\"managed_list_empty\">";
-        markup += escape_markup(empty_text);
+        markup += escape_markup(window.external && !window.title.empty() ? window.title : empty_text);
         markup += "</div>";
         return markup;
     }
@@ -778,6 +784,13 @@ bool begin_managed_list_reorder(ManagedListReorderState& state,
     if (!snapshot) {
         return false;
     }
+    if (snapshot->publication) {
+        const auto* row = ancestor_with_class(element, "managed_list_row");
+        if (!row || row->GetAttribute<Rml::String>("data-list-generation", "") != std::to_string(snapshot->generation)
+            || row->GetAttribute<Rml::String>("data-list-publication", "") != std::to_string(snapshot->publication)) {
+            return false;
+        }
+    }
     const auto source = row_index(element, list_id, snapshot->item_count);
     if (!source) {
         return false;
@@ -788,6 +801,8 @@ bool begin_managed_list_reorder(ManagedListReorderState& state,
         .source_index = *source,
         .insertion_index = *source,
         .revision = snapshot->revision,
+        .generation = snapshot->generation,
+        .publication = snapshot->publication,
         .start_x = pointer_x,
         .start_y = pointer_y,
     };
@@ -810,7 +825,8 @@ bool update_managed_list_reorder(ManagedListReorderState& state,
     const auto snapshot = host.reorder_snapshot(state.list_id);
     auto* list = find_managed_list(document, state.list_id);
     if (!snapshot || snapshot->item_count != state.item_count
-        || snapshot->revision != state.revision || !list
+        || snapshot->revision != state.revision || snapshot->generation != state.generation
+        || snapshot->publication != state.publication || !list
         || !list->IsVisible(true)) {
         clear_managed_list_reorder(state, document);
         return true;

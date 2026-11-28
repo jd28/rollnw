@@ -1,3 +1,4 @@
+#include "area_object_editor.hpp"
 #include "client_input.hpp"
 #include "client_ui_action.hpp"
 #include "command_view.hpp"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1087,4 +1089,84 @@ TEST(ClientEditorInput, BatchKeysPreserveCameraBindingsEditPriorityAndRejectInva
         EXPECT_FLOAT_EQ(action.scale, 1);
         EXPECT_FALSE(action.clear_viewport_focus);
     }
+}
+
+TEST(ClientEditorInput, RandomOrientationBatchesWriteOnlyFiniteUnitFacings)
+{
+    std::array<glm::vec3, 66> rows;
+    rows.fill({2.0f, 3.0f, 4.0f});
+    nw::toolset::randomize_object_orientations(std::span<glm::vec3>{});
+    nw::toolset::randomize_object_orientations(std::span{rows}.subspan(1, 64));
+    EXPECT_EQ(rows.front(), (glm::vec3{2.0f, 3.0f, 4.0f}));
+    EXPECT_EQ(rows.back(), rows.front());
+    for (const auto& row : std::span{rows}.subspan(1, 64)) {
+        EXPECT_TRUE(std::isfinite(row.x) && std::isfinite(row.y));
+        EXPECT_FLOAT_EQ(row.z, 0.0f);
+        EXPECT_NEAR(row.x * row.x + row.y * row.y, 1.0f, 1.0e-6f);
+    }
+}
+
+TEST(ClientEditorInput, TransformCommandsPrepareBatchesAndPreserveOutputsOnFailure)
+{
+    const auto command = [](std::string name, std::initializer_list<std::string_view> args) {
+        CommandInvocation result{"object.transform." + name, {}};
+        for (const auto arg : args) {
+            result.args.push_back(CommandArg::positional_string(std::string{arg}));
+        }
+        return result;
+    };
+    const std::array source{
+        nw::ObjectSpatialState{.owner = {nw::ObjectID{41}, nw::ObjectType::creature, 1}, .position = {1, 2, 3}, .orientation = {1, 0, 0}, .scale = {1, 2, 3}},
+        nw::ObjectSpatialState{.owner = {nw::ObjectID{42}, nw::ObjectType::item, 1}, .position = {4, 5, 6}, .orientation = {0, 1, 0}, .scale = {2, 3, 4}},
+    };
+    std::array<nw::ObjectSpatialAssignment, 2> output;
+    ASSERT_EQ(prepare_object_transform_commands(command("set_position", {"7", "8", "9"}), source, output).status, CommandStatus::success);
+    for (size_t i = 0; i < source.size(); ++i) {
+        EXPECT_EQ(output[i].target.owner, source[i].owner);
+        EXPECT_EQ(output[i].expected, source[i].position);
+        EXPECT_EQ(output[i].desired, (glm::vec3{7, 8, 9}));
+    }
+    ASSERT_EQ(prepare_object_transform_commands(command("scale", {"2"}), source, output).status, CommandStatus::success);
+    EXPECT_EQ(output[1].desired, (glm::vec3{4, 6, 8}));
+    ASSERT_EQ(prepare_object_transform_commands(command("rotate", {"90"}), source, output).status, CommandStatus::success);
+    EXPECT_NEAR(output[0].desired.x, 0, 1.0e-6f);
+    EXPECT_NEAR(output[0].desired.y, 1, 1.0e-6f);
+    EXPECT_NEAR(output[1].desired.x, -1, 1.0e-6f);
+    ASSERT_EQ(prepare_object_transform_commands(command("randomize_orientation", {}), source, output).status, CommandStatus::success);
+    for (const auto& row : output) {
+        EXPECT_NEAR(glm::dot(row.desired, row.desired), 1, 1.0e-6f);
+    }
+    const auto saved = output;
+    const auto unchanged = [&] {
+        for (size_t i = 0; i < output.size(); ++i) {
+            EXPECT_EQ(output[i].target, saved[i].target);
+            EXPECT_EQ(output[i].expected, saved[i].expected);
+            EXPECT_EQ(output[i].desired, saved[i].desired);
+        }
+    };
+    for (const auto& noop : {command("rotate", {"0"}), command("scale", {"1"})}) {
+        EXPECT_EQ(prepare_object_transform_commands(noop, source, output).status, CommandStatus::noop);
+        unchanged();
+    }
+    for (const auto& invalid : {command("unknown", {}), command("scale", {"0"}), command("scale", {"-1"}),
+             command("rotate", {"nan"}), command("scale", {"inf"}), command("scale", {"1e99"}),
+             command("scale", {"2oops"}), command("scale", {"2", "3"}), command("set_position", {"1", "2"}),
+             command("rotate", {"3.4e38"})}) {
+        EXPECT_EQ(prepare_object_transform_commands(invalid, source, output).status, CommandStatus::rejected) << invalid.command_id;
+        unchanged();
+    }
+    for (int invalid = 0; invalid < 4; ++invalid) {
+        auto rows = source;
+        if (invalid == 0) { rows[1].owner = rows[0].owner; }
+        if (invalid == 1) { rows[1].owner.type = nw::ObjectType::area; }
+        if (invalid == 2) { rows[1].scale.x = std::numeric_limits<float>::infinity(); }
+        if (invalid == 3) { rows[1].scale.x = std::numeric_limits<float>::max(); }
+        EXPECT_EQ(prepare_object_transform_commands(command("scale", {"2"}), rows, output).status, CommandStatus::rejected);
+        unchanged();
+    }
+    EXPECT_EQ(prepare_object_transform_commands(command("scale", {"2"}), source, std::span{output}.first(1)).status, CommandStatus::rejected);
+    unchanged();
+    std::array<nw::ObjectSpatialState, nw::object_spatial_owners_limit + 1> too_many{};
+    std::array<nw::ObjectSpatialAssignment, nw::object_spatial_owners_limit + 1> too_many_output{};
+    EXPECT_EQ(prepare_object_transform_commands(command("scale", {"2"}), too_many, too_many_output).status, CommandStatus::rejected);
 }

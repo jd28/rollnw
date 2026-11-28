@@ -1,5 +1,6 @@
 #include "smalls_object_properties.hpp"
 #include "smalls_property_tree.hpp"
+#include "test_nwn_root.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
@@ -46,6 +47,11 @@ protected:
     {
         nw::kernel::services().shutdown();
         nw::kernel::services().start();
+    }
+
+    nw::Item* make_item()
+    {
+        return nw::kernel::objects().load_file<nw::Item>("test_data/user/development/cloth028.uti");
     }
 
     nw::Creature* make_creature()
@@ -122,8 +128,8 @@ TEST_F(ClientSmallsPropertyTree, BuildsPersistentPropsetsFromLiveObject)
         nw::kernel::runtime(), creature->handle(), expansion, {}, snapshot);
 
     EXPECT_EQ(snapshot.status, nw::toolset::PropertyTreeStatus::ready);
-    EXPECT_EQ(snapshot.registered_propset_count, 7);
-    EXPECT_EQ(snapshot.persistent_propset_count, 5);
+    EXPECT_EQ(snapshot.registered_propset_count, 8);
+    EXPECT_EQ(snapshot.persistent_propset_count, 6);
     EXPECT_FALSE(snapshot.truncated);
 
     const size_t root_count = std::count_if(snapshot.rows.begin(), snapshot.rows.end(), [](const auto& row) {
@@ -458,6 +464,18 @@ TEST_F(ClientSmallsPropertyTree, ComposesCreatureSheetNameFromFirstAndLastName)
         ASSERT_NE(name, nullptr);
         EXPECT_EQ(sheet.text_view(name->value), expected);
 
+        const nw::ObjectInspectionSelection selection{creature->handle(), nw::ObjectInspectionSurface::creature_sheet};
+        nw::ObjectInspection inspection;
+        std::string error;
+        ASSERT_TRUE(runtime.profile_object_inspections(std::span{&selection, 1}, std::span{&inspection, 1}, error)) << error;
+        nw::toolset::ObjectDetailsSnapshot remote;
+        ASSERT_TRUE(nw::toolset::build_inspection_details(std::span{&inspection, 1}, std::span{&remote, 1}, error)) << error;
+        ASSERT_EQ(remote.rows.size(), sheet.rows.size());
+        for (size_t i = 0; i < sheet.rows.size(); ++i) {
+            EXPECT_EQ(remote.text_view(remote.rows[i].label), sheet.text_view(sheet.rows[i].label));
+            EXPECT_EQ(remote.text_view(remote.rows[i].value), sheet.text_view(sheet.rows[i].value));
+        }
+
         nw::kernel::objects().destroy(creature->handle());
     };
 
@@ -484,7 +502,7 @@ TEST_F(ClientSmallsPropertyTree, BuildsDetailsForEveryPlacedObjectType)
     verify_object(make_creature(), "Creature");
     verify_object(nw::kernel::objects().make<nw::Door>(), "Door");
     verify_object(nw::kernel::objects().make<nw::Encounter>(), "Encounter");
-    verify_object(nw::kernel::objects().make<nw::Item>(), "Item");
+    verify_object(make_item(), "Item");
     verify_object(nw::kernel::objects().make<nw::Placeable>(), "Placeable");
     verify_object(nw::kernel::objects().make<nw::Sound>(), "Sound");
     verify_object(nw::kernel::objects().make<nw::Store>(), "Store");
@@ -555,8 +573,8 @@ TEST_F(ClientSmallsPropertyTree, PreparesExplicitBooleanDetailsForEverySupported
     verify_object(make_creature(), 5, "Creature");
     verify_object(nw::kernel::objects().make<nw::Door>(), 5, "Door");
     verify_object(nw::kernel::objects().make<nw::Encounter>(), 3, "Encounter");
-    verify_object(nw::kernel::objects().make<nw::Item>(), 1, "Item");
-    verify_object(nw::kernel::objects().make<nw::Placeable>(), 7, "Placeable");
+    verify_object(make_item(), 4, "Item");
+    verify_object(nw::kernel::objects().make<nw::Placeable>(), 8, "Placeable");
     verify_object(nw::kernel::objects().make<nw::Sound>(), 4, "Sound");
     verify_object(nw::kernel::objects().make<nw::Store>(), 1, "Store");
     verify_object(nw::kernel::objects().make<nw::Trigger>(), 1, "Trigger");
@@ -737,7 +755,7 @@ TEST_F(ClientSmallsPropertyTree, PreparesExplicitRangedIntegerDetails)
                 object->handle(),
                 static_cast<uint32_t>(index),
                 row.edit_value,
-                row.edit_max + 1,
+                row.edit_max == INT32_MAX ? row.edit_min - 1 : row.edit_max + 1,
                 diagnostic));
             EXPECT_FALSE(diagnostic.empty());
 
@@ -769,15 +787,15 @@ TEST_F(ClientSmallsPropertyTree, PreparesExplicitRangedIntegerDetails)
 
     verify_object(nw::kernel::objects().make<nw::Door>(), {{0, 250, 7}}, "Door");
     verify_object(nw::kernel::objects().make<nw::Placeable>(), {{0, 250, 7}}, "Placeable");
-    verify_object(nw::kernel::objects().make<nw::Sound>(), {}, "Sound");
+    verify_object(nw::kernel::objects().make<nw::Sound>(), {{0, 255, 1}, {0, INT32_MAX, 2}}, "Sound");
     verify_object(nw::kernel::objects().make<nw::Trigger>(), {{0, 250, 2}}, "Trigger");
     verify_object(make_creature(), {{0, 255, 6}, {-32768, 32767, 3}}, "Creature");
     verify_object(
         nw::kernel::objects().load_file<nw::Creature>(
             "test_data/user/development/pl_agent_001.utc"),
         {{0, 255, 34}, {-32768, 32767, 3}}, "Loaded Creature");
-    verify_object(nw::kernel::objects().make<nw::Encounter>(), {}, "Encounter");
-    verify_object(nw::kernel::objects().make<nw::Item>(), {}, "Item");
+    verify_object(nw::kernel::objects().make<nw::Encounter>(), {{0, INT32_MAX, 3}, {-1, INT32_MAX, 1}}, "Encounter");
+    verify_object(make_item(), {{1, 65535, 1}, {0, 255, 1}, {0, INT32_MAX, 1}}, "Item");
     verify_object(nw::kernel::objects().make<nw::Store>(), {}, "Store");
     verify_object(nw::kernel::objects().make<nw::Waypoint>(), {}, "Waypoint");
 }
@@ -805,6 +823,20 @@ TEST_F(ClientSmallsPropertyTree, RejectsIntegerDetailsValuesOutsidePolicyRange)
     EXPECT_FALSE(snapshot.diagnostic.empty());
 
     nw::kernel::objects().destroy(door->handle());
+}
+
+TEST_F(ClientSmallsPropertyTree, RejectsUninitializedItemStack)
+{
+    auto* item = nw::kernel::objects().make<nw::Item>();
+    ASSERT_NE(item, nullptr);
+    auto& runtime = nw::kernel::runtime();
+    runtime.init_object_propsets(item->handle());
+    nw::toolset::ObjectDetailsSnapshot snapshot;
+    nw::toolset::build_object_details(runtime, item->handle(), snapshot);
+    EXPECT_EQ(snapshot.status, nw::toolset::ObjectDetailsStatus::invalid_data);
+    EXPECT_TRUE(snapshot.rows.empty());
+    EXPECT_FALSE(snapshot.diagnostic.empty());
+    nw::kernel::objects().destroy(item->handle());
 }
 
 TEST_F(ClientSmallsPropertyTree, RejectsNonCanonicalBooleanDetailsValues)
@@ -979,8 +1011,8 @@ TEST_F(ClientSmallsPropertyTree, ExcludesRequestedRootPropsets)
         snapshot);
 
     EXPECT_EQ(snapshot.status, nw::toolset::PropertyTreeStatus::ready);
-    EXPECT_EQ(snapshot.registered_propset_count, 7);
-    EXPECT_EQ(snapshot.persistent_propset_count, 4);
+    EXPECT_EQ(snapshot.registered_propset_count, 8);
+    EXPECT_EQ(snapshot.persistent_propset_count, 5);
     EXPECT_TRUE(std::none_of(snapshot.rows.begin(), snapshot.rows.end(), [&](const auto& row) {
         return row.root_propset_type == excluded_root_propsets.front();
     }));
@@ -1095,7 +1127,203 @@ TEST_F(ClientSmallsPropertyTree, DisplaysItemEncounterAndTriggerPropsets)
         nw::kernel::objects().destroy(object->handle());
     };
 
-    verify_object(nw::kernel::objects().make<nw::Item>(), "ItemStats");
+    verify_object(make_item(), "ItemStats");
     verify_object(nw::kernel::objects().make<nw::Encounter>(), "EncounterState");
     verify_object(nw::kernel::objects().make<nw::Trigger>(), "TriggerState");
+}
+
+TEST_F(ClientSmallsPropertyTree, ProfileInspectionsMatchLocalDetailsWithoutNativeClientReplicas)
+{
+    using namespace nw;
+    using namespace nw::toolset;
+    auto& runtime = kernel::runtime();
+    std::vector<ObjectHandle> handles;
+    const auto add = [&](auto* object) {
+        runtime.init_object_propsets(object->handle());
+        handles.push_back(object->handle());
+    };
+    add(make_creature());
+    add(kernel::objects().make<Area>());
+    add(kernel::objects().make<Module>());
+    add(kernel::objects().make<Door>());
+    add(kernel::objects().make<Encounter>());
+    add(make_item());
+    add(kernel::objects().make<Placeable>());
+    add(kernel::objects().make<Sound>());
+    add(kernel::objects().make<Store>());
+    add(kernel::objects().make<Trigger>());
+    add(kernel::objects().make<Waypoint>());
+    std::vector<ObjectInspectionSelection> selections;
+    std::vector<ObjectDetailsSnapshot> local(handles.size() + 1);
+    for (size_t i = 0; i < handles.size(); ++i) {
+        selections.push_back({handles[i]});
+        build_object_details(runtime, handles[i], local[i]);
+        ASSERT_EQ(local[i].status, ObjectDetailsStatus::ready) << local[i].diagnostic;
+    }
+    selections.push_back({handles.front(), ObjectInspectionSurface::creature_sheet});
+    build_creature_sheet(runtime, handles.front(), local.back());
+    ASSERT_EQ(local.back().status, ObjectDetailsStatus::ready) << local.back().diagnostic;
+    std::vector<ObjectInspection> inspections(selections.size());
+    std::string error;
+    const auto object_count = kernel::objects().object_count();
+    ASSERT_TRUE(runtime.profile_object_inspections(selections, inspections, error)) << error;
+    EXPECT_EQ(kernel::objects().object_count(), object_count);
+    for (auto object : handles) {
+        kernel::objects().destroy(object);
+    }
+    runtime.gc()->collect_major();
+    // Destroyed native sources cannot supply a client presentation by accident.
+    std::vector<ObjectDetailsSnapshot> remote(selections.size());
+    ASSERT_TRUE(build_inspection_details(inspections, remote, error)) << error;
+    for (size_t i = 0; i < remote.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(remote[i].object, selections[i].object);
+        EXPECT_TRUE(remote[i].external);
+        EXPECT_FALSE(local[i].external);
+        ASSERT_EQ(remote[i].rows.size(), local[i].rows.size());
+        RecordProperty("inspection_rows_" + std::to_string(i), static_cast<int>(remote[i].rows.size()));
+        for (size_t j = 0; j < remote[i].rows.size(); ++j) {
+            const auto& row = remote[i].rows[j];
+            const auto& expected = local[i].rows[j];
+            EXPECT_EQ(row.kind, expected.kind);
+            EXPECT_EQ(remote[i].text_view(row.label), local[i].text_view(expected.label));
+            EXPECT_EQ(remote[i].text_view(row.value), local[i].text_view(expected.value));
+            EXPECT_EQ(row.editor, ObjectDetailsEditorKind::read_only);
+            EXPECT_EQ(row.propset_type, smalls::TypeID{});
+            EXPECT_EQ(row.field_index, UINT32_MAX);
+            EXPECT_EQ(row.element_index, -1);
+            EXPECT_EQ(row.locstring_storage, ObjectTextStorage::none);
+        }
+    }
+}
+
+TEST_F(ClientSmallsPropertyTree, InspectionAdapterRejectsMalformedBatchesAtomically)
+{
+    using namespace nw;
+    using namespace nw::toolset;
+    auto* collision = make_creature();
+    ASSERT_NE(collision, nullptr);
+    std::vector<ObjectInspection> input(2);
+    input[0].selection.object = collision->handle();
+    input[0].rows = {{"Server group", "Server label", "Server value"}};
+    input[1].selection.object.id = static_cast<ObjectID>(123456);
+    input[1].selection.object.type = ObjectType::item;
+    input[1].selection.object.version = 3;
+    input[1].rows = {{"Second", "Label", "Value"}};
+    std::vector<ObjectDetailsSnapshot> output(2);
+    std::string error;
+    ASSERT_TRUE(build_inspection_details(input, output, error)) << error;
+    EXPECT_EQ(output[0].text_view(output[0].rows[1].value), "Server value");
+    const auto saved = output;
+    const auto valid = input;
+    const auto rejected = [&] {
+        EXPECT_FALSE(build_inspection_details(input, output, error));
+        EXPECT_FALSE(error.empty());
+        for (size_t i = 0; i < output.size(); ++i) {
+            EXPECT_EQ(output[i].object, saved[i].object);
+            EXPECT_EQ(output[i].external, saved[i].external);
+            EXPECT_EQ(output[i].text, saved[i].text);
+            EXPECT_EQ(output[i].rows.size(), saved[i].rows.size());
+        }
+        input = valid;
+    };
+    input[1].rows[0].value = std::string(1, char(0xff));
+    rejected();
+    input[1].rows[0].value = std::string("a\0b", 3);
+    rejected();
+    input[1].rows[0].value.resize(object_inspection_text_limit + 1, 'x');
+    rejected();
+    input[1].rows[0].label.clear();
+    rejected();
+    input[1].rows.resize(object_inspection_rows_limit, input[1].rows[0]);
+    rejected();
+    input[1].selection = input[0].selection;
+    rejected();
+    input[1].selection.surface = ObjectInspectionSurface::creature_sheet;
+    rejected();
+    input[1].selection.language = LanguageID::invalid;
+    rejected();
+    input[1].rows[0].value.reserve(object_inspection_bytes_limit);
+    rejected();
+    kernel::objects().destroy(collision->handle());
+}
+
+TEST_F(ClientSmallsPropertyTree, InspectionDetailsPreserveAuthoredLanguageAndTlkPrecedence)
+{
+    using namespace nw;
+    using namespace nw::toolset;
+    auto& rt = kernel::runtime();
+    auto& strings = kernel::strings();
+    auto* area = kernel::objects().make<Area>();
+    auto* module = kernel::objects().make<Module>();
+    auto* item = make_item();
+    auto* creature = make_creature();
+    rt.init_object_propsets(item->handle());
+    area->name.add(LanguageID::english, "Area English");
+    area->name.add(LanguageID::french, "Zone française");
+    module->name.add(LanguageID::english, "Module English");
+    module->name.add(LanguageID::french, "Module français");
+    module->description.add(LanguageID::german, "Beschreibung");
+    item->name.add(LanguageID::french, "Objet français");
+    const auto set_text = [&](ObjectHandle object, std::string_view type_name, std::string_view field_name, TextRef ref) {
+        const auto type = rt.type_id(type_name, false);
+        const auto* definition = rt.get_struct_def(type);
+        ASSERT_NE(definition, nullptr);
+        const auto propset = rt.find_propset_ref(type, object);
+        ASSERT_TRUE(rt.write_struct_value_field(propset, definition, definition->field_index(field_name),
+            smalls::detail::make_value(&rt, ref)));
+    };
+    LocString authored;
+    authored.add(LanguageID::french, "Description française");
+    const auto description = strings.make_text_ref(authored);
+    ASSERT_TRUE(strings.set_text_override(description, LanguageID::french, "Runtime description"));
+    set_text(item->handle(), "nwn1.propsets.ItemDescriptor", "description", description);
+    const auto first = strings.make_text_ref(authored);
+    ASSERT_TRUE(strings.set_text_override(first, LanguageID::french, "Runtime name"));
+    set_text(creature->handle(), "nwn1.propsets.CreatureDescriptor", "name_first", first);
+    std::vector<ObjectInspectionSelection> input;
+    for (auto object : {area->handle(), module->handle(), item->handle(), creature->handle()}) {
+        input.push_back({object, ObjectInspectionSurface::details, LanguageID::french});
+    }
+    std::vector<ObjectInspection> output(input.size());
+    std::vector<ObjectDetailsSnapshot> remote(input.size());
+    std::string error;
+    const auto verify = [&] {
+        ASSERT_TRUE(rt.profile_object_inspections(input, output, error)) << error;
+        ASSERT_TRUE(build_inspection_details(output, remote, error)) << error;
+        for (size_t i = 0; i < input.size(); ++i) {
+            ObjectDetailsSnapshot local;
+            build_object_details(rt, input[i].object, local, input[i].language);
+            ASSERT_EQ(local.status, ObjectDetailsStatus::ready) << local.diagnostic;
+            ASSERT_EQ(local.rows.size(), remote[i].rows.size());
+            for (size_t j = 0; j < local.rows.size(); ++j) {
+                EXPECT_EQ(local.text_view(local.rows[j].value), remote[i].text_view(remote[i].rows[j].value));
+            }
+        }
+    };
+    verify();
+    const auto value = [&](size_t index, std::string_view label) -> std::string_view {
+        const auto* row = find_details_value(remote[index], label);
+        return row ? remote[index].text_view(row->value) : std::string_view{};
+    };
+    EXPECT_EQ(value(0, "Name"), "Zone française");
+    EXPECT_EQ(value(1, "Name"), "Module français");
+    EXPECT_EQ(value(1, "Description"), "Beschreibung");
+    EXPECT_EQ(value(2, "Name"), "Objet français");
+    EXPECT_EQ(value(2, "Description"), "Description française");
+    EXPECT_EQ(value(3, "First Name"), "Description française");
+    strings.load_custom_tlk(nw::test::dedicated_dialog_tlk().value());
+    module->name.set_strref(0x010003e8);
+    verify();
+    EXPECT_EQ(value(1, "Name"), "Module français");
+    module->name.remove(LanguageID::french);
+    module->name.remove(LanguageID::english);
+    verify();
+    EXPECT_EQ(value(1, "Name"), "Silence");
+    EXPECT_EQ(strings.get(description, LanguageID::french), "Runtime description");
+    EXPECT_EQ(strings.get(first, LanguageID::french), "Runtime name");
+    strings.unload_custom_tlk();
+    for (const auto& selection : input) {
+        kernel::objects().destroy(selection.object);
+    }
 }

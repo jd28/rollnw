@@ -15,11 +15,20 @@ namespace nw::toolset {
 
 inline constexpr size_t kMaxRecentProjects = 12;
 
+enum class RecentProjectKind : uint8_t { project,
+    server };
+
 struct RecentProjectEntry {
     std::string name;
     std::string path;
     std::string error; // Refreshed from the filesystem; never persisted.
+    RecentProjectKind kind = RecentProjectKind::project;
+    std::string activity; // Current connection state; never persisted.
 };
+
+// Local unverified endpoints only for now. Remote endpoints will use the same
+// attachment lifecycle, but need a separately verified address/authentication path.
+std::optional<uint16_t> loopback_server_port(std::string_view endpoint);
 
 void load_recent_project_preferences(const nlohmann::json& prefs, std::vector<RecentProjectEntry>& projects);
 void write_recent_project_preferences(nlohmann::json& prefs, std::span<const RecentProjectEntry> projects);
@@ -35,15 +44,6 @@ struct ProjectResult {
     size_t area_map_degraded_count = 0;
     size_t area_map_failure_count = 0;
     std::string message;
-};
-
-enum class ProjectImportFormat {
-    legacy,
-    json,
-};
-
-struct ProjectImportOptions {
-    ProjectImportFormat format = ProjectImportFormat::legacy;
 };
 
 enum class ProjectTreeNodeKind : uint8_t {
@@ -97,6 +97,9 @@ struct ProjectPreviewSettings {
 [[nodiscard]] bool project_resource_is_preview_blueprint(const std::filesystem::path& relative_path);
 [[nodiscard]] std::string project_resource_display_name(const std::filesystem::path& project_dir,
     const std::filesystem::path& relative_path);
+// Sorts each sibling batch, including descendants: directories first, then
+// ASCII-folded display label and relative path. IDs and node contents are kept.
+void sort_project_tree_children(std::span<ProjectTreeNode> children);
 [[nodiscard]] ProjectTreeResult load_project_tree(const std::filesystem::path& project_dir, std::string_view query = {});
 [[nodiscard]] ProjectModuleSummary load_project_module_summary(const std::filesystem::path& project_dir);
 [[nodiscard]] ProjectPreviewSettings load_project_preview_settings(
@@ -105,8 +108,10 @@ struct ProjectPreviewSettings {
     const std::filesystem::path& project_dir,
     const std::filesystem::path& relative_actor_path);
 [[nodiscard]] ProjectResult initialize_project(const std::filesystem::path& project_dir, std::string module_name = {});
+// Imports a legacy module resource batch into native JSON documents and assets.
+// Existing destination files are not removed; successful import updates only the
+// manifest module path. Failures may leave partial output for diagnosis.
 [[nodiscard]] ProjectResult import_module_project(const std::filesystem::path& module_path,
-    const std::filesystem::path& project_dir,
-    const ProjectImportOptions& options = {});
+    const std::filesystem::path& project_dir);
 
 } // namespace nw::toolset

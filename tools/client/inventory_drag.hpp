@@ -18,6 +18,9 @@ struct InventoryDragGeometry {
     int row_offset = 0;
 };
 
+// A single active pointer gesture; dimensions can come from a received page.
+bool begin_inventory_drag(InventoryDragGeometry& geometry, int width, int height,
+    Rml::Element& source, const Rml::Event& event, bool carried);
 bool begin_inventory_drag(InventoryDragGeometry& geometry, ObjectHandle item,
     Rml::Element& source, const Rml::Event& event, bool carried);
 InventorySlot inventory_drag_cell(const InventoryDragGeometry& geometry,

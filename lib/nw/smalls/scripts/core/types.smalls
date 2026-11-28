@@ -47,6 +47,20 @@ const resource_type_dds = 2033;
 [[native]] fn set_text_override(value: TextRef, text: string, language: int): bool;
 [[native]] fn clear_text_override(value: TextRef, language: int);
 [[native]] fn resolve_text(value: TextRef, language: int): string;
+[[native]] fn resolve_authored_text(value: TextRef, language: int): string;
+// Selected authored source and its TLK resolution, without runtime overrides.
+// reference is decimal uint32 text, or empty when unset. present distinguishes
+// an explicitly empty translation from an absent one. No TextRef escapes.
+[[value_type]]
+type AuthoredText {
+    reference: string;
+    text: string;
+    resolved: string;
+    present: bool;
+};
+// Matching 0..16 rows, valid languages, <=16 KiB per text, strict UTF-8/no NUL.
+// An unset TextRef is empty; a nonzero stale reference rejects the whole call.
+[[native]] fn read_authored_texts(values: array!(TextRef), languages: array!(int), feminine: array!(bool)): array!(AuthoredText);
 [[native]] fn resolve_strref(strref: int): string;
 
 [[native, operator(str)]] fn str_resref(value: ResRef): string;

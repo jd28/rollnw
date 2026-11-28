@@ -1,0 +1,124 @@
+# Server browsing development
+
+The [current plan index](../../issues/server-client-plan.md) links the milestone
+gates, [authoring audit ledger](../../issues/server-editor-coverage.md), topic
+requirements and [historical evidence](../../issues/server-client-evidence/README.md). The equipment editor session, replica,
+presence and SQLite overlay prototype has been removed. Existing prototype
+databases are untouched and are not opened by the browser.
+
+## Build and run
+
+The normal desktop build includes `rollnw-server`; building `rollnw-client` also
+builds its required sibling server. A headless-only build uses
+`ROLLNW_BUILD_SERVER=ON`. GNS is vendored; OpenSSL and protobuf are build
+dependencies. The headless server discovers packaged Smalls scripts beside its
+executable or accepts `--stdlib PATH`. NWN paths can be explicit with `--install`
+and `--user`.
+
+```sh
+./build/tools/server/rollnw-server --module /path/to/project --bypass-authentication
+./build/tools/client/rollnw-client --connect 127.0.0.1:5121
+./build/tools/client/rollnw-client --module /path/to/project
+```
+
+Open Project, Recent Projects and `--module` own a child server. Endpoint opens
+attach to an existing server. Disconnect/close stops only an owned child.
+`workspace.connect` and `workspace.disconnect` are ordinary shell commands.
+Nothing selects or opens a document on connection.
+
+Without the explicit local authentication bypass, the server prints a temporary
+client token. A client connection file accepts `port` and `token` fields:
+
+```json
+{"version":1,"port":5121,"token":"<64 lowercase hexadecimal characters>"}
+```
+
+Pass that file to `--connect` or `workspace.connect`. Credentials are not saved
+in recents. This is loopback development access, not verified remote identity.
+`--identity` can print the existing keypair fingerprint; proof/trust is deferred.
+
+## Startup and resource protocol
+
+The existing GNS greeting authenticates first. The first application response
+is the shared ordered HAK/custom-TLK declaration. Clients validate dependencies
+using existing resource and string loaders. Missing/invalid local dependencies
+stop startup visibly; they are never downloaded. Resource requests require the
+matching dependency acknowledgement.
+
+Browser protocol v3 uses bounded JSON messages over the existing transport:
+`browse_ready`, `browse_catalog_request`, `browse_catalog`,
+`browse_resources_request`, `browse_chunks`. Incarnation, catalog generation and
+request sequence are canonical decimal strings. Numeric IDs index the immutable
+catalog; requests never contain filesystem paths. Catalog pages contain at most
+24 rows; resource batches at most four IDs/offsets. A reply carries at most
+24 KiB of raw chunk data total, hex encoded within the 64 KiB transport limit.
+The client keeps one batch outstanding, pacing within 256 KiB transport queues.
+Resources are limited to 256 MiB each and catalogs to 100,000 rows. Invalid
+identity, offset, order, length, path or generation rejects. Server source files
+changed since catalog construction reject; restart creates a new incarnation.
+
+The client stages ordered chunks outside the resource mount and atomically
+publishes only complete files. It fetches runtime support assets before using
+resource-dependent services, then selected data. Areas and standalone blueprints
+use server projections; remaining document types use selected resource bytes.
+Gameplay scripts (`nss`, `ncs`, `ndb`), journals and character files are selected
+documents, not startup assets. UI/runtime Smalls packages remain support assets.
+The existing module resource slot preserves override/HAK precedence. No renderer
+or synchronous resource lookup waits on network I/O.
+
+## Cache and presentation
+
+Session directories use `$XDG_CACHE_HOME/rollnw/client` or
+`~/.cache/rollnw/client` on Linux, `%LOCALAPPDATA%/rollnw/client/cache` on Windows,
+and `~/Library/Caches/rollnw/client` on macOS. Resources, incomplete transfers and
+minimaps have separate directories. There is no cross-session reuse. Release UI,
+renderer and kernel consumers before removing a session directory.
+
+The browser is built from the complete in-memory server catalog, never a partial
+cache scan. Compact area tile records feed the existing local CPU compositor;
+visible thumbnails are requested first. Ordinary tabs, workbench sections,
+filters, selection and shell commands remain available. Authored command effects,
+arbitrary script commands and direct native commits reject in read-only mode.
+
+## Verification
+
+`rollnw_browser_test` tests catalog/chunk validation, large transfers, atomic
+publication, cache failure/isolation and command effects. `rollnw_browser_probe`
+uses the actual client adapter in an independent process.
+`tests/server_browser_processes.py` starts a server and two probes, verifies
+source hashes, independent cache cleanup and attached-server survival. Only the
+server receives the project path. The consolidated plan records graphical,
+dependency, rendering and platform evidence; a handshake alone is not acceptance.
+
+The former equipment/world protocol and EntityId tables are retired. Ordinary
+inventory and gameplay equipment remain native engine functionality. Server view
+identity uses full ObjectHandles with explicit common scope grants.
+
+## Configured read-only admission
+
+A module host may use `--config host.json` with version 3 and 1..8 distinct,
+nonzero tokens. Each token admits one concurrent reader of this module:
+
+```json
+{"version":3,"tokens":["<64 hexadecimal characters>"]}
+```
+
+Alternatively, version 3 selects broker admission:
+
+```json
+{"version":3,"broker":{"port":5120,"token":"<member credential>"},"session_capacity":8}
+```
+
+Both modes use the same dependency-first read-only catalog/view startup and
+support `--port auto`. They do not instantiate a configured actor. Readiness for
+a brokered host waits for successful member registration. Old actor/session
+configurations reject; their permissions are never widened implicitly.
+
+Start a loopback broker with `--broker --config broker.json`. Broker config v2
+contains `players` and `instances` arrays of `{id, token}`, and `grants` containing
+only `{player, instance}` indices into those arrays. Membership permits session
+admission; it conveys no object identity or editing permission. Broker wire v3
+rejects old redeemed actor/permission fields. Tickets retain expiry, single-attempt
+redemption, incarnation binding and duplicate-player rejection. Disconnecting the
+broker revokes its connected sessions. This remains development admission, not
+verified remote access, character ownership or a gameplay simulation.

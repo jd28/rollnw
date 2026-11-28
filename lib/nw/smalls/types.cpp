@@ -8,6 +8,51 @@ namespace nw::smalls {
 
 namespace {
 
+// TypeResolver diagnoses invalid annotations. Both construction paths retain the
+// same literal metadata; eligibility is never published from an invalid module.
+void set_field_edit_metadata(FieldDef& field, const VarDecl& decl, const TypeTable& types)
+{
+    field.is_editable = false;
+    field.edit_min = std::numeric_limits<int32_t>::min();
+    field.edit_max = std::numeric_limits<int32_t>::max();
+    const auto* value = types.get(field.type_id);
+    const auto unwrap = [&](const Type* type) {
+        while (type && (type->type_kind == TK_newtype || type->type_kind == TK_alias)
+            && type->type_params[0].is<TypeID>()) {
+            type = types.get(type->type_params[0].as<TypeID>());
+        }
+        return type;
+    };
+    value = unwrap(value);
+    const bool resource_array = value && value->type_kind == TK_array && value->type_params[0].is<TypeID>()
+        && types.get(value->type_params[0].as<TypeID>()) == types.get("core.types.ResRef");
+    if (value && (value->type_kind == TK_fixed_array || value->type_kind == TK_array)
+        && value->type_params[0].is<TypeID>()) {
+        value = unwrap(types.get(value->type_params[0].as<TypeID>()));
+    }
+    if (value && value->type_kind == TK_primitive && value->primitive_kind == PK_bool) {
+        field.edit_min = 0;
+        field.edit_max = 1;
+    }
+    field.is_editable = resource_array || (value && value->type_kind == TK_primitive && (value->primitive_kind == PK_int || value->primitive_kind == PK_bool || value->primitive_kind == PK_float))
+        || (types.get(field.type_id) && types.get(field.type_id) == types.get("core.types.TextRef"));
+    for (const auto& annotation : decl.annotations_) {
+        if (annotation.name.loc.view() != "edit") { continue; }
+        if (annotation.args.empty()) {
+            field.is_editable = true;
+        } else if (annotation.args.size() == 2) {
+            const auto* low = dynamic_cast<const LiteralExpression*>(annotation.args[0].value);
+            const auto* high = dynamic_cast<const LiteralExpression*>(annotation.args[1].value);
+            if (!annotation.args[0].is_named && !annotation.args[1].is_named
+                && low && high && low->data.is<int32_t>() && high->data.is<int32_t>()) {
+                field.edit_min = low->data.as<int32_t>();
+                field.edit_max = high->data.as<int32_t>();
+                field.is_editable = field.edit_min <= field.edit_max;
+            }
+        }
+    }
+}
+
 bool struct_decl_has_annotation(const StructDecl* decl, StringView name)
 {
     if (!decl) {
@@ -228,6 +273,7 @@ void TypeTable::define(TypeID id, const StructDecl* decl, StringView /*module_pa
 
             // Propset array fields are object-component-owned, not GC-managed.
             field.is_object_component_array = is_object_component_array;
+            set_field_edit_metadata(field, *vd, *this);
 
             offset += field_size;
             idx++;
@@ -363,6 +409,7 @@ TypeID TypeTable::add(const StructDecl* decl, StringView module_path)
                 : int16_t{-1};
 
             field.is_object_component_array = is_object_component_array;
+            set_field_edit_metadata(field, *vd, *this);
 
             offset += field_size;
             idx++;
@@ -875,13 +922,17 @@ void TypeTable::compute_heap_ref_info(StructDef* def, Type& type)
 
     auto append_value_type_offsets = [&](auto&& self, TypeID tid, uint32_t base_offset) -> void {
         const Type* t = get(tid);
-        if (!t || !t->contains_heap_refs) {
+        if (!t) {
             return;
         }
 
         // Heap-reference types are stored as HeapPtr at the start of their slot.
         if (is_heap_type(tid)) {
             heap_offsets.push_back(base_offset);
+            return;
+        }
+
+        if (!t->contains_heap_refs) {
             return;
         }
 

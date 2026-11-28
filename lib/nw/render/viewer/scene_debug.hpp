@@ -6,7 +6,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 
 #include <glm/glm.hpp>
 
@@ -18,15 +21,13 @@ class ShaderProvider;
 
 namespace nw {
 struct Encounter;
+struct ObjectSoundDisplay;
+struct ObjectSpawnPoint;
 struct Sound;
 struct Store;
 struct Trigger;
 struct Waypoint;
 } // namespace nw
-
-namespace nwn1 {
-struct SoundToolsetVisualState;
-}
 
 namespace nw::render::viewer {
 
@@ -35,6 +36,26 @@ struct ObjectVisualRefreshResult;
 struct DebugShapeVertex;
 struct SoundDebugDotInstance;
 enum class DebugShapeCategory : uint8_t;
+
+// Borrowed values for one overlay batch; no native object or component reads.
+struct PreparedObjectOverlay {
+    nw::ObjectHandle object;
+    glm::vec3 position{0.0f};
+    glm::mat4 placement{1.0f};
+    std::span<const glm::vec3> points;
+    std::span<const nw::ObjectSpawnPoint> spawns;
+    std::span<const nw::ObjectSoundDisplay> sound; // Empty or one row.
+    float highlight_height = 0.0f;
+    bool marker_model_loaded = false;
+    std::string_view spawn_model;
+    float spawn_scale = 1.0f;
+};
+
+// Replaces only overlay arrays after successful staging. Input bounds and
+// identities reject before generation; optional missing marker sources omit
+// their markers as in the native consumer. No GPU work or native ownership.
+bool build_object_overlays(std::span<const PreparedObjectOverlay> input,
+    PreviewScene& output, std::string& diagnostic);
 
 struct DebugShapeOptions {
     bool enabled = true;
@@ -143,10 +164,18 @@ bool append_debug_geometry(PreviewScene& destination, const PreviewScene& source
 [[nodiscard]] ObjectVisualRefreshResult replace_area_debug_geometry(
     PreviewScene& scene, std::span<const nw::ObjectHandle> objects,
     const PreviewScene& replacement, bool replace_lights = false);
+// Batch overlay handoff for 1..16 prepared external owners. Replacement scenes
+// are borrowed and unchanged; displaced scenes must have matching owners.
+// Stage vertices, dots, draw/picking ranges together, then publish atomically.
+// Reject foreign/unowned geometry or malformed ranges without changing outputs.
+// Models, lights, GPU resources and native objects are untouched.
+[[nodiscard]] ObjectVisualRefreshResult exchange_area_debug_geometry(PreviewScene& area,
+    std::span<const std::unique_ptr<PreviewScene>> replacements,
+    std::span<std::unique_ptr<PreviewScene>> displaced);
 bool append_sound_debug_geometry(
     PreviewScene& scene,
     const nw::Sound& sound,
-    const nwn1::SoundToolsetVisualState* visual,
+    const nw::ObjectSoundDisplay* visual,
     bool marker_model_loaded);
 bool append_store_debug_geometry(PreviewScene& scene, const nw::Store& store);
 bool append_waypoint_debug_geometry(PreviewScene& scene, const nw::Waypoint& waypoint);

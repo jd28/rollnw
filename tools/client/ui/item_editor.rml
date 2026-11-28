@@ -74,6 +74,7 @@
         <div id="item_surface_appearance" class="item_workbench_surface"
              data-model="item_editor">
           <div id="item_appearance_dynamic">
+            <div data-if="read_only" class="property_tree_empty">Read-only appearance inspection</div>
             <div data-if="error != ''" class="property_tree_empty error">{{ error }}</div>
             <div data-if="error == '' &amp;&amp; live == false"
                  class="property_tree_empty">Waiting for a live Item.</div>
@@ -95,7 +96,7 @@
                     </span>
                   </button>
                   <button id="item_global_reset" class="icon_button_x item_model_reset" type="button"
-                          title="Reset all variations" data-event-click="reset_models()"><span class="panel_close_glyph">&#x00d7;</span></button>
+                          title="Reset all variations" data-attrif-disabled="read_only" data-event-click="reset_models()"><span class="panel_close_glyph">&#x00d7;</span></button>
                 </div>
               </div>
               <div id="item_model_rows">
@@ -114,7 +115,7 @@
                                 data-class-managed_list_cycle="part.model_active"
                                 data-list-id="item.appearance.models"
                                 data-attr-data-focus-after-activate="part.model_id"
-                                data-event-click="open_model(part.part, 0)">
+                                data-attrif-disabled="read_only" data-event-click="open_model(part.part, 0)">
                           <span class="combobox_value item_model_value">{{ part.model_value }}</span>
                           <span class="combobox_arrow"><span class="combobox_arrow_indicator"></span></span>
                         </button>
@@ -128,7 +129,7 @@
                                 data-class-managed_list_cycle="part.variation_active"
                                 data-list-id="item.appearance.models"
                                 data-attr-data-focus-after-activate="part.variation_id"
-                                data-event-click="open_model(part.part, 1)">
+                                data-attrif-disabled="read_only" data-event-click="open_model(part.part, 1)">
                           <span class="combobox_value item_model_value">{{ part.variation_value }}</span>
                           <span class="combobox_arrow"><span class="combobox_arrow_indicator"></span></span>
                         </button>
@@ -141,7 +142,7 @@
                             data-class-managed_list_cycle="part.model_active"
                             data-list-id="item.appearance.models"
                             data-attr-data-focus-after-activate="part.model_id"
-                            type="button" data-event-click="open_model(part.part, 0)">
+                            type="button" data-attrif-disabled="read_only" data-event-click="open_model(part.part, 0)">
                       <span class="combobox_value item_model_value">{{ part.display }}</span>
                       <span class="combobox_arrow"><span class="combobox_arrow_indicator"></span></span>
                     </button>
@@ -156,7 +157,7 @@
                         </span>
                       </button>
                       <button class="icon_button_x item_model_reset item_part_model_reset" type="button"
-                              data-attr-title="part.reset_title" data-event-click="reset_model(part.part)"><span class="panel_close_glyph">&#x00d7;</span></button>
+                              data-attr-title="part.reset_title" data-attrif-disabled="read_only" data-event-click="reset_model(part.part)"><span class="panel_close_glyph">&#x00d7;</span></button>
                     </div>
                   </div>
                 </div>
@@ -193,12 +194,12 @@
                 <div class="appearance_selector_title">{{ color_title }}</div>
                 <button data-if="can_inherit" id="item_color_inherit"
                         class="panel_action_button" type="button"
-                        data-event-click="inherit_color()"><span>Inherit</span></button>
+                        data-attrif-disabled="read_only" data-event-click="inherit_color()"><span>Inherit</span></button>
               </div>
               <div class="item_color_channels">
                 <div data-for="color : color_channels" class="item_color_channel_entry">
                   <button class="item_color_channel visible" type="button"
-                          data-class-active="color.active"
+                          data-class-active="color.active" data-attr-title="color.tooltip"
                           data-event-click="select_color(color.color)">
                     <img data-attr-src="color.palette" data-attr-rect="color.rect" />
                     <span>{{ color.label }}</span>
@@ -212,7 +213,7 @@
                     <button data-for="value : palette_values"
                             class="item_color_palette_cell" type="button"
                             data-attr-title="'Color ' + value"
-                            data-event-click="apply_color(value)"></button>
+                            data-attrif-disabled="read_only" data-event-click="apply_color(value)"></button>
                   </div>
                   <div class="item_color_selection"
                        data-style-left="selected_left"

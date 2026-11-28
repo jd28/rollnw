@@ -11,6 +11,7 @@
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/profiles/nwn1/creature_ability_loadout.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/combat.hpp>
 #include <nw/rules/combat_scheduler.hpp>
@@ -1925,28 +1926,51 @@ TEST(Creature, AbilityLoadout)
     auto mod = nwk::load_module("test_data/user/modules/DockerDemo.mod");
     EXPECT_TRUE(mod);
 
-    auto& components = nwk::objects().components();
+    const auto spell_rows = [](nw::ObjectHandle owner) {
+        nw::ObjectAbilityAssignment captured;
+        std::string error;
+        EXPECT_TRUE(nwn1::capture_creature_spellbooks({&owner, 1}, {&captured, 1}, error)) << error;
+        return captured.expected;
+    };
+    const auto prepared_count = [&](nw::ObjectHandle owner, int32_t class_id, int32_t spell_id) {
+        const auto rows = spell_rows(owner);
+        return std::ranges::count_if(rows, [&](const auto& row) {
+            return row.source == class_id && row.slot >= 0 && row.ability == spell_id;
+        });
+    };
+    const auto find_slot = [&](nw::ObjectHandle owner, int32_t class_id, int32_t tier, int32_t spell_id, int32_t meta) {
+        const auto rows = spell_rows(owner);
+        for (const auto& row : rows) {
+            if (row.source == class_id && row.tier == tier && row.slot >= 0
+                && row.ability == spell_id && row.modifier == meta) { return row.slot; }
+        }
+        return -1;
+    };
 
     auto obj1 = nwk::objects().load_file<nw::Creature>("test_data/user/development/wizard_pm.utc");
     EXPECT_TRUE(obj1);
-    EXPECT_EQ(components.count_slotted_ability(obj1->handle(), *nw::Class::make(10),
-                  *nw::Spell::make(100), -1),
+    EXPECT_EQ(prepared_count(obj1->handle(), *nw::Class::make(10),
+                  *nw::Spell::make(100)),
         1);
 
     auto obj2 = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/sorcrdd.utc");
     EXPECT_TRUE(obj2);
     EXPECT_TRUE(obj2->save("tmp/sorcrdd.utc.json"));
     EXPECT_EQ(creature_get_caster_level_from_script(obj2, nw::Class::make(9)), 20);
-    EXPECT_TRUE(components.find_ability_loadout(obj2->handle()));
+    EXPECT_FALSE(spell_rows(obj2->handle()).empty());
     EXPECT_TRUE(creature_get_knows_spell_from_script(obj2, nw::Class::make(9), nw::Spell::make(100)));
     EXPECT_EQ(creature_compute_total_spell_slots_from_script(obj2, nw::Class::make(9), 0), 7);
 
     auto obj3 = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/spell_test_1.utc");
     EXPECT_TRUE(obj3);
     EXPECT_TRUE(obj3->save("tmp/spell_test_1.utc.json"));
-    EXPECT_TRUE(components.find_ability_loadout(obj3->handle()));
+    EXPECT_FALSE(spell_rows(obj3->handle()).empty());
     EXPECT_TRUE(creature_get_knows_spell_from_script(obj3, nw::Class::make(1), nw::Spell::make(9)));
-    EXPECT_EQ(components.unslotted_ability_count(obj3->handle(), *nw::Class::make(1)), 1);
+    const auto bard_rows = spell_rows(obj3->handle());
+    EXPECT_EQ(std::ranges::count_if(bard_rows, [](const auto& row) {
+        return row.source == 1 && row.slot < 0;
+    }),
+        1);
 
     auto obj4 = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/spell_test_2.utc");
     EXPECT_TRUE(obj4);
@@ -1957,19 +1981,20 @@ TEST(Creature, AbilityLoadout)
         nlohmann::json saved;
         saved_json >> saved;
         ASSERT_TRUE(saved.contains("components"));
-        ASSERT_TRUE(saved["components"].contains("ability_loadout"));
-        EXPECT_FALSE(saved["components"]["ability_loadout"].empty());
-        ASSERT_TRUE(saved["components"]["ability_loadout"].front().contains("source"));
-        ASSERT_TRUE(saved["components"]["ability_loadout"].front().contains("tier"));
-        ASSERT_TRUE(saved["components"]["ability_loadout"].front().contains("slot"));
-        ASSERT_TRUE(saved["components"]["ability_loadout"].front().contains("ability"));
+        EXPECT_FALSE(saved["components"].contains("ability_loadout"));
+        ASSERT_TRUE(saved.contains("nwn1.propsets.CreatureSpellbook"));
+        const auto& entries = saved["nwn1.propsets.CreatureSpellbook"]["entries"];
+        ASSERT_FALSE(entries.empty());
+        for (const auto* column : {"class_id", "spell_level", "slot", "spell_id", "metamagic", "flags"}) {
+            EXPECT_TRUE(entries.front().contains(column)) << column;
+        }
         EXPECT_FALSE(saved.contains("levels"));
         ASSERT_TRUE(saved.contains("nwn1.propsets.CreatureLevels"));
         EXPECT_FALSE(saved["nwn1.propsets.CreatureLevels"].contains("spellbook"));
     }
-    EXPECT_TRUE(components.find_ability_loadout(obj4->handle()));
-    EXPECT_EQ(components.count_slotted_ability(obj4->handle(), *nw::Class::make(2),
-                  *nw::Spell::make(76), -1),
+    EXPECT_FALSE(spell_rows(obj4->handle()).empty());
+    EXPECT_EQ(prepared_count(obj4->handle(), *nw::Class::make(2),
+                  *nw::Spell::make(76)),
         3);
     EXPECT_EQ(creature_available_spell_uses_from_script(obj4, nw::Class::make(2),
                   nw::Spell::make(76), 4, nw::metamagic_any),
@@ -1977,18 +2002,59 @@ TEST(Creature, AbilityLoadout)
     EXPECT_EQ(creature_available_spell_uses_from_script(obj4, nw::Class::make(2),
                   nw::Spell::make(76), 5, nw::metamagic_any),
         0);
-    EXPECT_EQ(components.slotted_ability_count(obj4->handle(), *nw::Class::make(2)), 66);
-    EXPECT_EQ(components.find_slotted_ability_slot(obj4->handle(), *nw::Class::make(2), 4,
+    const auto cleric_rows = spell_rows(obj4->handle());
+    nw::Gff source{"test_data/user/development/spell_test_2.utc"};
+    ASSERT_TRUE(source.valid());
+    const auto classes = source.toplevel()["ClassList"];
+    size_t authored_slots = 0;
+    for (size_t index = 0; index < classes.size(); ++index) {
+        int32_t class_id = -1;
+        ASSERT_TRUE(classes[index].get_to("Class", class_id));
+        if (class_id != 2) { continue; }
+        for (size_t tier = 0; tier < nwk::rules().maximum_spell_levels(); ++tier) {
+            authored_slots += classes[index]["MemorizedList" + std::to_string(tier)].size();
+        }
+    }
+    // Acquisition preserves authored slots, including those outside today's rule
+    // capacity. The former initialization resize truncated this fixture to 66.
+    EXPECT_EQ(authored_slots, 74);
+    EXPECT_EQ(std::ranges::count_if(cleric_rows, [](const auto& row) {
+        return row.source == 2 && row.slot >= 0;
+    }),
+        authored_slots);
+    EXPECT_EQ(find_slot(obj4->handle(), *nw::Class::make(2), 4,
                   *nw::Spell::make(76), *nw::metamagic_none),
         4);
-    components.clear_slotted_ability(obj4->handle(), *nw::Class::make(2), 4, 4);
-    EXPECT_EQ(components.first_empty_ability_slot(obj4->handle(), *nw::Class::make(2), 4), 4);
-    EXPECT_EQ(components.count_slotted_ability(obj4->handle(), *nw::Class::make(2),
-                  *nw::Spell::make(76), -1),
+    const auto cleared = std::ranges::find_if(cleric_rows, [](const auto& row) {
+        return row.source == 2 && row.tier == 4 && row.slot == 4;
+    });
+    ASSERT_NE(cleared, cleric_rows.end());
+    const auto removed = nwk::runtime().execute_script("nwn1.creature", "set_memorized_spell_slot",
+        {nwn1::bridge::make_object_arg(obj4->handle()), nw::smalls::Value::make_int(2),
+            nw::smalls::Value::make_int(76), nw::smalls::Value::make_int(cleared->modifier),
+            nw::smalls::Value::make_int(4), nw::smalls::Value::make_int(4),
+            nw::smalls::Value::make_int(static_cast<int32_t>(cleared->flags)), nw::smalls::Value::make_bool(false)});
+    ASSERT_TRUE(removed.ok()) << removed.error_message;
+    EXPECT_TRUE(removed.value.data.bval);
+    EXPECT_EQ(creature_class_spell_level_int_from_script("get_first_available_spell_slot", obj4, nw::Class::make(2), 4), 4);
+    EXPECT_EQ(prepared_count(obj4->handle(), *nw::Class::make(2),
+                  *nw::Spell::make(76)),
         2);
-    EXPECT_EQ(components.find_slotted_ability_slot(obj4->handle(), *nw::Class::make(2), 4,
+    EXPECT_EQ(find_slot(obj4->handle(), *nw::Class::make(2), 4,
                   *nw::Spell::make(76), *nw::metamagic_none),
         5);
+
+    const auto expected_rows = spell_rows(obj4->handle());
+    auto exported = serialize(obj4, nw::SerializationProfile::blueprint);
+    nw::ResourceData exported_data;
+    exported_data.bytes = exported.to_byte_array();
+    nw::Gff exported_archive{std::move(exported_data)};
+    ASSERT_TRUE(exported_archive.valid());
+    auto* restored = nwk::objects().make<nw::Creature>();
+    ASSERT_NE(restored, nullptr);
+    ASSERT_TRUE(deserialize(restored, exported_archive.toplevel(), nw::SerializationProfile::blueprint));
+    EXPECT_EQ(spell_rows(restored->handle()), expected_rows);
+    nwk::objects().destroy(restored->handle());
 }
 
 TEST(Creature, SpecialAbilities)

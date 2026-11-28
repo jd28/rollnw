@@ -1,0 +1,215 @@
+import nwn1.constants as Const;
+import core.string as S;
+import nwn1.appearances as Appearances;
+import nwn1.creature as CreatureRules;
+import core.array as A;
+import core.visual as V;
+from core.display import { MarkerDisplay, SoundDisplay, CreatureModelDisplay, ToolsetModelDisplay };
+import core.object as O;
+import core.types as T;
+import nwn1.item as ItemRules;
+import nwn1.toolset_visual as Toolset;
+from nwn1.propsets import { CreatureDescriptor, WaypointState, DoorState };
+
+[[value_type]]
+type WaypointDefinition {
+    [[index]]
+    id: int;
+    model: T.ResRef;
+};
+
+var _waypoints_loaded = false;
+var _waypoints: array!(WaypointDefinition);
+
+fn item_displays(objects: array!(object)): array!(int) {
+    var present = O.find_propsets(objects, "nwn1.propsets.ItemStats");
+    var result: array!(int) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        var pose = -1;
+        if (obj is Item && present[i]) {
+            pose = ItemRules.get_ground_rotation(obj);
+        }
+        A.push(result, pose);
+    }
+    return result;
+}
+
+fn marker_displays(objects: array!(object)): array!(MarkerDisplay) {
+    var present = O.find_propsets(objects, "nwn1.propsets.WaypointState");
+    if (!_waypoints_loaded) {
+        _waypoints = load_config!(WaypointDefinition)("nwn1.data.waypoints");
+        _waypoints_loaded = true;
+    }
+    var result: array!(MarkerDisplay) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        var row = MarkerDisplay { model = T.resref(""), appearance = -1,
+            error = "WaypointState appearance is missing or negative" };
+        if (obj is Waypoint && present[i]) {
+            var state = get_propset!(WaypointState)(obj);
+            if (state.appearance >= 0) {
+                row.appearance = state.appearance;
+                row.error = "Waypoint appearance has no model";
+                if (state.appearance < A.len(_waypoints)) {
+                    var definition = _waypoints[state.appearance];
+                    if (definition.id == state.appearance && T.resref_to_string(definition.model) != "") {
+                        row.model = definition.model;
+                        row.error = "";
+                    }
+                }
+            }
+        }
+        A.push(result, row);
+    }
+    return result;
+}
+
+fn sound_displays(objects: array!(object)): array!(SoundDisplay) {
+    var present = O.find_propsets(objects, "nwn1.propsets.SoundState");
+    var result: array!(SoundDisplay) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        var row = SoundDisplay { distance_min = 0.0, distance_max = 0.0,
+            elevation = 0.0, positional = false, random_position = false, valid = false };
+        if (obj is Sound && present[i]) {
+            var state = Toolset.sound_visual_state(obj);
+            row.distance_min = state.distance_min;
+            row.distance_max = state.distance_max;
+            row.elevation = state.elevation;
+            row.positional = state.positional;
+            row.random_position = state.random_position;
+            row.valid = state.valid;
+        }
+        A.push(result, row);
+    }
+    return result;
+}
+
+fn creature_names(objects: array!(object), last: array!(bool)): array!(T.TextRef) {
+    var present = O.find_propsets(objects, "nwn1.propsets.CreatureDescriptor");
+    var result: array!(T.TextRef) = {};
+    if (A.len(objects) != A.len(last)) { return result; }
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        if (!(obj is Creature) || !present[i]) {
+            A.clear(result);
+            return result;
+        }
+        var descriptor = get_propset!(CreatureDescriptor)(obj as Creature);
+        if (last[i]) { A.push(result, descriptor.name_last); }
+        else { A.push(result, descriptor.name_first); }
+    }
+    return result;
+}
+
+fn _append_creature_candidate(names: array!(string), name: string) {
+    // Preserve native ResRef validity and fallback when an appearance label or
+    // race produces an overlong name. Never publish a malformed candidate.
+    var candidate = T.resref_to_string(T.resref(name));
+    if (candidate != "") { A.push(names, candidate); }
+}
+
+// Rig naming and appearance interpretation belong to this profile. Availability
+// is decided by the consumer, against installed resources or a server catalog.
+fn creature_models(appearances: array!(int), variants: array!(int)): array!(CreatureModelDisplay) {
+    var result: array!(CreatureModelDisplay) = {};
+    for (var i = 0; i < A.len(appearances); i += 1) {
+        var resolved = CreatureRules.resolve_creature_model(appearances[i]);
+        var names: array!(string) = {};
+        var helmet_scale = resolved.helmet_scale_m;
+        if (variants[i] == 1) { helmet_scale = resolved.helmet_scale_f; }
+        if (resolved.valid) {
+            if (resolved.humanoid) {
+                var sex = "m";
+                if (variants[i] == 1) { sex = "f"; }
+                var appearance = Appearances.get_info(appearances[i]);
+                var label = S.to_lower(appearance.label);
+                label = S.replace(S.replace(label, " ", "_"), "-", "_");
+                _append_creature_candidate(names, "p" + sex + T.resref_to_string(resolved.race) + "0");
+                _append_creature_candidate(names, "a_" + label);
+                _append_creature_candidate(names, "a_" + sex + "a");
+            } else {
+                A.push(names, T.resref_to_string(resolved.model));
+            }
+        }
+        A.push(result, CreatureModelDisplay { models = names, error = resolved.error,
+            wing_tail_scale = resolved.wing_tail_scale, helmet_scale = helmet_scale,
+            hand_item_scale = resolved.hand_item_scale, humanoid = resolved.humanoid,
+            hand_item_visible = resolved.hand_item_visible });
+    }
+    return result;
+}
+
+fn model_uses(types: array!(int), kinds: array!(int), slots: array!(int), parts: array!(int),
+    humanoid: array!(bool), hands: array!(bool)): array!(int) {
+    var result: array!(int) = {};
+    for (var i = 0; i < A.len(types); i += 1) {
+        var use = 0;
+        var kind = kinds[i];
+        var slot = slots[i];
+        if (types[i] == Const.object_type_creature as int) {
+            if (kind == V.visual_model_kind_creature_model_part) {
+                if (slot == Const.equip_index_cloak as int) { use = 3; }
+                elif (humanoid[i] && (slot == -1 || slot == Const.equip_index_chest as int)) { use = 1; }
+            } elif (kind == V.visual_model_kind_creature_attachment) {
+                if (parts[i] == V.visual_creature_attachment_wing || parts[i] == V.visual_creature_attachment_tail) { use = 1; }
+            } elif (kind == V.visual_model_kind_item_model) {
+                if (slot == Const.equip_index_head as int) { use = 1; }
+                elif (hands[i] && (slot == Const.equip_index_righthand as int || slot == Const.equip_index_lefthand as int)) { use = 1; }
+            }
+        } elif (types[i] == Const.object_type_item as int) {
+            if (kind == V.visual_model_kind_item_model) { use = 1; }
+        } elif (types[i] == Const.object_type_door as int || types[i] == Const.object_type_placeable as int
+            || types[i] == Const.object_type_waypoint as int) { use = 2; }
+        A.push(result, use);
+    }
+    return result;
+}
+
+const sound_area_model = "gi_sound_area";
+const sound_position_model = "gi_sound_pos";
+const sound_random_model = "gi_sound_rndm";
+const store_model = "gi_store";
+const spawn_model = "spawnpoint";
+
+fn startup_models(): array!(string) {
+    var models: array!(string) = {sound_area_model, sound_position_model, sound_random_model, store_model, spawn_model};
+    return models;
+}
+
+fn toolset_models(types: array!(int), positional: array!(bool), random_position: array!(bool)): array!(ToolsetModelDisplay) {
+    var result: array!(ToolsetModelDisplay) = {};
+    for (var i = 0; i < A.len(types); i += 1) {
+        var row = ToolsetModelDisplay { model = "", scale = 1.0, render = true };
+        if (types[i] == Const.object_type_sound as int) {
+            row.model = sound_area_model;
+            row.scale = 0.25;
+            if (positional[i]) {
+                row.model = sound_position_model;
+                if (random_position[i]) { row.model = sound_random_model; }
+            }
+        } elif (types[i] == Const.object_type_store as int) { row.model = store_model; }
+        elif (types[i] == Const.object_type_encounter as int) { row.model = spawn_model; row.render = false; }
+        A.push(result, row);
+    }
+    return result;
+}
+
+// Resolve authored holds at projection time; cached visual rows remain unchanged.
+fn object_animations(objects: array!(object), states: array!(array!(V.VisualStateRow))): array!(string) {
+    if (A.len(objects) != A.len(states)) { panic("Animation projection batch mismatch"); }
+    var result: array!(string) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (A.len(states[i]) != 1) { panic("Animation projection requires one visual state per owner"); }
+        var visual = states[i][0];
+        var animation = T.resref_to_string(visual.hold_animation);
+        if (objects[i] is Door) {
+            var state = get_propset!(DoorState)(objects[i] as Door);
+            if (state.open_state < 0 || state.open_state > 2) { panic(f"Invalid authored door state {state.open_state}"); }
+            animation = state.open_state == 0 ? "closed" : state.open_state == 1 ? "opened1" : "opened2";
+        }
+        A.push(result, animation);
+    }
+    return result;
+}

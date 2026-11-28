@@ -29,6 +29,7 @@ enum class DataValueType : uint8_t {
     boolean,
     string,
     resref,
+    object, // Runtime record references only; static data specs remain scalar.
 };
 
 enum class DataOwner : uint8_t {

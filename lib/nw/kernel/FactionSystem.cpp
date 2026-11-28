@@ -1,10 +1,13 @@
 #include "FactionSystem.hpp"
 
 #include "../resources/ResourceManager.hpp"
+#include "../serialization/Gff.hpp"
+#include "../util/error_context.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <limits>
+#include <stdexcept>
 
 using namespace std::literals;
 
@@ -19,16 +22,44 @@ FactionSystem::FactionSystem(MemoryResource* scope)
 
 void FactionSystem::initialize(ServiceInitTime time)
 {
-    if (time != ServiceInitTime::module_post_load) { return; }
-    auto rd = nw::kernel::resman().demand({"repute"sv, nw::ResourceType::fac});
-    if (rd.bytes.size() == 0) {
-        throw std::runtime_error("[factions] unable to load 'repute.fac'");
-    }
-    factions_ = std::make_unique<Faction>(std::move(rd));
-    std::sort(std::begin(factions_->reputations), std::end(factions_->reputations));
-    name_id_map_.reserve(factions_->factions.size());
-    for (uint32_t i = 0; i < factions_->factions.size(); ++i) {
-        name_id_map_.emplace(factions_->factions[i].name, i);
+    // A resource-only environment has no module-authored faction table yet.
+    if (time != ServiceInitTime::module_post_load || !resman().module_container()) { return; }
+    const Resource key{"repute"sv, ResourceType::fac};
+    ResourceLayer layer = ResourceLayer::unknown;
+    (void)resman().resource_layers(std::span{&key, 1}, std::span{&layer, 1});
+    auto rd = resman().demand(key);
+    const bool native = resman().module_format() == ModuleResourceFormat::native_json;
+    ERRARE("[kernel/factions] resource='repute.fac' layer={} native={} bytes={}",
+        static_cast<uint32_t>(layer), native, rd.bytes.size());
+    try {
+        require_with_context(rd.bytes.size() != 0, "Unable to load faction resource");
+        std::unique_ptr<Faction> next;
+        if (!native) {
+            next = std::make_unique<Faction>(std::move(rd));
+        } else if (rd.bytes.string_view().starts_with("FAC V3.2")) {
+            require_with_context(layer == ResourceLayer::module_dependency || layer == ResourceLayer::base,
+                "Native JSON faction resource required; legacy GFF is allowed only from installed HAK/base resources");
+            Gff archive{std::move(rd)};
+            require_with_context(archive.valid(), "Invalid installed faction GFF resource");
+            next = std::make_unique<Faction>(archive);
+        } else {
+            const auto archive = nlohmann::json::parse(rd.bytes.string_view());
+            require_with_context(archive.at("$type") == "FAC" && archive.at("$version") == Faction::json_archive_version,
+                "Unsupported native faction format");
+            require_with_context(archive.at("factions").is_array() && archive.at("reputations").is_array(),
+                "Native faction factions and reputations must be arrays");
+            next = std::make_unique<Faction>(archive);
+        }
+        std::sort(next->reputations.begin(), next->reputations.end());
+        absl::flat_hash_map<String, uint32_t> names;
+        names.reserve(next->factions.size());
+        for (uint32_t i = 0; i < next->factions.size(); ++i) {
+            names.emplace(next->factions[i].name, i);
+        }
+        factions_ = std::move(next);
+        name_id_map_ = std::move(names);
+    } catch (const std::exception& ex) {
+        throw std::runtime_error(error_with_context(ex.what()));
     }
 }
 

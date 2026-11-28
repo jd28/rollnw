@@ -1,0 +1,314 @@
+import core.array as A;
+from nwn1.propsets import { SpellEntry };
+
+// These transforms operate on the caller's record array, never a native component.
+// Existing rows have already passed archive/assignment validation.
+fn sort_entries(entries: array!(SpellEntry)) {
+    A.sort(entries, fn(a: SpellEntry, b: SpellEntry): bool {
+        if (a.class_id != b.class_id) { return a.class_id < b.class_id; }
+        if (a.spell_level != b.spell_level) { return a.spell_level < b.spell_level; }
+        if (a.slot != b.slot) { return a.slot < b.slot; }
+        if (a.spell_id != b.spell_id) { return a.spell_id < b.spell_id; }
+        if (a.metamagic != b.metamagic) { return a.metamagic < b.metamagic; }
+        // Preserve the legacy unsigned flag ordering without changing its bits.
+        if ((a.flags < 0) != (b.flags < 0)) { return a.flags >= 0; }
+        return a.flags < b.flags;
+    });
+}
+
+fn count_known_spells(entries: array!(SpellEntry), class_id: int, spell_level: int): int {
+    var count = 0;
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        if (row.slot == -1 && row.class_id == class_id
+            && (spell_level < 0 || row.spell_level == spell_level)) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+// Reject the entire batch on an invalid or duplicate request, before mutation.
+fn add_known_spells(entries: array!(SpellEntry), requests: array!(SpellEntry)): bool {
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        if (row.class_id < 0 || row.spell_level < 0 || row.spell_id < 0
+            || row.slot != -1 || row.metamagic != 0 || row.flags != 0) { return false; }
+        for (var j = 0; j < A.len(entries); j += 1) {
+            var prior = entries[j];
+            if (prior.slot == -1 && prior.class_id == row.class_id
+                && prior.spell_level == row.spell_level && prior.spell_id == row.spell_id) { return false; }
+        }
+        for (var j = 0; j < i; j += 1) {
+            var prior = requests[j];
+            if (prior.class_id == row.class_id && prior.spell_level == row.spell_level
+                && prior.spell_id == row.spell_id) { return false; }
+        }
+    }
+    for (var i = 0; i < A.len(requests); i += 1) { A.push(entries, requests[i]); }
+    sort_entries(entries);
+    return true;
+}
+
+// Match known spell keys only. Prepared slots and unrelated rows retain order.
+fn remove_known_spells(entries: array!(SpellEntry), requests: array!(SpellEntry)) {
+    var kept = 0;
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        var remove = false;
+        if (row.slot == -1) {
+            for (var j = 0; j < A.len(requests); j += 1) {
+                var request = requests[j];
+                if (row.class_id == request.class_id && row.spell_level == request.spell_level
+                    && row.spell_id == request.spell_id) { remove = true; break; }
+            }
+        }
+        if (!remove) { entries[kept] = row; kept += 1; }
+    }
+    for (; A.len(entries) > kept;) { A.pop(entries); }
+}
+
+// Slots are keyed by class, spell level and slot number. Validate the complete
+// batch first; repeated keys are rejected rather than silently taking the last.
+fn set_prepared_spells(entries: array!(SpellEntry), requests: array!(SpellEntry)): bool {
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        if (row.class_id < 0 || row.spell_level < 0 || row.slot < 0
+            || row.spell_id < 0 || row.metamagic < 0) { return false; }
+        for (var j = 0; j < i; j += 1) {
+            var prior = requests[j];
+            if (prior.class_id == row.class_id && prior.spell_level == row.spell_level
+                && prior.slot == row.slot) { return false; }
+        }
+    }
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        var found = false;
+        for (var j = 0; j < A.len(entries); j += 1) {
+            var prior = entries[j];
+            if (prior.class_id == row.class_id && prior.spell_level == row.spell_level
+                && prior.slot == row.slot) {
+                entries[j] = row;
+                found = true;
+                break;
+            }
+        }
+        if (!found) { A.push(entries, row); }
+    }
+    sort_entries(entries);
+    return true;
+}
+
+// Clearing keeps the slot available. Requests name slots; other columns are
+// ignored. Invalid keys reject the batch, and absent slots are harmless.
+fn clear_prepared_spells(entries: array!(SpellEntry), requests: array!(SpellEntry)): bool {
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        if (row.class_id < 0 || row.spell_level < 0 || row.slot < 0) { return false; }
+    }
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        if (row.slot < 0) { continue; }
+        for (var j = 0; j < A.len(requests); j += 1) {
+            var request = requests[j];
+            if (row.class_id == request.class_id && row.spell_level == request.spell_level
+                && row.slot == request.slot) {
+                row.spell_id = -1;
+                row.metamagic = 0;
+                row.flags = 0;
+                entries[i] = row;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+[[value_type]]
+type SlotCount { class_id: int; spell_level: int; count: int; };
+
+[[value_type]]
+type SlotAvailability { count: int; first: int; };
+
+// Canonical unique slots are ordered within each class/level partition. Capacity
+// is derived from rules; absent and explicit empty rows are both available.
+// Invalid requests return no availability without changing authored entries.
+fn available_prepared_slots(entries: array!(SpellEntry), requests: array!(SlotCount)): array!(SlotAvailability) {
+    var result: array!(SlotAvailability) = {};
+    for (var request in requests) {
+        var count = 0;
+        var first = -1;
+        if (request.class_id >= 0 && request.spell_level >= 0 && request.count > 0) {
+            count = request.count;
+            first = 0;
+            for (var row in entries) {
+                if (row.class_id != request.class_id || row.spell_level != request.spell_level
+                    || row.slot < 0 || row.slot >= request.count || row.spell_id < 0) { continue; }
+                count -= 1;
+                if (row.slot == first) { first += 1; }
+            }
+            if (first == request.count) { first = -1; }
+        }
+        A.push(result, SlotAvailability {count = count, first = first});
+    }
+    return result;
+}
+
+// Resize distinct class/level partitions. Preserve populated slots below count,
+// remove slots above it, and fill holes with empty slots. Known spells survive.
+fn resize_prepared_slots(entries: array!(SpellEntry), requests: array!(SlotCount)): bool {
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        if (row.class_id < 0 || row.spell_level < 0 || row.count < 0) { return false; }
+        for (var j = 0; j < i; j += 1) {
+            if (requests[j].class_id == row.class_id
+                && requests[j].spell_level == row.spell_level) { return false; }
+        }
+    }
+    var kept = 0;
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        var remove = false;
+        for (var j = 0; j < A.len(requests); j += 1) {
+            var request = requests[j];
+            if (row.class_id == request.class_id && row.spell_level == request.spell_level
+                && row.slot >= request.count) { remove = true; break; }
+        }
+        if (!remove) { entries[kept] = row; kept += 1; }
+    }
+    for (; A.len(entries) > kept;) { A.pop(entries); }
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var request = requests[i];
+        for (var slot = 0; slot < request.count; slot += 1) {
+            var found = false;
+            for (var j = 0; j < A.len(entries); j += 1) {
+                var row = entries[j];
+                if (row.class_id == request.class_id && row.spell_level == request.spell_level
+                    && row.slot == slot) { found = true; break; }
+            }
+            if (!found) {
+                A.push(entries, SpellEntry {class_id = request.class_id,
+                    spell_level = request.spell_level, slot = slot, spell_id = -1,
+                    metamagic = 0, flags = 0});
+            }
+        }
+    }
+    sort_entries(entries);
+    return true;
+}
+
+// Requests use slot -1 to ask for the first empty prepared slot. Reserve indices
+// first, so exhaustion late in a batch leaves every original row untouched.
+fn allocate_prepared_spells(entries: array!(SpellEntry), requests: array!(SpellEntry)): bool {
+    var selected: array!(int) = {};
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var request = requests[i];
+        if (request.class_id < 0 || request.spell_level < 0 || request.slot != -1
+            || request.spell_id < 0 || request.metamagic < 0) { return false; }
+        var found = -1;
+        for (var j = 0; j < A.len(entries); j += 1) {
+            var row = entries[j];
+            if (row.slot < 0 || row.class_id != request.class_id
+                || row.spell_level != request.spell_level || row.spell_id >= 0) { continue; }
+            var reserved = false;
+            for (var k = 0; k < A.len(selected); k += 1) {
+                if (selected[k] == j) { reserved = true; break; }
+            }
+            if (!reserved) { found = j; break; }
+        }
+        if (found < 0) { return false; }
+        A.push(selected, found);
+    }
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        var index = selected[i];
+        row.slot = entries[index].slot;
+        entries[index] = row;
+    }
+    return true;
+}
+
+fn count_empty_slots(entries: array!(SpellEntry), class_id: int, spell_level: int): int {
+    var count = 0;
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        if (row.slot >= 0 && row.class_id == class_id && row.spell_level == spell_level
+            && row.spell_id < 0) { count += 1; }
+    }
+    return count;
+}
+
+// Return one slot number per request, or -1. Negative metamagic matches any.
+// Canonical row ordering makes the first match the lowest matching slot.
+fn find_prepared_slots(entries: array!(SpellEntry), requests: array!(SpellEntry)): array!(int) {
+    var result: array!(int) = {};
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var request = requests[i];
+        var slot = -1;
+        for (var j = 0; j < A.len(entries); j += 1) {
+            var row = entries[j];
+            if (row.slot >= 0 && row.class_id == request.class_id
+                && row.spell_level == request.spell_level && row.spell_id == request.spell_id
+                && (request.metamagic < 0 || row.metamagic == request.metamagic)) {
+                slot = row.slot;
+                break;
+            }
+        }
+        A.push(result, slot);
+    }
+    return result;
+}
+
+fn count_prepared_spells(entries: array!(SpellEntry), class_id: int, spell_id: int, metamagic: int): int {
+    var count = 0;
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        if (row.slot >= 0 && row.class_id == class_id && row.spell_id == spell_id
+            && (metamagic < 0 || row.metamagic == metamagic)) { count += 1; }
+    }
+    return count;
+}
+
+// Forgetting known spells also clears their prepared uses at or above the
+// supplied base level. Slot and metamagic columns do not constrain this operation.
+fn clear_prepared_uses(entries: array!(SpellEntry), requests: array!(SpellEntry)): bool {
+    for (var i = 0; i < A.len(requests); i += 1) {
+        var row = requests[i];
+        if (row.class_id < 0 || row.spell_level < 0 || row.spell_id < 0) { return false; }
+    }
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        if (row.slot < 0) { continue; }
+        for (var j = 0; j < A.len(requests); j += 1) {
+            var request = requests[j];
+            if (row.class_id == request.class_id && row.spell_level >= request.spell_level
+                && row.spell_id == request.spell_id) {
+                row.spell_id = -1;
+                row.metamagic = 0;
+                row.flags = 0;
+                entries[i] = row;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+// Class lifecycle candidates use this on their staged record array so class
+// fields and the derived spellbook changes can be admitted together.
+fn remove_spellbook_classes(entries: array!(SpellEntry), classes: array!(int)): bool {
+    for (var i = 0; i < A.len(classes); i += 1) {
+        if (classes[i] < 0) { return false; }
+    }
+    var kept = 0;
+    for (var i = 0; i < A.len(entries); i += 1) {
+        var row = entries[i];
+        var remove = false;
+        for (var j = 0; j < A.len(classes); j += 1) {
+            if (row.class_id == classes[j]) { remove = true; break; }
+        }
+        if (!remove) { entries[kept] = row; kept += 1; }
+    }
+    for (; A.len(entries) > kept;) { A.pop(entries); }
+    return true;
+}

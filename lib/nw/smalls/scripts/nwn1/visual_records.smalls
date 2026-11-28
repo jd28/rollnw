@@ -1,0 +1,80 @@
+import core.array as A;
+import core.visual as V;
+import core.types as T;
+import nwn1.display as Display;
+
+[[value_type]]
+type Setup {
+    available: bool;
+    appearance: int;
+    body_variant: int;
+    hold_animation: T.ResRef;
+    palette_mask: int;
+    colors: int[10];
+    roots: T.ResRef[3];
+    wing_tail_scale: float;
+    helmet_scale: float;
+    hand_item_scale: float;
+    humanoid: bool;
+    hand_item_visible: bool;
+};
+
+fn _owners(objects: array!(object), arguments: array!(array!(int))): array!(object) {
+    if (A.len(objects) != A.len(arguments)) { panic("Visual record batch size mismatch"); }
+    for (var args in arguments) {
+        if (A.len(args) != 0) { panic("Visual records require no arguments"); }
+    }
+    return objects;
+}
+
+// Read the already-resolved state, including equipment and material overrides.
+// No visual mutation or second equipment/appearance calculation occurs here.
+fn setups(objects: array!(object), arguments: array!(array!(int))): array!(array!(Setup)) {
+    var states = V.get_visual_states(_owners(objects, arguments));
+    var animations = Display.object_animations(objects, states);
+    var appearances: array!(int) = {};
+    var variants: array!(int) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (objects[i] is Creature) {
+            var state = states[i][0];
+            if (!state.available) { panic(f"Creature visual {i} is unavailable"); }
+            A.push(appearances, state.appearance);
+            A.push(variants, state.body_variant);
+        }
+    }
+    var rigs = Display.creature_models(appearances, variants);
+    var next_rig = 0;
+    var result: array!(array!(Setup)) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var state = states[i][0];
+        var row = Setup {available = state.available, appearance = state.appearance,
+            body_variant = state.body_variant, hold_animation = T.resref(animations[i]),
+            palette_mask = state.palette_mask, wing_tail_scale = 1.0,
+            helmet_scale = 1.0, hand_item_scale = 1.0};
+        for (var c = 0; c < 10; c += 1) { row.colors[c] = state.colors[c]; }
+        if (objects[i] is Creature) {
+            var rig = rigs[next_rig];
+            next_rig += 1;
+            if (rig.error != "" || A.len(rig.models) == 0 || A.len(rig.models) > 3) {
+                panic(f"Creature visual {i} has no usable rig: {rig.error}");
+            }
+            for (var r = 0; r < A.len(rig.models); r += 1) { row.roots[r] = T.resref(rig.models[r]); }
+            row.wing_tail_scale = rig.wing_tail_scale;
+            row.helmet_scale = rig.helmet_scale;
+            row.hand_item_scale = rig.hand_item_scale;
+            row.humanoid = rig.humanoid;
+            row.hand_item_visible = rig.hand_item_visible;
+        }
+        var rows: array!(Setup) = {row};
+        A.push(result, rows);
+    }
+    return result;
+}
+
+fn models(objects: array!(object), arguments: array!(array!(int))): array!(array!(V.VisualModelState)) {
+    return V.get_visual_models(_owners(objects, arguments));
+}
+
+fn lights(objects: array!(object), arguments: array!(array!(int))): array!(array!(V.VisualLightRow)) {
+    return V.get_visual_lights(_owners(objects, arguments));
+}

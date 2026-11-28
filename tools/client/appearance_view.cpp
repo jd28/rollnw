@@ -3,9 +3,11 @@
 #include "command_view.hpp"
 #include "creature_body_part_editor.hpp"
 #include "object_edits.hpp"
+#include "rml_managed_list.hpp"
 #include "shell_controller.hpp"
 #include "smalls_rmlui.hpp"
 #include "toolset_backend.hpp"
+#include "ui_v1.hpp"
 #include "workspace.hpp"
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/ElementUtilities.h>
@@ -19,6 +21,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/error_context.hpp>
 #include <utility>
 
 namespace nw::toolset {
@@ -27,6 +30,55 @@ constexpr int kAppearanceRowHeightDp = 30;
 constexpr int kAppearanceOverscanRows = 4;
 constexpr int kSoundCatalogRowHeightDp = 34;
 constexpr int kSoundCatalogOverscanRows = 4;
+constexpr std::array<std::string_view, 2> appearance_part_lists{
+    "creature.appearance.body_parts", "creature.appearance.body_part_options"};
+constexpr std::string_view item_model_list = "item.appearance.models";
+constexpr std::string_view read_only_note = "<div class=\"property_tree_empty\">Server appearance is read-only.</div>";
+
+const AppearanceFieldValue* received_field(const AppearanceViewState& state, AppearanceEditorField field)
+{
+    const auto index = size_t(field);
+    if (!state.external || !state.received || index >= state.received->fields.size() || !state.received->fields[index]) { return nullptr; }
+    return &*state.received->fields[index];
+}
+
+bool editable_appearance(const AppearanceViewState& state, AppearanceEditorField field = AppearanceEditorField::appearance)
+{
+    return !state.external || (state.received && field <= AppearanceEditorField::tail && (field == AppearanceEditorField::appearance ? state.received->candidate_source : state.received->accessory_candidate_source) && state.received->options_sources[size_t(field)] && received_field(state, field));
+}
+
+bool editable_colors(const AppearanceViewState& state)
+{
+    return !state.external || (state.received && state.received->color_candidate_source);
+}
+
+std::vector<CreatureColorEditorRow> color_editor_rows(const AppearanceViewState& state, ObjectHandle object)
+{
+    if (!state.external) { return creature_color_editor_rows(kernel::runtime(), object); }
+    std::vector<CreatureColorEditorRow> rows;
+    if (!state.received || state.received->object != object) { return rows; }
+    rows.reserve(state.received->colors.size());
+    for (const auto& row : state.received->colors) {
+        rows.push_back({uint32_t(row.color), row.value, row.palette, row.label});
+    }
+    return rows;
+}
+
+void release_appearance_lists(AppearanceViewState& state)
+{
+    auto& host = ui_v1_host();
+    if (state.parts_publication && host.generation() == state.parts_host_generation) {
+        const std::array<std::string_view, 3> lists{
+            appearance_part_lists[0], appearance_part_lists[1], item_model_list};
+        for (const auto id : lists) {
+            if (host.publication(id) == state.parts_publication) {
+                host.release_lists({&id, 1});
+                host.set_visible(id, false);
+            }
+        }
+    }
+    state.parts_publication = state.parts_host_generation = 0;
+}
 std::string escape_html(std::string_view text)
 {
     std::string out;
@@ -245,6 +297,10 @@ nw::toolset::AppearanceCatalogKind appearance_catalog_kind(
 std::optional<int32_t> appearance_editor_value(
     const AppearanceViewState& state, AppearanceEditorField field)
 {
+    if (state.external) {
+        const auto* value = received_field(state, field);
+        return value ? std::optional{value->value} : std::nullopt;
+    }
     if (field == AppearanceEditorField::appearance) {
         if (state.appearance_object.type == nw::ObjectType::door) {
             const auto selectors = nw::toolset::door_appearance(
@@ -352,6 +408,10 @@ void configure_sound_catalog_list(AppearanceViewState& state)
 std::string appearance_editor_label(
     const AppearanceViewState& state, AppearanceEditorField field, int32_t current)
 {
+    if (state.external) {
+        if (const auto* value = received_field(state, field); value && !value->name.empty()) { return value->name; }
+        return "Appearance " + std::to_string(current);
+    }
     const auto* row = nw::toolset::find_appearance_catalog_row(
         appearance_catalog(state, appearance_catalog_kind(state, field)), current);
     if (row) {
@@ -371,7 +431,7 @@ std::string appearance_editor_label(
 {
     const auto current = appearance_editor_value(state, field);
     if (!current) {
-        return "Unavailable";
+        return state.external && !state.received && state.appearance_diagnostic.empty() ? "Loading appearance..." : "Unavailable";
     }
     return appearance_editor_label(state, field, *current);
 }
@@ -435,6 +495,16 @@ void close_appearance_selector(AppearanceViewState& state)
 
 void rebuild_active_appearances(AppearanceViewState& state, uint64_t module_generation, nw::ObjectHandle object)
 {
+    if (state.external) {
+        configure_appearance_list(state);
+        state.appearance_catalog_generation = module_generation;
+        filter_appearance_catalog(active_appearance_catalog(state), state.appearance_query, state.appearance_matches);
+        state.appearance_list.set_total_rows(static_cast<int>(state.appearance_matches.size()));
+        select_live_appearance(state);
+        state.appearance_scroll_to_selection = true;
+        state.appearance_rendered = false;
+        return;
+    }
     configure_appearance_list(state);
     reset_appearance_catalogs_for_module(state, module_generation);
     const auto kind = appearance_catalog_kind(object.type);
@@ -472,8 +542,35 @@ void rebuild_active_appearances(AppearanceViewState& state, uint64_t module_gene
     state.appearance_rendered = false;
 }
 
+void publish_appearance_options(AppearanceViewState& state, AppearanceCatalog options)
+{
+    appearance_catalog(state, options.kind) = std::move(options);
+    rebuild_active_appearances(state, state.appearance_catalog_generation, state.appearance_object);
+}
+
 void clear_active_appearances(AppearanceViewState& state)
 {
+    if (state.external) {
+        for (const auto kind : {AppearanceCatalogKind::creature, AppearanceCatalogKind::door, AppearanceCatalogKind::placeable,
+                 AppearanceCatalogKind::wing, AppearanceCatalogKind::tail}) {
+            appearance_catalog(state, kind) = {.kind = kind};
+        }
+    }
+    release_appearance_lists(state);
+    state.body_part = -1;
+    state.body_options_ready = false;
+    state.body_options.clear();
+    state.item_model_part = -1;
+    state.item_model_axis = 0;
+    state.item_model_popup_open = false;
+    state.item_model_options_ready = false;
+    state.item_model_options.clear();
+    state.item_color_part = -2;
+    state.item_color_channel = 0;
+    ++state.item_ui_revision;
+    state.received.reset();
+    state.appearance_diagnostic.clear();
+    state.external = false;
     clear_color_editor(state);
     state.appearance_query.clear();
     state.appearance_matches.clear();
@@ -488,6 +585,262 @@ void clear_active_appearances(AppearanceViewState& state)
     state.appearance_editor_field = AppearanceEditorField::appearance;
 }
 
+void release_appearance_presentations(AppearanceViewState& state)
+{
+    const auto object = state.appearance_object;
+    const bool external = state.external;
+    clear_active_appearances(state);
+    state.appearance_object = object;
+    state.external = external;
+}
+
+bool appearance_presentations_current(const AppearanceViewState& state)
+{
+    if (!state.external || !state.received || state.received->object != state.appearance_object) { return false; }
+    if (state.appearance_object.type == ObjectType::item) {
+        const auto& host = ui_v1_host();
+        return state.parts_publication && state.parts_host_generation == host.generation()
+            && host.publication(item_model_list) == state.parts_publication;
+    }
+    if (state.appearance_object.type != ObjectType::creature) { return true; }
+    const auto& host = ui_v1_host();
+    return state.parts_publication && state.parts_host_generation == host.generation()
+        && std::ranges::all_of(appearance_part_lists, [&](const auto id) { return host.publication(id) == state.parts_publication; });
+}
+
+bool publish_appearance_presentations(std::span<const WorkbenchAppearance> input,
+    AppearanceViewState& state, ObjectWorkbenchTarget target, std::string& error)
+{
+    ERRARE("[client/appearance] publish owner {} presentations {}", target.object.to_ull(), input.size());
+    try {
+        require_with_context(input.size() <= 1 && target.external && target.matches_active_tab && target.details_ready
+                && target.surface == ObjectWorkbenchSurface::appearance,
+            "Appearance publication requires the selected external Appearance workbench");
+        require_with_context(state.external && state.appearance_object == target.object, "Appearance owner changed before publication");
+        require_with_context(state.appearance_publication != UINT64_MAX, "Appearance publication counter exhausted");
+        if (!validate_workbench_appearances(input, error)) { return false; }
+        require_with_context(input.empty() || input.front().object == target.object, "Appearance response belongs to another owner");
+        std::optional<WorkbenchAppearance> staged;
+        if (!input.empty()) { staged = input.front(); }
+        auto& host = ui_v1_host();
+        uint64_t publication = 0;
+        const bool same_item = state.external && state.appearance_object == target.object && target.object.type == ObjectType::item;
+        const int32_t retained_color_part = same_item ? state.item_color_part : -2;
+        const int32_t retained_color_channel = same_item ? state.item_color_channel : 0;
+        if (staged && target.object.type == ObjectType::creature) {
+            for (const auto id : appearance_part_lists) {
+                ERRARE("[client/appearance] list '{}' generation {} publication {} expected generation {} publication {}",
+                    id, host.generation(), host.publication(id), state.parts_host_generation, state.parts_publication);
+                require_with_context(!host.externally_owned(id) || (state.parts_host_generation == host.generation() && state.parts_publication == host.publication(id)),
+                    "Appearance list belongs to another publisher");
+            }
+            require_with_context(ensure_creature_body_part_lists(host), "Unable to configure Appearance lists");
+            std::vector<UiListItem> parts;
+            parts.reserve(staged->parts.size());
+            for (const auto& part : staged->parts) {
+                parts.push_back({.key = std::to_string(part.part), .cells = {part.label, std::to_string(part.value)}, .cell_count = 2, .enabled_mask = 3});
+            }
+            const std::array publications{UiListPublication{appearance_part_lists[0], "", parts, !parts.empty()}, UiListPublication{appearance_part_lists[1], "", {}, false}};
+            if (!host.publish_lists(publications, error)) { return false; }
+            publication = host.publication(appearance_part_lists[0]);
+        } else if (staged && target.object.type == ObjectType::item) {
+            require_with_context(!host.externally_owned(item_model_list)
+                    || (state.parts_host_generation == host.generation() && state.parts_publication == host.publication(item_model_list)),
+                "Item appearance list belongs to another publisher");
+            if (!host.contains(item_model_list)) {
+                const UiListConfig model_config{.row_height = 30, .overscan = 6, .columns = 1};
+                require_with_context(host.create(std::string{item_model_list}, model_config)
+                        && host.set_visible(item_model_list, false)
+                        && host.set_callback(item_model_list, UiListEventType::activate, "toolset.item_editor.on_model_activate"),
+                    "Unable to configure Item model list");
+            }
+            const std::array publications{UiListPublication{item_model_list, "", {}, false}};
+            if (!host.publish_lists(publications, error)) { return false; }
+            publication = host.publication(item_model_list);
+        }
+        // Publication already owns its copies; clearing the old token cannot
+        // release the newly installed list or another publisher's replacement.
+        clear_active_appearances(state);
+        state.external = true;
+        state.appearance_object = target.object;
+        state.received = std::move(staged);
+        state.parts_host_generation = host.generation();
+        state.parts_publication = publication;
+        if (state.received && target.object.type == ObjectType::item && retained_color_part >= -1) {
+            const auto found = std::ranges::find_if(state.received->item_colors, [&](const auto& row) {
+                return row.part == retained_color_part && row.color == retained_color_channel;
+            });
+            if (found != state.received->item_colors.end()) {
+                state.item_color_part = retained_color_part;
+                state.item_color_channel = retained_color_channel;
+            }
+        }
+        ++state.appearance_publication;
+        ++state.item_ui_revision;
+        error.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool publish_appearance_body_options(AppearanceViewState& state, int32_t part,
+    std::span<const AppearanceBodyOption> options, bool ready, std::string& error)
+{
+    try {
+        require_with_context(appearance_presentations_current(state) && state.received
+                && state.received->body_candidate_source && state.received->body_options_source,
+            "Body list publication is unavailable");
+        const auto selected = std::ranges::find(state.received->parts, part, &AppearancePartValue::part);
+        require_with_context(part == -1 || selected != state.received->parts.end(), "Body part is not in the current publication");
+        require_with_context(options.size() <= 256 && (part >= 0 || options.empty()) && (ready || options.empty()), "Invalid body option publication");
+        std::vector<AppearanceBodyOption> copied(options.begin(), options.end());
+        std::vector<UiListItem> parts, rows;
+        for (const auto& value : state.received->parts) {
+            parts.push_back({.key = std::to_string(value.part), .cells = {value.label, std::to_string(value.value)}, .cell_count = 2, .enabled_mask = 3});
+        }
+        for (const auto& value : options) {
+            rows.push_back({.key = std::to_string(value.id), .cells = {value.label, value.detail}, .cell_count = 2, .enabled_mask = 3});
+        }
+        auto& host = ui_v1_host();
+        const std::array publications{UiListPublication{appearance_part_lists[0], "", parts, !parts.empty()},
+            UiListPublication{appearance_part_lists[1], ready ? "Body Part Models" : "Loading body part models...", rows, part >= 0}};
+        if (!host.publish_lists(publications, error)) { return false; }
+        state.parts_publication = host.publication(appearance_part_lists[0]);
+        state.body_part = part;
+        state.body_options = std::move(copied);
+        state.body_options_ready = ready;
+        if (part >= 0) {
+            host.set_selected(appearance_part_lists[0], {std::string{appearance_part_lists[0]}, std::to_string(part), int(selected - state.received->parts.begin()), -1}, false);
+            const auto option = std::ranges::find(state.body_options, selected->value, &AppearanceBodyOption::id);
+            if (option != state.body_options.end()) { host.set_selected(appearance_part_lists[1], {std::string{appearance_part_lists[1]}, std::to_string(option->id), int(option - state.body_options.begin()), -1}, false); }
+        }
+        error.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
+}
+
+bool publish_appearance_item_model_options(AppearanceViewState& state, int32_t part, int32_t axis,
+    std::span<const ItemEditorModelOption> options, bool ready, bool visible, std::string& error)
+{
+    try {
+        require_with_context(appearance_presentations_current(state) && state.received
+                && state.appearance_object.type == ObjectType::item
+                && state.received->item_model_options_source && state.received->item_model_candidate_source,
+            "Item model list publication is unavailable");
+        const auto selected = std::ranges::find(state.received->item_parts, part, &ItemEditorPart::part);
+        require_with_context(part == -1
+                || (selected != state.received->item_parts.end()
+                    && (axis == 0 || (axis == 1 && selected->split_model_variation))),
+            "Item model part or axis is not in the current publication");
+        require_with_context(options.size() <= 256 && (part >= 0 || (options.empty() && !visible))
+                && (ready || options.empty()),
+            "Invalid Item model option publication");
+        std::vector<ItemEditorModelOption> copied(options.begin(), options.end());
+        std::vector<UiListItem> rows;
+        rows.reserve(options.size());
+        int selected_index = -1;
+        for (size_t i = 0; i < options.size(); ++i) {
+            const auto& row = options[i];
+            rows.push_back(UiListItem{
+                .key = std::to_string(row.value),
+                .cells = {row.label, row.detail, {}, {}},
+                .cell_count = static_cast<uint8_t>(row.detail.empty() ? 1 : 2),
+                .enabled_mask = static_cast<uint8_t>(row.detail.empty() ? 1 : 3),
+            });
+            if (part >= 0 && row.packed_value == selected->value) {
+                selected_index = static_cast<int>(i);
+            }
+        }
+        std::string title;
+        if (part >= 0) {
+            if (!ready) {
+                title = "Loading models...";
+            } else {
+                title = selected->label;
+                if (selected->split_model_variation) {
+                    title += axis == 0 ? " Model" : " Variation";
+                }
+            }
+        }
+        auto& host = ui_v1_host();
+        const std::array publications{UiListPublication{item_model_list, title, rows, visible}};
+        if (!host.publish_lists(publications, error)) { return false; }
+        state.parts_publication = host.publication(item_model_list);
+        state.item_model_part = part;
+        state.item_model_axis = part >= 0 ? axis : 0;
+        state.item_model_popup_open = visible;
+        state.item_model_options = std::move(copied);
+        state.item_model_options_ready = ready;
+        ++state.item_ui_revision;
+        if (selected_index >= 0) {
+            host.set_selected(item_model_list,
+                {std::string{item_model_list}, std::to_string(state.item_model_options[size_t(selected_index)].value), selected_index, -1},
+                false);
+        }
+        error.clear();
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        return false;
+    }
+}
+
+std::optional<bool> activate_received_body_part_lists(Rml::Element* hit, AppearanceViewState& state,
+    ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context)
+{
+    auto* row = find_ancestor_with_class(hit, "managed_list_row");
+    if (!state.external || !row) { return std::nullopt; }
+    const auto id = row->GetAttribute<Rml::String>("data-list-id", "");
+    const bool item_models = id == item_model_list;
+    if (!item_models && id != appearance_part_lists[0] && id != appearance_part_lists[1]) { return std::nullopt; }
+    auto& host = ui_v1_host();
+    const bool matches_owner = item_models
+        ? (target.matches_active_tab && target.object.type == ObjectType::item && state.appearance_object == target.object)
+        : active_appearances_match_tab(state, target);
+    if (!target.external || target.surface != ObjectWorkbenchSurface::appearance || !matches_owner
+        || !appearance_presentations_current(state) || row->GetAttribute<Rml::String>("data-list-generation", "") != std::to_string(host.generation())
+        || row->GetAttribute<Rml::String>("data-list-publication", "") != std::to_string(state.parts_publication)) { return false; }
+    const auto key = row->GetAttribute<Rml::String>("data-key", "");
+    const auto index = row->GetAttribute<Rml::String>("data-index", "");
+    const std::string_view command_id = item_models ? "toolset.item.appearance.model.activate"
+        : id == appearance_part_lists[0]            ? "toolset.creature.body_parts.activate"
+                                                    : "toolset.creature.body_parts.option.activate";
+    const auto result = backend.execute_command(command_id, {id, key, index}, context);
+    append_command_results(shell, {&result, 1});
+    return result.ok() || result.status == CommandStatus::pending;
+}
+
+std::optional<bool> cycle_received_body_part_lists(Rml::Element* element, int delta, AppearanceViewState& state,
+    ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context)
+{
+    auto* list = find_ancestor_with_class(element, "managed_list_cycle");
+    if (!state.external || !list) { return std::nullopt; }
+    const auto id = list->GetAttribute<Rml::String>("data-list-id", "");
+    const bool item_models = id == item_model_list;
+    if (!item_models && id != appearance_part_lists[0] && id != appearance_part_lists[1]) { return std::nullopt; }
+    auto& host = ui_v1_host();
+    const bool matches_owner = item_models
+        ? (target.matches_active_tab && target.object.type == ObjectType::item && state.appearance_object == target.object)
+        : active_appearances_match_tab(state, target);
+    const bool ready = item_models ? state.item_model_options_ready : state.body_options_ready;
+    if (!target.external || !matches_owner || target.surface != ObjectWorkbenchSurface::appearance
+        || !appearance_presentations_current(state) || !ready
+        || !cycle_managed_list_element(element, host, delta)) { return false; }
+    const auto selected = host.get_selected(item_models ? item_model_list : appearance_part_lists[1]);
+    if (!selected) { return false; }
+    const auto index = std::to_string(selected->index);
+    const std::string_view command_id = item_models ? "toolset.item.appearance.model.activate"
+                                                    : "toolset.creature.body_parts.option.activate";
+    const auto result = backend.execute_command(command_id, {selected->list_id, selected->key, index}, context);
+    append_command_results(shell, {&result, 1});
+    return result.ok() || result.status == CommandStatus::pending;
+}
+
 bool active_appearances_match_tab(const AppearanceViewState& state, ObjectWorkbenchTarget target)
 {
     return target.matches_active_tab
@@ -497,7 +850,7 @@ bool active_appearances_match_tab(const AppearanceViewState& state, ObjectWorkbe
 
 bool active_color_editor_matches_tab(const AppearanceViewState& state, ObjectWorkbenchTarget target)
 {
-    return active_appearances_match_tab(state, target)
+    return state.external == target.external && editable_colors(state) && active_appearances_match_tab(state, target)
         && target.surface == ObjectWorkbenchSurface::appearance
         && state.color_editor_object == target.object
         && state.color_editor_channel >= 0;
@@ -505,8 +858,12 @@ bool active_color_editor_matches_tab(const AppearanceViewState& state, ObjectWor
 
 bool open_color_editor(AppearanceViewState& state, nw::ObjectHandle object, uint32_t color)
 {
-    const auto rows = nw::toolset::creature_color_editor_rows(
-        nw::kernel::runtime(), object);
+    if (!editable_colors(state)) { return false; }
+    if (state.external && state.body_part >= 0) {
+        std::string error;
+        if (!publish_appearance_body_options(state, -1, {}, false, error)) { return false; }
+    }
+    const auto rows = color_editor_rows(state, object);
     const auto row = std::ranges::find(rows, color,
         &nw::toolset::CreatureColorEditorRow::color);
     if (row == rows.end() || row->value < 0
@@ -545,9 +902,9 @@ std::optional<ColorEditorClick> capture_color_editor_click(Rml::Element* hit, Rm
     }
     if (!control) { return std::nullopt; }
     ColorEditorClick click;
-    if (!target.matches_active_tab || target.object.type != ObjectType::creature
+    if (state.external != target.external || !editable_colors(state) || !target.matches_active_tab || target.object.type != ObjectType::creature
         || target.surface != ObjectWorkbenchSurface::appearance || !workspace.active_tab()
-        || !kernel::objects().valid(target.object)) { return click; }
+        || (!state.external && !kernel::objects().valid(target.object))) { return click; }
     if (kind == ColorEditorClickKind::channel || kind == ColorEditorClickKind::field) {
         const auto text = control->GetAttribute<Rml::String>("data-color", "");
         int32_t channel = -1;
@@ -575,7 +932,7 @@ std::optional<ColorEditorClick> capture_color_editor_click(Rml::Element* hit, Rm
             const int row = static_cast<int>(std::min(float(kPltPaletteRows - 1), scaled_y));
             click.selected = row * kPltPaletteColumns + column;
         }
-        const auto rows = creature_color_editor_rows(kernel::runtime(), target.object);
+        const auto rows = color_editor_rows(state, target.object);
         const auto row = std::ranges::find(rows, click.channel, &CreatureColorEditorRow::color);
         if (row == rows.end() || row->value < 0 || row->value >= kPltPaletteColumns * kPltPaletteRows
             || creature_color_palette_asset(row->palette).empty()) { return click; }
@@ -593,6 +950,7 @@ std::optional<ColorEditorClick> capture_color_editor_click(Rml::Element* hit, Rm
     click.module_generation = module_generation;
     click.resource_generation = resource_generation;
     click.mutation_epoch = object_mutation_state().epoch;
+    click.publication = state.appearance_publication;
     return click;
 }
 
@@ -604,13 +962,13 @@ bool apply_color_editor_click(ColorEditorClick& click, AppearanceViewState& stat
     const auto phase = kind == ColorEditorClickKind::channel
         ? ClientRmlForwardPhase::after_native
         : ClientRmlForwardPhase::before_native;
-    if (kind == ColorEditorClickKind::none || kind > ColorEditorClickKind::selector || click.release_phase != phase
+    if (state.external != target.external || !editable_colors(state) || click.publication != state.appearance_publication || kind == ColorEditorClickKind::none || kind > ColorEditorClickKind::selector || click.release_phase != phase
         || !target.matches_active_tab || target.object != click.object || target.object.type != ObjectType::creature
         || target.surface != ObjectWorkbenchSurface::appearance || !workspace.active_tab()
         || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id
-        || context.workspace != &workspace || smalls_rmlui_host().active_object() != click.object
+        || context.workspace != &workspace || (!state.external && smalls_rmlui_host().active_object() != click.object)
         || backend.module_generation() != click.module_generation || kernel::resman().generation() != click.resource_generation
-        || object_mutation_state().epoch != click.mutation_epoch || !kernel::objects().valid(click.object)
+        || (!state.external && (object_mutation_state().epoch != click.mutation_epoch || !kernel::objects().valid(click.object)))
         || state.color_editor_object != click.editor_object || state.color_editor_channel != click.editor_channel) { return false; }
     if (kind == ColorEditorClickKind::selector) { return false; }
     if (kind == ColorEditorClickKind::close) {
@@ -619,7 +977,7 @@ bool apply_color_editor_click(ColorEditorClick& click, AppearanceViewState& stat
     }
     if (kind == ColorEditorClickKind::channel) { return open_color_editor(state, click.object, click.channel); }
     if (!active_appearances_match_tab(state, target)) { return false; }
-    const auto rows = creature_color_editor_rows(kernel::runtime(), click.object);
+    const auto rows = color_editor_rows(state, click.object);
     const auto row = std::ranges::find(rows, click.channel, &CreatureColorEditorRow::color);
     if (row == rows.end() || row->value != click.source_value || row->palette != click.palette
         || row->value < 0 || row->value >= kPltPaletteColumns * kPltPaletteRows
@@ -630,9 +988,7 @@ bool apply_color_editor_click(ColorEditorClick& click, AppearanceViewState& stat
             && commit_active_color_selection(state, target, backend, shell, context, click.selected);
     }
     close_appearance_selector(state);
-    state.color_editor_object = click.object;
-    state.color_editor_channel = static_cast<int32_t>(click.channel);
-    return true;
+    return open_color_editor(state, click.object, click.channel);
 }
 
 bool sync_appearance_window(Rml::ElementDocument* doc, AppearanceViewState& state, ObjectWorkbenchTarget target, bool force)
@@ -673,6 +1029,8 @@ bool sync_appearance_window(Rml::ElementDocument* doc, AppearanceViewState& stat
         const auto& catalog = active_appearance_catalog(state);
         if (!active_appearances_match_tab(state, target)) {
             markup = "<div class=\"property_tree_empty\">Waiting for a live Creature or Placeable.</div>";
+        } else if (state.external && catalog.status == AppearanceCatalogStatus::empty) {
+            markup = "<div class=\"property_tree_empty\">Loading options...</div>";
         } else if (catalog.status != nw::toolset::AppearanceCatalogStatus::ready) {
             markup = "<div class=\"property_tree_empty error\">";
             markup += escape_html(catalog.diagnostic.empty()
@@ -705,6 +1063,10 @@ void close_sound_resource_selector(AppearanceViewState& state)
 void clear_active_sound_catalog(AppearanceViewState& state)
 {
     close_sound_resource_selector(state);
+    if (!state.sound_catalog_sources.empty()) {
+        state.sound_catalog_sources.clear();
+        state.sound_catalog = {};
+    }
     state.sound_catalog_matches.clear();
     configure_sound_catalog_list(state);
     state.sound_catalog_list.set_total_rows(0);
@@ -729,7 +1091,7 @@ void rebuild_sound_catalog(AppearanceViewState& state, uint64_t resource_generat
         state.sound_catalog_generation = generation;
     }
     if (state.sound_catalog.status == nw::toolset::SoundCatalogStatus::empty) {
-        (void)nw::toolset::build_sound_catalog(state.sound_catalog);
+        (void)nw::toolset::build_sound_catalog(state.sound_catalog, state.sound_catalog_sources);
     }
 
     nw::toolset::filter_sound_catalog(state.sound_catalog,
@@ -812,21 +1174,9 @@ bool commit_sound_catalog_selection(AppearanceViewState& state, ObjectWorkbenchT
         return false;
     }
 
-    const std::array additions{
-        state.sound_catalog.rows[row_index].resource,
-    };
-    auto edit = nw::toolset::make_sound_resource_additions(
-        nw::kernel::runtime(), target.object, additions);
-    if (!edit) {
-        shell.append_output("warn",
-            "The Sound resource list is invalid or already contains 1,024 entries");
-        return false;
-    }
-
-    auto result = backend.replace_sound_resources(std::move(*edit),
-        "Add sound resource",
-        context);
-    const bool committed = result.ok();
+    const std::vector<std::string_view> additions{state.sound_catalog.rows[row_index].resource.view()};
+    auto result = backend.execute_command("toolset.sound.resources.add", additions, context);
+    const bool committed = result.ok() || result.status == CommandStatus::pending;
     append_command_results(shell, {&result, 1});
     return committed;
 }
@@ -882,7 +1232,7 @@ SoundResourceClickEffect apply_sound_resource_click(SoundResourceClick& click,
         || !target.matches_active_tab || target.object != click.object || target.object.type != ObjectType::sound
         || target.surface != ObjectWorkbenchSurface::sounds || !workspace.active_tab()
         || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id
-        || context.workspace != &workspace || smalls_rmlui_host().active_object() != click.object
+        || context.workspace != &workspace || (!target.external && smalls_rmlui_host().active_object() != click.object)
         || backend.module_generation() != click.module_generation
         || kernel::resman().generation() != click.resource_generation
         || object_mutation_state().epoch != click.mutation_epoch) { return SoundResourceClickEffect::none; }
@@ -890,6 +1240,22 @@ SoundResourceClickEffect apply_sound_resource_click(SoundResourceClick& click,
         close_appearance_selector(state);
         state.sound_resource_selector_open = true;
         state.sound_catalog_query.clear();
+        std::vector<Resource> sources;
+        if (backend.server_workspace()) {
+            for (const auto& row : backend.server_session().catalog) {
+                const auto type = static_cast<ResourceType::type>(row.type);
+                if (type == ResourceType::wav || type == ResourceType::bmu) {
+                    const std::string_view path = row.path;
+                    const auto slash = path.find_last_of('/');
+                    const auto resource = Resource::from_filename(path.substr(slash == path.npos ? 0 : slash + 1));
+                    if (resource.valid() && resource.type == type) { sources.push_back(resource); }
+                }
+            }
+        }
+        if (sources != state.sound_catalog_sources) {
+            state.sound_catalog_sources = std::move(sources);
+            state.sound_catalog = {};
+        }
         rebuild_sound_catalog(state, click.resource_generation, true);
         state.sound_catalog_list.set_scroll_top(0);
         return SoundResourceClickEffect::opened;
@@ -914,6 +1280,10 @@ namespace {
 
 std::optional<std::array<int32_t, 2>> appearance_click_values(const AppearanceViewState& state, AppearanceEditorField field)
 {
+    if (state.external) {
+        const auto* value = received_field(state, field);
+        return value ? std::optional{std::array{value->value, -1}} : std::nullopt;
+    }
     if (state.appearance_object.type == ObjectType::door) {
         const auto selectors = door_appearance(kernel::runtime(), state.appearance_object);
         if (selectors) { return std::array{selectors->appearance, selectors->generic_type}; }
@@ -937,9 +1307,9 @@ AppearanceCatalogClick capture_appearance_control(Rml::Element& control, Appeara
     uint64_t module_generation, uint64_t resource_generation)
 {
     AppearanceCatalogClick click;
-    if (!target.matches_active_tab || !workspace.active_tab() || !kernel::objects().valid(target.object)
+    if (state.external != target.external || !target.matches_active_tab || !workspace.active_tab() || (!state.external && !kernel::objects().valid(target.object))
         || target.surface != ObjectWorkbenchSurface::appearance || !active_appearances_match_tab(state, target)
-        || state.appearance_catalog_generation != module_generation) { return click; }
+        || (!state.external && state.appearance_catalog_generation != module_generation)) { return click; }
     click.field = state.appearance_editor_field;
     if (kind == AppearanceCatalogClickKind::open) {
         const auto field = appearance_editor_field_from_name(control.GetAttribute<Rml::String>("data-field", ""));
@@ -947,15 +1317,16 @@ AppearanceCatalogClick capture_appearance_control(Rml::Element& control, Appeara
         click.field = *field;
     }
     click.source_values = appearance_click_values(state, click.field);
+    if (!editable_appearance(state, click.field)) { return click; }
     if (kind == AppearanceCatalogClickKind::previous || kind == AppearanceCatalogClickKind::next) {
         if ((target.object.type != ObjectType::placeable && target.object.type != ObjectType::door)
             || click.field != AppearanceEditorField::appearance || !click.source_values) { return click; }
         const auto& catalog = active_appearance_catalog(state);
         if (catalog.status != AppearanceCatalogStatus::ready || catalog.rows.empty()) { return click; }
         const auto& values = *click.source_values;
-        const auto current = target.object.type != ObjectType::door ? std::optional{values[0]}
-            : values[0] == 0                                        ? std::optional{values[1]}
-                                                                    : std::nullopt;
+        const auto current = state.external || target.object.type != ObjectType::door ? std::optional{values[0]}
+            : values[0] == 0                                                          ? std::optional{values[1]}
+                                                                                      : std::nullopt;
         const auto found = current ? std::ranges::find(catalog.rows, *current, &AppearanceCatalogRow::id) : catalog.rows.end();
         size_t next = kind == AppearanceCatalogClickKind::previous ? catalog.rows.size() - 1 : 0;
         if (found != catalog.rows.end()) {
@@ -981,6 +1352,7 @@ AppearanceCatalogClick capture_appearance_control(Rml::Element& control, Appeara
     click.module_generation = module_generation;
     click.resource_generation = resource_generation;
     click.mutation_epoch = object_mutation_state().epoch;
+    click.publication = state.appearance_publication;
     return click;
 }
 
@@ -1031,20 +1403,24 @@ AppearanceCatalogClickEffect apply_appearance_catalog_click(AppearanceCatalogCli
     ToolsetBackend& backend, ShellController& shell, const CommandContext& context)
 {
     const auto kind = std::exchange(click.kind, AppearanceCatalogClickKind::none);
-    if (kind == AppearanceCatalogClickKind::none || kind > AppearanceCatalogClickKind::select
+    if (state.external != target.external || !editable_appearance(state, click.field) || kind == AppearanceCatalogClickKind::none || kind > AppearanceCatalogClickKind::select
         || click.field > AppearanceEditorField::tail || click.previous_field > AppearanceEditorField::tail
         || click.release_phase != ClientRmlForwardPhase::before_native || !target.matches_active_tab
         || target.object != click.object || target.surface != ObjectWorkbenchSurface::appearance
         || !active_appearances_match_tab(state, target) || !workspace.active_tab()
         || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id
-        || context.workspace != &workspace || smalls_rmlui_host().active_object() != click.object
+        || context.workspace != &workspace || (!state.external && smalls_rmlui_host().active_object() != click.object)
         || backend.module_generation() != click.module_generation || kernel::resman().generation() != click.resource_generation
-        || state.appearance_catalog_generation != click.module_generation || object_mutation_state().epoch != click.mutation_epoch
-        || !kernel::objects().valid(click.object) || state.appearance_editor_field != click.previous_field
+        || (!state.external && state.appearance_catalog_generation != click.module_generation) || object_mutation_state().epoch != click.mutation_epoch
+        || (!state.external && !kernel::objects().valid(click.object)) || state.appearance_publication != click.publication || state.appearance_editor_field != click.previous_field
         || state.appearance_selector_open != click.selector_open || state.appearance_query != click.query
         || appearance_click_values(state, click.field) != click.source_values) { return AppearanceCatalogClickEffect::none; }
     if (kind == AppearanceCatalogClickKind::open) {
         if (click.field != AppearanceEditorField::appearance && target.object.type != ObjectType::creature) { return AppearanceCatalogClickEffect::none; }
+        if (state.external && state.body_part >= 0) {
+            std::string error;
+            if (!publish_appearance_body_options(state, -1, {}, false, error)) { return AppearanceCatalogClickEffect::none; }
+        }
         clear_color_editor(state);
         state.appearance_editor_field = click.field;
         state.appearance_selector_open = true;
@@ -1089,11 +1465,18 @@ void append_appearance_catalog_field_markup(std::string& content_markup,
     AppearanceEditorField field,
     std::optional<int32_t> current)
 {
+    if (state.external && !editable_appearance(state, field) && field == AppearanceEditorField::appearance) {
+        content_markup += read_only_note;
+        if (!state.appearance_diagnostic.empty()) {
+            content_markup += "<div class=\"property_tree_empty error\">" + escape_html(state.appearance_diagnostic) + "</div>";
+        }
+    }
     content_markup += "<div class=\"appearance_catalog_editor\"><div class=\"appearance_field_label\">";
     content_markup += appearance_editor_field_label(field);
     content_markup += "</div><div class=\"combobox_field appearance_field appearance_catalog_field\" data-field=\"";
     content_markup += appearance_editor_field_name(field);
-    content_markup += "\"><span class=\"combobox_value\">";
+    content_markup += !editable_appearance(state, field) ? "\" disabled=\"disabled\" title=\"Read-only server appearance\"><span class=\"combobox_value\">"
+                                                         : "\"><span class=\"combobox_value\">";
     content_markup += escape_html(current
             ? appearance_editor_label(state, field, *current)
             : appearance_editor_label(state, field));
@@ -1104,6 +1487,7 @@ void append_appearance_catalog_field_markup(std::string& content_markup,
 
 void append_appearance_selector_markup(std::string& content_markup, const AppearanceViewState& state)
 {
+    if (!editable_appearance(state, state.appearance_editor_field)) { return; }
     const auto label = appearance_editor_field_label(state.appearance_editor_field);
     content_markup += "<div class=\"appearance_selector\">"
                       "<div class=\"appearance_selector_header\">"
@@ -1145,123 +1529,154 @@ void append_sound_resource_selector_markup(
 void append_placeable_appearance_markup(
     std::string& content_markup, const AppearanceViewState& state)
 {
-    const auto current = appearance_editor_value(
-        state, AppearanceEditorField::appearance);
-    const auto* row = current
-        ? nw::toolset::find_appearance_catalog_row(
-              state.placeable_appearance_catalog, *current)
-        : nullptr;
+    std::optional<AppearanceFieldValue> value;
+    if (state.external) {
+        if (const auto* received = received_field(state, AppearanceEditorField::appearance)) { value = *received; }
+    } else if (const auto current = appearance_editor_value(state, AppearanceEditorField::appearance)) {
+        const auto* row = find_appearance_catalog_row(state.placeable_appearance_catalog, *current);
+        value = AppearanceFieldValue{*current, row ? row->name : "Unavailable", row ? row->model : "", "", row != nullptr};
+    }
 
     content_markup += "<div class=\"placeable_appearance_editor active\">";
-    if (!current) {
-        content_markup += "<div class=\"property_tree_empty error\">"
-                          "Placeable appearance is unavailable.</div>";
+    if (!value) {
+        if (state.external && !state.appearance_diagnostic.empty()) {
+            content_markup += "<div class=\"property_tree_empty error\">" + escape_html(state.appearance_diagnostic) + "</div>";
+        } else {
+            content_markup += state.external && !state.received
+                ? "<div class=\"property_tree_empty\">Loading appearance...</div>"
+                : "<div class=\"property_tree_empty error\">Placeable appearance is unavailable.</div>";
+        }
     } else {
         content_markup += "<div class=\"placeable_appearance_summary\">"
                           "<div class=\"placeable_appearance_row\">"
                           "<span class=\"placeable_appearance_label\">Name</span>"
                           "<span class=\"placeable_appearance_value\">";
-        content_markup += escape_html(row
-                ? std::string_view{row->name}
-                : std::string_view{"Unavailable"});
+        content_markup += escape_html(value->name.empty() ? std::string_view{"Unavailable"} : std::string_view{value->name});
         content_markup += "</span></div><div class=\"placeable_appearance_row\">"
                           "<span class=\"placeable_appearance_label\">Model</span>"
                           "<span class=\"placeable_appearance_value\">";
-        if (row) {
-            content_markup += escape_html(row->model);
-        }
+        content_markup += escape_html(value->model);
         content_markup += "</span></div></div>";
-        if (!row) {
+        if (!value->available) {
             content_markup += "<div class=\"property_tree_empty error\">"
                               "Appearance ";
-            content_markup += std::to_string(*current);
+            content_markup += std::to_string(value->value);
             content_markup += " is unavailable.</div>";
         }
     }
+    if (!editable_appearance(state)) { content_markup += read_only_note; }
     content_markup += "<div class=\"placeable_appearance_actions\">"
-                      "<button id=\"placeable_appearance_previous\" "
-                      "class=\"placeable_appearance_cycle_button\" type=\"button\" "
+                      "<button id=\"placeable_appearance_previous\" ";
+    if (!editable_appearance(state) || (state.external && active_appearance_catalog(state).status != AppearanceCatalogStatus::ready)) { content_markup += "disabled=\"disabled\" "; }
+    content_markup += "class=\"placeable_appearance_cycle_button\" type=\"button\" "
                       "title=\"Previous appearance\">&#x2039;</button>"
-                      "<button id=\"placeable_appearance_open\" "
-                      "class=\"placeable_appearance_open appearance_catalog_field\" "
+                      "<button id=\"placeable_appearance_open\" ";
+    if (!editable_appearance(state)) { content_markup += "disabled=\"disabled\" "; }
+    content_markup += "class=\"placeable_appearance_open appearance_catalog_field\" "
                       "data-field=\"appearance\" type=\"button\">Choose Appearance</button>"
-                      "<button id=\"placeable_appearance_next\" "
-                      "class=\"placeable_appearance_cycle_button\" type=\"button\" "
+                      "<button id=\"placeable_appearance_next\" ";
+    if (!editable_appearance(state) || (state.external && active_appearance_catalog(state).status != AppearanceCatalogStatus::ready)) { content_markup += "disabled=\"disabled\" "; }
+    content_markup += "class=\"placeable_appearance_cycle_button\" type=\"button\" "
                       "title=\"Next appearance\">&#x203a;</button></div></div>";
 }
 
 void append_door_appearance_markup(
     std::string& content_markup, const AppearanceViewState& state)
 {
-    const auto selectors = nw::toolset::door_appearance(
-        nw::kernel::runtime(), state.appearance_object);
-    const nw::DoorTypeInfo* door_type = nullptr;
-    const nw::GenericDoorInfo* generic_door = nullptr;
-    if (selectors) {
-        if (selectors->appearance == 0) {
-            generic_door = nw::kernel::rules().genericdoors.get(
-                nw::GenericDoor::make(selectors->generic_type));
-        } else {
-            door_type = nw::kernel::rules().doortypes.get(
-                nw::DoorType::make(selectors->appearance));
+    std::optional<AppearanceFieldValue> value;
+    if (state.external) {
+        if (const auto* received = received_field(state, AppearanceEditorField::appearance)) { value = *received; }
+    } else {
+        const auto selectors = nw::toolset::door_appearance(
+            nw::kernel::runtime(), state.appearance_object);
+        const nw::DoorTypeInfo* door_type = nullptr;
+        const nw::GenericDoorInfo* generic_door = nullptr;
+        if (selectors) {
+            if (selectors->appearance == 0) {
+                generic_door = nw::kernel::rules().genericdoors.get(
+                    nw::GenericDoor::make(selectors->generic_type));
+            } else {
+                door_type = nw::kernel::rules().doortypes.get(
+                    nw::DoorType::make(selectors->appearance));
+            }
+        }
+        const bool generic = selectors && selectors->appearance == 0;
+        const auto model = generic && generic_door
+            ? generic_door->model
+            : door_type ? door_type->model
+                        : nw::Resref{};
+        const bool available = (generic
+                                       ? generic_door && generic_door->valid()
+                                       : door_type && door_type->valid())
+            && nw::kernel::resman().contains(
+                {model, nw::ResourceType::mdl});
+        const auto name = generic && generic_door
+            ? generic_door->editor_name()
+            : door_type ? door_type->editor_name()
+                        : nw::String{};
+
+        if (selectors) {
+            value = AppearanceFieldValue{generic ? selectors->generic_type : selectors->appearance,
+                std::string{name}, std::string{model.view()}, generic ? "Generic Door" : "Tileset Door", available};
         }
     }
-    const bool generic = selectors && selectors->appearance == 0;
-    const auto model = generic && generic_door
-        ? generic_door->model
-        : door_type ? door_type->model
-                    : nw::Resref{};
-    const bool available = (generic
-                                   ? generic_door && generic_door->valid()
-                                   : door_type && door_type->valid())
-        && nw::kernel::resman().contains(
-            {model, nw::ResourceType::mdl});
-    const auto name = generic && generic_door
-        ? generic_door->editor_name()
-        : door_type ? door_type->editor_name()
-                    : nw::String{};
 
     content_markup += "<div class=\"door_appearance_editor active\">";
-    if (!selectors) {
-        content_markup += "<div class=\"property_tree_empty error\">"
-                          "Door appearance is unavailable.</div>";
+    if (!value) {
+        if (state.external && !state.appearance_diagnostic.empty()) {
+            content_markup += "<div class=\"property_tree_empty error\">" + escape_html(state.appearance_diagnostic) + "</div>";
+        } else {
+            content_markup += state.external && !state.received
+                ? "<div class=\"property_tree_empty\">Loading appearance...</div>"
+                : "<div class=\"property_tree_empty error\">Door appearance is unavailable.</div>";
+        }
     } else {
         content_markup += "<div class=\"door_appearance_summary\">"
                           "<div class=\"door_appearance_row\"><span "
                           "class=\"door_appearance_label\">Source</span><span "
                           "class=\"door_appearance_value\">";
-        content_markup += generic ? "Generic Door" : "Tileset Door";
+        content_markup += escape_html(value->source);
         content_markup += "</span></div><div class=\"door_appearance_row\"><span "
                           "class=\"door_appearance_label\">Name</span><span "
                           "class=\"door_appearance_value\">";
-        content_markup += escape_html(name);
+        content_markup += escape_html(value->name);
         content_markup += "</span></div><div class=\"door_appearance_row\"><span "
                           "class=\"door_appearance_label\">Model</span><span "
                           "class=\"door_appearance_value\">";
-        content_markup += escape_html(model.view());
+        content_markup += escape_html(value->model);
         content_markup += "</span></div></div>";
-        if (!available) {
+        if (!value->available) {
             content_markup += "<div class=\"property_tree_empty error\">"
                               "Selected Door appearance is unavailable.</div>";
         }
     }
+    if (!editable_appearance(state)) { content_markup += read_only_note; }
     content_markup += "<div class=\"door_appearance_actions\">"
-                      "<button id=\"door_appearance_previous\" "
-                      "class=\"door_appearance_cycle_button\" type=\"button\" "
+                      "<button id=\"door_appearance_previous\" ";
+    if (!editable_appearance(state) || (state.external && active_appearance_catalog(state).status != AppearanceCatalogStatus::ready)) { content_markup += "disabled=\"disabled\" "; }
+    content_markup += "class=\"door_appearance_cycle_button\" type=\"button\" "
                       "title=\"Previous appearance\">&#x2039;</button>"
-                      "<button id=\"door_appearance_open\" "
-                      "class=\"door_appearance_open appearance_catalog_field\" "
+                      "<button id=\"door_appearance_open\" ";
+    if (!editable_appearance(state)) { content_markup += "disabled=\"disabled\" "; }
+    content_markup += "class=\"door_appearance_open appearance_catalog_field\" "
                       "data-field=\"appearance\" type=\"button\">Choose Appearance</button>"
-                      "<button id=\"door_appearance_next\" "
-                      "class=\"door_appearance_cycle_button\" type=\"button\" "
+                      "<button id=\"door_appearance_next\" ";
+    if (!editable_appearance(state) || (state.external && active_appearance_catalog(state).status != AppearanceCatalogStatus::ready)) { content_markup += "disabled=\"disabled\" "; }
+    content_markup += "class=\"door_appearance_cycle_button\" type=\"button\" "
                       "title=\"Next appearance\">&#x203a;</button></div></div>";
 }
 
 void append_creature_accessories_markup(
     std::string& content_markup, const AppearanceViewState& state, ObjectWorkbenchTarget target)
 {
-    const auto values = nw::toolset::editable_creature_accessories(
-        nw::kernel::runtime(), target.object);
+    std::vector<int32_t> values;
+    if (state.external) {
+        const auto* wings = received_field(state, AppearanceEditorField::wings);
+        const auto* tail = received_field(state, AppearanceEditorField::tail);
+        if (wings && tail) { values = {wings->value, tail->value}; }
+    } else if (!target.external) {
+        values = editable_creature_accessories(kernel::runtime(), target.object);
+    }
     if (values.size() != 2) {
         return;
     }
@@ -1274,40 +1689,46 @@ void append_creature_accessories_markup(
     content_markup += "</div>";
 }
 
-void append_creature_colors_markup(std::string& content_markup, ObjectWorkbenchTarget target)
+void append_creature_colors_markup(std::string& content_markup, const AppearanceViewState& state, ObjectWorkbenchTarget target)
 {
-    const auto rows = nw::toolset::creature_color_editor_rows(
-        nw::kernel::runtime(), target.object);
-    if (rows.empty()) {
-        return;
-    }
-    for (const auto& row : rows) {
-        if (creature_color_palette_asset(row.palette).empty()
-            || row.value < 0
-            || row.value >= kPltPaletteColumns * kPltPaletteRows) {
+    const auto append_rows = [&](const auto& rows) {
+        if (rows.empty()) {
             return;
         }
-    }
+        for (const auto& row : rows) {
+            if (creature_color_palette_asset(row.palette).empty()
+                || row.value < 0
+                || row.value >= kPltPaletteColumns * kPltPaletteRows) {
+                return;
+            }
+        }
 
-    content_markup += "<div class=\"creature_color_editor\"><div class=\"creature_color_title\">Colors</div>";
-    content_markup += "<div class=\"creature_color_fields\">";
-    for (const auto& row : rows) {
-        const auto asset = creature_color_palette_asset(row.palette);
-        const int source_x = (row.value % kPltPaletteColumns) * 32;
-        const int source_y = (row.value / kPltPaletteColumns) * 32;
-        content_markup += "<div class=\"creature_color_field\" data-color=\"";
-        content_markup += std::to_string(row.color);
-        content_markup += "\"><img class=\"creature_color_swatch\" src=\"";
-        content_markup += asset;
-        content_markup += "\" rect=\"";
-        content_markup += std::to_string(source_x);
-        content_markup += " ";
-        content_markup += std::to_string(source_y);
-        content_markup += " 32 32\"/><span>";
-        content_markup += escape_html(row.label);
-        content_markup += "</span></div>";
+        content_markup += "<div class=\"creature_color_editor\"><div class=\"creature_color_title\">Colors</div>";
+        content_markup += "<div class=\"creature_color_fields\">";
+        for (const auto& row : rows) {
+            const auto asset = creature_color_palette_asset(row.palette);
+            const int source_x = (row.value % kPltPaletteColumns) * 32;
+            const int source_y = (row.value / kPltPaletteColumns) * 32;
+            content_markup += "<div class=\"creature_color_field\" data-color=\"";
+            content_markup += std::to_string(row.color);
+            content_markup += !editable_colors(state) ? "\" disabled=\"disabled\" title=\"Read-only server appearance\"><img class=\"creature_color_swatch\" src=\""
+                                                      : "\"><img class=\"creature_color_swatch\" src=\"";
+            content_markup += asset;
+            content_markup += "\" rect=\"";
+            content_markup += std::to_string(source_x);
+            content_markup += " ";
+            content_markup += std::to_string(source_y);
+            content_markup += " 32 32\"/><span>";
+            content_markup += escape_html(row.label);
+            content_markup += "</span></div>";
+        }
+        content_markup += "</div></div>";
+    };
+    if (state.external) {
+        if (state.received) { append_rows(state.received->colors); }
+    } else if (!target.external) {
+        append_rows(creature_color_editor_rows(kernel::runtime(), target.object));
     }
-    content_markup += "</div></div>";
 }
 
 void append_creature_color_selector_markup(std::string& content_markup, const AppearanceViewState& state, ObjectWorkbenchTarget target)
@@ -1316,8 +1737,7 @@ void append_creature_color_selector_markup(std::string& content_markup, const Ap
         return;
     }
 
-    const auto rows = nw::toolset::creature_color_editor_rows(
-        nw::kernel::runtime(), state.color_editor_object);
+    const auto rows = color_editor_rows(state, state.color_editor_object);
     const auto selected = std::ranges::find(rows, state.color_editor_channel,
         &nw::toolset::CreatureColorEditorRow::color);
     if (selected == rows.end() || selected->value < 0
@@ -1365,6 +1785,7 @@ void append_creature_color_selector_markup(std::string& content_markup, const Ap
 
 bool commit_active_appearance_selection(AppearanceViewState& state, ToolsetBackend& backend, ShellController& shell, const CommandContext& context, int32_t value)
 {
+    if (!editable_appearance(state, state.appearance_editor_field)) { return false; }
     const std::string selected = std::to_string(value);
     nw::toolset::CommandResult result;
     if (state.appearance_editor_field == AppearanceEditorField::appearance) {
@@ -1388,12 +1809,12 @@ bool commit_active_appearance_selection(AppearanceViewState& state, ToolsetBacke
             context);
     }
     append_command_results(shell, {&result, 1});
-    return result.ok();
+    return result.ok() || (state.external && result.status == CommandStatus::pending);
 }
 
 bool cycle_active_appearance(AppearanceViewState& state, ObjectWorkbenchTarget target, ToolsetBackend& backend, ShellController& shell, const CommandContext& context, int direction)
 {
-    if (direction == 0 || !active_appearances_match_tab(state, target)
+    if (state.external != target.external || !editable_appearance(state) || direction == 0 || !active_appearances_match_tab(state, target)
         || (state.appearance_object.type != nw::ObjectType::placeable
             && state.appearance_object.type != nw::ObjectType::door)) {
         return false;
@@ -1434,7 +1855,7 @@ bool commit_active_color_selection(AppearanceViewState& state, ObjectWorkbenchTa
         {std::string_view{color}, std::string_view{selected}},
         context);
     append_command_results(shell, {&result, 1});
-    return result.ok();
+    return result.ok() || (state.external && result.status == CommandStatus::pending);
 }
 
 bool update_appearance_preview_rows(nw::ObjectHandle object, bool equipment_visible)
@@ -1475,6 +1896,7 @@ AppearanceSelectorKeyEffect handle_appearance_selector_key(const SDL_KeyboardEve
     ObjectWorkbenchTarget target, uint64_t resource_generation, ToolsetBackend& backend,
     ShellController& shell, const CommandContext& command)
 {
+    if (state.external != target.external || (state.external && !editable_appearance(state, state.appearance_editor_field))) { return AppearanceSelectorKeyEffect::none; }
     const bool appearance_search_focused = target.surface == ObjectWorkbenchSurface::appearance
         && state.appearance_selector_open
         && focused_element_has_id(context, "appearance_search")

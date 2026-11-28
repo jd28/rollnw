@@ -4,6 +4,9 @@
 #include "blueprint_edits.hpp"
 #include "blueprint_operations.hpp"
 #include "blueprint_update_job.hpp"
+#include "browser_metadata.hpp"
+#include "browser_preview.hpp"
+#include "browser_session.hpp"
 #include "command_bus.hpp"
 #include "creature_body_part_editor.hpp"
 #include "item_editor.hpp"
@@ -11,8 +14,13 @@
 #include "project.hpp"
 #include "rml_smalls_bridge.hpp"
 #include "shell_controller.hpp"
+#include "startup_models.hpp"
 #include "terminal.hpp"
 #include "workspace.hpp"
+#ifdef ROLLNW_WITH_SERVER
+#include "browser_connection.hpp"
+#include "local_server.hpp"
+#endif
 
 #include <nw/kernel/Kernel.hpp>
 
@@ -33,6 +41,8 @@ struct SoundRadiusEdit;
 struct ItemPlacement;
 struct ObjectTransformEdit;
 struct StoreItemPlacement;
+struct AppearanceViewState;
+struct BrowserAuthoring;
 
 struct RecentModuleEntry {
     std::string name;
@@ -44,16 +54,69 @@ struct LoadedAreaEntry {
     std::string resref;
     std::string resource;
     std::filesystem::path map_path;
+    bool map_pending = false;
+};
+
+struct AreaMapUpdate {
+    std::string resref;
+    std::filesystem::path map_path; // Empty after a failed map; diagnostic is in the shell.
+};
+
+// One owner-thread poll returns an owned batch of map results. Map
+// completion updates thumbnails; only lifecycle/tab changes rebuild a workspace.
+struct ServerWorkspaceUpdates {
+    bool workspace_changed = false;
+    std::vector<AreaMapUpdate> area_maps;
 };
 
 class ToolsetBackend {
 public:
     void bind(RmlSmallsBridge* bridge, ShellController* shell, WorkspaceState* workspace) noexcept;
+    void bind_server_variables(CommandBus::Handler handler) { server_variables_ = std::move(handler); }
+    void bind_server_class_commands(CommandBus::Handler handler) { server_class_commands_ = std::move(handler); }
+    void bind_server_spells(CommandBus::Handler handler) { server_spells_ = std::move(handler); }
+    void bind_server_inventory(CommandBus::Handler handler) { server_inventory_ = std::move(handler); }
+    void bind_server_lists(CommandBus::Handler handler) { server_lists_ = std::move(handler); }
+    void bind_server_appearances(CommandBus::Handler handler) { server_appearances_ = std::move(handler); }
+    void bind_server_feats(CommandBus::Handler handler) { server_feats_ = std::move(handler); }
+    void bind_server_transforms(CommandBus::Handler handler) { server_transforms_ = std::move(handler); }
+    void bind_server_member_edits(CommandBus::Handler handler) { server_member_edits_ = std::move(handler); }
     bool initialize();
+    CommandResult connect_workspace(const std::filesystem::path& config_path);
+    CommandResult open_recent_workspace(const RecentProjectEntry& target,
+        const std::filesystem::path& client_executable, const std::filesystem::path& session_root);
+    void disconnect_workspace();
+    std::optional<RecentProjectEntry> take_recent_workspace();
+    const RecentProjectEntry& workspace_target() const noexcept { return server_target_; }
+    // Connection-owned request state; borrow only until the next poll/transition.
+    const BrowserMetadata& server_metadata() const noexcept { return server_metadata_; }
+    BrowserSession& server_session() noexcept { return browser_session_; }
+    const BrowserSession& server_session() const noexcept { return browser_session_; }
+    BrowserViews* server_views() noexcept;
+    const BrowserViews* server_views() const noexcept;
+    BrowserAuthoring* server_authoring() noexcept;
+    BrowserPreview* server_preview() noexcept;
+    void set_server_selected_object(ObjectHandle object) noexcept { server_selected_object_ = object; }
+    [[nodiscard]] ObjectHandle server_selected_object() const noexcept { return server_selected_object_; }
+    CommandResult set_server_preview_test_actor(std::string_view relative_path);
+    CommandResult submit_server_lifecycle(server::WorkspaceLifecycleRequest request, std::string pending_message);
+    uint64_t server_area_open() const noexcept { return server_area_open_; }
+    ServerWorkspaceUpdates poll_server_workspace();
+    bool read_only() const noexcept { return !browser_session_.directory.empty(); }
+    bool server_workspace() const noexcept { return !server_target_.path.empty(); }
+    bool workspace_loading() const noexcept
+    {
+        return (browser_session_.phase >= BrowserPhase::connecting && browser_session_.phase <= BrowserPhase::finalize)
+            || (browser_session_.phase == BrowserPhase::ready
+                && (server_metadata_.phase == BrowserMetadataPhase::discovering || server_metadata_.phase == BrowserMetadataPhase::loading));
+    }
+    void set_resource_release(std::function<void()> release) { release_resources_ = std::move(release); }
+    void request_area_maps(std::span<const LoadedAreaEntry> areas);
     // Sorted, owned choices exclude every class assigned to this live Creature.
     static bool load_creature_class_choices(ObjectHandle object,
         std::vector<CommandPromptChoice>& choices, std::string& error);
     bool initialize_item_editor_data_model(Rml::Context& context);
+    void sync_external_item_appearance(const AppearanceViewState* input);
     bool apply_item_editor_pending_focus(Rml::ElementDocument* document);
     void shutdown_item_editor_data_model();
 
@@ -76,7 +139,7 @@ public:
     [[nodiscard]] std::filesystem::path current_project_dir() const;
     [[nodiscard]] ObjectHandle module_object() const noexcept;
     [[nodiscard]] uint64_t module_generation() const noexcept;
-    [[nodiscard]] bool blueprint_operation_active() const noexcept { return !blueprint_operation_.empty() || blueprint_live_updates_.has_value(); }
+    [[nodiscard]] bool blueprint_operation_active() const noexcept { return !blueprint_operation_.empty() || blueprint_live_updates_.has_value() || !server_reference_op_id_.empty(); }
     [[nodiscard]] bool blueprint_worker_active() const noexcept { return blueprint_job_.active(); }
     [[nodiscard]] bool blueprint_publication_pending() const noexcept;
     [[nodiscard]] const BlueprintOperationProgress& blueprint_progress() const noexcept { return blueprint_progress_; }
@@ -142,6 +205,23 @@ private:
     static bool load_creature_choices(CommandPromptField& field,
         std::string_view function, std::string& error);
     void register_native_commands();
+    void register_native_command(CommandSpec spec, CommandBus::Handler handler);
+    void register_hidden_editor_command(std::string id, CommandFlags effects, CommandBus::Handler handler);
+    void register_editor_commands();
+    void register_shell_commands();
+    void register_property_commands();
+    void register_object_commands();
+
+    CommandBus::Handler server_feats_;
+    CommandBus::Handler server_spells_;
+    CommandBus::Handler server_inventory_;
+    CommandBus::Handler server_lists_;
+    CommandBus::Handler server_appearances_;
+    CommandBus::Handler server_class_commands_;
+    CommandBus::Handler server_transforms_;
+    CommandBus::Handler server_member_edits_;
+    CommandBus::Handler server_variables_;
+    void register_browser_commands();
     void register_area_commands();
     void register_blueprint_commands();
     void register_blueprint_reference_commands();
@@ -171,6 +251,22 @@ private:
     ShellController* shell_ = nullptr;
     WorkspaceState* workspace_ = nullptr;
     CommandBus command_bus_;
+    BrowserSession browser_session_;
+    BrowserMetadata server_metadata_;
+    std::vector<uint32_t> visible_area_maps_; // Current requested Home rows; no image work for hidden rows.
+    uint64_t server_area_open_ = 0;           // Explicit Area/blueprint opens, including retries of the same catalog row.
+    StartupModels startup_models_;
+    RecentProjectEntry server_target_;
+    std::optional<RecentProjectEntry> server_recent_;
+    std::filesystem::path client_executable_;
+    std::function<void()> release_resources_;
+    CommandResult open_server_resource(std::string_view path);
+    bool finalize_server_resources();
+#ifdef ROLLNW_WITH_SERVER
+    CommandResult begin_server_connection(uint16_t port, const server::AccessToken& token);
+    LocalServer local_server_;
+    BrowserConnection browser_connection_;
+#endif
     TerminalDispatcher terminal_;
     CreatureBodyPartEditor creature_body_part_editor_;
     ItemEditor item_editor_;
@@ -203,6 +299,10 @@ private:
     BlueprintOperationProgress blueprint_progress_;
     std::vector<std::filesystem::path> blueprint_updated_documents_;
     uint64_t blueprint_progress_poll_time_ = 0;
+    ObjectHandle server_selected_object_{};
+    ObjectHandle server_update_source_{};
+    std::string server_lifecycle_open_path_;
+    std::string server_reference_op_id_;
 };
 
 } // namespace nw::toolset

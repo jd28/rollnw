@@ -18,10 +18,15 @@
 
 namespace nw::toolset::client_application_detail {
 
+bool project_load_overlay_active(const ClientApplicationState& state)
+{
+    return state.loading.project_load.active() || state.backend.workspace_loading();
+}
+
 void sync_command_overlay_visibility(ClientApplicationState& state)
 {
     nw::toolset::sync_command_overlay_visibility(state.command_view,
-        state.loading.project_load.active(), state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending());
+        project_load_overlay_active(state), state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending());
 }
 
 void close_command_form_combobox(ClientApplicationState& state)
@@ -32,19 +37,25 @@ void close_command_form_combobox(ClientApplicationState& state)
 void sync_command_form(ClientApplicationState& state, bool force)
 {
     nw::toolset::sync_command_form(state.command_view, state.backend,
-        state.loading.project_load.active(), force);
+        project_load_overlay_active(state), force);
 }
 
 void sync_blueprint_operation(ClientApplicationState& state)
 {
     nw::toolset::sync_blueprint_operation(state.command_view, state.backend,
-        state.loading.project_load.active());
+        project_load_overlay_active(state));
 }
 
 void sync_project_load_overlay(ClientApplicationState& state)
 {
     sync_command_overlay_visibility(state);
-    nw::toolset::sync_loading_overlay(state.command_view.command_overlay_document, state.loading.project_load);
+    if (!state.loading.project_load.active() && project_load_overlay_active(state)) {
+        const auto& target = state.backend.workspace_target();
+        nw::toolset::sync_loading_overlay(state.command_view.command_overlay_document,
+            {.path = target.path, .stage = target.activity, .title = "Opening " + target.name, .cancelable = true});
+    } else {
+        nw::toolset::sync_loading_overlay(state.command_view.command_overlay_document, state.loading.project_load);
+    }
 }
 
 bool queue_project_open(ClientApplicationState& state, std::string path,
@@ -253,8 +264,8 @@ void poll_project_open(SDL_Window* window,
     if (!pending_result) { return; }
     const auto result = resolve_command_result(state, std::move(*pending_result));
     state.loading.project_load = {};
-    if (result.ok()) {
-        remember_recent_project(state, state.backend.current_project_dir());
+    if (result.ok() || result.status == CommandStatus::pending) {
+        if (result.ok()) { remember_recent_project(state, state.backend.current_project_dir()); }
         if (request.close_import_panel_on_success) {
             state.loading.import_panel_open = false;
         }
@@ -280,6 +291,16 @@ BlueprintActionListener::BlueprintActionListener(SDL_Window* window, Rml::Elemen
 
 void BlueprintActionListener::ProcessEvent(Rml::Event& event)
 {
+    const bool cancel_loading = find_ancestor_with_id(event.GetTargetElement(), "workspace_load_cancel");
+    if (cancel_loading) {
+        if (state_.backend.workspace_loading() && project_load_overlay_active(state_)) {
+            (void)dispatch_command_flow(state_, "workspace.disconnect", {}, nw::toolset::CommandSource::widget);
+            refresh_recent_list(document_, state_);
+            refresh_workspace_view(document_, state_);
+            sync_project_load_overlay(state_);
+        }
+        return;
+    }
     const auto action = nw::toolset::handle_command_overlay_target(
         state_.command_view, state_.backend, state_.loading.project_load.active(), event.GetTargetElement());
     switch (action.kind) {

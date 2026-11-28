@@ -4,19 +4,29 @@
 #include "ScriptHeap.hpp"
 #include "types.hpp"
 
+#include "../i18n/TextRef.hpp"
 #include "../objects/ObjectHandle.hpp"
+#include "../util/field_edit_failure.hpp"
 
 #include <absl/container/flat_hash_map.h>
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
+
+namespace nw {
+class PreparedObjectFields;
+}
 
 namespace nw::smalls {
 
 struct Runtime;
 struct GCRootVisitor;
 struct Value;
+struct PropsetFieldDescription;
+struct PropsetSnapshotField;
+struct PropsetRecordDescription;
 
 /// Header stored at the start of every propset entry in the chunked array.
 /// Entry layout: [PropsetHeader (24 bytes)] [struct_data (def->size bytes)]
@@ -63,6 +73,10 @@ public:
     void prime_pools(Runtime& rt);
     void object_propset_types(ObjectType type, std::vector<TypeID>& out) const;
 
+    uint64_t generation() const noexcept { return cache_generation_; }
+
+    // With mark_heap_get_dirty=false, invalid heap storage is rejected without
+    // repairing it. Callers must validate the reflected field layout first.
     Value read_field(Runtime& rt, const Value& propset_ref, uint32_t offset, TypeID field_type, bool mark_heap_get_dirty);
     bool write_field(Runtime& rt, const Value& propset_ref, uint32_t offset, TypeID field_type, const Value& value);
     bool mark_field_mutation(const Value& propset_ref, uint32_t field_index);
@@ -74,13 +88,50 @@ public:
     [[nodiscard]] const ObjectValueOwner* component_owner(HeapPtr ptr) const noexcept;
     [[nodiscard]] size_t component_node_count() const noexcept;
     [[nodiscard]] size_t component_retained_bytes() const noexcept;
+    [[nodiscard]] bool measure_object_storage(std::span<const ObjectHandle> input,
+        std::span<ObjectValueStorage> output) const noexcept;
+
+    // Component arrays plus directly owned propset strings. Missing owner rows
+    // charge zero; callers requiring liveness must check ObjectManager first.
+    // <=128 aligned rows; invalid storage/overflow preserves all outputs.
+    [[nodiscard]] bool measure_object_storage(const Runtime&, std::span<const ObjectHandle> input,
+        std::span<ObjectValueStorage> output) const noexcept;
 
 private:
+    friend struct Runtime;
+    friend class nw::PreparedObjectFields;
+
+    // Synchronous field publication only: borrows expire on any object,
+    // schema or array mutation. Preparation validates the complete live layout.
+    struct FieldStorage {
+        PropsetHeader* header = nullptr;
+        std::span<uint8_t> values;
+        HeapPtr array{};
+    };
+    bool prepare_primitive_field(Runtime& rt, const PropsetFieldDescription& binding,
+        const PropsetSnapshotField& selection, FieldStorage& output, FieldEditFailure& failure);
+    bool prepare_record_array(Runtime& rt, const PropsetRecordDescription& binding,
+        ObjectHandle owner, uint32_t count, FieldStorage& output, FieldEditFailure& failure);
+    void publish_flat_array(HeapPtr array, std::vector<uint8_t>& bytes, size_t count) noexcept
+    {
+        object_values_.exchange_flat_array(array, bytes, count);
+    }
+
+    // Exact scalar TextRef storage for the same exclusive publication interval.
+    // No component creation, VM value allocation or arbitrary native-value write.
+    struct TextRefFieldStorage {
+        PropsetHeader* header = nullptr;
+        uint8_t* value = nullptr;
+        TextRef current{};
+    };
+    bool prepare_text_ref_field(Runtime& rt, TypeID schema, uint32_t field,
+        ObjectHandle owner, TextRefFieldStorage& output);
+
     struct TypeInfo {
         TypeID type_id = invalid_type_id;
         const StructDef* def = nullptr;
         uint32_t schema_version = 1;
-        std::vector<uint32_t> field_ids;
+        std::vector<TypeID> field_types;
         absl::flat_hash_map<uint32_t, uint32_t> offset_to_field;
         std::vector<uint32_t> component_array_offsets;
         ObjectType object_type = ObjectType::invalid; // invalid = unrestricted
@@ -110,7 +161,7 @@ private:
     uint8_t* get_or_alloc_entry(Pool& pool, uint32_t object_id);
 
     void free_entry(Runtime& rt, Pool& pool, uint32_t object_id, PropsetHeader* hdr, uint8_t* data);
-    void mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool is_heap_field = false);
+    void mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool is_heap_field = false) noexcept;
     void update_entry_heap_liveness(Runtime& rt, Pool& pool, PropsetHeader* hdr, uint8_t* data);
     void bind_heap_owner(Pool& pool, uint32_t object_id, uint32_t field_index, HeapPtr ptr);
     void unbind_heap_owner(HeapPtr ptr);

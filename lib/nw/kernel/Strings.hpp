@@ -9,11 +9,63 @@
 
 #include <absl/container/node_hash_set.h>
 
+#include <array>
 #include <filesystem>
 #include <limits>
+#include <span>
 #include <string_view>
 
+namespace nw {
+class PreparedObjectFields;
+}
+
 namespace nw::kernel {
+
+inline constexpr size_t text_ref_batch_limit = 128;
+inline constexpr size_t text_ref_batch_bytes_limit = 1024 * 1024;
+inline constexpr size_t text_ref_authoring_count_limit = 100'000;
+inline constexpr size_t text_ref_authoring_bytes_limit = 64 * 1024 * 1024;
+
+struct TextRefReplacement {
+    TextRef source;
+    LocString authored;
+};
+
+struct Strings;
+
+// Owns complete replacement entries, preserving source runtime overrides. The
+// exclusive prepare/publish interval cannot cross an event-loop turn or permit
+// Strings mutations, service replacement or an independent preparation. Atomic
+// replacement into the same output is allowed. Discard never accesses borrows.
+class PreparedTextRefs {
+public:
+    PreparedTextRefs() = default;
+    PreparedTextRefs(const PreparedTextRefs&) = delete;
+    PreparedTextRefs& operator=(const PreparedTextRefs&) = delete;
+    PreparedTextRefs(PreparedTextRefs&& other) noexcept;
+    PreparedTextRefs& operator=(PreparedTextRefs&& other) noexcept;
+
+    bool ready() const noexcept { return ready_; }
+    std::span<const TextRef> references() const noexcept { return {references_.data(), count_}; }
+
+private:
+    friend struct Strings;
+    struct TextEntry {
+        LocString text;
+        LocString overrides;
+    };
+
+    const Strings* strings_ = nullptr;
+    uint64_t generation_ = 0;
+    size_t original_size_ = 0;
+    size_t original_authoring_count_ = 0;
+    size_t original_authoring_bytes_ = 0;
+    size_t bytes_ = 0;
+    size_t count_ = 0;
+    bool ready_ = false;
+    std::array<TextRef, text_ref_batch_limit> references_{};
+    Vector<TextEntry> entries_;
+};
 
 struct Strings : public Service {
     const static std::type_index type_index;
@@ -34,6 +86,12 @@ struct Strings : public Service {
     /// Gets string by TextRef using a specific language.
     String get(TextRef ref, LanguageID language, bool feminine = false) const;
 
+    // Authored inspection display: requested inline language, TLK, then first
+    // nonempty authored entry. Ignores runtime overrides; invalid language/ref
+    // or empty authored input yields empty. Existing gameplay get() is unchanged.
+    String get_authored(const LocString& text, LanguageID language) const;
+    String get_authored(TextRef ref, LanguageID language) const;
+
     /// Gets string by Tlk strref
     String get(uint32_t strref, bool feminine = false) const;
 
@@ -42,6 +100,18 @@ struct Strings : public Service {
 
     /// Creates a text ref from legacy localized string data.
     TextRef make_text_ref(const LocString& locstring);
+
+    // Proposed references remain unresolved until publication. Failure preserves
+    // output, logical entries and quota; catalogue capacity may grow. Source zero
+    // has no overrides; a nonzero source must resolve in this service.
+    bool prepare_text_refs(std::span<const TextRefReplacement> replacements,
+        PreparedTextRefs& prepared, std::string& error);
+    bool publish_text_refs(PreparedTextRefs&& prepared) noexcept;
+
+    // Only successful publications through the prepared path are charged. Legacy
+    // loading/setters are excluded; these are not global text-memory statistics.
+    size_t authoring_text_ref_count() const noexcept { return authoring_text_ref_count_; }
+    size_t authoring_text_bytes() const noexcept { return authoring_text_bytes_; }
 
     /// Clones a text ref so runtime mutation does not affect shared authored text.
     TextRef clone_text_ref(TextRef ref);
@@ -54,6 +124,10 @@ struct Strings : public Service {
 
     /// Clears a runtime text override on a text ref.
     void clear_text_override(TextRef ref, LanguageID language, bool feminine = false);
+
+    // Read-only authored data, without runtime overrides. Borrow expires on any
+    // Strings mutation or service replacement. Invalid references return null.
+    const LocString* authored_text(TextRef ref) const;
 
     /// Converts text ref authored data to a legacy LocString.
     LocString to_locstring(TextRef ref, bool include_overrides = false) const;
@@ -75,7 +149,7 @@ struct Strings : public Service {
     InternedString intern(uint32_t strref);
 
     /// Loads a modules custom Tlk and feminine version if available
-    void load_custom_tlk(const std::filesystem::path& path);
+    bool load_custom_tlk(const std::filesystem::path& path);
 
     /// Loads a dialog Tlk and feminine version if available
     void load_dialog_tlk(const std::filesystem::path& path);
@@ -98,10 +172,11 @@ struct Strings : public Service {
     void unload_custom_tlk();
 
 private:
-    struct TextEntry {
-        LocString text;
-        LocString overrides;
-    };
+    friend class nw::PreparedObjectFields;
+    using TextEntry = PreparedTextRefs::TextEntry;
+
+    bool can_publish_text_refs(const PreparedTextRefs& prepared) const noexcept;
+    void publish_text_refs_unchecked(PreparedTextRefs&& prepared) noexcept;
 
     TextEntry* get_text_entry(TextRef ref);
     const TextEntry* get_text_entry(TextRef ref) const;
@@ -112,6 +187,8 @@ private:
     Tlk customf_;
 
     Vector<TextEntry> text_entries_;
+    size_t authoring_text_ref_count_ = 0;
+    size_t authoring_text_bytes_ = 0;
 
     // Node hash set for pointer stability
     absl::node_hash_set<String> interned_;

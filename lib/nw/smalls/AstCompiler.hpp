@@ -194,6 +194,8 @@ struct AstCompiler : public BaseVisitor {
     bool is_value_type(TypeID tid) const;
     void emit_stack_field_get(uint8_t dest, uint8_t base_reg, uint32_t offset, TypeID type_id);
     void emit_stack_field_set(uint8_t base_reg, uint32_t offset, TypeID type_id, uint8_t val_reg);
+    void emit_array_set(uint8_t array_reg, uint8_t index_reg, uint8_t value_reg,
+        TypeID element_type, TypeID value_type);
     std::pair<bool, int32_t> try_eval_const_int(Expression* expr) const;
     uint8_t emit_fixed_array_element_offset(uint8_t idx_reg, uint32_t base_offset, uint32_t elem_size);
     Opcode field_offset_get_opcode(TypeID elem_type_id) const;

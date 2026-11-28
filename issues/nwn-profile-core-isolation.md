@@ -43,10 +43,9 @@ or terrain systems. This determines the migration boundary.
   notifications.
 - `nav/NavGeometry.cpp`: door obstacle state is read from the named
   `nwn1.propsets.DoorState` schema.
-- `server/workspace_views.cpp`: display capture interprets NWN propsets and
-  invokes NWN ground-rotation and toolset projection helpers.
-- `server/view_data.hpp`: shared view rows include a profile-namespaced sound
-  projection type.
+- Server display capture and shared sound rows were migrated on 2026-10-29;
+  see the milestone 4 evidence below. Legacy preview consumers still invoke
+  profile helpers and remain part of the wider dependency inventory.
 - `smalls/native/core_creature.cpp`: the core ABI calls NWN body-part assembly.
 - `kernel/Rules.hpp`: native fact tables coexist with profile-shaped catalogs
   and rule-domain limits; classify by actual consumers before moving them.
@@ -202,6 +201,33 @@ dependency here rather than silently broadening the migration.
 - [ ] Remaining design questions are recorded as local issues or explicit open
       questions here before implementation proceeds past their boundary.
 
-This is a plan, not implementation evidence. Baseline and final verification
-must identify the exact source revision, build configuration, tests, and any
-unverified integration paths.
+The milestones above remain the migration plan; the following evidence covers
+only the completed boundary. Full build/link isolation is still unverified.
+
+## Milestone 4 evidence — 2026-10-29
+
+Implemented on `server`, based on `b6627c612`. The consolidated
+[server plan](server-client-evidence/history/013-selected-profile-display-producers-2026-10-29.md#legacy-selected-profile-display-producers--2026-10-29)
+records the contracts, cost, measurements and evidence artifacts.
+
+- `server/workspace_views.cpp` now prepares item pose, marker, sound and requested
+  creature-name batches through validated selected-profile hooks. It interprets
+  no NWN propsets or modules. Shared sound/marker layouts are core consumer facts;
+  NWN producers live in `smalls/scripts/nwn1/display.smalls` and its data spec.
+- Runtime validates result count/type/ranges and stages owned output before
+  publication. Presence lookup is a bounded batch operation that never creates
+  propsets. Requested authored text is bounded before copying. Existing wire
+  version and successful fixture values remain unchanged.
+- An alternate profile imports only core modules, loads no NWN resource
+  containers and supplies distinct values for all four producers. Tests cover
+  lifetime past service shutdown, restart, missing/malformed hooks, invalid
+  results/identities, bounds and missing propsets. A lexical boundary check
+  guards the migrated sources; it supplements these semantic checks.
+- Linux Release client/server builds pass at `-j2`; 159 test executions pass
+  across native, protocol, browser, transport and real CAF suites, plus the
+  boundary guard. Two default-run optional corpus checks are skipped; the view
+  corpus check passes separately against The Awakening's installed dependencies.
+
+Remaining: native lifecycle, actions/navigation, compatibility extraction,
+legacy preview callers, semantic catalog audit and separate build targets.
+No full engine isolation, GPU/graphical parity or Windows runtime claim is made.

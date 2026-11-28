@@ -88,87 +88,6 @@ void destroy(StoreInventory& inventory)
     inventory.weapons.destroy();
 }
 
-bool read_i32(const nlohmann::json& archive, const char* key, int32_t& out)
-{
-    auto it = archive.find(key);
-    if (it == archive.end() || !it->is_number_integer()) { return false; }
-
-    const auto value = it->get<int64_t>();
-    if (value < std::numeric_limits<int32_t>::min()
-        || value > std::numeric_limits<int32_t>::max()) {
-        return false;
-    }
-
-    out = static_cast<int32_t>(value);
-    return true;
-}
-
-bool read_u32(const nlohmann::json& archive, const char* key, uint32_t& out)
-{
-    auto it = archive.find(key);
-    if (it == archive.end() || !it->is_number_integer()) { return false; }
-
-    const auto value = it->get<int64_t>();
-    if (value < 0 || value > std::numeric_limits<uint32_t>::max()) { return false; }
-
-    out = static_cast<uint32_t>(value);
-    return true;
-}
-
-bool is_valid_ability_loadout_entry(const ObjectAbilityLoadoutEntry& entry) noexcept
-{
-    return entry.source >= 0
-        && entry.tier >= 0
-        && entry.slot >= -1
-        && entry.ability >= -1
-        && entry.modifier >= 0;
-}
-
-bool same_unslotted_ability(const ObjectAbilityLoadoutEntry& lhs,
-    const ObjectAbilityLoadoutEntry& rhs) noexcept
-{
-    return lhs.slot == -1
-        && rhs.slot == -1
-        && lhs.source == rhs.source
-        && lhs.tier == rhs.tier
-        && lhs.ability == rhs.ability;
-}
-
-bool same_slotted_ability_slot(const ObjectAbilityLoadoutEntry& lhs,
-    const ObjectAbilityLoadoutEntry& rhs) noexcept
-{
-    return lhs.slot >= 0
-        && rhs.slot >= 0
-        && lhs.source == rhs.source
-        && lhs.tier == rhs.tier
-        && lhs.slot == rhs.slot;
-}
-
-bool duplicates_existing_ability_entry(const Vector<ObjectAbilityLoadoutEntry>& entries,
-    const ObjectAbilityLoadoutEntry& entry) noexcept
-{
-    for (const ObjectAbilityLoadoutEntry& existing : entries) {
-        if (same_unslotted_ability(existing, entry)
-            || same_slotted_ability_slot(existing, entry)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void sort_ability_loadout(ObjectAbilityLoadoutState& row)
-{
-    std::sort(row.entries.begin(), row.entries.end(),
-        [](const ObjectAbilityLoadoutEntry& lhs, const ObjectAbilityLoadoutEntry& rhs) {
-            if (lhs.source != rhs.source) { return lhs.source < rhs.source; }
-            if (lhs.tier != rhs.tier) { return lhs.tier < rhs.tier; }
-            if (lhs.slot != rhs.slot) { return lhs.slot < rhs.slot; }
-            if (lhs.ability != rhs.ability) { return lhs.ability < rhs.ability; }
-            if (lhs.modifier != rhs.modifier) { return lhs.modifier < rhs.modifier; }
-            return lhs.flags < rhs.flags;
-        });
-}
-
 } // namespace
 
 bool object_visual_model_flags_valid(uint32_t flags) noexcept
@@ -341,6 +260,12 @@ bool ObjectComponentSystem::set_area(ObjectHandle obj, ObjectID area)
 
     row->area = area;
     return true;
+}
+
+void ObjectComponentSystem::reserve_locals(size_t count)
+{
+    local_data_.reserve(local_data_.size() + count);
+    local_data_index_.reserve(local_data_index_.size() + count);
 }
 
 LocalData* ObjectComponentSystem::get_or_create_locals(ObjectHandle obj)
@@ -552,17 +477,8 @@ bool ObjectComponentSystem::set_spawn_points(ObjectHandle obj, std::span<const O
     }
 
     ObjectGeometryState* row = find_geometry(obj);
-    if (spawn_points.empty()) {
-        if (!row) {
-            return true;
-        }
-        row->spawn_points.clear();
-        if (!has_geometry_payload(*row)) {
-            remove_geometry(obj);
-        }
-        return true;
-    }
-
+    // An explicit empty array remains an assignable destination, including after
+    // deleting its last point. Component removal is a separate operation.
     if (!row) {
         row = get_or_create_geometry(obj);
     }
@@ -1264,78 +1180,10 @@ const StoreInventory* ObjectComponentSystem::find_store_inventory(const ObjectBa
     return it != store_inventory_ptr_index_.end() ? &store_inventory_[it->second]->inventory : nullptr;
 }
 
-ObjectAbilityLoadoutState* ObjectComponentSystem::get_or_create_ability_loadout(ObjectHandle obj)
-{
-    if (auto* existing = find_ability_loadout(obj)) {
-        return existing;
-    }
-
-    if (!kernel::objects().get_object_base(obj)) {
-        return nullptr;
-    }
-
-    const uint64_t key = obj.to_ull();
-    auto index = ability_loadout_index_.emplace(key, ability_loadouts_.size()).first;
-    ability_loadouts_.push_back(ObjectAbilityLoadoutState{.owner = obj});
-    return &ability_loadouts_[index->second];
-}
-
-ObjectAbilityLoadoutState* ObjectComponentSystem::find_ability_loadout(ObjectHandle obj) noexcept
-{
-    auto it = ability_loadout_index_.find(obj.to_ull());
-    return it != ability_loadout_index_.end() ? &ability_loadouts_[it->second] : nullptr;
-}
-
-const ObjectAbilityLoadoutState* ObjectComponentSystem::find_ability_loadout(ObjectHandle obj) const noexcept
-{
-    auto it = ability_loadout_index_.find(obj.to_ull());
-    return it != ability_loadout_index_.end() ? &ability_loadouts_[it->second] : nullptr;
-}
-
-bool ObjectComponentSystem::from_json_ability_loadout(ObjectHandle obj, const nlohmann::json& archive)
-{
-    if (!archive.is_array()) { return false; }
-
-    Vector<ObjectAbilityLoadoutEntry> parsed;
-    parsed.reserve(archive.size());
-    for (const auto& entry_json : archive) {
-        if (!entry_json.is_object()) { return false; }
-
-        ObjectAbilityLoadoutEntry entry;
-        if (!read_i32(entry_json, "source", entry.source)
-            || !read_i32(entry_json, "tier", entry.tier)
-            || !read_i32(entry_json, "slot", entry.slot)
-            || !read_i32(entry_json, "ability", entry.ability)
-            || !read_i32(entry_json, "modifier", entry.modifier)
-            || !read_u32(entry_json, "flags", entry.flags)
-            || !is_valid_ability_loadout_entry(entry)
-            || duplicates_existing_ability_entry(parsed, entry)) {
-            return false;
-        }
-
-        parsed.push_back(entry);
-    }
-
-    if (parsed.empty()) {
-        remove_ability_loadout(obj);
-        return true;
-    }
-
-    ObjectAbilityLoadoutState* row = get_or_create_ability_loadout(obj);
-    if (!row) { return false; }
-
-    row->entries = std::move(parsed);
-    sort_ability_loadout(*row);
-    return true;
-}
-
-nlohmann::json ObjectComponentSystem::ability_loadout_to_json(ObjectHandle obj) const
+nlohmann::json serialize_ability_rows(std::span<const ObjectAbilityLoadoutEntry> rows)
 {
     nlohmann::json result = nlohmann::json::array();
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return result; }
-
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
+    for (const auto& entry : rows) {
         result.push_back({
             {"source", entry.source},
             {"tier", entry.tier},
@@ -1346,293 +1194,6 @@ nlohmann::json ObjectComponentSystem::ability_loadout_to_json(ObjectHandle obj) 
         });
     }
 
-    return result;
-}
-
-bool ObjectComponentSystem::add_unslotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability)
-{
-    ObjectAbilityLoadoutEntry entry{
-        .source = source,
-        .tier = tier,
-        .slot = -1,
-        .ability = ability,
-    };
-    if (!is_valid_ability_loadout_entry(entry) || ability < 0) { return false; }
-
-    ObjectAbilityLoadoutState* row = get_or_create_ability_loadout(obj);
-    if (!row || duplicates_existing_ability_entry(row->entries, entry)) { return false; }
-
-    row->entries.push_back(entry);
-    sort_ability_loadout(*row);
-    return true;
-}
-
-void ObjectComponentSystem::remove_unslotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability)
-{
-    ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return; }
-
-    auto it = std::remove_if(row->entries.begin(), row->entries.end(),
-        [source, tier, ability](const ObjectAbilityLoadoutEntry& entry) {
-            return entry.slot == -1
-                && entry.source == source
-                && entry.tier == tier
-                && entry.ability == ability;
-        });
-    row->entries.erase(it, row->entries.end());
-
-    if (row->entries.empty()) {
-        remove_ability_loadout(obj);
-    }
-}
-
-bool ObjectComponentSystem::has_unslotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return false; }
-
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot == -1
-            && entry.source == source
-            && entry.tier == tier
-            && entry.ability == ability) {
-            return true;
-        }
-    }
-    return false;
-}
-
-size_t ObjectComponentSystem::unslotted_ability_count(ObjectHandle obj, int32_t source, int32_t tier) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return 0; }
-
-    size_t result = 0;
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot == -1
-            && entry.source == source
-            && (tier < 0 || entry.tier == tier)) {
-            ++result;
-        }
-    }
-    return result;
-}
-
-bool ObjectComponentSystem::set_slotted_ability_count(ObjectHandle obj, int32_t source, int32_t tier, size_t count)
-{
-    if (source < 0 || tier < 0 || count > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-        return false;
-    }
-
-    ObjectAbilityLoadoutState* row = get_or_create_ability_loadout(obj);
-    if (!row) { return false; }
-
-    auto it = std::remove_if(row->entries.begin(), row->entries.end(),
-        [source, tier, count](const ObjectAbilityLoadoutEntry& entry) {
-            return entry.slot >= 0
-                && entry.source == source
-                && entry.tier == tier
-                && static_cast<size_t>(entry.slot) >= count;
-        });
-    row->entries.erase(it, row->entries.end());
-
-    for (size_t slot = 0; slot < count; ++slot) {
-        bool found = false;
-        for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-            if (entry.slot == static_cast<int32_t>(slot)
-                && entry.source == source
-                && entry.tier == tier) {
-                found = true;
-                break;
-            }
-        }
-
-        if (!found) {
-            row->entries.push_back(ObjectAbilityLoadoutEntry{
-                .source = source,
-                .tier = tier,
-                .slot = static_cast<int32_t>(slot),
-            });
-        }
-    }
-
-    sort_ability_loadout(*row);
-    if (row->entries.empty()) {
-        remove_ability_loadout(obj);
-    }
-    return true;
-}
-
-int ObjectComponentSystem::available_ability_slots(ObjectHandle obj, int32_t source, int32_t tier) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return 0; }
-
-    int result = 0;
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot >= 0
-            && entry.source == source
-            && entry.tier == tier
-            && entry.ability < 0) {
-            ++result;
-        }
-    }
-    return result;
-}
-
-int ObjectComponentSystem::first_empty_ability_slot(ObjectHandle obj, int32_t source, int32_t tier) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return -1; }
-
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot >= 0
-            && entry.source == source
-            && entry.tier == tier
-            && entry.ability < 0) {
-            return entry.slot;
-        }
-    }
-    return -1;
-}
-
-bool ObjectComponentSystem::set_slotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t slot,
-    int32_t ability, int32_t modifier, uint32_t flags)
-{
-    if (source < 0 || tier < 0 || slot < 0 || ability < 0 || modifier < 0) { return false; }
-
-    ObjectAbilityLoadoutState* row = get_or_create_ability_loadout(obj);
-    if (!row) { return false; }
-
-    for (ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot == slot
-            && entry.source == source
-            && entry.tier == tier) {
-            entry.ability = ability;
-            entry.modifier = modifier;
-            entry.flags = flags;
-            sort_ability_loadout(*row);
-            return true;
-        }
-    }
-
-    row->entries.push_back(ObjectAbilityLoadoutEntry{
-        .source = source,
-        .tier = tier,
-        .slot = slot,
-        .ability = ability,
-        .modifier = modifier,
-        .flags = flags,
-    });
-    sort_ability_loadout(*row);
-    return true;
-}
-
-bool ObjectComponentSystem::add_slotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability,
-    int32_t modifier, uint32_t flags)
-{
-    if (source < 0 || tier < 0 || ability < 0 || modifier < 0) { return false; }
-
-    const int slot = first_empty_ability_slot(obj, source, tier);
-    if (slot < 0) { return false; }
-
-    ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return false; }
-
-    for (ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot == slot
-            && entry.source == source
-            && entry.tier == tier) {
-            entry.ability = ability;
-            entry.modifier = modifier;
-            entry.flags = flags;
-            sort_ability_loadout(*row);
-            return true;
-        }
-    }
-    return false;
-}
-
-void ObjectComponentSystem::clear_slotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t slot)
-{
-    ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return; }
-
-    for (ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot == slot
-            && entry.source == source
-            && entry.tier == tier) {
-            entry.ability = -1;
-            entry.modifier = 0;
-            entry.flags = 0;
-            return;
-        }
-    }
-}
-
-void ObjectComponentSystem::clear_slotted_ability_from_tier(ObjectHandle obj, int32_t source, int32_t min_tier, int32_t ability)
-{
-    ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return; }
-
-    for (ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot >= 0
-            && entry.source == source
-            && entry.tier >= min_tier
-            && entry.ability == ability) {
-            entry.ability = -1;
-            entry.modifier = 0;
-            entry.flags = 0;
-        }
-    }
-}
-
-int ObjectComponentSystem::find_slotted_ability_slot(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability,
-    int32_t modifier) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return -1; }
-
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot >= 0
-            && entry.source == source
-            && entry.tier == tier
-            && entry.ability == ability
-            && (modifier < 0 || entry.modifier == modifier)) {
-            return entry.slot;
-        }
-    }
-    return -1;
-}
-
-int ObjectComponentSystem::count_slotted_ability(ObjectHandle obj, int32_t source, int32_t ability, int32_t modifier) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return 0; }
-
-    int result = 0;
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot >= 0
-            && entry.source == source
-            && entry.ability == ability
-            && (modifier < 0 || entry.modifier == modifier)) {
-            ++result;
-        }
-    }
-    return result;
-}
-
-size_t ObjectComponentSystem::slotted_ability_count(ObjectHandle obj, int32_t source) const
-{
-    const ObjectAbilityLoadoutState* row = find_ability_loadout(obj);
-    if (!row) { return 0; }
-
-    size_t result = 0;
-    for (const ObjectAbilityLoadoutEntry& entry : row->entries) {
-        if (entry.slot >= 0 && entry.source == source) {
-            ++result;
-        }
-    }
     return result;
 }
 
@@ -1732,8 +1293,6 @@ void ObjectComponentSystem::remove(ObjectHandle obj) noexcept
     remove_locals(obj);
     remove_geometry(obj);
     remove_visual(obj);
-    remove_ability_loadout(obj);
-
     switch (obj.type) {
     case ObjectType::creature:
     case ObjectType::player:
@@ -2149,31 +1708,6 @@ void ObjectComponentSystem::remove_store_inventory(ObjectBase& obj) noexcept
     destroy(removed->inventory);
 }
 
-void ObjectComponentSystem::remove_ability_loadout(ObjectHandle obj) noexcept
-{
-    if (ability_loadout_index_.empty()) {
-        return;
-    }
-    auto it = ability_loadout_index_.find(obj.to_ull());
-    if (it == ability_loadout_index_.end()) {
-        return;
-    }
-
-    const size_t index = it->second;
-    const size_t last = ability_loadouts_.size() - 1;
-    ability_loadout_index_.erase(it);
-
-    if (index != last) {
-        ability_loadouts_[index] = std::move(ability_loadouts_[last]);
-        auto moved = ability_loadout_index_.find(ability_loadouts_[index].owner.to_ull());
-        if (moved != ability_loadout_index_.end()) {
-            moved->second = index;
-        }
-    }
-
-    ability_loadouts_.pop_back();
-}
-
 void ObjectComponentSystem::clear() noexcept
 {
     spatial_index_.clear();
@@ -2200,8 +1734,6 @@ void ObjectComponentSystem::clear() noexcept
     store_inventory_handle_index_.clear();
     store_inventory_ptr_index_.clear();
     store_inventory_.clear();
-    ability_loadout_index_.clear();
-    ability_loadouts_.clear();
 }
 
 nlohmann::json ObjectComponentSystem::stats() const
@@ -2218,7 +1750,6 @@ nlohmann::json ObjectComponentSystem::stats() const
         {"item_icon", item_icons_.size()},
         {"inventory", inventory_.size()},
         {"store_inventory", store_inventory_.size()},
-        {"ability_loadout", ability_loadouts_.size()},
     };
 }
 

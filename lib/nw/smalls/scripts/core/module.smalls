@@ -1,7 +1,10 @@
-from core.types import { ResRef };
+from core.types import { ResRef, AuthoredText };
 
 [[native]] fn get_name(obj: Module): string;
 [[native]] fn get_description(obj: Module): string;
+[[native]] fn get_authored_description(obj: Module, language: int): string;
+// Same authored-value contract as core.types.read_authored_texts; owners must be live Modules.
+[[native]] fn read_authored_descriptions(objects: array!(Module), languages: array!(int), feminine: array!(bool)): array!(AuthoredText);
 [[native]] fn get_minimum_game_version(obj: Module): string;
 [[native]] fn get_custom_tlk(obj: Module): string;
 [[native]] fn get_area_count(obj: Module): int;

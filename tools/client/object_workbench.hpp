@@ -38,6 +38,8 @@ struct ObjectWorkbenchTarget {
     bool matches_active_tab = false;
     bool area_tab = false;
     bool details_ready = false;
+    bool external = false;
+    bool preview_tab = false;
 };
 
 [[nodiscard]] ObjectWorkbenchSurface default_object_workbench_surface();

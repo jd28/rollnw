@@ -11,6 +11,8 @@
 #include <nlohmann/json.hpp>
 
 #include <fstream>
+#include <utility>
+#include <vector>
 
 using namespace std::literals;
 
@@ -81,6 +83,77 @@ TEST(Palette, JsonConversion)
     auto j3 = pal3.to_json();
     std::ofstream f2{"tmp/creaturepalstd.itp.json", std::ios::binary};
     f2 << std::setw(4) << j3;
+}
+
+TEST(Palette, CustomJsonPreservesBlueprintMetadata)
+{
+    const nw::Gff source{"test_data/user/scratch/creaturepalcus.itp"};
+    ASSERT_TRUE(source.valid());
+    const nw::Palette original{source};
+    ASSERT_TRUE(original.valid());
+    EXPECT_EQ(original.resource_type, nw::ResourceType::invalid);
+    nw::Palette restored;
+    restored.from_json(original.to_json());
+    ASSERT_TRUE(restored.valid());
+    ASSERT_EQ(restored.children.size(), original.children.size());
+    std::vector<std::pair<const nw::PaletteTreeNode*, const nw::PaletteTreeNode*>> nodes;
+    for (size_t i = 0; i < original.children.size(); ++i) {
+        nodes.emplace_back(original.children[i], restored.children[i]);
+    }
+    size_t metadata_nodes = 0;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const auto [expected, actual] = nodes[i];
+        EXPECT_EQ(actual->type, expected->type);
+        EXPECT_EQ(actual->resref, expected->resref);
+        EXPECT_FLOAT_EQ(actual->cr, expected->cr);
+        EXPECT_EQ(actual->faction, expected->faction);
+        metadata_nodes += expected->cr == 14.0f && expected->faction == "Hostile";
+        ASSERT_EQ(actual->children.size(), expected->children.size());
+        for (size_t child = 0; child < expected->children.size(); ++child) {
+            nodes.emplace_back(expected->children[child], actual->children[child]);
+        }
+    }
+    EXPECT_GT(metadata_nodes, 0);
+}
+
+TEST(Palette, JsonBlueprintMetadataDefaults)
+{
+    for (const bool declared_type : {false, true}) {
+        for (const bool explicit_defaults : {false, true}) {
+            nlohmann::json node{{"name", "Blueprint"}, {"strref", 0}, {"resref", "blueprint"}};
+            if (explicit_defaults) {
+                node["cr"] = 0.0f;
+                node["faction"] = "";
+            }
+            nlohmann::json archive{{"root", nlohmann::json::array({node})}};
+            if (declared_type) {
+                archive["resource_type"] = "utc";
+                archive["next_available_id"] = 0;
+            }
+            nw::Palette palette;
+            palette.from_json(archive);
+            ASSERT_TRUE(palette.valid());
+            ASSERT_EQ(palette.children.size(), 1);
+            EXPECT_FLOAT_EQ(palette.children[0]->cr, 0.0f);
+            EXPECT_TRUE(palette.children[0]->faction.empty());
+            if (declared_type) {
+                const auto output = palette.to_json();
+                EXPECT_EQ(output["root"][0]["cr"], 0.0f);
+                EXPECT_EQ(output["root"][0]["faction"], "");
+            }
+        }
+    }
+}
+
+TEST(Palette, JsonRejectsMalformedBlueprintMetadata)
+{
+    for (const auto& field : {"cr", "faction"}) {
+        nlohmann::json node{{"name", "Blueprint"}, {"strref", 0}, {"resref", "blueprint"}};
+        node[field] = nlohmann::json::array();
+        nw::Palette palette;
+        palette.from_json(nlohmann::json{{"root", nlohmann::json::array({node})}});
+        EXPECT_FALSE(palette.valid()) << field;
+    }
 }
 
 TEST(Palette, GffRoundTrip)

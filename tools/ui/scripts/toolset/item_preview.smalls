@@ -20,42 +20,20 @@ fn configure_mannequin(target: Creature, source: Creature, gender: int): int {
     if (target == O.invalid || target == source || gender < -1 || gender > 1) {
         return -1;
     }
+    var bodies = CreatureVisual.item_preview_bodies({source}, {gender});
+    var body = bodies[0];
     var appearance = get_propset!(CreatureAppearance)(target);
     var stats = get_propset!(CreatureStats)(target);
-    var use_source = source != O.invalid;
-    if (use_source) {
-        use_source = CreatureVisual.resolve_creature_model(Body.get_appearance(source)).humanoid;
-    }
-    // NWN's human appearance row; model resolution stays in the profile.
-    appearance.appearance = 6;
-    appearance.phenotype = 0;
-    appearance.tail = 0;
-    appearance.wings = 0;
-    stats.gender = 0;
+    appearance.appearance = body.appearance;
+    appearance.phenotype = body.phenotype;
+    appearance.tail = body.tail;
+    appearance.wings = body.wings;
+    stats.gender = body.gender;
     for (var color = 0; color < Body.color_count; color += 1) {
-        Body.set_color(target, color, 0);
+        Body.set_color(target, color, body.colors[color]);
     }
     for (var part = 0; part < Body.body_part_count; part += 1) {
-        var value = 1;
-        if (part == Body.body_part_belt || part == Body.body_part_shoulder_left
-            || part == Body.body_part_shoulder_right || part == Body.body_part_robe) {
-            value = 0;
-        }
-        if (use_source) { value = Body.get_body_part(source, part); }
-        Body.set_body_part(target, part, value);
+        Body.set_body_part(target, part, body.parts[part]);
     }
-    if (use_source) {
-        var original = get_propset!(CreatureAppearance)(source);
-        appearance.appearance = original.appearance;
-        appearance.phenotype = original.phenotype;
-        appearance.tail = original.tail;
-        appearance.wings = original.wings;
-        for (var color = 0; color < Body.color_count; color += 1) {
-            Body.set_color(target, color, Body.get_color(source, color));
-        }
-        stats.gender = Body.get_gender(source);
-    }
-    if (gender >= 0) { stats.gender = gender; }
-    if (stats.gender != 0 && stats.gender != 1) { stats.gender = 0; }
-    return stats.gender;
+    return body.gender;
 }

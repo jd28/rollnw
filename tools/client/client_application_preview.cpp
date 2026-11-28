@@ -77,6 +77,10 @@ bool prepare_play_preview(ClientRenderer& renderer,
         state.shell.set_output_panel_visible(true);
         refresh_bottom_dock_view(doc, state);
     };
+    if (state.backend.read_only()) {
+        warn("Play preview is unavailable in a read-only server workspace");
+        return false;
+    }
     // Startup needs the active document, not a laid-out viewport rectangle.
     // The DOM may have just been rebuilt; geometry is only needed on placement.
     const auto* tab = state.workspace.active_tab();

@@ -5,6 +5,7 @@
 #include <nw/kernel/Kernel.hpp>
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 #include <vector>
 
@@ -16,8 +17,13 @@ TEST(ClientSoundCatalog, BuildsAndFiltersActiveAmbientSoundRows)
         "test_data/user/modules/DockerDemo.mod");
     ASSERT_TRUE(module);
 
+    const std::array additional{
+        nw::Resource{std::string_view{"server_only_audio"}, nw::ResourceType::wav},
+        nw::Resource{std::string_view{"server_only_audio"}, nw::ResourceType::bmu},
+        nw::Resource{std::string_view{"server_only_music"}, nw::ResourceType::bmu},
+        nw::Resource{std::string_view{"not_audio"}, nw::ResourceType::utc}};
     nw::toolset::SoundCatalog catalog;
-    ASSERT_TRUE(nw::toolset::build_sound_catalog(catalog))
+    ASSERT_TRUE(nw::toolset::build_sound_catalog(catalog, additional))
         << catalog.diagnostic;
     ASSERT_EQ(catalog.status, nw::toolset::SoundCatalogStatus::ready);
     EXPECT_GT(catalog.table_row_count, 0u);
@@ -41,6 +47,11 @@ TEST(ClientSoundCatalog, BuildsAndFiltersActiveAmbientSoundRows)
     ASSERT_EQ(matches.size(), 1u);
     ASSERT_LT(matches.front(), catalog.rows.size());
     EXPECT_EQ(catalog.rows[matches.front()].resource.view(), target);
+
+    nw::toolset::filter_sound_catalog(catalog, "server_only", matches);
+    ASSERT_EQ(matches.size(), 2u); // Dedup by reference across WAV/BMU.
+    nw::toolset::filter_sound_catalog(catalog, "not_audio", matches);
+    EXPECT_TRUE(matches.empty());
 
     nw::toolset::filter_sound_catalog(catalog, {}, matches);
     EXPECT_EQ(matches.size(), catalog.rows.size());

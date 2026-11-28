@@ -1,6 +1,7 @@
 #include "item_preview.hpp"
 
 #include "client_edit_trace.hpp"
+#include "smalls_creature_inventory.hpp"
 
 #include <RmlUi/Core.h>
 #include <nw/kernel/Kernel.hpp>
@@ -14,6 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 
 namespace nw::toolset {
@@ -72,7 +74,7 @@ bool refresh_item_preview(ItemPreviewState& state, ObjectHandle item,
     if (source.type != ObjectType::creature || !objects.valid(source)) { source = ObjectHandle{}; }
     const auto resources = kernel::resman().generation();
     const auto services = kernel::services().generation();
-    const bool changed_item = state.item != item || state.service_generation != services;
+    const bool changed_item = state.external || state.item != item || state.service_generation != services;
     if (!changed_item && state.source == source && state.mutation_epoch == mutation_epoch
         && state.resource_generation == resources && !state.dirty) { return false; }
     const ScopedClientEditPhase trace{ClientEditPhase::item_preview};
@@ -92,6 +94,8 @@ bool refresh_item_preview(ItemPreviewState& state, ObjectHandle item,
     state.icon.clear();
     state.diagnostic.clear();
     state.armor = false;
+    state.external = false;
+    state.inventory_publication = 0;
 
     auto& runtime = kernel::runtime();
     const auto item_value = typed_object(runtime, item, ObjectType::item);
@@ -156,10 +160,77 @@ bool refresh_item_preview(ItemPreviewState& state, ObjectHandle item,
     return true;
 }
 
+bool refresh_received_item_preview(ItemPreviewState& state, ObjectHandle item, ObjectHandle owner,
+    std::string_view source, const ItemIconTextureCache& cache, uint64_t publication)
+{
+    const auto resources = kernel::resman().generation();
+    const auto services = kernel::services().generation();
+    if (state.external && state.item == item && state.source == owner
+        && state.inventory_publication == publication
+        && state.service_generation == services) {
+        if (cache.resource_generation == state.resource_generation || state.icon.empty()) { return false; }
+        // Child-page composition may advance the registry/cache generation
+        // while the retained parent still owns exactly the same icon pixels.
+        if (cache.resource_generation && cache.resource_generation <= resources
+            && std::ranges::find(cache.retained_sources, state.icon) != cache.retained_sources.end()
+            && find_generated_texture(cache.textures, state.icon)) {
+            state.resource_generation = cache.resource_generation;
+            return false;
+        }
+    }
+
+    if (state.service_generation && state.service_generation != services) {
+        (void)state.mannequin.release();
+    }
+    const auto revision = state.revision + 1;
+    // Icons may finish after the independent 3D preview. Preserve that scene,
+    // camera gesture and selected variant when only this icon publication changes.
+    if (!state.external || state.item != item || state.source != owner || state.service_generation != services) {
+        state = {};
+    }
+    state.external = true;
+    state.item = item;
+    state.source = owner;
+    state.inventory_publication = publication;
+    state.resource_generation = cache.resource_generation;
+    state.service_generation = services;
+    state.revision = revision;
+    state.dirty = false;
+    state.icon.clear();
+    state.diagnostic = "Inventory icon unavailable.";
+    if (!publication || item.type != ObjectType::item || !cache.resource_generation
+        || cache.resource_generation > resources) { return true; }
+
+    if (!source.empty() && find_generated_texture(cache.textures, source)) {
+        state.icon = source;
+        state.diagnostic.clear();
+    }
+    return true;
+}
+
+bool refresh_inventory_item_preview(ItemPreviewState& state, ObjectHandle item,
+    const InventoryViewSnapshot& inventory, const ItemIconTextureCache& cache,
+    uint64_t publication)
+{
+    std::string_view source;
+    if (inventory.read_only && inventory.status == InventoryViewStatus::ready) {
+        const auto equipped = std::ranges::find(inventory.equipment, item, &EquipmentRow::item);
+        if (equipped != inventory.equipment.end()) {
+            source = inventory.text_view(equipped->icon_source);
+        } else {
+            const auto stored = std::ranges::find(inventory.inventory, item, &InventoryRow::item);
+            if (stored != inventory.inventory.end()) { source = inventory.text_view(stored->icon_source); }
+        }
+    } else {
+        publication = 0;
+    }
+    return refresh_received_item_preview(state, item, inventory.object, source, cache, publication);
+}
+
 bool select_item_preview_gender(ItemPreviewState& state, ObjectHandle item, int32_t gender)
 {
     if (state.item != item || !state.armor || gender < 0 || gender > 1
-        || !kernel::objects().valid(item) || state.gender == gender) { return false; }
+        || (!state.external && !kernel::objects().valid(item)) || state.gender == gender) { return false; }
     state.gender = gender;
     state.dirty = true;
     return true;
@@ -170,7 +241,7 @@ void hydrate_item_preview(Rml::ElementDocument* document, const ItemPreviewState
     if (!document) { return; }
     if (auto* panel = document->GetElementById("item_preview")) {
         panel->SetClass("armor", state.armor);
-        panel->SetClass("preview_3d", state.preview_object().type != ObjectType::invalid);
+        panel->SetClass("preview_3d", state.has_3d_preview());
         Rml::ElementList buttons;
         panel->GetElementsByClassName(buttons, "item_preview_gender");
         for (auto* button : buttons) {
@@ -184,8 +255,8 @@ void hydrate_item_preview(Rml::ElementDocument* document, const ItemPreviewState
         icon->SetProperty("display", state.icon.empty() ? "none" : "block");
     }
     if (auto* status = document->GetElementById("item_preview_status")) {
-        // Diagnostics are fixed UI text, never resource-authored markup.
-        if (status->GetInnerRML() != state.diagnostic) { status->SetInnerRML(state.diagnostic); }
+        const auto text = Rml::StringUtilities::EncodeRml(state.diagnostic);
+        if (status->GetInnerRML() != text) { status->SetInnerRML(text); }
         status->SetClass("empty", state.diagnostic.empty());
     }
 }

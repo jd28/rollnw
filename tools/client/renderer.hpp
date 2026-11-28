@@ -29,6 +29,7 @@ class RenderInterface;
 }
 
 namespace nw::toolset {
+struct AreaTileGridSource;
 class ObjectDocument;
 enum class PreviewActorLocomotion : uint8_t;
 struct PreviewItemWorldView;
@@ -36,11 +37,17 @@ struct PreviewCameraState;
 struct PreviewDoorVisualState;
 struct PreviewNavigationDebugView;
 struct AreaTileCrosserEdge;
+struct BrowserSession;
+struct BrowserViews;
+struct BrowserAreaLoading;
+struct BrowserObjectLoading;
+struct BrowserAreaPresentation;
 }
 
 namespace nw::render::viewer {
 struct AreaTilePreviewRow;
 struct ViewerFrameStats;
+class ViewerSession;
 }
 
 class ClientRenderer {
@@ -63,6 +70,27 @@ public:
         nw::toolset::ObjectDocument& document,
         ClientViewportRect viewport,
         int32_t dt_ms);
+    // Explicit server consumer; caller owns lifecycle/diagnostic records. The
+    // native active-object accessors remain empty for this external scene.
+    [[nodiscard]] bool render_browser_area_viewport(nw::toolset::BrowserSession& session,
+        nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
+        nw::toolset::BrowserAreaPresentation& presentation, uint64_t now_ms,
+        ClientViewportRect viewport, int32_t dt_ms);
+    // Frame-scoped external-area borrow for consumer installation before draw.
+    // Invalidated by viewport/resource replacement, clear/shutdown or next prepare.
+    [[nodiscard]] nw::render::viewer::ViewerSession* prepare_browser_area_viewport(nw::toolset::BrowserSession& session,
+        nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
+        nw::toolset::BrowserAreaPresentation& presentation, uint64_t now_ms, ClientViewportRect viewport);
+    [[nodiscard]] bool draw_browser_area_viewport(const nw::toolset::BrowserSession& session,
+        const nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaPresentation& presentation,
+        ClientViewportRect viewport, int32_t dt_ms);
+    [[nodiscard]] nw::render::viewer::ViewerSession* prepare_browser_object_viewport(nw::toolset::BrowserSession& session,
+        nw::toolset::BrowserViews& views, nw::toolset::BrowserObjectLoading& loading,
+        nw::toolset::BrowserAreaPresentation& presentation, uint64_t now_ms, ClientViewportRect viewport);
+    [[nodiscard]] bool draw_browser_object_viewport(const nw::toolset::BrowserSession& session,
+        const nw::toolset::BrowserViews& views, const nw::toolset::BrowserObjectLoading& loading,
+        nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms);
+    nw::render::viewer::ViewerSession* browser_viewer_session() noexcept;
     [[nodiscard]] bool render_preview_viewport(const std::filesystem::path& project_dir,
         uint64_t module_generation,
         std::string_view resource_path,
@@ -75,9 +103,16 @@ public:
         nw::toolset::ObjectDocument& document);
     bool render_item_preview(nw::ObjectHandle object, nw::ObjectHandle item,
         uint64_t revision, ClientViewportRect viewport, int32_t dt_ms);
+    // Borrow ends before renderer/device teardown; prepare creates only the
+    // separate Item session. Received scenes never enter native object loading.
+    nw::render::viewer::ViewerSession* prepare_item_viewport();
+    nw::render::viewer::ViewerSession* item_viewer_session() noexcept;
+    bool render_prepared_item(nw::ObjectHandle item, uint64_t scene_generation, bool mannequin,
+        ClientViewportRect viewport, int32_t dt_ms);
     bool drag_item_preview(float dx, float dy);
     bool zoom_item_preview(float delta);
     void clear_viewer_viewport();
+    void release_viewer_resources();
     bool drag_viewer_viewport(ClientViewportDragMode mode,
         float delta_x,
         float delta_y,
@@ -130,6 +165,13 @@ public:
         bool closing_valid);
     bool update_viewer_area_tile_preview(
         nw::ObjectHandle area,
+        std::span<const nw::render::viewer::AreaTilePreviewRow> rows,
+        bool paintable = true,
+        bool replace_tiles = true,
+        std::optional<uint32_t> anchor_tile_index = std::nullopt,
+        std::span<const nw::toolset::AreaTileCrosserEdge> crosser_edges = {});
+    bool update_viewer_area_tile_preview(
+        const nw::toolset::AreaTileGridSource& area,
         std::span<const nw::render::viewer::AreaTilePreviewRow> rows,
         bool paintable = true,
         bool replace_tiles = true,

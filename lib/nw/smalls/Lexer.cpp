@@ -1,6 +1,5 @@
 #include "Lexer.hpp"
 
-#include "../kernel/Kernel.hpp"
 #include "../log.hpp"
 #include "Smalls.hpp"
 
@@ -384,8 +383,7 @@ Token Lexer::next()
             // String constants
         case 'r':
         case 'R': {
-            if (kernel::config().version() == GameVersion::vEE
-                && get(pos_ + 1) == '"') {
+            if (get(pos_ + 1) == '"') {
 
                 bool matched = false;
                 start = pos_ + 2;
@@ -670,7 +668,7 @@ Token Lexer::next()
                {},
                {line_, pos_ - last_line_pos_},
                {line_, pos_ - last_line_pos_},
-           };
+    };
 }
 
 const char* Lexer::scan_to_target(const char* data, char target, size_t size, bool no_eol)

@@ -6,6 +6,7 @@
 #include <nw/smalls/AstPrinter.hpp>
 #include <nw/smalls/Lexer.hpp>
 #include <nw/smalls/Smalls.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <gtest/gtest.h>
 
@@ -26,6 +27,48 @@ struct CountingSmallsContext : nw::smalls::Context {
     int lexical_calls = 0;
 };
 } // namespace
+
+TEST(SmallsLexerStandalone, RawStringsAreIndependentOfGameVersion)
+{
+    using namespace nw::smalls;
+    const auto original = nw::kernel::config().version();
+    const auto restore = create_scope_exit([&] { nw::kernel::config().set_version(original); });
+    CountingSmallsContext context;
+    struct Input {
+        std::string_view text, content;
+    };
+    const Input inputs[] = {
+        {R"(r"path\to\asset")", R"(path\to\asset)"},
+        {R"(R"line\ntext")", R"(line\ntext)"},
+        {"r\"first\nsecond\"", "first\nsecond"},
+        {R"(R"quoted ""value""")", R"(quoted ""value"")"},
+    };
+    for (const auto version : {nw::GameVersion::invalid, nw::GameVersion::v1_69,
+             nw::GameVersion::vEE, nw::GameVersion::nwn2}) {
+        SCOPED_TRACE(static_cast<int>(version));
+        nw::kernel::config().set_version(version);
+        for (const auto& input : inputs) {
+            SCOPED_TRACE(input.text);
+            Lexer lexer{input.text, &context};
+            const auto token = lexer.next();
+            EXPECT_EQ(token.type, TokenType::STRING_RAW_LITERAL);
+            EXPECT_EQ(token.loc.view(), input.content);
+            EXPECT_EQ(lexer.next().type, TokenType::END);
+        }
+        for (const auto text : {R"(r"unterminated)", R"(R"unterminated)"}) {
+            Lexer lexer{text, &context};
+            EXPECT_THROW(lexer.next(), lexical_error);
+        }
+        Lexer identifiers{"r raw R Root", &context};
+        for (const auto name : {"r", "raw", "R", "Root"}) {
+            const auto token = identifiers.next();
+            EXPECT_EQ(token.type, TokenType::IDENTIFIER);
+            EXPECT_EQ(token.loc.view(), name);
+        }
+        EXPECT_EQ(identifiers.next().type, TokenType::END);
+    }
+    EXPECT_EQ(context.lexical_calls, 0);
+}
 
 TEST_F(SmallsLexer, BasicLexing)
 {

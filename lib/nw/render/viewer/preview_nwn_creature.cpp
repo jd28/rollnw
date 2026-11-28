@@ -19,67 +19,6 @@
 
 namespace nw::render::viewer {
 
-namespace {
-
-nw::smalls::Value script_field(nw::smalls::Runtime& rt, const nw::smalls::Value& value, const char* field)
-{
-    const nw::smalls::StructDef* def = rt.get_struct_def(value.type_id);
-    if (!def) {
-        return {};
-    }
-
-    uint32_t index = def->field_index(field);
-    if (index == UINT32_MAX) {
-        return {};
-    }
-
-    const auto& fd = def->fields[index];
-    return rt.read_value_field_at_offset(value, fd.offset, fd.type_id);
-}
-
-int32_t script_int_field(nw::smalls::Runtime& rt, const nw::smalls::Value& value,
-    const char* field, int32_t fallback = 0)
-{
-    nw::smalls::Value field_value = script_field(rt, value, field);
-    return field_value.type_id == rt.int_type() ? field_value.data.ival : fallback;
-}
-
-float script_float_field(nw::smalls::Runtime& rt, const nw::smalls::Value& value,
-    const char* field, float fallback = 0.0f)
-{
-    nw::smalls::Value field_value = script_field(rt, value, field);
-    return field_value.type_id == rt.float_type() ? field_value.data.fval : fallback;
-}
-
-bool script_bool_field(nw::smalls::Runtime& rt, const nw::smalls::Value& value, const char* field)
-{
-    nw::smalls::Value field_value = script_field(rt, value, field);
-    return field_value.type_id == rt.bool_type() && field_value.data.bval;
-}
-
-std::string script_string_field(nw::smalls::Runtime& rt, const nw::smalls::Value& value, const char* field)
-{
-    nw::smalls::Value field_value = script_field(rt, value, field);
-    if (field_value.type_id != rt.string_type()) {
-        return {};
-    }
-    return std::string{nw::smalls::ScriptString{field_value.data.hptr}.view(rt)};
-}
-
-nw::Resref script_resref_field(nw::smalls::Runtime& rt, const nw::smalls::Value& value, const char* field)
-{
-    nw::smalls::Value field_value = script_field(rt, value, field);
-    nw::smalls::TypeID resref_type = rt.type_id("core.types.ResRef", false);
-    if (field_value.type_id != resref_type) {
-        return {};
-    }
-
-    const auto* resref = static_cast<const nw::Resref*>(rt.get_value_data_ptr(field_value));
-    return resref ? *resref : nw::Resref{};
-}
-
-} // namespace
-
 nw::Item* equipped_item(const nw::Equips& equips, nw::EquipIndex slot)
 {
     auto idx = static_cast<size_t>(slot);
@@ -196,84 +135,43 @@ std::string anchor_name_for_equipped_item(nw::EquipIndex slot)
     }
 }
 
-PreviewCreatureModelLoad resolve_creature_model_from_appearance(nw::Appearance appearance)
+bool prepare_creature_models(std::span<const CreatureModelSelection> input,
+    std::span<CreatureModelBinding> output, std::string& error)
 {
-    auto& rt = nw::kernel::runtime();
-    nw::Vector<nw::smalls::Value> args;
-    args.push_back(nw::smalls::Value::make_int(*appearance));
-
-    auto executed = rt.execute_script("nwn1.creature", "resolve_creature_model", args);
-    PreviewCreatureModelLoad result;
-    if (!executed.ok()) {
-        result.error = fmt::format("nwn1.creature.resolve_creature_model failed: {}", executed.error_message);
-        return result;
+    error.clear();
+    if (input.size() != output.size() || input.size() > 4096) {
+        error = "Creature model batch capacity mismatch or limit exceeded";
+        return false;
     }
-
-    result.appearance = script_int_field(rt, executed.value, "appearance", -1);
-    result.model_type = script_int_field(rt, executed.value, "model_type", -1);
-    result.model_flags = script_int_field(rt, executed.value, "model_flags");
-    result.hand_item_reason = script_int_field(rt, executed.value, "hand_item_reason");
-    result.wing_tail_scale = script_float_field(rt, executed.value, "wing_tail_scale", 1.0f);
-    result.helmet_scale_m = script_float_field(rt, executed.value, "helmet_scale_m", 1.0f);
-    result.helmet_scale_f = script_float_field(rt, executed.value, "helmet_scale_f", 1.0f);
-    result.hand_item_scale = script_float_field(rt, executed.value, "hand_item_scale", 1.0f);
-    result.hand_item_visible = script_bool_field(rt, executed.value, "hand_item_visible");
-    result.humanoid = script_bool_field(rt, executed.value, "humanoid");
-    result.resolved = script_bool_field(rt, executed.value, "valid");
-    result.error = script_string_field(rt, executed.value, "error");
-    result.race = script_resref_field(rt, executed.value, "race");
-    result.model = script_resref_field(rt, executed.value, "model");
-
-    if (!result.resolved) {
-        if (result.error.empty()) {
-            result.error = "nwn1.creature.resolve_creature_model returned invalid data";
+    try {
+        std::vector<CreatureModelDisplay> displays(input.size());
+        if (!kernel::runtime().profile_creature_models(input, displays, error)) { return false; }
+        std::vector<CreatureModelBinding> staged(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            auto& binding = staged[i];
+            binding.selection = input[i];
+            binding.display = std::move(displays[i]);
+            if (!binding.display.valid()) {
+                error = binding.display.error;
+                return false;
+            }
+            for (const auto& candidate : binding.display.models) {
+                if (kernel::resman().contains({Resref{candidate}, ResourceType::mdl})) {
+                    binding.model = candidate;
+                    break;
+                }
+            }
+            if (binding.model.empty()) {
+                error = fmt::format("No creature root model available for appearance {}", input[i].appearance);
+                return false;
+            }
         }
-        result.model = {};
-        result.race = {};
-        return result;
+        std::move(staged.begin(), staged.end(), output.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        error = ex.what();
+        return false;
     }
-
-    if (!result.humanoid && result.model.empty()) {
-        result.resolved = false;
-        if (result.error.empty()) {
-            result.error = "nwn1.creature.resolve_creature_model returned no model";
-        }
-        result.model = {};
-    }
-
-    return result;
-}
-
-NwnAppearanceHandItemVisualPolicy hand_item_visual_policy_from_creature_model(
-    const PreviewCreatureModelLoad& model_ref)
-{
-    NwnAppearanceHandItemVisualPolicy result;
-    result.visible = model_ref.hand_item_visible;
-    result.scale = model_ref.hand_item_scale;
-
-    switch (model_ref.hand_item_reason) {
-    case 0:
-        result.reason = NwnAppearanceHandItemVisualPolicyReason::visible;
-        break;
-    case 1:
-        result.reason = NwnAppearanceHandItemVisualPolicyReason::hidden_no_arms;
-        break;
-    case 2:
-        result.reason = NwnAppearanceHandItemVisualPolicyReason::hidden_null_weapon_scale;
-        break;
-    case 3:
-    default:
-        result.reason = NwnAppearanceHandItemVisualPolicyReason::hidden_invalid_weapon_scale;
-        result.visible = false;
-        break;
-    }
-
-    return result;
-}
-
-float helmet_scale_from_creature_model(const PreviewCreatureModelLoad& model_ref, uint8_t gender)
-{
-    return gender == 1 ? model_ref.helmet_scale_f : model_ref.helmet_scale_m;
 }
 
 NwnWingAttachmentVisualPolicy resolve_nwn_wing_attachment_visual_policy(

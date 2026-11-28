@@ -7,6 +7,7 @@
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectHandle.hpp>
+#include <nw/objects/ScalarVariables.hpp>
 #include <nw/objects/equipment_changes.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/smalls/types.hpp>
@@ -98,19 +99,8 @@ struct ObjectTransformEdit {
     ObjectHandle area{};
 };
 
-enum class ObjectLocStringEditKind : uint8_t { localized_text,
-    strref };
-
-struct ObjectLocStringEdit {
-    ObjectLocStringTarget target;
-    LocString before;
-    LocString after;
-    ObjectLocStringEditKind kind = ObjectLocStringEditKind::localized_text;
-    LanguageID language = LanguageID::english;
-    bool feminine = false;
-    TextRef before_ref{};
-    TextRef after_ref{};
-};
+using nw::ObjectLocStringEdit;
+using nw::ObjectLocStringEditKind;
 
 // One UI commit is currently a batch of one, but the mutation protocol is a
 // dense homogeneous batch: every row targets the same live object, targets are
@@ -118,6 +108,7 @@ struct ObjectLocStringEdit {
 struct ObjectLocStringEditBatch {
     ObjectHandle object{};
     std::vector<ObjectLocStringEdit> rows;
+    uint64_t service_generation = 0; // Captured on first apply; retained by undo/redo.
 };
 
 struct ObjectAppearanceSelectors {
@@ -186,7 +177,21 @@ struct ObjectVariableSnapshot {
     ObjectVariableSnapshotStatus status = ObjectVariableSnapshotStatus::invalid_object;
     std::vector<ObjectVariableSnapshotRow> rows;
     std::string diagnostic;
+    bool read_only = false;
 };
+
+struct ObjectVariablePagePresentation {
+    ScalarVariableSelection selection;
+    uint32_t total = 0;
+    ObjectVariableSnapshot snapshot;
+};
+
+// Pure bounded batch adapter. Keeps type/value fidelity and whole-name duplicate
+// facts across page boundaries, reusing existing toolset warning/format policy.
+// Outputs are read-only and own all text; invalid batches preserve prior output.
+// A page is not a complete local-variable table or an edit/admission grant.
+bool build_object_variable_presentations(std::span<const ScalarVariablePage> input,
+    std::span<ObjectVariablePagePresentation> output, std::string& error);
 
 struct EncounterSpawnRecord {
     int32_t appearance = 0;

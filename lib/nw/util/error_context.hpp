@@ -53,6 +53,12 @@ struct ErrorContext : public ErrorContextBase {
 
 std::string get_error_context();
 
+// Capture while the frames are alive, before an exception unwinds them. The
+// returned string owns its context and can cross an existing error boundary.
+// Propagating a diagnostic through its outer frames does not repeat them.
+std::string error_with_context(std::string_view message);
+void require_with_context(bool condition, std::string_view message);
+
 #define ERRARE(...) \
     auto ERRARE_UNIQUE_NAME { nw::ErrorContext(__FILE__, __LINE__, __VA_ARGS__) }
 

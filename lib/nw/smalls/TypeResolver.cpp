@@ -1246,6 +1246,20 @@ void validate_brace_init(AstResolver& ctx, BraceInitLiteral* expr)
         return;
     }
 
+    if (type->type_kind == TK_array || type->type_kind == TK_fixed_array) {
+        const TypeID element_type = type->type_params[0].as<TypeID>();
+        TypeCompatibility compatibility{ctx, rt};
+        for (const auto& item : expr->items) {
+            if (!item.value) { continue; }
+            if (compatibility.check_types_compatible(element_type, item.value->type_id_,
+                    item.value->range_)
+                == ArgCheckResult::type_mismatch) {
+                ctx.errorf(item.value->range_, "array initializer expected '{}', got '{}'",
+                    element_type, item.value->type_id_);
+            }
+        }
+    }
+
     if (type->type_kind == TK_struct) {
         auto struct_id = type->type_params[0].as<StructID>();
         const StructDef* struct_def = rt.type_table_.get(struct_id);
@@ -2163,6 +2177,64 @@ void TypeResolver::visit(StructDecl* decl)
         } else if (auto vdl = dynamic_cast<DeclList*>(it)) {
             for (auto& d : vdl->decls)
                 resolve_struct_field(*this, d);
+        }
+    }
+
+    // Edit eligibility is static profile schema data, never an access grant.
+    auto validate_edits = [&](const VarDecl& field) {
+        bool seen = false;
+        auto& runtime = nw::kernel::runtime();
+        for (const auto& annotation : field.annotations_) {
+            if (annotation.name.loc.view() != "edit") { continue; }
+            if (seen) { ctx.error(annotation.range_, "duplicate [[edit]] annotation"); }
+            seen = true;
+            if (!ctx.has_annotation(decl, "propset")) {
+                ctx.error(annotation.range_, "[[edit]] requires a propset field");
+                continue;
+            }
+            const Type* value = runtime.get_type(field.type_id_);
+            auto unwrap = [&](const Type* type) {
+                while (type && type->type_kind == TK_newtype && type->type_params[0].is<TypeID>()) {
+                    type = runtime.get_type(type->type_params[0].as<TypeID>());
+                }
+                return type;
+            };
+            value = unwrap(value);
+            if (value && (value->type_kind == TK_fixed_array || value->type_kind == TK_array) && value->type_params[0].is<TypeID>()) {
+                value = unwrap(runtime.get_type(value->type_params[0].as<TypeID>()));
+            }
+            const bool integer = value && value->type_kind == TK_primitive && value->primitive_kind == PK_int;
+            const bool primitive = integer || (value && value->type_kind == TK_primitive && (value->primitive_kind == PK_bool || value->primitive_kind == PK_float));
+            const bool text = field.type_id_ == runtime.type_id("core.types.TextRef", false)
+                && field.type_id_ != invalid_type_id;
+            if (!primitive && !text) {
+                ctx.error(annotation.range_, "[[edit]] requires a primitive scalar/array or scalar TextRef");
+            }
+            if (annotation.args.empty()) { continue; }
+            if (annotation.args.size() != 2) {
+                ctx.error(annotation.range_, "[[edit]] expects zero arguments or two integer literal bounds");
+                continue;
+            }
+            if (!integer) {
+                ctx.error(annotation.range_, "[[edit(min, max)]] requires integer storage");
+            }
+            const auto* low = dynamic_cast<const LiteralExpression*>(annotation.args[0].value);
+            const auto* high = dynamic_cast<const LiteralExpression*>(annotation.args[1].value);
+            if (annotation.args[0].is_named || annotation.args[1].is_named
+                || !low || !high || !low->data.is<int32_t>() || !high->data.is<int32_t>()) {
+                ctx.error(annotation.range_, "[[edit]] bounds must be positional int32 literals");
+            } else if (low->data.as<int32_t>() > high->data.as<int32_t>()) {
+                ctx.error(annotation.range_, "[[edit]] minimum exceeds maximum");
+            }
+        }
+    };
+    for (const auto* member : decl->decls) {
+        if (const auto* field = dynamic_cast<const VarDecl*>(member)) {
+            validate_edits(*field);
+        } else if (const auto* fields = dynamic_cast<const DeclList*>(member)) {
+            for (const auto* entry : fields->decls) {
+                validate_edits(*entry);
+            }
         }
     }
 

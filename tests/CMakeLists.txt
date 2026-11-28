@@ -198,6 +198,10 @@ add_custom_target(copy-files2 ALL
 add_executable(rollnw_test
     main.cpp
     nwn1_test_builders.cpp
+    server_world.cpp
+    server_protocol.cpp
+    server_tile_bindings.cpp
+    server_tile_assignments.cpp
 
     rollnw_client_appearance_catalog.cpp
     rollnw_client_area_creation.cpp
@@ -213,6 +217,18 @@ add_executable(rollnw_test
     rollnw_client_ui_action.cpp
     rollnw_client_preview.cpp
     rollnw_client_smalls_creature_feats.cpp
+    rollnw_client_workbench_catalogues.cpp
+    rollnw_client_workbench_lists.cpp
+    rollnw_client_workbench_spells.cpp
+    rollnw_client_workbench_titles.cpp
+    rollnw_client_workbench_text.cpp
+    rollnw_client_body_preview.cpp
+    rollnw_client_item_preview.cpp
+    rollnw_client_object_preview.cpp
+    rollnw_client_helper_preview.cpp
+    rollnw_client_gallery_preview.cpp
+    rollnw_client_workbench_appearance.cpp
+    rollnw_client_appearance_records.cpp
     rollnw_client_smalls_creature_inventory.cpp
     rollnw_client_smalls_item_editor.cpp
     rollnw_client_smalls_creature_spells.cpp
@@ -231,9 +247,7 @@ add_executable(rollnw_test
     kernel_models.cpp
     kernel_objects.cpp
     kernel_rules.cpp
-    kernel_strings.cpp
     kernel_tilesets.cpp
-    kernel_twoda_cache.cpp
 
     legacy_image.cpp
     legacy_locstring.cpp
@@ -272,6 +286,10 @@ add_executable(rollnw_test
     objects_item_transfers.cpp
     gameplay_actions.cpp
     objects_module.cpp
+    objects_inventory_placements.cpp
+    objects_spatial_edits.cpp
+    objects_area_tile_fields.cpp
+    nwn1_area_tile_validation.cpp
     objects_placeable.cpp
     objects_player.cpp
     objects_sound.cpp
@@ -344,6 +362,26 @@ add_executable(rollnw_test
     formats_txi.cpp
 )
 
+# These contracts have one CTest owner per configuration. Keep the focused
+# developer target when server tests are enabled without compiling/running the
+# same sources again in the main test shards.
+set(ROLLNW_WORKSPACE_SHARED_TEST_SOURCES
+    kernel_strings.cpp
+    kernel_twoda_cache.cpp
+    objects_abilities.cpp
+    objects_text.cpp
+    server_authored_text_records.cpp
+    server_propset_assignments.cpp
+    smalls_config_sources.cpp
+    smalls_data_sources.cpp
+    smalls_propset_edits.cpp
+    smalls_script_sources.cpp
+    smalls_text_values.cpp
+)
+if(NOT ROLLNW_BUILD_SERVER)
+    target_sources(rollnw_test PRIVATE ${ROLLNW_WORKSPACE_SHARED_TEST_SOURCES})
+endif()
+
 add_dependencies(rollnw_test copy-files2)
 
 if(APPLE)
@@ -379,6 +417,7 @@ if(TARGET nw-render-nwn)
         render_asset_cache.cpp
         render_model_instance.cpp
         render_model_loader.cpp
+        render_model_sources.cpp
     )
     target_link_libraries(rollnw_test PRIVATE
         nw-render-nwn)
@@ -407,12 +446,18 @@ if(TARGET nw-render-viewer)
         render_forward_plus.cpp
         render_viewer_area_selection.cpp
         render_viewer_prepared_draws.cpp
+        render_viewer_prepared_exchange.cpp
         render_viewer_particles.cpp
         render_viewer_lighting.cpp
         rollnw_client_viewer_camera.cpp
     )
     target_link_libraries(rollnw_test PRIVATE
         nw-render-viewer)
+endif()
+
+if(TARGET rollnw_client_scene)
+    target_sources(rollnw_test PRIVATE server_nwn_helper_scene.cpp server_nwn_object_scene.cpp server_nwn_area_scene.cpp server_nwn_body_scene.cpp server_nwn_item_scene.cpp server_browser_body_preview.cpp server_browser_object_loading.cpp)
+    target_link_libraries(rollnw_test PRIVATE rollnw_client_scene)
 endif()
 
 add_dependencies(rollnw_test rollnw-tool-versions)
@@ -434,11 +479,22 @@ set_project_warnings(rollnw_test OWN_SOURCES)
 
 target_link_libraries(rollnw_test PRIVATE
     rollnw_client_core
+    nw-server
     nw-nav
     nw
     RecastNavigation::Detour
     Threads::Threads
     GTest::gtest)
+
+if(ROLLNW_BUILD_SERVER)
+    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp)
+    target_link_libraries(rollnw_test PRIVATE nw-server-gns)
+    if(WIN32)
+        add_custom_command(TARGET rollnw_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw_test>)
+    endif()
+endif()
 
 if(TARGET RmlUi::RmlUi)
     target_sources(rollnw_test PRIVATE
@@ -455,10 +511,35 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/runtime_input.cpp
         ../tools/client/loading_view.cpp
         ../tools/client/browser_view.cpp
+        ../tools/client/browser_sheet.cpp
+        ../tools/client/browser_details.cpp
+        ../tools/client/browser_home.cpp
+        ../tools/client/browser_item_preview.cpp
+        server_browser_item_preview.cpp
+        ../tools/client/browser_workbench.cpp
+        ../tools/client/browser_area_objects.cpp
+        ../tools/client/browser_classes.cpp
+        rollnw_client_browser_classes.cpp
+        ../tools/client/browser_variables.cpp
+        rollnw_client_browser_variables.cpp
+        ../tools/client/browser_appearance.cpp
+        rollnw_client_browser_appearance.cpp
+        ../tools/client/browser_inventory.cpp
+        ../tools/client/browser_icons.cpp
+        ../tools/client/browser_lists.cpp
+        rollnw_client_browser_lists.cpp
+        rollnw_client_browser_inventory.cpp
+        ../tools/client/browser_feats.cpp
+        rollnw_client_browser_feats.cpp
+        ../tools/client/browser_spells.cpp
+        rollnw_client_browser_spells.cpp
+        rollnw_client_browser_sheet.cpp
+        rollnw_client_browser_details.cpp
         ../tools/client/shell_view.cpp
         ../tools/client/smalls_view.cpp
         ../tools/client/client_preferences.cpp
         ../tools/client/project_import.cpp
+        ../tools/client/local_server.cpp
         ../tools/client/project_resource_drag.cpp
         ../tools/client/area_object_editor.cpp
         ../tools/client/area_commands.cpp
@@ -486,6 +567,11 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/item_preview.cpp
         ../tools/client/item_editor_data_model.cpp
         ../tools/client/toolset_backend.cpp
+        ../tools/client/toolset_backend_editor_commands.cpp
+        ../tools/client/toolset_backend_shell_commands.cpp
+        ../tools/client/toolset_backend_property_commands.cpp
+        ../tools/client/toolset_backend_object_commands.cpp
+        ../tools/client/browser_commands.cpp
         ../tools/client/blueprint_commands.cpp
         ../tools/client/blueprint_reference_commands.cpp
         ../tools/client/blueprint_update_job.cpp
@@ -531,6 +617,15 @@ if(TARGET rollnw-client)
     target_compile_definitions(rollnw_test PRIVATE
         ROLLNW_TEST_CLIENT_EXECUTABLE="$<TARGET_FILE:rollnw-client>")
     add_dependencies(rollnw_test rollnw-client)
+    if(ROLLNW_BUILD_SERVER)
+        target_sources(rollnw_test PRIVATE rollnw_client_local_server.cpp rollnw_client_panel_processes.cpp)
+        target_compile_definitions(rollnw_test PRIVATE
+            ROLLNW_TEST_PANEL_PROBE=1
+            ROLLNW_TEST_SELF_EXECUTABLE="$<TARGET_FILE:rollnw_test>")
+        set_source_files_properties(rollnw_client_local_server.cpp PROPERTIES
+            COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
+        add_dependencies(rollnw_test rollnw-server)
+    endif()
 endif()
 
 # A test process initializes the dedicated-server resource, rules, and tileset
@@ -563,3 +658,117 @@ endforeach()
 
 install(TARGETS rollnw_test)
 install(DIRECTORY test_data/ DESTINATION bin/test_data)
+
+if(ROLLNW_BUILD_SERVER)
+    add_executable(rollnw_browser_probe server_browser_probe.cpp)
+    target_link_libraries(rollnw_browser_probe PRIVATE rollnw_client_core nw-server-gns OpenSSL::Crypto)
+    if(TARGET rollnw_client_nwn)
+        target_link_libraries(rollnw_browser_probe PRIVATE rollnw_client_nwn)
+        target_compile_definitions(rollnw_browser_probe PRIVATE ROLLNW_BROWSER_PROBE_AREA_ASSETS=1)
+    endif()
+    set_project_warnings(rollnw_browser_probe OWN_SOURCES)
+endif()
+
+add_executable(rollnw_browser_test main.cpp rollnw_client_choices.cpp rollnw_client_authoring.cpp rollnw_client_workbench_text.cpp ../tools/ui/smalls_object_properties.cpp smalls_text_values.cpp server_browser.cpp server_catalog_revisions.cpp server_browser_revisions.cpp server_browser_assets.cpp server_browser_views.cpp server_browser_metadata.cpp server_scalar_variables.cpp rollnw_client_startup_models.cpp rollnw_client_helper_preview.cpp rollnw_client_object_preview.cpp rollnw_client_gallery_preview.cpp)
+add_dependencies(rollnw_browser_test copy-files2)
+target_compile_definitions(rollnw_browser_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(rollnw_browser_test PRIVATE rollnw_client_core GTest::gtest)
+if(TARGET rollnw_client_nwn)
+    target_sources(rollnw_browser_test PRIVATE server_nwn_object_assets.cpp server_nwn_body_assets.cpp server_nwn_item_assets.cpp server_nwn_model_assets.cpp server_nwn_tile_assets.cpp server_nwn_creature_assets.cpp server_nwn_area_assets.cpp)
+    target_link_libraries(rollnw_browser_test PRIVATE rollnw_client_nwn)
+endif()
+add_test(NAME server_browser_contracts COMMAND rollnw_browser_test)
+set_tests_properties(server_browser_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+if(TARGET rollnw_client_scene)
+    add_executable(rollnw_browser_scene_test main.cpp server_browser_object_loading.cpp server_nwn_helper_scene.cpp server_nwn_object_scene.cpp server_nwn_area_scene.cpp server_nwn_body_scene.cpp server_nwn_item_scene.cpp server_browser_body_preview.cpp
+        render_viewer_area_selection.cpp render_viewer_prepared_exchange.cpp ../tools/ui/smalls_property_tree.cpp)
+    add_dependencies(rollnw_browser_scene_test copy-files2)
+    target_include_directories(rollnw_browser_scene_test PRIVATE ../tools/ui)
+    target_compile_definitions(rollnw_browser_scene_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(rollnw_browser_scene_test PRIVATE rollnw_client_scene GTest::gtest)
+    set_project_warnings(rollnw_browser_scene_test OWN_SOURCES)
+    foreach(viewport_test IN ITEMS rollnw_browser_scene_test rollnw_test)
+        add_custom_command(TARGET ${viewport_test} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_SOURCE_DIR}/lib/nw/render/shaders"
+                $<TARGET_FILE_DIR:${viewport_test}>/shaders
+            VERBATIM)
+    endforeach()
+    add_test(NAME server_browser_presentation_contracts COMMAND rollnw_browser_scene_test
+        "--gtest_filter=BrowserAreaPresentations.*:PreparedArea*.*:NwnAreaScenes.Rejects*:NwnAreaScenes.Empty*:NwnAreaScenes.ViewerSession*:NwnAreaScenes.Geometryless*:NwnBodyScenes.Rejects*:NwnItemScenes.Rejects*:NwnObjectScenes.*:NwnHelperScenes.*:PreparedHelperScenes.*:PreparedStaticObjectScenes.*:PreparedObjectSession.*:PreparedVisualExchange.*:PreparedGalleryScenes.*:BrowserObjectLoadingTest.*")
+    set_tests_properties(server_browser_presentation_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME server_browser_viewport_contracts COMMAND rollnw_browser_scene_test
+        "--gtest_filter=BrowserClientViewport.*")
+    set_tests_properties(server_browser_viewport_contracts PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;LP_NUM_THREADS=2"
+        RUN_SERIAL TRUE TIMEOUT 90)
+endif()
+
+add_executable(rollnw_smalls_vm_test main.cpp smalls_virtual_machine.cpp)
+add_dependencies(rollnw_smalls_vm_test copy-files2)
+target_include_directories(rollnw_smalls_vm_test PRIVATE ${CMAKE_SOURCE_DIR}/lib)
+target_compile_definitions(rollnw_smalls_vm_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(rollnw_smalls_vm_test PRIVATE nw GTest::gtest)
+set_project_warnings(rollnw_smalls_vm_test OWN_SOURCES)
+add_test(NAME smalls_vm_contracts COMMAND rollnw_smalls_vm_test)
+set_tests_properties(smalls_vm_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+# Storage tests need neither kernel startup nor a graphics/display connection.
+if(ROLLNW_BUILD_SERVER)
+    add_executable(rollnw_workspace_test server_workspace_store.cpp util_error_context.cpp)
+    target_link_libraries(rollnw_workspace_test PRIVATE nw-server sqlite3 GTest::gtest_main)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      target_compile_definitions(rollnw_workspace_test PRIVATE ROLLNW_WORKSPACE_OS_FAULTS=1)
+      target_link_options(rollnw_workspace_test PRIVATE
+        "-Wl,--wrap=write" "-Wl,--wrap=fsync" "-Wl,--wrap=rename")
+    endif()
+    set_project_warnings(rollnw_workspace_test OWN_SOURCES)
+    add_test(NAME server_workspace_contracts COMMAND rollnw_workspace_test)
+
+    add_executable(rollnw_workspace_protocol_test server_workspace_protocol.cpp server_workspace_compression.cpp server_view_protocol.cpp server_view_transfer.cpp server_view_interest.cpp server_propset_protocol.cpp server_propset_replica.cpp server_rule_catalogue_protocol.cpp server_rule_catalogue_cache.cpp)
+    target_link_libraries(rollnw_workspace_protocol_test PRIVATE nw-server GTest::gtest_main)
+    set_project_warnings(rollnw_workspace_protocol_test OWN_SOURCES)
+    add_test(NAME server_workspace_protocol_contracts COMMAND rollnw_workspace_protocol_test)
+
+    add_executable(rollnw_workspace_targets_test main.cpp server_workspace_targets.cpp server_workspace_graphs.cpp server_workspace_identities.cpp server_workspace_operations.cpp server_workspace_checkpoints.cpp server_workspace_views.cpp server_view_subscriptions.cpp server_rule_catalogue_subscriptions.cpp server_catalog_areas.cpp server_catalog_blueprints.cpp server_profile_displays.cpp server_toolset_preview_records.cpp server_propset_replication.cpp server_text_bindings.cpp server_object_assignments.cpp server_object_history.cpp server_workspace_intents.cpp server_workspace_history.cpp server_rule_catalogues.cpp smalls_record_snapshot.cpp ${ROLLNW_WORKSPACE_SHARED_TEST_SOURCES})
+    add_dependencies(rollnw_workspace_targets_test copy-files2)
+    target_compile_definitions(rollnw_workspace_targets_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(rollnw_workspace_targets_test PRIVATE nw-server GTest::gtest)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+      target_sources(rollnw_workspace_targets_test PRIVATE server_checkpoint_allocations.cpp)
+      target_compile_definitions(rollnw_workspace_targets_test PRIVATE ROLLNW_CHECKPOINT_ALLOCATIONS=1)
+      target_link_options(rollnw_workspace_targets_test PRIVATE
+        "-Wl,--wrap=_Znwm" "-Wl,--wrap=_Znam"
+        "-Wl,--wrap=_ZnwmRKSt9nothrow_t" "-Wl,--wrap=_ZnamRKSt9nothrow_t"
+        "-Wl,--wrap=_ZnwmSt11align_val_t" "-Wl,--wrap=_ZnamSt11align_val_t"
+        "-Wl,--wrap=_ZnwmSt11align_val_tRKSt9nothrow_t"
+        "-Wl,--wrap=_ZnamSt11align_val_tRKSt9nothrow_t")
+    endif()
+    set_project_warnings(rollnw_workspace_targets_test OWN_SOURCES)
+    add_test(NAME server_workspace_targets_contracts COMMAND rollnw_workspace_targets_test)
+    add_test(NAME server_profile_display_boundary
+        COMMAND ${CMAKE_COMMAND} -DROLLNW_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/profile_display_boundary.cmake)
+    set_tests_properties(server_workspace_targets_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+    add_executable(rollnw_workspace_transport_test main.cpp server_workspace_authoring.cpp server_workspace_transport.cpp server_browser_revision_transport.cpp server_transport.cpp server_view_transport.cpp)
+    target_compile_definitions(rollnw_workspace_transport_test PRIVATE
+        ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        ROLLNW_SERVER_EXECUTABLE="$<TARGET_FILE:rollnw-server>")
+    add_dependencies(rollnw_workspace_transport_test rollnw-server)
+    target_link_libraries(rollnw_workspace_transport_test PRIVATE nw-server-gns rollnw_client_core sqlite3 GTest::gtest)
+    if(TARGET rollnw_client_scene)
+        target_link_libraries(rollnw_workspace_transport_test PRIVATE rollnw_client_scene)
+        target_compile_definitions(rollnw_workspace_transport_test PRIVATE ROLLNW_TEST_CLIENT_SCENES=1)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET rollnw_workspace_transport_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw_workspace_transport_test>)
+    endif()
+    set_project_warnings(rollnw_workspace_transport_test OWN_SOURCES)
+    add_test(NAME server_workspace_transport_contracts COMMAND rollnw_workspace_transport_test)
+    set_tests_properties(server_workspace_transport_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endif()

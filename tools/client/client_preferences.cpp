@@ -211,7 +211,7 @@ bool save_toolset_language_preference(const std::filesystem::path& path,
 }
 
 void remember_recent_project(const std::filesystem::path& preferences_path, const DockLayout& docks,
-    std::vector<RecentProjectEntry>& recent_projects, const std::filesystem::path& project_dir)
+    std::vector<RecentProjectEntry>& recent_projects, const std::filesystem::path& project_dir, RecentProjectKind kind, std::string_view display_name)
 {
     if (project_dir.empty()) {
         return;
@@ -219,21 +219,29 @@ void remember_recent_project(const std::filesystem::path& preferences_path, cons
 
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path canonical = fs::weakly_canonical(project_dir, ec);
+    const fs::path canonical = kind == RecentProjectKind::server ? project_dir : fs::weakly_canonical(project_dir, ec);
     const fs::path normalized = ec ? project_dir.lexically_normal() : canonical;
-    const std::string path = normalized.string();
+    std::string path = normalized.string();
+    if (kind == RecentProjectKind::server) {
+        const auto port = loopback_server_port(path);
+        if (!port) { return; }
+        path = "127.0.0.1:" + std::to_string(*port);
+    }
     if (path.empty()) {
         return;
     }
 
-    recent_projects.erase(std::remove_if(recent_projects.begin(), recent_projects.end(), [&path](const nw::toolset::RecentProjectEntry& entry) {
-        return entry.path == path;
+    recent_projects.erase(std::remove_if(recent_projects.begin(), recent_projects.end(), [&path, kind](const nw::toolset::RecentProjectEntry& entry) {
+        return entry.path == path && entry.kind == kind;
     }),
         recent_projects.end());
 
     recent_projects.insert(recent_projects.begin(), nw::toolset::RecentProjectEntry{
-                                                        nw::toolset::project_display_name(normalized),
+                                                        !display_name.empty() ? std::string{display_name} : kind == RecentProjectKind::server ? path
+                                                                                                                                              : nw::toolset::project_display_name(normalized),
                                                         path,
+                                                        {},
+                                                        kind,
                                                     });
     if (recent_projects.size() > nw::toolset::kMaxRecentProjects) {
         recent_projects.resize(nw::toolset::kMaxRecentProjects);

@@ -538,6 +538,11 @@ struct Model : public Geometry {
     String file_dependency;
 };
 
+enum class MdlLoadMode : uint8_t {
+    with_supermodels,
+    source_only,
+};
+
 /// Implements  Bioware MDL file format
 /// @warning This is still incomplete
 class Mdl {
@@ -548,7 +553,9 @@ public:
     Model model;
 
     Mdl(const std::filesystem::path& filename);
-    Mdl(ResourceData data);
+    // Source-only decoding never demands other resources. The caller can inspect
+    // supermodel_name and acquire dependencies before constructing a full model.
+    Mdl(ResourceData data, MdlLoadMode mode = MdlLoadMode::with_supermodels);
 
     std::unique_ptr<Node> make_node(uint32_t type, StringView name);
     bool valid() const;

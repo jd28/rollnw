@@ -1,8 +1,15 @@
 #pragma once
 
+#include "../util/field_edit_failure.hpp"
+
+#include "../i18n/LocString.hpp"
 #include "../i18n/TextRef.hpp"
 #include "../kernel/Kernel.hpp"
+#include "../objects/CreatureClasses.hpp"
+#include "../objects/ObjectDisplay.hpp"
 #include "../objects/ObjectHandle.hpp"
+#include "../objects/ObjectInspection.hpp"
+#include "../objects/ObjectList.hpp"
 #include "../resources/ResourceManager.hpp"
 #include "../rules/RuntimeObject.hpp"
 #include "../util/HandlePool.hpp"
@@ -12,7 +19,14 @@
 #include "ScriptHeap.hpp"
 #include "SourceLocation.hpp"
 #include "Token.hpp"
+#include "data_sources.hpp"
 #include "data_spec.hpp"
+#include "profile_catalogues.hpp"
+#include "profile_previews.hpp"
+#include "profile_records.hpp"
+#include "propset_snapshot.hpp"
+#include "propset_views.hpp"
+#include "script_sources.hpp"
 #include "types.hpp"
 
 #include <fmt/format.h>
@@ -29,7 +43,17 @@
 #include <type_traits>
 #include <typeindex>
 
+namespace nw {
+class PreparedObjectFields;
+struct AreaTileFieldRow;
+struct ObjectSpatialState;
+}
+
 namespace nw::smalls {
+
+class PropsetRecordBindings;
+struct PropsetRecordAssignment;
+struct PropsetRecordTarget;
 
 struct ProfileBlueprintInitialization {
     ObjectHandle object{};
@@ -38,6 +62,23 @@ struct ProfileBlueprintInitialization {
     int32_t race = -1;
     int32_t class_id = -1;
     int32_t base_item = -1;
+};
+
+// Local, copied candidate data. Binding indices belong to the supplied Runtime
+// generation; offsets select the column identified by that binding's primitive.
+// Read rows use UINT32_MAX for after. Writes precede reads; each slot occurs once.
+struct ProfilePrimitiveCandidate {
+    ObjectHandle owner{};
+    uint32_t binding = 0;
+    uint32_t element = 0;
+    uint32_t before = 0;
+    uint32_t after = UINT32_MAX;
+};
+
+struct ProfilePrimitiveValues {
+    std::span<const int32_t> integers;
+    std::span<const float> reals;
+    std::span<const uint8_t> booleans;
 };
 
 // Forward declarations
@@ -134,6 +175,15 @@ struct ScriptString {
     HeapPtr ptr{0};
     explicit operator bool() const { return ptr.value != 0; }
     StringView view(const Runtime& rt) const;
+};
+
+enum class ProfileValidationStatus : int32_t { accepted,
+    rejected,
+    conflict,
+    unavailable };
+struct ScriptValidationResult {
+    int32_t status = int32_t(ProfileValidationStatus::unavailable);
+    ScriptString diagnostic;
 };
 
 // == Closure Support =========================================================
@@ -374,6 +424,7 @@ struct Runtime : public nw::kernel::Service {
         void add(Value value);
 
     private:
+        friend struct Runtime;
         Runtime* runtime_ = nullptr;
         size_t marker_ = 0;
     };
@@ -384,6 +435,18 @@ struct Runtime : public nw::kernel::Service {
     virtual void initialize(nw::kernel::ServiceInitTime time) override;
     void register_internal_types();
     virtual nlohmann::json stats() const override;
+
+    // One immutable adapter for this Runtime's explicitly selected profile.
+    // Registration is a bootstrap singleton, not a per-object operation. No
+    // adapter is installed implicitly by schema names or resource contents.
+    using ProfileArchiveMigration = bool (*)(std::span<const nlohmann::json>, std::span<nlohmann::json>, std::string&);
+    bool register_profile_archive_migration(StringView profile, ProfileArchiveMigration migration, std::string& error);
+    bool profile_archive_migration_available() const noexcept { return profile_archive_migration_ != nullptr; }
+    // <=16 bounded object envelopes; null output retains original source, object
+    // output replaces it. Caller owns source byte/depth bounds and originals/digests.
+    // No native/file writes. Output is atomic even if the trusted adapter fails.
+    bool migrate_profile_archives(std::span<const nlohmann::json> input,
+        std::span<nlohmann::json> output, std::string& error);
 
     static constexpr uint64_t default_gas_limit = 100000;
 
@@ -404,7 +467,7 @@ struct Runtime : public nw::kernel::Service {
         uint64_t gas_limit = default_gas_limit);
 
     /// Executes the selected package's validated object-instantiation hook.
-    void profile_object_instantiated(ObjectHandle object);
+    bool profile_object_instantiated(ObjectHandle object);
 
     /// Initializes a detached batch of new blueprints through the selected
     /// package. The runtime transposes these flat rows into the Smalls hook's
@@ -412,6 +475,177 @@ struct Runtime : public nw::kernel::Service {
     [[nodiscard]] bool profile_initialize_blueprints(
         std::span<const ProfileBlueprintInitialization> rows,
         String& diagnostic);
+
+    // Selected-profile display producers. Nonempty batches require their hook;
+    // <=4096 live homogeneous handles, names <=128. Atomic owned outputs;
+    // missing hooks/malformed results/stale handles reject without publication.
+    // Item modes retain the current display protocol's 0..2 range. Name text
+    // <=16 KiB per entry / 1 MiB aggregate; no VM/text-catalog borrow escapes.
+    // <=4096 distinct live owners, input-ordered owned animation names. Optional
+    // profile hook; absence preserves native holds. Atomic output on failure.
+    bool profile_object_animations(std::span<const ObjectHandle> input, std::span<Resref> output, String& error);
+    bool profile_item_displays(std::span<const ObjectHandle> input, std::span<int32_t> output, String& error);
+    bool profile_marker_displays(std::span<const ObjectHandle> input, std::span<ObjectMarkerDisplay> output, String& error);
+    bool profile_sound_displays(std::span<const ObjectHandle> input, std::span<ObjectSoundDisplay> output, String& error);
+    bool profile_creature_names(std::span<const ObjectNameSelection> input, std::span<LocString> output, String& error);
+    bool profile_displays_available() const noexcept;
+    bool profile_inspections_available() const noexcept;
+    bool profile_lists_available() const noexcept;
+    bool profile_classes_available() const noexcept;
+    bool profile_information_available() const noexcept;
+
+    // Optional preview_resources hook: <=16 distinct live owners -> aligned owned
+    // selections, each preserving min(total,16) resource rows. Missing hook means
+    // empty selections. <=1 MiB retained data; malformed input/results preserve
+    // every output. No resource reads, native allocation or host scope admission.
+    bool profile_preview_resources(std::span<const ObjectHandle> input,
+        std::span<ProfilePreviewResources> output, String& error);
+
+    // One selected profile's declaration batch; no object reads or grants.
+    // Optional hook: absence produces an empty batch. Bounded owned output
+    // survives VM/source compaction; failure preserves the previous output.
+    bool profile_replication_views(std::vector<PropsetViewDefinition>& output, String& error);
+
+    // Optional propset_assignments hook: <=4096 unique named pairs, <=1 MiB
+    // owned metadata. Missing hook means none; failure preserves prior output.
+    // Raw-assignment eligibility only, with no field lookup, mutation or grant.
+    bool profile_propset_assignments(std::vector<PropsetAssignmentDefinition>& output, String& error);
+
+    // Optional text_assignments hook: explicit generic native text destinations,
+    // <=4096 names/1 MiB owned metadata. Absent means none; atomic output.
+    bool profile_text_assignments(std::vector<TextAssignmentDefinition>& output, String& error);
+
+    // Optional native tile declarations: <=10 rows/16 KiB; absent means none.
+    // Cold metadata only, no grants or geometry policy. Atomic owned output.
+    bool profile_tile_assignments(std::vector<TileFieldDefinition>& output, String& error);
+    // Trusted profile policy over copied whole-array candidate columns. Call only
+    // before native preparation; scripts/GC are forbidden while a token is ready.
+    // <=128 fields/16 owners/16384 combined values. Missing hook fails closed.
+    // Record policy: <=16 complete collections/16384 cells/1 MiB values.
+    // One VM row per reflected column, with separate schema/field/column names,
+    // kind (0 int, 1 float, 2 bool, 3 ResRef), extent and four offset/count cuts.
+    // Before/after buffers are copied; missing hook fails closed. Invoke before
+    // native preparation, never while a prepared token retains native storage.
+    // Forward edits may select a stricter complete profile policy; retained history
+    // uses structural validation. This mode is host-owned, never a wire flag.
+    bool profile_validate_record_assignments(const PropsetRecordBindings& bindings,
+        std::span<const PropsetRecordAssignment> input, String& error,
+        ProfileValidationStatus* outcome = nullptr, bool forward_edit = false);
+    bool profile_validate_array_assignments(const PropsetFieldBindings& bindings,
+        const PropsetSnapshot& before, const PropsetSnapshot& after, String& error,
+        ProfileValidationStatus* outcome = nullptr);
+    // Optional policy, called before native preparation. Borrowed packed columns
+    // are copied into rooted VM arrays for this synchronous call. At most 16384
+    // rows, 128 owner/field pairs and 16 owners; malformed inputs always reject.
+    // Missing hook accepts structurally valid candidates; grants/CAS remain native.
+    bool profile_validate_primitive_assignments(const PropsetFieldBindings& bindings,
+        std::span<const ProfilePrimitiveCandidate> rows, ProfilePrimitiveValues before,
+        ProfilePrimitiveValues after, String& error, ProfileValidationStatus* outcome = nullptr);
+    // Optional derived records over copied candidates. Only write-row owners may
+    // be selected; owned output remains unchanged on error.
+    bool profile_prepare_primitive_assignments(const PropsetFieldBindings& bindings,
+        std::span<const ProfilePrimitiveCandidate> rows, ProfilePrimitiveValues before,
+        ProfilePrimitiveValues after, std::vector<ProfileRecordCandidate>& output,
+        String& error, ProfileValidationStatus* outcome = nullptr);
+    // Sorted unique prepared rows, <=16384 cells / <=16 owners. Selected profile
+    // validates owned value columns; missing/failed policy rejects, no writes.
+    // Removal context: <=128 sorted unique live handles, supplied only after
+    // coordinated removal preparation; borrowed for this synchronous call.
+    bool profile_validate_tile_rows(std::span<const AreaTileFieldRow> input, String& error,
+        ProfileValidationStatus* outcome = nullptr, std::span<const ObjectHandle> removed_objects = {});
+    // One Area context for <=128 unique insertion roots and <=16384 prepared
+    // candidate tile rows. Missing policy fails closed; no mutation or grants.
+    bool profile_validate_area_insertions(ObjectHandle area, std::span<const ObjectHandle> objects,
+        std::span<const AreaTileFieldRow> tiles, String& error, ProfileValidationStatus* outcome = nullptr);
+    // Ordered, aligned <=128 unique source/copy roots. Caller authorizes sources
+    // and owns detached copies. Policy may mutate copies; discard all on failure.
+    // No membership or publication. Missing policy fails closed.
+    bool profile_prepare_area_duplicates(ObjectHandle area, std::span<const ObjectHandle> sources,
+        std::span<const ObjectHandle> copies, String& error, ProfileValidationStatus* outcome = nullptr);
+    // 0..128 unique detached roots, finite requested poses and positive scales.
+    // Selected policy may mutate roots; caller discards the batch on failure.
+    // VM columns: owners, then nine floats/row (position, orientation, scale).
+    // No membership, grant or durable publication. Missing policy fails closed.
+    bool profile_prepare_area_placements(ObjectHandle area, std::span<const ObjectSpatialState> poses,
+        String& error, ProfileValidationStatus* outcome = nullptr);
+    std::span<const ProfileTextSource> profile_text_sources() const noexcept { return profile_text_sources_; }
+
+    // Optional rule_catalogues hook: <=16 exports/providers, <=64 fields each,
+    // <=1 MiB owned metadata. Validate all declarations/signatures/field names
+    // before executing each distinct zero-argument record-array provider once.
+    // Both outputs publish atomically. The caller's same-Runtime, active LIFO
+    // root scope retains temporary/result Values until capture is complete;
+    // sources are VM borrows and must not outlive it. No network/host admission.
+    bool profile_rule_catalogues(std::vector<ProfileCatalogueExport>& exports,
+        std::vector<Value>& sources, ScopedRoots& roots, String& error);
+
+    // Optional typed information declarations. <=256 views, <=64 flat fields,
+    // 0..2 named integer arguments, <=1 MiB owned metadata. No provider executes.
+    bool profile_record_views(std::vector<ProfileRecordView>& output, String& error);
+    // Startup-validated declarations; borrowed until this Runtime is destroyed.
+    std::span<const ProfileResourcePreparation> profile_resource_preparations() const noexcept { return profile_resource_preparations_; }
+    // 1..4 unique destinations, 1..4 trusted host-resolved sources. Nonempty
+    // contiguous ranges cover all sources. Complete before/after output owns
+    // <=1 MiB and <=16384 cells; failure preserves output. No resource loading,
+    // peer admission, mutation permission, durable commit or source ownership.
+    bool prepare_profile_resource_records(std::span<const ProfileResourceSelection> selections,
+        std::span<const ObjectHandle> sources, std::vector<ProfileRecordCandidate>& output, String& error);
+    // <=16 distinct live owner/view/audience/argument selections. Validate the
+    // entire batch first; invoke each provider once with aligned owner/argument
+    // arrays, an optional third host-parent array and optional fourth outermost
+    // container-root array. Context is invalid or exact live non-self handles;
+    // nonempty roots require parents. The host supplies ownership/admission.
+    // Input-ordered declarations and <=65536-row source arrays publish
+    // atomically. The caller's same-Runtime root scope retains source Values
+    // through immediate record-page capture; no borrow may outlive it. Host
+    // scope/permission/sequence admission remains separate from these checks.
+    bool profile_record_sources(std::span<const ProfileRecordSelection> input,
+        std::vector<ProfileRecordView>& exports, std::vector<Value>& sources,
+        ScopedRoots& roots, String& error);
+
+    // Complete bounded numeric class states; native handles are checked only
+    // during capture. Local rule lookup takes IDs alone, including duplicates.
+    // See CreatureClasses for batch/text bounds. Atomic owned outputs; neither
+    // path acquires a catalogue or constructs other character surfaces.
+    bool profile_creature_classes(std::span<const ObjectHandle> input,
+        std::span<CreatureClassState> output, String& error);
+    bool profile_class_rules(std::span<const int32_t> input,
+        std::span<CreatureClassRule> output, String& error);
+
+    // Owner-thread selected-object projection. See ObjectInspection for bounds;
+    // caller pins live objects/resources and owns admission. Missing hooks and
+    // invalid results preserve every output. No VM or native borrow escapes.
+    bool profile_object_inspections(std::span<const ObjectInspectionSelection> input,
+        std::span<ObjectInspection> output, String& error);
+    // Same bounded, owned rows selected by profile view name/audience. Host must
+    // admit declared names, native scopes and generations before this call.
+    // Optional hook; unsupported/malformed results preserve the whole batch.
+    bool profile_information(std::span<const NamedInspectionSelection> input,
+        std::span<NamedInspection> output, String& error);
+    // Same owner/admission contract; bounded collection pages, no recursive
+    // item graphs. Output retains the exact request, total and ordered members.
+    bool profile_object_lists(std::span<const ObjectListSelection> input,
+        std::span<ObjectListPage> output, String& error);
+
+    // <=4096 appearance/variant pairs, no native-object lookup. Copies ordered
+    // candidates and assembly policy within 16 MiB. Invalid appearances carry
+    // row errors; missing hooks/malformed results reject the entire batch.
+    bool profile_creature_models(std::span<const CreatureModelSelection> input,
+        std::span<CreatureModelDisplay> output, String& error);
+
+    // <=4096 metadata rows. Uses: 0 skip, 1 include, 2 first visible nonempty,
+    // 3 first visible (even if empty) per object. Helpers own names/scales/source use.
+    // Nonempty calls require their hook; malformed output rejects atomically.
+    bool profile_model_uses(std::span<const SceneModelSelection> input,
+        std::span<int32_t> output, String& error);
+    bool profile_toolset_models(std::span<const ToolsetModelSelection> input,
+        std::span<ToolsetModelDisplay> output, String& error);
+
+    // Optional selected-profile startup hints. Owns/canonicalizes/deduplicates
+    // names in declaration order; absent hook means empty. Same 4096-row/16-MiB
+    // display bounds, names 1..Resref::maximum_size. Invalid results preserve
+    // output. No resource lookup, cache publication or VM borrow escapes.
+    bool profile_startup_models(Vector<String>& output, String& error);
 
     /// Executes the selected package's validated qualifier matcher.
     bool profile_match_qualifier(ObjectHandle object, int32_t type,
@@ -633,6 +867,14 @@ struct Runtime : public nw::kernel::Service {
 
     /// Gets a cached module, or loads it if not cached
     Script* get_module(StringView path);
+
+    // Owner-thread, read-only capture of already verified compiled source/import
+    // closures. <=4096 roots/modules, <=65536 edges, <=1 MiB owned metadata.
+    // Names require 1..256 bytes without NUL. No load/compile/execute on a miss.
+    // Rejects after any module eviction until Runtime replacement; output is
+    // atomic and owned, records this instant only, and proves no rule semantics.
+    bool describe_script_sources(std::span<const StringView> roots,
+        ScriptSources& output, std::string& error) const;
 
     /// Converts a filesystem path to a module name
     /// @param filepath Path like "core/math/vector.smalls"
@@ -962,6 +1204,11 @@ public:
     /// Allocate a string view referencing existing backing data
     HeapPtr alloc_string_view(HeapPtr backing, uint32_t offset, uint32_t length);
 
+    // <=128 aligned rows, atomic output. Zero handles charge zero. Each string
+    // charges its descriptor and entire backing allocation (shared backing is
+    // conservatively counted per reference). Invalid heap references reject.
+    bool measure_strings(std::span<const HeapPtr>, std::span<size_t>) const noexcept;
+
     /// Get raw string data pointer (including offset)
     const char* get_string_data(HeapPtr str_ptr) const;
 
@@ -1090,10 +1337,79 @@ public:
     /// Assembles entries using the [[index]] field. Caches permanently.
     Value load_config_array_value(StringView path, TypeID config_type);
 
+    // Owner-thread observation of already published structured/script config inputs.
+    // No load/execute; <=128 selections, 4096 resource/member rows, 1 MiB metadata.
+    // Rejects missing/failed records, stale resource generations and cleared or
+    // script-evicted runtimes. Atomic owned output; does not attest VM mutations.
+    bool describe_config_sources(std::span<const ConfigSourceSelection> input,
+        std::vector<DataSourceDescription>& output, std::string& error) const;
+
     // -- Propsets ------------------------------------------------------------
 
     bool is_propset_type(TypeID type_id) const;
+    uint64_t propset_generation() const noexcept;
     Value find_propset_ref(TypeID propset_type, ObjectHandle obj);
+
+    /// Owner-thread batch capture. No scripts, GC, or source mutation may run
+    /// concurrently. Both operations leave output unchanged on failure.
+    bool describe_propset_fields(std::span<const PropsetFieldRequest> input,
+        PropsetFieldBindings& output, std::string& error);
+    bool capture_propset_fields(const PropsetFieldBindings& bindings,
+        std::span<const PropsetFieldSelection> input, PropsetSnapshot& output,
+        std::string& error);
+    /// <=16 persistent record-array bindings/pages, <=64 complete columns and
+    /// <=128 rows/page. Numeric/bool/ResRef flat value records only; no native
+    /// creation, dirty marking or VM execution. Reject absent/stale/unsupported
+    /// storage atomically; captured pages own all values. Owner-thread only.
+    bool describe_propset_records(std::span<const PropsetFieldRequest> input,
+        PropsetRecordBindings& output, std::string& error);
+    bool capture_propset_records(const PropsetRecordBindings& bindings,
+        std::span<const PropsetFieldSelection> input, std::span<RecordPage> output, std::string& error);
+    /// Complete owned record arrays, <=8192 aggregate cells and 1 MiB output.
+    /// Same read-only lifetime and failure contract as capture_propset_records.
+    bool capture_propset_record_arrays(const PropsetRecordBindings& bindings,
+        std::span<const PropsetRecordTarget> input, std::span<RecordPage> output, std::string& error);
+    /// <=16 unique complete record arrays, <=16384 before/after cells and 1 MiB
+    /// native staging. Exact CAS; same exclusive interval/publication as primitive
+    /// arrays. Failure preserves native fields, dirty flags and prior output.
+    bool prepare_propset_record_arrays(const PropsetRecordBindings& bindings,
+        std::span<const PropsetRecordAssignment> input, PreparedPropsetArrays& output,
+        std::string& error, FieldEditFailure* failure = nullptr);
+    /// Complete native layout/owner/value preflight without stores. Owns desired
+    /// values and borrows destinations for the prepared token's exclusive interval.
+    /// Failure preserves prior prepared output, native values and dirty flags.
+    bool prepare_propset_fields(const PropsetFieldBindings& bindings,
+        const PropsetSnapshot& expected, const PropsetSnapshot& desired,
+        PreparedPropsetFields& prepared, std::string& error, FieldEditFailure* failure = nullptr);
+    /// Nonempty indices select scalar/fixed elements in <=128 unique owner/field
+    /// groups. Rows have first=0, count=selected cardinality; <=16384 indices are
+    /// packed in row order, strictly increasing within each group. Unselected
+    /// elements are neither read nor written. Empty indices use contiguous rows.
+    bool prepare_propset_fields(const PropsetFieldBindings& bindings,
+        const PropsetSnapshot& expected, const PropsetSnapshot& desired,
+        std::span<const uint32_t> elements, PreparedPropsetFields& prepared, std::string& error, FieldEditFailure* failure = nullptr);
+    /// Consumes once. Default/moved/consumed or wrong Runtime identity/generation
+    /// rejects before destination access; no diagnostic allocation or recapture.
+    /// A valid prepared token and unchanged exclusive interval guarantee success.
+    bool publish_propset_fields(PreparedPropsetFields&& prepared) noexcept;
+    /// <=128 unique whole dynamic primitive arrays across <=16 owners; combined
+    /// before/after elements <=16384. Packed columns; first=0, total=count, empty
+    /// arrays allowed. Failure preserves native state and prior prepared output.
+    /// Same exclusive interval as prepare_propset_fields; grants no edit authority.
+    bool prepare_propset_arrays(const PropsetFieldBindings& bindings,
+        const PropsetSnapshot& expected, const PropsetSnapshot& desired,
+        PreparedPropsetArrays& prepared, std::string& error, FieldEditFailure* failure = nullptr);
+    /// Allocation-free buffer exchange in existing nodes, then dirty publication.
+    /// Rejects wrong Runtime/generation and consumed tokens before destination access.
+    bool publish_propset_arrays(PreparedPropsetArrays&& prepared) noexcept;
+    /// Checked owner-thread primitive batch. Both snapshots must have matching,
+    /// present nonempty selections and canonical packed columns. Compares exact
+    /// current values/extents, then changes existing elements only. No scripts,
+    /// GC, service/object replacement or array mutation may run concurrently.
+    /// Failure preserves values and dirty flags; this grants no edit permission.
+    bool apply_propset_fields(const PropsetFieldBindings& bindings,
+        const PropsetSnapshot& expected, const PropsetSnapshot& desired,
+        std::string& error);
     Value get_or_create_propset_ref(TypeID propset_type, ObjectHandle obj);
     void mark_propset_heap_mutation(HeapPtr ptr);
     void init_object_propsets(ObjectHandle obj);
@@ -1310,7 +1626,16 @@ public:
     bool stack_empty() const { return stack_.empty(); }
 
 private:
+    bool capture_propset_record_values(const PropsetRecordBindings& bindings,
+        std::span<const PropsetFieldSelection> input, std::span<RecordPage> output, std::string& error, bool complete);
     friend struct ModuleBuilder;
+    friend class nw::PreparedObjectFields;
+
+    // The mixed native publisher checks every participant before any store.
+    bool can_publish_propset_arrays(const PreparedPropsetArrays& prepared) const noexcept;
+    void publish_propset_arrays_unchecked(PreparedPropsetArrays&& prepared) noexcept;
+    bool can_publish_propset_fields(const PreparedPropsetFields& prepared) const noexcept;
+    void publish_propset_fields_unchecked(PreparedPropsetFields&& prepared) noexcept;
 
     enum class CompilerStateRetention : uint8_t {
         full,
@@ -1417,17 +1742,58 @@ private:
 
     // Validated package entry points are owned by the compiled-module cache for
     // this Runtime/service generation. They are not GC-managed closures.
+    ProfileArchiveMigration profile_archive_migration_ = nullptr;
+    std::string profile_archive_migration_root_;
     BytecodeModule* profile_hook_module_ = nullptr;
     const CompiledFunction* profile_init_hook_ = nullptr;
     const CompiledFunction* profile_object_instantiated_hook_ = nullptr;
     const CompiledFunction* profile_initialize_blueprints_hook_ = nullptr;
     const CompiledFunction* profile_match_qualifier_hook_ = nullptr;
+    std::array<const CompiledFunction*, 5> profile_display_hooks_{};
+    const CompiledFunction* profile_startup_models_hook_ = nullptr;
+    const CompiledFunction* profile_preview_resources_hook_ = nullptr;
+    const CompiledFunction* profile_creature_models_hook_ = nullptr;
+    const CompiledFunction* profile_model_uses_hook_ = nullptr;
+    const CompiledFunction* profile_toolset_models_hook_ = nullptr;
+    const CompiledFunction* profile_object_inspections_hook_ = nullptr;
+    const CompiledFunction* profile_object_lists_hook_ = nullptr;
+    const CompiledFunction* profile_creature_classes_hook_ = nullptr;
+    const CompiledFunction* profile_replication_views_hook_ = nullptr;
+    const CompiledFunction* profile_propset_assignments_hook_ = nullptr;
+    const CompiledFunction* profile_text_assignments_hook_ = nullptr;
+    const CompiledFunction* profile_tile_assignments_hook_ = nullptr;
+    const CompiledFunction* profile_validate_array_assignments_hook_ = nullptr;
+    const CompiledFunction* profile_validate_record_assignments_hook_ = nullptr;
+    const CompiledFunction* profile_validate_record_edits_hook_ = nullptr;
+    const CompiledFunction* profile_validate_primitive_assignments_hook_ = nullptr;
+    const CompiledFunction* profile_prepare_primitive_assignments_hook_ = nullptr;
+    bool run_profile_primitive_candidates(const PropsetFieldBindings&, std::span<const ProfilePrimitiveCandidate>,
+        ProfilePrimitiveValues, ProfilePrimitiveValues, String&, ProfileValidationStatus*, std::vector<ProfileRecordCandidate>*);
+    bool capture_profile_primitive_records(const Value& selections, std::span<const ProfilePrimitiveCandidate> writes,
+        std::span<const Value> arguments, std::vector<ProfileRecordCandidate>& output, String& error);
+
+    const CompiledFunction* profile_validate_tile_rows_hook_ = nullptr;
+    const CompiledFunction* profile_validate_area_insertions_hook_ = nullptr;
+    const CompiledFunction* profile_prepare_area_duplicates_hook_ = nullptr;
+    const CompiledFunction* profile_prepare_area_placements_hook_ = nullptr;
+    std::vector<ProfileTextSource> profile_text_sources_;
+    void compile_profile_text_sources(const CompiledFunction* intrinsic_hook);
+    const CompiledFunction* profile_rule_catalogues_hook_ = nullptr;
+    const CompiledFunction* profile_record_views_hook_ = nullptr;
+    // Explicit profile_record_views refreshes this owned cache; captures reuse it.
+    std::optional<std::vector<ProfileRecordView>> cached_record_views_;
+    std::vector<ProfileResourcePreparation> profile_resource_preparations_;
+    void compile_profile_resource_preparations();
+    const CompiledFunction* profile_information_hook_ = nullptr;
+    const CompiledFunction* profile_class_rules_hook_ = nullptr;
+    void load_profile_display_hooks();
 
     // Memory and resource management for scripts
     MemoryArena arena_;
     MemoryScope scope_;
     ResourceManager resman_;
     bool resman_needs_build_ = false;
+    String script_sources_evicted_module_; // First eviction invalidates provenance.
 
     // Diagnostic handler (can be overridden for LSP, etc.)
     Context* diagnostic_context_ = nullptr;
@@ -1495,10 +1861,23 @@ private:
 
     Vector<HeapPtr> config_roots_;
     absl::flat_hash_map<std::pair<String, TypeID>, HeapPtr> config_array_cache_;
+    // Cold provenance is separate so repeated config lookups stay HeapPtr-only.
+    struct CachedConfigSource {
+        HeapPtr array;
+        uint64_t resource_generation = 0;
+        uint64_t script_resource_generation = 0;
+        DataSourceDescription description;
+        String error = "Config sources were not recorded";
+    };
+    absl::flat_hash_map<std::pair<String, TypeID>, CachedConfigSource> config_source_cache_;
+    String config_sources_invalidated_path_;
     absl::flat_hash_map<String, DataSpec> data_specs_;
     absl::flat_hash_map<String, size_t> data_spec_retained_vm_bytes_;
 
     Value load_config_value(StringView path, StringView prelude_module);
+    bool capture_script_config_inputs(StringView path, StringView entry_type,
+        std::span<const String> members, std::span<const int32_t> indices,
+        DataSourceDescription& output, std::string& error) const;
     Value load_data_spec_as_config_array(
         StringView path, TypeID config_type, const DataSpec& spec);
     void register_package_data_specs();
@@ -2016,9 +2395,31 @@ Value make_value(Runtime* rt, const T& val)
         if (name.empty()) { return Value{}; }
         TypeID tid = rt->type_id(name);
         if (tid == invalid_type_id) { return Value{}; }
+        const auto* def = rt->get_struct_def(tid);
+        if (!def) { return Value{}; }
+        // Native return fields live on the C++ stack until copied. Allocation
+        // may collect; keep reflected references rooted across that boundary.
+        Runtime::ScopedRoots roots{*rt, def->heap_ref_count};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&val);
+        for (uint32_t i = 0; i < def->heap_ref_count; ++i) {
+            HeapPtr child;
+            std::memcpy(&child, bytes + def->heap_ref_offsets[i], sizeof(child));
+            if (!child.value) { continue; }
+            const auto* header = rt->heap_.try_get_header(child);
+            if (!header) { return Value{}; }
+            roots.add(Value::make_heap(child, header->type_id));
+            if (rt->gc()) { rt->gc()->write_barrier_root(child); }
+        }
         HeapPtr ptr = rt->alloc_struct(tid);
         if (ptr.value == 0) { return Value{}; }
         std::memcpy(rt->heap_.get_ptr(ptr), &val, sizeof(Bare));
+        if (rt->gc()) {
+            for (uint32_t i = 0; i < def->heap_ref_count; ++i) {
+                HeapPtr child;
+                std::memcpy(&child, bytes + def->heap_ref_offsets[i], sizeof(child));
+                if (child.value) { rt->gc()->write_barrier(ptr, child); }
+            }
+        }
         return Value::make_heap(ptr, tid);
     } else {
         return Value{};

@@ -1,4 +1,5 @@
 #include "model_loader.hpp"
+#include "model_sources.hpp"
 #include "nwn_animation.hpp"
 
 #include <nw/model/mdl_particle_import.hpp>
@@ -24,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_map>
 
@@ -959,18 +961,18 @@ MtrMaterialInfo load_mtr_material_info(std::string_view material_name)
     return info;
 }
 
+std::array<std::string_view, 3> material_candidates(const nwm::TrimeshNode& node)
+{
+    return {node.materialname, node.textures[0], node.bitmap};
+}
+
 MtrMaterialInfo load_mtr_material_info(const nwm::TrimeshNode* node)
 {
     if (!node) {
         return {};
     }
 
-    const std::array<std::string_view, 3> candidates{
-        std::string_view{node->materialname},
-        std::string_view{node->textures[0]},
-        std::string_view{node->bitmap},
-    };
-    for (const auto candidate : candidates) {
+    for (const auto candidate : material_candidates(*node)) {
         auto info = load_mtr_material_info(candidate);
         if (info.has_mtr) {
             return info;
@@ -1036,32 +1038,22 @@ bool source_texture_exists(std::string_view raw_name)
     return false;
 }
 
-bool should_create_mesh_node(const nwm::TrimeshNode* node, nwm::ModelClass model_class)
+template <typename Mesh>
+bool mesh_needs_sources(const Mesh* node, nwm::ModelClass model_class)
 {
-    if (!node || node->vertices.empty() || node->indices.empty()) {
-        return false;
-    }
-    if (node->render) {
-        return true;
-    }
-
-    // Some tile sets mark visible detail meshes as render=0. Preserve that
-    // exception only when the mesh has source imagery to render.
-    return model_class == nwm::ModelClass::tile
-        && source_texture_exists(resolve_bitmap_name(node));
+    return node && !node->vertices.empty() && !node->indices.empty()
+        && (node->render || model_class == nwm::ModelClass::tile);
 }
 
-bool should_create_mesh_node(const nwm::SkinNode* node, nwm::ModelClass model_class)
+template <typename Mesh>
+bool should_create_mesh_node(const Mesh* node, nwm::ModelClass model_class)
 {
-    if (!node || node->vertices.empty() || node->indices.empty()) {
+    if (!mesh_needs_sources(node, model_class)) {
         return false;
     }
-    if (node->render) {
-        return true;
-    }
-
-    return model_class == nwm::ModelClass::tile
-        && source_texture_exists(resolve_bitmap_name(node));
+    // Some tile sets mark visible detail meshes as render=0. Preserve that
+    // exception only when the mesh has source imagery to render.
+    return node->render || source_texture_exists(resolve_bitmap_name(node));
 }
 
 bool source_image_texture_exists(std::string_view raw_name)
@@ -2801,6 +2793,96 @@ void append_nwn_model_asset_meshes(const nwm::Model& model, nw::render::ModelAss
 }
 
 } // namespace
+
+bool decode_nwn_model_sources(std::span<ResourceData> input,
+    std::span<NwnModelSources> output, std::string& diagnostic)
+{
+    diagnostic.clear();
+    try {
+        if (input.size() != output.size()) {
+            throw std::runtime_error("Model source batch capacity mismatch");
+        }
+        for (const auto& source : input) {
+            if (!source.name.valid() || source.name.type != ResourceType::mdl || source.bytes.size() == 0) {
+                throw std::runtime_error("Model source requires an MDL identity and complete bytes");
+            }
+        }
+        std::vector<NwnModelSources> staged(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            nwm::Mdl mdl{std::move(input[i]), nwm::MdlLoadMode::source_only};
+            if (!mdl.valid() || mdl.model.nodes.size() > UINT32_MAX) {
+                throw std::runtime_error("Invalid model source at batch row " + std::to_string(i));
+            }
+            auto& sources = staged[i];
+            sources.model = mdl.model.name;
+            if (!nw::string::icmp(mdl.model.supermodel_name, "null")) {
+                sources.supermodel = mdl.model.supermodel_name;
+            }
+            for (size_t node_index = 0; node_index < mdl.model.nodes.size(); ++node_index) {
+                const auto* node = mdl.model.nodes[node_index].get();
+                if (!node) { continue; }
+                if (node->type == nwm::NodeType::emitter) {
+                    const auto* emitter = static_cast<const nwm::EmitterNode*>(node);
+                    sources.emitters.push_back({static_cast<uint32_t>(node_index), emitter->texture, emitter->chunkname});
+                }
+                if (!(node->type & nwm::NodeFlags::mesh) || (node->type & nwm::NodeFlags::aabb)) { continue; }
+                const auto* mesh = static_cast<const nwm::TrimeshNode*>(node);
+                const bool needs_sources = node->type & nwm::NodeFlags::skin
+                    ? mesh_needs_sources(static_cast<const nwm::SkinNode*>(node), mdl.model.classification)
+                    : mesh_needs_sources(mesh, mdl.model.classification);
+                if (!needs_sources) { continue; }
+                NwnMeshSources row;
+                row.node = static_cast<uint32_t>(node_index);
+                const auto candidates = material_candidates(*mesh);
+                for (size_t index = 0; index < candidates.size(); ++index) {
+                    row.materials[index] = clean_mtr_resource_name(candidates[index]);
+                }
+                row.bitmap = resolve_bitmap_name(mesh);
+                row.texture = clean_mtr_resource_name(row.bitmap);
+                row.requires_bitmap = !mesh->render;
+                sources.meshes.push_back(std::move(row));
+            }
+            if (!sources.emitters.empty()) {
+                const auto particles = model::import_particle_effect(mdl, {}, false);
+                if (particles.effect.emitters.size() != sources.emitters.size()) {
+                    throw std::runtime_error("Particle source count differs from import");
+                }
+                // Both passes preserve the root model's emitter node order.
+                for (size_t emitter = 0; emitter < sources.emitters.size(); ++emitter) {
+                    sources.emitters[emitter].mesh = particles.effect.emitters[emitter].render.mode == ParticleRenderMode::mesh;
+                }
+            }
+        }
+        std::move(staged.begin(), staged.end(), output.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = ex.what();
+        return false;
+    }
+}
+
+bool decode_nwn_material_sources(std::span<const std::string_view> input,
+    std::span<NwnMaterialSources> output, std::string& diagnostic)
+{
+    diagnostic.clear();
+    try {
+        if (input.size() != output.size()) {
+            throw std::runtime_error("Material source batch capacity mismatch");
+        }
+        std::vector<NwnMaterialSources> staged;
+        staged.reserve(input.size());
+        for (const auto text : input) {
+            auto info = parse_mtr_material_info(text);
+            staged.push_back({std::move(info.diffuse_texture), std::move(info.normal_texture),
+                std::move(info.specular_texture), std::move(info.roughness_texture), std::move(info.emissive_texture)});
+        }
+        std::move(staged.begin(), staged.end(), output.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        diagnostic = ex.what();
+        return false;
+    }
+}
 
 std::string nwn_humanoid_palette_resref(std::string_view model_resref)
 {

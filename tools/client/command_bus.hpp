@@ -61,6 +61,7 @@ enum class CommandStatus : uint8_t {
     unknown_command,
     rejected,
     noop,
+    pending,
 };
 
 enum class CommandOutputChannel : uint8_t {
@@ -76,6 +77,8 @@ enum class CommandFlags : uint32_t {
     hidden = 1u << 0u,
     disabled = 1u << 1u,
     script = 1u << 2u,
+    authoring = 1u << 3u,
+    server_authoring = 1u << 4u, // Handler explicitly routes connected edits; never a script bypass.
 };
 
 [[nodiscard]] constexpr CommandFlags operator|(CommandFlags lhs, CommandFlags rhs) noexcept
@@ -185,6 +188,7 @@ struct CommandUndoAction {
 
 class CommandBus {
 public:
+    void set_read_only(bool value) noexcept { read_only_ = value; }
     using Handler = std::function<CommandResult(const CommandInvocation&, CommandContext&)>;
 
     [[nodiscard]] bool register_command(CommandSpec spec, Handler handler, std::string* error = nullptr);
@@ -197,6 +201,7 @@ public:
     CommandResult execute(std::string_view id_or_alias, CommandArgs args, CommandContext context);
 
 private:
+    bool read_only_ = false;
     struct CommandEntry {
         CommandSpec spec;
         Handler handler;

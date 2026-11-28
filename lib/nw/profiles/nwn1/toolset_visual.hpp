@@ -1,21 +1,35 @@
 #pragma once
 
+#include "../../objects/ObjectDisplay.hpp"
 #include "../../objects/ObjectHandle.hpp"
+#include "../../resources/assets.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace nwn1 {
 
-struct SoundToolsetVisualState {
-    float distance_min = 0.0f;
-    float distance_max = 0.0f;
-    float elevation = 0.0f;
-    bool positional = false;
-    bool random_position = false;
+struct WaypointToolsetVisualState {
+    nw::Resref model;
+    int32_t appearance = -1;
+    std::string error;
+
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return appearance >= 0 && !model.empty() && error.empty();
+    }
 };
+
+// Borrowed live handles -> resolved model rows. Unresolved rows carry their
+// diagnostic and use the normal waypoint marker fallback. Capacity mismatch
+// leaves output untouched; otherwise returns true only when all rows resolve.
+bool waypoint_toolset_visual_states(std::span<const nw::ObjectHandle> waypoints,
+    std::span<WaypointToolsetVisualState> states);
+
+using SoundToolsetVisualState = nw::ObjectSoundDisplay;
 
 struct SoundToolsetVisualBatchStats {
     size_t input_count = 0;

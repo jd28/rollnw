@@ -74,7 +74,7 @@ bool Creature::instantiate()
     instantiated_ = (inventory_instantiated && equipment.instantiate());
     auto t1 = std::chrono::high_resolution_clock::now();
 
-    nw::kernel::objects().run_instantiate_callback(this);
+    instantiated_ = instantiated_ && nw::kernel::objects().run_instantiate_callback(this);
     auto t2 = std::chrono::high_resolution_clock::now();
 
     auto inv_equip_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();

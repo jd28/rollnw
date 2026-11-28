@@ -119,7 +119,13 @@ bool consume_terminal_toggle_text_input(ClientApplicationState& state, const SDL
 
 void remember_recent_project(ClientApplicationState& state, const std::filesystem::path& project_dir)
 {
-    nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks, state.browser.recent_projects, project_dir);
+    const auto& target = state.backend.workspace_target();
+    if (state.backend.server_workspace()) {
+        nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks,
+            state.browser.recent_projects, target.path, target.kind, target.name);
+    } else {
+        nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks, state.browser.recent_projects, project_dir);
+    }
 }
 
 void observe_output_scroll(Rml::ElementDocument* doc, ClientApplicationState& state)

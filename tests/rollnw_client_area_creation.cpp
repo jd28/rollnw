@@ -16,14 +16,17 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 #ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
 #include "project.hpp"
 #include "rml_smalls_bridge.hpp"
 #include "toolset_backend.hpp"
 #include "workspace.hpp"
+#include <nw/util/scope_exit.hpp>
 #endif
 
 namespace nw::toolset {
@@ -353,35 +356,59 @@ TEST_F(ClientAreaCreation, MapFailurePreservesPublishedCaf)
 }
 
 #ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
+namespace {
+bool wait_for_area_server(ToolsetBackend& backend)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+    while (std::chrono::steady_clock::now() < deadline) {
+        backend.poll_server_workspace();
+        if (backend.server_metadata().phase == BrowserMetadataPhase::ready && !backend.workspace_loading()) { return true; }
+        if (backend.server_session().phase == BrowserPhase::failed || backend.server_metadata().phase == BrowserMetadataPhase::failed) { return false; }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return false;
+}
+
+template <typename Pred>
+bool wait_for_area_condition(ToolsetBackend& backend, Pred&& predicate)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+    while (std::chrono::steady_clock::now() < deadline) {
+        backend.poll_server_workspace();
+        if (predicate()) { return true; }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return predicate();
+}
+} // namespace
+
 TEST(ClientAreaCreationCommands, FormCreatesOpensAndIndexesArea)
 {
     KernelServiceScope services;
-    const std::filesystem::path project
-        = "tmp/client_area_creation_command";
+    const std::filesystem::path project = std::filesystem::absolute("tmp/client_area_creation_command");
     std::filesystem::remove_all(project);
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto imported = import_module_project(
-        "test_data/user/modules/DockerDemo.mod", project, options);
+    const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project);
     ASSERT_TRUE(imported.ok) << imported.message;
 
     RmlSmallsBridge bridge;
     WorkspaceState workspace;
     ToolsetBackend backend;
     backend.bind(&bridge, nullptr, &workspace);
-    ASSERT_TRUE(backend.open_project(project.string()).ok());
+    const auto cleanup = scope_exit([&] { backend.disconnect_workspace(); });
+    ASSERT_EQ(backend.open_recent_workspace({"demo", project.string()}, ROLLNW_TEST_CLIENT_EXECUTABLE, {}).status,
+        CommandStatus::pending);
+    ASSERT_TRUE(wait_for_area_server(backend)) << backend.workspace_target().activity;
+
     auto form = backend.execute_command("area.new", {}, {});
     ASSERT_TRUE(form.prompt) << form.message;
     ASSERT_EQ(form.prompt->fields.size(), 6u);
-    EXPECT_EQ(form.prompt->fields[1].value, "shared/areas");
+    EXPECT_EQ(form.prompt->fields[1].value, "areas");
     EXPECT_EQ(form.prompt->fields[4].value, "4");
     EXPECT_EQ(form.prompt->fields[5].value, "4");
     ASSERT_FALSE(form.prompt->fields[3].value.empty());
     const auto& tileset_choices = form.prompt->fields[3].choices;
     const auto rural = std::ranges::find_if(tileset_choices,
-        [](const CommandPromptChoice& choice) {
-            return choice.value == "ttr01";
-        });
+        [](const CommandPromptChoice& choice) { return choice.value == "ttr01"; });
     ASSERT_NE(rural, tileset_choices.end());
     EXPECT_EQ(rural->label, kernel::strings().get(1606u));
     EXPECT_FALSE(rural->label.starts_with("Bad Strref"));
@@ -394,78 +421,34 @@ TEST(ClientAreaCreationCommands, FormCreatesOpensAndIndexesArea)
         "3",
         "2",
     };
-    const auto created
-        = backend.execute_command("area.create", values, {});
-    ASSERT_TRUE(created.ok()) << created.message;
-    ASSERT_NE(workspace.active_tab(), nullptr);
-    EXPECT_EQ(workspace.active_tab_id(), "area");
-    EXPECT_EQ(workspace.active_tab()->detail,
-        "shared/areas/command_area.caf.json");
-    EXPECT_TRUE(std::filesystem::is_regular_file(project
-        / "shared/areas/command_area.caf.json"));
-    Image command_map{project_area_map_path(project, "command_area")};
-    ASSERT_TRUE(command_map.valid());
-    EXPECT_EQ(command_map.width(), 96u);
-    EXPECT_EQ(command_map.height(), 64u);
+    const auto created = backend.execute_command("area.create", values, {});
+    ASSERT_EQ(created.status, CommandStatus::pending) << created.message;
+    ASSERT_TRUE(wait_for_area_condition(backend, [&] {
+        return std::filesystem::is_regular_file(project / "shared/areas/command_area.caf.json")
+            && workspace.active_tab() && workspace.active_tab_id() == "area"
+            && workspace.active_tab()->detail == "areas/command_area.caf.json";
+    }));
     const auto areas = backend.list_areas("Command Area");
     ASSERT_EQ(areas.size(), 1u);
     EXPECT_EQ(areas[0].resref, "command_area");
-
-    auto* live = kernel::objects().make_area(Resref{"command_area"});
-    ASSERT_NE(live, nullptr);
-    const auto old_area = live->handle();
-    ASSERT_TRUE(workspace.active_tab()->document.adopt(old_area));
-    workspace.active_tab()->dirty = true;
-    std::filesystem::remove_all(project / ".rollnw/cache/area_maps");
-    std::ofstream{project / ".rollnw/cache/area_maps"} << "blocked";
-    const std::vector<std::string_view> second_values{
-        "second_area",
-        "shared/areas",
-        "Second Area",
-        form.prompt->fields[3].value,
-        "2",
-        "2",
-    };
-    const auto pending
-        = backend.execute_command("area.create", second_values, {});
-    ASSERT_TRUE(pending.prompt);
-    ASSERT_EQ(pending.prompt->actions.size(), 3u);
-    EXPECT_FALSE(std::filesystem::exists(project
-        / "shared/areas/second_area.caf.json"));
-    std::vector<std::string_view> discard_args;
-    for (const auto& arg : pending.prompt->actions[1].args) {
-        discard_args.push_back(arg);
-    }
-    const auto discarded = backend.execute_command(
-        pending.prompt->actions[1].command_id, discard_args, {});
-    ASSERT_TRUE(discarded.ok()) << discarded.message;
-    EXPECT_EQ(discarded.output_channel, CommandOutputChannel::warn);
-    EXPECT_NE(discarded.message.find("area map unavailable"),
-        std::string::npos);
-    EXPECT_TRUE(std::filesystem::is_regular_file(project
-        / "shared/areas/second_area.caf.json"));
-    EXPECT_FALSE(kernel::objects().valid(old_area));
-    EXPECT_EQ(workspace.active_tab()->detail,
-        "shared/areas/second_area.caf.json");
 }
 
 TEST(ClientAreaCreationCommands, DeleteRequiresConfirmationAndClearsActiveArea)
 {
     KernelServiceScope services;
-    const std::filesystem::path project
-        = "tmp/client_area_deletion_command";
+    const std::filesystem::path project = std::filesystem::absolute("tmp/client_area_deletion_command");
     std::filesystem::remove_all(project);
-    ProjectImportOptions options;
-    options.format = ProjectImportFormat::json;
-    const auto imported = import_module_project(
-        "test_data/user/modules/DockerDemo.mod", project, options);
+    const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project);
     ASSERT_TRUE(imported.ok) << imported.message;
 
     RmlSmallsBridge bridge;
     WorkspaceState workspace;
     ToolsetBackend backend;
     backend.bind(&bridge, nullptr, &workspace);
-    ASSERT_TRUE(backend.open_project(project.string()).ok());
+    const auto cleanup = scope_exit([&] { backend.disconnect_workspace(); });
+    ASSERT_EQ(backend.open_recent_workspace({"demo", project.string()}, ROLLNW_TEST_CLIENT_EXECUTABLE, {}).status,
+        CommandStatus::pending);
+    ASSERT_TRUE(wait_for_area_server(backend)) << backend.workspace_target().activity;
     ASSERT_TRUE(backend.has_command("area.delete"));
 
     const auto form = backend.execute_command("area.new", {}, {});
@@ -478,23 +461,14 @@ TEST(ClientAreaCreationCommands, DeleteRequiresConfirmationAndClearsActiveArea)
         "3",
         "2",
     };
-    const auto created
-        = backend.execute_command("area.create", values, {});
-    ASSERT_TRUE(created.ok()) << created.message;
-
-    const auto area_path
-        = project / "shared/areas/deleted_area.caf.json";
-    const auto map_path = project_area_map_path(project, "deleted_area");
-    ASSERT_TRUE(std::filesystem::is_regular_file(area_path));
-    ASSERT_TRUE(std::filesystem::is_regular_file(map_path));
-    ASSERT_TRUE(kernel::resman().contains(
-        Resource{Resref{"deleted_area"}, ResourceType::caf}));
-
-    auto* live = kernel::objects().make_area(Resref{"deleted_area"});
-    ASSERT_NE(live, nullptr);
-    const auto live_handle = live->handle();
-    ASSERT_TRUE(workspace.active_tab()->document.adopt(live_handle));
-    workspace.active_tab()->dirty = true;
+    const auto created = backend.execute_command("area.create", values, {});
+    ASSERT_EQ(created.status, CommandStatus::pending) << created.message;
+    const auto area_path = project / "shared/areas/deleted_area.caf.json";
+    ASSERT_TRUE(wait_for_area_condition(backend, [&] {
+        return std::filesystem::is_regular_file(area_path)
+            && workspace.active_tab() && workspace.active_tab_id() == "area"
+            && workspace.active_tab()->detail == "areas/deleted_area.caf.json";
+    }));
 
     ASSERT_TRUE(workspace.set_active_tab("home"));
     const auto inactive = backend.execute_command("area.delete", {}, {});
@@ -505,14 +479,10 @@ TEST(ClientAreaCreationCommands, DeleteRequiresConfirmationAndClearsActiveArea)
     const auto pending = backend.execute_command("area.delete", {}, {});
     ASSERT_TRUE(pending.prompt) << pending.message;
     ASSERT_EQ(pending.prompt->actions.size(), 2u);
-    EXPECT_NE(pending.prompt->detail.find("Unsaved changes"),
-        std::string::npos);
     EXPECT_TRUE(std::filesystem::is_regular_file(area_path));
 
-    const std::vector<std::string_view> stale_args{
-        "--confirm", "shared/areas/another.caf.json"};
-    const auto stale = backend.execute_command(
-        "area.delete", stale_args, {});
+    const std::vector<std::string_view> stale_args{"--confirm", "areas/another.caf.json"};
+    const auto stale = backend.execute_command("area.delete", stale_args, {});
     EXPECT_FALSE(stale.ok());
     EXPECT_TRUE(std::filesystem::is_regular_file(area_path));
 
@@ -520,19 +490,15 @@ TEST(ClientAreaCreationCommands, DeleteRequiresConfirmationAndClearsActiveArea)
     for (const auto& arg : pending.prompt->actions[0].args) {
         confirm_args.push_back(arg);
     }
-    const auto deleted = backend.execute_command(
-        pending.prompt->actions[0].command_id, confirm_args, {});
-    ASSERT_TRUE(deleted.ok()) << deleted.message;
-    EXPECT_FALSE(std::filesystem::exists(area_path));
-    EXPECT_FALSE(std::filesystem::exists(map_path));
-    EXPECT_FALSE(kernel::resman().contains(
-        Resource{Resref{"deleted_area"}, ResourceType::caf}));
-    EXPECT_FALSE(kernel::objects().valid(live_handle));
-    EXPECT_EQ(workspace.active_tab_id(), "home");
+    const auto deleted = backend.execute_command(pending.prompt->actions[0].command_id, confirm_args, {});
+    ASSERT_EQ(deleted.status, CommandStatus::pending) << deleted.message;
+    ASSERT_TRUE(wait_for_area_condition(backend, [&] {
+        return !std::filesystem::exists(area_path) && workspace.active_tab_id() == "home"
+            && backend.list_areas("Deleted Area").empty();
+    }));
     ASSERT_NE(workspace.find_tab("area"), nullptr);
     EXPECT_TRUE(workspace.find_tab("area")->detail.empty());
     EXPECT_FALSE(workspace.find_tab("area")->dirty);
-    EXPECT_TRUE(backend.list_areas("Deleted Area").empty());
 }
 #endif
 

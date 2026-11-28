@@ -1,5 +1,6 @@
 #pragma once
 #include "client_application_state.hpp"
+#include "editor_input.hpp"
 #include "renderer.hpp"
 #include <RmlUi_Platform_SDL.h>
 
@@ -7,6 +8,19 @@ namespace nw::toolset::client_application_detail {
 
 // Private composition functions. Feature APIs receive only their own states.
 bool sync_area_tile_palette_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force);
+std::optional<AreaTileGridSource> received_area_tile_grid(ClientApplicationState& state);
+AreaTileLightClickEffect apply_received_tile_light_click(ClientRenderer& renderer,
+    ClientApplicationState& state, AreaTileLightClick& click);
+void refresh_area_tile_palette_query(Rml::ElementDocument* doc, ClientApplicationState& state);
+
+bool apply_browser_object_wheel_action(ClientRenderer& renderer, ClientApplicationState& state, const EditorWheelAction& action);
+
+bool apply_browser_object_key_action(ClientRenderer& renderer, ClientApplicationState& state, EditorKeyActionKind action);
+
+CommandResult submit_browser_transform_command(ClientRenderer& renderer, ClientApplicationState& state,
+    const CommandInvocation& invocation, const CommandContext& context);
+CommandResult submit_browser_member_command(ClientRenderer& renderer, ClientApplicationState& state,
+    const CommandContext& context, bool duplicate);
 
 bool begin_area_object_drag(ClientRenderer& renderer, ClientApplicationState& state, Rml::Vector2f point, const WorkspaceViewerViewportRequest& viewport);
 
@@ -78,6 +92,8 @@ void commit_area_tile_stroke(ClientRenderer& renderer, ClientApplicationState& s
 void arm_area_object_placement(ClientRenderer& renderer, ClientApplicationState& state, nw::Resource resource, Rml::Vector2f point);
 
 void cancel_area_object_placement(ClientRenderer& renderer, ClientApplicationState& state);
+void advance_browser_placement(ClientRenderer& renderer, ClientApplicationState& state,
+    const std::optional<WorkspaceViewerViewportRequest>& viewport);
 
 bool update_area_object_placement(ClientRenderer& renderer, ClientApplicationState& state, Rml::Vector2f point, const std::optional<WorkspaceViewerViewportRequest>& viewport);
 

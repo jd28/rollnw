@@ -239,7 +239,7 @@ Value make_int_array(Runtime& rt, std::span<const int32_t> values)
 }
 
 Value make_inventory_item_array(Runtime& rt, const nw::Inventory* inventory,
-    size_t maximum_items = std::numeric_limits<size_t>::max())
+    size_t maximum_items = std::numeric_limits<size_t>::max(), size_t first = 0)
 {
     const TypeID item_type = rt.object_subtype_for_tag(nw::ObjectType::item);
     if (item_type == invalid_type_id) {
@@ -247,7 +247,7 @@ Value make_inventory_item_array(Runtime& rt, const nw::Inventory* inventory,
     }
 
     const size_t item_count = inventory
-        ? std::min(inventory->items.size(), maximum_items)
+        ? std::min(inventory->items.size() - std::min(first, inventory->items.size()), maximum_items)
         : 0;
     const HeapPtr array_ptr = rt.create_array_typed(item_type, item_count);
     auto* items = rt.get_array_typed(array_ptr);
@@ -259,6 +259,10 @@ Value make_inventory_item_array(Runtime& rt, const nw::Inventory* inventory,
         for (const auto& entry : inventory->items) {
             if (items->size() >= item_count) { break; }
             if (const auto* item = inventory_item_ptr(entry)) {
+                if (first) {
+                    --first;
+                    continue;
+                }
                 items->append_value(
                     detail::make_value(&rt, item->handle()), rt);
             }
@@ -306,7 +310,16 @@ const nw::Inventory* store_inventory(
     }
 }
 
-Value make_item_property_array(Runtime& rt, std::span<const nw::ItemProperty> properties)
+bool read_item_property_entries(ObjectHandle owner, std::span<const nw::ItemProperty>& output)
+{
+    const auto* object = nw::kernel::objects().get_object_base(owner);
+    if (owner.type != ObjectType::item || !object || object->handle() != owner) { return false; }
+    const auto* properties = nw::kernel::objects().components().find_item_properties(owner);
+    output = properties ? std::span<const nw::ItemProperty>{properties->entries} : std::span<const nw::ItemProperty>{};
+    return true;
+}
+
+Value make_item_property_array(Runtime& rt, std::span<const nw::ItemProperty> properties, bool copy_tags = true)
 {
     const TypeID property_type = rt.type_id("core.item.ItemProperty");
     if (property_type == invalid_type_id) {
@@ -324,7 +337,7 @@ Value make_item_property_array(Runtime& rt, std::span<const nw::ItemProperty> pr
     array_roots.add(array_value);
 
     for (const auto& property : properties) {
-        const Value tag = Value::make_string(rt.alloc_string(property.tag));
+        const Value tag = Value::make_string(rt.alloc_string(copy_tags ? StringView{property.tag} : StringView{}));
         Runtime::ScopedRoots tag_roots{rt, 1};
         tag_roots.add(tag);
         const ScriptItemProperty value{
@@ -661,6 +674,20 @@ void register_core_item(Runtime& rt)
             const auto* properties = nw::kernel::objects().components().find_item_properties(item_h);
             return make_item_property_array(
                 runtime, properties ? std::span{properties->entries} : std::span<const nw::ItemProperty>{}); })
+        .function("item_property_count", +[](nw::ObjectHandle item_h) -> int32_t {
+            std::span<const nw::ItemProperty> values;
+            return read_item_property_entries(item_h, values) && values.size() <= INT32_MAX
+                ? static_cast<int32_t>(values.size()) : -1; })
+        .function("item_property_values", +[](nw::ObjectHandle item_h, int32_t first, int32_t count) -> Value {
+            std::span<const nw::ItemProperty> values;
+            if (!read_item_property_entries(item_h, values) || values.size() > INT32_MAX
+                || first < 0 || static_cast<size_t>(first) > values.size()
+                || count <= 0 || count > static_cast<int32_t>(object_list_page_limit)) {
+                values = {};
+            } else {
+                values = values.subspan(static_cast<size_t>(first), std::min(static_cast<size_t>(count), values.size() - first));
+            }
+            return make_item_property_array(nw::kernel::runtime(), values, false); })
         .function("set_item_properties", +[](nw::ObjectHandle item_h, Value properties_value) -> bool {
             if (!as_item(item_h)) {
                 return false;
@@ -758,6 +785,13 @@ void register_core_item(Runtime& rt)
             return make_inventory_item_array(
                 runtime, store_inventory(store_h, category),
                 maximum_items > 0 ? static_cast<size_t>(maximum_items) : 0u); })
+        .function("store_inventory_items_range", +[](nw::ObjectHandle store_h, int32_t category, int32_t first, int32_t count) -> Value {
+            auto& runtime = nw::kernel::runtime();
+            // Invalid ranges produce no handles. The page producer validates
+            // total/exact output count before exposing a complete result.
+            const bool valid = first >= 0 && count > 0 && count <= static_cast<int32_t>(object_list_page_limit);
+            return make_inventory_item_array(runtime, store_inventory(store_h, category),
+                valid ? static_cast<size_t>(count) : 0u, valid ? static_cast<size_t>(first) : 0u); })
 
         // The End
         .finalize();

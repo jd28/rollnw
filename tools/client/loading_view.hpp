@@ -34,6 +34,8 @@ struct CommandViewState;
 struct ProjectLoadRequest {
     std::string path;
     std::string stage = "Indexing project files...";
+    std::string title = "Opening Project";
+    bool cancelable = false;
     CommandSource source = CommandSource::widget;
     bool presented = false;
     bool close_import_panel_on_success = false;

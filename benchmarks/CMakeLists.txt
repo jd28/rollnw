@@ -1,5 +1,18 @@
 include(GNUInstallDirs)
 
+if(TARGET nw-server)
+    # CPU-only codecs: no kernel, resource, renderer or application startup.
+    add_executable(rollnw_server_protocol_benchmark server_protocol.cpp)
+    target_link_libraries(rollnw_server_protocol_benchmark PRIVATE benchmark::benchmark nw-server)
+    target_compile_definitions(rollnw_server_protocol_benchmark PRIVATE
+        ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_executable(rollnw_server_blueprints_benchmark server_blueprints.cpp profile_metadata.cpp)
+    target_link_libraries(rollnw_server_blueprints_benchmark PRIVATE benchmark::benchmark nw-server)
+    target_include_directories(rollnw_server_blueprints_benchmark PRIVATE ../tests)
+    target_compile_definitions(rollnw_server_blueprints_benchmark PRIVATE
+        ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+endif()
+
 add_custom_target(copy-benchmark-files ALL
     COMMAND ${CMAKE_COMMAND} -E remove_directory
     ${CMAKE_CURRENT_BINARY_DIR}/stdlib

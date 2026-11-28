@@ -162,7 +162,7 @@ bool merge_tile_topology(AreaTopology& output,
 }
 
 bool decode_area_topology(
-    const Area& area, AreaTopology& output, std::string& diagnostic)
+    const AreaTileGridSource& area, AreaTopology& output, std::string& diagnostic)
 {
     if (!area.tileset || area.width <= 0 || area.height <= 0
         || area.width == std::numeric_limits<int32_t>::max()
@@ -321,7 +321,7 @@ uint64_t uniform_random(uint64_t& state, uint64_t bound) noexcept
     }
 }
 
-bool fit_cell(const Area& area,
+bool fit_cell(const AreaTileGridSource& area,
     const AreaTopology& topology,
     uint32_t tile_index,
     TileFitMode mode,
@@ -412,7 +412,7 @@ bool fit_cell(const Area& area,
     return false;
 }
 
-bool next_cell_variation(const Area& area,
+bool next_cell_variation(const AreaTileGridSource& area,
     const AreaTopology& topology,
     uint32_t tile_index,
     TileChoice& output)
@@ -519,7 +519,7 @@ void append_unique_seed(uint32_t corner,
     }
 }
 
-bool set_terrain_cells(const Area& area,
+bool set_terrain_cells(const AreaTileGridSource& area,
     std::span<const uint32_t> cells,
     int32_t terrain,
     AreaTopology& topology,
@@ -571,7 +571,7 @@ bool set_terrain_cells(const Area& area,
 }
 
 void build_placed_group_cell_mask(
-    const Area& area, std::vector<uint8_t>& output);
+    const AreaTileGridSource& area, std::vector<uint8_t>& output);
 
 bool corner_touches_unselected_group(const AreaTopology& topology,
     int32_t x,
@@ -640,7 +640,7 @@ bool vertical_edge_touches_unselected_group(const AreaTopology& topology,
     return false;
 }
 
-bool set_eraser_cells(const Area& area,
+bool set_eraser_cells(const AreaTileGridSource& area,
     std::span<const uint32_t> cells,
     int32_t terrain,
     AreaTopology& topology,
@@ -722,7 +722,7 @@ bool set_eraser_cells(const Area& area,
     return true;
 }
 
-bool change_corner_heights(const Area& area,
+bool change_corner_heights(const AreaTileGridSource& area,
     std::span<const uint32_t> corners,
     int32_t delta,
     AreaTopology& topology,
@@ -787,7 +787,7 @@ void set_crosser_edge(AreaTopology& topology,
     mark_cell(topology, to_x, to_y, fit_flags);
 }
 
-bool set_crosser_path(const Area& area,
+bool set_crosser_path(const AreaTileGridSource& area,
     std::span<const uint32_t> cells,
     int32_t crosser,
     AreaTopology& topology,
@@ -824,7 +824,7 @@ bool set_crosser_path(const Area& area,
     return true;
 }
 
-bool set_crosser_edges(const Area& area,
+bool set_crosser_edges(const AreaTileGridSource& area,
     std::span<const AreaTileCrosserEdge> edges,
     int32_t crosser,
     AreaTopology& topology,
@@ -935,7 +935,12 @@ bool same_footprint(const PlacedGroupFootprint& lhs,
         && lhs.columns == rhs.columns && lhs.rows == rhs.rows;
 }
 
-bool placed_group_matches(const Area& area,
+AreaTileGridSource selection_grid(const Area& area)
+{
+    return {area.handle(), area.width, area.height, area.tiles, area.tileset};
+}
+
+bool placed_group_matches(const AreaTileGridSource& area,
     const TilesetGroup& group,
     uint32_t source_row,
     uint32_t source_column,
@@ -992,7 +997,7 @@ bool placed_group_matches(const Area& area,
     return true;
 }
 
-bool resolve_placed_group(const Area& area,
+bool resolve_placed_group(const AreaTileGridSource& area,
     uint32_t clicked_index,
     PlacedGroupFootprint& output,
     std::string& diagnostic)
@@ -1040,7 +1045,7 @@ bool resolve_placed_group(const Area& area,
     return found;
 }
 
-bool footprint_contains(const Area& area,
+bool footprint_contains(const AreaTileGridSource& area,
     const PlacedGroupFootprint& footprint,
     uint32_t tile_index) noexcept
 {
@@ -1053,7 +1058,7 @@ bool footprint_contains(const Area& area,
         && y < footprint.anchor_y + static_cast<int32_t>(footprint.rows);
 }
 
-bool resolve_placed_group_containing(const Area& area,
+bool resolve_placed_group_containing(const AreaTileGridSource& area,
     uint32_t clicked_index,
     PlacedGroupFootprint& output,
     std::string& diagnostic)
@@ -1089,7 +1094,7 @@ bool resolve_placed_group_containing(const Area& area,
     return found;
 }
 
-bool expand_group_replacement_cells(const Area& area,
+bool expand_group_replacement_cells(const AreaTileGridSource& area,
     std::span<const uint32_t> input,
     std::vector<uint32_t>& output,
     std::string& diagnostic)
@@ -1160,7 +1165,7 @@ bool expand_group_replacement_cells(const Area& area,
 }
 
 void build_placed_group_cell_mask(
-    const Area& area, std::vector<uint8_t>& output)
+    const AreaTileGridSource& area, std::vector<uint8_t>& output)
 {
     output.assign(area.tiles.size(), 0);
     for (uint32_t tile_index = 0; tile_index < area.tiles.size();
@@ -1192,7 +1197,7 @@ void build_placed_group_cell_mask(
     }
 }
 
-bool overlay_group(const Area& area,
+bool overlay_group(const AreaTileGridSource& area,
     uint32_t anchor_index,
     int32_t group_index,
     int32_t orientation,
@@ -1377,7 +1382,7 @@ bool corner_touches_fixed_cell(const AreaTopology& topology,
     return false;
 }
 
-bool corner_touches_unselected_placed_group(const Area& area,
+bool corner_touches_unselected_placed_group(const AreaTileGridSource& area,
     const AreaTopology& topology,
     int32_t x,
     int32_t y,
@@ -1429,7 +1434,7 @@ const TilesetPrimaryRule* find_primary_rule(
     return nullptr;
 }
 
-bool apply_primary_rules(const Area& area,
+bool apply_primary_rules(const AreaTileGridSource& area,
     std::span<const uint32_t> ordered_seeds,
     AreaTopology& topology,
     std::span<const uint8_t> fit_flags,
@@ -1552,7 +1557,7 @@ bool apply_primary_rules(const Area& area,
 }
 
 ObjectEditApplyResult fit_area_tile_edits(ObjectHandle area_handle,
-    const Area& area,
+    const AreaTileGridSource& area,
     const AreaTopology& topology,
     std::span<const uint8_t> affected,
     std::span<const uint8_t> fit_flags,
@@ -1697,9 +1702,16 @@ ObjectEditApplyResult resolve_area_tile_erase_cells(ObjectHandle area_handle,
     std::span<const uint32_t> input,
     std::vector<uint32_t>& output)
 {
-    output.clear();
     const auto* area = kernel::objects().get<Area>(area_handle);
-    if (!area || !area->tileset || area->width <= 0 || area->height <= 0
+    return resolve_area_tile_erase_cells(area ? selection_grid(*area) : AreaTileGridSource{}, input, output);
+}
+
+ObjectEditApplyResult resolve_area_tile_erase_cells(const AreaTileGridSource& source,
+    std::span<const uint32_t> input, std::vector<uint32_t>& output)
+{
+    output.clear();
+    const auto* area = &source;
+    if (source.area.type != ObjectType::area || !area->tileset || area->width <= 0 || area->height <= 0
         || input.empty()
         || static_cast<uint64_t>(area->width) * area->height != area->tiles.size()
         || area->tiles.size() > std::numeric_limits<uint32_t>::max()) {
@@ -1787,32 +1799,12 @@ ObjectEditApplyResult build_area_tile_void_edits(ObjectHandle area_handle,
     }
     try {
         AreaTileEraseEditBatch candidate;
-        candidate.tiles.area = area_handle;
+        const auto built = build_area_tile_void_edits(selection_grid(*area), cells, candidate.tiles);
+        if (!built.ok()) { return built; }
         std::vector<uint32_t> targets;
-        auto resolved
-            = resolve_area_tile_erase_cells(area_handle, cells, targets);
-        if (!resolved.ok()) {
-            return resolved;
-        }
-        candidate.tiles.rows.reserve(targets.size());
-        for (const uint32_t tile_index : targets) {
-            const auto& current = area->tiles[tile_index];
-            if (area_tile_is_void(current)) {
-                continue;
-            }
-            AreaTile after{
-                .id = kAreaTileVoidId,
-                .height = current.height,
-            };
-            candidate.tiles.rows.push_back({
-                .tile_index = tile_index,
-                .before = current,
-                .after = after,
-            });
-        }
-        if (candidate.tiles.rows.empty()) {
-            return brush_result(ObjectEditStatus::empty,
-                "Nothing to void here");
+        targets.reserve(candidate.tiles.rows.size());
+        for (const auto& row : candidate.tiles.rows) {
+            targets.push_back(row.tile_index);
         }
 
         std::string diagnostic;
@@ -1841,19 +1833,73 @@ ObjectEditApplyResult build_area_tile_void_edits(ObjectHandle area_handle,
     }
 }
 
+ObjectEditApplyResult build_area_tile_void_edits(const AreaTileGridSource& source,
+    std::span<const uint32_t> cells, AreaTileEditBatch& output)
+{
+    output = {};
+    try {
+        AreaTileEditBatch candidate;
+        candidate.area = source.area;
+        std::vector<uint32_t> targets;
+        auto resolved
+            = resolve_area_tile_erase_cells(source, cells, targets);
+        if (!resolved.ok()) {
+            return resolved;
+        }
+        candidate.rows.reserve(targets.size());
+        for (const uint32_t tile_index : targets) {
+            const auto& current = source.tiles[tile_index];
+            if (area_tile_is_void(current)) {
+                continue;
+            }
+            AreaTile after{
+                .id = kAreaTileVoidId,
+                .height = current.height,
+            };
+            candidate.rows.push_back({
+                .tile_index = tile_index,
+                .before = current,
+                .after = after,
+            });
+        }
+        if (candidate.rows.empty()) {
+            return brush_result(ObjectEditStatus::empty,
+                "Nothing to void here");
+        }
+
+        output = std::move(candidate);
+        return {.status = ObjectEditStatus::success, .applied_count = static_cast<uint32_t>(output.rows.size())};
+    } catch (const std::bad_alloc&) {
+        return brush_result(ObjectEditStatus::failed, "Area void allocation failed");
+    } catch (const std::length_error&) {
+        return brush_result(ObjectEditStatus::failed, "Area void exceeds container capacity");
+    }
+}
+
 ObjectEditApplyResult build_area_tile_selection(
     ObjectHandle area_handle,
     uint32_t source_tile_index,
     AreaTileSelection& output)
 {
     output = {};
-    const auto* area = kernel::objects().get<Area>(area_handle);
-    if (!area || !area->tileset || area->width <= 0 || area->height <= 0
+    const auto* native = kernel::objects().get<Area>(area_handle);
+    if (!native) { return brush_result(ObjectEditStatus::invalid_batch, "Area tile selection input is unavailable"); }
+    return build_area_tile_selection(selection_grid(*native), source_tile_index, output);
+}
+
+ObjectEditApplyResult build_area_tile_selection(
+    const AreaTileGridSource& source_grid, uint32_t source_tile_index, AreaTileSelection& output)
+{
+    output = {};
+    const auto* area = &source_grid;
+    const auto area_handle = area->area;
+    if (area_handle.type != ObjectType::area || !area->tileset || area->width <= 0 || area->height <= 0
         || source_tile_index >= area->tiles.size()
         || static_cast<uint64_t>(area->width)
                 * static_cast<uint64_t>(area->height)
             != area->tiles.size()
-        || area->tiles.size() > std::numeric_limits<uint32_t>::max()) {
+        || area->width > std::numeric_limits<int16_t>::max()
+        || area->height > std::numeric_limits<int16_t>::max()) {
         return brush_result(ObjectEditStatus::invalid_batch,
             "Area tile selection input is unavailable");
     }
@@ -1928,9 +1974,22 @@ ObjectEditApplyResult build_area_tile_brush_edits(
     AreaTileEditBatch& output,
     std::span<const AreaTileCrosserEdge> crosser_edges)
 {
+    const auto* native = kernel::objects().get<Area>(area_handle);
+    return build_area_tile_brush_edits(native ? selection_grid(*native) : AreaTileGridSource{}, ordered_tile_indices, brush, seed, output, crosser_edges);
+}
+
+ObjectEditApplyResult build_area_tile_brush_edits(
+    const AreaTileGridSource& source,
+    std::span<const uint32_t> ordered_tile_indices,
+    AreaTileBrush brush,
+    uint64_t seed,
+    AreaTileEditBatch& output,
+    std::span<const AreaTileCrosserEdge> crosser_edges)
+{
     output = {};
-    const auto* area = kernel::objects().get<Area>(area_handle);
-    if (!area || !area->tileset || ordered_tile_indices.empty()) {
+    const auto* area = &source;
+    const auto area_handle = source.area;
+    if (area_handle.type != ObjectType::area || !area->tileset || ordered_tile_indices.empty()) {
         return brush_result(ObjectEditStatus::invalid_batch,
             "Area tile brush input is unavailable");
     }
@@ -2051,9 +2110,19 @@ ObjectEditApplyResult build_area_tile_variation_edits(
     std::span<const uint32_t> ordered_tile_indices,
     AreaTileEditBatch& output)
 {
+    const auto* native = kernel::objects().get<Area>(area_handle);
+    return build_area_tile_variation_edits(native ? selection_grid(*native) : AreaTileGridSource{}, ordered_tile_indices, output);
+}
+
+ObjectEditApplyResult build_area_tile_variation_edits(
+    const AreaTileGridSource& source,
+    std::span<const uint32_t> ordered_tile_indices,
+    AreaTileEditBatch& output)
+{
     output = {};
-    const auto* area = kernel::objects().get<Area>(area_handle);
-    if (!area || !area->tileset || ordered_tile_indices.empty()) {
+    const auto* area = &source;
+    const auto area_handle = source.area;
+    if (area_handle.type != ObjectType::area || !area->tileset || ordered_tile_indices.empty()) {
         return brush_result(ObjectEditStatus::invalid_batch,
             "Area tile variation input is unavailable");
     }
@@ -2138,9 +2207,21 @@ ObjectEditApplyResult build_area_tile_height_brush_edits(
     uint64_t seed,
     AreaTileEditBatch& output)
 {
+    const auto* native = kernel::objects().get<Area>(area_handle);
+    return build_area_tile_height_brush_edits(native ? selection_grid(*native) : AreaTileGridSource{}, ordered_corner_indices, delta, seed, output);
+}
+
+ObjectEditApplyResult build_area_tile_height_brush_edits(
+    const AreaTileGridSource& source,
+    std::span<const uint32_t> ordered_corner_indices,
+    int32_t delta,
+    uint64_t seed,
+    AreaTileEditBatch& output)
+{
     output = {};
-    const auto* area = kernel::objects().get<Area>(area_handle);
-    if (!area || !area->tileset || ordered_corner_indices.empty()
+    const auto* area = &source;
+    const auto area_handle = source.area;
+    if (area_handle.type != ObjectType::area || !area->tileset || ordered_corner_indices.empty()
         || (delta != -1 && delta != 1)) {
         return brush_result(ObjectEditStatus::invalid_batch,
             "Area height brush input is unavailable");

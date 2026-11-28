@@ -1,6 +1,19 @@
 from core.types import { Ability, Class, Feat, ResRef, Skill, Spell, TextRef };
 
 [[value_type]]
+type SpellEntry {
+    class_id: int;
+    spell_level: int;
+    slot: int;
+    spell_id: int;
+    metamagic: int;
+    flags: int;
+};
+
+[[propset(Creature)]]
+type CreatureSpellbook { entries: array!(SpellEntry); };
+
+[[value_type]]
 type SpecialAbility {
     spell: Spell;
     uses: int;
@@ -108,10 +121,10 @@ type CreatureAppearance {
 
 [[propset(Creature)]]
 type CreatureStats {
-    abilities: int[6];
-    save_fort: int;
-    save_reflex: int;
-    save_will: int;
+    [[edit(0, 255)]] abilities: int[6];
+    [[edit(-32768, 32767)]] save_fort: int;
+    [[edit(-32768, 32767)]] save_reflex: int;
+    [[edit(-32768, 32767)]] save_will: int;
     skills: array!(int);
     feats: array!(int);
     race: int;
@@ -122,13 +135,13 @@ type CreatureStats {
     cr: float;
     cr_adjust: int;
     perception_range: int;
-    disarmable: int;
-    immortal: int;
+    [[edit(0, 1)]] disarmable: int;
+    [[edit(0, 1)]] immortal: int;
     interruptable: int;
-    lootable: int;
+    [[edit(0, 1)]] lootable: int;
     pc: int;
-    plot: int;
-    chunk_death: int;
+    [[edit(0, 1)]] plot: int;
+    [[edit(0, 1)]] chunk_death: int;
     bodybag: int;
     special_abilities: array!(SpecialAbility);
 };
@@ -200,6 +213,8 @@ type CreatureCombat {
     ability_cache_effect_epoch: int;
     ability_cache_progression_epoch: int;
     ability_scores: int[6];
+    ability_cache_raw_scores: int[6];
+    ability_cache_race: int;
     weapons: CombatWeapon[7];
 };
 
@@ -264,13 +279,13 @@ type ItemStats {
     armor_ac_bonus: int;
     armor_ac_bonus_valid: int;
     cost: int;
-    cost_additional: int;
-    stack_size: int;
-    charges: int;
-    cursed: int;
-    identified: int;
-    plot: int;
-    stolen: int;
+    [[edit(0, 2147483647)]] cost_additional: int;
+    [[edit(1, 65535)]] stack_size: int;
+    [[edit(0, 255)]] charges: int;
+    [[edit(0, 1)]] cursed: int;
+    [[edit(0, 1)]] identified: int;
+    [[edit(0, 1)]] plot: int;
+    [[edit(0, 1)]] stolen: int;
 };
 
 [[propset(Door)]]
@@ -290,27 +305,27 @@ type DoorState {
     on_unlock: ResRef;
     on_user_defined: ResRef;
     key_name: string;
-    key_required: int;
-    lockable: int;
-    locked: int;
-    lock_dc: int;
-    unlock_dc: int;
+    [[edit(0, 1)]] key_required: int;
+    [[edit(0, 1)]] lockable: int;
+    [[edit(0, 1)]] locked: int;
+    [[edit(0, 250)]] lock_dc: int;
+    [[edit(0, 250)]] unlock_dc: int;
     remove_key: int;
     trap_type: int;
-    is_trapped: int;
+    [[edit(0, 1)]] is_trapped: int;
     trap_detectable: int;
-    trap_detect_dc: int;
+    [[edit(0, 250)]] trap_detect_dc: int;
     trap_disarmable: int;
-    trap_disarm_dc: int;
+    [[edit(0, 250)]] trap_disarm_dc: int;
     trap_one_shot: int;
     conversation: ResRef;
     description: TextRef;
     linked_to: string;
     hp: int;
     hp_current: int;
-    save_fort: int;
-    save_reflex: int;
-    save_will: int;
+    [[edit(0, 250)]] save_fort: int;
+    [[edit(0, 250)]] save_reflex: int;
+    [[edit(0, 250)]] save_will: int;
     appearance: int;
     faction: int;
     generic_type: int;
@@ -318,8 +333,8 @@ type DoorState {
     portrait_id: int;
     hardness: int;
     bash_dc: int;
-    open_state: int;
-    plot: int;
+    [[edit(0, 2)]] open_state: int;
+    [[edit(0, 1)]] plot: int;
     interruptable: int;
     linked_to_flags: int;
 };
@@ -343,17 +358,17 @@ type EncounterState {
     on_heartbeat: ResRef;
     on_user_defined: ResRef;
     creatures: array!(EncounterSpawn);
-    creatures_max: int;
-    creatures_recommended: int;
+    [[edit(0, 2147483647)]] creatures_max: int;
+    [[edit(0, 2147483647)]] creatures_recommended: int;
     difficulty: int;
     difficulty_index: int;
     faction: int;
-    reset_time: int;
-    respawns: int;
+    [[edit(0, 2147483647)]] reset_time: int;
+    [[edit(-1, 2147483647)]] respawns: int;
     spawn_option: int;
-    active: int;
-    player_only: int;
-    reset: int;
+    [[edit(0, 1)]] active: int;
+    [[edit(0, 1)]] player_only: int;
+    [[edit(0, 1)]] reset: int;
 };
 
 // == Placeable ===============================================================
@@ -377,26 +392,26 @@ type PlaceableState {
     on_used: ResRef;
     on_user_defined: ResRef;
     key_name: string;
-    key_required: int;
-    lockable: int;
-    locked: int;
-    lock_dc: int;
-    unlock_dc: int;
+    [[edit(0, 1)]] key_required: int;
+    [[edit(0, 1)]] lockable: int;
+    [[edit(0, 1)]] locked: int;
+    [[edit(0, 250)]] lock_dc: int;
+    [[edit(0, 250)]] unlock_dc: int;
     remove_key: int;
     trap_type: int;
-    is_trapped: int;
+    [[edit(0, 1)]] is_trapped: int;
     trap_detectable: int;
-    trap_detect_dc: int;
+    [[edit(0, 250)]] trap_detect_dc: int;
     trap_disarmable: int;
-    trap_disarm_dc: int;
+    [[edit(0, 250)]] trap_disarm_dc: int;
     trap_one_shot: int;
     conversation: ResRef;
     description: TextRef;
     hp: int;
     hp_current: int;
-    save_fort: int;
-    save_reflex: int;
-    save_will: int;
+    [[edit(0, 250)]] save_fort: int;
+    [[edit(0, 250)]] save_reflex: int;
+    [[edit(0, 250)]] save_will: int;
     appearance: int;
     faction: int;
     portrait_id: int;
@@ -405,10 +420,10 @@ type PlaceableState {
     bodybag: int;
     hardness: int;
     interruptable: int;
-    plot: int;
-    useable: int;
-    has_inventory: int;
-    static: int;
+    [[edit(0, 1)]] plot: int;
+    [[edit(0, 1)]] useable: int;
+    [[edit(0, 1)]] has_inventory: int;
+    [[edit(0, 1)]] static: int;
     light_color: int;
 };
 
@@ -423,20 +438,20 @@ type SoundState {
     elevation: float;
     generated_type: int;
     hours: int;
-    interval: int;
-    interval_variation: int;
+    [[edit(0, 2147483647)]] interval: int;
+    [[edit(0, 2147483647)]] interval_variation: int;
     pitch_variation: float;
     random_x: float;
     random_y: float;
-    active: int;
-    continuous: int;
-    looping: int;
+    [[edit(0, 1)]] active: int;
+    [[edit(0, 1)]] continuous: int;
+    [[edit(0, 1)]] looping: int;
     positional: int;
-    priority: int;
-    random: int;
+    [[edit(0, 255)]] priority: int;
+    [[edit(0, 1)]] random: int;
     random_position: int;
     times: int;
-    volume: int;
+    [[edit(0, 127)]] volume: int;
     volume_variation: int;
 };
 
@@ -450,7 +465,7 @@ type StoreState {
     markup: int;
     max_price: int;
     gold: int;
-    blackmarket: int;
+    [[edit(0, 1)]] blackmarket: int;
 };
 
 // == Trigger =================================================================
@@ -467,11 +482,11 @@ type TriggerState {
     on_user_defined: ResRef;
     linked_to: string;
     trap_type: int;
-    is_trapped: int;
+    [[edit(0, 1)]] is_trapped: int;
     trap_detectable: int;
-    trap_detect_dc: int;
+    [[edit(0, 250)]] trap_detect_dc: int;
     trap_disarmable: int;
-    trap_disarm_dc: int;
+    [[edit(0, 250)]] trap_disarm_dc: int;
     trap_one_shot: int;
     faction: int;
     highlight_height: float;
@@ -491,6 +506,6 @@ type WaypointState {
     linked_to: string;
     map_note: TextRef;
     appearance: int;
-    has_map_note: int;
-    map_note_enabled: int;
+    [[edit(0, 1)]] has_map_note: int;
+    [[edit(0, 1)]] map_note_enabled: int;
 };

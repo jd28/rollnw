@@ -581,8 +581,8 @@ void scan_preview_model_dependencies(
     if (!is_null_preview_resource_name(mdl.model.supermodel_name)) {
         builder.add_existing_or_missing_resource({mdl.model.supermodel_name, nw::ResourceType::mdl},
             model_name + ":supermodel");
-        if (auto* supermodel = nw::kernel::models().load(mdl.model.supermodel_name)) {
-            scan_preview_model_dependencies(builder, *supermodel, scanned_models, false);
+        if (mdl.model.supermodel) {
+            scan_preview_model_dependencies(builder, *mdl.model.supermodel, scanned_models, false);
         }
     }
 
@@ -819,7 +819,7 @@ static void add_report_model(
         return;
     }
 
-    auto* mdl = nw::kernel::models().load(model_resref);
+    const auto mdl = nw::kernel::models().acquire(model_resref);
     if (!mdl) {
         builder.add_resource(model_resource, PreviewLoadResourceStatus::missing, std::move(origin));
         builder.add_event(PreviewLoadEventSeverity::error,
@@ -1090,52 +1090,20 @@ static void add_dynamic_creature_report(
     const uint8_t body_variant = visual_body_variant(visual);
     nw::Item* cloak_item = equipped_item(creature.equipment, nw::EquipIndex::cloak);
 
-    auto model_ref = resolve_creature_model_from_appearance(appearance_id);
-    if (!model_ref.valid()) {
-        builder.add_event(PreviewLoadEventSeverity::error,
-            "appearance",
-            fmt::format("Dynamic creature preview '{}' has invalid appearance {}: {}",
-                path.string(),
-                appearance_id.idx(),
-                model_ref.error.empty() ? "unknown error" : model_ref.error));
+    const CreatureModelSelection selection{*appearance_id, body_variant};
+    CreatureModelBinding binding;
+    std::string error;
+    if (!prepare_creature_models(std::span{&selection, 1}, std::span{&binding, 1}, error)) {
+        builder.add_event(PreviewLoadEventSeverity::error, "appearance",
+            fmt::format("Dynamic creature preview '{}': {}", path.string(), error));
         return;
     }
-
-    const std::string race{model_ref.race.view()};
-    const char sex = body_variant == 1 ? 'f' : 'm';
-
-    if (model_ref.humanoid) {
-        auto* app = nw::kernel::rules().appearances.get(appearance_id);
-        if (!app) {
-            builder.add_event(PreviewLoadEventSeverity::error,
-                "appearance",
-                fmt::format("Dynamic creature preview '{}' has missing humanoid appearance {}",
-                    path.string(),
-                    appearance_id.idx()));
-            return;
-        }
-        if (auto base_rig_resref = resolve_creature_base_rig(*app, race, sex)) {
-            add_report_model(report, builder, scanned_models, *base_rig_resref,
-                fmt::format("{}:base_rig", path.string()), animation_name);
-        } else {
-            builder.add_event(PreviewLoadEventSeverity::warning,
-                "creature",
-                fmt::format("No dynamic creature base rig resolved for appearance {}", appearance_id.idx()));
-        }
-
+    add_report_model(report, builder, scanned_models, binding.model,
+        binding.display.humanoid ? fmt::format("{}:base_rig", path.string())
+                                 : fmt::format("{}:appearance:{}", path.string(), appearance_id.idx()),
+        animation_name);
+    if (binding.display.humanoid) {
         add_humanoid_visual_body_report(report, builder, scanned_models, visual, path.string(), animation_name);
-    } else {
-        if (!model_ref.has_model()) {
-            builder.add_event(PreviewLoadEventSeverity::error,
-                "creature",
-                fmt::format("Dynamic creature preview '{}' appearance {} did not resolve to a single model: {}",
-                    path.string(),
-                    appearance_id.idx(),
-                    model_ref.error.empty() ? "unknown error" : model_ref.error));
-        } else {
-            add_report_model(report, builder, scanned_models, model_ref.model.view(),
-                fmt::format("{}:appearance:{}", path.string(), model_ref.appearance), animation_name);
-        }
     }
 
     if (visual) {
@@ -1162,7 +1130,7 @@ static void add_dynamic_creature_report(
                 const auto policy = resolve_nwn_wing_attachment_visual_policy(appearance_id, wing_row);
                 if (policy.strip_non_render_meshes) {
                     size_t stripped_mesh_count = 0;
-                    if (auto* mdl = nw::kernel::models().load(row.model.view())) {
+                    if (const auto mdl = nw::kernel::models().acquire(row.model.view())) {
                         stripped_mesh_count = count_nwn_wing_attachment_visual_policy_stripped_meshes(*mdl, policy);
                     }
                     builder.add_event(PreviewLoadEventSeverity::info,

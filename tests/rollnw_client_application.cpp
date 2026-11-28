@@ -71,9 +71,16 @@ TEST_F(ClientCli, InformationAndUsagePathsDoNotInitializeVideo)
     EXPECT_TRUE(run({"--help"}, 0).starts_with("Usage:\n"));
     run({"init"}, 2);
     run({"import"}, 2);
-    run({"import", "--json", "--legacy", "missing.mod"}, 2);
+    run({"import", "--legacy", "missing.mod"}, 2);
     run({"import", "--unknown", "missing.mod"}, 2);
     run({"blueprint-update"}, 2);
+}
+
+TEST_F(ClientCli, LoggingOptionsPreserveTheRemainingArgumentCount)
+{
+    EXPECT_NE(run({"-v", "0", "--help"}, 0).find("Usage:\n"), std::string::npos);
+    EXPECT_NE(run({"--module", "-v", "0"}, 2).find("Supply one --connect"), std::string::npos);
+    run({"-v", "0", "blueprint-update"}, 2);
 }
 
 TEST_F(ClientCli, InitializesProjectWithLiteralSpacesWithoutVideo)
@@ -96,6 +103,7 @@ TEST_F(ClientCli, ImportsProjectsFromDifferentWorkingDirectoriesWithoutVideo)
     nw::Erf source{"test_data/user/modules/DockerDemo.mod"};
     ASSERT_TRUE(source.valid());
     ASSERT_TRUE(source.add("test_data/user/development/nw_chicken.utc"));
+    ASSERT_TRUE(source.add("test_data/user/scratch/creaturepalcus.itp"));
     ASSERT_TRUE(source.save_as(module_path));
     const auto module = module_path.string();
     const std::array directories{
@@ -108,9 +116,11 @@ TEST_F(ClientCli, ImportsProjectsFromDifferentWorkingDirectoriesWithoutVideo)
         SCOPED_TRACE(directories[index].string());
         const auto destination = root / std::to_string(index);
         const auto destination_text = destination.string();
-        run({"import", "--json", module.c_str(), destination_text.c_str()}, 0, directories[index]);
+        run({"import", module.c_str(), destination_text.c_str()}, 0, directories[index]);
         EXPECT_TRUE(is_project_directory(destination));
         EXPECT_TRUE(fs::is_regular_file(destination / "shared/module.ifo.json"));
+        EXPECT_TRUE(fs::is_regular_file(destination / "shared/palettes/creaturepalcus.itp.json"));
+        EXPECT_FALSE(fs::exists(destination / "shared/palettes/creaturepalcus.itp"));
         EXPECT_TRUE(fs::is_regular_file(destination / "shared/areas/start.caf.json"));
         EXPECT_TRUE(fs::is_regular_file(destination / ".rollnw/cache/area_maps/start.png"));
         nlohmann::json module_data;
@@ -130,11 +140,8 @@ TEST_F(ClientCli, ImportsProjectsFromDifferentWorkingDirectoriesWithoutVideo)
         EXPECT_EQ(map.height(), 128u);
         const auto legacy = root / ("legacy_" + std::to_string(index));
         const auto legacy_text = legacy.string();
-        run({"import", "--legacy", module.c_str(), legacy_text.c_str()}, 0, directories[index]);
-        EXPECT_TRUE(is_project_directory(legacy));
-        EXPECT_TRUE(fs::is_regular_file(legacy / "shared/module.ifo"));
-        EXPECT_TRUE(fs::is_regular_file(legacy / "shared/areas/start.are"));
-        EXPECT_TRUE(fs::is_regular_file(legacy / "shared/blueprints/creatures/nw_chicken.utc"));
+        run({"import", "--legacy", module.c_str(), legacy_text.c_str()}, 2, directories[index]);
+        EXPECT_FALSE(fs::exists(legacy));
     }
 }
 
@@ -146,9 +153,9 @@ TEST_F(ClientCli, ImportsRelativePathsAndDefaultDestinationsWithoutChangingWorki
     fs::remove_all(root);
     fs::create_directories(root / "sources");
     fs::copy_file("test_data/user/modules/DockerDemo.mod", root / "sources/module ; $ with spaces.mod");
-    run({"import", "--json", "sources/module ; $ with spaces.mod", "explicit project ; $"}, 0, root);
+    run({"import", "sources/module ; $ with spaces.mod", "explicit project ; $"}, 0, root);
     EXPECT_TRUE(is_project_directory(root / "explicit project ; $"));
-    run({"import", "--json", "sources/module ; $ with spaces.mod"}, 0, root);
+    run({"import", "sources/module ; $ with spaces.mod"}, 0, root);
     EXPECT_TRUE(is_project_directory(root / "module ; $ with spaces"));
     EXPECT_EQ(fs::current_path(), original_directory);
 }
@@ -160,11 +167,10 @@ TEST_F(ClientCli, ImportFailuresReturnOperationalOrUsageExitsWithoutVideo)
     fs::remove_all(root);
     fs::create_directories(root);
     std::ofstream{root / "invalid.mod"} << "Not a module";
-    for (const auto* format : {"--json", "--legacy"}) {
-        EXPECT_NE(run({"import", format, "missing.mod", "project"}, 1, root).find("Module file does not exist"), std::string::npos);
-        run({"import", format, "invalid.mod", "project"}, 1, root);
-    }
-    run({"import", "--json", "--legacy", "missing.mod"}, 2, root);
+    EXPECT_NE(run({"import", "missing.mod", "project"}, 1, root).find("Module file does not exist"), std::string::npos);
+    run({"import", "invalid.mod", "project"}, 1, root);
+    run({"import", "--legacy", "missing.mod", "project"}, 2, root);
+    run({"import", "--json", "missing.mod", "project"}, 2, root);
     EXPECT_FALSE(fs::exists(root / "project"));
 }
 

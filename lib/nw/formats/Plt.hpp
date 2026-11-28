@@ -35,6 +35,7 @@ struct PltPixel {
 /// @note This would be the colors that a player would select
 struct PltColors {
     std::array<uint8_t, plt_layer_size> data{0};
+    bool operator==(const PltColors&) const = default;
 };
 
 /// Implementation of Bioware's PLT file format

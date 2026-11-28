@@ -1,0 +1,23 @@
+from core.types import { Resource };
+
+// Server-local child preview source selection, not a display or wire schema.
+// Preserve the first min(total,16) resources in order, including repeated or
+// empty names. Native loading and lifetime are separate host responsibilities.
+[[value_type]]
+type Resources {
+    total: int;
+    resources: array!(Resource);
+    diagnostic: string;
+};
+
+// Host-admitted, server-local child preview context for selected records. Arrays
+// align with source order, including unavailable rows with invalid objects.
+[[value_type]]
+type Context {
+    prepared: bool;
+    total: int;
+    objects: array!(object);
+    resources: array!(Resource);
+    diagnostics: array!(string);
+    diagnostic: string;
+};

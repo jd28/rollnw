@@ -161,7 +161,7 @@ void ToolsetBackend::register_area_commands()
             "area",
             {"new_area"},
             CommandScope::workspace,
-            CommandFlags::none,
+            CommandFlags::authoring | CommandFlags::server_authoring,
             {},
             "area.new",
         },
@@ -175,7 +175,7 @@ void ToolsetBackend::register_area_commands()
             "area",
             {},
             CommandScope::workspace,
-            CommandFlags::hidden,
+            CommandFlags::hidden | CommandFlags::authoring | CommandFlags::server_authoring,
             {},
             "area.create <resref> <directory> <name> <tileset> <width> <height>",
         },
@@ -189,7 +189,7 @@ void ToolsetBackend::register_area_commands()
             "area",
             {},
             CommandScope::workspace,
-            CommandFlags::hidden,
+            CommandFlags::hidden | CommandFlags::authoring | CommandFlags::server_authoring,
             {},
             "area.cancel",
         },
@@ -204,7 +204,7 @@ void ToolsetBackend::register_area_commands()
             "area",
             {"delete_area"},
             CommandScope::workspace,
-            CommandFlags::none,
+            CommandFlags::authoring | CommandFlags::server_authoring,
             {},
             "area.delete",
         },
@@ -215,26 +215,31 @@ void ToolsetBackend::register_area_commands()
 
 CommandResult ToolsetBackend::show_new_area_form()
 {
-    if (!workspace_ || current_project_dir_.empty()
-        || !kernel::resman().module_container()
-        || kernel::resman().module_format()
-            != ModuleResourceFormat::native_json) {
+    const bool connected = server_workspace();
+    if (!workspace_ || (!connected && (current_project_dir_.empty() || !kernel::resman().module_container() || kernel::resman().module_format() != ModuleResourceFormat::native_json))
+        || (connected && browser_session_.phase != BrowserPhase::ready)) {
         return failure("Open a native project before creating an area");
     }
     auto choices = area_tileset_choices();
     if (choices.empty()) {
         return failure("No loaded tileset can provide a flat default ground tile");
     }
-    namespace fs = std::filesystem;
-    const fs::path root{kernel::resman().module_container()->path()};
-    const auto default_directory = fs::is_directory(root / "areas")
-        ? root / "areas"
-        : root;
+    std::string default_directory_str = "areas";
+    if (!connected) {
+        namespace fs = std::filesystem;
+        const fs::path root{kernel::resman().module_container()->path()};
+        const auto default_directory = fs::is_directory(root / "areas")
+            ? root / "areas"
+            : root;
+        default_directory_str = default_directory.lexically_relative(current_project_dir_).generic_string();
+    }
 
     std::string selected_tileset;
-    if (const auto* tab = workspace_->find_tab("area")) {
-        const auto* area = kernel::objects().get<Area>(tab->document.object());
-        if (area) { selected_tileset = area->tileset_resref.string(); }
+    if (!connected) {
+        if (const auto* tab = workspace_->find_tab("area")) {
+            const auto* area = kernel::objects().get<Area>(tab->document.object());
+            if (area) { selected_tileset = area->tileset_resref.string(); }
+        }
     }
     if (std::ranges::none_of(choices, [&](const auto& choice) {
             return choice.value == selected_tileset;
@@ -248,10 +253,7 @@ CommandResult ToolsetBackend::show_new_area_form()
     prompt.message = "Create a blank rectangular area. Width and height must be between 2 and 32 tiles.";
     prompt.fields = {
         {"ResRef", {}, {}, false},
-        {"Directory",
-            default_directory.lexically_relative(current_project_dir_)
-                .generic_string(),
-            {}, true},
+        {"Directory", std::move(default_directory_str), {}, true},
         {"Name", {}, {}, false},
         {"Tileset", selected_tileset, std::move(choices), false},
         {"Width", "4", {}, false},
@@ -333,6 +335,12 @@ CommandResult ToolsetBackend::submit_new_area_form(
         || !parse_dimension(values[5], height)) {
         return reject("Area width and height must be whole numbers between 2 and 32");
     }
+    if (server_workspace()) {
+        server::WorkspaceLifecycleRequest req;
+        req.kind = server::WorkspaceLifecycleKind::create_areas;
+        req.areas.push_back({values[1], values[0], values[2], values[3], width, height});
+        return submit_server_lifecycle(std::move(req), "Creating area on server...");
+    }
     if (decision == "--save-current-area") {
         const std::array<std::string_view, 1> ids{"area"};
         auto saved = save_workspace_documents(
@@ -390,6 +398,41 @@ CommandResult ToolsetBackend::delete_current_area(
         || current->kind != WorkspaceTabKind::area
         || current->detail.empty()) {
         return failure("Open and activate a project Area before deleting it");
+    }
+
+    if (server_workspace()) {
+        if (browser_session_.phase != BrowserPhase::ready) {
+            return failure("Server workspace is not ready");
+        }
+        const auto found = std::ranges::find_if(browser_session_.catalog, [&](const server::CatalogResource& row) {
+            return row.format == "json" && row.type == ResourceType::caf && row.path == current->detail;
+        });
+        if (found == browser_session_.catalog.end()) {
+            return failure("Active area is not in the live server catalog");
+        }
+        if (invocation.args.empty()) {
+            auto result = failure("Confirm permanent Area deletion");
+            CommandPrompt prompt;
+            prompt.id = "area.delete";
+            prompt.title = "Delete Area?";
+            prompt.message = "Permanently delete " + current->title + "?";
+            prompt.detail = found->path;
+            prompt.actions = {
+                {"delete", "Delete", "area.delete", {"--confirm", current->detail}},
+                {"cancel", "Cancel", {}, {}},
+            };
+            result.prompt = std::move(prompt);
+            return result;
+        }
+        if (invocation.args.size() != 2
+            || command_arg_string(invocation.args, 0) != "--confirm"
+            || command_arg_string(invocation.args, 1) != current->detail) {
+            return failure("The active Area changed; request deletion again");
+        }
+        server::WorkspaceLifecycleRequest req;
+        req.kind = server::WorkspaceLifecycleKind::delete_areas;
+        req.deletions.push_back({found->id, found->path});
+        return submit_server_lifecycle(std::move(req), "Deleting area on server...");
     }
 
     AreaDeleteTarget target;

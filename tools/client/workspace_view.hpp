@@ -181,9 +181,11 @@ void refresh_workspace_tabs(Rml::ElementDocument* doc, WorkspaceViewState& state
 void append_workspace_subtabs_markup(std::string& markup, const WorkspaceTab& tab);
 
 // Opens home markup and closes its main content. Root appends the optional
-// workbench and closing surface tag. Recent history validation stays unchanged.
+// workbench and closing surface tag. An installed server title bypasses native
+// Module lookup, including an explicitly empty title. Recent history is unchanged.
 [[nodiscard]] bool append_workspace_home_start_markup(std::string& markup, BrowserViewState& browser,
-    const ToolsetBackend& backend, const LoadingViewState& loading, std::string_view version);
+    const ToolsetBackend& backend, const LoadingViewState& loading, std::string_view version,
+    std::optional<std::string_view> received_title = std::nullopt);
 [[nodiscard]] std::optional<ClientViewportRect> element_viewport_rect(
     Rml::ElementDocument* doc, const char* id, int frame_width, int frame_height);
 

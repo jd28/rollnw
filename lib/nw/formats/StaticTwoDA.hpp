@@ -65,6 +65,9 @@ struct StaticTwoDA final {
     /// Is the 2da parsed without error
     bool is_valid() const noexcept;
 
+    /// Original owned bytes, borrowed until this table is moved or destroyed.
+    StringView source_bytes() const noexcept { return data_.bytes.string_view(); }
+
 private:
     ResourceData data_;
     bool is_loaded_ = false;

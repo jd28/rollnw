@@ -635,7 +635,7 @@ nw::render::RenderModel* RenderAssetCache::get_or_load_particle_mesh(
         return nullptr;
     }
 
-    const auto* source = nw::kernel::models().load(resref.view());
+    const auto source = nw::kernel::models().acquire(resref.view());
     if (!source) {
         particle_mesh_cache_.emplace(resref, nullptr);
         return nullptr;

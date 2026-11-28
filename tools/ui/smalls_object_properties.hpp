@@ -5,6 +5,8 @@
 #include "smalls_property_tree.hpp"
 
 #include <nw/i18n/LocString.hpp>
+#include <nw/objects/CreatureClasses.hpp>
+#include <nw/objects/ObjectInspection.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -52,9 +54,18 @@ struct ObjectDetailsRow {
     int32_t edit_value = 0;
     int32_t edit_min = 0;
     int32_t edit_max = 0;
-    ObjectLocStringStorage locstring_storage = ObjectLocStringStorage::none;
+    ObjectTextStorage locstring_storage = ObjectTextStorage::none;
     PropertyTextSlice label;
     PropertyTextSlice value;
+    // Received profile key, scoped to this external snapshot's metadata/lifetime.
+    // Zero on headings, non-text and native rows; never a local storage offset.
+    int32_t authored_field = 0;
+    // Optional profile-declared assignment name in the snapshot's text buffer.
+    // Selection metadata only; neither a native destination nor permission.
+    PropertyTextSlice authored_assignment;
+    uint32_t authored_schema = 0, authored_member = 0; // Received manifest IDs, never native offsets.
+    uint32_t authored_choice_source = 0;
+    int32_t authored_choice_property = 0;
 };
 
 struct CreatureClassPresentationRow {
@@ -63,6 +74,13 @@ struct CreatureClassPresentationRow {
     int32_t minimum_level = 0;
     int32_t maximum_level = 0;
     PropertyTextSlice label;
+    PropertyTextSlice value; // Verbatim server-produced display for read-only rows.
+    int32_t class_id = -1;
+    uint32_t authored_schema = 0, authored_level_field = 0, authored_identity_field = 0;
+    bool level_editable = false;
+    bool removable = false;
+    uint32_t choice_source = 0;
+    int32_t choice_property = 0, choice_current = 0;
 };
 
 enum class ObjectDetailsStatus : uint8_t {
@@ -78,9 +96,17 @@ struct ObjectDetailsSnapshot {
     std::vector<ObjectDetailsRow> rows;
     std::string text;
     std::string diagnostic;
+    // Received display values have no native object/propset ownership, even when
+    // the handle bits collide with a local object. Native builders reset this.
+    bool external = false;
 
     [[nodiscard]] std::string_view text_view(PropertyTextSlice slice) const noexcept;
 };
+
+// Adapts owned remote inspection rows into the existing presentation. No local
+// object lookup, propset metadata or edit routes. Invalid batches preserve output.
+bool build_inspection_details(std::span<const ObjectInspection> input,
+    std::span<ObjectDetailsSnapshot> output, std::string& error);
 
 struct ObjectDetailsValueEdit {
     ObjectHandle object{};
@@ -194,14 +220,26 @@ struct CreatureClassPresentationSnapshot {
     ObjectHandle object{};
     ObjectDetailsStatus status = ObjectDetailsStatus::empty;
     std::vector<CreatureClassPresentationRow> rows;
+    std::vector<CreatureClassPresentationRow> available_slots;
     std::string text;
     std::string diagnostic;
+    bool read_only = false;
 
     [[nodiscard]] std::string_view text_view(PropertyTextSlice slice) const noexcept;
 };
 
-// Class rows remain a fixed Creature-only surface. The Smalls policy returns
-// the complete bounded class batch; C++ owns the editor and its validation.
+// Numeric state may come from another process; no native owner lookup during
+// presentation. Selected local profile supplies labels/bounds. Atomic owned
+// outputs; caller correlates source sequence and resource/profile generation.
+bool build_creature_class_presentations(smalls::Runtime& runtime,
+    std::span<const CreatureClassState> input,
+    std::span<CreatureClassPresentationSnapshot> output, std::string& error);
+// Caller selects/correlates the profile's progression view. No Runtime, rules or
+// native lookup. One group is representable by this widget; mixed groups reject.
+// Values remain text and rows carry no edit slots. Atomic owned batch outputs.
+bool build_readonly_class_presentations(std::span<const NamedInspection> input,
+    std::span<CreatureClassPresentationSnapshot> output, std::string& error);
+// Local UI compatibility wrapper over the same capture/presentation batch path.
 void build_creature_class_presentation(smalls::Runtime& runtime,
     ObjectHandle active_object,
     CreatureClassPresentationSnapshot& output);

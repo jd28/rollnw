@@ -341,23 +341,18 @@ bool set_area_tile_selection(ClientRenderer& renderer, AreaTileEditorState& edit
 
 } // namespace
 
-AreaTileLightClickEffect apply_area_tile_light_click(
-    AreaTileLightClick& click,
-    AreaTileEditorState& editor,
-    ObjectHandle active_area,
-    bool actions_allowed,
-    ToolsetBackend& backend,
-    const CommandContext& context,
-    ShellController& shell)
+AreaTileLightClickEffect prepare_area_tile_light_click(
+    AreaTileLightClick& click, AreaTileEditorState& editor,
+    const AreaTileGridSource& grid, bool actions_allowed, AreaTileEditBatch& output)
 {
+    output = {};
     const auto kind
         = std::exchange(click.kind, AreaTileLightClickKind::none);
     if (kind == AreaTileLightClickKind::none
         || kind > AreaTileLightClickKind::select_color
         || !editor.selection.active()
         || editor.selection.area != click.area
-        || active_area != click.area
-        || !kernel::objects().valid(click.area)
+        || grid.area != click.area
         || object_mutation_state().epoch != click.mutation_epoch
         || editor.selection.source_tile_index != click.source_tile_index
         || editor.selection.group_index != click.group_index
@@ -379,21 +374,36 @@ AreaTileLightClickEffect apply_area_tile_light_click(
         return AreaTileLightClickEffect::unavailable;
     }
 
-    AreaTileEditBatch edit;
-    const auto built = build_area_tile_light_edits(click.area,
-        editor.selection.tile_indices, click.slot, click.value, edit);
+    const auto built = build_area_tile_light_edits(grid,
+        editor.selection.tile_indices, click.slot, click.value, output);
     if (built.status == ObjectEditStatus::empty) {
         editor.feedback.clear();
         return AreaTileLightClickEffect::presentation_changed;
     }
     if (!built.ok()) {
         editor.feedback = built.diagnostic;
-        shell.append_output(
-            built.status == ObjectEditStatus::failed ? "error" : "warn",
-            built.diagnostic);
         return AreaTileLightClickEffect::unavailable;
     }
 
+    editor.feedback.clear();
+    return AreaTileLightClickEffect::value_changed;
+}
+
+AreaTileLightClickEffect apply_area_tile_light_click(
+    AreaTileLightClick& click, AreaTileEditorState& editor,
+    ObjectHandle active_area, bool actions_allowed, ToolsetBackend& backend,
+    const CommandContext& context, ShellController& shell)
+{
+    const auto* native = kernel::objects().get<Area>(active_area);
+    AreaTileEditBatch edit;
+    const auto effect = prepare_area_tile_light_click(click, editor,
+        native ? AreaTileGridSource{native->handle(), native->width, native->height, native->tiles}
+               : AreaTileGridSource{},
+        actions_allowed, edit);
+    if (effect != AreaTileLightClickEffect::value_changed) {
+        if (effect == AreaTileLightClickEffect::unavailable) { shell.append_output("warn", editor.feedback); }
+        return effect;
+    }
     std::string label{"Set "};
     label += area_tile_light_slot_label(click.slot);
     const auto result

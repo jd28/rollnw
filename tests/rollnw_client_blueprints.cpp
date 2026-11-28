@@ -109,6 +109,14 @@ TEST_F(ClientBlueprints, NewItemPublishesAndOpensWithoutAnActiveObject)
     EXPECT_EQ(placed->tag.view(), "auth_new_item");
     EXPECT_TRUE(placed->uuid.is_nil());
     EXPECT_NE(kernel::objects().components().find_item_layout(placed->handle()), nullptr);
+    ObjectDetailsSnapshot details;
+    build_object_details(kernel::runtime(), placed->handle(), details);
+    ASSERT_EQ(details.status, ObjectDetailsStatus::ready) << details.diagnostic;
+    const auto stack = std::ranges::find_if(details.rows, [&](const auto& row) {
+        return details.text_view(row.label) == "Stack Size";
+    });
+    ASSERT_NE(stack, details.rows.end());
+    EXPECT_EQ(stack->edit_value, 1);
 }
 
 TEST_F(ClientBlueprints, CreationFailureReleasesTheDetachedBatch)

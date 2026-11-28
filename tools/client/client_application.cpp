@@ -1,4 +1,5 @@
 #include "client_application.hpp"
+#include "client_application_browser.hpp"
 #include "client_application_commands.hpp"
 #include "client_application_editor.hpp"
 #include "client_application_frame.hpp"
@@ -23,6 +24,7 @@
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/network_gns.hpp>
 #include <nw/util/game_install.hpp>
 #include <nw/util/scope_exit.hpp>
 #include <utility>
@@ -34,7 +36,7 @@
 namespace nw::toolset {
 using namespace client_application_detail;
 
-int run_client_application(const char* executable)
+int run_client_application(const char* executable, const char* server_connection, const char* server_module)
 {
     LoguruOutputCapture log_capture;
     LOG_F(INFO, "{} {}", ROLLNW_TOOL_NAME, ROLLNW_TOOL_VERSION);
@@ -175,6 +177,35 @@ int run_client_application(const char* executable)
         &state.workbench.item_preview.icons.textures);
     state.play_preview.inventory_icons = &state.workbench.inventory_view.item_icon_cache;
     state.backend.bind(&state.smalls, &state.shell, &state.workspace);
+    state.backend.bind_server_spells([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_browser_spell_commands(state.browser_workbench.spells, state.workbench.creature_view,
+            object_workbench_target(state.workbench, state.workspace), state.workspace, state.backend, invocation, command_context);
+    });
+    state.backend.bind_server_inventory([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_inventory_workbench_commands(state.workbench.inventory_view,
+            object_workbench_target(state.workbench, state.workspace), state.workspace, state.backend, invocation, command_context);
+    });
+    state.backend.bind_server_lists([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_browser_list_commands(state.browser_workbench.lists, state.browser_bindings.lists,
+            ui_v1_host(), state.workbench, state.workspace, state.backend, invocation, command_context);
+    });
+    state.backend.bind_server_appearances([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_browser_appearance_commands(state.browser_workbench.appearances, state.workbench,
+            state.workspace, state.backend, invocation, command_context, server::detail::network_time_ms());
+    });
+    state.backend.bind_server_feats([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_creature_feat_commands(state.workbench.creature_view, object_workbench_target(state.workbench, state.workspace),
+            state.workspace, state.backend, state.shell, invocation, command_context);
+    });
+    state.backend.bind_server_transforms([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_browser_transform_command(renderer, state, invocation, command_context);
+    });
+    state.backend.bind_server_member_edits([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_browser_member_command(renderer, state, command_context, invocation.command_id == "area.object.duplicate");
+    });
+    state.backend.bind_server_variables([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_workbench_variable_commands(state.workbench, state.workspace, state.backend, invocation, command_context);
+    });
     state.backend_ready = state.backend.initialize();
     if (!state.backend_ready) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to initialize rollnw client backend");
@@ -218,6 +249,9 @@ int run_client_application(const char* executable)
         return 1;
     }
     doc->Show();
+    state.backend.bind_server_class_commands([&](const CommandInvocation& invocation, CommandContext& command_context) {
+        return submit_workbench_class_commands(doc, state.workbench, state.workspace, state.backend, state.shell, invocation, command_context);
+    });
     HomeProjectActionListener home_project_action_listener{window, doc, state};
     context->AddEventListener("click", &home_project_action_listener);
     const auto home_listener_cleanup = create_scope_exit([&] {
@@ -303,7 +337,40 @@ int run_client_application(const char* executable)
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "rollnw client running");
 
+    state.backend.set_resource_release([&] {
+        release_client_browser_area(renderer, state);
+        state.browser_bindings = {};
+        state.browser_bindings_generation = 0;
+        cancel_project_blueprint_drag(doc, state);
+        cancel_area_object_placement(renderer, state);
+        cancel_area_object_drag(renderer, state);
+        stop_play_preview(renderer, system_interface, doc, state);
+        renderer.release_viewer_resources();
+        Rml::ReleaseTextures();
+        state.dialog_view = {};
+        state.smalls.clear_active_object();
+        state.smalls.clear_active_area();
+        state.workbench.active_object_tab_id.clear();
+        close_object_details_combobox(doc, state);
+        clear_active_object_details(state);
+        state.workbench.appearance_view.appearance_body_preview_object = nw::ObjectHandle{};
+    });
+    if (server_connection) {
+        const auto connected = loopback_server_port(server_connection)
+            ? state.backend.open_recent_workspace({server_connection, server_connection, {}, RecentProjectKind::server},
+                  state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions")
+            : state.backend.connect_workspace(server_connection);
+        append_output(state, connected.status == CommandStatus::rejected ? "warn" : "info", connected.message);
+    }
+    if (server_module) {
+        const auto path = std::filesystem::absolute(server_module).lexically_normal();
+        const auto result = state.backend.open_recent_workspace({project_display_name(path), path.string()},
+            state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions");
+        append_output(state, result.status == CommandStatus::rejected ? "warn" : "info", result.message);
+    }
     const int exit_code = run_client_frames(surfaces, renderer, state, object_workbench_change_listener, log_capture);
+
+    state.backend.disconnect_workspace();
 
     (void)nw::toolset::close_loading_dialog_delivery(state.loading);
     cancel_project_blueprint_drag(doc, state);
@@ -330,6 +397,7 @@ int run_client_application(const char* executable)
     rml_runtime.shutdown();
     renderer.shutdown();
     state.workspace.clear();
+    state.backend.set_resource_release({});
 
     return exit_code;
 }

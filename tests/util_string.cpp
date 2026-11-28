@@ -1,9 +1,65 @@
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include <nw/util/platform.hpp>
 #include <nw/util/string.hpp>
+#include <nw/util/utf8.hpp>
+
+#include <array>
 
 using namespace std::literals;
+
+TEST(String, Utf8ScalarBoundariesAndMalformedSequences)
+{
+    for (const auto text : {""sv, "\0"sv, "\x7f"sv, "\xc2\x80"sv, "\xdf\xbf"sv,
+             "\xe0\xa0\x80"sv, "\xed\x9f\xbf"sv, "\xee\x80\x80"sv, "\xef\xbf\xbf"sv,
+             "\xf0\x90\x80\x80"sv, "\xf4\x8f\xbf\xbf"sv, "café 日本語 🎲"sv}) {
+        EXPECT_TRUE(nw::string::valid_utf8(text));
+    }
+    EXPECT_TRUE(nw::string::valid_utf8({}));
+    for (const auto text : {"\x80"sv, "\xc0\x80"sv, "\xc1\xbf"sv, "\xc2"sv,
+             "\xc2\x7f"sv, "\xe0\x9f\xbf"sv, "\xe1\x80"sv, "\xed\xa0\x80"sv,
+             "\xed\xbf\xbf"sv, "\xef\xbf"sv, "\xf0\x8f\xbf\xbf"sv,
+             "\xf1\x80\x80"sv, "\xf4\x90\x80\x80"sv, "\xf5\x80\x80\x80"sv,
+             "\xf8\x88\x80\x80\x80"sv, "\xff"sv}) {
+        EXPECT_FALSE(nw::string::valid_utf8(text));
+        EXPECT_FALSE(nw::string::valid_utf8("valid prefix"s + std::string{text}));
+    }
+}
+
+TEST(String, Utf8MatchesStrictJsonAcceptance)
+{
+    const auto check = [](std::string_view text) {
+        bool accepted = true;
+        try {
+            (void)nlohmann::json(text).dump();
+        } catch (const nlohmann::json::exception&) {
+            accepted = false;
+        }
+        return nw::string::valid_utf8(text) == accepted;
+    };
+    ASSERT_TRUE(check({}));
+    // Exhaustive one- and two-byte inputs, including embedded NUL.
+    std::array<char, 32> bytes{};
+    for (uint32_t first = 0; first < 256; ++first) {
+        bytes[0] = char(first);
+        ASSERT_TRUE(check({bytes.data(), 1})) << first;
+        for (uint32_t second = 0; second < 256; ++second) {
+            bytes[1] = char(second);
+            ASSERT_TRUE(check({bytes.data(), 2})) << first << ", " << second;
+        }
+    }
+    // Fixed-seed byte corpus for longer/mixed sequences; reproducible everywhere.
+    uint32_t seed = 0x17435abc;
+    for (size_t sample = 0; sample < 16384; ++sample) {
+        const size_t count = 3 + sample % 30;
+        for (size_t i = 0; i < count; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            bytes[i] = char(seed >> 24);
+        }
+        ASSERT_TRUE(check({bytes.data(), count})) << sample;
+    }
+}
 
 TEST(String, split)
 {

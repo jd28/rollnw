@@ -1,10 +1,11 @@
 #include "area_tile_edits.hpp"
 
-#include "area_door_hooks.hpp"
+#include "area_tile_brush.hpp"
 #include "workspace.hpp"
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/profiles/nwn1/area_tile_validation.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -55,7 +56,7 @@ DirectedAreaTileRow directed_row(
           };
 }
 
-bool valid_area_shape(const Area& area, uint32_t& tile_count) noexcept
+bool valid_area_shape(const AreaTileGridSource& area, uint32_t& tile_count) noexcept
 {
     if (area.width <= 0 || area.height <= 0
         || area.width > std::numeric_limits<int16_t>::max()
@@ -70,28 +71,6 @@ bool valid_area_shape(const Area& area, uint32_t& tile_count) noexcept
     }
     tile_count = static_cast<uint32_t>(count);
     return true;
-}
-
-bool valid_tile_row(const Area& area, const AreaTile& tile) noexcept
-{
-    if (!area.tileset) {
-        return false;
-    }
-    const float world_z = static_cast<float>(tile.height)
-        * area.tileset->tile_height;
-    if (!std::isfinite(world_z)) {
-        return false;
-    }
-    if (area_tile_is_void(tile)) {
-        return tile.orientation == 0
-            && tile.animloop1 == 0 && tile.animloop2 == 0
-            && tile.animloop3 == 0 && tile.mainlight1 == 0
-            && tile.mainlight2 == 0 && tile.srclight1 == 0
-            && tile.srclight2 == 0;
-    }
-    return tile.id >= 0
-        && static_cast<size_t>(tile.id) < area.tileset->tiles.size()
-        && tile.orientation >= 0 && tile.orientation < 4;
 }
 
 bool valid_tile_light_value(AreaTileLightSlot slot, uint8_t value) noexcept
@@ -130,101 +109,6 @@ void set_tile_light_value(
     }
 }
 
-bool row_changes_spatial_tile_data(const AreaTileEditRow& row) noexcept
-{
-    return row.before.id != row.after.id
-        || row.before.height != row.after.height
-        || row.before.orientation != row.after.orientation;
-}
-
-ObjectEditApplyResult validate_occupied_hooks(
-    const Area& area,
-    const AreaTileEditBatch& batch,
-    ObjectEditDirection direction,
-    std::span<const ObjectHandle> removed_doors)
-{
-    const auto has_door_hooks = [&area](const AreaTile& tile) {
-        return !area_tile_is_void(tile)
-            && tile.id >= 0
-            && static_cast<size_t>(tile.id) < area.tileset->tiles.size()
-            && !area.tileset->tiles[static_cast<size_t>(tile.id)]
-                    .door_slots.empty();
-    };
-    const auto has_affected_door_hooks
-        = [&has_door_hooks](const AreaTileEditRow& row) {
-              return row_changes_spatial_tile_data(row)
-                  && (has_door_hooks(row.before) || has_door_hooks(row.after));
-          };
-    if (std::none_of(batch.rows.begin(), batch.rows.end(),
-            has_affected_door_hooks)) {
-        return tile_result(ObjectEditStatus::success);
-    }
-
-    AreaDoorHookSnapshot current_hooks;
-    std::string diagnostic;
-    if (!build_area_door_hooks(area, area.tiles, current_hooks, diagnostic, removed_doors)) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            diagnostic.empty()
-                ? "Area door hooks are unavailable"
-                : std::move(diagnostic));
-    }
-    if (current_hooks.tile_offsets.size() != area.tiles.size() + 1u) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            "Area door hook offsets do not match the tile grid");
-    }
-
-    Vector<AreaTile> candidate_tiles;
-    try {
-        candidate_tiles = area.tiles;
-        for (const auto& edit : batch.rows) {
-            const auto directed = directed_row(edit, direction);
-            candidate_tiles[edit.tile_index] = *directed.replacement;
-        }
-    } catch (const std::bad_alloc&) {
-        return tile_result(ObjectEditStatus::failed,
-            "Candidate area tile allocation failed");
-    } catch (const std::length_error&) {
-        return tile_result(ObjectEditStatus::failed,
-            "Candidate area tile array exceeds container capacity");
-    }
-
-    AreaDoorHookSnapshot candidate_hooks;
-    if (!build_area_door_hooks(
-            area, candidate_tiles, candidate_hooks, diagnostic, removed_doors)) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            diagnostic.empty()
-                ? "Candidate area door hooks are unavailable"
-                : std::move(diagnostic));
-    }
-    if (candidate_hooks.tile_offsets.size() != area.tiles.size() + 1u) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            "Candidate area door hook offsets do not match the tile grid");
-    }
-
-    const AreaDoorHookSnapshot* snapshots[]{&current_hooks, &candidate_hooks};
-    for (const auto* hooks : snapshots) {
-        for (const auto& edit : batch.rows) {
-            if (!row_changes_spatial_tile_data(edit)) {
-                continue;
-            }
-            const uint32_t first = hooks->tile_offsets[edit.tile_index];
-            const uint32_t last = hooks->tile_offsets[edit.tile_index + 1u];
-            if (first > last || last > hooks->hooks.size()) {
-                return tile_result(ObjectEditStatus::invalid_batch,
-                    "Area door hook offsets are invalid");
-            }
-            for (uint32_t index = first; index < last; ++index) {
-                if (hooks->hooks[index].occupant.type != ObjectType::invalid) {
-                    return tile_result(ObjectEditStatus::invalid_batch,
-                        "Tile " + std::to_string(edit.tile_index)
-                            + " has an occupied door hook");
-                }
-            }
-        }
-    }
-    return tile_result(ObjectEditStatus::success);
-}
-
 } // namespace
 
 ObjectEditApplyResult area_tile_edit_detail::validate_area_tile_edits(
@@ -240,45 +124,32 @@ ObjectEditApplyResult area_tile_edit_detail::validate_area_tile_edits(
             "Area tile edit target is invalid");
     }
     const auto* area = kernel::objects().get<Area>(batch.area);
-    if (!area || !area->tileset || !std::isfinite(area->tileset->tile_height)
-        || area->tileset->tile_height <= 0.0f) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            "Area tile edit target or tileset is invalid or stale");
+    if (!area || batch.rows.size() > area->tiles.size()) {
+        return tile_result(ObjectEditStatus::invalid_batch, "Area tile target or row count is invalid");
     }
-
-    uint32_t tile_count = 0;
-    if (!valid_area_shape(*area, tile_count)) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            "Area dimensions do not match its tile rows");
-    }
-    if (batch.rows.size() > tile_count) {
-        return tile_result(ObjectEditStatus::invalid_batch,
-            "Area tile edit contains more rows than the area");
-    }
-
-    for (size_t index = 0; index < batch.rows.size(); ++index) {
-        const auto& edit = batch.rows[index];
-        if (edit.tile_index >= tile_count
-            || (index > 0
-                && batch.rows[index - 1].tile_index >= edit.tile_index)) {
-            return tile_result(ObjectEditStatus::invalid_batch,
-                "Area tile edit indices must be sorted, unique, and in range");
+    try {
+        std::vector<AreaTileFieldRow> rows;
+        rows.reserve(batch.rows.size());
+        for (const auto& edit : batch.rows) {
+            const auto directed = directed_row(edit, direction);
+            rows.push_back({batch.area, edit.tile_index, *directed.expected, *directed.replacement});
         }
-        const auto directed = directed_row(edit, direction);
-        if (!area_tile_rows_equal(
-                area->tiles[edit.tile_index], *directed.expected)) {
-            return tile_result(ObjectEditStatus::stale_value,
-                "Area tile " + std::to_string(edit.tile_index)
-                    + " changed before the edit was applied");
+        std::string error;
+        const auto status = nwn1::validate_area_tile_rows(*area, rows, error, removed_doors);
+        switch (status) {
+        case nwn1::AreaTileValidationStatus::valid:
+            return tile_result(ObjectEditStatus::success);
+        case nwn1::AreaTileValidationStatus::stale:
+            return tile_result(ObjectEditStatus::stale_value, std::move(error));
+        case nwn1::AreaTileValidationStatus::failed:
+            return tile_result(ObjectEditStatus::failed, std::move(error));
+        case nwn1::AreaTileValidationStatus::invalid:
+            return tile_result(ObjectEditStatus::invalid_batch, std::move(error));
         }
-        if (!valid_tile_row(*area, edit.before)
-            || !valid_tile_row(*area, edit.after)) {
-            return tile_result(ObjectEditStatus::invalid_batch,
-                "Area tile " + std::to_string(edit.tile_index)
-                    + " snapshot is outside the tileset or transform range");
-        }
+    } catch (const std::exception& ex) {
+        return tile_result(ObjectEditStatus::failed, ex.what());
     }
-    return validate_occupied_hooks(*area, batch, direction, removed_doors);
+    return tile_result(ObjectEditStatus::failed, "Unknown tile validation result");
 }
 
 namespace {
@@ -333,10 +204,30 @@ ObjectEditApplyResult build_area_tile_light_edits(
     uint8_t value,
     AreaTileEditBatch& output)
 {
+    const auto* native = kernel::objects().get<Area>(area_handle);
+    const auto result = build_area_tile_light_edits(native
+            ? AreaTileGridSource{native->handle(), native->width, native->height, native->tiles}
+            : AreaTileGridSource{},
+        tile_indices, slot, value, output);
+    if (!result.ok()) { return result; }
+    const auto validated = area_tile_edit_detail::validate_area_tile_edits(
+        output, ObjectEditDirection::forward);
+    if (!validated.ok()) { output = {}; }
+    return validated.ok() ? result : validated;
+}
+
+ObjectEditApplyResult build_area_tile_light_edits(
+    const AreaTileGridSource& source,
+    std::span<const uint32_t> tile_indices,
+    AreaTileLightSlot slot,
+    uint8_t value,
+    AreaTileEditBatch& output)
+{
     output = {};
-    const auto* area = kernel::objects().get<Area>(area_handle);
+    const auto* area = &source;
+    const auto area_handle = source.area;
     uint32_t tile_count = 0;
-    if (!area || !valid_area_shape(*area, tile_count)
+    if (area_handle.type != ObjectType::area || !valid_area_shape(source, tile_count)
         || !valid_tile_light_value(slot, value)
         || tile_indices.empty()) {
         return tile_result(ObjectEditStatus::invalid_batch,
@@ -367,11 +258,6 @@ ObjectEditApplyResult build_area_tile_light_edits(
         if (candidate.rows.empty()) {
             return tile_result(ObjectEditStatus::empty,
                 "Area tile lights already use that color");
-        }
-        const auto validated = area_tile_edit_detail::validate_area_tile_edits(
-            candidate, ObjectEditDirection::forward);
-        if (!validated.ok()) {
-            return validated;
         }
         output = std::move(candidate);
         return {
@@ -426,6 +312,7 @@ uint32_t area_tile_edit_detail::write_area_tile_edits(
 CommandResult commit_area_tile_edits(
     AreaTileEditBatch batch, std::string label, CommandContext& context)
 {
+    if (context.workspace && context.workspace->read_only) { return {CommandStatus::rejected, "Read only — authoring is not available in this milestone", CommandOutputChannel::warn}; }
     if (context.workspace) {
         const auto* tab = context.workspace->active_tab();
         if (!tab || tab->kind != WorkspaceTabKind::area

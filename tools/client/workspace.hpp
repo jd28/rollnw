@@ -66,6 +66,7 @@ struct WorkspaceCloseResult {
 
 class WorkspaceState {
 public:
+    bool read_only = false;
     // One pinned Area tab owns the current area. Dirty replacement is rejected
     // without releasing its document/history; callers must save or discard first.
     WorkspaceTab& open_area_tab(std::string detail, std::string title);

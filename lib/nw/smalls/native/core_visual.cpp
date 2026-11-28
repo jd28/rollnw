@@ -1,15 +1,160 @@
+#include "../Array.hpp"
 #include "../runtime.hpp"
 
 #include "../../kernel/Kernel.hpp"
 #include "../../objects/ObjectComponentSystem.hpp"
 #include "../../objects/ObjectHandle.hpp"
 #include "../../objects/ObjectManager.hpp"
+#include "../../util/error_context.hpp"
 
+#include <array>
 #include <limits>
+#include <vector>
 
 namespace nw::smalls {
 
 namespace {
+
+enum class VisualRows { states,
+    models,
+    lights };
+
+// Components are borrowed only during this synchronous owner-thread call.
+// The VM owns the returned arrays and records; no component pointers escape.
+template <VisualRows Kind>
+Value read_visual_rows(IArray* objects)
+{
+    auto& rt = kernel::runtime();
+    constexpr auto name = Kind == VisualRows::states ? "core.visual.VisualStateRow"
+        : Kind == VisualRows::models                 ? "core.visual.VisualModelState"
+                                                     : "core.visual.VisualLightRow";
+    ERRARE("[core/visual] reading {} owners {}", name, objects ? objects->size() : 0);
+    try {
+        require_with_context(objects && rt.is_object_like_type(objects->element_type()) && objects->size() <= 4096,
+            "Visual reads require at most 4096 object handles");
+        const auto type = rt.type_id(name, false);
+        const auto array_type = rt.type_id(fmt::format("array!({})", name), false);
+        const auto* def = rt.get_struct_def(type);
+        constexpr auto names = [] {
+            if constexpr (Kind == VisualRows::states) {
+                return std::array{"available", "appearance", "body_variant", "hold_animation", "palette_mask", "colors"};
+            } else if constexpr (Kind == VisualRows::models) {
+                return std::array{"model", "plt_texture", "attach_to", "attach_from", "kind", "slot", "part", "source_part", "model_part", "flags", "palette_mask", "colors"};
+            } else {
+                return std::array{"color", "offset_x", "offset_y", "offset_z"};
+            }
+        }();
+        require_with_context(def && array_type != invalid_type_id && def->field_count == names.size(),
+            "Visual read row layout is unavailable");
+        for (size_t i = 0; i < names.size(); ++i) {
+            require_with_context(def->fields[i].name.view() == names[i], "Visual read row fields differ from their declaration");
+        }
+        if constexpr (Kind != VisualRows::lights) {
+            const auto* colors = rt.get_type(def->fields[names.size() - 1].type_id);
+            require_with_context(colors && colors->type_kind == TK_fixed_array
+                    && colors->type_params[0].template as<TypeID>() == rt.int_type() && colors->type_params[1].template as<int32_t>() == 10,
+                "Visual palette requires ten inline integer entries");
+        }
+        std::vector<const ObjectVisualState*> sources;
+        sources.reserve(objects->size());
+        size_t rows = 0;
+        for (size_t i = 0; i < objects->size(); ++i) {
+            Value owner;
+            require_with_context(objects->get_value(i, owner, rt), "Visual input handle is unavailable");
+            ERRARE("[core/visual] input {} owner {}", i, owner.data.oval.to_ull());
+            require_with_context(kernel::objects().valid(owner.data.oval), "Visual input handle is stale or invalid");
+            const auto* visual = kernel::objects().components().find_visual(owner.data.oval);
+            require_with_context(!visual || visual->owner == owner.data.oval, "Visual component belongs to another owner");
+            size_t count = 1;
+            if constexpr (Kind == VisualRows::models) { count = visual ? visual->models.size() : 0; }
+            if constexpr (Kind == VisualRows::lights) { count = visual ? visual->lights.size() : 0; }
+            ERRARE("[core/visual] rows {} used {} limit 16384", count, rows);
+            require_with_context(count <= 16384 - rows, "Visual read row limit exceeded");
+            rows += count;
+            sources.push_back(visual);
+        }
+        const auto pointer = rt.create_array_typed(array_type, sources.size());
+        require_with_context(pointer.value != 0, "Visual result allocation failed");
+        const auto result = Value::make_heap(pointer, rt.heap_.get_header(pointer)->type_id);
+        Runtime::ScopedRoots roots{rt, 1};
+        roots.add(result);
+        auto* output = rt.get_array_typed(pointer);
+        require_with_context(output, "Visual result array is unavailable");
+        for (size_t i = 0; i < sources.size(); ++i) {
+            const auto* visual = sources[i];
+            size_t count = 1;
+            if constexpr (Kind == VisualRows::models) { count = visual ? visual->models.size() : 0; }
+            if constexpr (Kind == VisualRows::lights) { count = visual ? visual->lights.size() : 0; }
+            ERRARE("[core/visual] output {} rows {}", i, count);
+            const auto page = rt.create_array_typed(type, count);
+            require_with_context(page.value != 0, "Visual row array allocation failed");
+            Runtime::ScopedRoots page_roots{rt, 1};
+            const auto page_value = Value::make_heap(page, array_type);
+            page_roots.add(page_value);
+            auto* values = rt.get_array_typed(page);
+            require_with_context(values, "Visual row array is unavailable");
+            for (size_t row = 0; row < count; ++row) {
+                ERRARE("[core/visual] copying row {}", row);
+                const auto record = Value::make_heap(rt.alloc_struct(type), type);
+                Runtime::ScopedRoots record_roots{rt, 1};
+                record_roots.add(record);
+                require_with_context(record.data.hptr.value != 0, "Visual record allocation failed");
+                const auto write = [&](uint32_t field, auto value) {
+                    ERRARE("[core/visual] field {}", names[field]);
+                    require_with_context(rt.write_struct_field_by_index(record.data.hptr, def, field, detail::make_value(&rt, value)),
+                        "Visual record field write failed");
+                };
+                const auto colors = [&](const PltColors& palette) {
+                    const auto offset = def->fields[names.size() - 1].offset;
+                    for (uint32_t c = 0; c < 10; ++c) {
+                        require_with_context(rt.write_value_field_at_offset(record, offset + c * uint32_t(sizeof(int32_t)),
+                                                 rt.int_type(), Value::make_int(palette.data[c])),
+                            "Visual palette entry write failed");
+                    }
+                };
+                if constexpr (Kind == VisualRows::states) {
+                    require_with_context(!visual || visual->base_plt_color_mask <= INT32_MAX, "Visual base palette mask exceeds integer range");
+                    write(0, visual != nullptr);
+                    write(1, visual ? visual->appearance : -1);
+                    write(2, visual ? visual->body_variant : 0);
+                    write(3, visual ? visual->hold_animation : Resref{});
+                    write(4, visual ? int32_t(visual->base_plt_color_mask) : 0);
+                    colors(visual ? visual->base_plt_colors : PltColors{});
+                } else if constexpr (Kind == VisualRows::models) {
+                    const auto& model = visual->models[row];
+                    require_with_context(model.flags <= INT32_MAX && model.plt_color_mask <= INT32_MAX,
+                        "Visual model flags or palette mask exceed integer range");
+                    write(0, model.model);
+                    write(1, model.plt_texture);
+                    write(2, model.attach_to);
+                    write(3, model.attach_from);
+                    write(4, model.kind);
+                    write(5, model.slot);
+                    write(6, model.part);
+                    write(7, model.source_part);
+                    write(8, model.model_part);
+                    write(9, int32_t(model.flags));
+                    write(10, int32_t(model.plt_color_mask));
+                    colors(model.plt_colors);
+                } else {
+                    const auto& light = visual->lights[row];
+                    write(0, light.light_color);
+                    write(1, light.light_offset.x);
+                    write(2, light.light_offset.y);
+                    write(3, light.light_offset.z);
+                }
+                values->append_value(record, rt);
+                require_with_context(values->size() == row + 1, "Visual row append failed");
+            }
+            output->append_value(page_value, rt);
+            require_with_context(output->size() == i + 1, "Visual result append failed");
+        }
+        return result;
+    } catch (const std::exception& ex) {
+        rt.fail(error_with_context(ex.what()));
+        return {};
+    }
+}
 
 bool valid_object(nw::ObjectHandle obj) noexcept
 {
@@ -58,6 +203,9 @@ void register_core_visual(Runtime& rt)
     }
 
     rt.module("core.visual")
+        .function("get_visual_states", &read_visual_rows<VisualRows::states>)
+        .function("get_visual_models", &read_visual_rows<VisualRows::models>)
+        .function("get_visual_lights", &read_visual_rows<VisualRows::lights>)
         .function("clear_visual", +[](nw::ObjectHandle obj, int32_t appearance) -> bool {
             if (!valid_object(obj)) { return false; }
             return nw::kernel::objects().components().clear_visual(obj, appearance); })

@@ -7,12 +7,26 @@ const invalid: object = make_invalid();
 [[native]] fn is_valid(obj: object): bool;
 [[native]] fn get_resref(obj: object): T.ResRef;
 [[native]] fn get_name(obj: object): string;
+// Resolved native names in the requested locale, then TLK. No profile fallbacks.
+// Equal-length batches, at most 4096 live owners; invalid language/owner rejects.
+[[native]] fn get_names(objects: array!(object), languages: array!(int)): array!(string);
+// Same batch contract, authored resolution without runtime overrides.
+[[native]] fn get_authored_names(objects: array!(object), languages: array!(int)): array!(string);
+// Same authored-value contract as core.types.read_authored_texts; owners must be live.
+[[native]] fn read_authored_names(objects: array!(object), languages: array!(int), feminine: array!(bool)): array!(T.AuthoredText);
+// Runtime-local read sources, not edit or peer permissions. Unknown descriptors
+// map to zero; selected reads reject zero. Lookup <=128 rows, reads <=16 rows.
+[[native]] fn text_read_selectors(storage: array!(int), schemas: array!(string), fields: array!(string)): array!(int);
+[[native]] fn read_authored_fields(objects: array!(object), selectors: array!(int), languages: array!(int), feminine: array!(bool)): array!(T.AuthoredText);
+[[native]] fn get_authored_name(obj: object, language: int): string;
 [[native]] fn get_tag(obj: object): string;
 [[native]] fn get_comment(obj: object): string;
 [[native]] fn apply_effect(obj: object, effect: Eff.Effect): bool;
 [[native]] fn has_effect_applied(obj: object, effect: Eff.Effect): bool;
 [[native]] fn remove_effect(obj: object, effect: Eff.Effect): bool;
 [[native]] fn is_creature(obj: object): bool;
+// Spatial reads never create components. Missing rows use zero vectors and
+// unit scale; setters materialize the component when needed.
 [[native]] fn get_position(obj: object): vec3;
 [[native]] fn set_position(obj: object, position: vec3): bool;
 [[native]] fn get_orientation(obj: object): vec3;
@@ -23,3 +37,19 @@ const invalid: object = make_invalid();
 [[native]] fn set_velocity(obj: object, velocity: vec3): bool;
 [[native]] fn get_angular_velocity(obj: object): vec3;
 [[native]] fn set_angular_velocity(obj: object, velocity: vec3): bool;
+
+// Returns presence flags without creating propsets; schema belongs to the caller.
+// Up to 4096 objects; missing schemas/stale handles yield false rows. Malformed
+// or oversized arrays reject the call. Result owns its array, input is borrowed.
+[[native]] fn find_propsets(objects: array!(object), schema: string): array!(bool);
+
+// Static schema facts, not object admission or peer permissions. Matching batches
+// of 0..128 names; missing fields produce non-editable rows, malformed batches fail.
+[[value_type]]
+type FieldEdit {
+    editable: bool;
+    minimum: int;
+    maximum: int;
+    whole_array: bool; // Dynamic component arrays use whole-array assignments.
+};
+[[native]] fn describe_edit_fields(schemas: array!(string), fields: array!(string)): array!(FieldEdit);

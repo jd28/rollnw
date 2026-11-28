@@ -8,6 +8,7 @@
 
 #include <bitset>
 #include <cstdint>
+#include <span>
 
 namespace nw {
 
@@ -27,6 +28,11 @@ struct InventorySlot {
     int row = -1;
     int col = -1;
 };
+
+// <=128 slots; rows 1..10, page 0..254, row within grid, column 0..9.
+// Matching spans; reject invalid input before writing any output. No native lookup.
+bool inventory_slots_to_xy(int rows, std::span<const InventorySlot> slots,
+    std::span<std::pair<uint16_t, uint16_t>> positions) noexcept;
 
 struct Inventory {
     explicit Inventory(ObjectBase* owner_, nw::MemoryResource* allocator = nw::kernel::global_allocator());
@@ -116,6 +122,7 @@ struct Inventory {
     int rows_ = max_rows;
     int columns_ = max_columns;
     bool growable_ = false;
+    uint64_t version = 1;
 };
 
 /// Store inventory component: five growable item lists plus store buy filters.

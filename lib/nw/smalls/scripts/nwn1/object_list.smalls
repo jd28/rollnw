@@ -1,0 +1,109 @@
+import core.array as A;
+import core.item as Items;
+import core.object as O;
+import core.types as T;
+import core.object_list as Lists;
+from core.object_list import { Row, Page };
+import nwn1.item as ItemPolicy;
+from nwn1.propsets import { EncounterState, SoundState };
+
+fn store_inventory_page(store: Store, language: int, first: int, limit: int): Page {
+    // Existing toolset order/labels; these are profile presentation policy.
+    var categories: array!(int) = {Items.store_inventory_armor, Items.store_inventory_miscellaneous,
+        Items.store_inventory_potions, Items.store_inventory_rings, Items.store_inventory_weapons};
+    var labels: array!(string) = {"Armor", "Miscellaneous", "Potions", "Rings", "Weapons"};
+    var counts: array!(int) = {};
+    var total = 0;
+    for (var category in categories) {
+        var count = Items.store_inventory_item_count(store, category);
+        // Reject overflow through the explicit invalid-total result.
+        if (count > 2147483647 - total) { return Page {total = -1, rows = {}}; }
+        total += count;
+        A.push(counts, count);
+    }
+    var rows: array!(Row) = {};
+    var skip = first;
+    for (var i = 0; i < A.len(categories); i += 1) {
+        if (skip >= counts[i]) { skip -= counts[i]; continue; }
+        var remaining = limit - A.len(rows);
+        if (remaining <= 0) { break; }
+        var items = Items.store_inventory_items_range(store, categories[i], skip, remaining);
+        var projected = ItemPolicy.get_inventory_display_rows(items, language);
+        for (var item in projected) {
+            A.push(rows, Row {member = item.item as object, cell0 = labels[i],
+                cell1 = item.name, cell2 = item.resref, cell3 = f"{item.stack_size}"});
+        }
+        skip = 0;
+    }
+    return Page {total = total, rows = rows};
+}
+
+fn encounter_spawns_page(encounter: Encounter, first: int, limit: int): Page {
+    var spawns = get_propset!(EncounterState)(encounter).creatures;
+    var total = A.len(spawns);
+    if (first > total) { return Page {total = -1, rows = {}}; }
+    var count = total - first;
+    if (count > limit) { count = limit; }
+    var rows: array!(Row) = {};
+    A.reserve(rows, count);
+    for (var i = 0; i < count; i += 1) {
+        var spawn = spawns[first + i];
+        A.push(rows, Row {member = O.invalid, cell0 = T.resref_to_string(spawn.resref),
+            cell1 = f"{spawn.cr}", cell2 = f"{spawn.single_spawn}", cell3 = ""});
+    }
+    return Page {total = total, rows = rows};
+}
+
+fn sound_resources_page(sound: Sound, first: int, limit: int): Page {
+    var sounds = get_propset!(SoundState)(sound).sounds;
+    var total = A.len(sounds);
+    if (first > total) { return Page {total = -1, rows = {}}; }
+    var count = total - first;
+    if (count > limit) { count = limit; }
+    var rows: array!(Row) = {};
+    A.reserve(rows, count);
+    for (var i = 0; i < count; i += 1) {
+        A.push(rows, Row {member = O.invalid, cell0 = T.resref_to_string(sounds[first + i]),
+            cell1 = "", cell2 = "", cell3 = ""});
+    }
+    return Page {total = total, rows = rows};
+}
+
+fn item_properties_page(item_obj: Item, first: int, limit: int): Page {
+    var total = Items.item_property_count(item_obj);
+    if (total < 0 || first > total) { return Page {total = -1, rows = {}}; }
+    var properties = Items.item_property_values(item_obj, first, limit);
+    var projected = ItemPolicy.project_applied_item_property_rows(properties, first);
+    var rows: array!(Row) = {};
+    A.reserve(rows, A.len(projected));
+    for (var property in projected) {
+        var mask = 1;
+        if (property.has_subtype) { mask += 2; }
+        if (property.has_param) { mask += 4; }
+        if (property.has_cost) { mask += 8; }
+        A.push(rows, Row {member = O.invalid, cell0 = property.label,
+            cell1 = property.has_subtype ? property.subtype_label : "-",
+            cell2 = property.has_param ? property.param_label : "-",
+            cell3 = property.has_cost ? property.cost_label : "-", enabled_mask = mask});
+    }
+    return Page {total = total, rows = rows};
+}
+
+fn project_object_lists(objects: array!(object), surfaces: array!(int), languages: array!(int),
+    first: array!(int), counts: array!(int)): array!(Page) {
+    var result: array!(Page) = {};
+    for (var i = 0; i < A.len(objects); i += 1) {
+        if (surfaces[i] == Lists.store_inventory) {
+            A.push(result, store_inventory_page(objects[i] as Store, languages[i], first[i], counts[i]));
+        } elif (surfaces[i] == Lists.encounter_spawns) {
+            A.push(result, encounter_spawns_page(objects[i] as Encounter, first[i], counts[i]));
+        } elif (surfaces[i] == Lists.sound_resources) {
+            A.push(result, sound_resources_page(objects[i] as Sound, first[i], counts[i]));
+        } elif (surfaces[i] == Lists.item_properties) {
+            A.push(result, item_properties_page(objects[i] as Item, first[i], counts[i]));
+        } else {
+            A.push(result, Page {total = -1, rows = {}});
+        }
+    }
+    return result;
+}

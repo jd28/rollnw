@@ -79,8 +79,11 @@ void serialize_legacy_spellbook(const LegacySpellBook& book, nw::GffBuilderStruc
         auto label = fmt::format("MemorizedList{}", i);
         auto& list = archive.add_list(label);
         for (const LegacySpellBookEntry& spell : book.memorized[i]) {
+            // The list index is the slot identity. Missing Spell denotes an
+            // empty slot; omitting the row would shift every later assignment.
+            auto& row = list.push_back(3);
             if (spell.spell == nw::Spell::invalid()) { continue; }
-            list.push_back(3)
+            row
                 .add_field("Spell", uint16_t(*spell.spell))
                 .add_field("SpellFlags", static_cast<uint8_t>(spell.flags))
                 .add_field("SpellMetaMagic", static_cast<uint8_t>(*spell.meta));

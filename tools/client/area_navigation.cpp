@@ -196,7 +196,8 @@ AreaPlacementResult validate_area_placements(
             const auto* live = kernel::objects().components().find_spatial(row.owner);
             if (!authored_area_object(row.owner.type)
                 || !kernel::objects().valid(row.owner) || !live
-                || row.area != area.id || live->area != area.id
+                || row.area != area.id
+                || (live->area != area.id && live->area != object_invalid)
                 || !finite(row.position) || !finite(row.orientation) || !finite(row.scale)
                 || row.scale.x <= 0.0f || row.scale.y <= 0.0f || row.scale.z <= 0.0f
                 || row.position.x < 0.0f || row.position.x > max_x

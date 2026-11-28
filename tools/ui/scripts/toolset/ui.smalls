@@ -1,35 +1,10 @@
 from core.ui import { UiListBinding };
-from core.types import { Skill };
+from core.inspection import { Row };
+from nwn1.inspection import { ObjectDetailsRow };
 import core.array as Array;
-import core.area as AreaPolicy;
-import core.module as ModulePolicy;
 import core.object as Object;
-import core.types as Types;
-import nwn1.combat as Combat;
-import nwn1.constants as Constants;
-import nwn1.creature as CreaturePolicy;
-import nwn1.creature_state as CreatureState;
-import nwn1.hitpoints as Hitpoints;
-import nwn1.modifier as Modifier;
-import nwn1.saving_throws as SavingThrows;
-import nwn1.skills as Skills;
-from nwn1.propsets import { CreatureCombat, CreatureDescriptor, CreatureStats, DoorState,
-    EncounterState, ItemDescriptor, ItemStats, PlaceableState, SoundState, StoreState,
-    TriggerState, WaypointState };
-
-type ObjectDetailsRow {
-    group: string;
-    label: string;
-    value: string;
-    editor: int;
-    propset: string;
-    field: string;
-    element: int;
-    edit_value: int;
-    edit_min: int;
-    edit_max: int;
-    locstring_storage: int;
-};
+import core.object_list as Lists;
+import nwn1.inspection as Inspection;
 
 type CreatureSheetPresentationRow {
     label: string;
@@ -37,6 +12,252 @@ type CreatureSheetPresentationRow {
     section: bool;
     alternate: bool;
 };
+
+// Local NWN toolset policy: select server information for an existing widget.
+// These declarations are installed with the UI, never received over the wire.
+type WorkbenchTitleBinding {
+    view: string;
+    column: string;
+    language: string;
+};
+
+fn __toolset_title_bindings_v1(): array!(WorkbenchTitleBinding) {
+    return {WorkbenchTitleBinding {view = "authored_object_titles", column = "title", language = "language"}};
+}
+
+type WorkbenchTextBinding {
+    role: string;
+    source: string;
+    columns: array!(string);
+    parameters: array!(string);
+};
+
+fn __toolset_text_bindings_v1(): array!(WorkbenchTextBinding) {
+    return {
+        WorkbenchTextBinding {role = "details", source = "authored_object_details_v3",
+            columns = {"group", "label", "value", "field", "assignment", "scalar_schema", "scalar_field", "scalar_value", "scalar_minimum", "scalar_maximum", "scalar_element", "scalar_editor", "choice_source", "choice_property", "choice_current"}, parameters = {"language"}},
+        WorkbenchTextBinding {role = "values", source = "authored_text_values_v2",
+            columns = {"reference", "text", "resolved", "present"}, parameters = {"field", "translation"}},
+    };
+}
+
+type WorkbenchAppearanceBinding {
+    role: string;
+    source: string;
+    columns: array!(string);
+    parameters: array!(string);
+    keys: array!(string);
+};
+
+fn __toolset_appearance_bindings_v1(): array!(WorkbenchAppearanceBinding) {
+    return {
+        WorkbenchAppearanceBinding {role = "fields", source = "object_appearance",
+            columns = {"field", "value", "name", "model", "source", "available"},
+            parameters = {"language"}, keys = {"appearance", "wings", "tail"}},
+        WorkbenchAppearanceBinding {role = "colors", source = "creature_colors",
+            columns = {"color", "label", "value", "palette"}, parameters = {}, keys = {}},
+        WorkbenchAppearanceBinding {role = "parts", source = "creature_body_parts",
+            columns = {"part", "label", "value"}, parameters = {}, keys = {}},
+        WorkbenchAppearanceBinding {role = "item_parts", source = "item_visual_parts",
+            columns = {"part", "label", "value", "detail", "per_part_colors", "split_model_variation", "reset_value"}, parameters = {}, keys = {}},
+        WorkbenchAppearanceBinding {role = "item_colors", source = "item_visual_colors",
+            columns = {"part", "color", "label", "value", "stored_value", "palette", "inherited"}, parameters = {}, keys = {}},
+        WorkbenchAppearanceBinding {role = "candidate", source = "appearance_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"},
+            parameters = {"appearance", "generic_type"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "color_candidate", source = "appearance_color_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"},
+            parameters = {"color", "value"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "accessory_candidate", source = "appearance_accessory_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"}, parameters = {"accessory", "value"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "wing_options", source = "appearance_wing_options",
+            columns = {"id", "model_type", "name", "label", "model"}, parameters = {"language", "after", "count"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "tail_options", source = "appearance_tail_options",
+            columns = {"id", "model_type", "name", "label", "model"}, parameters = {"language", "after", "count"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "body_candidate", source = "appearance_body_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"}, parameters = {"part", "value"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "body_options", source = "appearance_body_options",
+            columns = {"id", "label", "detail"}, parameters = {"part"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "options", source = "appearance_options",
+            columns = {"id", "model_type", "name", "label", "model"}, parameters = {"language", "after", "count"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "item_model_options", source = "appearance_item_model_options",
+            columns = {"value", "packed_value", "label", "detail"}, parameters = {"part", "axis"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "item_model_candidate", source = "appearance_item_model_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"},
+            parameters = {"part", "value"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "item_reset_candidate", source = "appearance_item_reset_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"},
+            parameters = {"part"}, keys = {}},
+        WorkbenchAppearanceBinding {role = "item_color_candidate", source = "appearance_item_color_candidates",
+            columns = {"property", "option", "current", "label", "schema", "field", "element", "expected", "desired"},
+            parameters = {"part", "color", "value"}, keys = {}},
+    };
+}
+
+type BodyPreviewBinding {
+    role: string;
+    source: string;
+    columns: array!(string);
+};
+
+fn __toolset_body_preview_bindings_v1(): array!(BodyPreviewBinding) {
+    return {
+        BodyPreviewBinding {role = "setup", source = "creature_body_setup",
+            columns = {"appearance", "body_variant", "roots", "palette_mask", "colors",
+                "wing_tail_scale", "helmet_scale", "hand_item_scale", "humanoid", "hand_item_visible"}},
+        BodyPreviewBinding {role = "models", source = "creature_body_models",
+            columns = {"model", "plt_texture", "attach_to", "attach_from", "kind", "slot",
+                "part", "source_part", "model_part", "flags"}},
+    };
+}
+
+fn __toolset_item_preview_bindings_v1(): array!(BodyPreviewBinding) {
+    return {
+        BodyPreviewBinding {role = "setup", source = "item_preview_setup",
+            columns = {"appearance", "body_variant", "roots", "palette_mask", "colors",
+                "wing_tail_scale", "helmet_scale", "hand_item_scale", "humanoid", "hand_item_visible", "mannequin"}},
+        BodyPreviewBinding {role = "models", source = "item_preview_models",
+            columns = {"model", "plt_texture", "attach_to", "attach_from", "kind", "slot",
+                "part", "source_part", "model_part", "flags", "palette_mask", "colors"}},
+    };
+}
+
+fn __toolset_object_preview_bindings_v1(): array!(BodyPreviewBinding) {
+    return {
+        BodyPreviewBinding {role = "setup", source = "object_visual_setup",
+            columns = {"available", "appearance", "body_variant", "hold_animation", "palette_mask", "colors", "roots",
+                "wing_tail_scale", "helmet_scale", "hand_item_scale", "humanoid", "hand_item_visible"}},
+        BodyPreviewBinding {role = "models", source = "object_visual_models",
+            columns = {"model", "plt_texture", "attach_to", "attach_from", "kind", "slot",
+                "part", "source_part", "model_part", "flags", "palette_mask", "colors"}},
+        BodyPreviewBinding {role = "lights", source = "object_visual_lights",
+            columns = {"color", "offset_x", "offset_y", "offset_z"}},
+    };
+}
+
+fn __toolset_gallery_preview_bindings_v1(): array!(BodyPreviewBinding) {
+    return {
+        BodyPreviewBinding {role = "setup", source = "preview_gallery_setups",
+            columns = {"available", "appearance", "body_variant", "hold_animation", "palette_mask", "colors", "roots",
+                "wing_tail_scale", "helmet_scale", "hand_item_scale", "humanoid", "hand_item_visible", "entry"}},
+        BodyPreviewBinding {role = "models", source = "preview_gallery_models",
+            columns = {"model", "plt_texture", "attach_to", "attach_from", "kind", "slot",
+                "part", "source_part", "model_part", "flags", "palette_mask", "colors", "entry"}},
+        BodyPreviewBinding {role = "lights", source = "preview_gallery_lights",
+            columns = {"color", "offset_x", "offset_y", "offset_z", "entry"}},
+        BodyPreviewBinding {role = "entries", source = "preview_gallery_entries",
+            columns = {"index", "total", "source", "prepared", "available", "diagnostic", "child"}},
+    };
+}
+
+fn __toolset_helper_preview_bindings_v1(): array!(BodyPreviewBinding) {
+    return {BodyPreviewBinding {role = "setup", source = "object_toolset_preview",
+        columns = {"available", "appearance", "model", "diagnostic", "position", "orientation", "scale",
+            "sound", "positional", "random_position"}}};
+}
+
+type WorkbenchInformationBinding {
+    surface: string;
+    view: string;
+};
+
+fn __toolset_information_bindings_v1(): array!(WorkbenchInformationBinding) {
+    return {WorkbenchInformationBinding {surface = "classes", view = "authored_creature_classes_v2"},
+        WorkbenchInformationBinding {surface = "inventory", view = "inventory_item"},
+        WorkbenchInformationBinding {surface = "details", view = "object_details"},
+        WorkbenchInformationBinding {surface = "sheet", view = "creature_sheet"}};
+}
+
+// Existing collection widget policy. The source tags select the established
+// bounded presentation contract; labels and row meaning remain profile-owned.
+type WorkbenchListBinding {
+    surface: string;
+    source: int;
+    list_id: string;
+    empty_text: string;
+    row_limit: int;
+    remove_source: string;
+    single_source: string;
+    schema: string;
+    field: string;
+    index_parameter: string;
+    expected_parameter: string;
+    desired_parameter: string;
+    available_source: string;
+    options_source: string;
+    add_source: string;
+    set_source: string;
+};
+
+fn __toolset_list_bindings_v1(): array!(WorkbenchListBinding) {
+    return {
+        WorkbenchListBinding {surface = "store-inventory", source = Lists.store_inventory,
+            list_id = "data.store.inventory", empty_text = "This store has no inventory items.", row_limit = 1024},
+        WorkbenchListBinding {surface = "spawns", source = Lists.encounter_spawns,
+            list_id = "data.encounter.spawns", empty_text = "This encounter has no spawn entries.", row_limit = 1024,
+            remove_source = "authored_encounter_spawn_remove_v1", single_source = "authored_encounter_spawn_single_v1",
+            schema = "nwn1.propsets.EncounterState", field = "creatures",
+            index_parameter = "index", expected_parameter = "expected", desired_parameter = "desired"},
+        WorkbenchListBinding {surface = "sounds", source = Lists.sound_resources,
+            list_id = "data.sound.resources", empty_text = "This sound object has no sound resources.", row_limit = 1024,
+            schema = "nwn1.propsets.SoundState", field = "sounds"},
+        WorkbenchListBinding {surface = "item-properties", source = Lists.item_properties,
+            list_id = "item.properties.applied", empty_text = "No item properties are assigned.", row_limit = 65535,
+            remove_source = "authored_item_property_remove_v1",
+            schema = "core.item.ItemProperties", field = "entries",
+            index_parameter = "index", expected_parameter = "field", desired_parameter = "value",
+            available_source = "item_available_properties", options_source = "item_property_options",
+            add_source = "authored_item_property_add_v1", set_source = "authored_item_property_set_v1"},
+    };
+}
+
+type WorkbenchCatalogueBinding {
+    surface: string;
+    view: string;
+    catalogue: string;
+    label_strref: string;
+};
+
+fn __toolset_catalogue_bindings_v1(): array!(WorkbenchCatalogueBinding) {
+    return {WorkbenchCatalogueBinding {surface = "feats", view = "creature_feats",
+        catalogue = "creature.feats", label_strref = "name_strref"}};
+}
+
+// Ordered columns describe the existing Spells widget's input roles. Source
+// names, column names and source parameter order remain selected-profile data.
+type WorkbenchSpellBinding {
+    role: string;
+    source: string;
+    columns: array!(string);
+    parameters: array!(string);
+    schema: string;
+    field: string;
+};
+
+fn __toolset_spell_bindings_v1(): array!(WorkbenchSpellBinding) {
+    return {
+        WorkbenchSpellBinding {role = "classes", source = "creature_spell_classes",
+            columns = {"class_id", "name_strref", "memorizes"}, parameters = {}},
+        WorkbenchSpellBinding {role = "modifiers", source = "creature_spell_modifiers",
+            columns = {"code", "name_strref"}, parameters = {}},
+        WorkbenchSpellBinding {role = "state", source = "creature_spell_rows",
+            columns = {"spell", "level", "uses", "known"}, parameters = {"class", "modifier"}},
+        WorkbenchSpellBinding {role = "definitions", source = "creature.spells",
+            columns = {"name_strref"}, parameters = {}},
+        WorkbenchSpellBinding {role = "known_add", source = "authored_known_spell_add_v1",
+            columns = {}, parameters = {"class", "spell"},
+            schema = "nwn1.propsets.CreatureSpellbook", field = "entries"},
+        WorkbenchSpellBinding {role = "known_remove", source = "authored_known_spell_remove_v1",
+            columns = {}, parameters = {"class", "spell"},
+            schema = "nwn1.propsets.CreatureSpellbook", field = "entries"},
+        WorkbenchSpellBinding {role = "prepared_add", source = "authored_prepared_spell_add_v1",
+            columns = {}, parameters = {"class", "spell", "modifier"},
+            schema = "nwn1.propsets.CreatureSpellbook", field = "entries"},
+        WorkbenchSpellBinding {role = "prepared_remove", source = "authored_prepared_spell_remove_v1",
+            columns = {}, parameters = {"class", "spell", "modifier"},
+            schema = "nwn1.propsets.CreatureSpellbook", field = "entries"},
+    };
+}
 
 type ToolsetPresentationModel {
     creature_sheet_rows: array!(CreatureSheetPresentationRow);
@@ -53,681 +274,63 @@ var rml_model: ToolsetPresentationModel = {
 
 const creature_sheet_max_presentation_rows = 128;
 
-const details_editor_read_only = 0;
-const details_editor_boolean = 1;
-const details_editor_integer = 2;
-const details_editor_door_state = 3;
-const details_editor_sound_position = 4;
-const details_editor_sound_volume = 5;
-const details_editor_locstring = 6;
-const details_editor_area_weather_boolean = 7;
-
-const details_locstring_none = 0;
-const details_locstring_object_name = 1;
-const details_locstring_area_name = 2;
-const details_locstring_module_name = 3;
-const details_locstring_module_description = 4;
-const details_locstring_propset_text_ref = 5;
-
-fn _details_row(group: string, label: string, value: string): ObjectDetailsRow {
-    return {
-        group = group,
-        label = label,
-        value = value,
-        editor = details_editor_read_only,
-        propset = "",
-        field = "",
-        element = -1,
-        edit_value = 0,
-        edit_min = 0,
-        edit_max = 0,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _boolean_details_row(group: string, label: string,
-    propset: string, field: string, value: int): ObjectDetailsRow {
-    return {
-        group = group,
-        label = label,
-        value = _bool_details_value(value),
-        editor = details_editor_boolean,
-        propset = propset,
-        field = field,
-        element = -1,
-        edit_value = value,
-        edit_min = 0,
-        edit_max = 1,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _integer_details_row(group: string, label: string,
-    propset: string, field: string, value: int,
-    minimum: int, maximum: int, element: int = -1): ObjectDetailsRow {
-    return {
-        group = group,
-        label = label,
-        value = f"{value}",
-        editor = details_editor_integer,
-        propset = propset,
-        field = field,
-        element = element,
-        edit_value = value,
-        edit_min = minimum,
-        edit_max = maximum,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _area_weather_boolean_details_row(label: string,
-    field: string, value: int): ObjectDetailsRow {
-    return {
-        group = "Lighting",
-        label = label,
-        value = _bool_details_value(value),
-        editor = details_editor_area_weather_boolean,
-        propset = "",
-        field = field,
-        element = -1,
-        edit_value = value,
-        edit_min = 0,
-        edit_max = 1,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _door_state_details_value(value: int): string {
-    if (value == 0) { return "Closed"; }
-    if (value == 1) { return "Open 1"; }
-    return value == 2 ? "Open 2" : "Invalid";
-}
-
-fn _door_state_details_row(value: int): ObjectDetailsRow {
-    return {
-        group = "Basic",
-        label = "State",
-        value = _door_state_details_value(value),
-        editor = details_editor_door_state,
-        propset = "nwn1.propsets.DoorState",
-        field = "open_state",
-        element = -1,
-        edit_value = value,
-        edit_min = 0,
-        edit_max = 2,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _sound_position_details_row(positional: int,
-    random_position: int): ObjectDetailsRow {
-    var mode = 0;
-    var value = "Everywhere";
-    if (positional != 0) {
-        mode = random_position != 0 ? 2 : 1;
-        value = random_position != 0 ? "Random Position" : "Positional";
-    }
-    return {
-        group = "Position",
-        label = "Placement",
-        value = value,
-        editor = details_editor_sound_position,
-        propset = "nwn1.propsets.SoundState",
-        field = "positional",
-        element = -1,
-        edit_value = mode,
-        edit_min = 0,
-        edit_max = 2,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _sound_volume_details_row(value: int): ObjectDetailsRow {
-    return {
-        group = "Playback",
-        label = "Volume",
-        value = f"{value}",
-        editor = details_editor_sound_volume,
-        propset = "nwn1.propsets.SoundState",
-        field = "volume",
-        element = -1,
-        edit_value = value,
-        edit_min = 0,
-        edit_max = 127,
-        locstring_storage = details_locstring_none,
-    };
-}
-
-fn _locstring_details_row(group: string, label: string, value: string,
-    storage: int, propset: string = "", field: string = ""): ObjectDetailsRow {
-    return {
-        group = group,
-        label = label,
-        value = value,
-        editor = details_editor_locstring,
-        propset = propset,
-        field = field,
-        element = -1,
-        edit_value = 0,
-        edit_min = 0,
-        edit_max = 0,
-        locstring_storage = storage,
-    };
-}
-
-fn _append_details_row(rows: array!(ObjectDetailsRow),
-    group: string, label: string, value: string) {
-    Array.push(rows, _details_row(group, label, value));
-}
-
-fn _append_boolean_details_row(rows: array!(ObjectDetailsRow),
-    group: string, label: string,
-    propset: string, field: string, value: int) {
-    Array.push(rows, _boolean_details_row(
-        group, label, propset, field, value));
-}
-
-fn _append_integer_details_row(rows: array!(ObjectDetailsRow),
-    group: string, label: string,
-    propset: string, field: string, value: int,
-    minimum: int, maximum: int, element: int = -1) {
-    Array.push(rows, _integer_details_row(
-        group, label, propset, field, value, minimum, maximum, element));
-}
-
-fn _append_locstring_details_row(rows: array!(ObjectDetailsRow),
-    group: string, label: string, value: string,
-    storage: int, propset: string = "", field: string = "") {
-    Array.push(rows, _locstring_details_row(
-        group, label, value, storage, propset, field));
-}
-
-fn _append_identity(rows: array!(ObjectDetailsRow), obj: object) {
-    var storage = obj is Area
-        ? details_locstring_area_name
-        : details_locstring_object_name;
-    _append_locstring_details_row(rows, "Identity", "Name", Object.get_name(obj),
-        storage);
-    _append_details_row(rows, "Identity", "Tag", Object.get_tag(obj));
-    _append_details_row(rows, "Identity", "Resref",
-        Types.resref_to_string(Object.get_resref(obj)));
-}
-
-fn _append_area_details(rows: array!(ObjectDetailsRow), obj: Area) {
-    Array.push(rows, _area_weather_boolean_details_row(
-        "Day/Night Cycle", "day_night_cycle", AreaPolicy.get_day_night_cycle(obj)));
-    Array.push(rows, _area_weather_boolean_details_row(
-        "Starts at Night", "is_night", AreaPolicy.get_is_night(obj)));
-    Array.push(rows, _area_weather_boolean_details_row(
-        "Sun Shadows", "sun_shadows", AreaPolicy.get_sun_shadows(obj)));
-    Array.push(rows, _area_weather_boolean_details_row(
-        "Moon Shadows", "moon_shadows", AreaPolicy.get_moon_shadows(obj)));
-}
-
-fn _bool_details_value(value: int): string {
-    return value != 0 ? "Yes" : "No";
-}
-
-fn _vec3_details_value(value: vec3): string {
-    return f"{value.x}, {value.y}, {value.z}";
-}
-
-fn _signed_details_value(value: int): string {
-    return value >= 0 ? f"+{value}" : f"{value}";
-}
-
-fn _creature_sheet_ability_value(obj: Creature, ability: Constants.Ability): string {
-    var score = CreaturePolicy.get_ability_score(obj, ability);
-    var modifier = CreaturePolicy.get_ability_modifier(obj, ability);
-    return f"{score} ({_signed_details_value(modifier)})";
-}
-
-fn _creature_sheet_name(obj: Creature): string {
-    var descriptor = get_propset!(CreatureDescriptor)(obj);
-    var first_name = Types.resolve_text(descriptor.name_first, 0);
-    var last_name = Types.resolve_text(descriptor.name_last, 0);
-    if (last_name == "") {
-        return first_name;
-    }
-    return first_name == "" ? last_name : f"{first_name} {last_name}";
-}
-
-fn _refresh_creature_sheet_state(obj: Creature) {
-    var combat = get_propset!(CreatureCombat)(obj);
-    combat.ability_cache_valid = false;
-    combat.slot_valid_mask = 0;
-    Combat.refresh_combat_weapon_cache(obj);
+fn get_object_details_rows(obj: object): array!(ObjectDetailsRow) {
+    return Inspection.get_object_details_rows(obj);
 }
 
 fn get_creature_sheet_rows(obj: Creature): array!(ObjectDetailsRow) {
-    var rows: array!(ObjectDetailsRow) = {};
-    if (!Object.is_valid(obj)) {
-        return rows;
-    }
-    _refresh_creature_sheet_state(obj);
+    return Inspection.get_creature_sheet_rows(obj);
+}
 
-    _append_details_row(rows, "Summary", "Name", _creature_sheet_name(obj));
-    _append_details_row(rows, "Summary", "Level",
-        f"{CreatureState.get_total_levels(obj)}");
+// One source owns the displayed sheet. Remote publication carries only row text;
+// native refresh events cannot overwrite it until its owner explicitly releases.
+var creature_sheet_external = false;
 
-    var primary_attack = Constants.attack_type_unarmed;
-    if (Combat.has_attack_weapon(obj, Constants.attack_type_onhand)) {
-        primary_attack = Constants.attack_type_onhand;
-    } elif (Combat.has_attack_weapon(obj, Constants.attack_type_cweapon1)) {
-        primary_attack = Constants.attack_type_cweapon1;
-    }
-    var primary_attack_bonus = Combat.resolve_attack_bonus(
-        obj, primary_attack, Object.invalid);
-    _append_details_row(rows, "Combat", "Hit Points",
-        f"{Hitpoints.get_current_hitpoints(obj)} / {Hitpoints.get_max_hitpoints(obj)}");
-    _append_details_row(rows, "Combat", "Armor Class",
-        f"{Modifier.compute_armor_class(obj, Object.invalid)}");
-    _append_details_row(rows, "Combat", "Base Attack Bonus",
-        _signed_details_value(Combat.base_attack_bonus(obj)));
-    _append_details_row(rows, "Combat", "Primary Attack Bonus",
-        _signed_details_value(primary_attack_bonus));
-
-    _append_details_row(rows, "Abilities", "Strength",
-        _creature_sheet_ability_value(obj, Constants.ability_strength));
-    _append_details_row(rows, "Abilities", "Dexterity",
-        _creature_sheet_ability_value(obj, Constants.ability_dexterity));
-    _append_details_row(rows, "Abilities", "Constitution",
-        _creature_sheet_ability_value(obj, Constants.ability_constitution));
-    _append_details_row(rows, "Abilities", "Intelligence",
-        _creature_sheet_ability_value(obj, Constants.ability_intelligence));
-    _append_details_row(rows, "Abilities", "Wisdom",
-        _creature_sheet_ability_value(obj, Constants.ability_wisdom));
-    _append_details_row(rows, "Abilities", "Charisma",
-        _creature_sheet_ability_value(obj, Constants.ability_charisma));
-
-    _append_details_row(rows, "Saving Throws", "Fortitude",
-        _signed_details_value(SavingThrows.get_saving_throw(obj,
-            Constants.saving_throw_fort, Constants.saving_throw_vs_all,
-            Object.invalid, false)));
-    _append_details_row(rows, "Saving Throws", "Reflex",
-        _signed_details_value(SavingThrows.get_saving_throw(obj,
-            Constants.saving_throw_reflex, Constants.saving_throw_vs_all,
-            Object.invalid, false)));
-    _append_details_row(rows, "Saving Throws", "Will",
-        _signed_details_value(SavingThrows.get_saving_throw(obj,
-            Constants.saving_throw_will, Constants.saving_throw_vs_all,
-            Object.invalid, false)));
-
-    var stats = get_propset!(CreatureStats)(obj);
-    var skill_rows: array!(ObjectDetailsRow) = {};
-    for (var skill_id = 0; skill_id < Skills.count(); skill_id += 1) {
-        var skill = Skill(skill_id);
-        if (Skills.exists(skill) && skill_id < Array.len(stats.skills)) {
-            var label = Types.resolve_strref(Skills.name_strref(skill) as int);
-            if (label == "") {
-                label = f"Skill {skill_id}";
-            }
-            Array.push(skill_rows, _details_row("Skills", label,
-                _signed_details_value(CreaturePolicy.get_skill_rank_full(
-                    obj, skill, Object.invalid))));
+fn _set_creature_sheet_rows(rows: array!(Row)): bool {
+    var presentation: array!(CreatureSheetPresentationRow) = {};
+    var group = "";
+    var alternate = false;
+    for (var source in rows) {
+        if (source.group != group) {
+            group = source.group;
+            alternate = false;
+            Array.push(presentation, CreatureSheetPresentationRow {
+                label = group, value = "", section = true, alternate = false,
+            });
         }
+        Array.push(presentation, CreatureSheetPresentationRow {
+            label = source.label, value = source.value, section = false, alternate = alternate,
+        });
+        if (Array.len(presentation) > creature_sheet_max_presentation_rows) { return false; }
+        alternate = !alternate;
     }
-    Array.sort(skill_rows, fn(a: ObjectDetailsRow, b: ObjectDetailsRow): bool {
-        return a.label < b.label;
-    });
-    for (var skill_row in skill_rows) {
-        Array.push(rows, skill_row);
-    }
-    return rows;
+    rml_model = {creature_sheet_rows = presentation, creature_sheet_error = ""};
+    return true;
+}
+
+fn publish_creature_sheet_rows(rows: array!(Row)): bool {
+    if (!_set_creature_sheet_rows(rows)) { return false; }
+    creature_sheet_external = true;
+    return true;
+}
+
+fn release_creature_sheet_model(): bool {
+    _set_creature_sheet_rows({});
+    creature_sheet_external = false;
+    return true;
 }
 
 fn refresh_creature_sheet_model(obj: object) {
-    var presentation: array!(CreatureSheetPresentationRow) = {};
-    var error = "";
+    if (creature_sheet_external) { return; }
+    var rows: array!(Row) = {};
     if (Object.is_valid(obj) && obj is Creature) {
-        var group = "";
-        var alternate = false;
         for (var source in get_creature_sheet_rows(obj)) {
-            if (source.group != group) {
-                group = source.group;
-                alternate = false;
-                Array.push(presentation, CreatureSheetPresentationRow {
-                    label = group,
-                    value = "",
-                    section = true,
-                    alternate = false,
-                });
-            }
-            Array.push(presentation, CreatureSheetPresentationRow {
-                label = source.label,
-                value = source.value,
-                section = false,
-                alternate = alternate,
-            });
-            if (Array.len(presentation) > creature_sheet_max_presentation_rows) {
-                presentation = {};
-                error = "Creature Sheet exceeds 128 presentation rows.";
-                break;
-            }
-            alternate = !alternate;
+            Array.push(rows, Row {group = source.group, label = source.label, value = source.value});
         }
     }
-    rml_model = {
-        creature_sheet_rows = presentation,
-        creature_sheet_error = error,
-    };
-}
-
-fn _append_module_details(rows: array!(ObjectDetailsRow), obj: Module) {
-    _append_locstring_details_row(rows, "Identity", "Name",
-        ModulePolicy.get_name(obj), details_locstring_module_name);
-    _append_details_row(rows, "Identity", "Tag", Object.get_tag(obj));
-    _append_details_row(rows, "Basic", "Areas", f"{ModulePolicy.get_area_count(obj)}");
-    _append_details_row(rows, "Basic", "Save Game", ModulePolicy.is_save_game(obj) ? "Yes" : "No");
-    _append_details_row(rows, "Basic", "Creator ID", f"{ModulePolicy.get_creator_id(obj)}");
-    _append_details_row(rows, "Basic", "Module Version", f"{ModulePolicy.get_version(obj)}");
-    _append_details_row(rows, "Rules", "Expansion Pack", f"{ModulePolicy.get_expansion_pack(obj)}");
-    _append_details_row(rows, "Rules", "Minimum Game Version", ModulePolicy.get_minimum_game_version(obj));
-    _append_details_row(rows, "Rules", "XP Scale", f"{ModulePolicy.get_xp_scale(obj)}");
-    _append_details_row(rows, "Resources", "Custom TLK", ModulePolicy.get_custom_tlk(obj));
-    _append_details_row(rows, "Entry", "Area", Types.resref_to_string(ModulePolicy.get_entry_area(obj)));
-    _append_details_row(rows, "Entry", "Position", _vec3_details_value(ModulePolicy.get_entry_position(obj)));
-    _append_details_row(rows, "Entry", "Orientation", _vec3_details_value(ModulePolicy.get_entry_orientation(obj)));
-    _append_details_row(rows, "Entry", "Start Movie", Types.resref_to_string(ModulePolicy.get_start_movie(obj)));
-    _append_details_row(rows, "Time", "Dawn Hour", f"{ModulePolicy.get_dawn_hour(obj)}");
-    _append_details_row(rows, "Time", "Dusk Hour", f"{ModulePolicy.get_dusk_hour(obj)}");
-    _append_details_row(rows, "Time", "Minutes Per Hour", f"{ModulePolicy.get_minutes_per_hour(obj)}");
-    _append_details_row(rows, "Time", "Start Year", f"{ModulePolicy.get_start_year(obj)}");
-    _append_details_row(rows, "Time", "Start Month", f"{ModulePolicy.get_start_month(obj)}");
-    _append_details_row(rows, "Time", "Start Day", f"{ModulePolicy.get_start_day(obj)}");
-    _append_details_row(rows, "Time", "Start Hour", f"{ModulePolicy.get_start_hour(obj)}");
-    _append_details_row(rows, "Scripts", "On Client Enter", Types.resref_to_string(ModulePolicy.get_on_client_enter(obj)));
-    _append_details_row(rows, "Scripts", "On Client Leave", Types.resref_to_string(ModulePolicy.get_on_client_leave(obj)));
-    _append_details_row(rows, "Scripts", "On Cutscene Abort", Types.resref_to_string(ModulePolicy.get_on_cutscene_abort(obj)));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(ModulePolicy.get_on_heartbeat(obj)));
-    _append_details_row(rows, "Scripts", "On Item Acquired", Types.resref_to_string(ModulePolicy.get_on_item_acquired(obj)));
-    _append_details_row(rows, "Scripts", "On Item Activated", Types.resref_to_string(ModulePolicy.get_on_item_activated(obj)));
-    _append_details_row(rows, "Scripts", "On Item Unacquired", Types.resref_to_string(ModulePolicy.get_on_item_unacquired(obj)));
-    _append_details_row(rows, "Scripts", "On Load", Types.resref_to_string(ModulePolicy.get_on_load(obj)));
-    _append_details_row(rows, "Scripts", "On Player Chat", Types.resref_to_string(ModulePolicy.get_on_player_chat(obj)));
-    _append_details_row(rows, "Scripts", "On Player Death", Types.resref_to_string(ModulePolicy.get_on_player_death(obj)));
-    _append_details_row(rows, "Scripts", "On Player Dying", Types.resref_to_string(ModulePolicy.get_on_player_dying(obj)));
-    _append_details_row(rows, "Scripts", "On Player Equip", Types.resref_to_string(ModulePolicy.get_on_player_equip(obj)));
-    _append_details_row(rows, "Scripts", "On Player Level Up", Types.resref_to_string(ModulePolicy.get_on_player_level_up(obj)));
-    _append_details_row(rows, "Scripts", "On Player Rest", Types.resref_to_string(ModulePolicy.get_on_player_rest(obj)));
-    _append_details_row(rows, "Scripts", "On Player Unequip", Types.resref_to_string(ModulePolicy.get_on_player_unequip(obj)));
-    _append_details_row(rows, "Scripts", "On Spawn Button Down", Types.resref_to_string(ModulePolicy.get_on_spawn_button_down(obj)));
-    _append_details_row(rows, "Scripts", "On Start", Types.resref_to_string(ModulePolicy.get_on_start(obj)));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(ModulePolicy.get_on_user_defined(obj)));
-    _append_locstring_details_row(rows, "Description", "Description",
-        ModulePolicy.get_description(obj), details_locstring_module_description);
-    _append_details_row(rows, "Comments", "Comments", Object.get_comment(obj));
-}
-
-fn _append_door_details(rows: array!(ObjectDetailsRow), obj: Door) {
-    var state = get_propset!(DoorState)(obj);
-    _append_details_row(rows, "Basic", "Appearance", f"{state.appearance}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
-    Array.push(rows, _door_state_details_row(state.open_state));
-    _append_boolean_details_row(rows, "Basic", "Plot",
-        "nwn1.propsets.DoorState", "plot", state.plot);
-    _append_details_row(rows, "Basic", "Current Hit Points", f"{state.hp_current}");
-    _append_details_row(rows, "Basic", "Maximum Hit Points", f"{state.hp}");
-    _append_integer_details_row(rows, "Save Bonus", "Fortitude",
-        "nwn1.propsets.DoorState", "save_fort", state.save_fort, 0, 250);
-    _append_integer_details_row(rows, "Save Bonus", "Reflex",
-        "nwn1.propsets.DoorState", "save_reflex", state.save_reflex, 0, 250);
-    _append_integer_details_row(rows, "Save Bonus", "Will",
-        "nwn1.propsets.DoorState", "save_will", state.save_will, 0, 250);
-    _append_boolean_details_row(rows, "Lock", "Lockable",
-        "nwn1.propsets.DoorState", "lockable", state.lockable);
-    _append_boolean_details_row(rows, "Lock", "Locked",
-        "nwn1.propsets.DoorState", "locked", state.locked);
-    _append_details_row(rows, "Lock", "Key Name", state.key_name);
-    _append_boolean_details_row(rows, "Lock", "Key Required",
-        "nwn1.propsets.DoorState", "key_required", state.key_required);
-    _append_integer_details_row(rows, "Lock", "Lock DC",
-        "nwn1.propsets.DoorState", "lock_dc", state.lock_dc, 0, 250);
-    _append_integer_details_row(rows, "Lock", "Unlock DC",
-        "nwn1.propsets.DoorState", "unlock_dc", state.unlock_dc, 0, 250);
-    _append_boolean_details_row(rows, "Trap", "Trapped",
-        "nwn1.propsets.DoorState", "is_trapped", state.is_trapped);
-    _append_details_row(rows, "Trap", "Trap Type", f"{state.trap_type}");
-    _append_integer_details_row(rows, "Trap", "Detect DC",
-        "nwn1.propsets.DoorState", "trap_detect_dc", state.trap_detect_dc, 0, 250);
-    _append_integer_details_row(rows, "Trap", "Disarm DC",
-        "nwn1.propsets.DoorState", "trap_disarm_dc", state.trap_disarm_dc, 0, 250);
-    _append_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click));
-    _append_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed));
-    _append_details_row(rows, "Scripts", "On Damaged", Types.resref_to_string(state.on_damaged));
-    _append_details_row(rows, "Scripts", "On Death", Types.resref_to_string(state.on_death));
-    _append_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On Lock", Types.resref_to_string(state.on_lock));
-    _append_details_row(rows, "Scripts", "On Melee Attacked", Types.resref_to_string(state.on_melee_attacked));
-    _append_details_row(rows, "Scripts", "On Open", Types.resref_to_string(state.on_open));
-    _append_details_row(rows, "Scripts", "On Open Failure", Types.resref_to_string(state.on_open_failure));
-    _append_details_row(rows, "Scripts", "On Spell Cast At", Types.resref_to_string(state.on_spell_cast_at));
-    _append_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered));
-    _append_details_row(rows, "Scripts", "On Unlock", Types.resref_to_string(state.on_unlock));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
-    _append_locstring_details_row(rows, "Description", "Description",
-        Types.resolve_text(state.description, 0), details_locstring_propset_text_ref,
-        "nwn1.propsets.DoorState", "description");
-}
-
-fn _append_item_details(rows: array!(ObjectDetailsRow), obj: Item) {
-    var descriptor = get_propset!(ItemDescriptor)(obj);
-    var stats = get_propset!(ItemStats)(obj);
-    _append_locstring_details_row(rows, "Identity", "Name", Object.get_name(obj),
-        details_locstring_object_name);
-    _append_details_row(rows, "Identity", "Tag", Object.get_tag(obj));
-    _append_details_row(rows, "Identity", "Resref",
-        Types.resref_to_string(Object.get_resref(obj)));
-    _append_details_row(rows, "Basic", "Base Item Type", f"{stats.base_item}");
-    _append_details_row(rows, "Basic", "Additional Cost", f"{stats.cost_additional}");
-    _append_boolean_details_row(rows, "Basic", "Plot",
-        "nwn1.propsets.ItemStats", "plot", stats.plot);
-    _append_details_row(rows, "Basic", "Stack Size", f"{stats.stack_size}");
-    _append_locstring_details_row(rows, "Description", "Description",
-        Types.resolve_text(descriptor.description, 0), details_locstring_propset_text_ref,
-        "nwn1.propsets.ItemDescriptor", "description");
-    _append_details_row(rows, "Comments", "Comments", Object.get_comment(obj));
-}
-
-fn _append_encounter_details(rows: array!(ObjectDetailsRow), obj: Encounter) {
-    var state = get_propset!(EncounterState)(obj);
-    _append_boolean_details_row(rows, "Basic", "Active",
-        "nwn1.propsets.EncounterState", "active", state.active);
-    _append_details_row(rows, "Basic", "Difficulty", f"{state.difficulty}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
-    _append_boolean_details_row(rows, "Basic", "Player Only",
-        "nwn1.propsets.EncounterState", "player_only", state.player_only);
-    _append_details_row(rows, "Spawns", "Creature Types", f"{Array.len(state.creatures)}");
-    _append_details_row(rows, "Spawns", "Maximum Creatures", f"{state.creatures_max}");
-    _append_details_row(rows, "Spawns", "Recommended Creatures", f"{state.creatures_recommended}");
-    _append_details_row(rows, "Spawns", "Respawns", f"{state.respawns}");
-    _append_boolean_details_row(rows, "Spawns", "Reset",
-        "nwn1.propsets.EncounterState", "reset", state.reset);
-    _append_details_row(rows, "Spawns", "Reset Time", f"{state.reset_time}");
-    _append_details_row(rows, "Scripts", "On Entered", Types.resref_to_string(state.on_entered));
-    _append_details_row(rows, "Scripts", "On Exhausted", Types.resref_to_string(state.on_exhausted));
-    _append_details_row(rows, "Scripts", "On Exit", Types.resref_to_string(state.on_exit));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
-}
-
-fn _append_placeable_details(rows: array!(ObjectDetailsRow), obj: Placeable) {
-    var state = get_propset!(PlaceableState)(obj);
-    _append_details_row(rows, "Basic", "Appearance", f"{state.appearance}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
-    _append_boolean_details_row(rows, "Basic", "Plot",
-        "nwn1.propsets.PlaceableState", "plot", state.plot);
-    _append_boolean_details_row(rows, "Basic", "Usable",
-        "nwn1.propsets.PlaceableState", "useable", state.useable);
-    _append_boolean_details_row(rows, "Basic", "Static",
-        "nwn1.propsets.PlaceableState", "static", state.static);
-    _append_boolean_details_row(rows, "Basic", "Has Inventory",
-        "nwn1.propsets.PlaceableState", "has_inventory", state.has_inventory);
-    _append_details_row(rows, "Basic", "Current Hit Points", f"{state.hp_current}");
-    _append_details_row(rows, "Basic", "Maximum Hit Points", f"{state.hp}");
-    _append_integer_details_row(rows, "Save Bonus", "Fortitude",
-        "nwn1.propsets.PlaceableState", "save_fort", state.save_fort, 0, 250);
-    _append_integer_details_row(rows, "Save Bonus", "Reflex",
-        "nwn1.propsets.PlaceableState", "save_reflex", state.save_reflex, 0, 250);
-    _append_integer_details_row(rows, "Save Bonus", "Will",
-        "nwn1.propsets.PlaceableState", "save_will", state.save_will, 0, 250);
-    _append_boolean_details_row(rows, "Lock", "Lockable",
-        "nwn1.propsets.PlaceableState", "lockable", state.lockable);
-    _append_boolean_details_row(rows, "Lock", "Locked",
-        "nwn1.propsets.PlaceableState", "locked", state.locked);
-    _append_integer_details_row(rows, "Lock", "Lock DC",
-        "nwn1.propsets.PlaceableState", "lock_dc", state.lock_dc, 0, 250);
-    _append_integer_details_row(rows, "Lock", "Unlock DC",
-        "nwn1.propsets.PlaceableState", "unlock_dc", state.unlock_dc, 0, 250);
-    _append_boolean_details_row(rows, "Trap", "Trapped",
-        "nwn1.propsets.PlaceableState", "is_trapped", state.is_trapped);
-    _append_details_row(rows, "Trap", "Trap Type", f"{state.trap_type}");
-    _append_integer_details_row(rows, "Trap", "Detect DC",
-        "nwn1.propsets.PlaceableState", "trap_detect_dc", state.trap_detect_dc, 0, 250);
-    _append_integer_details_row(rows, "Trap", "Disarm DC",
-        "nwn1.propsets.PlaceableState", "trap_disarm_dc", state.trap_disarm_dc, 0, 250);
-    _append_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click));
-    _append_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed));
-    _append_details_row(rows, "Scripts", "On Damaged", Types.resref_to_string(state.on_damaged));
-    _append_details_row(rows, "Scripts", "On Death", Types.resref_to_string(state.on_death));
-    _append_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On Inventory Disturbed", Types.resref_to_string(state.on_inventory_disturbed));
-    _append_details_row(rows, "Scripts", "On Lock", Types.resref_to_string(state.on_lock));
-    _append_details_row(rows, "Scripts", "On Melee Attacked", Types.resref_to_string(state.on_melee_attacked));
-    _append_details_row(rows, "Scripts", "On Open", Types.resref_to_string(state.on_open));
-    _append_details_row(rows, "Scripts", "On Spell Cast At", Types.resref_to_string(state.on_spell_cast_at));
-    _append_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered));
-    _append_details_row(rows, "Scripts", "On Unlock", Types.resref_to_string(state.on_unlock));
-    _append_details_row(rows, "Scripts", "On Used", Types.resref_to_string(state.on_used));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
-    _append_locstring_details_row(rows, "Description", "Description",
-        Types.resolve_text(state.description, 0), details_locstring_propset_text_ref,
-        "nwn1.propsets.PlaceableState", "description");
-}
-
-fn _append_sound_details(rows: array!(ObjectDetailsRow), obj: Sound) {
-    var state = get_propset!(SoundState)(obj);
-    _append_boolean_details_row(rows, "Basic", "Active",
-        "nwn1.propsets.SoundState", "active", state.active);
-    _append_details_row(rows, "Basic", "Sounds", f"{Array.len(state.sounds)}");
-    Array.push(rows, _sound_volume_details_row(state.volume));
-    _append_details_row(rows, "Playback", "Priority", f"{state.priority}");
-    _append_boolean_details_row(rows, "Playback", "Continuous",
-        "nwn1.propsets.SoundState", "continuous", state.continuous);
-    _append_boolean_details_row(rows, "Playback", "Looping",
-        "nwn1.propsets.SoundState", "looping", state.looping);
-    Array.push(rows, _sound_position_details_row(
-        state.positional, state.random_position));
-    _append_boolean_details_row(rows, "Playback", "Random Playback",
-        "nwn1.propsets.SoundState", "random", state.random);
-    _append_details_row(rows, "Range", "Minimum Distance", f"{state.distance_min}");
-    _append_details_row(rows, "Range", "Maximum Distance", f"{state.distance_max}");
-    _append_details_row(rows, "Timing", "Interval", f"{state.interval}");
-    _append_details_row(rows, "Timing", "Interval Variation", f"{state.interval_variation}");
-}
-
-fn _append_store_details(rows: array!(ObjectDetailsRow), obj: Store) {
-    var state = get_propset!(StoreState)(obj);
-    _append_details_row(rows, "Basic", "Gold", f"{state.gold}");
-    _append_details_row(rows, "Pricing", "Markup", f"{state.markup}");
-    _append_details_row(rows, "Pricing", "Markdown", f"{state.markdown}");
-    _append_details_row(rows, "Pricing", "Maximum Price", f"{state.max_price}");
-    _append_details_row(rows, "Pricing", "Identify Price", f"{state.identify_price}");
-    _append_boolean_details_row(rows, "Black Market", "Enabled",
-        "nwn1.propsets.StoreState", "blackmarket", state.blackmarket);
-    _append_details_row(rows, "Black Market", "Markdown", f"{state.blackmarket_markdown}");
-    _append_details_row(rows, "Scripts", "On Opened", Types.resref_to_string(state.on_opened));
-    _append_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed));
-}
-
-fn _append_trigger_details(rows: array!(ObjectDetailsRow), obj: Trigger) {
-    var state = get_propset!(TriggerState)(obj);
-    _append_details_row(rows, "Basic", "Type", f"{state.trigger_type}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
-    _append_details_row(rows, "Basic", "Highlight Height", f"{state.highlight_height}");
-    _append_details_row(rows, "Transition", "Linked To", state.linked_to);
-    _append_boolean_details_row(rows, "Trap", "Trapped",
-        "nwn1.propsets.TriggerState", "is_trapped", state.is_trapped);
-    _append_details_row(rows, "Trap", "Trap Type", f"{state.trap_type}");
-    _append_integer_details_row(rows, "Trap", "Detect DC",
-        "nwn1.propsets.TriggerState", "trap_detect_dc", state.trap_detect_dc, 0, 250);
-    _append_integer_details_row(rows, "Trap", "Disarm DC",
-        "nwn1.propsets.TriggerState", "trap_disarm_dc", state.trap_disarm_dc, 0, 250);
-    _append_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click));
-    _append_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm));
-    _append_details_row(rows, "Scripts", "On Enter", Types.resref_to_string(state.on_enter));
-    _append_details_row(rows, "Scripts", "On Exit", Types.resref_to_string(state.on_exit));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
-}
-
-fn _append_waypoint_details(rows: array!(ObjectDetailsRow), obj: Waypoint) {
-    var state = get_propset!(WaypointState)(obj);
-    _append_details_row(rows, "Basic", "Appearance", f"{state.appearance}");
-    _append_boolean_details_row(rows, "Map Note", "Enabled",
-        "nwn1.propsets.WaypointState", "map_note_enabled", state.map_note_enabled);
-    _append_boolean_details_row(rows, "Map Note", "Has Map Note",
-        "nwn1.propsets.WaypointState", "has_map_note", state.has_map_note);
-    _append_locstring_details_row(rows, "Map Note", "Text",
-        Types.resolve_text(state.map_note, 0), details_locstring_propset_text_ref,
-        "nwn1.propsets.WaypointState", "map_note");
-    _append_details_row(rows, "Transition", "Linked To", state.linked_to);
-    _append_locstring_details_row(rows, "Description", "Description",
-        Types.resolve_text(state.description, 0), details_locstring_propset_text_ref,
-        "nwn1.propsets.WaypointState", "description");
-}
-
-fn get_object_details_rows(obj: object): array!(ObjectDetailsRow) {
-    var rows: array!(ObjectDetailsRow) = {};
-    if (!Object.is_valid(obj)) {
-        return rows;
+    if (!_set_creature_sheet_rows(rows)) {
+        rml_model = {creature_sheet_rows = {}, creature_sheet_error = "Creature Sheet exceeds 128 presentation rows."};
     }
-
-    if (obj is Creature) {
-        for (var source in CreaturePolicy.get_property_editor_rows(obj)) {
-            if (source.surface == CreaturePolicy.property_editor_surface_properties) {
-                if (source.editor == CreaturePolicy.property_editor_kind_boolean) {
-                    _append_boolean_details_row(rows, source.group, source.label,
-                        source.propset, source.field, source.edit_value);
-                } elif (source.editor == CreaturePolicy.property_editor_kind_integer) {
-                    _append_integer_details_row(rows, source.group, source.label,
-                        source.propset, source.field, source.edit_value,
-                        source.edit_min, source.edit_max, source.element);
-                } elif (source.editor == CreaturePolicy.property_editor_kind_locstring) {
-                    _append_locstring_details_row(rows, source.group, source.label,
-                        source.value, details_locstring_propset_text_ref,
-                        source.propset, source.field);
-                } else {
-                    _append_details_row(rows, source.group, source.label, source.value);
-                }
-            }
-        }
-        _append_details_row(rows, "Comments", "Comments", Object.get_comment(obj));
-        return rows;
-    }
-    if (obj is Item) {
-        _append_item_details(rows, obj);
-        return rows;
-    }
-    if (obj is Module) {
-        _append_module_details(rows, obj);
-        return rows;
-    }
-
-    _append_identity(rows, obj);
-    if (obj is Area) { _append_area_details(rows, obj); }
-    elif (obj is Door) { _append_door_details(rows, obj); }
-    elif (obj is Encounter) { _append_encounter_details(rows, obj); }
-    elif (obj is Placeable) { _append_placeable_details(rows, obj); }
-    elif (obj is Sound) { _append_sound_details(rows, obj); }
-    elif (obj is Store) { _append_store_details(rows, obj); }
-    elif (obj is Trigger) { _append_trigger_details(rows, obj); }
-    elif (obj is Waypoint) { _append_waypoint_details(rows, obj); }
-    _append_details_row(rows, "Comments", "Comments", Object.get_comment(obj));
-    return rows;
 }
 
 fn __toolset_ui_bindings(): array!(UiListBinding) {

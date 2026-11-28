@@ -270,7 +270,7 @@ void ToolsetBackend::register_blueprint_command(std::string id,
     spec.description = spec.title;
     spec.category = "blueprint";
     spec.scope = CommandScope::workspace;
-    spec.flags = flags;
+    spec.flags = flags | CommandFlags::authoring | CommandFlags::server_authoring;
     auto guarded = [handler = std::move(handler)](
                        const CommandInvocation& invocation,
                        CommandContext& context) {
@@ -344,10 +344,31 @@ void ToolsetBackend::register_blueprint_commands()
             ResourceType::from_extension(kind));
     });
     add("blueprint.save_as", "Save as New Blueprint...", [this](const CommandInvocation&, CommandContext&) {
-        const auto source = bridge_ ? bridge_->active_object() : ObjectHandle{};
+        const auto source = server_workspace()
+            ? (server_selected_object_ != ObjectHandle{} ? server_selected_object_ : (bridge_ ? bridge_->active_object() : ObjectHandle{}))
+            : (bridge_ ? bridge_->active_object() : ObjectHandle{});
         return show_blueprint_form(BlueprintWriteKind::save_as, blueprint_resource_type(source.type));
     });
     add("blueprint.update", "Update Blueprint", [this](const CommandInvocation&, CommandContext&) {
+        if (server_workspace()) {
+            if (!workspace_ || browser_session_.phase != BrowserPhase::ready) {
+                return failure("Server workspace is not ready");
+            }
+            const auto source = server_selected_object_ != ObjectHandle{} ? server_selected_object_ : (bridge_ ? bridge_->active_object() : ObjectHandle{});
+            if (blueprint_resource_type(source.type) == ResourceType::invalid) {
+                return failure("Select a supported server blueprint object");
+            }
+            server_update_source_ = source;
+            CommandResult result;
+            result.prompt = CommandPrompt{
+                .id = "blueprint.update.review",
+                .title = "Update Blueprint",
+                .message = "Replace this blueprint on the server with the selected object's authored values? Existing placed instances are updated separately.",
+                .detail = std::string{ResourceType::to_string(blueprint_resource_type(source.type))},
+                .actions = {{"update", "Update Blueprint", "blueprint.commit", {}}, {"cancel", "Cancel", "blueprint.cancel", {}}},
+            };
+            return result;
+        }
         if (!workspace_ || !bridge_ || current_project_dir_.empty()) { return failure("Open a native project and select an authored object"); }
         const auto source = bridge_->active_object();
         const auto* object = kernel::objects().get_object_base(source);
@@ -383,14 +404,16 @@ void ToolsetBackend::register_blueprint_commands()
         return commit_blueprint_writes(); }, CommandFlags::hidden);
     add("blueprint.cancel", "Cancel Blueprint Creation", [this](const CommandInvocation&, CommandContext&) {
         blueprint_form_.reset();
+        server_update_source_ = ObjectHandle{};
         if (blueprint_write_results_.empty()) { blueprint_writes_.reset(); }
         return CommandResult{CommandStatus::noop, {}, CommandOutputChannel::none}; }, CommandFlags::hidden);
 }
 
 CommandResult ToolsetBackend::show_blueprint_form(BlueprintWriteKind kind, ResourceType::type type)
 {
-    if (!workspace_ || current_project_dir_.empty() || !kernel::resman().module_container()
-        || kernel::resman().module_format() != ModuleResourceFormat::native_json) {
+    const bool connected = server_workspace();
+    if (!workspace_ || (!connected && (current_project_dir_.empty() || !kernel::resman().module_container() || kernel::resman().module_format() != ModuleResourceFormat::native_json))
+        || (connected && browser_session_.phase != BrowserPhase::ready)) {
         return failure("Open a native project before creating a blueprint");
     }
     const auto definitions = blueprint_types();
@@ -401,16 +424,31 @@ CommandResult ToolsetBackend::show_blueprint_form(BlueprintWriteKind kind, Resou
         return failure("Choose a supported blueprint type");
     }
     BlueprintForm form{kind, type, {}, module_generation_, {}};
-    auto directory = std::filesystem::path{kernel::resman().module_container()->path()} / default_blueprint_directory(type);
+    std::string directory_str = default_blueprint_directory(type).generic_string();
     std::string suggested;
-    if (kind == BlueprintWriteKind::save_as) {
-        form.source = bridge_ ? bridge_->active_object() : ObjectHandle{};
-        const auto* source = kernel::objects().get_object_base(form.source);
-        if (!source || source->handle().type != object_type) { return failure("The selected blueprint source is unavailable"); }
-        suggested = source->resref.string() + "_copy";
-        if (const auto* tab = workspace_->active_tab(); tab && tab->kind == WorkspaceTabKind::preview && tab->document.object() == form.source && !tab->detail.empty()) {
-            directory = (current_project_dir_ / tab->detail).parent_path();
+    if (connected) {
+        if (kind == BlueprintWriteKind::save_as) {
+            form.source = server_selected_object_ != ObjectHandle{} ? server_selected_object_ : (bridge_ ? bridge_->active_object() : ObjectHandle{});
+            if (form.source == ObjectHandle{} || form.source.type != object_type) { return failure("The selected blueprint source is unavailable"); }
+            if (const auto* tab = workspace_->active_tab(); tab && tab->kind == WorkspaceTabKind::preview && !tab->detail.empty()) {
+                const auto p = std::filesystem::path{tab->detail};
+                if (p.has_parent_path()) { directory_str = p.parent_path().generic_string(); }
+                const auto res = Resource::from_path(p, false);
+                if (res.valid()) { suggested = res.resref.string() + "_copy"; }
+            }
         }
+    } else {
+        auto directory = std::filesystem::path{kernel::resman().module_container()->path()} / default_blueprint_directory(type);
+        if (kind == BlueprintWriteKind::save_as) {
+            form.source = bridge_ ? bridge_->active_object() : ObjectHandle{};
+            const auto* source = kernel::objects().get_object_base(form.source);
+            if (!source || source->handle().type != object_type) { return failure("The selected blueprint source is unavailable"); }
+            suggested = source->resref.string() + "_copy";
+            if (const auto* tab = workspace_->active_tab(); tab && tab->kind == WorkspaceTabKind::preview && tab->document.object() == form.source && !tab->detail.empty()) {
+                directory = (current_project_dir_ / tab->detail).parent_path();
+            }
+        }
+        directory_str = directory.lexically_relative(current_project_dir_).generic_string();
     }
     auto& prompt = form.prompt;
     prompt.id = "blueprint.destination";
@@ -418,7 +456,7 @@ CommandResult ToolsetBackend::show_blueprint_form(BlueprintWriteKind kind, Resou
         ? "New " + std::string{definition->label} + " Blueprint"
         : "Save as New Blueprint";
     prompt.message = "ResRefs must be unique for this resource type across the module. Folders organize the saved files.";
-    prompt.fields = {{"ResRef", suggested, {}, false}, {"Directory", directory.lexically_relative(current_project_dir_).generic_string(), {}, true}};
+    prompt.fields = {{"ResRef", suggested, {}, false}, {"Directory", std::move(directory_str), {}, true}};
     if (kind == BlueprintWriteKind::create) {
         if (type == ResourceType::utc) {
             prompt.fields.push_back({"First Name", {}, {}, false});
@@ -479,6 +517,38 @@ CommandResult ToolsetBackend::submit_blueprint_form(const CommandInvocation& inv
     std::string error;
     if (!validate_blueprint_resref(form.prompt.fields[0].value, resref, error)) { return reject(error); }
     const Resource resource{resref, form.type};
+    if (server_workspace()) {
+        server::WorkspaceLifecycleRequest req;
+        if (form.kind == BlueprintWriteKind::create) {
+            req.kind = server::WorkspaceLifecycleKind::create_blueprints;
+            server::WorkspaceBlueprintCreateRow row;
+            row.resource_type = static_cast<uint32_t>(form.type);
+            row.directory = form.prompt.fields[1].value;
+            row.resref = resref;
+            const auto parse_selection = [&](size_t index, int32_t& value, std::string_view message) {
+                const auto& text = form.prompt.fields[index].value;
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+                return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? std::string{} : std::string{message};
+            };
+            if (form.type == ResourceType::utc) {
+                row.name = form.prompt.fields[2].value;
+                row.last_name = form.prompt.fields[3].value;
+                if (auto msg = parse_selection(4, row.race, "Choose a race"); !msg.empty()) { return reject(std::move(msg)); }
+                if (auto msg = parse_selection(5, row.class_id, "Choose a class"); !msg.empty()) { return reject(std::move(msg)); }
+            } else if (form.type == ResourceType::uti) {
+                row.name = form.prompt.fields[2].value;
+                if (auto msg = parse_selection(3, row.base_item, "Choose a base-item type"); !msg.empty()) { return reject(std::move(msg)); }
+            } else {
+                row.name = form.prompt.fields[2].value;
+            }
+            req.blueprints.push_back(std::move(row));
+        } else {
+            req.kind = server::WorkspaceLifecycleKind::save_as_blueprints;
+            req.save_as.push_back({form.source, form.prompt.fields[1].value, resref});
+        }
+        blueprint_form_.reset();
+        return submit_server_lifecycle(std::move(req), "Saving blueprint on server...");
+    }
     ObjectHandle source = form.source;
     InitializedBlueprints initialized;
     if (form.kind == BlueprintWriteKind::create) {
@@ -534,6 +604,13 @@ CommandResult ToolsetBackend::submit_blueprint_form(const CommandInvocation& inv
 
 CommandResult ToolsetBackend::commit_blueprint_writes()
 {
+    if (server_workspace()) {
+        if (server_update_source_ == ObjectHandle{}) { return failure("No server blueprint update is pending"); }
+        server::WorkspaceLifecycleRequest req;
+        req.kind = server::WorkspaceLifecycleKind::update_blueprints;
+        req.updates.push_back({std::exchange(server_update_source_, ObjectHandle{})});
+        return submit_server_lifecycle(std::move(req), "Updating blueprint on server...");
+    }
     if (!blueprint_writes_ || !workspace_) { return failure("No prepared blueprint write is pending"); }
     if (blueprint_write_results_.empty()) { blueprint_write_results_ = publish_blueprint_writes(*workspace_, *blueprint_writes_); }
     if (blueprint_write_results_.size() != 1) { return failure("Invalid blueprint publication result"); }

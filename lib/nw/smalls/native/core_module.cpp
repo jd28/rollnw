@@ -1,4 +1,5 @@
 #include "../stdlib.hpp"
+#include "core_text_values.hpp"
 
 #include "../../kernel/Kernel.hpp"
 #include "../../kernel/Strings.hpp"
@@ -83,6 +84,13 @@ ScriptString get_description(nw::ObjectHandle object)
         module ? nw::kernel::strings().get(module->description) : nw::StringView{})};
 }
 
+ScriptString get_authored_description(nw::ObjectHandle object, int32_t language)
+{
+    auto& runtime = nw::kernel::runtime();
+    const auto* module = as_module(object);
+    return ScriptString{runtime.alloc_string(module ? nw::kernel::strings().get_authored(module->description, static_cast<LanguageID>(language)) : nw::String{})};
+}
+
 ScriptString get_name(nw::ObjectHandle object)
 {
     auto& runtime = nw::kernel::runtime();
@@ -118,6 +126,8 @@ void register_core_module(Runtime& rt)
     rt.module("core.module")
         .function("get_name", &get_name)
         .function("get_description", &get_description)
+        .function("get_authored_description", &get_authored_description)
+        .function("read_authored_descriptions", &read_authored_descriptions)
         .function("get_minimum_game_version", &get_minimum_game_version)
         .function("get_custom_tlk", &get_custom_tlk)
         .function("get_area_count", &get_area_count)

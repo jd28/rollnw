@@ -108,6 +108,7 @@ struct ObjectVisualModel {
 };
 
 struct ObjectVisualLight {
+    bool operator==(const ObjectVisualLight&) const = default;
     glm::vec3 light_offset{0.0f};
     int32_t light_color = -1;
 };
@@ -202,12 +203,11 @@ struct ObjectAbilityLoadoutEntry {
     int32_t ability = -1;
     int32_t modifier = 0;
     uint32_t flags = 0;
+    bool operator==(const ObjectAbilityLoadoutEntry&) const = default;
 };
 
-struct ObjectAbilityLoadoutState {
-    ObjectHandle owner{};
-    Vector<ObjectAbilityLoadoutEntry> entries;
-};
+// Serialize already validated legacy rows without consulting live objects.
+nlohmann::json serialize_ability_rows(std::span<const ObjectAbilityLoadoutEntry> rows);
 
 struct ObjectComponentSystem {
     ObjectSpatialState* get_or_create_spatial(ObjectHandle obj);
@@ -222,6 +222,9 @@ struct ObjectComponentSystem {
     void to_json_spatial(ObjectHandle obj, nlohmann::json& component_archive, SerializationProfile profile) const;
 
     LocalData* get_or_create_locals(ObjectHandle obj);
+    // Capacity only; call before retaining component borrows for an exclusive
+    // prepared-edit interval. Subsequent additions up to count do not allocate.
+    void reserve_locals(size_t count);
     LocalData* find_locals(ObjectHandle obj) noexcept;
     const LocalData* find_locals(ObjectHandle obj) const noexcept;
 
@@ -302,29 +305,8 @@ struct ObjectComponentSystem {
     StoreInventory* find_store_inventory(ObjectBase& obj) noexcept;
     const StoreInventory* find_store_inventory(const ObjectBase& obj) const noexcept;
 
-    ObjectAbilityLoadoutState* get_or_create_ability_loadout(ObjectHandle obj);
-    ObjectAbilityLoadoutState* find_ability_loadout(ObjectHandle obj) noexcept;
-    const ObjectAbilityLoadoutState* find_ability_loadout(ObjectHandle obj) const noexcept;
-    bool from_json_ability_loadout(ObjectHandle obj, const nlohmann::json& archive);
-    nlohmann::json ability_loadout_to_json(ObjectHandle obj) const;
-
-    bool add_unslotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability);
-    void remove_unslotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability);
-    bool has_unslotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability) const;
-    size_t unslotted_ability_count(ObjectHandle obj, int32_t source, int32_t tier = -1) const;
-    bool set_slotted_ability_count(ObjectHandle obj, int32_t source, int32_t tier, size_t count);
-    int available_ability_slots(ObjectHandle obj, int32_t source, int32_t tier) const;
-    int first_empty_ability_slot(ObjectHandle obj, int32_t source, int32_t tier) const;
-    bool set_slotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t slot,
-        int32_t ability, int32_t modifier, uint32_t flags);
-    bool add_slotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability,
-        int32_t modifier, uint32_t flags);
-    void clear_slotted_ability(ObjectHandle obj, int32_t source, int32_t tier, int32_t slot);
-    void clear_slotted_ability_from_tier(ObjectHandle obj, int32_t source, int32_t min_tier, int32_t ability);
-    int find_slotted_ability_slot(ObjectHandle obj, int32_t source, int32_t tier, int32_t ability,
-        int32_t modifier) const;
-    int count_slotted_ability(ObjectHandle obj, int32_t source, int32_t ability, int32_t modifier) const;
-    size_t slotted_ability_count(ObjectHandle obj, int32_t source) const;
+    // Exclusive prepared-edit interval: reserve capacity for count new owners
+    // without creating components; publication may then add them without allocation.
 
     bool set_position(ObjectHandle obj, glm::vec3 position);
     bool set_orientation(ObjectHandle obj, glm::vec3 orientation);
@@ -348,7 +330,6 @@ struct ObjectComponentSystem {
     size_t item_icon_count() const noexcept { return item_icons_.size(); }
     size_t inventory_count() const noexcept { return inventory_.size(); }
     size_t store_inventory_count() const noexcept { return store_inventory_.size(); }
-    size_t ability_loadout_count() const noexcept { return ability_loadouts_.size(); }
     nlohmann::json stats() const;
 
 private:
@@ -358,7 +339,6 @@ private:
     void remove_inventory(ObjectBase& obj) noexcept;
     void remove_store_inventory(ObjectHandle obj) noexcept;
     void remove_store_inventory(ObjectBase& obj) noexcept;
-    void remove_ability_loadout(ObjectHandle obj) noexcept;
 
     absl::flat_hash_map<uint64_t, size_t> spatial_index_;
     Vector<ObjectSpatialState> spatial_;
@@ -394,9 +374,6 @@ private:
     absl::flat_hash_map<uint64_t, size_t> store_inventory_handle_index_;
     absl::flat_hash_map<uintptr_t, size_t> store_inventory_ptr_index_;
     Vector<std::unique_ptr<ObjectStoreInventoryState>> store_inventory_;
-
-    absl::flat_hash_map<uint64_t, size_t> ability_loadout_index_;
-    Vector<ObjectAbilityLoadoutState> ability_loadouts_;
 
     friend struct Creature;
     friend struct Item;

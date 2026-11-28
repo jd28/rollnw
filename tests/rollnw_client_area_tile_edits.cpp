@@ -12,6 +12,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/TilesetRegistry.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaMembership.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -232,6 +233,101 @@ TEST(ClientAreaTileEdits, TileLightBatchUsesNwnRangesAndPreservesOtherFields)
     destroy_area(area);
 }
 
+TEST(ClientAreaTileEdits, ReceivedLightRowsNeedNoNativeArea)
+{
+    using namespace nw::toolset;
+    const nw::ObjectHandle owner{static_cast<nw::ObjectID>(123456), nw::ObjectType::area, 7};
+    const std::array<nw::AreaTile, 2> tiles{distinct_tile(0, 0, 0, 1), distinct_tile(1, 2, 1, 20)};
+    AreaTileGridSource grid{owner, 2, 1, tiles};
+    const std::array<uint32_t, 2> indices{0, 1};
+    AreaTileEditBatch edit;
+    const std::array<AreaTileLightSlot, 4> slots{AreaTileLightSlot::main1,
+        AreaTileLightSlot::main2, AreaTileLightSlot::source1, AreaTileLightSlot::source2};
+    for (auto slot : slots) {
+        auto result = build_area_tile_light_edits(grid, indices, slot, 0, edit);
+        ASSERT_TRUE(result.ok()) << result.diagnostic;
+        EXPECT_EQ(edit.area, owner);
+        ASSERT_EQ(edit.rows.size(), 2u);
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            EXPECT_TRUE(area_tile_rows_equal(edit.rows[i].before, tiles[i]));
+            auto expected = tiles[i];
+            switch (slot) {
+            case AreaTileLightSlot::main1:
+                expected.mainlight1 = 0;
+                break;
+            case AreaTileLightSlot::main2:
+                expected.mainlight2 = 0;
+                break;
+            case AreaTileLightSlot::source1:
+                expected.srclight1 = 0;
+                break;
+            case AreaTileLightSlot::source2:
+                expected.srclight2 = 0;
+                break;
+            default:
+                FAIL();
+            }
+            EXPECT_TRUE(area_tile_rows_equal(edit.rows[i].after, expected));
+        }
+    }
+    for (const auto invalid : {std::array<uint32_t, 2>{0, 0}, {1, 0}, {0, 2}}) {
+        EXPECT_EQ(build_area_tile_light_edits(grid, invalid, slots[0], 0, edit).status,
+            ObjectEditStatus::invalid_batch);
+        EXPECT_TRUE(edit.rows.empty());
+    }
+    grid.width = 3;
+    EXPECT_EQ(build_area_tile_light_edits(grid, indices, slots[0], 0, edit).status,
+        ObjectEditStatus::invalid_batch);
+    EXPECT_TRUE(edit.rows.empty());
+}
+
+TEST(ClientAreaTileEdits, PreparedMembershipsPublishTogetherAndRetainPriorTokenOnFailure)
+{
+    nw::Tileset tileset;
+    auto* area = make_area(tileset, 1, 1);
+    ASSERT_NE(area, nullptr);
+    auto* first = nwk::objects().make<nw::Door>();
+    auto* second = nwk::objects().make<nw::Door>();
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    area->doors = {first, second};
+    const auto first_handle = first->handle();
+    const auto second_handle = second->handle();
+    const std::array<nw::AreaMembershipRow, 2> rows{{{first_handle, 0}, {second_handle, 1}}};
+    nw::PreparedAreaMemberships prepared;
+    std::string error;
+    auto failure = nw::FieldEditFailure::unavailable;
+    ASSERT_TRUE(nw::prepare_area_memberships(nwk::objects(), *area, rows, false, prepared, error, &failure)) << error;
+    EXPECT_EQ(failure, nw::FieldEditFailure::none);
+    EXPECT_EQ(area->doors.size(), 2u);
+    auto invalid = rows;
+    invalid[1].index = 2;
+    EXPECT_FALSE(nw::prepare_area_memberships(nwk::objects(), *area, invalid, false, prepared, error, &failure));
+    EXPECT_EQ(failure, nw::FieldEditFailure::value_changed);
+    ASSERT_TRUE(prepared.ready());
+    EXPECT_EQ(area->doors.size(), 2u);
+    nw::PreparedAreaMemberships moved{std::move(prepared)};
+    EXPECT_FALSE(prepared.ready());
+    nw::publish_area_memberships(std::move(moved));
+    EXPECT_FALSE(moved.ready());
+    EXPECT_TRUE(area->doors.empty());
+    EXPECT_TRUE(nwk::objects().valid(first_handle));
+    EXPECT_TRUE(nwk::objects().valid(second_handle));
+    invalid = rows;
+    invalid[1].object = first_handle;
+    EXPECT_FALSE(nw::prepare_area_memberships(nwk::objects(), *area, invalid, true, prepared, error, &failure));
+    EXPECT_EQ(failure, nw::FieldEditFailure::target_changed);
+    EXPECT_FALSE(prepared.ready());
+    EXPECT_TRUE(area->doors.empty());
+    ASSERT_TRUE(nw::prepare_area_memberships(nwk::objects(), *area, rows, true, prepared, error)) << error;
+    EXPECT_TRUE(area->doors.empty());
+    nw::publish_area_memberships(std::move(prepared));
+    ASSERT_EQ(area->doors.size(), 2u);
+    EXPECT_EQ(area->doors[0], first);
+    EXPECT_EQ(area->doors[1], second);
+    destroy_area(area);
+}
+
 TEST(ClientAreaTileEdits, InvalidBatchWritesNoRows)
 {
     nw::Tileset tileset;
@@ -377,7 +473,7 @@ TEST(ClientAreaTileEdits, RejectsMalformedBatchBoundariesAtomically)
     tileset.tile_height = std::numeric_limits<float>::infinity();
     applied = nw::toolset::apply_area_tile_edits(
         batch, nw::toolset::ObjectEditDirection::forward);
-    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::invalid_batch);
+    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::failed);
     tileset.tile_height = 5.0f;
 
     batch = {
@@ -427,17 +523,17 @@ TEST(ClientAreaTileEdits, RejectsMalformedBatchBoundariesAtomically)
     tileset.tile_height = 0.0f;
     applied = nw::toolset::apply_area_tile_edits(
         batch, nw::toolset::ObjectEditDirection::forward);
-    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::invalid_batch);
+    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::failed);
     tileset.tile_height = std::numeric_limits<float>::quiet_NaN();
     applied = nw::toolset::apply_area_tile_edits(
         batch, nw::toolset::ObjectEditDirection::forward);
-    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::invalid_batch);
+    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::failed);
     tileset.tile_height = 5.0f;
 
     area->tileset = nullptr;
     applied = nw::toolset::apply_area_tile_edits(
         batch, nw::toolset::ObjectEditDirection::forward);
-    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::invalid_batch);
+    EXPECT_EQ(applied.status, nw::toolset::ObjectEditStatus::failed);
     area->tileset = &tileset;
 
     area->width = 0;
@@ -689,6 +785,53 @@ TEST(ClientAreaTileEdits, CellPickerUsesNearestPlaneAndStableEdgeTie)
     EXPECT_EQ(hit.status, nw::toolset::AreaTileCellPickStatus::miss);
 
     destroy_area(area);
+}
+
+TEST(ClientAreaTileEdits, BorrowedCellPickerSurvivesNativeReleaseAndRejectsInvalidInputs)
+{
+    nw::Tileset tileset;
+    tileset.tile_height = 5.0f;
+    tileset.tiles.resize(1);
+    auto* area = make_area(tileset, 2, 1);
+    ASSERT_NE(area, nullptr);
+    area->tiles = {distinct_tile(0, 0, 0, 1), distinct_tile(0, 2, 0, 1)};
+    const auto tiles = area->tiles;
+    nw::toolset::AreaTileGridSource grid{area->handle(), 2, 1, tiles, &tileset};
+    const std::array rays{
+        nw::toolset::AreaTileCellRay{{15, 5, 30}, {0, 0, -2}},
+        nw::toolset::AreaTileCellRay{{10, 5, 30}, {0, 0, -1}},
+        nw::toolset::AreaTileCellRay{{-5, 5, 30}, {0, 0, -1}},
+        nw::toolset::AreaTileCellRay{{5, 5, 30}, {0, 0, 0}},
+    };
+    std::array<nw::toolset::AreaTileCellPick, rays.size()> expected, actual;
+    nw::toolset::pick_area_tile_cells(*area, rays, expected);
+    std::array<uint32_t, rays.size()> expected_corners, actual_corners;
+    std::array<nw::toolset::AreaTileCrosserTarget, rays.size()> expected_crossers, actual_crossers;
+    nw::toolset::pick_area_tile_corners(*area, expected, expected_corners);
+    nw::toolset::pick_area_tile_crosser_targets(*area, expected, expected_crossers);
+    destroy_area(area);
+    nw::toolset::pick_area_tile_cells(grid, rays, actual);
+    nw::toolset::pick_area_tile_corners(grid, actual, actual_corners);
+    nw::toolset::pick_area_tile_crosser_targets(grid, actual, actual_crossers);
+    for (size_t i = 0; i < rays.size(); ++i) {
+        EXPECT_EQ(actual[i].status, expected[i].status);
+        EXPECT_EQ(actual[i].tile_index, expected[i].tile_index);
+        EXPECT_EQ(actual[i].position, expected[i].position);
+        EXPECT_EQ(actual[i].distance, expected[i].distance);
+        EXPECT_EQ(actual_corners[i], expected_corners[i]);
+        EXPECT_EQ(actual_crossers[i].tile_index, expected_crossers[i].tile_index);
+        EXPECT_EQ(actual_crossers[i].edge, expected_crossers[i].edge);
+    }
+    EXPECT_EQ(actual[0].tile_index, 1u);
+    EXPECT_EQ(actual[0].position.z, 10);
+    grid.width = 3;
+    nw::toolset::pick_area_tile_cells(grid, rays, actual);
+    for (const auto& row : actual) {
+        EXPECT_EQ(row.status, nw::toolset::AreaTileCellPickStatus::invalid_input);
+    }
+    grid.width = 2;
+    grid.tileset = nullptr;
+    EXPECT_EQ(nw::toolset::pick_area_tile_cell(grid, rays[0]).status, nw::toolset::AreaTileCellPickStatus::invalid_input);
 }
 
 TEST(ClientAreaTileEdits, CrosserPickerTargetsInteriorAndBoundaryEdges)
@@ -1024,6 +1167,46 @@ TEST(ClientAreaTileEdits, TerrainBrushFitsIncidentTilesAndIsReversible)
     destroy_area(area);
 }
 
+TEST(ClientAreaTileEdits, BorrowedBrushesMatchNativeAfterRelease)
+{
+    auto* tileset = nwk::tilesets().load("ttr01");
+    ASSERT_NE(tileset, nullptr);
+    auto* area = make_area(*tileset, 3, 3);
+    ASSERT_NE(area, nullptr);
+    area->tiles.assign(9, distinct_tile(109, 0, 0, 1));
+    const auto tiles = area->tiles;
+    nw::toolset::AreaTileGridSource grid{area->handle(), 3, 3, tiles, tileset};
+    const std::array<uint32_t, 1> cells{4}, corners{10};
+    const nw::toolset::AreaTileBrush brush{nw::toolset::AreaTileBrushKind::terrain, 1};
+    std::array<nw::toolset::AreaTileEditBatch, 3> expected, actual;
+    ASSERT_TRUE(nw::toolset::build_area_tile_brush_edits(area->handle(), cells, brush, 42, expected[0]).ok());
+    ASSERT_TRUE(nw::toolset::build_area_tile_height_brush_edits(area->handle(), corners, 1, 7, expected[1]).ok());
+    const auto variation = nw::toolset::build_area_tile_variation_edits(area->handle(), cells, expected[2]);
+    destroy_area(area);
+    ASSERT_TRUE(nw::toolset::build_area_tile_brush_edits(grid, cells, brush, 42, actual[0]).ok());
+    ASSERT_TRUE(nw::toolset::build_area_tile_height_brush_edits(grid, corners, 1, 7, actual[1]).ok());
+    EXPECT_EQ(nw::toolset::build_area_tile_variation_edits(grid, cells, actual[2]).status, variation.status);
+    for (size_t b = 0; b < expected.size(); ++b) {
+        EXPECT_EQ(actual[b].area, expected[b].area);
+        ASSERT_EQ(actual[b].rows.size(), expected[b].rows.size());
+        for (size_t i = 0; i < expected[b].rows.size(); ++i) {
+            EXPECT_EQ(actual[b].rows[i].tile_index, expected[b].rows[i].tile_index);
+            EXPECT_TRUE(nw::toolset::area_tile_rows_equal(actual[b].rows[i].before, expected[b].rows[i].before));
+            EXPECT_TRUE(nw::toolset::area_tile_rows_equal(actual[b].rows[i].after, expected[b].rows[i].after));
+        }
+    }
+    const std::array<uint32_t, 2> duplicates{4, 4};
+    EXPECT_FALSE(nw::toolset::build_area_tile_brush_edits(grid, duplicates, brush, 42, actual[0]).ok());
+    EXPECT_TRUE(actual[0].rows.empty());
+    grid.width = 4;
+    EXPECT_FALSE(nw::toolset::build_area_tile_height_brush_edits(grid, corners, 1, 7, actual[1]).ok());
+    EXPECT_TRUE(actual[1].rows.empty());
+    grid.width = 3;
+    grid.tileset = nullptr;
+    EXPECT_FALSE(nw::toolset::build_area_tile_variation_edits(grid, cells, actual[2]).ok());
+    EXPECT_TRUE(actual[2].rows.empty());
+}
+
 TEST(ClientAreaTileEdits, PlacedTileVariationCyclesInSetOrder)
 {
     nw::Tileset tileset;
@@ -1286,6 +1469,45 @@ TEST(ClientAreaTileEdits, HeightBrushRejectsSplittingAPlacedGroup)
     EXPECT_EQ(area->tiles[4].id, 118);
 
     destroy_area(area);
+}
+
+TEST(ClientAreaTileEdits, BorrowedGridSelectionMatchesNativeWithoutOwningAnArea)
+{
+    nw::Tileset tileset;
+    tileset.tiles.resize(3);
+    tileset.grouped_tiles = {0, 1, 1};
+    tileset.groups = {{.rows = 1, .columns = 2, .tile_offset = 0, .tile_count = 2}};
+    tileset.group_tile_ids = {1, 2};
+    auto* area = make_area(tileset, 2, 1);
+    ASSERT_NE(area, nullptr);
+    area->tiles = {distinct_tile(1, 0, 0, 10), distinct_tile(2, 0, 0, 20)};
+    nw::toolset::AreaTileSelection native;
+    ASSERT_TRUE(nw::toolset::build_area_tile_selection(area->handle(), 1, native).ok());
+    auto rows = area->tiles;
+    const nw::toolset::AreaTileGridSource received{area->handle(), 2, 1, rows, &tileset};
+    destroy_area(area);
+    ASSERT_FALSE(nwk::objects().valid(received.area));
+    const auto count = nwk::objects().object_count();
+    nw::toolset::AreaTileSelection selected;
+    const auto result = nw::toolset::build_area_tile_selection(received, 1, selected);
+    ASSERT_TRUE(result.ok()) << result.diagnostic;
+    EXPECT_EQ(selected.area, native.area);
+    EXPECT_EQ(selected.group_index, native.group_index);
+    EXPECT_EQ(selected.source_tile_index, native.source_tile_index);
+    EXPECT_EQ(selected.tile_indices, native.tile_indices);
+    for (int mode = 0; mode < 4; ++mode) {
+        auto bad = received;
+        if (mode == 0) { bad.width = 0; }
+        if (mode == 1) { bad.tiles = bad.tiles.first(1); }
+        if (mode == 2) { bad.tileset = nullptr; }
+        const auto invalid = nw::toolset::build_area_tile_selection(bad, mode == 3 ? 2 : 1, selected);
+        EXPECT_FALSE(invalid.ok());
+        EXPECT_FALSE(selected.active());
+    }
+    rows[0].id = 0;
+    EXPECT_FALSE(nw::toolset::build_area_tile_selection(received, 1, selected).ok());
+    EXPECT_FALSE(selected.active());
+    EXPECT_EQ(nwk::objects().object_count(), count);
 }
 
 TEST(ClientAreaTileEdits, PlacedGroupSelectionAndEraserUseCompleteFootprint)
@@ -2183,6 +2405,46 @@ TEST(ClientAreaTileEdits, GroupBrushRotatesEveryGroupCell)
     destroy_area(area);
 }
 
+TEST(ClientAreaTileEdits, BorrowedTilesetPaletteMatchesNativeWithoutOwningAnArea)
+{
+    auto* tileset = nwk::tilesets().load("ttr01");
+    ASSERT_NE(tileset, nullptr);
+    auto* area = make_area(*tileset, 1, 1);
+    ASSERT_NE(area, nullptr);
+    area->tileset_resref = nw::Resref{"ttr01"};
+    const auto handle = area->handle();
+    nw::toolset::AreaTilePalette native, received;
+    ASSERT_TRUE(nw::toolset::build_area_tile_palette(handle, native));
+    destroy_area(area);
+    ASSERT_FALSE(nwk::objects().valid(handle));
+    const auto count = nwk::objects().object_count();
+    ASSERT_TRUE(nw::toolset::build_area_tile_palette(handle, "ttr01", *tileset, received)) << received.diagnostic;
+    EXPECT_EQ(received.area, native.area);
+    EXPECT_EQ(received.tileset, native.tileset);
+    EXPECT_EQ(received.matches, native.matches);
+    EXPECT_EQ(received.child_rows, native.child_rows);
+    ASSERT_EQ(received.rows.size(), native.rows.size());
+    for (size_t i = 0; i < native.rows.size(); ++i) {
+        const auto& a = native.rows[i];
+        const auto& b = received.rows[i];
+        EXPECT_EQ(a.kind, b.kind);
+        EXPECT_EQ(a.parent, b.parent);
+        EXPECT_EQ(a.child_offset, b.child_offset);
+        EXPECT_EQ(a.child_count, b.child_count);
+        EXPECT_EQ(a.subtree_end, b.subtree_end);
+        EXPECT_EQ(a.label, b.label);
+        EXPECT_EQ(a.category, b.category);
+        EXPECT_EQ(a.resref, b.resref);
+        EXPECT_EQ(a.image_map_2d, b.image_map_2d);
+        EXPECT_EQ(a.brush.kind, b.brush.kind);
+        EXPECT_EQ(a.brush.value, b.brush.value);
+        EXPECT_EQ(a.brush.orientation, b.brush.orientation);
+    }
+    EXPECT_FALSE(nw::toolset::build_area_tile_palette(handle, "", *tileset, received));
+    EXPECT_EQ(received.status, nw::toolset::AreaTilePaletteStatus::invalid_input);
+    EXPECT_EQ(nwk::objects().object_count(), count);
+}
+
 TEST(ClientAreaTileEdits, PaletteUsesTilesetActionsAndStableKeys)
 {
     auto* tileset = nwk::tilesets().load("ttr01");
@@ -2895,4 +3157,46 @@ TEST(ClientAreaTileEdits, PrimaryRulesSupportElevationsOrderedGesturesGroupPlace
         EXPECT_NE(forward_batch.rows[0].after.id, reverse_batch.rows[0].after.id);
         destroy_area(area);
     }
+}
+
+TEST(ClientAreaTileEdits, BorrowedVoidExpandsGroupsAndMatchesNativeAfterRelease)
+{
+    nw::Tileset tileset;
+    tileset.tile_height = 5;
+    tileset.tiles.resize(3);
+    tileset.grouped_tiles = {0, 1, 1};
+    tileset.groups = {{.rows = 1, .columns = 2, .tile_offset = 0, .tile_count = 2}};
+    tileset.group_tile_ids = {1, 2};
+    auto* area = make_area(tileset, 2, 1);
+    ASSERT_NE(area, nullptr);
+    area->tiles = {distinct_tile(1, 2, 0, 10), distinct_tile(2, 2, 0, 20)};
+    const std::array<uint32_t, 1> cells{1};
+    nw::toolset::AreaTileEraseEditBatch expected;
+    const auto native = nw::toolset::build_area_tile_void_edits(area->handle(), cells, expected);
+    ASSERT_TRUE(native.ok()) << native.diagnostic;
+    auto tiles = area->tiles;
+    nw::toolset::AreaTileGridSource grid{area->handle(), 2, 1, tiles, &tileset};
+    destroy_area(area);
+    const auto count = nwk::objects().object_count();
+    nw::toolset::AreaTileEditBatch actual;
+    ASSERT_TRUE(nw::toolset::build_area_tile_void_edits(grid, cells, actual).ok());
+    ASSERT_EQ(actual.rows.size(), 2u);
+    ASSERT_EQ(actual.rows.size(), expected.tiles.rows.size());
+    for (size_t i = 0; i < actual.rows.size(); ++i) {
+        EXPECT_EQ(actual.rows[i].tile_index, expected.tiles.rows[i].tile_index);
+        EXPECT_EQ(actual.rows[i].before, expected.tiles.rows[i].before);
+        EXPECT_EQ(actual.rows[i].after, expected.tiles.rows[i].after);
+        EXPECT_TRUE(nw::area_tile_is_void(actual.rows[i].after));
+        EXPECT_EQ(actual.rows[i].after.height, 2);
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        auto invalid = grid;
+        if (mode == 0) { invalid.width = 0; }
+        if (mode == 1) { invalid.tiles = invalid.tiles.first(1); }
+        if (mode == 2) { invalid.tileset = nullptr; }
+        const std::array<uint32_t, 1> selected{mode == 3 ? 2u : 1u};
+        EXPECT_FALSE(nw::toolset::build_area_tile_void_edits(invalid, selected, actual).ok());
+        EXPECT_TRUE(actual.rows.empty());
+    }
+    EXPECT_EQ(nwk::objects().object_count(), count);
 }

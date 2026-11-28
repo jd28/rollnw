@@ -41,7 +41,7 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             && state.backend.module_generation() == state.play_preview.module_generation
             && nw::kernel::objects().valid(state.play_preview.area)
             && (state.play_preview.placement_pending() || nw::kernel::objects().valid(state.play_preview.session.actor())),
-        .command_modal = state.command_view.command_form.has_value() || state.backend.blueprint_operation_active()
+        .command_modal = project_load_overlay_active(state) || state.command_view.command_form.has_value() || state.backend.blueprint_operation_active()
             || state.backend.blueprint_publication_pending(),
         .world_input_blocked = state.loading.module_dialog_open || state.loading.project_load.active()
             || state.play_preview.inventory_visible,
@@ -79,7 +79,7 @@ nw::toolset::ClientUiActionOwner client_ui_action_owner(const ClientApplicationS
                                                                                                                           : ClientPreviewPhase::inactive,
                                                                .area_surface = static_cast<uint8_t>(state.area_workspace_surface),
                                                                .live_objects = static_cast<uint8_t>((nw::kernel::objects().valid(displayed) ? 1 : 0) | (nw::kernel::objects().valid(script) ? 2 : 0) | (nw::kernel::objects().valid(area) ? 4 : 0)),
-                                                               .command_modal = state.command_view.command_form.has_value() || state.command_view.command_palette_ui_visible || state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending(),
+                                                               .command_modal = project_load_overlay_active(state) || state.command_view.command_form.has_value() || state.command_view.command_palette_ui_visible || state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending(),
                                                                .world_blocked = state.loading.module_dialog_open || state.loading.project_load.active(),
                                                            });
 }
@@ -251,7 +251,11 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
                     && renderer.area_viewer_object() != state.area_object_placement.area))) {
             cancel_area_object_placement(renderer, state);
         }
-        if (state.area_object_drag.active
+        // Server drags validate their retained subscription/scene in
+        // update_area_object_drag; external handles never become local script
+        // selections. Comparing them here cancels every server drag on the
+        // first motion event, before its own validation can run.
+        if (state.area_object_drag.active && !state.browser_drag_selection
             && state.smalls.active_object() != state.area_object_drag.before.owner) {
             cancel_area_object_drag(renderer, state);
         }
@@ -300,7 +304,7 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             }
         }
 
-        if (state.command_view.command_form) {
+        if (state.command_view.command_form || project_load_overlay_active(state)) {
             const auto input = nw::toolset::handle_command_form_event(
                 state.command_view, state.backend, state.loading.project_load.active(),
                 palette_context, event);
