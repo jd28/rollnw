@@ -18,6 +18,7 @@ checkpoint history. Related work that remains unresolved stays active.
 ## Server work
 
 - [Server-owned client workspace](server-client-plan.md) — current status and roadmap index, with linked requirements, editing coverage and historical evidence.
+- [Server performance baselines](server-performance-baselines.md) — measurement plan, phase breakdown, workloads, and three starter experiments to establish latency, checkpoint-interference, recovery, and memory baselines before setting budgets.
 - [Server inspector validation regressions](server-inspector-validation-regressions.md) — eleven Details failures corrected; layout passes with loopback permission; connected Module authoring remains incomplete.
 
 ## Gameplay work

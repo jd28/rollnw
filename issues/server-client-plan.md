@@ -514,6 +514,7 @@ it was still pending. Re-read current code and the latest relevant evidence.
 - [Server identity and trust](server-identity.md) — fingerprints exist; verified mutual authentication remains gated work.
 - [Process ownership, recents, readiness and shutdown](server-local-connections.md)
 - [Module/dependency startup contract](server-module-dependencies.md)
+- [Server performance baselines](server-performance-baselines.md) — post-merge measurement plan for edit latency, checkpoint/barrier interference, recovery, and bounded memory.
 - [Measurement-gated parallel-area investigation](server-parallel-area-feasibility.md)
 
 Remote roles/trust, shared vaults, travel/handoff, simulation policy and parallel
