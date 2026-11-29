@@ -239,14 +239,19 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationStat
         } else if (authoring->string_edit) {
             const auto& edit = *authoring->string_edit;
             const auto& widget = state.workbench;
+            const auto& comment = widget.object_details.comment;
+            const bool matches_comment = comment.present && comment.editable
+                && widget.object_details.text_view(comment.authored_assignment) == edit.field
+                && widget.object_details.text_view(comment.value) == edit.expected;
             const bool current = active_object_details_matches_tab(widget, state.workspace)
                 && widget.object_details.external && widget.object_details.object == edit.owner
                 && widget.object_details_publication == edit.publication
-                && std::ranges::any_of(widget.object_details.rows, [&](const auto& row) {
-                       return row.editor == ObjectDetailsEditorKind::plain_string
-                           && widget.object_details.text_view(row.authored_assignment) == edit.field
-                           && widget.object_details.text_view(row.value) == edit.expected;
-                   });
+                && (matches_comment
+                    || std::ranges::any_of(widget.object_details.rows, [&](const auto& row) {
+                           return row.editor == ObjectDetailsEditorKind::plain_string
+                               && widget.object_details.text_view(row.authored_assignment) == edit.field
+                               && widget.object_details.text_view(row.value) == edit.expected;
+                       }));
             std::string error;
             if (!advance_browser_string_edit(*authoring, current, now, error)) { append_output(state, "error", error); }
         } else if (authoring->integer_edit) {
@@ -281,12 +286,16 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationStat
             || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
                 && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
                 && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading))) {
-        if (auto* rows = doc ? doc->GetElementById(
-                    state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
-                        ? "object_variable_rows"
-                        : "property_tree_rows")
-                             : nullptr;
-            rows && rows->GetNumChildren() > 0) {
+        if (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::comments) {
+            if (doc && doc->GetElementById("object_comments_input")) {
+                return false;
+            }
+        } else if (auto* rows = doc ? doc->GetElementById(
+                       state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+                           ? "object_variable_rows"
+                           : "property_tree_rows")
+                                    : nullptr;
+                   rows && rows->GetNumChildren() > 0) {
             return false;
         }
     }

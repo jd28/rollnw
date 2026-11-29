@@ -90,10 +90,19 @@ enum class ObjectDetailsStatus : uint8_t {
     invalid_data,
 };
 
+struct ObjectCommentSnapshot {
+    bool present = false;
+    bool editable = false;
+    PropertyTextSlice label;
+    PropertyTextSlice value;
+    PropertyTextSlice authored_assignment;
+};
+
 struct ObjectDetailsSnapshot {
     ObjectHandle object{};
     ObjectDetailsStatus status = ObjectDetailsStatus::empty;
     std::vector<ObjectDetailsRow> rows;
+    ObjectCommentSnapshot comment;
     std::string text;
     std::string diagnostic;
     // Received display values have no native object/propset ownership, even when

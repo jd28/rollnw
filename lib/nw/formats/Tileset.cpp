@@ -100,7 +100,7 @@ void load_groups(
         return;
     }
     if (count < 0 || count > max_set_entries) {
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] ignored invalid group count {} in {}.set",
             count, resref);
         return;
@@ -161,7 +161,7 @@ void load_groups(
         }
     }
     if (rejected > 0) {
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] ignored {} malformed groups in {}.set",
             rejected, resref);
     }
@@ -184,7 +184,7 @@ void load_primary_rules(const Ini& set,
     if (!set.get_to("primary rules/count", count)
         || count < 0 || count > max_set_entries) {
         tileset.primary_rules_valid = false;
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] invalid primary rule count '{}' in {}.set",
             raw_count, resref);
         return;
@@ -194,7 +194,7 @@ void load_primary_rules(const Ini& set,
     }
     if (!terrain_catalog_valid || tileset.terrains.empty()) {
         tileset.primary_rules_valid = false;
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] primary rules require a valid terrain catalog in {}.set",
             resref);
         return;
@@ -215,7 +215,7 @@ void load_primary_rules(const Ini& set,
             || !set.get_to(section + "/changed", changed_name)
             || !set.get_to(section + "/changedheight", rule.changed_height)) {
             tileset.primary_rules_valid = false;
-            LOG_F(WARNING,
+            VLOG_F(1,
                 "[tilesets] malformed primary rule {} in {}.set",
                 index, resref);
             return;
@@ -228,7 +228,7 @@ void load_primary_rules(const Ini& set,
             || rule.adjacent_height < 0 || rule.adjacent_height > 1
             || rule.changed_height < 0 || rule.changed_height > 1) {
             tileset.primary_rules_valid = false;
-            LOG_F(WARNING,
+            VLOG_F(1,
                 "[tilesets] out-of-range terrain or height in primary rule {} of {}.set",
                 index, resref);
             return;
@@ -239,7 +239,7 @@ void load_primary_rules(const Ini& set,
                 && staged[prev].adjacent == rule.adjacent
                 && staged[prev].adjacent_height == rule.adjacent_height) {
                 tileset.primary_rules_valid = false;
-                LOG_F(WARNING,
+                VLOG_F(1,
                     "[tilesets] duplicate primary rule key at rows {} and {} in {}.set",
                     prev, index, resref);
                 return;
@@ -273,7 +273,7 @@ bool decode_tileset(ResourceData& rd, Tileset& tileset, std::string& error)
     const bool crosser_catalog_valid = load_named_types(set,
         "crosser types/count", "crosser", tileset.crossers);
     if (!terrain_catalog_valid || !crosser_catalog_valid) {
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] topology catalogs are unavailable in {}.set; exact rendering remains available",
             resref);
     }
@@ -342,7 +342,7 @@ bool decode_tileset(ResourceData& rd, Tileset& tileset, std::string& error)
         }
     }
     if (rejected_door_count_count > 0 || rejected_door_slot_count > 0) {
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] ignored {} door counts outside [0, {}] and {} malformed door slots in {}.set",
             rejected_door_count_count,
             max_door_slots_per_tile,
@@ -358,7 +358,7 @@ bool decode_tileset(ResourceData& rd, Tileset& tileset, std::string& error)
         invalid_topologies += topology.valid ? 0u : 1u;
     }
     if (invalid_topologies > 0) {
-        LOG_F(WARNING,
+        VLOG_F(1,
             "[tilesets] {} of {} tile topology rows are unavailable in {}.set",
             invalid_topologies, tileset.tile_topologies.size(), resref);
     }

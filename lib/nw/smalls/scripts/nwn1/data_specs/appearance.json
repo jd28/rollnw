@@ -105,7 +105,7 @@
           },
           {
             "target": "has_arms",
-            "value": { "kind": "column", "column": "HASARMS", "type": "bool", "on_missing": "default", "default": false }
+            "value": { "kind": "column", "column": "HASARMS", "type": "bool", "on_missing": "default", "default": false, "warn_on_coerce": false }
           },
           {
             "target": "personal_space",

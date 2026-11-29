@@ -23,7 +23,7 @@ fn resources(objects: array!(object)): array!(Resources) {
             if (!present[i]) {
                 row.diagnostic = "Encounter spawn data could not be read";
             } else {
-                var spawns = get_propset!(EncounterState)(obj as Encounter).creatures;
+                var spawns = get_propset!(EncounterState)(obj).creatures;
                 row.total = A.len(spawns);
                 var count = row.total;
                 if (count > 16) { count = 16; }

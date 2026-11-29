@@ -11,7 +11,7 @@ namespace {
 bool valid_context(const ClientUiActionContext& context) noexcept
 {
     return (context.map == ClientInputMap::editor || context.map == ClientInputMap::pc)
-        && context.surface <= ObjectWorkbenchSurface::store_inventory
+        && context.surface <= ObjectWorkbenchSurface::comments
         && context.preview <= ClientPreviewPhase::running
         && context.area_surface <= 2 && context.live_objects <= 7
         && context.displayed_object.type <= ObjectType::player

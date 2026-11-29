@@ -313,7 +313,7 @@ bool ShaderProvider::initialize()
     }
 #endif
 
-    slang::CompilerOptionEntry options[2]{};
+    slang::CompilerOptionEntry options[10]{};
     uint32_t option_count = 0;
     options[option_count].name = slang::CompilerOptionName::Optimization;
     options[option_count].value.kind = slang::CompilerOptionValueKind::Int;
@@ -327,6 +327,27 @@ bool ShaderProvider::initialize()
     options[option_count].value.kind = slang::CompilerOptionValueKind::String;
     options[option_count].value.stringValue0 = "40100";
     ++option_count;
+#else
+    // Declare the standard SPIR-V 1.6 capabilities Slang's HLSL texture/fragment
+    // stdlib otherwise implicitly upgrades spirv_1_6 with (emitting E41012).
+    static constexpr const char* kSpirvCapabilities[] = {
+        "SPV_GOOGLE_user_type",
+        "spvDerivativeControl",
+        "spvImageQuery",
+        "spvImageGatherExtended",
+        "spvSparseResidency",
+        "spvMinLod",
+        "spvFragmentFullyCoveredEXT",
+    };
+    for (const char* cap_name : kSpirvCapabilities) {
+        const SlangCapabilityID cap = global_session->findCapability(cap_name);
+        if (cap != SLANG_CAPABILITY_UNKNOWN) {
+            options[option_count].name = slang::CompilerOptionName::Capability;
+            options[option_count].value.kind = slang::CompilerOptionValueKind::Int;
+            options[option_count].value.intValue0 = static_cast<int32_t>(cap);
+            ++option_count;
+        }
+    }
 #endif
 
     auto* file_system = new ResourceFileSystem{resources_};
@@ -348,6 +369,8 @@ bool ShaderProvider::initialize()
     desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
     desc.compilerOptionEntries = options;
     desc.compilerOptionEntryCount = option_count;
+    target.compilerOptionEntries = options;
+    target.compilerOptionEntryCount = option_count;
 
     slang::ISession* session = nullptr;
     if (SLANG_FAILED(global_session->createSession(desc, &session)) || !session) {

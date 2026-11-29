@@ -223,7 +223,7 @@ void close_text(BrowserViews& views, BrowserDetails& demand, uint64_t now)
 }
 // Called only after the displayed root and retained source page pass their fences.
 void advance_text(BrowserSession& session, BrowserViews& views, ObjectWorkbenchViewState& widget,
-    uint64_t now, BrowserDetails& demand)
+    uint64_t now, BrowserDetails& demand, std::span<const uint64_t> retained_records)
 {
     auto& text = demand.text;
     const auto selected = selected_object_workbench_text(widget);
@@ -275,7 +275,7 @@ void advance_text(BrowserSession& session, BrowserViews& views, ObjectWorkbenchV
             widget.locstring_choose_source = false;
         }
         widget.locstring_panel_rendered = false;
-        if (!install_browser_views(views, {&text.request, 1}, now, error)) { throw std::runtime_error(error_with_context(error)); }
+        if (!install_browser_views(views, {&text.request, 1}, now, error, retained_records)) { throw std::runtime_error(error_with_context(error)); }
         text.phase = Phase::installed;
     } catch (const std::exception& ex) {
         widget.locstring_received.reset();
@@ -488,7 +488,7 @@ BrowserDetailsPhase advance_details(BrowserSession& session, BrowserViews& views
         require_with_context(active, "Details selection, Area, metadata, language or workbench was replaced");
         if (output.phase == Phase::installed) {
             retire(views, output, output.request, output.selections, now, error);
-            advance_text(session, views, widget, now, output);
+            advance_text(session, views, widget, now, output, retained_records);
             advance_choices(session, views, widget, now, output, retained_records);
             return output.phase;
         }
@@ -525,7 +525,7 @@ BrowserDetailsPhase advance_details(BrowserSession& session, BrowserViews& views
         if (!build_workbench_text_details(output.text_bindings, manifest, request, single, {&details, 1}, error)
             || !publish_object_workbench_details(std::move(details), title, widget, workspace, error)) { throw std::runtime_error(error_with_context(error)); }
         output.publication = widget.object_details_publication;
-        if (!install_browser_views(views, {&output.request, 1}, now, error)) { throw std::runtime_error(error_with_context(error)); }
+        if (!install_browser_views(views, {&output.request, 1}, now, error, retained_records)) { throw std::runtime_error(error_with_context(error)); }
         output.phase = Phase::installed;
     } catch (const std::exception& ex) {
         const bool show = owns(widget, output) && selected_root;

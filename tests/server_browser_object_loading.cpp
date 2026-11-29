@@ -598,4 +598,43 @@ TEST_F(BrowserObjectLoadingTest, ReconnectDoesNotCloseReusedRequestsOrClearNewBi
     EXPECT_EQ(presentation.area_request, request);
     EXPECT_TRUE(views.outgoing.empty());
 }
+
+TEST_F(BrowserObjectLoadingTest, InstalledPreviewRetiresTemporaryRecordsAndSurvivesSiblingRecordInstall)
+{
+    ASSERT_NO_FATAL_FAILURE(begin(ObjectType::creature));
+    ASSERT_NO_FATAL_FAILURE(finish());
+    const auto* scene = viewport.scene();
+    ASSERT_NE(scene, nullptr);
+    const auto generation = viewport.scene_generation();
+    ASSERT_NE(demand.request, 0u);
+    const auto preview_records = demand.request;
+
+    // Simulate a sibling consumer (such as BrowserDetails) installing its own
+    // information_records batch without retaining the standalone preview record.
+    uint64_t sibling_request = 0;
+    ASSERT_TRUE(open_browser_records(session, views, demand.root_request, metadata.requests[0],
+        metadata.requests[1], demand.selections, ++now, sibling_request, error))
+        << error;
+    for (int i = 0; i < 40; ++i) {
+        const auto row = std::ranges::find(views.rows, sibling_request, &BrowserView::request);
+        if (row != views.rows.end() && row->phase == BrowserViewPhase::ready) { break; }
+        ++now;
+        pump();
+    }
+    ASSERT_TRUE(install_browser_views(views, {&sibling_request, 1}, ++now, error)) << error;
+    const auto preview_row = std::ranges::find(views.rows, preview_records, &BrowserView::request);
+    ASSERT_NE(preview_row, views.rows.end());
+    EXPECT_EQ(preview_row->phase, BrowserViewPhase::closing);
+
+    EXPECT_EQ(advance(), Phase::installed) << demand.diagnostic;
+    EXPECT_EQ(demand.request, 0u);
+    EXPECT_EQ(viewport.scene(), scene);
+    EXPECT_EQ(viewport.scene_generation(), generation);
+    EXPECT_EQ(viewport.active_object(), owner);
+    pump();
+    EXPECT_EQ(advance(), Phase::installed) << demand.diagnostic;
+    EXPECT_EQ(viewport.scene(), scene);
+    ASSERT_NO_FATAL_FAILURE(cancel());
+    EXPECT_EQ(viewport.scene(), nullptr);
+}
 } // namespace

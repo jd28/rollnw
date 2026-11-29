@@ -36,6 +36,7 @@ std::optional<ObjectWorkbenchSurface> object_workbench_surface_from_name(std::st
         std::pair{"spawns", ObjectWorkbenchSurface::spawns},
         std::pair{"sounds", ObjectWorkbenchSurface::sounds},
         std::pair{"store-inventory", ObjectWorkbenchSurface::store_inventory},
+        std::pair{"comments", ObjectWorkbenchSurface::comments},
     };
     for (const auto& [text, surface] : names) {
         if (name == text) { return surface; }

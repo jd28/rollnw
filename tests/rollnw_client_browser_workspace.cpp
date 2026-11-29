@@ -12378,36 +12378,44 @@ TEST_F(ClientReceivedTextPanel, AbsentEmptyAndErrorStatesStayDistinctAndEscaped)
 }
 
 #ifdef ROLLNW_WITH_SERVER
-TEST_F(ClientReceivedTextPanel, PlainStringControlQueuesMultilineDraftAndRejectsStalePublication)
+TEST_F(ClientReceivedTextPanel, PlainStringControlQueuesInlineDraftAndRejectsStalePublication)
 {
     Listener listener{*this};
     context->AddEventListener("blur", &listener, true);
-    const auto cleanup = create_scope_exit([&] { context->RemoveEventListener("blur", &listener, true); });
+    context->AddEventListener("change", &listener, true);
+    const auto cleanup = create_scope_exit([&] {
+        context->RemoveEventListener("blur", &listener, true);
+        context->RemoveEventListener("change", &listener, true);
+    });
     ASSERT_NO_FATAL_FAILURE(publish());
     auto& row = view.object_details.rows[1];
     row.editor = ObjectDetailsEditorKind::plain_string;
     row.authored_field = 0;
-    const std::string assignment = "custom_notes";
+    const std::string assignment = "custom_tag";
     row.authored_assignment = {uint32_t(view.object_details.text.size()), uint32_t(assignment.size())};
     view.object_details.text += assignment;
     const std::string expected{view.object_details.text_view(row.value)};
     ASSERT_NO_FATAL_FAILURE(render());
     auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(document->QuerySelector(".object_details_plain_string"));
     ASSERT_NE(input, nullptr);
+    EXPECT_EQ(input->GetTagName(), "input");
     ASSERT_TRUE(input->Focus());
-    input->SetValue("Notes\n日本語");
-    SDL_KeyboardEvent key{};
-    key.key = SDLK_RETURN;
-    key.mod = SDL_KMOD_CTRL;
+    input->SetValue("inline_tag");
     const auto epoch = object_mutation_state().epoch;
-    EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::handled);
+    Rml::Dictionary change_params;
+    change_params["linebreak"] = true;
+    input->DispatchEvent("change", change_params);
     auto* authoring = backend.server_authoring();
     ASSERT_TRUE(authoring && authoring->string_edit);
     EXPECT_EQ(authoring->string_edit->field, assignment);
     EXPECT_EQ(authoring->string_edit->expected, expected);
-    EXPECT_EQ(authoring->string_edit->desired, "Notes\n日本語");
+    EXPECT_EQ(authoring->string_edit->desired, "inline_tag");
     authoring->string_edit.reset();
+    ASSERT_TRUE(input->Focus());
     input->SetAttribute("data-publication", "0");
+    SDL_KeyboardEvent key{};
+    key.key = SDLK_RETURN;
+    key.mod = SDL_KMOD_CTRL;
     EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::none);
     EXPECT_FALSE(authoring->string_edit);
     input->SetAttribute("data-publication", std::to_string(view.object_details_publication));
@@ -12422,6 +12430,67 @@ TEST_F(ClientReceivedTextPanel, PlainStringControlQueuesMultilineDraftAndRejects
     key.mod = 0;
     EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::handled);
     EXPECT_FALSE(authoring->string_edit);
+    EXPECT_EQ(object_mutation_state().epoch, epoch);
+    EXPECT_EQ(workspace.undo_count(), 0u);
+}
+
+TEST_F(ClientReceivedTextPanel, CommentsTabQueuesMultilineDraftAndRejectsStalePublication)
+{
+    Listener listener{*this};
+    context->AddEventListener("blur", &listener, true);
+    const auto cleanup = create_scope_exit([&] { context->RemoveEventListener("blur", &listener, true); });
+    ASSERT_NO_FATAL_FAILURE(publish());
+    auto& details = view.object_details;
+    const auto append_slice = [&](std::string_view text) {
+        PropertyTextSlice slice{uint32_t(details.text.size()), uint32_t(text.size())};
+        details.text += text;
+        return slice;
+    };
+    details.comment.present = true;
+    details.comment.editable = true;
+    details.comment.label = append_slice("Comments");
+    details.comment.value = append_slice("Initial comment");
+    details.comment.authored_assignment = append_slice("object_comment");
+    ASSERT_NO_FATAL_FAILURE(select_surface(ObjectWorkbenchSurface::comments));
+    ASSERT_NO_FATAL_FAILURE(render());
+    auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(document->GetElementById("object_comments_input"));
+    ASSERT_NE(input, nullptr);
+    EXPECT_EQ(input->GetTagName(), "textarea");
+    EXPECT_FALSE(input->HasAttribute("disabled"));
+    EXPECT_EQ(input->GetValue(), "Initial comment");
+    ASSERT_TRUE(input->Focus());
+    input->SetValue("Notes\n日本語");
+    SDL_KeyboardEvent key{};
+    key.key = SDLK_RETURN;
+    key.mod = SDL_KMOD_CTRL;
+    const auto epoch = object_mutation_state().epoch;
+    EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::handled);
+    auto* authoring = backend.server_authoring();
+    ASSERT_TRUE(authoring && authoring->string_edit);
+    EXPECT_EQ(authoring->string_edit->field, "object_comment");
+    EXPECT_EQ(authoring->string_edit->expected, "Initial comment");
+    EXPECT_EQ(authoring->string_edit->desired, "Notes\n日本語");
+    authoring->string_edit.reset();
+    input->SetAttribute("data-publication", "0");
+    EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::none);
+    EXPECT_FALSE(authoring->string_edit);
+    input->SetAttribute("data-publication", std::to_string(view.object_details_publication));
+    input->SetValue("Blur comment\nLine 2");
+    input->DispatchEvent("blur", {});
+    ASSERT_TRUE(authoring->string_edit);
+    EXPECT_EQ(authoring->string_edit->desired, "Blur comment\nLine 2");
+    authoring->string_edit.reset();
+    ASSERT_TRUE(input->Focus());
+    input->SetValue("Cancel comment");
+    key.key = SDLK_ESCAPE;
+    key.mod = 0;
+    EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::handled);
+    EXPECT_FALSE(authoring->string_edit);
+    EXPECT_EQ(input->GetValue(), "Initial comment");
+    std::string error;
+    ASSERT_TRUE(retire_object_workbench_details(view, error)) << error;
+    ASSERT_TRUE(sync_object_details_window(document, view, workspace, true));
+    EXPECT_TRUE(input->HasAttribute("disabled"));
     EXPECT_EQ(object_mutation_state().epoch, epoch);
     EXPECT_EQ(workspace.undo_count(), 0u);
 }

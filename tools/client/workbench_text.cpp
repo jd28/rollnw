@@ -261,12 +261,20 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
         const auto source = sources(bindings, manifest)[0];
         require_with_context(output.size() == request.records.size(), "Text Details output capacity mismatch");
         if (!validate_information_records(manifest, request, input, error)) { return false; }
+        struct CommentRow {
+            bool present = false;
+            std::string_view label;
+            std::string_view value;
+            std::string_view assignment;
+        };
         std::vector<ObjectInspection> inspections;
+        std::vector<CommentRow> comments;
         std::vector<std::vector<int32_t>> keys;
         std::vector<std::vector<std::string_view>> assignment_names;
         std::vector<std::vector<std::array<int64_t, 7>>> scalar_fields;
         std::vector<std::vector<std::array<int64_t, 3>>> choice_fields;
         inspections.reserve(input.results.size());
+        comments.reserve(input.results.size());
         keys.reserve(input.results.size());
         assignment_names.reserve(input.results.size());
         for (const auto& result : input.results) {
@@ -278,6 +286,7 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
             language(locale);
             require_with_context(result.total <= object_inspection_rows_limit, "Text Details exceeds row limit");
             auto& rows = inspections.emplace_back(ObjectInspection{{result.selection.owner, ObjectInspectionSurface::details, locale}, {}}).rows;
+            auto& comment = comments.emplace_back();
             auto& fields = keys.emplace_back();
             auto& assignments = assignment_names.emplace_back();
             auto& scalars = scalar_fields.emplace_back();
@@ -293,14 +302,13 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                     ERRARE("[client/text-details] row {} field {}", first + i, key);
                     require_with_context(key >= 0 && (!key || std::ranges::find(fields, key) == fields.end()),
                         "Details field keys must be zero or unique positive values");
-                    fields.push_back(key);
                     const std::string_view assignment = source.assignment == UINT32_MAX ? std::string_view{}
                                                                                         : page.strings[source.assignment * count + i];
                     if (!assignment.empty()) {
                         identifier(assignment);
                     }
-                    assignments.push_back(assignment);
                     std::array<int64_t, 7> scalar{};
+                    bool multiline_string = false;
                     if (source.scalar[0] != UINT32_MAX) {
                         const auto& schema_name = page.strings[source.scalar[0] * count + i];
                         const auto& field_name = page.strings[source.scalar[1] * count + i];
@@ -331,7 +339,10 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                                 "Control requires a compatible scalar or valid fixed-array element");
                             scalar = {uint32_t(schema - manifest.schemas.begin() + 1), uint32_t(field - schema->fields.begin() + 1), value, minimum, maximum, element, editor};
                         } else {
-                            require_with_context((source.scalar[6] == UINT32_MAX || editor == 0) && element == -1 && value == 0 && (source.scalar[3] == UINT32_MAX || (minimum == 0 && maximum == 0)), "Unbound scalar field has values");
+                            multiline_string = source.scalar[6] != UINT32_MAX
+                                && editor == int64_t(ObjectDetailsEditorKind::multiline_string)
+                                && !key && !assignment.empty();
+                            require_with_context((source.scalar[6] == UINT32_MAX || editor == 0 || multiline_string) && element == -1 && value == 0 && (source.scalar[3] == UINT32_MAX || (minimum == 0 && maximum == 0)), "Unbound scalar field has values");
                         }
                     }
                     std::array<int64_t, 3> choice{};
@@ -353,6 +364,13 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                             choice = {selection.source, property, current};
                         }
                     }
+                    if (multiline_string) {
+                        require_with_context(!comment.present, "Details contains multiple multiline comment fields");
+                        comment = {true, page.strings[source.columns[1] * count + i], page.strings[source.columns[2] * count + i], assignment};
+                        continue;
+                    }
+                    fields.push_back(key);
+                    assignments.push_back(assignment);
                     choices.push_back(choice);
                     scalars.push_back(scalar);
                     rows.push_back({page.strings[source.columns[0] * count + i], page.strings[source.columns[1] * count + i], page.strings[source.columns[2] * count + i]});
@@ -362,7 +380,22 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
         }
         std::vector<ObjectDetailsSnapshot> staged(input.results.size());
         if (!build_inspection_details(inspections, staged, error)) { return false; }
+        const auto append_slice = [](std::string& buffer, std::string_view text) -> PropertyTextSlice {
+            require_with_context(buffer.size() <= UINT32_MAX - text.size(), "Details text exceeds offset range");
+            const PropertyTextSlice slice{uint32_t(buffer.size()), uint32_t(text.size())};
+            buffer.append(text);
+            return slice;
+        };
         for (size_t i = 0; i < staged.size(); ++i) {
+            if (comments[i].present) {
+                staged[i].comment = {
+                    .present = true,
+                    .editable = true,
+                    .label = append_slice(staged[i].text, comments[i].label),
+                    .value = append_slice(staged[i].text, comments[i].value),
+                    .authored_assignment = append_slice(staged[i].text, comments[i].assignment),
+                };
+            }
             size_t value = 0;
             for (auto& row : staged[i].rows) {
                 if (row.kind == ObjectDetailsRowKind::section) { continue; }

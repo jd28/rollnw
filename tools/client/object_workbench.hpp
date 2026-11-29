@@ -26,6 +26,7 @@ enum class ObjectWorkbenchSurface : uint8_t {
     spawns,
     sounds,
     store_inventory,
+    comments,
 };
 
 // In-process presentation protocol v1, compiled with all callers. Current facts

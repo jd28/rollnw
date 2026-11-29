@@ -272,7 +272,6 @@ TEST_F(ClientSmallsPropertyTree, BuildsCreatureDetailsAndClassRowsFromLivePropse
         std::string_view{"Interface"},
         std::string_view{"Advanced"},
         std::string_view{"Description"},
-        std::string_view{"Comments"},
     };
     size_t expected_section = 0;
     for (const auto& row : snapshot.rows) {
@@ -284,6 +283,9 @@ TEST_F(ClientSmallsPropertyTree, BuildsCreatureDetailsAndClassRowsFromLivePropse
         ++expected_section;
     }
     EXPECT_EQ(expected_section, expected_sections.size());
+    EXPECT_TRUE(snapshot.comment.present);
+    EXPECT_FALSE(snapshot.comment.editable);
+    EXPECT_EQ(snapshot.text_view(snapshot.comment.label), "Comments");
 
     const auto strength = std::ranges::find_if(snapshot.rows, [&](const auto& row) {
         return row.kind == nw::toolset::ObjectDetailsRowKind::value
@@ -907,7 +909,10 @@ TEST_F(ClientSmallsPropertyTree, BuildsModuleDetailsFromScalarNativeReads)
     EXPECT_EQ(value_for("On Start"), "mod_start");
     EXPECT_EQ(value_for("Save Game"), "Yes");
     EXPECT_EQ(value_for("Description"), "Module description");
-    EXPECT_EQ(value_for("Comments"), "Module comment");
+    EXPECT_TRUE(value_for("Comments").empty());
+    EXPECT_TRUE(snapshot.comment.present);
+    EXPECT_FALSE(snapshot.comment.editable);
+    EXPECT_EQ(snapshot.text_view(snapshot.comment.value), "Module comment");
 
     auto* gc = runtime.gc();
     ASSERT_NE(gc, nullptr);
@@ -1180,9 +1185,10 @@ TEST_F(ClientSmallsPropertyTree, ProfileInspectionsMatchLocalDetailsWithoutNativ
         EXPECT_EQ(remote[i].object, selections[i].object);
         EXPECT_TRUE(remote[i].external);
         EXPECT_FALSE(local[i].external);
-        ASSERT_EQ(remote[i].rows.size(), local[i].rows.size());
+        const size_t comment_rows = local[i].comment.present ? 2u : 0u;
+        ASSERT_EQ(remote[i].rows.size(), local[i].rows.size() + comment_rows);
         RecordProperty("inspection_rows_" + std::to_string(i), static_cast<int>(remote[i].rows.size()));
-        for (size_t j = 0; j < remote[i].rows.size(); ++j) {
+        for (size_t j = 0; j < local[i].rows.size(); ++j) {
             const auto& row = remote[i].rows[j];
             const auto& expected = local[i].rows[j];
             EXPECT_EQ(row.kind, expected.kind);
@@ -1193,6 +1199,15 @@ TEST_F(ClientSmallsPropertyTree, ProfileInspectionsMatchLocalDetailsWithoutNativ
             EXPECT_EQ(row.field_index, UINT32_MAX);
             EXPECT_EQ(row.element_index, -1);
             EXPECT_EQ(row.locstring_storage, ObjectTextStorage::none);
+        }
+        if (local[i].comment.present) {
+            const auto& section = remote[i].rows[local[i].rows.size()];
+            const auto& value = remote[i].rows[local[i].rows.size() + 1];
+            EXPECT_EQ(section.kind, ObjectDetailsRowKind::section);
+            EXPECT_EQ(remote[i].text_view(section.label), local[i].text_view(local[i].comment.label));
+            EXPECT_EQ(value.kind, ObjectDetailsRowKind::value);
+            EXPECT_EQ(remote[i].text_view(value.label), local[i].text_view(local[i].comment.label));
+            EXPECT_EQ(remote[i].text_view(value.value), local[i].text_view(local[i].comment.value));
         }
     }
 }
@@ -1295,9 +1310,13 @@ TEST_F(ClientSmallsPropertyTree, InspectionDetailsPreserveAuthoredLanguageAndTlk
             ObjectDetailsSnapshot local;
             build_object_details(rt, input[i].object, local, input[i].language);
             ASSERT_EQ(local.status, ObjectDetailsStatus::ready) << local.diagnostic;
-            ASSERT_EQ(local.rows.size(), remote[i].rows.size());
+            const size_t comment_rows = local.comment.present ? 2u : 0u;
+            ASSERT_EQ(local.rows.size() + comment_rows, remote[i].rows.size());
             for (size_t j = 0; j < local.rows.size(); ++j) {
                 EXPECT_EQ(local.text_view(local.rows[j].value), remote[i].text_view(remote[i].rows[j].value));
+            }
+            if (local.comment.present) {
+                EXPECT_EQ(local.text_view(local.comment.value), remote[i].text_view(remote[i].rows[local.rows.size() + 1].value));
             }
         }
     };

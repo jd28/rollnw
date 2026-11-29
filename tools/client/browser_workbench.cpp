@@ -762,8 +762,19 @@ bool advance_browser_workbench(BrowserSession& session, BrowserViews& views,
         parents_changed |= phase != parent.inventory.phase;
     }
     if (parents_changed) { retain_inventory_icons(widget, output); }
-    const auto retained_records = output.classes.phase == BrowserClassesPhase::installed
-        ? std::span<const uint64_t>{&output.classes.request, 1}
+    const auto live_record = [&](uint64_t request) {
+        const auto row = std::ranges::find(views.rows, request, &BrowserView::request);
+        return request && row != views.rows.end()
+            && row->kind == server::ViewKind::information_records
+            && row->phase == BrowserViewPhase::live && !row->cancelled;
+    };
+    const uint64_t retained_record = output.classes.phase == BrowserClassesPhase::installed && live_record(output.classes.request)
+        ? output.classes.request
+        : output.items.phase == BrowserItemPreviewsPhase::installed && live_record(output.items.request)
+        ? output.items.request
+        : 0;
+    const auto retained_records = retained_record
+        ? std::span<const uint64_t>{&retained_record, 1}
         : std::span<const uint64_t>{};
     const auto details = advance_browser_details(session, views, viewer, presentation, widget, workspace, now, output.details, retained_records);
     report(details, output.details.diagnostic, output);

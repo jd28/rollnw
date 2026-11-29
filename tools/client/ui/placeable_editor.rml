@@ -21,6 +21,7 @@
           <button id="placeable_tab_variables" class="object_workbench_tab" type="button" data-surface="variables">Variables</button>
           <button id="placeable_tab_appearance" class="object_workbench_tab" type="button" data-surface="appearance">Appearance</button>
           <button id="placeable_tab_inventory" class="object_workbench_tab" type="button" data-surface="inventory">Inventory</button>
+          <button id="placeable_tab_comments" class="object_workbench_tab" type="button" data-surface="comments">Comments</button>
         </div>
       </div>
       <button id="object_workbench_tabs_previous" class="object_workbench_tab_scroll_button disabled" type="button" disabled title="Scroll editor tabs left">&#x2039;</button>
@@ -57,6 +58,12 @@
 
     <div id="placeable_surface_inventory" class="placeable_workbench_surface">
       <div id="placeable_inventory_dynamic"></div>
+    </div>
+
+    <div id="placeable_surface_comments" class="placeable_workbench_surface">
+      <div class="object_comments_panel">
+        <textarea id="object_comments_input" class="object_comments_input" placeholder="No comments"></textarea>
+      </div>
     </div>
   </div>
 </body>

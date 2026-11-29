@@ -20,6 +20,7 @@
           <button id="door_tab_details" class="object_workbench_tab" type="button" data-surface="details">Details</button>
           <button id="door_tab_variables" class="object_workbench_tab" type="button" data-surface="variables">Variables</button>
           <button id="door_tab_appearance" class="object_workbench_tab" type="button" data-surface="appearance">Appearance</button>
+          <button id="door_tab_comments" class="object_workbench_tab" type="button" data-surface="comments">Comments</button>
         </div>
       </div>
       <button id="object_workbench_tabs_previous" class="object_workbench_tab_scroll_button disabled" type="button" disabled title="Scroll editor tabs left">&#x2039;</button>
@@ -52,6 +53,12 @@
 
     <div id="door_surface_appearance" class="door_workbench_surface">
       <div id="door_appearance_dynamic"></div>
+    </div>
+
+    <div id="door_surface_comments" class="door_workbench_surface">
+      <div class="object_comments_panel">
+        <textarea id="object_comments_input" class="object_comments_input" placeholder="No comments"></textarea>
+      </div>
     </div>
   </div>
 </body>

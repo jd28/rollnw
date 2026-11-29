@@ -331,6 +331,40 @@ BrowserObjectLoadingPhase advance_browser_object_loading(BrowserSession& session
                 && root->accepted.key.context == demand.root_context && browser_object(views, demand.root_request),
             "Standalone installed root binding changed");
         if (family(demand.type) != Family::empty) {
+            if (demand.phase == Phase::installed) {
+                // Installed standalone scenes have root-object lifetime. Close the
+                // acknowledged temporary record interest; a sibling consumer (such as
+                // Details) may already have replaced or closed it without invalidating
+                // the installed preview scene.
+                if (!demand.request) { return demand.phase; }
+                const auto* row = find(views, demand.request);
+                if (!row) {
+                    demand.request = 0;
+                    return demand.phase;
+                }
+                require_with_context(matches(*row, demand)
+                        && row->accepted.propset_generation == demand.manifest_generation
+                        && row->accepted.catalogue_generation == demand.rules_generation
+                        && row->accepted.manifest_subscription == demand.information_context.subscription,
+                    "Standalone display request or metadata correlation changed");
+                if (row->phase == BrowserViewPhase::closing || row->cancelled) {
+                    demand.request = 0;
+                    return demand.phase;
+                }
+                if (row->phase == BrowserViewPhase::applying) {
+                    lease(row->progress_ms, now);
+                    return demand.phase;
+                }
+                require_with_context(row->phase == BrowserViewPhase::live,
+                    "Standalone installed display interest was invalidated");
+                if (views.outgoing.size() < views.rows.size()) {
+                    if (!close_browser_views(views, {&demand.request, 1}, now, error)) { require_with_context(false, error); }
+                    demand.request = 0;
+                } else {
+                    lease(row->progress_ms, now);
+                }
+                return demand.phase;
+            }
             if (!demand.request) {
                 lease(demand.started_ms, now);
                 if (browser_records_waiting(views)) { return demand.phase; }
@@ -344,12 +378,6 @@ BrowserObjectLoadingPhase advance_browser_object_loading(BrowserSession& session
                     && row->accepted.catalogue_generation == demand.rules_generation
                     && row->accepted.manifest_subscription == demand.information_context.subscription,
                 "Standalone display request or metadata correlation changed");
-            if (demand.phase == Phase::installed) {
-                require_with_context(row->phase == BrowserViewPhase::applying || row->phase == BrowserViewPhase::live,
-                    "Standalone installed display interest was invalidated");
-                if (row->phase == BrowserViewPhase::applying) { lease(row->progress_ms, now); }
-                return demand.phase;
-            }
             lease(row->progress_ms, now);
             require_with_context(row->phase == BrowserViewPhase::opening || row->phase == BrowserViewPhase::receiving || row->phase == BrowserViewPhase::ready,
                 "Standalone display request was rejected or invalidated");

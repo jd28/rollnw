@@ -581,8 +581,9 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
             && state.workbench.object_details.object == before_object
             && state.workbench.object_workbench_surface == before_surface
             && state.workbench.object_title == before_title;
-        const bool details_or_variables = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::details
-            || state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables;
+        const bool details_variables_or_comments = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::details
+            || state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+            || state.workbench.object_workbench_surface == ObjectWorkbenchSurface::comments;
         const bool details_reacquiring = same_object_details
             && (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
                 || state.browser_workbench.details.phase == BrowserDetailsPhase::loading);
@@ -592,15 +593,17 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
             && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading
             && state.workbench.object_variables.object == before_object
             && state.workbench.object_variables.status == ObjectVariableSnapshotStatus::ready;
-        const char* list_id = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+        const char* surface_el_id = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
             ? "object_variable_rows"
+            : state.workbench.object_workbench_surface == ObjectWorkbenchSurface::comments
+            ? "object_comments_input"
             : "property_tree_rows";
         if (details_reacquiring || variables_reacquiring) {
             // Keep existing DOM intact during short in-place re-acquisition;
             // retired publication counters already reject stale control input.
-        } else if (same_object_details && details_or_variables
+        } else if (same_object_details && details_variables_or_comments
             && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
-            && surfaces.doc && surfaces.doc->GetElementById(list_id)) {
+            && surfaces.doc && surfaces.doc->GetElementById(surface_el_id)) {
             sync_object_details_window(surfaces.doc, state, true);
         } else {
             refresh_workspace_content(surfaces.doc, state);

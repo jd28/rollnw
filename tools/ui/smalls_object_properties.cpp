@@ -436,11 +436,25 @@ void build_details_snapshot(smalls::Runtime& runtime,
                 return;
             }
             editor_kind = ObjectDetailsEditorKind::locstring;
-        } else if (editor == static_cast<int32_t>(ObjectDetailsEditorKind::plain_string)) {
+        } else if (editor == static_cast<int32_t>(ObjectDetailsEditorKind::plain_string)
+            || editor == static_cast<int32_t>(ObjectDetailsEditorKind::multiline_string)) {
             if (!propset_name.empty() || field_name.empty() || element_index != -1
                 || edit_value != 0 || edit_min != 0 || edit_max != 0 || locstring_storage_value != 0) {
                 invalidate_details_snapshot(active_object, presentation, " plain-string metadata is invalid", output);
                 return;
+            }
+            if (editor == static_cast<int32_t>(ObjectDetailsEditorKind::multiline_string)) {
+                if (output.comment.present) {
+                    invalidate_details_snapshot(active_object, presentation, " duplicate multiline comment row", output);
+                    return;
+                }
+                output.comment = {
+                    .present = true,
+                    .editable = false,
+                    .label = append_text(label, output.text),
+                    .value = append_text(value, output.text),
+                };
+                continue;
             }
             // Native inspection has no server publication or authoring grant.
             editor_kind = ObjectDetailsEditorKind::read_only;

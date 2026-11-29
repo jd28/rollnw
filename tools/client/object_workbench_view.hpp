@@ -288,6 +288,7 @@ struct ObjectWorkbenchViewState {
     bool details_list_configured = false;
     bool details_rendered = false;
     bool locstring_panel_rendered = false;
+    bool comments_panel_rendered = false;
     bool object_variable_list_configured = false;
     bool object_variables_rendered = false;
     nw::toolset::VirtualListRange rendered_details_range{};

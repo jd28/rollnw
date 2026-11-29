@@ -85,7 +85,7 @@ fn _details_sources(objects: array!(object)) {
 }
 
 fn _assignment(row: I.ObjectDetailsRow, editable: bool): string {
-    if (row.editor == I.details_editor_plain_string) { return row.field; }
+    if (row.editor == I.details_editor_plain_string || row.editor == I.details_editor_multiline_string) { return row.field; }
     if (row.editor != I.details_editor_locstring) { return ""; }
     if (row.locstring_storage == I.details_locstring_object_name) { return "object_name"; }
     if (row.locstring_storage == I.details_locstring_area_name) { return "area_name"; }
@@ -135,7 +135,7 @@ fn details(objects: array!(object), arguments: array!(array!(int))): array!(arra
             A.push(rows, Detail {group = row.group, label = row.label, value = row.value,
                 field = selectors[j], assignment = _assignment(row, row.edit_eligible),
                 scalar_schema = scalar ? row.propset : "", scalar_field = scalar ? row.field : "",
-                scalar_value = scalar ? row.edit_value : 0, scalar_minimum = minimum, scalar_maximum = maximum, scalar_element = scalar ? row.element : -1, scalar_editor = scalar ? row.editor : 0,
+                scalar_value = scalar ? row.edit_value : 0, scalar_minimum = minimum, scalar_maximum = maximum, scalar_element = scalar ? row.element : -1, scalar_editor = scalar ? row.editor : row.editor == I.details_editor_multiline_string ? row.editor : 0,
                 choice_source = choice ? "authored_object_choices_v1" : "",
                 choice_property = choice ? sound_placement_property : 0, choice_current = choice ? row.edit_value : 0});
         }

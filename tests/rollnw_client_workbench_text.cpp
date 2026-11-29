@@ -603,4 +603,44 @@ TEST_F(WorkbenchText, PlainAssignmentsUseExistingRowsWithoutLocalizedSelectors)
     EXPECT_EQ(result.rows[2].authored_field, 0);
     EXPECT_EQ(result.text_view(result.rows[2].authored_assignment), "custom_code");
     EXPECT_EQ(result.text_view(result.rows[2].value), "ABC");
+    EXPECT_FALSE(result.comment.present);
+}
+
+TEST_F(WorkbenchText, MultilineAssignmentsExtractToCommentSnapshotOutsideRows)
+{
+    ASSERT_NO_FATAL_FAILURE(details());
+    bindings[0].columns.insert(bindings[0].columns.end(),
+        {"destination", "scalar_schema", "scalar_field", "scalar_value", "scalar_min", "scalar_max", "scalar_element", "scalar_editor"});
+    manifest.views[0].records.columns.insert(manifest.views[0].records.columns.end(),
+        {{"destination", "string", "string", DataValueType::string},
+            {"scalar_schema", "string", "string", DataValueType::string},
+            {"scalar_field", "string", "string", DataValueType::string},
+            {"scalar_value", "int32", "int", DataValueType::integer},
+            {"scalar_min", "int32", "int", DataValueType::integer},
+            {"scalar_max", "int32", "int", DataValueType::integer},
+            {"scalar_element", "int32", "int", DataValueType::integer},
+            {"scalar_editor", "int32", "int", DataValueType::integer}});
+    auto& page = input.results[0].pages[0];
+    page.integers[8] = 0;
+    page.strings.insert(page.strings.end(), {
+        "title", "object_tag", "object_comment",
+        "", "", "",
+        "", "", "",
+    });
+    page.integers.insert(page.integers.end(), {
+        0, 0, 0,
+        0, 0, 0,
+        0, 0, 0,
+        -1, -1, -1,
+        0, 0, int32_t(ObjectDetailsEditorKind::multiline_string),
+    });
+    ObjectDetailsSnapshot result;
+    ASSERT_TRUE(build_workbench_text_details(bindings, manifest, request, input, {&result, 1}, error)) << error;
+    EXPECT_EQ(result.rows.size(), 3u);
+    EXPECT_EQ(result.rows[2].editor, ObjectDetailsEditorKind::plain_string);
+    EXPECT_EQ(result.text_view(result.rows[2].authored_assignment), "object_tag");
+    EXPECT_TRUE(result.comment.present);
+    EXPECT_TRUE(result.comment.editable);
+    EXPECT_EQ(result.text_view(result.comment.authored_assignment), "object_comment");
+    EXPECT_EQ(result.text_view(result.comment.value), "Description value");
 }
