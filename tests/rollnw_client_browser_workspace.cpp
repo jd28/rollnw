@@ -3130,7 +3130,7 @@ TEST_F(ClientObjectWorkbench, ServerPlacedRowsPreserveScrollFocusAndCaptureExter
         view.placed_objects_resource = path;
         view.placed_objects.clear();
         for (uint32_t i = 0; i < 40; ++i) {
-            view.placed_objects.push_back({nw::ObjectHandle{nw::ObjectID{500 + i}, nw::ObjectType::creature, 1}, "Loading name..."});
+            view.placed_objects.push_back({nw::ObjectHandle{nw::ObjectID{500 + i}, nw::ObjectType::creature, 1}, ""});
         }
         std::string markup;
         append_workspace_object_workbench_markup(markup, workspace, backend, view, AreaWorkspaceSurface::objects, nw::ObjectHandle{});
@@ -3158,7 +3158,7 @@ TEST_F(ClientObjectWorkbench, ServerPlacedRowsPreserveScrollFocusAndCaptureExter
             member.name = "Server <&> name";
         }
         sync_placed_area_object_names(document, std::span{view.placed_objects}.first(16));
-        EXPECT_EQ(list->GetChild(20)->GetChild(0)->GetInnerRML(), "Loading name...");
+        EXPECT_TRUE(list->GetChild(20)->GetChild(0)->GetInnerRML().empty());
         sync_placed_area_object_names(document, std::span{view.placed_objects}.subspan(16), 16);
         context->Update();
         EXPECT_EQ(document->GetElementById("area_object_row_5"), row);
@@ -3186,7 +3186,7 @@ TEST_F(ClientObjectWorkbench, ServerPlacedRowsPreserveScrollFocusAndCaptureExter
         view.placed_objects_resource = "old.caf.json";
         markup.clear();
         append_workspace_object_workbench_markup(markup, workspace, backend, view, AreaWorkspaceSurface::objects, area->handle());
-        EXPECT_NE(markup.find("Loading placed objects..."), std::string::npos);
+        EXPECT_NE(markup.find("<div id=\"area_object_list\" class=\"area_object_list\"></div>"), std::string::npos);
         EXPECT_EQ(markup.find("This area has no placed objects."), std::string::npos);
         EXPECT_EQ(markup.find("Server"), std::string::npos);
         nw::kernel::objects().destroy(area->handle());
@@ -3740,7 +3740,7 @@ TEST_F(ClientObjectWorkbench, DetailsWindowsCacheAndRejectStaleActiveTabs)
     workspace.open_tab("second", "Second", WorkspaceTabKind::preview);
     EXPECT_FALSE(active_object_details_matches_tab(view, workspace));
     EXPECT_TRUE(sync_object_details_window(document, view, workspace, true));
-    EXPECT_NE(list->GetInnerRML().find("Waiting for the live preview object."), std::string::npos);
+    EXPECT_TRUE(list->GetInnerRML().empty());
     clear_object_workbench_snapshots(view);
     EXPECT_TRUE(view.object_details.rows.empty());
     EXPECT_EQ(view.details_list.total_rows(), 0);
@@ -4882,7 +4882,7 @@ TEST_F(ClientObjectWorkbench, VariableWindowsPreserveUtf8RowsAndSkipInactiveSurf
     workspace.open_tab("second", "Second", WorkspaceTabKind::preview);
     EXPECT_FALSE(active_object_variables_match_tab(view, workspace));
     EXPECT_TRUE(sync_object_variable_window(document, view, workspace, true));
-    EXPECT_NE(list->GetInnerRML().find("Waiting for a live object."), std::string::npos);
+    EXPECT_TRUE(list->GetInnerRML().empty());
 }
 
 TEST_F(ClientObjectWorkbench, TypedVariableInspectionDisablesMutationsAndKeepsValuesVisible)

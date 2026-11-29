@@ -181,6 +181,17 @@ ClientInputForwardResult forward_client_input(ClientInputDispatchState& dispatch
         const float density = SDL_GetWindowPixelDensity(window);
         if (!std::isfinite(density) || density <= 0
             || !coordinate(event.motion.x * density) || !coordinate(event.motion.y * density)) { return {}; }
+    } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && window) {
+        // RmlSDL::InputEventHandler calls ProcessMouseButtonDown using the last
+        // ProcessMouseMove position, which can be stale after DOM replacement or
+        // on a focus-click without prior motion. Sync hover before pressing so
+        // :active is set on the first click.
+        const float density = SDL_GetWindowPixelDensity(window);
+        if (std::isfinite(density) && density > 0
+            && coordinate(event.button.x * density) && coordinate(event.button.y * density)) {
+            context->ProcessMouseMove(static_cast<int>(event.button.x * density),
+                static_cast<int>(event.button.y * density), RmlSDL::GetKeyModifierState());
+        }
     }
     dispatch.forwarded_recipient = recipient;
     dispatch.forwarding_phase = phase;

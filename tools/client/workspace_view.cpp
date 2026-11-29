@@ -281,7 +281,9 @@ void append_workspace_object_workbench_markup(std::string& content_markup,
     if (tab && tab->kind == WorkspaceTabKind::area && surface == AreaWorkspaceSurface::objects
         && !active_object_matches_tab(workbench, workspace)) {
         if (workspace.read_only) {
-            const bool available = !workbench.placed_objects_resource.empty() && workbench.placed_objects_resource == tab->detail;
+            const bool available = !workbench.placed_objects_resource.empty()
+                && workbench.placed_objects_resource == tab->detail
+                && !workbench.placed_objects_titles_pending;
             append_placed_area_object_list_markup(content_markup,
                 available ? std::span{workbench.placed_objects} : std::span<const PlacedAreaObjectRow>{}, available);
             return;

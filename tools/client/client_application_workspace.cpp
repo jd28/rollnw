@@ -285,11 +285,11 @@ void append_workspace_home_markup(std::string& content_markup, ClientApplication
         state.backend, state.loading, ROLLNW_TOOL_NAME " " ROLLNW_TOOL_VERSION, title);
     if (module_open) {
         if (state.backend.server_workspace() && !state.workbench.object_details.external) {
-            content_markup += "<div class=\"property_tree_empty\">";
-            content_markup += Rml::StringUtilities::EncodeRml(state.browser_home.diagnostic.empty()
-                    ? "Loading module properties..."
-                    : state.browser_home.diagnostic);
-            content_markup += "</div>";
+            if (!state.browser_home.diagnostic.empty()) {
+                content_markup += "<div class=\"property_tree_empty error\">";
+                content_markup += Rml::StringUtilities::EncodeRml(state.browser_home.diagnostic);
+                content_markup += "</div>";
+            }
         } else {
             nw::toolset::append_workspace_object_workbench_markup(content_markup, state.workspace,
                 state.backend, state.workbench, state.area_workspace_surface, state.smalls.active_area());
@@ -348,21 +348,6 @@ void refresh_workspace_content_impl(Rml::ElementDocument* doc, ClientApplication
             state.dialog_view, state.smalls.active_area());
     }
 
-    if (state.backend.read_only()) {
-        state.rendered_authoring_notice = "Server workspace — edit enabled fields; other controls are read-only";
-#ifdef ROLLNW_WITH_SERVER
-        if (const auto* authoring = state.backend.server_authoring()) { state.rendered_authoring_notice = browser_authoring_notice(*authoring); }
-#endif
-        std::string notices = "<div id=\"workspace_authoring_notice\" class=\"workspace_read_only\">"
-            + Rml::StringUtilities::EncodeRml(state.rendered_authoring_notice) + "</div>";
-        const auto* tab = state.workspace.active_tab();
-        if (tab && tab->kind == WorkspaceTabKind::area && !state.browser_diagnostic.empty()) {
-            const auto message = state.browser_diagnostic.substr(0, state.browser_diagnostic.find('\n'));
-            notices.insert(0, "<div class=\"workspace_read_only\">" + Rml::StringUtilities::EncodeRml(message) + "</div>");
-        }
-        content_markup.insert(0, "<div class=\"workspace_notice_layout\">" + notices + "<div class=\"workspace_notice_content\">");
-        content_markup += "</div></div>";
-    }
     if (auto* content = doc->GetElementById("workspace_content")) {
         content->SetInnerRML(content_markup);
     }
@@ -377,6 +362,7 @@ void refresh_workspace_content_impl(Rml::ElementDocument* doc, ClientApplication
         }
     }
     sync_object_details_window(doc, state, true);
+    sync_area_tile_palette_window(doc, state, true);
     nw::toolset::sync_managed_lists(
         doc, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
     sync_creature_inventory_window(doc, state, true);

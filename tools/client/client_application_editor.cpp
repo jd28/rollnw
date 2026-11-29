@@ -169,8 +169,7 @@ bool sync_area_tile_palette_window(Rml::ElementDocument* doc, ClientApplicationS
         if (state.area_workspace_surface == AreaWorkspaceSurface::tiles && doc) {
             nw::toolset::sync_area_tile_selection_info(doc, state.area_tile_editor, AreaTileGridSource{});
             if (auto* rows = doc->GetElementById("area_tile_palette_rows")) {
-                const Rml::String text = "<div class=\"property_tree_empty\">Waiting for area tiles</div>";
-                if (rows->GetInnerRML() != text) { rows->SetInnerRML(text); }
+                if (!rows->GetInnerRML().empty()) { rows->SetInnerRML(""); }
             }
             state.area_tile_editor.rendered = false;
         }
@@ -935,6 +934,8 @@ void cancel_area_tile_stroke(ClientRenderer& renderer, ClientApplicationState& s
             (void)SDL_CaptureMouse(false);
         }
         state.area_tile_editor.preview_rows.clear();
+        state.area_tile_editor.cursor_target_index = UINT32_MAX;
+        state.area_tile_editor.cursor_crosser_edge.reset();
         state.area_tile_editor.cursor_update_pending = false;
         (void)renderer.update_viewer_area_tile_preview(AreaTileGridSource{}, {}, false, false);
         if (auto* viewer = renderer.browser_viewer_session()) { viewer->clear_transient_debug_geometry(); }
@@ -1029,10 +1030,121 @@ bool update_area_tile_cursor(ClientRenderer& renderer, ClientApplicationState& s
         try {
             auto& editor = state.area_tile_editor;
             auto& stroke = editor.stroke;
-            if (!stroke.active) { return false; }
             auto* viewer = renderer.browser_viewer_session();
             auto* views = state.backend.server_views();
             const auto grid = received_area_tile_grid(state);
+            if (!stroke.active) {
+                if (state.browser_tile_preview || editor.selection.active()) { return true; }
+                if (!viewer || !grid || !grid->tileset) { return false; }
+                const auto& rect = viewport.rect;
+                const auto ray = viewer->viewport_ray(point.x, point.y, {rect.x, rect.y, rect.width, rect.height});
+                const auto pick = ray ? pick_area_tile_cell(*grid, {ray->origin, ray->direction}) : AreaTileCellPick{};
+                const auto clear_hover = [&]() {
+                    editor.cursor_target_index = UINT32_MAX;
+                    editor.cursor_crosser_edge.reset();
+                    editor.preview_rows.clear();
+                    (void)renderer.update_viewer_area_tile_preview(AreaTileGridSource{}, {}, false, false);
+                };
+                if (pick.status != AreaTileCellPickStatus::hit) {
+                    clear_hover();
+                    return true;
+                }
+                const auto modifier = area_tile_pointer_modifier(SDL_GetModState());
+                if (modifier == AreaTilePointerModifier::select) {
+                    if (editor.cursor_target_index == pick.tile_index && !editor.preview_rows.empty()) { return true; }
+                    AreaTileSelection hovered;
+                    const auto built = build_area_tile_selection(*grid, pick.tile_index, hovered);
+                    if (!built.ok()) {
+                        editor.feedback = built.diagnostic;
+                        clear_hover();
+                        return true;
+                    }
+                    editor.preview_rows.clear();
+                    editor.preview_rows.reserve(hovered.tile_indices.size());
+                    for (const auto index : hovered.tile_indices) {
+                        const auto& tile = grid->tiles[index];
+                        editor.preview_rows.push_back({index, tile.id, tile.height, tile.orientation});
+                    }
+                    (void)renderer.update_viewer_area_tile_preview(*grid, editor.preview_rows, true, false, hovered.source_tile_index);
+                    editor.cursor_target_index = pick.tile_index;
+                    editor.cursor_crosser_edge.reset();
+                    return true;
+                }
+                const auto brush = selected_area_tile_brush(editor, AreaTilePointerButton::primary);
+                if (!brush) {
+                    clear_hover();
+                    return true;
+                }
+                if (area_tile_height_brush(*brush)) {
+                    const uint32_t corner = pick_area_tile_corner(*grid, pick);
+                    if (corner == UINT32_MAX) {
+                        editor.feedback = "Terrain height target is unavailable";
+                        clear_hover();
+                        return true;
+                    }
+                    if (editor.cursor_target_index == corner && !editor.preview_rows.empty()) { return true; }
+                    editor.cursor_target_index = corner;
+                    editor.cursor_crosser_edge.reset();
+                    const auto cells = resolve_area_tile_corner_cell(grid->width, grid->height, corner);
+                    const std::array corners{corner};
+                    AreaTileEditBatch edits;
+                    const auto built = build_area_tile_height_brush_edits(*grid, corners,
+                        brush->kind == AreaTileBrushKind::raise ? 1 : -1, editor.next_random_seed, edits);
+                    editor.feedback = built.ok() ? std::string{} : built.diagnostic;
+                    editor.preview_rows.clear();
+                    if (built.ok()) {
+                        for (const auto& row : edits.rows) {
+                            editor.preview_rows.push_back({row.tile_index, row.after.id, row.after.height, row.after.orientation});
+                        }
+                    } else {
+                        for (uint8_t i = 0; i < cells.count; ++i) {
+                            editor.preview_rows.push_back({.tile_index = cells.tile_indices[i]});
+                        }
+                    }
+                    (void)renderer.update_viewer_area_tile_preview(*grid, editor.preview_rows, built.ok(), false);
+                    return true;
+                }
+                const bool crosser = brush->kind == AreaTileBrushKind::crosser;
+                const AreaTileCrosserTarget target = crosser
+                    ? pick_area_tile_crosser_target(*grid, pick)
+                    : AreaTileCrosserTarget{.tile_index = pick.tile_index};
+                if (crosser && (target.tile_index == UINT32_MAX || target.edge.axis == AreaTileEdgeAxis::invalid)) {
+                    editor.feedback = "Crosser edge target is unavailable";
+                    clear_hover();
+                    return true;
+                }
+                if (editor.cursor_target_index == target.tile_index
+                    && (!crosser || editor.cursor_crosser_edge == target.edge)
+                    && !editor.preview_rows.empty()) { return true; }
+                editor.cursor_target_index = target.tile_index;
+                editor.cursor_crosser_edge = crosser ? std::optional{target.edge} : std::nullopt;
+                const std::array cells{target.tile_index};
+                const std::span<const AreaTileCrosserEdge> edges = editor.cursor_crosser_edge
+                    ? std::span<const AreaTileCrosserEdge>{&*editor.cursor_crosser_edge, 1}
+                    : std::span<const AreaTileCrosserEdge>{};
+                AreaTileEditBatch edits;
+                const auto built = brush->kind == AreaTileBrushKind::void_tile
+                    ? build_area_tile_void_edits(*grid, cells, edits)
+                    : build_area_tile_brush_edits(*grid, cells, *brush, editor.next_random_seed, edits, edges);
+                editor.feedback = built.ok() ? std::string{} : built.diagnostic;
+                editor.preview_rows.clear();
+                if (built.ok()) {
+                    for (const auto& row : edits.rows) {
+                        editor.preview_rows.push_back({row.tile_index, row.after.id, row.after.height, row.after.orientation});
+                    }
+                    if (editor.preview_rows.empty()) {
+                        const auto& tile = grid->tiles[target.tile_index];
+                        editor.preview_rows.push_back({target.tile_index, tile.id, tile.height, tile.orientation});
+                    }
+                } else {
+                    editor.preview_rows.push_back({.tile_index = target.tile_index});
+                }
+                const bool replace_tiles = built.ok()
+                    && (brush->kind == AreaTileBrushKind::group || brush->kind == AreaTileBrushKind::void_tile);
+                (void)renderer.update_viewer_area_tile_preview(*grid, editor.preview_rows, built.ok(), replace_tiles,
+                    target.tile_index, edges);
+                return true;
+            }
             if (!viewer || !views || !grid || !state.browser_tile_selection
                 || !browser_area_selection_current(state.backend.server_session(), *views, *viewer,
                     state.browser_area, state.browser_area_path, *state.browser_tile_selection)
@@ -1078,10 +1190,22 @@ bool update_area_tile_cursor(ClientRenderer& renderer, ClientApplicationState& s
             const auto built = fit_received_tile_stroke(*grid, editor, edits);
             editor.feedback = built.diagnostic;
             editor.preview_rows.clear();
-            for (const auto& row : edits.rows) {
-                editor.preview_rows.push_back({row.tile_index, row.after.id, row.after.height, row.after.orientation});
+            if (built.ok()) {
+                for (const auto& row : edits.rows) {
+                    editor.preview_rows.push_back({row.tile_index, row.after.id, row.after.height, row.after.orientation});
+                }
+            } else {
+                std::vector<uint32_t> blocked = stroke.tile_indices;
+                std::ranges::sort(blocked);
+                blocked.erase(std::unique(blocked.begin(), blocked.end()), blocked.end());
+                for (const auto index : blocked) {
+                    editor.preview_rows.push_back({.tile_index = index});
+                }
             }
-            if (!renderer.update_viewer_area_tile_preview(*grid, editor.preview_rows, built.ok(), true) && built.ok()) {
+            const std::optional<uint32_t> anchor = !height && !stroke.tile_indices.empty()
+                ? std::optional<uint32_t>{stroke.tile_indices.back()}
+                : std::nullopt;
+            if (!renderer.update_viewer_area_tile_preview(*grid, editor.preview_rows, built.ok(), built.ok(), anchor, stroke.crosser_edges) && built.ok()) {
                 editor.feedback = "Tile model preview is unavailable";
             }
             return true;
@@ -1107,7 +1231,10 @@ void flush_area_tile_cursor_update(ClientRenderer& renderer,
     int frame_height)
 {
     auto& editor = state.area_tile_editor;
-    if (!area_tile_editor_action_allowed(state) && !(state.backend.server_workspace() && editor.stroke.active)) {
+    const bool server_tiles = state.backend.server_workspace()
+        && state.area_workspace_surface == AreaWorkspaceSurface::tiles
+        && !state.browser_tile_preview;
+    if (!area_tile_editor_action_allowed(state) && !server_tiles) {
         return;
     }
     if (state.backend.server_workspace() && !editor.cursor_update_pending) { return; }
@@ -1125,6 +1252,15 @@ void flush_area_tile_cursor_update(ClientRenderer& renderer,
         && point_within_viewport(viewport->rect, point)
         && !viewport_mouse_hit_blocked(doc, top_hit, point, state)) {
         (void)update_area_tile_cursor(renderer, state, point, *viewport);
+        return;
+    }
+    if (state.backend.server_workspace()) {
+        if (!editor.stroke.active && !state.browser_tile_preview && !editor.selection.active()) {
+            editor.cursor_target_index = UINT32_MAX;
+            editor.cursor_crosser_edge.reset();
+            editor.preview_rows.clear();
+            (void)renderer.update_viewer_area_tile_preview(AreaTileGridSource{}, {}, false, false);
+        }
         return;
     }
     nw::toolset::clear_area_tile_cursor_target(renderer, editor, active_workspace_area(state), modifier);

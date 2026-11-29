@@ -47,11 +47,9 @@
           <div class="property_tree_header item_data_header">
             <span class="property_tree_header_name">Field</span>
             <span class="property_tree_header_value">Value</span>
-            <span id="property_tree_count" class="property_tree_count">0</span>
+            <span id="property_tree_count" class="property_tree_count"></span>
           </div>
-          <div id="property_tree_rows" class="property_tree_rows">
-            <div class="property_tree_empty">Select an item to inspect.</div>
-          </div>
+          <div id="property_tree_rows" class="property_tree_rows"></div>
         </div>
 
         <template src="object-locstring-editor"></template>
@@ -64,11 +62,9 @@
             <span class="object_variable_header_name">Name</span>
             <span class="object_variable_header_type">Type</span>
             <span class="object_variable_header_value">Value</span>
-            <span id="object_variable_count" class="property_tree_count">0</span>
+            <span id="object_variable_count" class="property_tree_count"></span>
           </div>
-          <div id="object_variable_rows" class="object_variable_rows">
-            <div class="property_tree_empty">Waiting for a live Item.</div>
-          </div>
+          <div id="object_variable_rows" class="object_variable_rows"></div>
         </div>
 
         <div id="item_surface_appearance" class="item_workbench_surface"

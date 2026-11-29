@@ -235,7 +235,9 @@ void render_client_layout(ClientApplicationSurfaces& surfaces, ClientRenderer& r
         update_layout();
     }
     bool panel_layout_dirty = false;
+    panel_layout_dirty |= sync_home_area_window(doc, state, false);
     panel_layout_dirty |= sync_object_details_window(doc, state, false);
+    panel_layout_dirty |= sync_area_tile_palette_window(doc, state, false);
     panel_layout_dirty |= nw::toolset::sync_dialog_view(doc, state.dialog_view, false);
     panel_layout_dirty |= sync_creature_feat_window(doc, state, false);
     panel_layout_dirty |= sync_creature_spell_window(doc, state, false);

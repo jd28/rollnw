@@ -57,18 +57,22 @@ bool can_equip_item_policy(ObjectHandle item, EquipIndex slot)
     return result.ok() && result.value.type_id == rt.bool_type() && result.value.data.bval;
 }
 
-void publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect> placements)
+bool publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect> placements, std::string& error)
 {
     auto& rt = kernel::runtime();
-    if (!rt.get_module("nwn1.item")) { return; }
-    const auto type = rt.type_id("core.item.EquipmentChange");
-    if (type == smalls::invalid_type_id) { return; }
+    if (!rt.get_module("nwn1.item")) { return true; }
     std::vector<ObjectHandle> creatures;
     for (const auto& row : placements) {
         if ((row.expected.equipped() || row.desired.equipped())
             && std::ranges::find(creatures, row.target.owner) == creatures.end()) {
             creatures.push_back(row.target.owner);
         }
+    }
+    if (creatures.empty()) { return true; }
+    const auto type = rt.type_id("core.item.EquipmentChange");
+    if (type == smalls::invalid_type_id) {
+        error = "Equipment policy publication missing core.item.EquipmentChange type";
+        return false;
     }
     for (const auto creature : creatures) {
         std::array<EquipmentChange, 18> slot_changes{};
@@ -97,7 +101,10 @@ void publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect>
         if (changes.empty()) { continue; }
         const auto array_ptr = rt.create_array_typed(type, changes.size());
         auto* array = rt.get_array_typed(array_ptr);
-        if (!array) { continue; }
+        if (!array) {
+            error = "Equipment policy publication failed to allocate EquipmentChange array";
+            return false;
+        }
         const auto array_val = smalls::Value::make_heap(array_ptr, rt.heap_.get_header(array_ptr)->type_id);
         smalls::Runtime::ScopedRoots roots{rt, 1};
         roots.add(array_val);
@@ -110,8 +117,17 @@ void publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect>
         args.push_back(actor);
         args.push_back(array_val);
         args.push_back(smalls::Value::make_bool(true));
-        (void)rt.execute_script("nwn1.item", "publish_equipment_changes", args);
+        const auto result = rt.execute_script("nwn1.item", "publish_equipment_changes", args);
+        if (!result.ok()) {
+            error = "Equipment policy publication script failed";
+            if (!result.error_message.empty()) {
+                error += ": ";
+                error += result.error_message;
+            }
+            return false;
+        }
     }
+    return true;
 }
 
 std::vector<ObjectHandle> changed_owners(const ObjectAssignmentEffects& effects)
@@ -1595,7 +1611,9 @@ bool WorkspaceAuthoring::State::accept_container_memberships(WorkspaceAuthoring&
             eq_effects.push_back({{m.area, m.object}, 0, 0,
                 restoring ? grid_pos : slot_pos, restoring ? slot_pos : grid_pos});
         }
-        publish_equipment_policy_effects(eq_effects);
+        if (!publish_equipment_policy_effects(eq_effects, error)) {
+            return fail_after_acceptance(error, "Container equipment policy publication failed after durable acceptance");
+        }
     }
     for (size_t i = 0; i < changed.size(); ++i) {
         authority().roots[changed[i]].bindings.objects.swap(next_bindings[i].objects);
@@ -2002,8 +2020,8 @@ bool WorkspaceAuthoring::State::accept(WorkspaceAuthoring& host, const Workspace
             std::move(native), output.history)) {
         return fail_after_acceptance(error, "Workspace native/history publication failed after durable acceptance");
     }
-    if (!committed_placements.empty()) {
-        publish_equipment_policy_effects(committed_placements);
+    if (!committed_placements.empty() && !publish_equipment_policy_effects(committed_placements, error)) {
+        return fail_after_acceptance(error, "Workspace equipment policy publication failed after durable acceptance");
     }
     if (membership_retained.ready()
         && !publish_workspace_membership_retentions(membership_retention, std::move(membership_retained), error)) {

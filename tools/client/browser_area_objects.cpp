@@ -58,6 +58,7 @@ bool cancel_browser_area_objects(const BrowserSession& session, BrowserViews& vi
     if (owns(widget, output)) {
         widget.placed_objects.clear();
         widget.placed_objects_resource.clear();
+        widget.placed_objects_titles_pending = false;
     }
     try {
         require_with_context(output.phase != Phase::reset_required, "Placed-object list requires reconnection");
@@ -88,11 +89,35 @@ bool advance_browser_area_objects(BrowserSession& session, BrowserViews& views,
         const auto* rules = browser_rule_catalogues(views, metadata.requests[1]);
         const bool available = tab && tab->kind == WorkspaceTabKind::area && workspace.read_only
             && metadata.phase == BrowserMetadataPhase::ready && manifest && rules;
-        const bool current = available && owns(widget, output) && output.language == widget.toolset_language
+        const bool metadata_current = available && owns(widget, output) && output.language == widget.toolset_language
             && output.resource == tab->detail && output.manifest_request == metadata.requests[0]
             && output.manifest_generation == manifest->generation && output.rules_request == metadata.requests[1]
-            && output.rules_generation == rules->manifest().generation
+            && output.rules_generation == rules->manifest().generation;
+        bool current = metadata_current
             && browser_area_selection_current(session, views, viewer, presentation, tab->detail, output.area);
+        if (output.phase == Phase::ready && !output.request && metadata_current && !current) {
+            if (const auto selected = capture_browser_area_selection(session, views, viewer, presentation, tab->detail, presentation.area);
+                selected && selected->area_request == output.area.area_request
+                && selected->context.world == output.area.context.world
+                && selected->catalog_generation == output.area.catalog_generation
+                && selected->service_generation == output.area.service_generation
+                && selected->scene_generation == output.area.scene_generation
+                && selected->session_directory == output.area.session_directory
+                && selected->resource == output.area.resource
+                && selected->object == output.area.object) {
+                const auto parent = std::ranges::find(views.rows, selected->area_request, &BrowserView::request);
+                if (parent != views.rows.end()) {
+                    if (const auto* snapshot = std::get_if<AreaViewSnapshot>(&parent->snapshot);
+                        snapshot && snapshot->view.objects.size() == widget.placed_objects.size()
+                        && std::equal(snapshot->view.objects.begin(), snapshot->view.objects.end(),
+                            widget.placed_objects.begin(),
+                            [](const ViewObject& a, const PlacedAreaObjectRow& b) { return a.object == b.object; })) {
+                        output.area = *selected;
+                        current = true;
+                    }
+                }
+            }
+        }
         if (output.phase != Phase::idle && !current) {
             if (!cancel_browser_area_objects(session, views, widget, now, output, error)) { return true; }
         }
@@ -120,10 +145,11 @@ bool advance_browser_area_objects(BrowserSession& session, BrowserViews& views,
             std::vector<PlacedAreaObjectRow> rows;
             rows.reserve(snapshot.view.objects.size());
             for (const auto& object : snapshot.view.objects) {
-                rows.push_back({object.object, "Loading name..."});
+                rows.push_back({object.object, ""});
             }
             widget.placed_objects = std::move(rows);
             widget.placed_objects_resource = output.resource;
+            widget.placed_objects_titles_pending = !widget.placed_objects.empty();
             output.publication = ++widget.placed_objects_publication;
             output.phase = widget.placed_objects.empty() ? Phase::ready : Phase::loading;
         }
@@ -179,6 +205,7 @@ bool advance_browser_area_objects(BrowserSession& session, BrowserViews& views,
                     }
                     output.completed += titles.size();
                     output.progress_ms = now;
+                    widget.placed_objects_titles_pending = false;
                     if (output.completed == widget.placed_objects.size()) { output.phase = Phase::ready; }
                 }
             }
@@ -194,6 +221,7 @@ bool advance_browser_area_objects(BrowserSession& session, BrowserViews& views,
         if (!error.empty()) { output.diagnostic += "\n" + error; }
         if (output.phase != Phase::reset_required) { output.phase = output.publication ? Phase::failed : Phase::reset_required; }
         if (owns(widget, output) && output.completed <= widget.placed_objects.size()) {
+            widget.placed_objects_titles_pending = false;
             for (auto& row : std::span{widget.placed_objects}.subspan(output.completed)) {
                 row.name = placed_area_object_type_label(row.object.type);
             }

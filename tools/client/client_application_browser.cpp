@@ -282,6 +282,13 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
         }
         refresh = true;
     }
+    const auto before_object = state.workbench.object_details.object;
+    const bool before_ready = state.workbench.object_details.external
+        && state.workbench.object_details.status == ObjectDetailsStatus::ready;
+    const auto before_surface = state.workbench.object_workbench_surface;
+    const std::string before_title = state.workbench.object_title;
+    bool workbench_refresh = false;
+    bool tile_palette_dirty = false;
     if (viewer && !standalone && views->outgoing.empty()) {
         const auto root = std::ranges::find(views->rows, state.browser_area.area_request, &BrowserView::request);
         const auto index = static_cast<size_t>(root - views->rows.begin());
@@ -289,6 +296,7 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
             if (state.area_object_placement.active()) { cancel_area_object_placement(renderer, state); }
             const auto* tile_delta = std::get_if<server::AreaTileDelta>(&views->area_updates[index].snapshot);
             const auto* membership_delta = std::get_if<server::AreaMembershipDelta>(&views->area_updates[index].snapshot);
+            bool update_ready = true;
             if (membership_delta) {
                 if (!advance_browser_membership_assets(session, *views, *viewer, state.browser_area, now,
                         state.browser_membership_assets, error)) {
@@ -297,7 +305,7 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
                         fail_browser_session(session, error);
                         return true;
                     }
-                    return refresh;
+                    update_ready = false;
                 }
             } else {
                 state.browser_membership_assets = {};
@@ -318,66 +326,76 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
                     fail_browser_session(session, state.browser_tile_assets->diagnostic);
                     return true;
                 }
-                if (phase != NwnTileAssetPhase::ready) { return refresh; }
+                if (phase != NwnTileAssetPhase::ready) { update_ready = false; }
             } else {
                 state.browser_tile_assets.reset();
             }
-            auto retained = capture_browser_area_selection(session, *views, *viewer, state.browser_area,
-                state.browser_area_path, browser_selected_object(*viewer, state.browser_area));
-            auto retained_text = selected_object_workbench_assignment(state.workbench);
-            auto retained_workbench = capture_browser_workbench_restore(state.browser_workbench, state.workbench, state.workspace,
-                state.browser_workbench_restore ? &*state.browser_workbench_restore : nullptr);
-            // Roll back the preview before the authoritative transform; doing
-            // this after installation would restore the obsolete local pose.
-            if (state.browser_drag_selection) { cancel_area_object_drag(renderer, state); }
-            if (auto* authoring = state.backend.server_authoring()) { authoring->spatial_edit.reset(); }
-            bool installed_update = false;
-            if (membership_delta) {
-                auto& prepared = state.browser_membership_assets;
-                std::optional<BrowserMembershipTilePreparation> tiles;
-                if (!membership_delta->tiles.empty()) {
+            if (update_ready) {
+                auto retained = capture_browser_area_selection(session, *views, *viewer, state.browser_area,
+                    state.browser_area_path, browser_selected_object(*viewer, state.browser_area));
+                auto retained_text = selected_object_workbench_assignment(state.workbench);
+                auto retained_workbench = capture_browser_workbench_restore(state.browser_workbench, state.workbench, state.workspace,
+                    state.browser_workbench_restore ? &*state.browser_workbench_restore : nullptr);
+                // Roll back the preview before the authoritative transform; doing
+                // this after installation would restore the obsolete local pose.
+                if (state.browser_drag_selection) { cancel_area_object_drag(renderer, state); }
+                if (auto* authoring = state.backend.server_authoring()) { authoring->spatial_edit.reset(); }
+                bool installed_update = false;
+                if (membership_delta) {
+                    auto& prepared = state.browser_membership_assets;
+                    std::optional<BrowserMembershipTilePreparation> tiles;
+                    if (!membership_delta->tiles.empty()) {
+                        const auto grid = received_area_tile_grid(state);
+                        if (!grid || !grid->tileset || !prepared.tiles) {
+                            fail_browser_session(session, "Combined update tile preparation is unavailable");
+                            return true;
+                        }
+                        if (state.area_tile_editor.stroke.active || state.browser_tile_preview || !state.area_tile_editor.preview_rows.empty()) {
+                            cancel_area_tile_stroke(renderer, state);
+                        }
+                        tiles.emplace(*prepared.tiles, *grid->tileset);
+                    }
+                    installed_update = install_browser_area_membership_presentation(session, *views, prepared.key,
+                        prepared.resource_generation, prepared.publication, prepared.scenes, *viewer, state.browser_area, now, error, tiles);
+                    if (installed_update) { prepared = {}; }
+                } else if (tile_delta) {
                     const auto grid = received_area_tile_grid(state);
-                    if (!grid || !grid->tileset || !prepared.tiles) {
-                        fail_browser_session(session, "Combined update tile preparation is unavailable");
+                    if (!grid || !grid->tileset) {
+                        fail_browser_session(session, "Tile update tileset is unavailable");
                         return true;
                     }
-                    if (state.area_tile_editor.stroke.active || state.browser_tile_preview) { cancel_area_tile_stroke(renderer, state); }
-                    tiles.emplace(*prepared.tiles, *grid->tileset);
+                    if (state.area_tile_editor.stroke.active || state.browser_tile_preview || !state.area_tile_editor.preview_rows.empty()) {
+                        cancel_area_tile_stroke(renderer, state);
+                    }
+                    installed_update = install_browser_area_tile_presentation(session, *views, *state.browser_tile_assets,
+                        *grid->tileset, *viewer, state.browser_area, now, error);
+                    if (installed_update) { state.browser_tile_assets.reset(); }
+                } else {
+                    installed_update = install_browser_area_spatial_presentation(session, *views, *viewer, state.browser_area, now, error);
                 }
-                installed_update = install_browser_area_membership_presentation(session, *views, prepared.key,
-                    prepared.resource_generation, prepared.publication, prepared.scenes, *viewer, state.browser_area, now, error, tiles);
-                if (installed_update) { prepared = {}; }
-            } else if (tile_delta) {
-                const auto grid = received_area_tile_grid(state);
-                if (!grid || !grid->tileset) {
-                    fail_browser_session(session, "Tile update tileset is unavailable");
-                    return true;
+                if (!installed_update) {
+                    if (!error.empty()) {
+                        fail_browser_session(session, error);
+                        return true;
+                    }
+                } else {
+                    // The new root context invalidates the old workbench. Release it
+                    // before restoration advances so old rows cannot consume intent.
+                    if (!cancel_browser_workbench(session, *views, *viewer, state.browser_area,
+                            state.workbench, state.workspace, state.smalls, ui_v1_host(), now,
+                            state.browser_workbench, error, renderer.item_viewer_session(), true)) {
+                        fail_browser_session(session, error);
+                        return true;
+                    }
+                    state.browser_area_refresh_selection = std::move(retained);
+                    state.browser_area_refresh_text = state.browser_area_refresh_selection ? std::move(retained_text) : std::nullopt;
+                    state.browser_workbench_restore = state.browser_area_refresh_selection ? std::move(retained_workbench) : std::nullopt;
+                    if (state.area_workspace_surface == AreaWorkspaceSurface::tiles) {
+                        tile_palette_dirty = true;
+                    } else if (state.browser_workbench.details.phase != BrowserDetailsPhase::suspended) {
+                        workbench_refresh = true;
+                    }
                 }
-                if (state.area_tile_editor.stroke.active || state.browser_tile_preview) { cancel_area_tile_stroke(renderer, state); }
-                installed_update = install_browser_area_tile_presentation(session, *views, *state.browser_tile_assets,
-                    *grid->tileset, *viewer, state.browser_area, now, error);
-                if (installed_update) { state.browser_tile_assets.reset(); }
-            } else {
-                installed_update = install_browser_area_spatial_presentation(session, *views, *viewer, state.browser_area, now, error);
-            }
-            if (!installed_update) {
-                if (!error.empty()) {
-                    fail_browser_session(session, error);
-                    return true;
-                }
-            } else {
-                // The new root context invalidates the old workbench. Release it
-                // before restoration advances so old rows cannot consume intent.
-                if (!cancel_browser_workbench(session, *views, *viewer, state.browser_area,
-                        state.workbench, state.workspace, state.smalls, ui_v1_host(), now,
-                        state.browser_workbench, error, renderer.item_viewer_session(), true)) {
-                    fail_browser_session(session, error);
-                    return true;
-                }
-                state.browser_area_refresh_selection = std::move(retained);
-                state.browser_area_refresh_text = state.browser_area_refresh_selection ? std::move(retained_text) : std::nullopt;
-                state.browser_workbench_restore = state.browser_area_refresh_selection ? std::move(retained_workbench) : std::nullopt;
-                refresh = true;
             }
         }
     }
@@ -481,29 +499,33 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
         }
         const bool list_visible = !standalone && state.area_workspace_surface == AreaWorkspaceSurface::objects
             && viewer->active_object().type == ObjectType::invalid;
-        if (list_visible && state.browser_workbench.target.area_request) {
+        const bool workbench_hidden = list_visible
+            || (!standalone && state.area_workspace_surface == AreaWorkspaceSurface::tiles);
+        if (workbench_hidden && state.browser_workbench.target.area_request) {
             (void)cancel_browser_workbench(session, *views, *viewer, state.browser_area,
                 state.workbench, state.workspace, state.smalls, ui_v1_host(), now, state.browser_workbench, error, renderer.item_viewer_session());
-            refresh = true;
+            if (state.area_workspace_surface != AreaWorkspaceSurface::tiles) { refresh = true; }
         }
         const auto publication = state.browser_area_objects.publication;
+        const bool titles_pending = state.workbench.placed_objects_titles_pending;
         if (!standalone) {
             sync_names = advance_browser_area_objects(session, *views, state.backend.server_metadata(), *viewer,
                 state.browser_area, state.workbench, state.workspace, state.browser_bindings.titles,
                 list_visible, now, state.browser_area_objects);
         }
-        refresh |= publication != state.browser_area_objects.publication;
+        refresh |= publication != state.browser_area_objects.publication
+            || titles_pending != state.workbench.placed_objects_titles_pending;
         const auto selected = standalone || state.area_workspace_surface == AreaWorkspaceSurface::properties
             ? state.browser_area.area
             : viewer->active_object();
-        if (!list_visible) {
+        if (!workbench_hidden) {
             auto* item_viewer = renderer.item_viewer_session();
             if (!item_viewer && state.workbench.object_details.external
                 && state.workbench.object_details.object.type == ObjectType::item) {
                 item_viewer = renderer.prepare_item_viewport();
             }
-            refresh |= advance_browser_workbench_restore(state.browser_workbench_restore, state.browser_workbench, state.workbench, state.workspace);
-            refresh |= advance_browser_workbench(session, *views, state.backend.server_metadata(), *viewer,
+            workbench_refresh |= advance_browser_workbench_restore(state.browser_workbench_restore, state.browser_workbench, state.workbench, state.workspace);
+            workbench_refresh |= advance_browser_workbench(session, *views, state.backend.server_metadata(), *viewer,
                 state.browser_area, state.workbench, state.workspace, state.smalls, ui_v1_host(),
                 state.browser_bindings, selected, now, state.browser_workbench, item_viewer,
                 state.browser_workbench_restore ? &*state.browser_workbench_restore : nullptr);
@@ -511,7 +533,7 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
                 && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
                 && state.workbench.object_details.external
                 && state.workbench.object_details.status == ObjectDetailsStatus::ready) {
-                refresh |= restore_object_workbench_assignment(state.workbench, *state.browser_area_refresh_text);
+                workbench_refresh |= restore_object_workbench_assignment(state.workbench, *state.browser_area_refresh_text);
                 state.browser_area_refresh_text.reset();
             }
         }
@@ -552,9 +574,42 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
     }
     if (refresh) {
         refresh_workspace_content(surfaces.doc, state);
+    } else if (workbench_refresh) {
+        const bool same_object_details = before_ready
+            && state.workbench.object_details.external
+            && state.workbench.object_details.status == ObjectDetailsStatus::ready
+            && state.workbench.object_details.object == before_object
+            && state.workbench.object_workbench_surface == before_surface
+            && state.workbench.object_title == before_title;
+        const bool details_or_variables = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::details
+            || state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables;
+        const bool details_reacquiring = same_object_details
+            && (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
+                || state.browser_workbench.details.phase == BrowserDetailsPhase::loading);
+        const bool variables_reacquiring = same_object_details
+            && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+            && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
+            && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading
+            && state.workbench.object_variables.object == before_object
+            && state.workbench.object_variables.status == ObjectVariableSnapshotStatus::ready;
+        const char* list_id = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+            ? "object_variable_rows"
+            : "property_tree_rows";
+        if (details_reacquiring || variables_reacquiring) {
+            // Keep existing DOM intact during short in-place re-acquisition;
+            // retired publication counters already reject stale control input.
+        } else if (same_object_details && details_or_variables
+            && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
+            && surfaces.doc && surfaces.doc->GetElementById(list_id)) {
+            sync_object_details_window(surfaces.doc, state, true);
+        } else {
+            refresh_workspace_content(surfaces.doc, state);
+        }
     } else if (sync_names && first_name < state.browser_area_objects.completed) {
         sync_placed_area_object_names(surfaces.doc,
             std::span{state.workbench.placed_objects}.subspan(first_name, state.browser_area_objects.completed - first_name), first_name);
+    } else if (tile_palette_dirty) {
+        sync_area_tile_palette_window(surfaces.doc, state, false);
     }
     if (auto* element = surfaces.doc->GetElementById("workspace_viewer_viewport")) {
         if (state.browser_area_loading.phase == BrowserAreaLoadingPhase::loading || state.browser_object_loading.phase == BrowserObjectLoadingPhase::loading) {

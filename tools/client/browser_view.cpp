@@ -651,6 +651,7 @@ bool sync_visible_home_area_maps(Rml::Element* list, const BrowserViewState& sta
     list->GetElementsByClassName(cards, "home_area_card");
     bool changed = false;
     for (auto* card : cards) {
+        if (card->IsPseudoClassSet("active")) { continue; }
         const auto key = client_row_key(card);
         if (!key || *key < 0 || static_cast<size_t>(*key) >= state.home_areas.size()) { continue; }
         const auto index = static_cast<size_t>(*key);

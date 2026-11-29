@@ -993,7 +993,8 @@ TEST_F(ClientBrowserAreaObjects, NamesAreDemandedOnlyWhileVisibleInOrderedBatche
     EXPECT_TRUE(widget.placed_objects.empty());
     EXPECT_TRUE(tick());
     ASSERT_EQ(widget.placed_objects.size(), 35u);
-    EXPECT_EQ(widget.placed_objects.front().name, "Loading name...");
+    EXPECT_TRUE(widget.placed_objects.front().name.empty());
+    EXPECT_TRUE(widget.placed_objects_titles_pending);
     auto selection = capture_browser_area_selection(session, views, viewport, presentation, workspace.active_tab()->detail, owner);
     ASSERT_TRUE(selection);
     ASSERT_TRUE(apply_browser_area_selection(*selection, session, views, viewport, presentation, "selected.caf.json", now, error)) << error;
@@ -1044,7 +1045,8 @@ TEST_F(ClientBrowserAreaObjects, HiddenListCancelsPendingNamesRetainsCompletedRo
         tick(false);
     }
     EXPECT_EQ(widget.placed_objects[0].name, "Remote <title>");
-    EXPECT_EQ(widget.placed_objects[16].name, "Loading name...");
+    EXPECT_TRUE(widget.placed_objects[16].name.empty());
+    EXPECT_FALSE(widget.placed_objects_titles_pending);
     finish_objects();
     EXPECT_EQ(objects.publication, publication);
     EXPECT_EQ(objects.completed, 18u);
@@ -1097,7 +1099,8 @@ TEST_F(ClientBrowserAreaObjects, LanguageAndSourceReplacementDiscardOldNamesAndR
     widget.toolset_language = LanguageID::french;
     tick();
     EXPECT_GT(objects.publication, publication);
-    EXPECT_EQ(widget.placed_objects.front().name, "Loading name...");
+    EXPECT_TRUE(widget.placed_objects.front().name.empty());
+    EXPECT_TRUE(widget.placed_objects_titles_pending);
     EXPECT_EQ(objects.selections.front().arguments[0], int32_t(LanguageID::french));
     pump();
     views.rows[0].phase = BrowserViewPhase::invalid;

@@ -265,11 +265,29 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationStat
             advance_object_workbench_authoring(state.workbench, state.workspace, *authoring, now);
         }
         const auto notice = browser_authoring_notice(*authoring);
-        if (doc && notice != state.rendered_authoring_notice) {
-            if (auto* element = doc->GetElementById("workspace_authoring_notice")) {
-                state.rendered_authoring_notice = notice;
-                element->SetInnerRML(Rml::StringUtilities::EncodeRml(state.rendered_authoring_notice));
+        if (notice != state.rendered_authoring_notice) {
+            state.rendered_authoring_notice = notice;
+            if (authoring->phase == BrowserAuthoringPhase::failed) {
+                append_output(state, "error", state.rendered_authoring_notice);
+            } else if (authoring->phase == BrowserAuthoringPhase::disconnected) {
+                append_output(state, "warn", state.rendered_authoring_notice);
             }
+        }
+    }
+    if (!force && state.backend.server_workspace() && state.workbench.object_details.external
+        && (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
+            || (state.browser_workbench.details.phase == BrowserDetailsPhase::loading
+                && state.workbench.object_details.status == ObjectDetailsStatus::ready)
+            || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+                && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
+                && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading))) {
+        if (auto* rows = doc ? doc->GetElementById(
+                    state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+                        ? "object_variable_rows"
+                        : "property_tree_rows")
+                             : nullptr;
+            rows && rows->GetNumChildren() > 0) {
+            return false;
         }
     }
 #endif

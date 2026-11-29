@@ -1588,7 +1588,8 @@ TEST(ClientRmlTemplates, PlacedObjectRowsGenerateEscapedTargetsAndRejectMalforme
     EXPECT_NE(markup.find("This area has no placed objects."), std::string::npos);
     markup.clear();
     append_placed_area_object_list_markup(markup, {}, false);
-    EXPECT_NE(markup.find("Loading placed objects..."), std::string::npos);
+    EXPECT_NE(markup.find("<div id=\"area_object_list\" class=\"area_object_list\"></div>"), std::string::npos);
+    EXPECT_EQ(markup.find("This area has no placed objects."), std::string::npos);
     document->Close();
     context->Update();
     Rml::RemoveContext("placed-object-targets");

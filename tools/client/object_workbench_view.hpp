@@ -238,6 +238,7 @@ struct ObjectWorkbenchViewState {
     std::vector<PlacedAreaObjectRow> placed_objects;
     std::string placed_objects_resource;
     uint64_t placed_objects_publication = 0; // Persists across clear; never wraps.
+    bool placed_objects_titles_pending = false;
     CreatureWorkbenchViewState creature_view;
     InventoryWorkbenchViewState inventory_view;
     ItemPreviewState item_preview;

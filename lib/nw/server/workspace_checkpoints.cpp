@@ -351,13 +351,19 @@ struct PreparedWorkspaceCheckpointUpdates::State {
     size_t events = 0;
     bool ready = false;
 
-    Json& field(Json& parent, std::string_view name, uint32_t document, uint32_t depth)
+    size_t field_index(Json& parent, std::string_view name, uint32_t document, uint32_t depth)
     {
         require_with_context(parent.is_object(), "Workspace checkpoint field parent is not an object");
         auto* map = &parent.get_ref<Json::object_t&>();
         const auto prior = std::ranges::find_if(fields, [&](const auto& row) { return row.parent == map && row.name == name; });
-        if (prior != fields.end()) { return prior->replacement; }
-        return append_field(parent, name, document, depth);
+        if (prior != fields.end()) { return static_cast<size_t>(prior - fields.begin()); }
+        (void)append_field(parent, name, document, depth);
+        return fields.size() - 1;
+    }
+
+    Json& field(Json& parent, std::string_view name, uint32_t document, uint32_t depth)
+    {
+        return fields[field_index(parent, name, document, depth)].replacement;
     }
 
     // Call only for disjoint targets already validated by their batch contract.
@@ -896,15 +902,19 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
                 const bool blueprint = document.graph.profile == SerializationProfile::blueprint;
                 auto& components = owner.value->at("components");
                 require_with_context(components.is_object(), "Equipment checkpoint owner has no components object");
-                auto& inv_field = state.field(components, "inventory", owner.document, owner.depth + 2);
-                if (inv_field.is_null()) { replace(inv_field, Json::array(), state.events); }
-                require_with_context(inv_field.is_array(), "Equipment checkpoint inventory source is not an array");
-                auto& eq_field = state.field(components, "equipment", owner.document, owner.depth + 2);
-                if (eq_field.is_null()) { replace(eq_field, Json::object(), state.events); }
-                require_with_context(eq_field.is_object(), "Equipment checkpoint equipment source is not an object");
+                const size_t inv_idx = state.field_index(components, "inventory", owner.document, owner.depth + 2);
+                if (state.fields[inv_idx].replacement.is_null()) {
+                    replace(state.fields[inv_idx].replacement, Json::array(), state.events);
+                }
+                require_with_context(state.fields[inv_idx].replacement.is_array(), "Equipment checkpoint inventory source is not an array");
+                const size_t eq_idx = state.field_index(components, "equipment", owner.document, owner.depth + 2);
+                if (state.fields[eq_idx].replacement.is_null()) {
+                    replace(state.fields[eq_idx].replacement, Json::object(), state.events);
+                }
+                require_with_context(state.fields[eq_idx].replacement.is_object(), "Equipment checkpoint equipment source is not an object");
 
-                Json next_inv = inv_field;
-                Json next_eq = eq_field;
+                Json next_inv = state.fields[inv_idx].replacement;
+                Json next_eq = state.fields[eq_idx].replacement;
                 std::vector<size_t> row_indices;
                 for (size_t i = 0; i < input.placements.size(); ++i) {
                     if (input.placements[i].owner == owner_idx) { row_indices.push_back(i); }
@@ -1002,8 +1012,8 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
                         }
                     }
                 }
-                replace(inv_field, std::move(next_inv), state.events);
-                replace(eq_field, std::move(next_eq), state.events);
+                replace(state.fields[inv_idx].replacement, std::move(next_inv), state.events);
+                replace(state.fields[eq_idx].replacement, std::move(next_eq), state.events);
                 if (!blueprint && std::ranges::find(structural_docs, owner.document) == structural_docs.end()) {
                     structural_docs.push_back(owner.document);
                 }

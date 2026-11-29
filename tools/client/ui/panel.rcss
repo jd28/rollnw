@@ -2372,6 +2372,9 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
 .property_tree_row .object_details_integer {
   pointer-events: auto;
 }
+.property_tree_row .object_details_plain_string {
+  pointer-events: auto;
+}
 .property_tree_row .action_line_edit_action {
   pointer-events: auto;
 }
@@ -2511,6 +2514,32 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
 }
 .object_details_integer:focus {
   border-color: #a78d62;
+}
+.object_details_plain_string {
+  display: block;
+  width: 100%;
+  min-width: 0dp;
+  height: 23dp;
+  margin: 3dp 0dp;
+  padding: 2dp 5dp;
+  border: 1dp #536371;
+  border-radius: 2dp;
+  background: #0f1419;
+  color: #e4e9ed;
+  font-family: RollnwMono;
+  font-size: 11dp;
+  line-height: 17dp;
+  box-sizing: border-box;
+  cursor: text;
+  overflow: hidden;
+}
+.object_details_plain_string:focus {
+  border-color: #a78d62;
+}
+.object_details_plain_string scrollbarvertical,
+.object_details_plain_string scrollbarhorizontal,
+.object_details_plain_string scrollbarcorner {
+  display: none;
 }
 .action_line_edit {
   display: flex;

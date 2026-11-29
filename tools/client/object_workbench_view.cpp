@@ -199,7 +199,7 @@ public:
                 && !(snapshot_.external && row.authored_schema && row.authored_member && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state))) {
                 markup += "<span title=\"Read only — this field cannot be edited\">" + escape_html(value) + "</span>";
             } else if (row.editor == ObjectDetailsEditorKind::plain_string && snapshot_.external) {
-                markup += "<textarea class=\"object_details_plain_string\" rows=\"1\" style=\"width:100%;height:24dp;\" data-row=\"";
+                markup += "<textarea class=\"object_details_plain_string\" rows=\"1\" data-row=\"";
                 markup += std::to_string(index);
                 markup += "\" data-publication=\"" + std::to_string(publication_);
                 markup += "\" title=\"Autosaves on leaving the field or Ctrl+Enter. Escape cancels.\">";
@@ -2161,7 +2161,7 @@ bool sync_object_variable_window(Rml::ElementDocument* doc, ObjectWorkbenchViewS
                 : std::string_view{state.object_variables.diagnostic});
         markup += "</div>";
     } else if (!active_object_variables_match_tab(state, workspace)) {
-        markup = "<div class=\"property_tree_empty\">Waiting for a live object.</div>";
+        markup.clear();
     } else if (state.object_variables.rows.empty()) {
         markup = "<div class=\"property_tree_empty\">No variables.</div>";
     } else {
@@ -2184,7 +2184,7 @@ bool sync_object_variable_window(Rml::ElementDocument* doc, ObjectWorkbenchViewS
     }
     list->SetScrollTop(static_cast<float>(scroll_top) * scale);
     if (auto* count = find_el(doc, "object_variable_count")) {
-        count->SetInnerRML(std::to_string(row_count));
+        count->SetInnerRML(active_object_variables_match_tab(state, workspace) ? std::to_string(row_count) : "");
     }
     state.rendered_object_variable_range = range;
     state.rendered_object_variable_row_count = row_count;
@@ -2355,7 +2355,7 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
                 : std::string_view{snapshot.diagnostic});
         markup += "</div>";
     } else if (!active_object_details_matches_tab(state, workspace)) {
-        markup = "<div class=\"property_tree_empty\">Waiting for the live preview object.</div>";
+        markup.clear();
     } else if (snapshot.rows.empty()) {
         markup = "<div class=\"property_tree_empty\">No Details available.</div>";
     } else {
@@ -2367,7 +2367,9 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
     list->SetInnerRML(markup);
     list->SetScrollTop(static_cast<float>(scroll_top) * scale);
     if (auto* count = find_el(doc, "property_tree_count")) {
-        count->SetInnerRML(std::to_string(active_details_row_count(state, workspace)));
+        count->SetInnerRML(active_object_details_matches_tab(state, workspace)
+                ? std::to_string(active_details_row_count(state, workspace))
+                : "");
     }
     state.rendered_details_range = range;
     state.rendered_details_row_count = row_count;
@@ -2588,10 +2590,9 @@ void append_placed_area_object_list_markup(std::string& content_markup,
     content_markup += "<div class=\"object_workbench_header area_object_list_header\">";
     content_markup += "<div class=\"object_workbench_title\">Placed Objects</div>";
     content_markup += "<span class=\"area_object_list_count\">";
-    content_markup += std::to_string(rows.size());
+    if (area_available) { content_markup += std::to_string(rows.size()); }
     content_markup += "</span></div><div id=\"area_object_list\" class=\"area_object_list\">";
     if (!area_available) {
-        content_markup += "<div class=\"property_tree_empty\">Loading placed objects...</div>";
     } else if (rows.empty()) {
         content_markup += "<div class=\"property_tree_empty\">This area has no placed objects.</div>";
     } else {
@@ -2746,12 +2747,11 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
                           "<span class=\"object_variable_header_type\">Type</span>"
                           "<span class=\"object_variable_header_value\">Value</span>"
                           "<span id=\"object_variable_count\" class=\"property_tree_count\">";
-        content_markup += active_object_variables_match_tab(state, workspace)
-            ? std::to_string(state.object_variables.rows.size())
-            : std::string{"0"};
+        if (active_object_variables_match_tab(state, workspace)) {
+            content_markup += std::to_string(state.object_variables.rows.size());
+        }
         content_markup += "</span></div><div id=\"object_variable_rows\" "
-                          "class=\"object_variable_rows\"><div class=\"property_tree_empty\">"
-                          "Waiting for a live object.</div></div>";
+                          "class=\"object_variable_rows\"></div>";
     } else if (project_module && state.object_workbench_surface == ObjectWorkbenchSurface::haks) {
         const auto module_summary = backend.project_module_summary();
         content_markup += "<div class=\"module_hak_list\">";
@@ -2862,9 +2862,10 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
         content_markup += "<div class=\"property_tree_header\"><span class=\"property_tree_header_name\">Field</span>";
         content_markup += "<span class=\"property_tree_header_value\">Value</span>";
         content_markup += "<span id=\"property_tree_count\" class=\"property_tree_count\">";
-        content_markup += std::to_string(active_details_row_count(state, workspace));
-        content_markup += "</span></div><div id=\"property_tree_rows\" class=\"property_tree_rows\">";
-        content_markup += "<div class=\"property_tree_empty\">Select an object to inspect.</div></div>";
+        if (active_object_details_matches_tab(state, workspace)) {
+            content_markup += std::to_string(active_details_row_count(state, workspace));
+        }
+        content_markup += "</span></div><div id=\"property_tree_rows\" class=\"property_tree_rows\"></div>";
     }
     if (object_type == nw::ObjectType::sound
         && state.object_workbench_surface != ObjectWorkbenchSurface::locstring) {

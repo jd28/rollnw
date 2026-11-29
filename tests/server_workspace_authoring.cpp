@@ -6467,6 +6467,104 @@ TEST_F(WorkspaceContainerAuthoring, StandaloneBlueprintContainerPlacementRemoval
     recovered.close();
 }
 
+TEST_F(WorkspaceContainerAuthoring, EquipmentPolicyFailureDuringContainerPlacementFencesWorkspace)
+{
+    auto* area = kernel::objects().get<Area>(root);
+    ASSERT_TRUE(area && area->creatures.size() == 1u);
+    const ObjectHandle creature_handle = area->creatures[0]->handle();
+
+    ASSERT_NE(kernel::runtime().load_module_from_source("nwn1.item", R"(
+import core.item as I;
+fn can_equip_item_for_authoring(_item: Item, _slot: int): bool { return true; }
+fn publish_equipment_changes(_creature: Creature, _changes: array!(I.EquipmentChange), _authoring: bool) {
+    var empty: array!(int) = {};
+    var _trap = empty[1];
+}
+)"),
+        nullptr);
+
+    const InventoryPlacementTarget place_grant{creature_handle, ObjectHandle{}};
+    auto admitted = grant();
+    admitted.placements = {&place_grant, 1};
+
+    WorkspaceIntent req;
+    req.store_token = store.token();
+    req.stream = stream.number;
+    req.sequence = 1;
+    req.kind = WorkspaceIntentKind::place_container_items;
+    req.assignments.propsets = {41, 5};
+    req.container_placements = {{creature_handle, WorkspaceCollection::equipment, 0, 0, 4, false, "placed_leaf"}};
+    WorkspaceAuthoringResult result;
+    EXPECT_FALSE(accept_workspace_intents(owner, {&admitted, 1}, {&req, 1}, {&result, 1}, error));
+    EXPECT_NE(error.find("Equipment policy publication script failed"), std::string::npos) << error;
+    EXPECT_TRUE(owner.fenced());
+    EXPECT_FALSE(owner.ready());
+
+    // Once fenced, subsequent authoring calls must reject until recovery.
+    req.sequence = 2;
+    req.container_placements = {{creature_handle, WorkspaceCollection::inventory, 0, 0, inventory_slot_grid, false, "placed_leaf"}};
+    error.clear();
+    EXPECT_FALSE(accept_workspace_intents(owner, {&admitted, 1}, {&req, 1}, {&result, 1}, error));
+    EXPECT_NE(error.find("requires recovery"), std::string::npos) << error;
+}
+
+TEST_F(WorkspaceContainerAuthoring, EquipmentPolicyFailureDuringPlacementAssignmentFencesWorkspace)
+{
+    auto* area = kernel::objects().get<Area>(root);
+    ASSERT_TRUE(area && area->creatures.size() == 1u);
+    const ObjectHandle creature_handle = area->creatures[0]->handle();
+
+    const InventoryPlacementTarget place_grant{creature_handle, ObjectHandle{}};
+    auto admitted = grant();
+    admitted.placements = {&place_grant, 1};
+
+    WorkspaceIntent place_req;
+    place_req.store_token = store.token();
+    place_req.stream = stream.number;
+    place_req.sequence = 1;
+    place_req.kind = WorkspaceIntentKind::place_container_items;
+    place_req.assignments.propsets = {41, 5};
+    place_req.container_placements = {{creature_handle, WorkspaceCollection::inventory, 0, 0, inventory_slot_grid, false, "placed_leaf"}};
+    WorkspaceAuthoringResult result;
+    ASSERT_TRUE(accept_workspace_intents(owner, {&admitted, 1}, {&place_req, 1}, {&result, 1}, error)) << error;
+    ASSERT_EQ(result.outcome.status, WorkspaceOutcomeStatus::committed) << result.outcome.diagnostic;
+    ASSERT_EQ(result.created.size(), 1u);
+    const ObjectHandle placed_item = result.created[0];
+    ASSERT_TRUE(checkpoint_workspace_authoring(owner, error)) << error;
+
+    ASSERT_NE(kernel::runtime().load_module_from_source("nwn1.item", R"(
+import core.item as I;
+fn can_equip_item_for_authoring(_item: Item, _slot: int): bool { return true; }
+fn publish_equipment_changes(_creature: Creature, _changes: array!(I.EquipmentChange), _authoring: bool) {
+    var empty: array!(int) = {};
+    var _trap = empty[1];
+}
+)"),
+        nullptr);
+
+    const InventoryPlacementTarget equip_target{creature_handle, placed_item};
+    auto equip_grant = grant();
+    equip_grant.placements = {&equip_target, 1};
+
+    WorkspaceIntent assign_req;
+    assign_req.store_token = store.token();
+    assign_req.stream = stream.number;
+    assign_req.sequence = 2;
+    ASSERT_TRUE(capture_workspace_assignments(owner, equip_grant, {}, {}, assign_req.assignments, error, {}, {}, {}, {&equip_target, 1})) << error;
+    ASSERT_EQ(assign_req.assignments.placements.size(), 1u);
+    assign_req.assignments.placements[0].desired = {0, 0, 4};
+
+    EXPECT_FALSE(accept_workspace_intents(owner, {&equip_grant, 1}, {&assign_req, 1}, {&result, 1}, error));
+    EXPECT_NE(error.find("Equipment policy publication script failed"), std::string::npos) << error;
+    EXPECT_TRUE(owner.fenced());
+    EXPECT_FALSE(owner.ready());
+
+    assign_req.sequence = 3;
+    error.clear();
+    EXPECT_FALSE(accept_workspace_intents(owner, {&equip_grant, 1}, {&assign_req, 1}, {&result, 1}, error));
+    EXPECT_NE(error.find("requires recovery"), std::string::npos) << error;
+}
+
 namespace {
 class WorkspaceContainerPeer : public WorkspaceAuthoringPeer {
 protected:
