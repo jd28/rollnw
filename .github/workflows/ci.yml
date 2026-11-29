@@ -90,7 +90,7 @@ jobs:
         uses: ./.github/actions/apt-setup
         timeout-minutes: 10
         with:
-          packages: gcc-14 g++-14 ccache libssl-dev libprotobuf-dev protobuf-compiler
+          packages: gcc-14 g++-14 ccache
 
       - name: linux - select gcc
         if: ${{ runner.os == 'Linux' }}

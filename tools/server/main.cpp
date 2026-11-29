@@ -54,13 +54,13 @@ void usage()
                "  --user PATH      NWN user resource directory (otherwise auto-detect)\n"
                "  --stdlib PATH    Smalls packages (default: beside the executable)\n"
                "  --profile ROOT   Selected rule profile (default: nwn1)\n"
-               "  --bypass-authentication  Local standalone browsing without a client credential\n"
+               "  --bypass-authentication  Local standalone host without a client credential\n"
                "  --identity PATH  Existing server private key; print its stable public fingerprint\n"
                "  --port auto      Choose an available local standalone port\n"
                "  --ready-file PATH  Publish versioned local startup readiness JSON\n"
                "  --version | --build-info | --help\n"
-               "Development browsing host / admission broker; binds 127.0.0.1 only.\n"
-               "Without --config: up to eight local editors, generated token, read-only module catalog.\n");
+               "Development workspace host / admission broker; binds 127.0.0.1 only.\n"
+               "Without --config: up to eight local editors, generated token, authoring enabled for native JSON project directories.\n");
 }
 
 // Cold singleton startup: resolve packaged scripts without depending on cwd.

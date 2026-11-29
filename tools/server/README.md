@@ -64,44 +64,49 @@ covers those details.
 
 ## Where we are
 
-The current milestone restores the normal client as a read-only browser of a
-server-owned module. Startup authenticates, validates installed HAKs/custom TLK,
-loads module runtime assets, and populates the existing tree and workbenches.
-Documents open only when selected. Each client uses a private disposable cache;
-the server never needs to create an editor database to serve resources.
+Server-authoritative workspace browsing, multi-client editing (scalar/text
+properties, spatial/spawn transforms, terrain painting/erasing, Sound lists,
+Appearance & Item Properties, Feats/Classes/Spells collections, Inventory &
+Store containers/equipment, and Area/Blueprint lifecycle with topology patches),
+durable SQLite journaling with crash recovery, personal undo/redo, and native
+JSON checkpoints are implemented and verified on Linux CPU/headless network
+tests across the single consolidated v1 protocol.
 
-The former equipment editor prototype has been removed. Its demonstrations are
-historical evidence, not a foundation for authoring. Editing, saving, personal
-history and collaboration require later gated work in the
-[authoritative plan](../../issues/server-client-plan.md).
+Open gates remaining: interactive graphical GPU/Wayland shell acceptance,
+Windows runtime verification, and post-merge performance baselines
+([performance baseline plan](../../issues/server-performance-baselines.md)).
+See the [authoritative plan](../../issues/server-client-plan.md) for current
+status and verification limits.
 
 ## Try the current build
 
-From the repository root, with the normal project dependencies plus OpenSSL,
-protobuf, and `protoc`:
+From the repository root, `rollnw` builds self-contained static Abseil,
+Protobuf, and OpenSSL into `${BUILD_DIR}/server-deps` alongside vendored GNS
+so `rollnw-server`, `rollnw-client`, and `libGameNetworkingSockets` require no
+system `libcrypto`, `libprotobuf`, or `libabsl` runtime libraries (pass
+`-DROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to opt into system packages instead):
 
 ```sh
 cmake -S . -B build-server -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DROLLNW_BUILD_SERVER=ON -DROLLNW_BUILD_RENDERER=OFF
-cmake --build build-server --target rollnw-server -j4
-rollnw-client import /path/to/module.mod /path/to/project
+cmake --build build-server -j2
+./build/tools/client/rollnw-client import /path/to/module.mod /path/to/project
 ./build-server/tools/server/rollnw-server --module /path/to/project
 ```
 
-A module directory works too. NWN resources need to be available through
+A native JSON project directory without `--config` enables full multi-client
+authoring for up to eight editors. NWN resources need to be available through
 installation discovery or `NWN_ROOT`; `--install` and `--user` let you set the
-paths explicitly. GNS is vendored, so configuring the build doesn't download it.
+paths explicitly.
 
 `--profile ROOT` selects an installed Smalls profile; the default is `nwn1`.
 Standalone startup freezes that profile's declared shared rule catalogues after
 module resources load and before publishing readiness. Invalid declarations stop
 startup with a diagnostic. Authenticated clients that finish dependency loading
 can discover catalogue access, install its manifest, and request granted pages
-through the existing paced transfer. Ordinary object edits preserve these shared
-records; catalogue generation or grant changes invalidate their subscriptions.
-Normal client widget integration remains in progress.
+through the existing paced transfer.
 
-This starts a local browsing host at `127.0.0.1:5121`, accepts up to eight clients,
+This starts a local host at `127.0.0.1:5121`, accepts up to eight clients,
 and prints a process-lifetime token. For local development, use
 `--bypass-authentication` and connect with
 `rollnw-client --connect 127.0.0.1:5121`. Opening a filesystem project in the

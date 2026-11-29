@@ -10,10 +10,11 @@ databases are untouched and are not opened by the browser.
 
 The normal desktop build includes `rollnw-server`; building `rollnw-client` also
 builds its required sibling server. A headless-only build uses
-`ROLLNW_BUILD_SERVER=ON`. GNS is vendored; OpenSSL and protobuf are build
-dependencies. The headless server discovers packaged Smalls scripts beside its
-executable or accepts `--stdlib PATH`. NWN paths can be explicit with `--install`
-and `--user`.
+`ROLLNW_BUILD_SERVER=ON`. GNS and Abseil are vendored; OpenSSL and Protobuf are
+built statically into `${BUILD_DIR}/server-deps` by default (pass
+`-DROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to use system OpenSSL and Protobuf instead).
+The headless server discovers packaged Smalls scripts beside its executable or
+accepts `--stdlib PATH`. NWN paths can be explicit with `--install` and `--user`.
 
 ```sh
 ./build/tools/server/rollnw-server --module /path/to/project --bypass-authentication
@@ -45,7 +46,7 @@ using existing resource and string loaders. Missing/invalid local dependencies
 stop startup visibly; they are never downloaded. Resource requests require the
 matching dependency acknowledgement.
 
-Browser protocol v3 uses bounded JSON messages over the existing transport:
+Browser protocol v1 uses bounded JSON messages over the existing transport:
 `browse_ready`, `browse_catalog_request`, `browse_catalog`,
 `browse_resources_request`, `browse_chunks`. Incarnation, catalog generation and
 request sequence are canonical decimal strings. Numeric IDs index the immutable

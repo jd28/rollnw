@@ -1,14 +1,68 @@
-# GNS/protobuf must use their matching system Abseil headers and libraries.
-# A separate build prevents rollnw's vendored Abseil from leaking into them.
+# GameNetworkingSockets builds in an isolated ExternalProject so its Protobuf
+# and Abseil dependency graph stays completely separate from rollnw's own
+# vendored Abseil. By default it links statically against the isolated
+# server-deps prefix (static Abseil, Protobuf, and OpenSSL) and hides archive
+# symbols so libGameNetworkingSockets exports only GNS's API.
 include(ExternalProject)
 set(gns_source "${PROJECT_SOURCE_DIR}/external/GameNetworkingSockets-1.6.1")
 
 set(gns_prefix "${PROJECT_BINARY_DIR}/gns")
 set(gns_library "${gns_prefix}/lib/${CMAKE_SHARED_LIBRARY_PREFIX}GameNetworkingSockets${CMAKE_SHARED_LIBRARY_SUFFIX}")
+set(gns_depends)
 set(gns_extra_args)
+if(CMAKE_BUILD_TYPE)
+    list(APPEND gns_extra_args "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}")
+endif()
 if(CMAKE_TOOLCHAIN_FILE)
     list(APPEND gns_extra_args "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
 endif()
+if(CMAKE_C_COMPILER_LAUNCHER)
+    list(APPEND gns_extra_args "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
+endif()
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+    list(APPEND gns_extra_args "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
+endif()
+if(APPLE)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND gns_extra_args "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+    if(CMAKE_OSX_ARCHITECTURES)
+        list(APPEND gns_extra_args "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+    endif()
+endif()
+
+if(ROLLNW_USE_SYSTEM_SERVER_DEPS)
+    set(gns_binary_dir "${PROJECT_BINARY_DIR}/gns-build-1.6.1-system")
+    # Track the detected system OpenSSL version so system upgrades trigger reconfigure.
+    list(APPEND gns_extra_args "-DROLLNW_OPENSSL_VERSION=${OPENSSL_VERSION}")
+else()
+    set(gns_binary_dir "${PROJECT_BINARY_DIR}/gns-build-1.6.1-static")
+    list(APPEND gns_depends rollnw-protobuf-build rollnw-openssl-build)
+    list(APPEND gns_extra_args
+        "-DCMAKE_PREFIX_PATH=${ROLLNW_SERVER_DEPS_PREFIX}"
+        "-DProtobuf_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/protobuf"
+        "-Dabsl_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/absl"
+        -DProtobuf_USE_STATIC_LIBS=ON
+        "-DOPENSSL_ROOT_DIR=${ROLLNW_SERVER_DEPS_PREFIX}"
+        -DOPENSSL_USE_STATIC_LIBS=ON
+        "-DROLLNW_OPENSSL_VERSION=${ROLLNW_OPENSSL_VERSION}"
+        "-DROLLNW_PROTOBUF_VERSION=${ROLLNW_PROTOBUF_VERSION}"
+    )
+    if(NOT WIN32)
+        list(APPEND gns_extra_args
+            "-DOPENSSL_INCLUDE_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/include"
+            "-DOPENSSL_CRYPTO_LIBRARY=${ROLLNW_OPENSSL_CRYPTO_LIBRARY}"
+            "-DOPENSSL_SSL_LIBRARY=${ROLLNW_OPENSSL_SSL_LIBRARY}"
+        )
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Keep static OpenSSL, Protobuf, and Abseil symbols private inside
+        # libGameNetworkingSockets.so so they cannot collide with rollnw's own
+        # vendored Abseil or OpenSSL symbols.
+        list(APPEND gns_extra_args "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL")
+    endif()
+endif()
+
 if(WIN32)
     set(gns_library "${gns_prefix}/bin/GameNetworkingSockets.dll")
 endif()
@@ -17,12 +71,12 @@ if(WIN32)
     list(APPEND gns_byproducts "${gns_prefix}/lib/GameNetworkingSockets.lib")
 endif()
 ExternalProject_Add(rollnw-gns-build
+    DEPENDS ${gns_depends}
     SOURCE_DIR "${gns_source}"
-    BINARY_DIR "${PROJECT_BINARY_DIR}/gns-build-1.6.1"
+    BINARY_DIR "${gns_binary_dir}"
     CMAKE_ARGS
         "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
         "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-        "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
         "-DCMAKE_INSTALL_PREFIX=${gns_prefix}"
         -DCMAKE_INSTALL_LIBDIR=lib
         -DBUILD_STATIC_LIB=OFF -DBUILD_SHARED_LIB=ON
@@ -31,7 +85,7 @@ ExternalProject_Add(rollnw-gns-build
         -DUSE_CRYPTO=OpenSSL -DUSE_CRYPTO25519=OpenSSL
         ${gns_extra_args}
     BUILD_BYPRODUCTS ${gns_byproducts}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel 4
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel 2
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config $<CONFIG>)
 add_library(rollnw-gns SHARED IMPORTED GLOBAL)
 set_target_properties(rollnw-gns PROPERTIES

@@ -41,16 +41,15 @@ to support intermediate builds that have never shipped. Reject mismatched versio
 clearly and keep one current implementation. Historical compatibility tests below
 are evidence of past work, not requirements to retain those paths.
 
-Next cleanup: audit wire codecs and intermediate journal migration adapters;
-remove compatibility whose only consumer is an obsolete development fixture.
-Preserving actual user project data and supported HAK/base-game imports is a
-separate requirement. Identify any existing user journal data before removing its
-recovery path; do not silently discard pending edits. No new compatibility layer
-without a demonstrated consumer and an explicit requirement.
-
-Baseline and manifest cleanup is implemented: RNPB emits/accepts v3 only and
-RNPS v11 only, independent of content. All 202 focused protocol cases pass.
-[Evidence and remaining codec cleanup](server-client-maintenance.md#unreleased-baseline-protocol-cleanup--2026-11-25).
+Protocol consolidation is complete (2026-11-27): all unshipped wire and journal
+codecs (`RNPB`, `RNPS`, `RNVI`, `RNOP`, `RNHS`/`RNHI`, `RNWI`, `RNWQ`/`RNWC`,
+`RNWV`, `RNWL`, browser) now emit and accept single v1 schemas only, with no
+fallback decoders or intermediate migration adapters. Earlier pre-consolidation
+version numbers (`RNPS v11`, `RNPB v3`, `RNOP v13`, etc.) in the chronological
+notes below are historical evidence only.
+Preserving actual user project data and supported HAK/base-game imports remains
+a separate requirement. No new compatibility layer without a demonstrated
+consumer and an explicit requirement.
 
 CI acceptance also requires a [runtime budget check](server-ci-runtime-budget.md):
 full job duration is unmeasured. Duplicate ownership of 11 test sources has been
@@ -122,11 +121,13 @@ See [record collection authoring](server-record-collection-authoring.md).
 - **Browsing:** the normal server-owned shell, tree, previews, dependency startup
   and session cache are implemented; the first slice was committed in `a64e57aa4`.
   Server connection supplies module identity. Documents open only on selection.
-- **Authoritative editing:** selected text, scalar/fixed-array properties,
-  spatial/spawn edits, scalar variables, same-owner inventory relocation, area
-  member deletion, and terrain edits use server admission, compact durable
-  records, personal undo/redo and native JSON checkpoints. This is partial
-  coverage, not authorization for every local editor mutation.
+- **Authoritative editing:** text, scalar/fixed-array properties, spatial/spawn
+  edits, scalar variables, terrain painting/erasing, Sound lists, Appearance &
+  Item Properties, Feats/Classes/Spells record collections, Inventory & Store
+  containers/equipment (including standalone preserve-reference identity), and
+  Area/Blueprint lifecycle operations use server admission, compact durable v1
+  records, personal undo/redo, and native JSON checkpoints. Command coverage
+  passes the 130/130 audit ledger (`issues/server-editor-coverage.md`).
 - **Identity and schema:** `ObjectHandle` is live identity. Document paths and
   area-object UUIDs identify recovery targets. Supported persistent schema fields
   are assignable by default; the toolset chooses which controls to expose.
@@ -251,12 +252,12 @@ This order supersedes older next-step notes below:
      and (3) `manifest.resource_preparations` replica byte accounting
      (`PropsetReplicaTest.ResourcePreparationMetadataIsAccountedAndEnforcesReplicaBudget`).
 
-After these families, stop for the user's main-merge decision and a protocol
-consolidation pass before any new feature work. A main merge is not yet authorized.
-Finish verification of the manifest cleanup already in flight, then return to
-Sound Add; do not expand protocol cleanup ahead of these families. Retain each
-family's durable history/recovery and client acceptance gates, rather than counting
-command registration or a narrow test pass as completion.
+Families 1–4 and single-v1 protocol consolidation are complete on CPU/headless
+verification and ready for the user's main-merge decision. Remaining open gates
+are interactive graphical GPU/Wayland shell acceptance, Windows runtime checks,
+hosted CI runtime headroom, and post-merge performance baselines
+([server-performance-baselines.md](server-performance-baselines.md)). Chronological
+slice notes from earlier gates are preserved below as historical evidence.
 
 The next bounded collection slice is [Encounter spawn controls](server-encounter-collection-authoring.md):
 received Single Spawn and Remove through existing record candidates, preserving
@@ -473,13 +474,11 @@ including both move directions and stale-drag rejection. Add/resource drag,
 two-client and graphical checks remain open. See the
 [Sound slice](server-sound-collection-authoring.md#client-queue-value-comparison--2026-11-24).
 
-2. **Resolve standalone inventory reference identity.** CAF inline-member
-   relocation passes received widget, nested navigation, undo/redo and persistence
-   checks. The valid standalone blueprint-reference case still fails with
-   `Unknown workspace object handle`. Preserve-reference versus embedded-copy
-   semantics needs a decision; do not silently convert references or weaken the
-   test. The question was presented again on 2026-11-18. See
-   [inventory source decision](server-inventory-authoring.md#standalone-reference-identity-decision).
+2. **Standalone inventory reference identity (resolved in Family 3 Slice 3A).**
+   Preserve-reference semantics for standalone blueprint containers are
+   implemented and verified with checkpoint + uncheckpointed crash recovery in
+   `WorkspaceContainerAuthoring.StandaloneBlueprintContainerPlacementRemovalUndoAndCrashRecovery`.
+   See [inventory completion notes](server-inventory-authoring.md#family-3-slices-3a3d-completion-2026-11-27).
 3. **Complete graphical/platform acceptance when permitted.** Exercise current
    controls, area refresh, selection, terrain painting, lights, eraser/void,
    cancellation, two-client behavior and shutdown through the full shell.

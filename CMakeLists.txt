@@ -27,6 +27,7 @@ option(ROLLNW_ENABLE_TRACY "Enable Tracy profiling" OFF)
 option(ROLLNW_TRACY_ON_DEMAND "Enable Tracy on-demand profiling" ON)
 
 option(ROLLNW_USE_SYSTEM_SDL "Prefer an installed shared SDL3 package for renderer builds" OFF)
+option(ROLLNW_USE_SYSTEM_SERVER_DEPS "Use system OpenSSL and Protobuf instead of building static server dependencies" OFF)
 
 if(ROLLNW_BUILD_TOOLS OR ROLLNW_BUILD_RENDERER OR ROLLNW_BUILD_SERVER OR ROLLNW_BUILD_TESTS)
 include(cmake/ToolVersions.cmake)
@@ -211,7 +212,7 @@ if(ROLLNW_BUILD_RENDERER AND PROJECT_IS_TOP_LEVEL AND (WIN32 OR (UNIX AND NOT AP
 endif()
 if(ROLLNW_BUILD_SERVER)
   include(cmake/CompilerWarnings.cmake)
-  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  include(cmake/ServerDeps.cmake)
   target_sources(nw-server PRIVATE
       lib/nw/server/workspace_store.cpp
       lib/nw/server/workspace_files.cpp
