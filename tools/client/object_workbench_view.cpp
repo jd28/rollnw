@@ -2821,11 +2821,11 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
         }
         content_markup += "\" data-surface=\"store-inventory\">Inventory</button>";
     }
-    content_markup += "<div class=\"object_workbench_tab";
+    content_markup += "<button type=\"button\" class=\"object_workbench_tab";
     if (state.object_workbench_surface == ObjectWorkbenchSurface::comments) {
         content_markup += " active";
     }
-    content_markup += "\" data-surface=\"comments\">Comments</div>";
+    content_markup += "\" data-surface=\"comments\">Comments</button>";
     content_markup += "</div></div>"
                       "<button id=\"object_workbench_tabs_previous\" "
                       "class=\"object_workbench_tab_scroll_button disabled\" "

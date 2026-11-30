@@ -575,7 +575,8 @@ TEST(ClientRmlTemplates, ItemWorkbenchExpandsBoundedAppearanceStructure)
     Rml::ElementList tabs;
     document->GetElementById("object_workbench_tab_track")->GetElementsByClassName(tabs, "object_workbench_tab");
     ASSERT_FALSE(tabs.empty());
-    EXPECT_EQ(tabs.back()->GetId(), "item_tab_variables");
+    EXPECT_NE(document->GetElementById("item_tab_variables"), nullptr);
+    EXPECT_EQ(tabs.back()->GetId(), "item_tab_comments");
     // The same Item template occupies the workspace for a placed instance.
     const auto preview_width = item_preview->GetOffsetWidth();
     preview_body->SetClass("workspace_area_body", true);
