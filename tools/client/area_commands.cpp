@@ -118,6 +118,7 @@ bool resolve_area_delete_target(const std::filesystem::path& project,
 
 std::vector<CommandPromptChoice> area_tileset_choices()
 {
+    kernel::tilesets().load_all();
     std::vector<CommandPromptChoice> choices;
     for (const auto& [resref, tileset] : kernel::tilesets().tileset_map_) {
         AreaTile ground;

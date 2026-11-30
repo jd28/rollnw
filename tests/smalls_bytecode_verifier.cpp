@@ -1,3 +1,5 @@
+#include "smalls_fixtures.hpp"
+
 #include <gtest/gtest.h>
 
 #include <nw/kernel/Kernel.hpp>
@@ -12,7 +14,7 @@ class SmallsBytecodeVerifier : public ::testing::Test {
 protected:
     void SetUp() override
     {
-        nw::kernel::services().start();
+        start_smalls_language_services();
     }
 
     void TearDown() override

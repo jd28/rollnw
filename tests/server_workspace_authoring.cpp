@@ -1,3 +1,4 @@
+#include "test_kernel_restore.hpp"
 #include "../tools/client/browser_connection.hpp"
 #ifdef ROLLNW_TEST_CLIENT_SCENES
 #include "../tools/client/browser_membership_assets.hpp"
@@ -80,6 +81,7 @@ protected:
     virtual bool full_tileset_topology() const { return false; }
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         previous = kernel::config().options();
         kernel::services().shutdown();
         fs::create_directories(package / "data_specs");

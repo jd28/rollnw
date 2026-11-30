@@ -37,7 +37,6 @@ protected:
 
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         session.phase = BrowserPhase::ready;
         session.dependencies.world = views.world = 7;
@@ -88,8 +87,6 @@ protected:
     void TearDown() override
     {
         viewport.clear();
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     void begin(size_t family = 0, uint32_t limit = 1024)
     {

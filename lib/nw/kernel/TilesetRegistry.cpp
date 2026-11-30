@@ -21,7 +21,19 @@ void TilesetRegistry::initialize(ServiceInitTime time)
         return;
     }
 
-    LOG_F(INFO, "kernel: tileset registry initializing...");
+    // Tilesets are loaded on demand via get()/load(), or in bulk via load_all()
+    // when enumerating available tilesets. Reset all_loaded_ so module_post_load
+    // can discover module-provided .set files if load_all() is called later.
+    all_loaded_ = false;
+    metrics_.initialization_time = 0;
+}
+
+void TilesetRegistry::load_all()
+{
+    if (all_loaded_) { return; }
+    NW_PROFILE_SCOPE_N("tilesets.load_all");
+
+    LOG_F(INFO, "kernel: tileset registry loading all tilesets...");
     auto start = std::chrono::high_resolution_clock::now();
 
     {
@@ -37,10 +49,11 @@ void TilesetRegistry::initialize(ServiceInitTime time)
         resman().visit(set_getter);
     }
 
+    all_loaded_ = true;
     auto elapsed = std::chrono::high_resolution_clock::now() - start;
     metrics_.initialization_time = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
     LOG_F(INFO, "kernel: tileset registry tilesets loaded: {}", metrics_.tilesets_loaded);
-    LOG_F(INFO, "kernel: tileset registry initialized ({}ms)", metrics_.initialization_time);
+    LOG_F(INFO, "kernel: tileset registry loaded ({}ms)", metrics_.initialization_time);
 }
 
 Tileset* TilesetRegistry::load(StringView resref)
@@ -70,11 +83,11 @@ Tileset* TilesetRegistry::load(StringView resref)
 Tileset* TilesetRegistry::get(StringView resref)
 {
     auto it = tileset_map_.find(resref);
-    if (it == std::end(tileset_map_)) {
-        return nullptr;
+    if (it != std::end(tileset_map_)) {
+        return &it->second;
     }
 
-    return &it->second;
+    return load(resref);
 }
 
 nlohmann::json TilesetRegistry::stats() const

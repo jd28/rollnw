@@ -55,7 +55,6 @@ protected:
     std::string icon_name;
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         session.phase = BrowserPhase::ready;
         session.dependencies.world = 7;
@@ -105,8 +104,6 @@ protected:
     {
         viewport.clear();
         views = {};
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     void standalone(BrowserViewPhase phase = BrowserViewPhase::live, bool clear_scene = true)
     {

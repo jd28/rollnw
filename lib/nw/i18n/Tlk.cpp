@@ -72,7 +72,7 @@ String Tlk::get(uint32_t strref) const
     }
 
     if (strref >= header_.str_count || !elements_) {
-        LOG_F(ERROR, "attempting to get string from invalid strref");
+        VLOG_F(1, "attempting to get string from invalid strref: {}", strref);
         return result;
     }
 

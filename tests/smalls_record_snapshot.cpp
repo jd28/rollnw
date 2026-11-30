@@ -1,3 +1,5 @@
+#include "test_kernel_restore.hpp"
+
 #include <nw/kernel/Kernel.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/Smalls.hpp>
@@ -86,6 +88,7 @@ protected:
 
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         original = kernel::config().options();
         kernel::services().shutdown();
         kernel::config().initialize({});

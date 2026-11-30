@@ -1,3 +1,4 @@
+#include "test_kernel_restore.hpp"
 #include "../tools/client/browser_catalogues.hpp"
 #include "../tools/client/browser_connection.hpp"
 #include "../tools/client/browser_module_presentation.hpp"
@@ -4018,6 +4019,7 @@ protected:
     const std::filesystem::path package = std::filesystem::path{"stdlib"} / "record_context_test";
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         original = nw::kernel::config().options();
         nw::kernel::services().shutdown();
         std::filesystem::create_directories(package / "data_specs");

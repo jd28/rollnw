@@ -176,6 +176,7 @@ protected:
         ASSERT_NE(kernel::load_module(
                       "test_data/user/modules/DockerDemo.mod", false),
             nullptr);
+        kernel::tilesets().load_all();
         for (const auto& [resref, value] : kernel::tilesets().tileset_map_) {
             AreaTile ground;
             if (canonical_area_ground_tile(value, ground)) {

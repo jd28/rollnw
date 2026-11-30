@@ -1,3 +1,4 @@
+#include "test_kernel_restore.hpp"
 #include "test_nwn_root.hpp"
 
 #include <gtest/gtest.h>
@@ -112,6 +113,7 @@ class PreparedTextReferences : public ::testing::Test {
 protected:
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         services().shutdown();
         services().create();
     }

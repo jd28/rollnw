@@ -1,3 +1,5 @@
+#include "test_kernel_restore.hpp"
+
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/objects/Area.hpp>
@@ -81,6 +83,7 @@ protected:
     }
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         previous = kernel::config().options();
         kernel::services().shutdown();
         fs::create_directories(package / "data_specs");

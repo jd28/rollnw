@@ -1,3 +1,5 @@
+#include "test_kernel_restore.hpp"
+
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/objects/Item.hpp>
@@ -66,6 +68,7 @@ protected:
 
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         prior_options = kernel::config().options();
         kernel::services().shutdown();
         std::filesystem::create_directories(package / "data_specs");

@@ -43,7 +43,6 @@ protected:
     }
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         BrowserAssetAcquisition::SetUp();
         const auto resource = add("selected.caf.json", "{}");
@@ -106,8 +105,6 @@ protected:
         demand = {};
         views = {};
         BrowserAssetAcquisition::TearDown();
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     void begin(ObjectHandle object)
     {

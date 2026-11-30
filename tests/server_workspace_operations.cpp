@@ -1,3 +1,5 @@
+#include "test_kernel_restore.hpp"
+
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/objects/Item.hpp>
@@ -118,6 +120,7 @@ protected:
     }
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         prior_options = kernel::config().options();
         kernel::services().shutdown();
         temporary = fs::temp_directory_path() / ("rollnw-operations-" + nw::server::detail::workspace_random_token());

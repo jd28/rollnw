@@ -64,7 +64,6 @@ protected:
     }
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         session.phase = BrowserPhase::ready;
         session.dependencies.world = 7;
@@ -130,8 +129,6 @@ protected:
     {
         viewport.clear();
         views = {};
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     bool begin() { return begin_browser_classes(session, views, viewport, presentation, widget, workspace, 2, 3, bindings, now, demand, error); }
     Phase advance() { return advance_browser_classes(session, views, viewport, presentation, widget, workspace, ++now, demand); }

@@ -29,9 +29,10 @@ protected:
     std::vector<ViewInterestMessage> opens, applied;
     std::vector<ViewSendState> senders;
 
+    bool added_resman_container = false;
+
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         BrowserAssetAcquisition::SetUp();
         area_id = add("selected.caf.json", "{}");
@@ -102,9 +103,10 @@ protected:
         demand = {};
         views = {};
         kernel::resman().unload_module();
+        if (added_resman_container) {
+            kernel::services().shutdown();
+        }
         BrowserAssetAcquisition::TearDown();
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     void begin(ObjectHandle object, uint8_t page = 0)
     {
@@ -451,6 +453,7 @@ TEST_F(ClientBrowserInventory, InstalledWinnersAndFallbacksUseExistingResourcePr
     write(root / "override/zz_inventory_icon.dds", bytes.bytes.string_view());
     kernel::resman().unfreeze();
     ASSERT_TRUE(kernel::resman().add_override_container(root, "override"));
+    added_resman_container = true;
     kernel::resman().build_registry();
     begin(owner);
     finish();
@@ -474,6 +477,7 @@ TEST_F(ClientBrowserInventory, EmptyModuleDdsShadowsLocalBytesAndAllowsTga)
     write(root / "base/zz_empty_first.dds", bytes.bytes.string_view());
     kernel::resman().unfreeze();
     ASSERT_TRUE(kernel::resman().add_base_container(root, "base"));
+    added_resman_container = true;
     kernel::resman().build_registry();
     image_name = "zz_empty_first";
     begin(owner);

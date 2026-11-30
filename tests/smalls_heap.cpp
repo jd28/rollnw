@@ -1,3 +1,5 @@
+#include "smalls_fixtures.hpp"
+
 #include "nw/smalls/Smalls.hpp"
 #include <gtest/gtest.h>
 
@@ -10,7 +12,7 @@ using namespace nw::smalls;
 struct SmallsHeapTest : public testing::Test {
     SmallsHeapTest()
     {
-        nw::kernel::services().start();
+        start_smalls_language_services();
     }
 
     ~SmallsHeapTest() override

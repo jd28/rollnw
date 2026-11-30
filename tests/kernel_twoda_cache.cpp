@@ -1,3 +1,5 @@
+#include "test_kernel_restore.hpp"
+
 #include <gtest/gtest.h>
 
 #include <nw/kernel/Kernel.hpp>
@@ -51,6 +53,7 @@ protected:
     }
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         original = nwk::config().options();
         nwk::services().shutdown();
         nwk::config().initialize({});

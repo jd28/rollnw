@@ -1,3 +1,5 @@
+#include "test_kernel_restore.hpp"
+
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
@@ -92,6 +94,7 @@ protected:
 
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         original = kernel::config().options();
         kernel::services().shutdown();
         std::filesystem::create_directories(package / "data_specs");

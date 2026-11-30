@@ -39,7 +39,6 @@ protected:
 
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         backend.bind(&bridge, nullptr, &workspace);
         ASSERT_TRUE(backend.initialize());
@@ -81,8 +80,6 @@ protected:
         bridge.clear_active_object();
         script_command_host().bind(nullptr, nullptr);
         viewport.clear();
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     void standalone()
     {

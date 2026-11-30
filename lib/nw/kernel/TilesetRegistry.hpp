@@ -23,6 +23,7 @@ struct TilesetRegistry : public Service {
 
     TilesetRegistry(MemoryResource* memory);
     void initialize(ServiceInitTime time) override;
+    void load_all();
     Tileset* load(StringView resref);
     Tileset* get(StringView resref);
 
@@ -30,6 +31,7 @@ struct TilesetRegistry : public Service {
 
     absl::node_hash_map<String, Tileset> tileset_map_;
     TilesetRegistryMetrics metrics_;
+    bool all_loaded_ = false;
 };
 
 inline TilesetRegistry& tilesets()

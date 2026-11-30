@@ -6,6 +6,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/render/viewer/area_render_scene.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <gtest/gtest.h>
 
@@ -66,7 +67,6 @@ protected:
     }
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         ui_v1_host().reset();
         session.phase = BrowserPhase::ready;
@@ -129,8 +129,6 @@ protected:
         ui_v1_host().reset();
         viewport.clear();
         views = {};
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     bool begin() { return begin_browser_appearances(session, views, viewport, presentation, widget, workspace, 2, 3, bindings, now, demand, error); }
     Phase advance() { return advance_browser_appearances(session, views, viewport, presentation, widget, workspace, ++now, demand); }
@@ -480,6 +478,7 @@ TEST_F(ClientBrowserAppearances, NativeHandleCollisionDoesNotReadOrMutateTheLoca
     auto* local = kernel::objects().make<Creature>();
     ASSERT_NE(local, nullptr);
     owner = local->handle();
+    const auto cleanup_local = scope_exit([&] { kernel::objects().destroy(owner); });
     std::get<AreaViewSnapshot>(views.rows[0].snapshot).view.objects[0].object = owner;
     scene();
     select(owner);

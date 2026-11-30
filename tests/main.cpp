@@ -7,6 +7,7 @@
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/util/string.hpp>
 
+#include "test_kernel_restore.hpp"
 #include "test_nwn_root.hpp"
 
 #ifdef ROLLNW_TEST_PANEL_PROBE
@@ -25,7 +26,7 @@ class RestoreGameServices final : public ::testing::EmptyTestEventListener {
     const std::filesystem::path install_path_ = nw::kernel::config().install_path();
     const std::filesystem::path user_path_ = nw::kernel::config().user_path();
 
-    void OnTestEnd(const ::testing::TestInfo&) override
+    void restore()
     {
         auto& services = nw::kernel::services();
         auto& config = nw::kernel::config();
@@ -36,6 +37,18 @@ class RestoreGameServices final : public ::testing::EmptyTestEventListener {
         }
         if (paths_changed) { config.set_paths(install_path_, user_path_); }
         services.start();
+    }
+
+    void OnTestEnd(const ::testing::TestInfo&) override
+    {
+        if (nw::test::game_services_restore_deferred()) { return; }
+        restore();
+    }
+
+    void OnTestSuiteEnd(const ::testing::TestSuite&) override
+    {
+        nw::test::defer_game_services_restore(false);
+        restore();
     }
 };
 

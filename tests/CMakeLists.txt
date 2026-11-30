@@ -769,6 +769,20 @@ if(ROLLNW_BUILD_SERVER)
                 $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw_workspace_transport_test>)
     endif()
     set_project_warnings(rollnw_workspace_transport_test OWN_SOURCES)
-    add_test(NAME server_workspace_transport_contracts COMMAND rollnw_workspace_transport_test)
-    set_tests_properties(server_workspace_transport_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set(ROLLNW_WORKSPACE_TRANSPORT_STARTUP_FILTER
+        "*WorkspaceEditingStartup*:*WorkspaceStartup*:*WorkspaceSpatialStartup*")
+    add_test(NAME server_workspace_transport_contracts
+        COMMAND rollnw_workspace_transport_test
+            "--gtest_filter=-${ROLLNW_WORKSPACE_TRANSPORT_STARTUP_FILTER}")
+    set_tests_properties(server_workspace_transport_contracts PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    foreach(ROLLNW_TRANSPORT_SHARD_INDEX RANGE 0 1)
+        set(ROLLNW_TRANSPORT_SHARD_NAME "server_workspace_transport_startup_shard_${ROLLNW_TRANSPORT_SHARD_INDEX}")
+        add_test(NAME ${ROLLNW_TRANSPORT_SHARD_NAME}
+            COMMAND rollnw_workspace_transport_test
+                "--gtest_filter=${ROLLNW_WORKSPACE_TRANSPORT_STARTUP_FILTER}")
+        set_tests_properties(${ROLLNW_TRANSPORT_SHARD_NAME} PROPERTIES
+            ENVIRONMENT "GTEST_TOTAL_SHARDS=2;GTEST_SHARD_INDEX=${ROLLNW_TRANSPORT_SHARD_INDEX}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endforeach()
 endif()

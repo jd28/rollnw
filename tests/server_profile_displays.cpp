@@ -1,4 +1,5 @@
 #include "server_record_context_fixtures.hpp"
+#include "test_kernel_restore.hpp"
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -128,6 +129,7 @@ protected:
     ObjectHandle root;
     void SetUp() override
     {
+        nw::test::defer_game_services_restore();
         original = kernel::config().options();
         kernel::services().shutdown();
         fs::create_directories(package / "data_specs");

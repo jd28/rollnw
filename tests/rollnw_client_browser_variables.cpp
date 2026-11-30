@@ -86,7 +86,6 @@ protected:
     }
     void SetUp() override
     {
-        kernel::services().shutdown();
         kernel::services().start();
         session.phase = BrowserPhase::ready;
         session.dependencies.world = 7;
@@ -117,8 +116,6 @@ protected:
     void TearDown() override
     {
         views = {};
-        kernel::services().shutdown();
-        kernel::services().start();
     }
     bool begin() { return begin_browser_variables(session, views, widget, workspace, parent, now, demand, error); }
     Phase advance() { return advance_browser_variables(session, views, widget, workspace, ++now, demand); }

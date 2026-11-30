@@ -14,7 +14,7 @@ class SmallsConfig : public ::testing::Test {
 protected:
     void SetUp() override
     {
-        nw::kernel::services().start();
+        start_smalls_language_services();
         nw::kernel::runtime().add_module_path(fs::path("test_data/smalls/config"));
     }
 

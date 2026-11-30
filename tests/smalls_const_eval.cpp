@@ -16,7 +16,7 @@ class SmallsConstEval : public ::testing::Test {
 protected:
     void SetUp() override
     {
-        nw::kernel::services().start();
+        start_smalls_language_services();
     }
 
     void TearDown() override
