@@ -228,10 +228,11 @@ bool matches_object(const BrowserView& row, const ObjectViewSnapshot* snapshot)
 void available(const BrowserSession& session, BrowserViews& views, ViewKind kind)
 {
     require(session.sequence < INT64_MAX && views.outgoing.size() < views.rows.size(), "View control capacity or request limit reached");
-    require(!std::ranges::any_of(views.rows, [](const auto& row) {
+    const size_t in_flight = static_cast<size_t>(std::ranges::count_if(views.rows, [](const auto& row) {
         return row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving;
-    }),
-        "A view transfer is already pending");
+    }));
+    const size_t limit = views.transfer_window > 0 ? view_transfer_concurrent_limit : size_t{1};
+    require(in_flight < limit, "A view transfer is already pending");
     require(!std::ranges::any_of(views.rows, [&](const auto& row) { return row.kind == kind && pending(row.phase); }), "View replacement is already pending");
 }
 std::string encode(const BrowserMessage& message)
@@ -352,6 +353,7 @@ void area_update_interest(BrowserViews& views, BrowserView& row, const ViewInter
         if (!begin) { return; } // Duplicate, no renewed lease.
         std::string error;
         require(expect_view_receives({&reply.key, 1}, {&row.receiver, 1}, now, error), error);
+        row.receiver.window_bytes = views.transfer_window;
         update = {reply.key, BrowserViewPhase::receiving, now, {}};
     } else if (reply.op == ViewInterestOp::applied) {
         require(update.phase == BrowserViewPhase::applying || update.phase == BrowserViewPhase::live,
@@ -436,6 +438,7 @@ void interest(BrowserViews& views, const ViewInterestMessage& reply, uint64_t no
                 require(live_parent(views, row, reply.key.context), "Selected view acceptance does not match the live parent sequence");
             }
             require(expect_view_receives(std::span{&reply.key, 1}, std::span{&row.receiver, 1}, now, error), error);
+            row.receiver.window_bytes = views.transfer_window;
             row.phase = BrowserViewPhase::receiving;
         }
         row.accepted = reply;
@@ -623,10 +626,14 @@ bool enable_browser_views(BrowserSession& session, BrowserViews& views, uint64_t
         next.generation = session.generation;
         next.discovery_request = session.sequence + 1;
         next.discovery_ms = now;
+        next.requested_transfer_window = valid_view_transfer_window(views.requested_transfer_window)
+            ? views.requested_transfer_window
+            : 0;
         next.outgoing.push_back(encode({.kind = BrowserMessageKind::view_capabilities_request,
             .world = next.world,
             .generation = next.generation,
-            .request = next.discovery_request}));
+            .request = next.discovery_request,
+            .transfer_window = next.requested_transfer_window}));
         views = std::move(next);
         ++session.sequence;
         return true;
@@ -647,7 +654,8 @@ bool refresh_browser_views(BrowserSession& session, BrowserViews& views, uint64_
         views.outgoing.push_back(encode({.kind = BrowserMessageKind::view_capabilities_request,
             .world = views.world,
             .generation = views.generation,
-            .request = id}));
+            .request = id,
+            .transfer_window = views.requested_transfer_window}));
         views.discovery_request = id;
         views.discovery_ms = now;
         views.discovered = false;
@@ -1152,11 +1160,19 @@ bool open_browser_propsets(BrowserSession& session, BrowserViews& views,
 
 bool browser_views_waiting(const BrowserViews& views, ViewKind kind)
 {
+    const bool pipelined = views.transfer_window > 0;
+    size_t in_flight = 0;
     for (const auto& row : views.rows) {
-        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) { return true; }
+        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) {
+            if (!pipelined) { return true; }
+            ++in_flight;
+        }
         if (row.kind == kind && pending(row.phase)) { return true; }
     }
-    return !views.discovered || !views.outgoing.empty() || vacant_slot(views, kind) == views.rows.size();
+    if (pipelined && in_flight >= view_transfer_concurrent_limit) { return true; }
+    return !views.discovered
+        || (pipelined ? views.outgoing.size() >= views.rows.size() : !views.outgoing.empty())
+        || vacant_slot(views, kind) == views.rows.size();
 }
 
 bool browser_records_waiting(const BrowserViews& views) { return browser_views_waiting(views, ViewKind::information_records); }
@@ -1686,10 +1702,15 @@ bool receive_browser_view_messages(BrowserViews& views, std::span<const std::str
                 if (reply.kind == BrowserMessageKind::view_capabilities) {
                     if (reply.request < views.discovery_request) { continue; }
                     require(reply.request == views.discovery_request
-                            && (!views.discovered || (reply.capabilities == views.capabilities && reply.interest_revision == views.interest_revision)),
+                            && reply.transfer_window <= views.requested_transfer_window
+                            && (!views.discovered
+                                || (reply.capabilities == views.capabilities
+                                    && reply.interest_revision == views.interest_revision
+                                    && reply.transfer_window == views.transfer_window)),
                         "Uncorrelated view capabilities");
                     views.capabilities = reply.capabilities;
                     views.interest_revision = reply.interest_revision;
+                    views.transfer_window = reply.transfer_window;
                     views.discovered = true;
                 } else {
                     require(reply.kind == BrowserMessageKind::area_failed || reply.kind == BrowserMessageKind::module_failed || reply.kind == BrowserMessageKind::object_failed, "Unexpected catalog view direction");

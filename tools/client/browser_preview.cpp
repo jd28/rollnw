@@ -38,6 +38,7 @@ bool expect_browser_preview(BrowserPreview& state, const BrowserViews& views, Vi
         staged.objects = objects;
         staged.active = true;
         if (!expect_view_receives({&key, 1}, {&staged.receiver, 1}, now, error)) { return false; }
+        staged.receiver.window_bytes = views.transfer_window;
         state = std::move(staged);
         return true;
     } catch (const std::exception& ex) {

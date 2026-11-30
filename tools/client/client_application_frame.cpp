@@ -20,6 +20,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <nw/kernel/Kernel.hpp>
@@ -27,6 +28,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/util/profile.hpp>
+#include <thread>
 #include <utility>
 
 namespace nw::toolset::client_application_detail {
@@ -41,14 +43,9 @@ float seconds_between_performance_counters(Uint64 start, Uint64 end)
     return static_cast<float>(static_cast<double>(end - start) / frequency);
 }
 
-void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state)
+void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientApplicationState& state)
 {
-    auto* window = surfaces.window;
-    auto* context = surfaces.context;
-    auto* palette_context = surfaces.palette_context;
     auto* doc = surfaces.doc;
-    auto* palette_doc = surfaces.palette_doc;
-    state.backend.request_area_maps(workspace_home_active(state) ? visible_home_areas(doc, state.browser) : std::span<const LoadedAreaEntry>{});
     const auto server_updates = state.backend.poll_server_workspace();
     if (server_updates.workspace_changed) {
         if (const auto recent = state.backend.take_recent_workspace()) {
@@ -65,8 +62,40 @@ void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         // object. Navigation keeps its separate full-refresh path.
         refresh_workspace_tabs(doc, state);
         refresh_workspace_content(doc, state);
-    } else {
+    } else if (!server_updates.area_maps.empty()) {
         nw::toolset::update_home_area_maps(doc, state.browser, server_updates.area_maps);
+    }
+}
+
+void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state)
+{
+    auto* window = surfaces.window;
+    auto* context = surfaces.context;
+    auto* palette_context = surfaces.palette_context;
+    auto* doc = surfaces.doc;
+    auto* palette_doc = surfaces.palette_doc;
+    state.backend.request_area_maps(workspace_home_active(state) ? visible_home_areas(doc, state.browser) : std::span<const LoadedAreaEntry>{});
+    poll_server_workspace_updates(surfaces, state);
+    if (renderer.is_swapchain_valid()) {
+        std::filesystem::path warm_path;
+        uint64_t warm_generation = 0;
+        if (state.backend.server_workspace()) {
+            const auto& session = state.backend.server_session();
+            if (session.phase == BrowserPhase::ready) {
+                warm_path = session.resources_path;
+                warm_generation = session.generation;
+            }
+        } else if (!state.backend.current_project_dir().empty() && state.backend.module_generation() != 0) {
+            warm_path = state.backend.current_project_dir();
+            warm_generation = state.backend.module_generation();
+        }
+        if (!warm_path.empty() && warm_generation != 0
+            && (state.warmed_viewer_project_dir != warm_path
+                || state.warmed_viewer_generation != warm_generation)) {
+            state.warmed_viewer_project_dir = warm_path;
+            state.warmed_viewer_generation = warm_generation;
+            (void)renderer.warm_viewer_runtime(warm_path, warm_generation);
+        }
     }
     if (const auto result = state.backend.poll_blueprint_updates(state.client_executable)) {
         if (!result->message.empty()) { append_output(state, result->ok() ? "info" : "error", result->message); }
@@ -113,6 +142,8 @@ void refresh_client_queries(ClientApplicationSurfaces& surfaces, ClientRenderer&
         refresh_recent_list(doc, state);
     } else if (state.shell.showing_project_tree) {
         render_project_tree_window(doc, state, false);
+    } else if (state.shell.showing_areas) {
+        render_sidebar_area_window(doc, state, false);
     }
 
     nw::toolset::refresh_command_palette_query(palette_doc, state.command_view,
@@ -236,6 +267,11 @@ void render_client_layout(ClientApplicationSurfaces& surfaces, ClientRenderer& r
     }
     bool panel_layout_dirty = false;
     panel_layout_dirty |= sync_home_area_window(doc, state, false);
+    if (state.shell.showing_project_tree) {
+        panel_layout_dirty |= render_project_tree_window(doc, state, false);
+    } else if (state.shell.showing_areas) {
+        panel_layout_dirty |= render_sidebar_area_window(doc, state, false);
+    }
     panel_layout_dirty |= sync_object_details_window(doc, state, false);
     panel_layout_dirty |= sync_area_tile_palette_window(doc, state, false);
     panel_layout_dirty |= nw::toolset::sync_dialog_view(doc, state.dialog_view, false);
@@ -530,6 +566,42 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         if (!prepare_client_surface(surfaces, renderer, state, frame_start_ms)) {
             if (!edit_trace.end_frame(object_mutation_state().epoch, false, surfaces.frame_width, surfaces.frame_height)) { return 1; }
             continue;
+        }
+        if (state.backend.server_workspace() && browser_server_roundtrip_needed(state, renderer)) {
+            auto pre_viewport = active_workspace_viewer_viewport_request(
+                surfaces.doc, state, surfaces.frame_width, surfaces.frame_height);
+            if (!pre_viewport && !state.browser_viewport_rect.valid() && surfaces.context) {
+                if (const auto* tab = state.workspace.active_tab();
+                    tab && (tab->kind == WorkspaceTabKind::area || tab->kind == WorkspaceTabKind::preview)
+                    && !tab->detail.empty()) {
+                    surfaces.context->Update();
+                    pre_viewport = active_workspace_viewer_viewport_request(
+                        surfaces.doc, state, surfaces.frame_width, surfaces.frame_height);
+                }
+            }
+            (void)sync_object_details_window(surfaces.doc, state, false);
+            (void)advance_client_browser_area(surfaces, renderer, state, pre_viewport);
+            if (browser_server_outgoing_pending(state)) {
+                poll_server_workspace_updates(surfaces, state);
+            }
+            // Non-blocking flush runs on all links (0 ms stall). Only spin-wait
+            // within the frame on low-RTT loopback/LAN links and never during gameplay.
+            if (state.backend.server_low_rtt() && !state.play_preview.session.active()) {
+                const Uint64 roundtrip_deadline_ms = SDL_GetTicks() + 10;
+                for (int iter = 0; iter < 64 && browser_server_roundtrip_active(state); ++iter) {
+                    if (!browser_server_outgoing_pending(state)) {
+                        if (SDL_GetTicks() >= roundtrip_deadline_ms) { break; }
+                        std::this_thread::sleep_for(std::chrono::microseconds(250));
+                    }
+                    poll_server_workspace_updates(surfaces, state);
+                    (void)sync_object_details_window(surfaces.doc, state, false);
+                    (void)advance_client_browser_area(surfaces, renderer, state, pre_viewport);
+                    if (SDL_GetTicks() >= roundtrip_deadline_ms) { break; }
+                }
+                if (browser_server_outgoing_pending(state)) {
+                    poll_server_workspace_updates(surfaces, state);
+                }
+            }
         }
         const Uint64 begin_frame_start_counter = SDL_GetPerformanceCounter();
         renderer.begin_frame();

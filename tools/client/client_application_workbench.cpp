@@ -279,15 +279,25 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationStat
             }
         }
     }
-    if (!force && state.backend.server_workspace() && state.workbench.object_details.external
-        && (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
-            || (state.browser_workbench.details.phase == BrowserDetailsPhase::loading
-                && state.workbench.object_details.status == ObjectDetailsStatus::ready)
-            || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
-                && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
-                && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading))) {
+    const bool workbench_reacquiring = state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
+        || (state.browser_workbench.details.phase == BrowserDetailsPhase::loading
+            && state.workbench.object_details.status == ObjectDetailsStatus::ready)
+        || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+            && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
+            && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading);
+    const bool home_reacquiring = state.browser_home.phase == BrowserHomePhase::loading
+        || state.browser_home.details.phase == BrowserDetailsPhase::suspended
+        || state.browser_home.details.phase == BrowserDetailsPhase::loading
+        || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+            && state.browser_home.details.phase == BrowserDetailsPhase::installed
+            && state.browser_home.variables.phase == BrowserVariablesPhase::loading);
+    if (!force && state.backend.server_workspace() && (workbench_reacquiring || home_reacquiring)) {
         if (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::comments) {
             if (doc && doc->GetElementById("object_comments_input")) {
+                return false;
+            }
+        } else if (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::locstring) {
+            if (doc && doc->GetElementById("object_surface_locstring")) {
                 return false;
             }
         } else if (auto* rows = doc ? doc->GetElementById(

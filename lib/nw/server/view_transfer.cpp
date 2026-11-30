@@ -59,6 +59,39 @@ bool capacities(size_t count, size_t input, size_t output, size_t results)
     return count <= view_batch_limit && count == input && count == output && count == results;
 }
 
+ViewTransferStatus emit_next_part(ViewSendState& state, uint32_t offset, ViewTransferMessage& reply, uint64_t now)
+{
+    const auto count = static_cast<uint32_t>(std::min<size_t>(workspace_frame_decoded_limit, state.begin.total - offset));
+    const std::string_view input{state.bytes.data() + offset, count};
+    ViewTransferMessage part{ViewTransferOp::part, state.begin.key, state.begin.total, offset, count, {}};
+    WorkspaceFrameStatus status;
+    if (!encode_workspace_frames(std::span{&input, 1}, std::span{&part.payload, 1}, std::span{&status, 1})) {
+        return fail(state, ViewTransferStatus::codec_failure);
+    }
+    state.last = std::move(part);
+    state.sent_offset = offset + count;
+    state.progress_ms = now;
+    reply = state.last;
+    return ViewTransferStatus::ok;
+}
+
+ViewTransferStatus advance_send(ViewSendState& state, ViewTransferMessage& reply, uint64_t now)
+{
+    if (state.phase != ViewTransferPhase::active || !state.window_bytes) {
+        return state.phase == ViewTransferPhase::complete ? ViewTransferStatus::complete : ViewTransferStatus::ok;
+    }
+    if (expire(state, now) == ViewTransferStatus::expired) { return ViewTransferStatus::expired; }
+    if (!valid_view_transfer_window(state.window_bytes) || state.acked_offset > state.sent_offset
+        || state.sent_offset > state.begin.total) {
+        return fail(state, ViewTransferStatus::invalid);
+    }
+    if (state.sent_offset == state.begin.total
+        || state.sent_offset - state.acked_offset >= state.window_bytes) {
+        return ViewTransferStatus::ok;
+    }
+    return emit_next_part(state, state.sent_offset, reply, now);
+}
+
 ViewTransferStatus request(ViewSendState& state, const ViewTransferMessage& message, ViewTransferMessage& reply, uint64_t now)
 {
     if (message.key != state.begin.key) { return ViewTransferStatus::stale; }
@@ -71,6 +104,22 @@ ViewTransferStatus request(ViewSendState& state, const ViewTransferMessage& mess
     if (message.op != ViewTransferOp::request) { return fail(state, ViewTransferStatus::invalid); }
     if (state.phase == ViewTransferPhase::complete && message.offset == message.total) { return ViewTransferStatus::complete; }
     if (state.phase != ViewTransferPhase::active) { return ViewTransferStatus::stale; }
+    if (state.window_bytes > 0) {
+        if (!valid_view_transfer_window(state.window_bytes)) { return fail(state, ViewTransferStatus::invalid); }
+        if (message.offset == message.total) {
+            if (state.sent_offset != message.total) { return fail(state, ViewTransferStatus::invalid); }
+            release(state);
+            state.acked_offset = message.total;
+            state.phase = ViewTransferPhase::complete;
+            return ViewTransferStatus::complete;
+        }
+        if (message.offset > state.sent_offset || message.offset < state.acked_offset) {
+            return fail(state, ViewTransferStatus::invalid);
+        }
+        state.acked_offset = message.offset;
+        state.progress_ms = now;
+        return ViewTransferStatus::ok;
+    }
     if (state.last.op == ViewTransferOp::part && message.offset == state.last.offset) {
         reply = state.last;
         return ViewTransferStatus::ok;
@@ -79,20 +128,12 @@ ViewTransferStatus request(ViewSendState& state, const ViewTransferMessage& mess
     if (message.offset != next) { return fail(state, ViewTransferStatus::invalid); }
     if (next == message.total) {
         release(state);
+        state.acked_offset = message.total;
         state.phase = ViewTransferPhase::complete;
         return ViewTransferStatus::complete;
     }
-    const auto count = static_cast<uint32_t>(std::min<size_t>(workspace_frame_decoded_limit, message.total - next));
-    const std::string_view input{state.bytes.data() + next, count};
-    ViewTransferMessage part{ViewTransferOp::part, message.key, message.total, next, count, {}};
-    WorkspaceFrameStatus status;
-    if (!encode_workspace_frames(std::span{&input, 1}, std::span{&part.payload, 1}, std::span{&status, 1})) {
-        return fail(state, ViewTransferStatus::codec_failure);
-    }
-    state.last = std::move(part);
-    state.progress_ms = now;
-    reply = state.last;
-    return ViewTransferStatus::ok;
+    state.acked_offset = next;
+    return emit_next_part(state, next, reply, now);
 }
 
 ViewTransferStatus receive(ViewReceiveState& state, const ViewTransferMessage& message, ViewSnapshot& output, uint64_t now)
@@ -123,7 +164,13 @@ ViewTransferStatus receive(ViewReceiveState& state, const ViewTransferMessage& m
         if (state.phase == ViewTransferPhase::complete) { state.pending = false; }
         return ViewTransferStatus::ok;
     }
-    if (state.phase != ViewTransferPhase::active || !state.pending || message.offset != state.offset) {
+    if (state.window_bytes > 0) {
+        if (state.phase != ViewTransferPhase::active || !valid_view_transfer_window(state.window_bytes)
+            || message.offset != state.offset || state.offset < state.acked_offset
+            || (state.offset - state.acked_offset) >= state.window_bytes) {
+            return fail(state, ViewTransferStatus::invalid);
+        }
+    } else if (state.phase != ViewTransferPhase::active || !state.pending || message.offset != state.offset) {
         return fail(state, ViewTransferStatus::invalid);
     }
     std::string decoded;
@@ -371,6 +418,22 @@ bool handle_view_requests(std::span<ViewSendState> states, std::span<const ViewT
     return true;
 }
 
+bool advance_view_sends(std::span<ViewSendState> states, std::span<ViewTransferMessage> replies,
+    std::span<ViewTransferStatus> results, uint64_t now)
+{
+    if (!capacities(states.size(), states.size(), replies.size(), results.size())) { return false; }
+    for (size_t i = 0; i < states.size(); ++i) {
+        replies[i] = {};
+        try {
+            results[i] = advance_send(states[i], replies[i], now);
+        } catch (const std::exception&) {
+            results[i] = fail(states[i], ViewTransferStatus::codec_failure);
+            replies[i] = {};
+        }
+    }
+    return true;
+}
+
 bool receive_view_parts(std::span<ViewReceiveState> states, std::span<const ViewTransferMessage> input,
     std::span<ViewSnapshot> output, std::span<ViewTransferStatus> results, uint64_t now)
 {
@@ -395,6 +458,19 @@ bool next_view_requests(std::span<ViewReceiveState> states, std::span<ViewTransf
         results[i] = ViewTransferStatus::ok;
         if (state.phase == ViewTransferPhase::active && expired(state.progress_ms, now)) {
             results[i] = fail(state, ViewTransferStatus::expired);
+        } else if (state.window_bytes > 0) {
+            if (!valid_view_transfer_window(state.window_bytes)) {
+                results[i] = fail(state, ViewTransferStatus::invalid);
+            } else if (state.phase == ViewTransferPhase::complete && state.total && !state.pending) {
+                output[i] = {ViewTransferOp::request, state.expected, state.total, state.total, 0, {}};
+                state.acked_offset = state.total;
+                state.pending = true;
+            } else if (state.phase == ViewTransferPhase::active && state.total
+                && state.offset > state.acked_offset
+                && (state.offset - state.acked_offset) >= (state.window_bytes / 2)) {
+                output[i] = {ViewTransferOp::request, state.expected, state.total, state.offset, 0, {}};
+                state.acked_offset = state.offset;
+            }
         } else if ((state.phase == ViewTransferPhase::active || state.phase == ViewTransferPhase::complete) && state.total && !state.pending) {
             output[i] = {ViewTransferOp::request, state.expected, state.total, state.offset, 0, {}};
             state.pending = true;

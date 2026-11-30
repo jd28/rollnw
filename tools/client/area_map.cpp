@@ -34,12 +34,29 @@ struct CachedTexture {
 };
 
 struct AreaMapCache {
+    uint64_t resource_generation = std::numeric_limits<uint64_t>::max();
     std::unordered_map<std::string, size_t> tileset_indices;
     std::vector<std::unique_ptr<nw::Ini>> tilesets;
     std::unordered_map<std::string, size_t> texture_indices;
     std::unordered_set<std::string> missing_textures;
     std::vector<CachedTexture> textures;
 };
+
+AreaMapCache& shared_area_map_cache()
+{
+    // Main-thread thumbnail compositor cache; invalidated automatically on resman reload.
+    static AreaMapCache cache;
+    const uint64_t generation = nw::kernel::resman().generation();
+    if (cache.resource_generation != generation) {
+        cache.tileset_indices.clear();
+        cache.tilesets.clear();
+        cache.texture_indices.clear();
+        cache.missing_textures.clear();
+        cache.textures.clear();
+        cache.resource_generation = generation;
+    }
+    return cache;
+}
 
 bool checked_pixel_count(uint32_t width, uint32_t height, size_t& count) noexcept
 {
@@ -393,7 +410,7 @@ AreaMapWriteResult write_project_area_maps(const fs::path& project_dir,
         return result;
     }
 
-    AreaMapCache cache;
+    AreaMapCache& cache = shared_area_map_cache();
     for (const auto& source : sources) {
         uint32_t width = 0;
         uint32_t height = 0;

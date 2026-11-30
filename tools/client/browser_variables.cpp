@@ -65,13 +65,7 @@ bool matches(const BrowserView& row, const BrowserVariables& demand)
 }
 bool waiting(const BrowserViews& views)
 {
-    if (!views.outgoing.empty() || std::ranges::any_of(views.rows, [](const auto& row) {
-            return row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving;
-        })) { return true; }
-    const auto slots = std::span{views.rows}.subspan(8, 2);
-    return std::ranges::any_of(slots, [](const auto& row) {
-        return row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying;
-    }) || std::ranges::none_of(slots, [](const auto& row) { return row.phase == BrowserViewPhase::empty; });
+    return browser_views_waiting(views, ViewKind::variables);
 }
 void lease(uint64_t then, uint64_t now)
 {

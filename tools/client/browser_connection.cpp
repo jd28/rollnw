@@ -39,12 +39,14 @@ bool connect_browser(BrowserConnection& c, BrowserSession& s, uint16_t port,
     if (!c.sockets) { return false; }
     SteamNetworkingIPAddr address;
     address.SetIPv4(0x7f000001, port);
-    std::array<SteamNetworkingConfigValue_t, 5> options;
+    std::array<SteamNetworkingConfigValue_t, 7> options;
     options[0].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, server::detail::network_queue_bytes);
     options[1].SetInt32(k_ESteamNetworkingConfig_RecvBufferSize, server::detail::network_queue_bytes);
     options[2].SetInt32(k_ESteamNetworkingConfig_RecvMaxMessageSize, static_cast<int32_t>(server::max_message_bytes));
     options[3].SetInt32(k_ESteamNetworkingConfig_TimeoutInitial, 5000);
     options[4].SetInt32(k_ESteamNetworkingConfig_TimeoutConnected, 15000);
+    options[5].SetInt32(k_ESteamNetworkingConfig_SendRateMin, 256 * 1024);
+    options[6].SetInt32(k_ESteamNetworkingConfig_SendRateMax, 16 * 1024 * 1024);
     c.connection = c.sockets->ConnectByIPAddress(address, static_cast<int>(options.size()), options.data());
     if (c.connection == k_HSteamNetConnection_Invalid) {
         close_browser_connection(c);
@@ -54,6 +56,18 @@ bool connect_browser(BrowserConnection& c, BrowserSession& s, uint16_t port,
     c.token = token;
     c.last_progress = server::detail::network_time_ms();
     return true;
+}
+
+bool browser_connection_low_rtt(const BrowserConnection& c) noexcept
+{
+    if (!c.sockets || c.connection == k_HSteamNetConnection_Invalid || !c.greeted) { return false; }
+    SteamNetConnectionRealTimeStatus_t status{};
+    if (c.sockets->GetConnectionRealTimeStatus(c.connection, &status, 0, nullptr) != k_EResultOK) {
+        return false;
+    }
+    // m_nPing is -1 before RTT is measured, or >= 0 ms once sampled.
+    // Only allow sub-frame spin-waiting on loopback / LAN (<= 5 ms RTT).
+    return status.m_nPing >= 0 && status.m_nPing <= 5;
 }
 
 bool pump_browser_connection(BrowserConnection& c, BrowserSession& s)
@@ -181,13 +195,20 @@ bool pump_browser_connection(BrowserConnection& c, BrowserSession& s)
         if (!server::encode_browser_messages(std::span{&*request, 1}, encoded) || !send(c, encoded[0])) { return fail("Cannot request server resources"); }
         c.last_progress = now;
     }
-    // Bulk views pull one bounded part at a time alongside ordinary resource
-    // traffic. Receipt emitted here is not the consumer's installation barrier.
-    std::array<std::string, 4> view_messages;
+    // Drain queued parallel view controls & receipts in the same pump pass
+    // (bounded by 4 batches of 4 = 16 messages per pump).
     std::string error;
-    if (!next_browser_view_messages(c.views, view_messages, now, error)) { return fail(std::move(error)); }
-    for (const auto& bytes : view_messages) {
-        if (!bytes.empty() && !send(c, bytes)) { return fail("Cannot send view control"); }
+    for (int batch = 0; batch < 4; ++batch) {
+        std::array<std::string, 4> view_messages;
+        if (!next_browser_view_messages(c.views, view_messages, now, error)) { return fail(std::move(error)); }
+        bool any = false;
+        for (const auto& bytes : view_messages) {
+            if (!bytes.empty()) {
+                any = true;
+                if (!send(c, bytes)) { return fail("Cannot send view control"); }
+            }
+        }
+        if (!any) { break; }
     }
     std::string preview_message;
     if (!next_browser_preview_message(c.preview, c.views, preview_message, now, error)) { return fail(std::move(error)); }

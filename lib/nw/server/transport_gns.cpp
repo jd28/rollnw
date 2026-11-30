@@ -40,8 +40,7 @@ void disconnect(Transport& transport, Connection& connection, const char* reason
     connection.native_control_bytes = 0;
     connection.browser_retry_request = 0;
     if (transport.view_authority) { release_view_subscriptions(*transport.view_authority, std::span{&connection.subscriptions, 1}); }
-    ViewSendState released;
-    std::swap(connection.view_send, released);
+    clear_view_send_slots(connection);
 }
 
 void connection_changed(SteamNetConnectionStatusChangedCallback_t* event)
@@ -310,9 +309,9 @@ void reconcile_interests(Transport& transport, Connection& connection)
             reconcile_view_subscriptions(*transport.view_authority, connection.subscriptions, replies, detail::network_time_ms());
             for (const auto& reply : replies) {
                 if (reply.op == ViewInterestOp::none || connection.closed) { continue; }
-                if (connection.view_send.begin.key == reply.key) {
+                if (auto* slot = find_view_send(connection, reply.key)) {
                     ViewSendState released;
-                    std::swap(connection.view_send, released);
+                    std::swap(*slot, released);
                 }
                 send_interest(transport, connection, reply);
             }
@@ -370,7 +369,7 @@ void process_interest(Transport& transport, uint32_t index, const ViewInterestMe
         return;
     }
     if (request.op == ViewInterestOp::open) {
-        if (connection.view_send.phase == ViewTransferPhase::active) {
+        if (!vacant_view_send(connection)) {
             reply.status = ViewInterestStatus::busy;
             send_interest(transport, connection, reply);
             return;
@@ -392,14 +391,84 @@ void process_interest(Transport& transport, uint32_t index, const ViewInterestMe
         }
     } else {
         control_view_subscriptions(*authority, std::span{&connection.subscriptions, 1}, std::span{&request, 1}, std::span{&reply, 1}, detail::network_time_ms());
-        if ((reply.op == ViewInterestOp::closed || reply.op == ViewInterestOp::resync)
-            && connection.view_send.begin.key.context.world == reply.key.context.world
-            && connection.view_send.begin.key.context.subscription == reply.key.context.subscription) {
-            ViewSendState released;
-            std::swap(connection.view_send, released);
+        if (reply.op == ViewInterestOp::closed || reply.op == ViewInterestOp::resync) {
+            for (size_t s = 0; s < transport_view_send_slots; ++s) {
+                auto& slot = connection_view_send_slot(connection, s);
+                if (slot.begin.key.context.world == reply.key.context.world
+                    && slot.begin.key.context.subscription == reply.key.context.subscription) {
+                    ViewSendState released;
+                    std::swap(slot, released);
+                }
+            }
         }
         send_interest(transport, connection, reply);
         reconcile_interests(transport, connection);
+    }
+}
+
+bool high_priority_view_send(const ViewSendState& slot) noexcept
+{
+    const auto kind = slot.begin.key.kind;
+    return kind == ViewKind::area_spatial_delta
+        || kind == ViewKind::area_tile_delta
+        || kind == ViewKind::area_membership_delta
+        || slot.begin.total <= workspace_frame_decoded_limit;
+}
+
+void pump_view_send(Transport& transport, Connection& connection)
+{
+    if (connection.closed || !connection.view_transfer_window || !transport.sockets) { return; }
+    const auto now = detail::network_time_ms();
+    const size_t limit = connection_view_send_capacity(connection);
+    auto emit_one = [&](ViewSendState& slot) -> bool {
+        if (connection.closed || slot.phase != ViewTransferPhase::active || !slot.window_bytes
+            || !detail::connection_has_capacity(*transport.sockets, connection.handle)) {
+            return false;
+        }
+        ViewTransferMessage part;
+        ViewTransferStatus status;
+        if (!advance_view_sends(std::span{&slot, 1}, std::span{&part, 1}, std::span{&status, 1}, now)) {
+            disconnect(transport, connection, "View streaming capacity mismatch");
+            return false;
+        }
+        if (status == ViewTransferStatus::invalid || status == ViewTransferStatus::codec_failure || status == ViewTransferStatus::expired) {
+            disconnect(transport, connection, "Invalid or expired view transfer; resubscribe");
+            return false;
+        }
+        if (part.op == ViewTransferOp::none) { return false; }
+        if (transport.view_authority && slot.begin.key.kind != ViewKind::object_visuals) {
+            for (auto& row : connection.subscriptions.rows) {
+                if (view_subscription_transfer_key(row) == slot.begin.key && row.phase == ViewInterestPhase::receiving) {
+                    row.progress_ms = slot.progress_ms;
+                }
+            }
+        }
+        std::string wire, error;
+        if (!encode_view_transfers(std::span{&part, 1}, std::span{&wire, 1}, error)) {
+            disconnect(transport, connection, "View encoding failed; resubscribe");
+            return false;
+        }
+        return send(transport, connection, wire);
+    };
+    bool progressed = true;
+    while (progressed && !connection.closed && detail::connection_has_capacity(*transport.sockets, connection.handle)) {
+        progressed = false;
+        for (size_t i = 0; i < limit; ++i) {
+            auto& slot = connection_view_send_slot(connection, i);
+            if (slot.phase == ViewTransferPhase::active && high_priority_view_send(slot) && emit_one(slot)) {
+                progressed = true;
+            }
+        }
+    }
+    progressed = true;
+    while (progressed && !connection.closed && detail::connection_has_capacity(*transport.sockets, connection.handle)) {
+        progressed = false;
+        for (size_t i = 0; i < limit; ++i) {
+            auto& slot = connection_view_send_slot(connection, i);
+            if (slot.phase == ViewTransferPhase::active && !high_priority_view_send(slot) && emit_one(slot)) {
+                progressed = true;
+            }
+        }
     }
 }
 
@@ -418,9 +487,11 @@ void process_view_request(Transport& transport, Connection& connection,
         }
         return;
     }
+    ViewSendState* slot = find_view_send(connection, request.key);
+    if (!slot) { slot = &connection.view_send; }
     ViewTransferMessage reply;
     ViewTransferStatus status;
-    handle_view_requests(std::span{&connection.view_send, 1}, std::span{&request, 1}, std::span{&reply, 1}, std::span{&status, 1}, detail::network_time_ms());
+    handle_view_requests(std::span{slot, 1}, std::span{&request, 1}, std::span{&reply, 1}, std::span{&status, 1}, detail::network_time_ms());
     if (transport.view_authority && request.key.kind != ViewKind::object_visuals) {
         if (status == ViewTransferStatus::complete) {
             receive_view_subscriptions(*transport.view_authority, std::span{&connection.subscriptions, 1}, std::span{&request.key, 1}, detail::network_time_ms());
@@ -428,8 +499,8 @@ void process_view_request(Transport& transport, Connection& connection,
             close_interest(transport, connection, request.key);
         } else if (status == ViewTransferStatus::ok) {
             for (auto& row : connection.subscriptions.rows) {
-                if (view_subscription_transfer_key(row) == connection.view_send.begin.key && row.phase == ViewInterestPhase::receiving) {
-                    row.progress_ms = connection.view_send.progress_ms;
+                if (view_subscription_transfer_key(row) == slot->begin.key && row.phase == ViewInterestPhase::receiving) {
+                    row.progress_ms = slot->progress_ms;
                 }
             }
         }
@@ -444,6 +515,8 @@ void process_view_request(Transport& transport, Connection& connection,
         } else {
             send(transport, connection, wire);
         }
+    } else if (status == ViewTransferStatus::ok && slot->window_bytes > 0) {
+        pump_view_send(transport, connection);
     }
 }
 
@@ -468,6 +541,10 @@ bool process_catalog_view(Transport& transport, uint32_t index, const BrowserMes
         reply.kind = BrowserMessageKind::view_capabilities;
         reply.interest_revision = view_interest_version;
         peer.catalog_views_ready = current && owner;
+        peer.view_transfer_window = peer.catalog_views_ready
+            ? std::min(request.transfer_window, view_transfer_stream_window_bytes)
+            : 0;
+        reply.transfer_window = peer.view_transfer_window;
         reply.capabilities = peer.catalog_views_ready && kernel::runtime().profile_displays_available()
             ? read_area_views | read_toolset_views
             : 0;
@@ -520,7 +597,7 @@ bool process_catalog_view(Transport& transport, uint32_t index, const BrowserMes
             reply.status = static_cast<uint32_t>(ViewInterestStatus::stale);
         } else if (!peer.catalog_views_ready) {
             reply.status = static_cast<uint32_t>(ViewInterestStatus::denied);
-        } else if (peer.view_send.phase == ViewTransferPhase::active || peer.subscriptions.rows.size() >= view_interest_limit) {
+        } else if (!vacant_view_send(peer) || peer.subscriptions.rows.size() >= view_interest_limit) {
             reply.status = static_cast<uint32_t>(ViewInterestStatus::busy);
         } else if (owner && owner->authority.module.object != ObjectHandle{}
             && kernel::runtime().profile_inspections_available()
@@ -543,7 +620,7 @@ bool process_catalog_view(Transport& transport, uint32_t index, const BrowserMes
             reply.status = static_cast<uint32_t>(ViewInterestStatus::stale);
         } else if (!peer.catalog_views_ready) {
             reply.status = static_cast<uint32_t>(ViewInterestStatus::denied);
-        } else if (peer.view_send.phase == ViewTransferPhase::active || peer.subscriptions.rows.size() >= view_interest_limit) {
+        } else if (!vacant_view_send(peer) || peer.subscriptions.rows.size() >= view_interest_limit) {
             reply.status = static_cast<uint32_t>(ViewInterestStatus::busy);
         } else if (owner && (object_request || kernel::runtime().profile_displays_available()) && !(transport.workspace && (transport.workspace->fenced() || transport.workspace->pending_sequence()))) {
             ObjectHandle object;
@@ -1019,7 +1096,7 @@ void process_capture(Transport& transport, Connection& connection, const Workspa
             || query.request <= connection.last_placement_request) {
             return respond(WorkspaceCaptureStatus::denied);
         }
-        if (connection.view_send.phase == ViewTransferPhase::active || browser_publication_pending(transport)) {
+        if (!vacant_view_send(connection) || browser_publication_pending(transport)) {
             return respond(WorkspaceCaptureStatus::unavailable);
         }
         std::string error;
@@ -1044,7 +1121,7 @@ void process_capture(Transport& transport, Connection& connection, const Workspa
             if (!prepare_view_sends({&snapshot, 1}, {&staged, 1}, detail::network_time_ms(), error)) { return respond(WorkspaceCaptureStatus::unavailable); }
             size_t bytes = staged.bytes.capacity() + 1;
             for (const auto& peer : transport.connections) {
-                if (!peer.view_send.bytes.empty()) { bytes += peer.view_send.bytes.capacity() + 1; }
+                bytes += peer_view_send_bytes(peer);
             }
             if (bytes > transport_view_bytes_limit) { return respond(WorkspaceCaptureStatus::unavailable); }
             WorkspaceCaptureReply ready;
@@ -1062,8 +1139,11 @@ void process_capture(Transport& transport, Connection& connection, const Workspa
                 VLOG_F(1, "[server/placement] retain request={}: {}", query.request, error);
                 return respond(WorkspaceCaptureStatus::unavailable);
             }
-            connection.view_send = std::move(staged);
-            if (send(transport, connection, ready_wire)) { send(transport, connection, begin_wire); }
+            staged.window_bytes = connection.view_transfer_window;
+            *vacant_view_send(connection) = std::move(staged);
+            if (send(transport, connection, ready_wire) && send(transport, connection, begin_wire)) {
+                pump_view_send(transport, connection);
+            }
             return;
         } catch (const std::exception& ex) {
             VLOG_F(1, "[server/placement] capture request={}: {}", query.request, error_with_context(ex.what()));
@@ -1642,7 +1722,7 @@ void schedule_spatial_updates(Transport& transport, uint32_t index)
 {
     auto& peer = transport.connections[index];
     if (!transport.view_authority || !peer.dependencies_ready || peer.session_index == UINT32_MAX
-        || !peer.native_controls.empty() || peer.view_send.phase == ViewTransferPhase::active
+        || !peer.native_controls.empty() || !vacant_view_send(peer)
         || !native_control_capacity(transport, peer)
         || (transport.workspace && (transport.workspace->fenced() || transport.workspace->pending_sequence()))) { return; }
     const auto count = peer.subscriptions.rows.size();
@@ -1966,7 +2046,7 @@ bool grant_transport_views(Transport& transport, std::span<const uint32_t> conne
             || std::ranges::any_of(peer.subscriptions.rows, [](const auto& row) {
                    return row.accepted.key.kind != ViewKind::propset_manifest && row.accepted.key.kind != ViewKind::rule_catalogue_manifest;
                })
-            || peer.view_send.phase == ViewTransferPhase::active || peer.grant_generation != transport.world->sessions[peer.session_index].generation) {
+            || has_active_view_send(peer) || peer.grant_generation != transport.world->sessions[peer.session_index].generation) {
             diagnostic = error_with_context("View grant requires a current peer with no data interests");
             return false;
         }
@@ -2004,7 +2084,7 @@ bool offer_transport_views(Transport& transport, std::span<const uint32_t> conne
         const auto& peer = transport.connections[connections[i]];
         if (peer.closed || peer.session_index == UINT32_MAX || !peer.dependencies_ready
             || peer.grant_generation != transport.world->sessions[peer.session_index].generation
-            || peer.view_send.phase == ViewTransferPhase::active) {
+            || !vacant_view_send(peer)) {
             diagnostic = "View peer is not ready or already transferring";
             return false;
         }
@@ -2014,7 +2094,7 @@ bool offer_transport_views(Transport& transport, std::span<const uint32_t> conne
     if (!prepare_view_sends(snapshots, std::span{staged}.first(count), detail::network_time_ms(), diagnostic)) { return false; }
     size_t bytes = 0;
     for (const auto& peer : transport.connections) {
-        if (!peer.view_send.bytes.empty()) { bytes += peer.view_send.bytes.capacity() + 1; }
+        bytes += peer_view_send_bytes(peer);
     }
     std::array<std::string, view_batch_limit> announcements;
     std::array<std::string, view_batch_limit> update_controls;
@@ -2070,8 +2150,20 @@ bool offer_transport_views(Transport& transport, std::span<const uint32_t> conne
         } else {
             peer.last_view_subscription = staged[i].begin.key.context.subscription;
         }
-        peer.view_send = std::move(staged[i]);
+        staged[i].window_bytes = peer.view_transfer_window;
+        auto* target_slot = vacant_view_send(peer);
+        if (!target_slot) {
+            sent[i] = false;
+            ok = false;
+            disconnect(transport, peer, "View send slot exhausted during publication");
+            continue;
+        }
+        *target_slot = std::move(staged[i]);
         sent[i] = (update_controls[i].empty() || send(transport, peer, update_controls[i])) && send(transport, peer, announcements[i]);
+        if (sent[i]) {
+            pump_view_send(transport, peer);
+            sent[i] = !peer.closed;
+        }
         ok = ok && sent[i];
     }
     if (!ok) { diagnostic = "View announcement send failed; affected peers closed"; }
@@ -2117,8 +2209,12 @@ bool pump_transport(Transport& transport, TransportStats& stats)
             && connection.grant_generation != transport.world->sessions[connection.session_index].generation) {
             disconnect(transport, connection, "Grant changed; re-admission required");
         }
-        if (connection.view_send.phase == ViewTransferPhase::active && connection.view_send.begin.key.context.world != transport.world->incarnation) {
-            disconnect(transport, connection, "World replaced; reconnect required");
+        for (size_t s = 0; s < transport_view_send_slots; ++s) {
+            const auto& slot = connection_view_send_slot(connection, s);
+            if (slot.phase == ViewTransferPhase::active && slot.begin.key.context.world != transport.world->incarnation) {
+                disconnect(transport, connection, "World replaced; reconnect required");
+                break;
+            }
         }
         if (!connection.closed && !transport.browser_publication.empty() && connection.dependencies_ready
             && (connection.browser_acked_revision < transport.browser_publication_revision
@@ -2132,9 +2228,18 @@ bool pump_transport(Transport& transport, TransportStats& stats)
         drain_native_controls(transport, index, stats);
         schedule_spatial_updates(transport, index);
         reconcile_interests(transport, connection);
-        ViewTransferStatus view_status;
-        expire_view_sends(std::span{&connection.view_send, 1}, std::span{&view_status, 1}, detail::network_time_ms());
-        if (view_status == ViewTransferStatus::expired) { disconnect(transport, connection, "View transfer timed out; resubscribe"); }
+        pump_view_send(transport, connection);
+        const auto expire_now = detail::network_time_ms();
+        for (size_t s = 0; s < transport_view_send_slots; ++s) {
+            auto& slot = connection_view_send_slot(connection, s);
+            if (slot.phase != ViewTransferPhase::active) { continue; }
+            ViewTransferStatus view_status;
+            expire_view_sends(std::span{&slot, 1}, std::span{&view_status, 1}, expire_now);
+            if (view_status == ViewTransferStatus::expired) {
+                disconnect(transport, connection, "View transfer timed out; resubscribe");
+                break;
+            }
+        }
         if (transport.broker_failed || (connection.session_index == UINT32_MAX && now - connection.opened > std::chrono::seconds(5))) {
             disconnect(transport, connection, transport.broker_failed ? "Broker link lost; re-admission required" : "Authentication timeout");
         }

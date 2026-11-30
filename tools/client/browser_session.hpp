@@ -52,6 +52,7 @@ struct BrowserSession {
     std::optional<server::BrowserMessage> revision_update;
     std::vector<uint32_t> invalidation_resources; // <=32 published files awaiting consumer release.
     bool revision_ack_pending = false;
+    bool defer_tiles = false;
     std::string open_path;
     std::vector<uint32_t> completed_maps;
 };

@@ -40,14 +40,7 @@ bool close_request(const BrowserSession& session, BrowserViews& views,
 
 bool waiting(const BrowserViews& views)
 {
-    size_t occupied = 0;
-    for (const auto& row : views.rows) {
-        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) { return true; }
-        if (row.kind != ViewKind::information_records || row.phase == BrowserViewPhase::empty) { continue; }
-        ++occupied;
-        if (row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying) { return true; }
-    }
-    return !views.discovered || !views.outgoing.empty() || occupied == 2;
+    return browser_records_waiting(views);
 }
 } // namespace
 

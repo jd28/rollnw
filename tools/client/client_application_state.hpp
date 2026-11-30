@@ -97,6 +97,8 @@ struct ClientApplicationState {
     BrowserHome browser_home;
     BrowserWorkbenchBindings browser_bindings;
     uint64_t browser_bindings_generation = 0, browser_area_open = 0;
+    std::filesystem::path warmed_viewer_project_dir;
+    uint64_t warmed_viewer_generation = 0;
     ClientViewportRect browser_viewport_rect{0, 0, 1, 1};
     std::string browser_area_path, browser_diagnostic;
     std::string rendered_authoring_notice;

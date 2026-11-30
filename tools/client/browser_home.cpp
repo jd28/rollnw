@@ -26,12 +26,7 @@ auto state_key(const BrowserHome& home, const ObjectWorkbenchViewState& widget)
 }
 bool waiting(const BrowserViews& views)
 {
-    return !views.outgoing.empty() || std::ranges::any_of(views.rows, [](const auto& row) {
-        return row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving
-            || row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying;
-    }) || std::ranges::count_if(views.rows, [](const auto& row) {
-        return row.kind == server::ViewKind::module && row.phase != BrowserViewPhase::empty;
-    }) >= 2;
+    return browser_views_waiting(views, server::ViewKind::module);
 }
 void lease(uint64_t start, uint64_t now)
 {

@@ -22,6 +22,7 @@ struct BrowserConnection {
 };
 bool connect_browser(BrowserConnection& connection, BrowserSession& session, uint16_t port,
     const server::AccessToken& token, std::string& error);
+bool browser_connection_low_rtt(const BrowserConnection& connection) noexcept;
 bool pump_browser_connection(BrowserConnection& connection, BrowserSession& session);
 void close_browser_connection(BrowserConnection& connection);
 } // namespace nw::toolset

@@ -64,6 +64,7 @@ public:
         const std::vector<nw::toolset::RmlGeneratedTexture>* area_tiles,
         const std::vector<nw::toolset::RmlGeneratedTexture>* item_preview = nullptr) noexcept;
     void begin_frame();
+    bool warm_viewer_runtime(const std::filesystem::path& project_dir, uint64_t module_generation);
     [[nodiscard]] bool render_area_viewport(const std::filesystem::path& project_dir,
         uint64_t module_generation,
         std::string_view area_resource,

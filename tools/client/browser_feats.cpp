@@ -39,10 +39,7 @@ void lease(uint64_t then, uint64_t now)
 
 bool waiting(const BrowserViews& views)
 {
-    return !views.discovered || !views.outgoing.empty() || std::ranges::any_of(views.rows, [](const auto& row) {
-        return row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving
-            || (row.kind == ViewKind::propset_baseline && row.phase != BrowserViewPhase::empty);
-    });
+    return browser_views_waiting(views, ViewKind::propset_baseline);
 }
 
 bool release(const BrowserSession& session, BrowserViews& views, CreatureWorkbenchViewState& widget,

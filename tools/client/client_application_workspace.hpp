@@ -19,6 +19,8 @@ void set_recent_hover(Rml::ElementDocument* doc, ClientApplicationState& state, 
 
 bool render_project_tree_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force);
 
+bool render_sidebar_area_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force);
+
 void refresh_recent_list(Rml::ElementDocument* doc, ClientApplicationState& state);
 
 void append_workspace_home_markup(std::string& content_markup, ClientApplicationState& state);

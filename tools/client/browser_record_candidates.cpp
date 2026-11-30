@@ -27,15 +27,7 @@ bool close_candidate(BrowserViews& views, const BrowserRecordCandidate& candidat
 }
 bool candidate_slot_waiting(const BrowserViews& views)
 {
-    if (!views.outgoing.empty()) { return true; }
-    size_t occupied = 0;
-    for (const auto& active : views.rows) {
-        if (active.phase == BrowserViewPhase::opening || active.phase == BrowserViewPhase::receiving) { return true; }
-        if (active.kind != server::ViewKind::information_records || active.phase == BrowserViewPhase::empty) { continue; }
-        ++occupied;
-        if (active.phase == BrowserViewPhase::ready || active.phase == BrowserViewPhase::applying) { return true; }
-    }
-    return occupied >= 2;
+    return browser_records_waiting(views);
 }
 bool build_candidates(const server::WorkspaceCaptureReply& capture,
     const server::PropsetManifest& manifest,

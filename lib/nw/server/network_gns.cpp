@@ -54,11 +54,13 @@ HSteamListenSocket open_loopback_listener(ISteamNetworkingSockets& sockets, uint
     if (port == 0) { return k_HSteamListenSocket_Invalid; }
     SteamNetworkingIPAddr address;
     address.SetIPv4(0x7f000001, port);
-    std::array<SteamNetworkingConfigValue_t, 4> options;
+    std::array<SteamNetworkingConfigValue_t, 6> options;
     options[0].SetPtr(k_ESteamNetworkingConfig_Callback_ConnectionStatusChanged, reinterpret_cast<void*>(callback));
     options[1].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, network_queue_bytes);
     options[2].SetInt32(k_ESteamNetworkingConfig_RecvBufferSize, network_queue_bytes);
     options[3].SetInt32(k_ESteamNetworkingConfig_RecvMaxMessageSize, static_cast<int32_t>(max_message_bytes));
+    options[4].SetInt32(k_ESteamNetworkingConfig_SendRateMin, 256 * 1024);
+    options[5].SetInt32(k_ESteamNetworkingConfig_SendRateMax, 16 * 1024 * 1024);
     return sockets.CreateListenSocketIP(address, static_cast<int>(options.size()), options.data());
 }
 

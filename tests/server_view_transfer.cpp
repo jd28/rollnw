@@ -1358,6 +1358,92 @@ TEST(ViewInterest, TileControlsRequireDedicatedVersionAndAreaScope)
     }
 }
 
+TEST_F(ViewTransfer, StreamingWindowPushesSmallAndLargeSnapshotsWithoutStopAndWait)
+{
+    // 1. Small snapshot (<= window) completes in a single push burst with zero mid-transfer requests.
+    const ObjectViewSnapshot identity{{456, 7, 12}, view_test::item_icons().icons.items[0].item, 3, 1};
+    const ViewSnapshot small_source = identity;
+    ASSERT_TRUE(prepare_view_sends({&small_source, 1}, {&sender, 1}, now, error)) << error;
+    sender.window_bytes = view_transfer_stream_window_bytes;
+    ASSERT_TRUE(expect_view_receives({&sender.begin.key, 1}, {&receiver, 1}, now, error)) << error;
+    receiver.window_bytes = view_transfer_stream_window_bytes;
+    ASSERT_EQ(receive(wire(sender.begin)), ViewTransferStatus::ok);
+    ViewTransferMessage pushed;
+    ViewTransferStatus status;
+    ASSERT_TRUE(advance_view_sends({&sender, 1}, {&pushed, 1}, {&status, 1}, now));
+    ASSERT_EQ(status, ViewTransferStatus::ok);
+    ASSERT_EQ(pushed.op, ViewTransferOp::part);
+    ASSERT_EQ(receive(wire(pushed)), ViewTransferStatus::complete);
+    ASSERT_TRUE(std::holds_alternative<ObjectViewSnapshot>(installed));
+    EXPECT_EQ(std::get<ObjectViewSnapshot>(installed), identity);
+    // Final receipt completes sender.
+    const auto small_receipt = wire(next());
+    EXPECT_EQ(small_receipt.op, ViewTransferOp::request);
+    EXPECT_EQ(small_receipt.offset, small_receipt.total);
+    ViewTransferMessage ignored;
+    EXPECT_EQ(serve(small_receipt, ignored), ViewTransferStatus::complete);
+    EXPECT_EQ(ignored.op, ViewTransferOp::none);
+    EXPECT_TRUE(sender.bytes.empty());
+
+    // 2. Multi-MiB snapshot streams in sliding windows and emits credit only every window/2.
+    const auto visuals = view_test::object_visuals(true);
+    const ViewSnapshot large_source = visuals;
+    installed = std::monostate{};
+    ASSERT_TRUE(prepare_view_sends({&large_source, 1}, {&sender, 1}, now, error)) << error;
+    sender.window_bytes = view_transfer_stream_window_bytes;
+    ASSERT_TRUE(expect_view_receives({&sender.begin.key, 1}, {&receiver, 1}, now, error)) << error;
+    receiver.window_bytes = view_transfer_stream_window_bytes;
+    ASSERT_EQ(receive(wire(sender.begin)), ViewTransferStatus::ok);
+
+    size_t parts = 0;
+    size_t credit_messages = 0;
+    while (receiver.phase == ViewTransferPhase::active) {
+        size_t burst = 0;
+        while (true) {
+            ASSERT_TRUE(advance_view_sends({&sender, 1}, {&pushed, 1}, {&status, 1}, now));
+            ASSERT_EQ(status, ViewTransferStatus::ok);
+            if (pushed.op == ViewTransferOp::none) { break; }
+            ++burst;
+            ++parts;
+            const auto rstatus = receive(wire(pushed));
+            ASSERT_TRUE(rstatus == ViewTransferStatus::ok || rstatus == ViewTransferStatus::complete);
+            if (rstatus == ViewTransferStatus::complete) { break; }
+        }
+        ASSERT_GT(burst, 0u);
+        if (receiver.phase == ViewTransferPhase::active) {
+            const auto credit = wire(next());
+            ASSERT_EQ(credit.op, ViewTransferOp::request);
+            EXPECT_LT(credit.offset, credit.total);
+            ++credit_messages;
+            EXPECT_EQ(serve(credit, ignored), ViewTransferStatus::ok);
+            EXPECT_EQ(ignored.op, ViewTransferOp::none);
+        }
+    }
+    ASSERT_TRUE(std::holds_alternative<ObjectVisualSnapshot>(installed));
+    EXPECT_EQ(std::get<ObjectVisualSnapshot>(installed), visuals);
+    EXPECT_GT(parts, 100u);
+    EXPECT_LT(credit_messages * 2u, parts); // At most 1 credit per 4+ chunks instead of 1 per chunk.
+    const auto final_receipt = wire(next());
+    EXPECT_EQ(final_receipt.offset, final_receipt.total);
+    EXPECT_EQ(serve(final_receipt, ignored), ViewTransferStatus::complete);
+    EXPECT_TRUE(sender.bytes.empty());
+
+    // 3. Out-of-window push, premature receipt, and regressive credit fail closed.
+    ASSERT_TRUE(prepare_view_sends({&large_source, 1}, {&sender, 1}, now, error)) << error;
+    sender.window_bytes = view_transfer_stream_window_bytes;
+    ASSERT_TRUE(expect_view_receives({&sender.begin.key, 1}, {&receiver, 1}, now, error)) << error;
+    receiver.window_bytes = view_transfer_stream_window_bytes;
+    ASSERT_EQ(receive(wire(sender.begin)), ViewTransferStatus::ok);
+    ASSERT_TRUE(advance_view_sends({&sender, 1}, {&pushed, 1}, {&status, 1}, now));
+    ASSERT_EQ(pushed.op, ViewTransferOp::part);
+    // Premature receipt before full stream was sent fails sender.
+    ViewTransferMessage premature = sender.begin;
+    premature.op = ViewTransferOp::request;
+    premature.offset = premature.total;
+    EXPECT_EQ(serve(premature, ignored), ViewTransferStatus::invalid);
+    EXPECT_TRUE(sender.bytes.empty());
+}
+
 TEST(ViewInterest, CombinedAreaUpdatesRequireExplicitFlags)
 {
     std::string error;

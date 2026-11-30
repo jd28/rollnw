@@ -30,6 +30,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace nw::toolset {
@@ -94,6 +95,7 @@ public:
     const BrowserSession& server_session() const noexcept { return browser_session_; }
     BrowserViews* server_views() noexcept;
     const BrowserViews* server_views() const noexcept;
+    [[nodiscard]] bool server_low_rtt() const noexcept;
     BrowserAuthoring* server_authoring() noexcept;
     BrowserPreview* server_preview() noexcept;
     void set_server_selected_object(ObjectHandle object) noexcept { server_selected_object_ = object; }
@@ -247,6 +249,19 @@ private:
     [[nodiscard]] bool creature_body_part_editor_is_current() const noexcept;
     [[nodiscard]] bool item_editor_is_current() const noexcept;
 
+    struct TransparentStringHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view value) const noexcept
+        {
+            return std::hash<std::string_view>{}(value);
+        }
+        size_t operator()(const std::string& value) const noexcept
+        {
+            return std::hash<std::string_view>{}(value);
+        }
+    };
+    void rebuild_area_tile_catalog_index();
+
     RmlSmallsBridge* bridge_ = nullptr;
     ShellController* shell_ = nullptr;
     WorkspaceState* workspace_ = nullptr;
@@ -254,6 +269,7 @@ private:
     BrowserSession browser_session_;
     BrowserMetadata server_metadata_;
     std::vector<uint32_t> visible_area_maps_; // Current requested Home rows; no image work for hidden rows.
+    std::unordered_map<std::string, uint32_t, TransparentStringHash, std::equal_to<>> area_tile_catalog_ids_;
     uint64_t server_area_open_ = 0;           // Explicit Area/blueprint opens, including retries of the same catalog row.
     StartupModels startup_models_;
     RecentProjectEntry server_target_;

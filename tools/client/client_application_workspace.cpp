@@ -35,6 +35,10 @@ void refresh_live_object_labels(Rml::ElementDocument* doc,
         if (area && state.backend.update_loaded_area_label(area->resref.view(), *label)) {
             nw::toolset::refresh_home_area_catalog(
                 state.browser, state.backend, true);
+            if (state.shell.showing_areas) {
+                state.browser.sidebar_areas = state.backend.list_areas(state.browser.last_recent_query);
+                (void)nw::toolset::render_sidebar_area_window(doc, state.browser, true);
+            }
         }
     }
     if (tab && state.shell.showing_project_tree
@@ -259,6 +263,11 @@ void set_recent_hover(Rml::ElementDocument* doc, ClientApplicationState& state, 
 bool render_project_tree_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force)
 {
     return nw::toolset::render_project_tree_window(doc, state.browser, force);
+}
+
+bool render_sidebar_area_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force)
+{
+    return nw::toolset::render_sidebar_area_window(doc, state.browser, force);
 }
 
 void refresh_recent_list(Rml::ElementDocument* doc, ClientApplicationState& state)

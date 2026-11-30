@@ -422,6 +422,7 @@ int main(int argc, char** argv)
         }
         std::fflush(stdout);
         bool announced_admission = false;
+        uint64_t last_activity_ms = 0;
         while (!stopping) {
             uint32_t received = 0;
             if (broker_mode) {
@@ -457,7 +458,13 @@ int main(int argc, char** argv)
                     announced_admission = true;
                 }
             }
-            if (received == 0) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+            if (received > 0) {
+                last_activity_ms = detail::network_time_ms();
+            } else if (detail::network_time_ms() - last_activity_ms < 20) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
         }
         result = 0;
     } catch (const Json::exception&) {

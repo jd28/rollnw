@@ -75,7 +75,9 @@ struct BrowserViews {
     uint64_t discovery_request = 0, discovery_ms = 0;
     uint64_t last_request = 0, last_subscription = 0;
     uint32_t capabilities = 0;
-    uint32_t interest_revision = 0; // Discovered support, independent of read grants.
+    uint32_t interest_revision = 0;         // Discovered support, independent of read grants.
+    uint32_t requested_transfer_window = 0; // Opt-in RNWT streaming window requested on discovery.
+    uint32_t transfer_window = 0;           // Negotiated RNWT streaming window (0 = pull-only).
     bool discovered = false;
     std::array<BrowserView, 32> rows; // Area [0,2), inspection [2,4), lists [4,6), module [6,8), variables [8,10), records [10,12), manifest 12, baseline 13, inventory [14,16), icons [16,18), rule manifest 18, rule pages 19, roots/grid/list overflow [20,32).
     std::array<BrowserAreaUpdate, 2> area_updates;

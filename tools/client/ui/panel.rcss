@@ -323,6 +323,22 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
 }
 .recent_row { margin: 0 0 4dp 0; }
 #recent_list > .recent_row:last-child { margin-bottom: 0; }
+.area_sidebar_row {
+  margin: 0;
+  height: 56dp;
+  padding-bottom: 4dp;
+  box-sizing: border-box;
+}
+.area_sidebar_row .recent_item {
+  height: 52dp;
+  min-height: 52dp;
+  overflow: hidden;
+}
+.area_sidebar_row .recent_title_plain {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .recent_item {
   height: auto;
   min-height: 34dp;

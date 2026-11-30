@@ -43,13 +43,7 @@ bool current_manifest(const BrowserViews& views, const BrowserSheet& sheet)
 
 bool waiting(const BrowserViews& views)
 {
-    if (!views.outgoing.empty() || std::ranges::any_of(views.rows, [](const auto& row) {
-            return row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving;
-        })) { return true; }
-    const auto inspections = std::span{views.rows}.subspan(2, 2);
-    return std::ranges::any_of(inspections, [](const auto& row) {
-        return row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying;
-    }) || std::ranges::none_of(inspections, [](const auto& row) { return row.phase == BrowserViewPhase::empty; });
+    return browser_views_waiting(views, server::ViewKind::inspections);
 }
 
 bool release(const BrowserSession& session, BrowserViews& views, BrowserAreaPresentation& presentation,

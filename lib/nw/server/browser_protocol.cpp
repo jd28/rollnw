@@ -3,6 +3,7 @@
 #include "../util/utf8.hpp"
 #include "protocol_json.hpp"
 #include "view_interest.hpp"
+#include "view_transfer.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -121,12 +122,24 @@ bool decode(const Json& j, BrowserMessage& out)
             && out.previous_revision <= out.content_revision;
     }
     if (out.kind == BrowserMessageKind::view_capabilities_request) {
+        if (j.contains("transfer_window")) {
+            return fields(j, {"version", "kind", "world", "generation", "request", "transfer_window"})
+                && number(j["transfer_window"], out.transfer_window)
+                && out.transfer_window > 0 && valid_view_transfer_window(out.transfer_window);
+        }
         return fields(j, {"version", "kind", "world", "generation", "request"});
     }
     if (out.kind == BrowserMessageKind::view_capabilities) {
-        return fields(j, {"version", "kind", "world", "generation", "request", "capabilities", "interest_revision"})
+        const bool has_window = j.contains("transfer_window");
+        const bool ok_fields = has_window
+            ? fields(j, {"version", "kind", "world", "generation", "request", "capabilities", "interest_revision", "transfer_window"})
+            : fields(j, {"version", "kind", "world", "generation", "request", "capabilities", "interest_revision"});
+        return ok_fields
             && number(j["capabilities"], out.capabilities) && !(out.capabilities & ~view_read_capabilities_mask)
-            && number(j["interest_revision"], out.interest_revision) && out.interest_revision <= UINT16_MAX;
+            && number(j["interest_revision"], out.interest_revision) && out.interest_revision <= UINT16_MAX
+            && (!has_window
+                || (number(j["transfer_window"], out.transfer_window)
+                    && out.transfer_window > 0 && valid_view_transfer_window(out.transfer_window)));
     }
     if (out.kind == BrowserMessageKind::module_open || out.kind == BrowserMessageKind::module_failed) {
         if (out.request > INT64_MAX) { return false; }
@@ -330,6 +343,14 @@ bool encode_browser_messages(std::span<const BrowserMessage> input, std::span<st
         if (row.kind == BrowserMessageKind::view_capabilities) {
             j["capabilities"] = row.capabilities;
             j["interest_revision"] = row.interest_revision;
+        }
+        if ((row.kind == BrowserMessageKind::view_capabilities_request || row.kind == BrowserMessageKind::view_capabilities)
+            && row.transfer_window != 0) {
+            if (!valid_view_transfer_window(row.transfer_window)) {
+                valid = false;
+                break;
+            }
+            j["transfer_window"] = row.transfer_window;
         }
         if (row.kind == BrowserMessageKind::area_open || row.kind == BrowserMessageKind::area_failed
             || row.kind == BrowserMessageKind::object_open || row.kind == BrowserMessageKind::object_failed) { j["resource"] = row.resource; }

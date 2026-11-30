@@ -92,6 +92,7 @@ struct BrowserMessage {
     // authored documents stay on the server and do not alter the snapshot layout.
     uint32_t capabilities = 0;
     uint32_t interest_revision = 0; // Supported RNVI revision (u16); 0 makes no claim.
+    uint32_t transfer_window = 0;   // Optional negotiated RNWT streaming window (bytes, aligned to 24 KiB).
     uint32_t resource = 0;
     bool toolset = false;
     bool spatial_updates = false;    // area_open: explicit spatial-update opt-in.

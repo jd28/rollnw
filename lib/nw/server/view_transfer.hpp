@@ -10,6 +10,15 @@ namespace nw::server {
 constexpr uint16_t view_transfer_version = 1;
 constexpr uint64_t view_transfer_lease_ms = 120000;
 constexpr size_t view_transfer_message_limit = 48 + workspace_frame_wire_limit;
+constexpr uint32_t view_transfer_stream_window_bytes = 8 * workspace_frame_decoded_limit;
+constexpr size_t view_transfer_concurrent_limit = 8;
+
+constexpr bool valid_view_transfer_window(uint32_t window_bytes) noexcept
+{
+    return window_bytes == 0
+        || (window_bytes <= view_transfer_stream_window_bytes
+            && window_bytes % workspace_frame_decoded_limit == 0);
+}
 
 enum class ViewKind : uint8_t { area = 1,
     // 2 is retired; authored text uses profile-declared selected records.
@@ -76,6 +85,9 @@ struct ViewSendState {
     ViewTransferMessage begin, last;
     std::string bytes;
     uint64_t progress_ms = 0;
+    uint32_t sent_offset = 0;
+    uint32_t acked_offset = 0;
+    uint32_t window_bytes = 0; // 0 = pull one part per request; >0 = stream up to window_bytes ahead of acked_offset.
     ViewTransferPhase phase = ViewTransferPhase::idle;
 };
 struct ViewReceiveState {
@@ -84,6 +96,8 @@ struct ViewReceiveState {
     std::string bytes;
     uint64_t progress_ms = 0;
     uint32_t total = 0, offset = 0;
+    uint32_t acked_offset = 0;
+    uint32_t window_bytes = 0; // 0 = pull one part per request; >0 = accept in-order pushed parts within window_bytes.
     bool pending = false;
     ViewTransferPhase phase = ViewTransferPhase::idle;
 };
@@ -105,6 +119,10 @@ bool expect_view_receives(std::span<const ViewTransferKey> input, std::span<View
 // a fully validated value into output after matching the inner/outer context.
 bool handle_view_requests(std::span<ViewSendState> states, std::span<const ViewTransferMessage> input,
     std::span<ViewTransferMessage> replies, std::span<ViewTransferStatus> results, uint64_t now_ms);
+// Emit the next in-window part for active streaming sends (window_bytes > 0).
+// Pull-only sends (window_bytes == 0) and full windows emit ViewTransferOp::none.
+bool advance_view_sends(std::span<ViewSendState> states, std::span<ViewTransferMessage> replies,
+    std::span<ViewTransferStatus> results, uint64_t now_ms);
 bool receive_view_parts(std::span<ViewReceiveState> states, std::span<const ViewTransferMessage> input,
     std::span<ViewSnapshot> output, std::span<ViewTransferStatus> results, uint64_t now_ms);
 bool next_view_requests(std::span<ViewReceiveState> states, std::span<ViewTransferMessage> output,

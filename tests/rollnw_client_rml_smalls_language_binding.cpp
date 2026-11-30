@@ -6494,7 +6494,9 @@ TEST(ClientRmlSmallsBridge, BlueprintFormsCreateAndCopyThroughTheCommandBus)
         const auto* current = find_view();
         return current && current->phase == BrowserViewPhase::live;
     }));
-    const auto server_item = std::get<nw::server::ObjectViewSnapshot>(find_view()->snapshot).object;
+    const auto* live_view = find_view();
+    ASSERT_NE(live_view, nullptr);
+    const auto server_item = std::get<nw::server::ObjectViewSnapshot>(live_view->snapshot).object;
     backend.set_server_selected_object(server_item);
     ASSERT_TRUE(backend.execute_command("blueprint.save_as", {}, {}).prompt);
     const auto copied = backend.execute_command("blueprint.submit", {"auth_cmd_copy", "shared/blueprints/items"}, {});

@@ -208,6 +208,15 @@ bool ClientRendererNwgfx::render_browser_area_viewport(nw::toolset::BrowserSessi
     return viewer_viewport_->render_browser_area(command_list, session, views, loading, presentation, now, viewport, dt_ms);
 }
 
+bool ClientRendererNwgfx::warm_viewer_runtime(
+    const std::filesystem::path& project_dir, uint64_t module_generation)
+{
+    if (!rml_ready_ || !context_) { return false; }
+    if (!viewer_viewport_) { viewer_viewport_ = std::make_unique<ClientViewerViewport>(context_); }
+    viewer_viewport_->set_area_options(area_viewer_options_);
+    return viewer_viewport_->warm_runtime(project_dir, module_generation);
+}
+
 nw::render::viewer::ViewerSession* ClientRendererNwgfx::prepare_browser_area_viewport(nw::toolset::BrowserSession& session,
     nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
     nw::toolset::BrowserAreaPresentation& presentation, uint64_t now, ClientViewportRect viewport)

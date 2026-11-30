@@ -271,27 +271,27 @@ protected:
         const std::array kinds{ObjectType::item, ObjectType::creature, ObjectType::placeable, ObjectType::item};
         const std::array types{ResourceType::uti, ResourceType::utc, ResourceType::utp, ResourceType::uti};
         const auto index = GetParam() - 1;
-        const auto root = index == 0 ? owner : ObjectHandle{ObjectID{40010}, kinds[index], 7};
+        const auto target_root = index == 0 ? owner : ObjectHandle{ObjectID{40010}, kinds[index], 7};
         auto& entry = session.catalog[resource - 1];
         entry.type = types[index];
         active_path = entry.path = "selected." + std::string{ResourceType::to_string(types[index])} + ".json";
         views.rows[0] = {};
         const ViewContext context{7, 1, 1};
         ViewInterestMessage accepted{ViewInterestOp::accepted, {ViewKind::object, context}, 1};
-        accepted.object = root;
-        views.rows[20] = {.phase = BrowserViewPhase::live, .kind = ViewKind::object, .resource = resource, .request = 1, .expected_type = root.type, .accepted = accepted, .snapshot = ObjectViewSnapshot{context, root, resource, 1}};
+        accepted.object = target_root;
+        views.rows[20] = {.phase = BrowserViewPhase::live, .kind = ViewKind::object, .resource = resource, .request = 1, .expected_type = target_root.type, .accepted = accepted, .snapshot = ObjectViewSnapshot{context, target_root, resource, 1}};
         presentation = {};
         workspace.open_or_replace_tab("preview:" + active_path, "Selected", WorkspaceTabKind::preview, active_path);
         ASSERT_TRUE(install_browser_object_presentation(session, views, 1, presentation, now, error)) << error;
         uint64_t parent = 0;
-        if (root != owner) {
+        if (target_root != owner) {
             parent = 4;
-            WorkspaceInventoryPage page{7, {root, 0}, 1, 10, 6};
+            WorkspaceInventoryPage page{7, {target_root, 0}, 1, 10, 6};
             page.items.push_back({owner, 0, 0, 0, 1, 1});
             const ViewContext page_context{7, 4, 1};
             ViewInterestMessage page_accepted{ViewInterestOp::accepted, {ViewKind::inventory_pages, page_context}, parent};
-            page_accepted.object = root;
-            views.rows[14] = {.phase = BrowserViewPhase::live, .kind = ViewKind::inventory_pages, .request = parent, .parent = 1, .requested_scope = root, .inventory_selections = {page.selection}, .accepted = page_accepted, .snapshot = InventoryPageSnapshot{page_context, root, {page}}};
+            page_accepted.object = target_root;
+            views.rows[14] = {.phase = BrowserViewPhase::live, .kind = ViewKind::inventory_pages, .request = parent, .parent = 1, .requested_scope = target_root, .inventory_selections = {page.selection}, .accepted = page_accepted, .snapshot = InventoryPageSnapshot{page_context, target_root, {page}}};
             session.sequence = views.last_request = views.last_subscription = subscription = parent;
         }
         bind_root(parent);

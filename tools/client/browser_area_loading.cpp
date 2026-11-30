@@ -30,9 +30,18 @@ bool close_pending(const BrowserSession& session, BrowserViews& views,
 
 bool waiting_for_capacity(const BrowserViews& views)
 {
-    if (!views.outgoing.empty() || std::ranges::any_of(views.rows, [](const auto& row) {
-            return row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving;
-        })) { return true; }
+    const bool pipelined = views.transfer_window > 0;
+    size_t in_flight = 0;
+    for (const auto& row : views.rows) {
+        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) {
+            if (!pipelined) { return true; }
+            ++in_flight;
+        }
+    }
+    if (pipelined ? (views.outgoing.size() >= views.rows.size() || in_flight >= server::view_transfer_concurrent_limit)
+                  : !views.outgoing.empty()) {
+        return true;
+    }
     const auto areas = std::span{views.rows}.first(2);
     return std::ranges::any_of(areas, [](const auto& row) {
         return row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying;

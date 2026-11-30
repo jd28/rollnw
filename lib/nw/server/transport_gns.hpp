@@ -19,6 +19,7 @@ namespace nw::server {
 
 constexpr size_t transport_native_controls_limit = 128;
 constexpr size_t transport_native_control_bytes_limit = 256 * 1024;
+constexpr size_t transport_view_send_slots = view_transfer_concurrent_limit; // Slot 0 = view_send; slots 1..7 = extra_view_sends for streaming peers.
 
 // Rare queue-pressure staging only: validated owned wire, decoded again on
 // drain. This avoids retaining the large selection union in every queued row.
@@ -70,6 +71,8 @@ struct Connection {
     uint64_t last_view_subscription = 0;
     uint32_t spatial_cursor = 0; // Round-robin over this peer's bounded interests.
     ViewSendState view_send;
+    std::array<ViewSendState, transport_view_send_slots - 1> extra_view_sends;
+    uint32_t view_transfer_window = 0; // Negotiated RNWT streaming window; 0 = pull-only (slot 0 only).
     ViewSubscriptions subscriptions;
     bool catalog_views_ready = false;
     uint64_t browser_sent_revision = 0, browser_acked_revision = 0;
@@ -82,6 +85,77 @@ struct Connection {
     uint64_t last_placement_request = 0;
     std::unique_ptr<RetainedPlacementPreview> placement_preview;
 };
+
+[[nodiscard]] inline size_t connection_view_send_capacity(const Connection& peer) noexcept
+{
+    return peer.view_transfer_window > 0 ? transport_view_send_slots : 1;
+}
+
+[[nodiscard]] inline ViewSendState& connection_view_send_slot(Connection& peer, size_t slot) noexcept
+{
+    return slot == 0 ? peer.view_send : peer.extra_view_sends[slot - 1];
+}
+
+[[nodiscard]] inline const ViewSendState& connection_view_send_slot(const Connection& peer, size_t slot) noexcept
+{
+    return slot == 0 ? peer.view_send : peer.extra_view_sends[slot - 1];
+}
+
+[[nodiscard]] inline ViewSendState* vacant_view_send(Connection& peer) noexcept
+{
+    const size_t limit = connection_view_send_capacity(peer);
+    for (size_t i = 0; i < limit; ++i) {
+        auto& slot = connection_view_send_slot(peer, i);
+        if (slot.phase != ViewTransferPhase::active) { return &slot; }
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline const ViewSendState* vacant_view_send(const Connection& peer) noexcept
+{
+    const size_t limit = connection_view_send_capacity(peer);
+    for (size_t i = 0; i < limit; ++i) {
+        const auto& slot = connection_view_send_slot(peer, i);
+        if (slot.phase != ViewTransferPhase::active) { return &slot; }
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline bool has_active_view_send(const Connection& peer) noexcept
+{
+    for (size_t i = 0; i < transport_view_send_slots; ++i) {
+        if (connection_view_send_slot(peer, i).phase == ViewTransferPhase::active) { return true; }
+    }
+    return false;
+}
+
+[[nodiscard]] inline ViewSendState* find_view_send(Connection& peer, const ViewTransferKey& key) noexcept
+{
+    for (size_t i = 0; i < transport_view_send_slots; ++i) {
+        auto& slot = connection_view_send_slot(peer, i);
+        if ((slot.phase == ViewTransferPhase::active || slot.phase == ViewTransferPhase::complete)
+            && slot.begin.key == key) { return &slot; }
+    }
+    return nullptr;
+}
+
+inline void clear_view_send_slots(Connection& peer) noexcept
+{
+    for (size_t i = 0; i < transport_view_send_slots; ++i) {
+        ViewSendState released;
+        std::swap(connection_view_send_slot(peer, i), released);
+    }
+}
+
+[[nodiscard]] inline size_t peer_view_send_bytes(const Connection& peer) noexcept
+{
+    size_t total = 0;
+    for (size_t i = 0; i < transport_view_send_slots; ++i) {
+        const auto& slot = connection_view_send_slot(peer, i);
+        if (!slot.bytes.empty()) { total += slot.bytes.capacity() + 1; }
+    }
+    return total;
+}
 
 struct BrokerLink {
     uint16_t port = 0;

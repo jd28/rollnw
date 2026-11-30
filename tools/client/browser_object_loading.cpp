@@ -393,7 +393,7 @@ BrowserObjectLoadingPhase advance_browser_object_loading(BrowserSession& session
                 if (!demand.reuse_visuals && !decode_assets(session, *manifest, *row, received, demand, error)) { require_with_context(false, error); }
                 demand.records = std::move(received.results);
                 demand.decoded = true;
-                return demand.phase;
+                if (!demand.reuse_visuals) { return demand.phase; }
             }
         } else if (demand.phase == Phase::installed) {
             return demand.phase;

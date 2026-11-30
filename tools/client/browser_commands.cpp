@@ -42,6 +42,7 @@ CommandResult ToolsetBackend::begin_server_connection(uint16_t port, const serve
 void ToolsetBackend::disconnect_workspace()
 {
     visible_area_maps_.clear();
+    area_tile_catalog_ids_.clear();
     server_metadata_ = {};
     server_area_open_ = 0;
     server_selected_object_ = ObjectHandle{};
@@ -85,6 +86,15 @@ const BrowserViews* ToolsetBackend::server_views() const noexcept
     return &browser_connection_.views;
 #else
     return nullptr;
+#endif
+}
+
+bool ToolsetBackend::server_low_rtt() const noexcept
+{
+#ifdef ROLLNW_WITH_SERVER
+    return browser_connection_low_rtt(browser_connection_);
+#else
+    return false;
 #endif
 }
 
@@ -242,6 +252,7 @@ bool ToolsetBackend::finalize_server_resources()
         if (bridge_ && !bridge_->initialize()) { throw std::runtime_error("Cannot rebind UI scripts after resource loading"); }
         s.phase = BrowserPhase::ready;
 #ifdef ROLLNW_WITH_SERVER
+        browser_connection_.views.requested_transfer_window = server::view_transfer_stream_window_bytes;
         if (!begin_browser_metadata(s, browser_connection_.views, server::detail::network_time_ms(), server_metadata_, error)) {
             throw std::runtime_error(error);
         }
@@ -252,6 +263,7 @@ bool ToolsetBackend::finalize_server_resources()
                 loaded_areas_.push_back({row.name, std::string{Resource::from_path(row.path).resref.view()}, row.path, {}, true});
             }
         }
+        rebuild_area_tile_catalog_index();
         auto title = kernel::strings().get(loaded->name);
         if (!title.empty()) { server_target_.name = title; }
         workspace_->ensure_default_tabs(server_target_.name, true);
@@ -278,7 +290,6 @@ CommandResult ToolsetBackend::open_server_resource(std::string_view path)
         s.open_path.clear();
         workspace_->open_area_tab(found->path, found->name);
         ++server_area_open_;
-        s.changed = true;
         return result(CommandStatus::success, "Opened " + found->name);
     }
     if (project_resource_is_preview_blueprint(found->path)) {
@@ -286,7 +297,6 @@ CommandResult ToolsetBackend::open_server_resource(std::string_view path)
         s.open_path.clear();
         workspace_->open_or_replace_tab("preview:" + found->path, found->name, WorkspaceTabKind::preview, found->path);
         ++server_area_open_;
-        s.changed = true;
         return result(CommandStatus::success, "Opened " + found->name);
     }
     std::vector<uint32_t> ids{found->id};
@@ -310,15 +320,42 @@ CommandResult ToolsetBackend::open_server_resource(std::string_view path)
     return result(CommandStatus::success, "Opened " + found->name);
 }
 
+void ToolsetBackend::rebuild_area_tile_catalog_index()
+{
+    area_tile_catalog_ids_.clear();
+    constexpr std::string_view suffix = ".tiles";
+    for (const auto& row : browser_session_.catalog) {
+        if (row.format == "tiles" && row.path.size() > suffix.size() && row.path.ends_with(suffix)) {
+            area_tile_catalog_ids_.emplace(row.path.substr(0, row.path.size() - suffix.size()), row.id);
+        }
+    }
+}
+
 void ToolsetBackend::request_area_maps(std::span<const LoadedAreaEntry> areas)
 {
     visible_area_maps_.clear();
     if (browser_session_.phase != BrowserPhase::ready) { return; }
+    bool any_incomplete = false;
+    visible_area_maps_.reserve(areas.size());
     for (const auto& area : areas) {
-        const auto found = std::ranges::find_if(browser_session_.catalog, [&](const auto& row) { return row.format == "tiles" && row.path == area.resource + ".tiles"; });
-        if (found != browser_session_.catalog.end()) { visible_area_maps_.push_back(found->id); }
+        const auto found = area_tile_catalog_ids_.find(std::string_view{area.resource});
+        if (found != area_tile_catalog_ids_.end()) {
+            const uint32_t id = found->second;
+            visible_area_maps_.push_back(id);
+            if (id > 0 && id <= browser_session_.complete.size() && !browser_session_.complete[id - 1]) {
+                any_incomplete = true;
+            }
+        }
     }
-    request_browser_resources(browser_session_, visible_area_maps_);
+    if (any_incomplete) {
+        request_browser_resources(browser_session_, visible_area_maps_);
+        // Prioritize currently visible minimaps ahead of stale offscreen .tiles entries.
+        std::stable_partition(browser_session_.queued.begin(), browser_session_.queued.end(), [&](uint32_t id) {
+            if (id == 0 || id > browser_session_.catalog.size()) { return false; }
+            if (browser_session_.catalog[id - 1].format != "tiles") { return true; }
+            return std::ranges::find(visible_area_maps_, id) != visible_area_maps_.end();
+        });
+    }
 }
 
 ServerWorkspaceUpdates ToolsetBackend::poll_server_workspace()
@@ -451,14 +488,19 @@ ServerWorkspaceUpdates ToolsetBackend::poll_server_workspace()
 #endif
     if (s.phase == BrowserPhase::ready && s.changed) {
         // Rebuild area list from non-deleted catalog rows while preserving cached maps.
+        std::unordered_map<std::string_view, size_t> existing_by_resource;
+        existing_by_resource.reserve(loaded_areas_.size());
+        for (size_t i = 0; i < loaded_areas_.size(); ++i) {
+            existing_by_resource.emplace(loaded_areas_[i].resource, i);
+        }
         std::vector<LoadedAreaEntry> next_areas;
+        next_areas.reserve(loaded_areas_.size());
         for (const auto& row : s.catalog) {
             if (row.format == "tiles" || row.format == "deleted" || !project_resource_is_area(row.path)) { continue; }
             LoadedAreaEntry entry{row.name, std::string{Resource::from_path(row.path).resref.view()}, row.path, {}, true};
-            const auto existing = std::ranges::find(loaded_areas_, row.path, &LoadedAreaEntry::resource);
-            if (existing != loaded_areas_.end()) {
-                entry.map_path = existing->map_path;
-                entry.map_pending = existing->map_pending;
+            if (const auto existing = existing_by_resource.find(row.path); existing != existing_by_resource.end()) {
+                entry.map_path = loaded_areas_[existing->second].map_path;
+                entry.map_pending = loaded_areas_[existing->second].map_pending;
             }
             next_areas.push_back(std::move(entry));
             if (workspace_) {
@@ -468,6 +510,7 @@ ServerWorkspaceUpdates ToolsetBackend::poll_server_workspace()
             }
         }
         loaded_areas_ = std::move(next_areas);
+        rebuild_area_tile_catalog_index();
         if (workspace_) {
             for (const auto& row : s.catalog) {
                 if (row.format != "deleted") { continue; }
@@ -504,7 +547,11 @@ ServerWorkspaceUpdates ToolsetBackend::poll_server_workspace()
         const bool opening = !s.open_path.empty();
         if (opening) {
             const auto opened = open_server_resource(s.open_path);
-            if (opened.status == CommandStatus::failed && shell_) { shell_->append_output("error", opened.message); }
+            if (opened.status == CommandStatus::success) {
+                s.changed = true;
+            } else if (opened.status == CommandStatus::failed && shell_) {
+                shell_->append_output("error", opened.message);
+            }
         }
         // Return to event handling between maps, and leave selection frames free
         // of thumbnail composition. The compositor still owns live kernel reads.

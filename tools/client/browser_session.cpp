@@ -268,6 +268,7 @@ void fail_browser_session(BrowserSession& session, std::string diagnostic)
     session.revision_update.reset();
     session.invalidation_resources.clear();
     session.revision_ack_pending = false;
+    session.defer_tiles = false;
     session.queued.clear();
     session.changed = true;
 }
@@ -338,10 +339,11 @@ std::optional<server::BrowserMessage> next_browser_request(BrowserSession& s)
         request.offset = static_cast<uint32_t>(s.catalog.size());
     } else if ((s.phase == BrowserPhase::assets || s.phase == BrowserPhase::ready) && !s.queued.empty()) {
         request.kind = server::BrowserMessageKind::resources_request;
-        // Interactive documents and their references precede thumbnail work.
-        // An already pending batch completes unchanged; offsets stay correlated.
+        // Interactive documents, active Area/preview loads, and their references
+        // precede background thumbnail work. An already pending batch completes
+        // unchanged; offsets stay correlated.
         for (const bool tiles : {false, true}) {
-            if (tiles && !s.open_path.empty()) { break; }
+            if (tiles && (!s.open_path.empty() || s.defer_tiles)) { break; }
             for (auto id : s.queued) {
                 if (request.resources.size() == server::browser_request_limit) { break; }
                 if ((s.catalog[id - 1].format == "tiles") != tiles) { continue; }

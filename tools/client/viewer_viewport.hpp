@@ -51,6 +51,8 @@ public:
     ClientViewerViewport(const ClientViewerViewport&) = delete;
     ClientViewerViewport& operator=(const ClientViewerViewport&) = delete;
 
+    bool warm_runtime(const std::filesystem::path& project_dir, uint64_t module_generation);
+
     [[nodiscard]] bool render(nw::gfx::CommandList* command_list,
         const std::filesystem::path& project_dir,
         uint64_t module_generation,

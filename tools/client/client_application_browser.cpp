@@ -15,6 +15,107 @@
 #include <algorithm>
 
 namespace nw::toolset::client_application_detail {
+namespace {
+
+bool browser_surface_reacquiring(const BrowserWorkbench& wb, ObjectWorkbenchSurface surface) noexcept
+{
+    if (wb.details.phase == BrowserDetailsPhase::suspended
+        || wb.details.phase == BrowserDetailsPhase::loading) {
+        return true;
+    }
+    if (wb.details.phase != BrowserDetailsPhase::installed) {
+        return false;
+    }
+    switch (surface) {
+    case ObjectWorkbenchSurface::variables:
+        return wb.variables.phase == BrowserVariablesPhase::loading;
+    case ObjectWorkbenchSurface::sheet:
+        return wb.sheet.phase == BrowserSheetPhase::loading;
+    case ObjectWorkbenchSurface::classes:
+        return wb.classes.phase == BrowserClassesPhase::loading;
+    case ObjectWorkbenchSurface::feats:
+        return wb.feats.phase == BrowserFeatsPhase::loading;
+    case ObjectWorkbenchSurface::spells:
+        return wb.spells.phase == BrowserSpellsPhase::loading;
+    case ObjectWorkbenchSurface::inventory:
+        return wb.inventory.phase == BrowserInventoryPhase::loading;
+    case ObjectWorkbenchSurface::appearance:
+        return wb.appearances.phase == BrowserAppearancesPhase::loading;
+    case ObjectWorkbenchSurface::item_properties:
+    case ObjectWorkbenchSurface::spawns:
+    case ObjectWorkbenchSurface::sounds:
+    case ObjectWorkbenchSurface::store_inventory:
+        return wb.lists.phase == BrowserListsPhase::loading;
+    default:
+        return false;
+    }
+}
+
+bool sync_browser_workbench_in_place(Rml::ElementDocument* doc, ClientApplicationState& state)
+{
+    if (!doc) { return false; }
+    const auto surface = state.workbench.object_workbench_surface;
+    if (auto* loc = doc->GetElementById("object_surface_locstring");
+        loc && loc->IsClassSet("active") && surface != ObjectWorkbenchSurface::locstring) {
+        return false;
+    }
+    switch (surface) {
+    case ObjectWorkbenchSurface::details:
+        if (!doc->GetElementById("property_tree_rows")) { return false; }
+        sync_object_details_window(doc, state, true);
+        return true;
+    case ObjectWorkbenchSurface::variables:
+        if (!doc->GetElementById("object_variable_rows")) { return false; }
+        sync_object_details_window(doc, state, true);
+        return true;
+    case ObjectWorkbenchSurface::comments:
+        if (!doc->GetElementById("object_comments_input")) { return false; }
+        sync_object_details_window(doc, state, true);
+        return true;
+    case ObjectWorkbenchSurface::locstring:
+        if (!doc->GetElementById("object_surface_locstring")) { return false; }
+        sync_object_details_window(doc, state, true);
+        return true;
+    case ObjectWorkbenchSurface::sheet:
+    case ObjectWorkbenchSurface::classes:
+    case ObjectWorkbenchSurface::appearance:
+    case ObjectWorkbenchSurface::feats:
+    case ObjectWorkbenchSurface::spells:
+    case ObjectWorkbenchSurface::inventory:
+    case ObjectWorkbenchSurface::item_properties: {
+        const auto type = state.workbench.object_details.object.type;
+        const bool templated = type == ObjectType::creature || type == ObjectType::door
+            || type == ObjectType::placeable || type == ObjectType::item;
+        if (!templated || !doc->GetElementById("object_workbench")) { return false; }
+        nw::toolset::hydrate_object_workbench(doc, state.workbench, state.workspace);
+        refresh_smalls_elements(doc, state);
+        sync_object_details_window(doc, state, true);
+        sync_creature_feat_window(doc, state, true);
+        sync_creature_spell_window(doc, state, true);
+        sync_creature_inventory_window(doc, state, true);
+        sync_appearance_window(doc, state, true);
+        nw::toolset::sync_managed_lists(doc, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
+        return true;
+    }
+    case ObjectWorkbenchSurface::spawns:
+        if (!doc->GetElementById("encounter_spawn_collection")) { return false; }
+        nw::toolset::sync_managed_lists(doc, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
+        return true;
+    case ObjectWorkbenchSurface::store_inventory:
+        if (!doc->GetElementById("store_inventory_collection")) { return false; }
+        nw::toolset::sync_managed_lists(doc, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
+        return true;
+    case ObjectWorkbenchSurface::sounds:
+        if (state.workbench.appearance_view.sound_resource_selector_open
+            || !doc->GetElementById("sound_resource_collection")) { return false; }
+        nw::toolset::sync_managed_lists(doc, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
 
 void release_client_browser_area(ClientRenderer& renderer, ClientApplicationState& state, bool retain_scene)
 {
@@ -105,13 +206,116 @@ void release_client_browser_area(ClientRenderer& renderer, ClientApplicationStat
     state.browser_workbench_restore.reset();
     state.browser_area_loading = {};
     state.browser_object_loading = {};
+    state.backend.server_session().defer_tiles = false;
     state.browser_area_path.clear();
     state.browser_area_open = 0;
     state.browser_diagnostic.clear();
 }
 
-bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
-    ClientApplicationState& state, const std::optional<WorkspaceViewerViewportRequest>& viewport, int32_t dt_ms)
+bool browser_server_outgoing_pending(ClientApplicationState& state) noexcept
+{
+    if (!state.backend.server_workspace()) { return false; }
+    if (const auto* authoring = state.backend.server_authoring(); authoring && !authoring->outgoing.empty()) {
+        return true;
+    }
+    if (const auto* views = state.backend.server_views(); views && !views->outgoing.empty()) {
+        return true;
+    }
+    return false;
+}
+
+bool browser_server_roundtrip_active(ClientApplicationState& state) noexcept
+{
+    if (!state.backend.server_workspace()) { return false; }
+    if (browser_server_outgoing_pending(state)) { return true; }
+    if (const auto* authoring = state.backend.server_authoring()) {
+        if (authoring->integer_edit || authoring->string_edit || authoring->variable_edit
+            || authoring->member_edit || authoring->tile_edit || authoring->placement_edit
+            || authoring->spatial_edit || authoring->pending || browser_authoring_waiting(*authoring)) {
+            return true;
+        }
+    }
+    if (const auto* tab = state.workspace.active_tab()) {
+        if ((tab->kind == WorkspaceTabKind::area || tab->kind == WorkspaceTabKind::preview)
+            && !tab->detail.empty() && state.browser_area_path != tab->detail) {
+            return true;
+        }
+    }
+    if (state.workbench.inventory_navigation.has_value()) {
+        return true;
+    }
+    if (state.workbench.object_details_combobox_row.has_value()
+        && state.workbench.object_details_choices_publication != state.workbench.object_details_publication) {
+        return true;
+    }
+    if (state.browser_workbench.details.phase == BrowserDetailsPhase::installed
+        && state.browser_workbench.surface != state.workbench.object_workbench_surface) {
+        return true;
+    }
+    if (const auto* views = state.backend.server_views()) {
+        for (const auto& row : views->rows) {
+            if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving
+                || row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying
+                || row.phase == BrowserViewPhase::closing) {
+                return true;
+            }
+            if (row.phase == BrowserViewPhase::invalid && row.resync_requested) {
+                return true;
+            }
+        }
+        for (const auto& update : views->area_updates) {
+            if (update.phase == BrowserViewPhase::opening || update.phase == BrowserViewPhase::receiving
+                || update.phase == BrowserViewPhase::ready) {
+                return true;
+            }
+        }
+    }
+    if (state.browser_object_loading.phase == BrowserObjectLoadingPhase::loading
+        || state.browser_area_loading.phase == BrowserAreaLoadingPhase::loading
+        || state.browser_area_objects.phase == BrowserAreaObjectsPhase::loading) {
+        return true;
+    }
+    if (browser_surface_reacquiring(state.browser_workbench, state.workbench.object_workbench_surface)) {
+        return true;
+    }
+    if (state.browser_home.phase == BrowserHomePhase::loading
+        || state.browser_home.details.phase == BrowserDetailsPhase::suspended
+        || state.browser_home.details.phase == BrowserDetailsPhase::loading
+        || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+            && state.browser_home.details.phase == BrowserDetailsPhase::installed
+            && state.browser_home.variables.phase == BrowserVariablesPhase::loading)) {
+        return true;
+    }
+    return false;
+}
+
+bool browser_server_roundtrip_needed(ClientApplicationState& state, ClientRenderer& renderer) noexcept
+{
+    if (browser_server_roundtrip_active(state)) { return true; }
+    if (!state.backend.server_workspace()) { return false; }
+    const auto* tab = state.workspace.active_tab();
+    if (!tab || tab->kind != WorkspaceTabKind::area || !state.browser_area.area_request) {
+        return false;
+    }
+    auto* viewer = renderer.browser_viewer_session();
+    if (!viewer || !viewer->scene()) { return false; }
+    const bool list_visible = state.area_workspace_surface == AreaWorkspaceSurface::objects
+        && viewer->active_object().type == ObjectType::invalid;
+    if (list_visible) {
+        return state.browser_workbench.target.area_request != 0
+            || state.browser_area_objects.phase == BrowserAreaObjectsPhase::idle;
+    }
+    if (state.area_workspace_surface == AreaWorkspaceSurface::tiles) {
+        return state.browser_workbench.target.area_request != 0;
+    }
+    const auto selected = state.area_workspace_surface == AreaWorkspaceSurface::properties
+        ? state.browser_area.area
+        : viewer->active_object();
+    return selected.type != ObjectType::invalid && state.browser_workbench.target.object != selected;
+}
+
+bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+    ClientApplicationState& state, const std::optional<WorkspaceViewerViewportRequest>& viewport)
 {
     const auto* tab = state.workspace.active_tab();
     const bool home = state.backend.server_workspace() && state.backend.read_only()
@@ -122,6 +326,7 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
         state.smalls.clear_active_object();
         state.smalls.clear_active_area();
         auto& session = state.backend.server_session();
+        session.defer_tiles = false;
         auto* views = state.backend.server_views();
         if (!views) { return true; }
         const auto now = server::detail::network_time_ms();
@@ -139,9 +344,36 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
                 return true;
             }
         }
+        const bool had_home_details = surfaces.doc
+            && (surfaces.doc->GetElementById("property_tree_rows")
+                || surfaces.doc->GetElementById("object_variable_rows")
+                || surfaces.doc->GetElementById("object_comments_input")
+                || surfaces.doc->GetElementById("object_surface_locstring"));
+        const auto home_before_surface = state.workbench.object_workbench_surface;
+        const std::string home_before_title = state.workbench.object_title;
         if (advance_browser_home(session, *views, state.backend.server_metadata(), state.workbench, state.workspace,
                 state.browser_bindings.titles, state.browser_bindings.text, now, state.browser_home)) {
-            refresh_workspace_content(surfaces.doc, state);
+            const bool home_reacquiring = had_home_details
+                && (state.browser_home.phase == BrowserHomePhase::loading
+                    || state.browser_home.details.phase == BrowserDetailsPhase::suspended
+                    || state.browser_home.details.phase == BrowserDetailsPhase::loading
+                    || (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
+                        && state.browser_home.details.phase == BrowserDetailsPhase::installed
+                        && state.browser_home.variables.phase == BrowserVariablesPhase::loading));
+            const bool home_ready = had_home_details
+                && state.browser_home.phase == BrowserHomePhase::installed
+                && state.browser_home.details.phase == BrowserDetailsPhase::installed
+                && state.workbench.object_details.external
+                && state.workbench.object_details.status == ObjectDetailsStatus::ready
+                && state.workbench.object_workbench_surface == home_before_surface
+                && state.workbench.object_title == home_before_title;
+            if (home_reacquiring) {
+                // Keep Home DOM intact while Module Details/Variables re-acquire.
+            } else if (home_ready && sync_browser_workbench_in_place(surfaces.doc, state)) {
+                // Updated Module workbench in place without rebuilding Home.
+            } else {
+                refresh_workspace_content(surfaces.doc, state);
+            }
         }
         if (state.browser_home.phase == BrowserHomePhase::reset_required) {
             fail_browser_session(session, state.browser_home.diagnostic);
@@ -255,18 +487,30 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
             }
         }
         if (!error.empty() && retain_viewport) { renderer.clear_viewer_viewport(); }
-        refresh = true;
+        const bool seamless_resync = changed_on_server && retain_viewport && error.empty()
+            && state.browser_workbench.details.phase == BrowserDetailsPhase::suspended;
+        if (!seamless_resync) { refresh = true; }
     }
     // A data-only section may hide the viewport. Keep its existing camera size
     // while advancing selected information; draw only into an actual UI rect.
     if (viewport) { state.browser_viewport_rect = viewport->rect; }
     const auto rect = state.browser_viewport_rect;
+    const bool had_retained = standalone
+        ? state.browser_object_loading.retained_scene.has_value()
+        : state.browser_area_loading.retained_scene.has_value();
     const auto prior_phase = state.browser_area_loading.phase;
     const auto prior_object_phase = state.browser_object_loading.phase;
     auto* viewer = standalone
         ? renderer.prepare_browser_object_viewport(session, *views, state.browser_object_loading, state.browser_area, now, rect)
         : renderer.prepare_browser_area_viewport(session, *views, state.browser_area_loading, state.browser_area, now, rect);
-    refresh |= prior_phase != state.browser_area_loading.phase || prior_object_phase != state.browser_object_loading.phase;
+    session.defer_tiles = state.browser_area_loading.phase == BrowserAreaLoadingPhase::loading
+        || state.browser_object_loading.phase == BrowserObjectLoadingPhase::loading;
+    const bool loading_changed = prior_phase != state.browser_area_loading.phase
+        || prior_object_phase != state.browser_object_loading.phase;
+    const bool seamless_install = had_retained
+        && (standalone ? state.browser_object_loading.phase == BrowserObjectLoadingPhase::installed
+                       : state.browser_area_loading.phase == BrowserAreaLoadingPhase::installed);
+    if (loading_changed && !seamless_install) { refresh = true; }
     if (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
         && (session.phase != BrowserPhase::ready || state.browser_area_loading.phase == BrowserAreaLoadingPhase::failed
             || state.browser_area_loading.phase == BrowserAreaLoadingPhase::reset_required
@@ -581,30 +825,15 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
             && state.workbench.object_details.object == before_object
             && state.workbench.object_workbench_surface == before_surface
             && state.workbench.object_title == before_title;
-        const bool details_variables_or_comments = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::details
-            || state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
-            || state.workbench.object_workbench_surface == ObjectWorkbenchSurface::comments;
-        const bool details_reacquiring = same_object_details
-            && (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
-                || state.browser_workbench.details.phase == BrowserDetailsPhase::loading);
-        const bool variables_reacquiring = same_object_details
-            && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
-            && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
-            && state.browser_workbench.variables.phase == BrowserVariablesPhase::loading
-            && state.workbench.object_variables.object == before_object
-            && state.workbench.object_variables.status == ObjectVariableSnapshotStatus::ready;
-        const char* surface_el_id = state.workbench.object_workbench_surface == ObjectWorkbenchSurface::variables
-            ? "object_variable_rows"
-            : state.workbench.object_workbench_surface == ObjectWorkbenchSurface::comments
-            ? "object_comments_input"
-            : "property_tree_rows";
-        if (details_reacquiring || variables_reacquiring) {
+        const bool reacquiring = same_object_details
+            && browser_surface_reacquiring(state.browser_workbench, state.workbench.object_workbench_surface);
+        if (reacquiring) {
             // Keep existing DOM intact during short in-place re-acquisition;
             // retired publication counters already reject stale control input.
-        } else if (same_object_details && details_variables_or_comments
+        } else if (same_object_details
             && state.browser_workbench.details.phase == BrowserDetailsPhase::installed
-            && surfaces.doc && surfaces.doc->GetElementById(surface_el_id)) {
-            sync_object_details_window(surfaces.doc, state, true);
+            && sync_browser_workbench_in_place(surfaces.doc, state)) {
+            // Updated workbench surface in place without full workspace rebuild.
         } else {
             refresh_workspace_content(surfaces.doc, state);
         }
@@ -614,8 +843,12 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
     } else if (tile_palette_dirty) {
         sync_area_tile_palette_window(surfaces.doc, state, false);
     }
+    const bool show_loading_placeholder = (state.browser_area_loading.phase == BrowserAreaLoadingPhase::loading
+                                              && !state.browser_area_loading.retained_scene.has_value())
+        || (state.browser_object_loading.phase == BrowserObjectLoadingPhase::loading
+            && !state.browser_object_loading.retained_scene.has_value());
     if (auto* element = surfaces.doc->GetElementById("workspace_viewer_viewport")) {
-        if (state.browser_area_loading.phase == BrowserAreaLoadingPhase::loading || state.browser_object_loading.phase == BrowserObjectLoadingPhase::loading) {
+        if (show_loading_placeholder) {
             if (!element->GetNumChildren()) { element->SetInnerRML(standalone
                     ? "<div class=\"workspace_area_placeholder\">Loading preview...</div>"
                     : "<div class=\"workspace_area_placeholder\">Loading Area...</div>"); }
@@ -624,7 +857,20 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
         }
     }
     if (!standalone) { advance_browser_placement(renderer, state, viewport); }
-    if (viewport && viewer) {
+    return true;
+}
+
+bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+    ClientApplicationState& state, const std::optional<WorkspaceViewerViewportRequest>& viewport, int32_t dt_ms)
+{
+    if (!advance_client_browser_area(surfaces, renderer, state, viewport)) { return false; }
+    const auto* tab = state.workspace.active_tab();
+    if (!tab || tab->kind == WorkspaceTabKind::home) { return true; }
+    const bool standalone = tab->kind == WorkspaceTabKind::preview;
+    auto& session = state.backend.server_session();
+    auto* views = state.backend.server_views();
+    auto* viewer = renderer.browser_viewer_session();
+    if (views && viewport && viewer) {
         if (standalone) {
             (void)renderer.draw_browser_object_viewport(session, *views, state.browser_object_loading, state.browser_area, viewport->rect, dt_ms);
         } else {

@@ -43,15 +43,23 @@ void lease(uint64_t then, uint64_t now)
 
 bool waiting(const BrowserViews& views, uint64_t current)
 {
+    const bool pipelined = views.transfer_window > 0;
     size_t occupied = 0;
+    size_t in_flight = 0;
     for (const auto& row : views.rows) {
-        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) { return true; }
+        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) {
+            if (!pipelined) { return true; }
+            ++in_flight;
+        }
         if (row.kind != ViewKind::information_records || row.phase == BrowserViewPhase::empty) { continue; }
         ++occupied;
         if (row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying
             || (row.request != current && row.phase != BrowserViewPhase::closing)) { return true; }
     }
-    return !views.discovered || !views.outgoing.empty() || occupied == 2;
+    if (pipelined && in_flight >= view_transfer_concurrent_limit) { return true; }
+    return !views.discovered
+        || (pipelined ? views.outgoing.size() >= views.rows.size() : !views.outgoing.empty())
+        || occupied == 2;
 }
 
 bool release(const BrowserSession& session, BrowserViews& views, CreatureWorkbenchViewState& widget,

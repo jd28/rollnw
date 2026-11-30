@@ -270,6 +270,68 @@ TEST_F(ViewTransport, TwoPeersAndCatalogProceedWhileLargeViewIsPulledWithinQueue
     RecordProperty("loopback_ms", std::to_string(elapsed_ms));
 }
 
+TEST_F(ViewTransport, StreamingPeerReceivesConcurrentPriorityViewAheadOfBulkTransfer)
+{
+    authenticate(0);
+    dependencies(0);
+    transport.connections[0].view_transfer_window = view_transfer_stream_window_bytes;
+
+    auto bulk = view_test::area(true);
+    bulk.context.subscription = 1;
+    auto small_view = view_test::object_root();
+    small_view.context.subscription = 2;
+    const ViewSnapshot bulk_source = bulk;
+    const ViewSnapshot small_source = small_view;
+    const uint32_t peer = 0;
+    bool sent = false;
+    ASSERT_TRUE(offer_transport_views(transport, {&peer, 1}, {&bulk_source, 1}, {&sent, 1}, error)) << error;
+    ASSERT_TRUE(sent);
+    // Second concurrent offer succeeds on the same streaming peer while bulk is still active.
+    sent = false;
+    ASSERT_TRUE(offer_transport_views(transport, {&peer, 1}, {&small_source, 1}, {&sent, 1}, error)) << error;
+    ASSERT_TRUE(sent);
+
+    std::array<ViewTransferKey, 2> keys{{{ViewKind::area, bulk.context}, {ViewKind::object, small_view.context}}};
+    std::array<ViewReceiveState, 2> receivers;
+    ASSERT_TRUE(expect_view_receives(keys, receivers, detail::network_time_ms(), error)) << error;
+    for (auto& r : receivers) { r.window_bytes = view_transfer_stream_window_bytes; }
+
+    std::array<ViewSnapshot, 2> output;
+    std::array<ViewTransferMessage, 2> requests;
+    std::array<ViewTransferStatus, 2> results;
+    bool small_completed_before_bulk = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        pump();
+        for (auto bytes = poll(0); !bytes.empty(); bytes = poll(0)) {
+            const std::string_view input = bytes;
+            ViewTransferMessage message;
+            ASSERT_TRUE(decode_view_transfers({&input, 1}, {&message, 1}, error)) << error;
+            const size_t slot = message.key == keys[0] ? 0 : 1;
+            ASSERT_EQ(message.key, keys[slot]);
+            ASSERT_TRUE(receive_view_parts({&receivers[slot], 1}, {&message, 1}, {&output[slot], 1}, {&results[slot], 1}, detail::network_time_ms()));
+            ASSERT_TRUE(results[slot] == ViewTransferStatus::ok || results[slot] == ViewTransferStatus::complete);
+            if (receivers[1].phase == ViewTransferPhase::complete && receivers[0].phase == ViewTransferPhase::active) {
+                small_completed_before_bulk = true;
+            }
+        }
+        ASSERT_TRUE(next_view_requests(receivers, requests, results, detail::network_time_ms()));
+        for (const auto& req : requests) {
+            if (req.op != ViewTransferOp::none) { send(0, req); }
+        }
+        if (!has_active_view_send(transport.connections[0])
+            && receivers[0].phase == ViewTransferPhase::complete
+            && receivers[1].phase == ViewTransferPhase::complete) { break; }
+    }
+    ASSERT_EQ(receivers[0].phase, ViewTransferPhase::complete);
+    ASSERT_EQ(receivers[1].phase, ViewTransferPhase::complete);
+    EXPECT_TRUE(small_completed_before_bulk);
+    EXPECT_FALSE(has_active_view_send(transport.connections[0]));
+    EXPECT_EQ(peer_view_send_bytes(transport.connections[0]), 0u);
+    ASSERT_TRUE(std::holds_alternative<AreaViewSnapshot>(output[0]));
+    ASSERT_TRUE(std::holds_alternative<ObjectViewSnapshot>(output[1]));
+}
+
 TEST_F(ViewTransport, AdmissionDependencyAndSubscriptionFencesPreserveOtherPeers)
 {
     authenticate(0);
@@ -393,7 +455,9 @@ protected:
         ASSERT_TRUE(unregister_view_roots(authority, {&root, 1}, error)) << error;
         auto* waypoint = nw::kernel::objects().make<nw::Waypoint>();
         object = waypoint->handle();
-        nw::kernel::objects().get<nw::Area>(root)->waypoints.push_back(waypoint);
+        auto* area = nw::kernel::objects().get<nw::Area>(root);
+        ASSERT_NE(area, nullptr);
+        area->waypoints.push_back(waypoint);
         nw::kernel::objects().components().get_or_create_spatial(object)->area = root.id;
         ASSERT_TRUE(register_view_roots(authority, {&source, 1}, error)) << error;
     }
@@ -2349,6 +2413,7 @@ TEST_F(ViewTransport, PropsetMirrorsInstallIndependentlyAcrossCancellationAndCom
 TEST_F(NativeViewTransport, TwoPeersReceiveSelectedInspectionsWithIndependentGrantsAndInstallBarriers)
 {
     auto* area = nw::kernel::objects().get<nw::Area>(root);
+    ASSERT_NE(area, nullptr);
     area->name = nw::LocString{};
     area->name.add(nw::LanguageID::english, std::string(16000, 'a'));
     area->name.add(nw::LanguageID::french, "Zone française");
@@ -2425,6 +2490,7 @@ TEST_F(NativeViewTransport, TwoPeersReceiveDisjointListPagesWithoutImplicitMembe
     const auto source = authority.roots[0].source;
     ASSERT_TRUE(unregister_view_roots(authority, std::span{&root, 1}, error));
     auto* area = nw::kernel::objects().get<nw::Area>(root);
+    ASSERT_NE(area, nullptr);
     auto* store = nw::kernel::objects().make<nw::Store>();
     area->stores.push_back(store);
     nw::kernel::objects().components().get_or_create_spatial(store->handle())->area = root.id;

@@ -17,6 +17,7 @@ namespace nw::toolset {
 namespace {
 
 constexpr float kVirtualTreeRowHeightDp = 26.0f;
+constexpr float kVirtualAreaRowHeightDp = 56.0f;
 constexpr size_t kVirtualTreeOverscanRows = 8;
 constexpr size_t kInvalidVirtualIndex = std::numeric_limits<size_t>::max();
 constexpr int kHomeAreaRowHeightDp = 190;
@@ -119,8 +120,8 @@ Rml::Element* find_recent_item_at(Rml::Element* list, Rml::Vector2f point)
         if (!element || !element->IsVisible(true)) {
             return nullptr;
         }
-        if (element->IsClassSet("recent_item") && element->IsPointWithinElement(point)) {
-            return element;
+        if (element->IsClassSet("recent_item")) {
+            return element->IsPointWithinElement(point) ? element : nullptr;
         }
         const int child_count = element->GetNumChildren();
         for (int i = 0; i < child_count; ++i) {
@@ -160,6 +161,7 @@ void set_recent_hover(Rml::ElementDocument* doc, BrowserViewState& state, int ho
         if (element->IsClassSet("recent_item")) {
             const bool active = (hovered_index >= 0 && element->GetAttribute<Rml::String>("data-key", "") == target_key);
             element->SetClass("hovered", active);
+            return;
         }
         const int child_count = element->GetNumChildren();
         for (int i = 0; i < child_count; ++i) {
@@ -192,6 +194,7 @@ void set_recent_selected(Rml::ElementDocument* doc, BrowserViewState& state, int
         if (element->IsClassSet("recent_item")) {
             const bool active = (selected_index >= 0 && element->GetAttribute<Rml::String>("data-key", "") == target_key);
             element->SetClass("selected", active);
+            return;
         }
         const int child_count = element->GetNumChildren();
         for (int i = 0; i < child_count; ++i) {
@@ -208,6 +211,13 @@ void reset_project_tree_render_state(BrowserViewState& state)
     state.rendered_project_row_start = kInvalidVirtualIndex;
     state.rendered_project_row_end = kInvalidVirtualIndex;
     state.rendered_project_row_count = 0;
+}
+
+void reset_sidebar_area_render_state(BrowserViewState& state)
+{
+    state.rendered_sidebar_area_start = kInvalidVirtualIndex;
+    state.rendered_sidebar_area_end = kInvalidVirtualIndex;
+    state.rendered_sidebar_area_count = 0;
 }
 
 BrowserRowClick prepare_browser_row_click(Rml::ElementDocument* doc, Rml::Element* row,
@@ -280,6 +290,13 @@ BrowserRowClickKind consume_browser_row_click(BrowserRowClick& click,
         return kind;
     }
     if (kind == BrowserRowClickKind::select_area && !shell.showing_project_tree && shell.showing_areas) {
+        if (!state.sidebar_areas.empty()) {
+            if (static_cast<size_t>(click.index) < state.sidebar_areas.size()
+                && state.sidebar_areas[static_cast<size_t>(click.index)].resref == click.area_resref) {
+                return kind;
+            }
+            return BrowserRowClickKind::none;
+        }
         const auto areas = backend.list_areas(click.query);
         if (std::ranges::any_of(areas, [&](const LoadedAreaEntry& area) { return area.resref == click.area_resref; })) { return kind; }
     }
@@ -363,7 +380,7 @@ void append_project_tree_rows(BrowserViewState& state,
     }
 }
 
-VirtualRowWindow virtual_row_window_for(Rml::Element* list, size_t row_count)
+VirtualRowWindow virtual_row_window_for(Rml::Element* list, size_t row_count, float row_height_dp = kVirtualTreeRowHeightDp)
 {
     VirtualRowWindow window;
     if (!list || row_count == 0) {
@@ -372,8 +389,9 @@ VirtualRowWindow virtual_row_window_for(Rml::Element* list, size_t row_count)
 
     const float client_height = std::max(list->GetClientHeight(), list->GetOffsetHeight());
     const float scroll_top = std::max(0.0f, list->GetScrollTop());
-    const size_t first_visible = std::min(row_count, static_cast<size_t>(scroll_top / (kVirtualTreeRowHeightDp * Rml::ElementUtilities::GetDensityIndependentPixelRatio(list))));
-    const size_t visible_count = static_cast<size_t>(std::ceil(client_height / (kVirtualTreeRowHeightDp * Rml::ElementUtilities::GetDensityIndependentPixelRatio(list)))) + 1;
+    const float row_height_px = row_height_dp * Rml::ElementUtilities::GetDensityIndependentPixelRatio(list);
+    const size_t first_visible = std::min(row_count, static_cast<size_t>(scroll_top / row_height_px));
+    const size_t visible_count = static_cast<size_t>(std::ceil(client_height / row_height_px)) + 1;
     window.start = first_visible > kVirtualTreeOverscanRows ? first_visible - kVirtualTreeOverscanRows : 0;
     window.end = std::min(row_count, first_visible + visible_count + kVirtualTreeOverscanRows);
     return window;
@@ -475,6 +493,65 @@ bool render_project_tree_window(Rml::ElementDocument* doc, BrowserViewState& sta
     return true;
 }
 
+bool render_sidebar_area_window(Rml::ElementDocument* doc, BrowserViewState& state, bool force)
+{
+    auto* list = find_el(doc, "recent_list");
+    if (!list) {
+        return false;
+    }
+
+    const size_t row_count = state.sidebar_areas.size();
+    const VirtualRowWindow window = virtual_row_window_for(list, row_count, kVirtualAreaRowHeightDp);
+    if (!force
+        && row_count == state.rendered_sidebar_area_count
+        && window.start == state.rendered_sidebar_area_start
+        && window.end == state.rendered_sidebar_area_end) {
+        return false;
+    }
+
+    const float scroll_top = list->GetScrollTop();
+    std::string markup;
+    if (row_count == 0) {
+        markup = "<div class=\"nw_list_empty\">No areas.</div>";
+    } else {
+        if (window.start > 0) {
+            markup += "<div class=\"tree_spacer\" style=\"height: ";
+            markup += std::to_string(static_cast<int>(std::lround(static_cast<float>(window.start) * kVirtualAreaRowHeightDp)));
+            markup += "dp;\"></div>";
+        }
+
+        for (size_t i = window.start; i < window.end; ++i) {
+            const auto& area = state.sidebar_areas[i];
+            const auto& title = area.name.empty() ? area.resref : area.name;
+            markup += "<div class=\"recent_row area_sidebar_row\"><div class=\"recent_item\" data-key=\"";
+            markup += std::to_string(i);
+            markup += "\" data-resref=\"";
+            markup += escape_html(area.resref);
+            markup += "\"><div class=\"recent_title_plain\">";
+            markup += escape_html(title);
+            markup += "</div><div class=\"recent_path\">";
+            markup += area.resref.empty() ? "(no resref)" : escape_html(area.resref);
+            markup += "</div></div></div>";
+        }
+
+        if (window.end < row_count) {
+            markup += "<div class=\"tree_spacer\" style=\"height: ";
+            markup += std::to_string(static_cast<int>(std::lround(static_cast<float>(row_count - window.end) * kVirtualAreaRowHeightDp)));
+            markup += "dp;\"></div>";
+        }
+    }
+
+    list->SetInnerRML(markup);
+    list->SetScrollTop(scroll_top);
+    state.rendered_sidebar_area_start = window.start;
+    state.rendered_sidebar_area_end = window.end;
+    state.rendered_sidebar_area_count = row_count;
+    state.hovered_recent_index = -1;
+    state.pressed_recent_index = -1;
+    set_recent_selected(doc, state, state.selected_recent_index);
+    return true;
+}
+
 bool update_visible_project_tree_label(BrowserViewState& state,
     std::string_view relative_path, std::string_view label)
 {
@@ -504,10 +581,12 @@ void refresh_browser_view(Rml::ElementDocument* doc, BrowserViewState& state,
     std::string markup;
 
     state.project_rows.clear();
-    bool project_tree_rendered = false;
+    state.sidebar_areas.clear();
+    bool virtual_list_rendered = false;
 
     if (shell.showing_project_tree) {
         reset_project_tree_render_state(state);
+        reset_sidebar_area_render_state(state);
         const auto tree = backend.list_project_tree(query);
         if (tree.ok) {
             const bool force_expanded = !query.empty();
@@ -518,24 +597,31 @@ void refresh_browser_view(Rml::ElementDocument* doc, BrowserViewState& state,
                 state.selected_recent_index = -1;
             }
             (void)render_project_tree_window(doc, state, true);
-            project_tree_rendered = true;
+            virtual_list_rendered = true;
         } else {
             markup = "<div class=\"nw_list_empty\">" + escape_html(tree.message) + "</div>";
         }
     } else if (shell.showing_areas) {
         reset_project_tree_render_state(state);
-        markup = nw::toolset::area_rows_markup(backend.list_areas(query));
+        reset_sidebar_area_render_state(state);
+        state.sidebar_areas = backend.list_areas(query);
+        if (state.selected_recent_index >= static_cast<int>(state.sidebar_areas.size())) {
+            state.selected_recent_index = -1;
+        }
+        (void)render_sidebar_area_window(doc, state, true);
+        virtual_list_rendered = true;
     } else {
         reset_project_tree_render_state(state);
+        reset_sidebar_area_render_state(state);
     }
 
-    if (!project_tree_rendered && markup.empty()) {
+    if (!virtual_list_rendered && markup.empty()) {
         markup = shell.showing_areas
             ? "<div class=\"nw_list_empty\">No areas.</div>"
             : "";
     }
 
-    if (!project_tree_rendered) {
+    if (!virtual_list_rendered) {
         if (auto* list = doc->GetElementById("recent_list")) {
             list->SetInnerRML(markup);
             state.hovered_recent_index = -1;
@@ -724,6 +810,19 @@ void append_home_area_card_markup(const nw::toolset::LoadedAreaEntry& area,
     markup += "</div></div>";
 }
 
+void append_home_area_row_cards_markup(const BrowserViewState& state,
+    int row, int columns, bool visible, std::string& markup)
+{
+    for (int column = 0; column < columns; ++column) {
+        const size_t index = static_cast<size_t>(row * columns + column);
+        if (index < state.home_areas.size()) {
+            append_home_area_card_markup(state.home_areas[index], index, visible, markup);
+        } else {
+            markup += "<div class=\"home_area_card home_area_card_filler\"></div>";
+        }
+    }
+}
+
 bool sync_home_area_window(Rml::ElementDocument* doc, BrowserViewState& state, bool home_active, bool force)
 {
     if (!doc || !home_active) {
@@ -763,34 +862,74 @@ bool sync_home_area_window(Rml::ElementDocument* doc, BrowserViewState& state, b
     }
 
     const float scroll_top = list->GetScrollTop();
+    const float scroll_top_dp = scroll_top / scale;
+    const float viewport_height_dp = static_cast<float>(state.home_area_list.viewport_height());
+
+    // Incremental scroll path: keep surviving row elements (and their GPU map textures) intact.
+    if (!force && !state.home_areas.empty()
+        && state.rendered_home_area_count == state.home_areas.size()
+        && state.rendered_home_area_columns == columns
+        && list->GetNumChildren() >= 2) {
+        auto* top_spacer = list->GetChild(0);
+        auto* bottom_spacer = list->GetChild(list->GetNumChildren() - 1);
+        int old_start = state.rendered_home_area_range.start;
+        int old_end = state.rendered_home_area_range.end;
+        const int expected_children = (old_end - old_start) + 2;
+        if (top_spacer && bottom_spacer
+            && top_spacer->GetAttribute<Rml::String>("data-home-spacer", "") == "top"
+            && bottom_spacer->GetAttribute<Rml::String>("data-home-spacer", "") == "bottom"
+            && list->GetNumChildren() == expected_children
+            && std::max(old_start, range.start) < std::min(old_end, range.end)) {
+            top_spacer->SetProperty("height", std::to_string(range.top_spacer_px) + "dp");
+            bottom_spacer->SetProperty("height", std::to_string(range.bottom_spacer_px) + "dp");
+            while (old_start < range.start && list->GetNumChildren() > 2) {
+                list->RemoveChild(list->GetChild(1));
+                ++old_start;
+            }
+            while (old_end > range.end && list->GetNumChildren() > 2) {
+                list->RemoveChild(list->GetChild(list->GetNumChildren() - 2));
+                --old_end;
+            }
+            auto make_row = [&](int row) {
+                auto element = doc->CreateElement("div");
+                element->SetClass("home_area_grid_row", true);
+                std::string row_markup;
+                const bool visible = home_area_row_visible(static_cast<size_t>(row), scroll_top_dp, viewport_height_dp);
+                append_home_area_row_cards_markup(state, row, columns, visible, row_markup);
+                element->SetInnerRML(row_markup);
+                return element;
+            };
+            if (range.start < old_start) {
+                auto* anchor = list->GetChild(1);
+                for (int row = range.start; row < old_start; ++row) {
+                    list->InsertBefore(make_row(row), anchor);
+                }
+            }
+            for (int row = old_end; row < range.end; ++row) {
+                list->InsertBefore(make_row(row), bottom_spacer);
+            }
+            state.rendered_home_area_range = range;
+            (void)sync_visible_home_area_maps(list, state);
+            return true;
+        }
+    }
+
     std::string markup;
     if (state.home_areas.empty()) {
         markup = "<div class=\"home_empty\">No matching areas.</div>";
     } else {
-        if (range.top_spacer_px > 0) {
-            markup += "<div class=\"home_area_spacer\" style=\"height:";
-            markup += std::to_string(range.top_spacer_px);
-            markup += "dp;\"></div>";
-        }
+        markup += "<div class=\"home_area_spacer\" data-home-spacer=\"top\" style=\"height:";
+        markup += std::to_string(range.top_spacer_px);
+        markup += "dp;\"></div>";
         for (int row = range.start; row < range.end; ++row) {
-            const bool visible = home_area_row_visible(static_cast<size_t>(row), scroll_top / scale,
-                static_cast<float>(state.home_area_list.viewport_height()));
+            const bool visible = home_area_row_visible(static_cast<size_t>(row), scroll_top_dp, viewport_height_dp);
             markup += "<div class=\"home_area_grid_row\">";
-            for (int column = 0; column < columns; ++column) {
-                const size_t index = static_cast<size_t>(row * columns + column);
-                if (index < state.home_areas.size()) {
-                    append_home_area_card_markup(state.home_areas[index], index, visible, markup);
-                } else {
-                    markup += "<div class=\"home_area_card home_area_card_filler\"></div>";
-                }
-            }
+            append_home_area_row_cards_markup(state, row, columns, visible, markup);
             markup += "</div>";
         }
-        if (range.bottom_spacer_px > 0) {
-            markup += "<div class=\"home_area_spacer\" style=\"height:";
-            markup += std::to_string(range.bottom_spacer_px);
-            markup += "dp;\"></div>";
-        }
+        markup += "<div class=\"home_area_spacer\" data-home-spacer=\"bottom\" style=\"height:";
+        markup += std::to_string(range.bottom_spacer_px);
+        markup += "dp;\"></div>";
     }
 
     list->SetInnerRML(markup);

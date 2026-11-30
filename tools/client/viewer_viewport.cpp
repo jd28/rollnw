@@ -24,6 +24,7 @@
 #include <SDL3/SDL_filesystem.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -234,6 +235,23 @@ struct ClientViewerViewport::Impl {
     ~Impl()
     {
         shutdown();
+    }
+
+    bool warm_runtime(const std::filesystem::path& project_dir, uint64_t module_generation)
+    {
+        if (!context) { return false; }
+        const bool had_device = device != nullptr && session != nullptr;
+        const auto start = std::chrono::steady_clock::now();
+        if (!mount_project(project_dir, module_generation) || !ensure_runtime()) {
+            return false;
+        }
+        if (!had_device && device && session) {
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                                        .count();
+            LOG_F(INFO, "Client viewer viewport: warmed 3D runtime in {}ms", elapsed_ms);
+        }
+        return true;
     }
 
     bool render(nw::gfx::CommandList* command_list,
@@ -2143,6 +2161,12 @@ ClientViewerViewport::ClientViewerViewport(nw::gfx::Context* context)
 }
 
 ClientViewerViewport::~ClientViewerViewport() = default;
+
+bool ClientViewerViewport::warm_runtime(
+    const std::filesystem::path& project_dir, uint64_t module_generation)
+{
+    return impl_ && impl_->warm_runtime(project_dir, module_generation);
+}
 
 bool ClientViewerViewport::render(nw::gfx::CommandList* command_list,
     const std::filesystem::path& project_dir,

@@ -7,6 +7,7 @@
 #include <nw/server/browser_catalog.hpp>
 #include <nw/server/protocol.hpp>
 #include <nw/server/view_interest.hpp>
+#include <nw/server/view_transfer.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <gtest/gtest.h>
@@ -673,6 +674,24 @@ TEST(ServerBrowserProtocol, ProjectionDiscoveryAndCatalogOpenAreExplicitAndStric
             request.capabilities = 8192;
             EXPECT_TRUE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
             request.capabilities = 16384;
+            EXPECT_FALSE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
+            request.capabilities = 8061;
+            request.transfer_window = view_transfer_stream_window_bytes;
+            ASSERT_TRUE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
+            input = bytes;
+            ASSERT_TRUE(decode_browser_messages(std::span{&input, 1}, std::span{&decoded, 1}));
+            EXPECT_EQ(decoded.transfer_window, view_transfer_stream_window_bytes);
+            request.transfer_window = workspace_frame_decoded_limit + 1;
+            EXPECT_FALSE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
+            request.transfer_window = view_transfer_stream_window_bytes + workspace_frame_decoded_limit;
+            EXPECT_FALSE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
+        } else if (kind == BrowserMessageKind::view_capabilities_request) {
+            request.transfer_window = view_transfer_stream_window_bytes;
+            ASSERT_TRUE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
+            input = bytes;
+            ASSERT_TRUE(decode_browser_messages(std::span{&input, 1}, std::span{&decoded, 1}));
+            EXPECT_EQ(decoded.transfer_window, view_transfer_stream_window_bytes);
+            request.transfer_window = workspace_frame_decoded_limit - 1;
             EXPECT_FALSE(encode_browser_messages(std::span{&request, 1}, std::span{&bytes, 1}));
         }
     }

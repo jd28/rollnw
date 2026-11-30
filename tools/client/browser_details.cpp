@@ -123,14 +123,7 @@ void lease(uint64_t then, uint64_t now)
 }
 bool waiting(const BrowserViews& views, ViewKind kind)
 {
-    size_t occupied = 0;
-    for (const auto& row : views.rows) {
-        if (row.phase == BrowserViewPhase::opening || row.phase == BrowserViewPhase::receiving) { return true; }
-        if (row.phase == BrowserViewPhase::empty || row.kind != kind) { continue; }
-        ++occupied;
-        if (row.phase == BrowserViewPhase::ready || row.phase == BrowserViewPhase::applying) { return true; }
-    }
-    return !views.discovered || !views.outgoing.empty() || occupied == 2;
+    return browser_views_waiting(views, kind);
 }
 bool placeholder(ObjectWorkbenchViewState& widget, const WorkspaceState& workspace, BrowserDetails& demand,
     std::string diagnostic, bool failed, std::string& error)

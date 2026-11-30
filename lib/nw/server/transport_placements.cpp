@@ -14,11 +14,14 @@ void release_preview(Connection& peer)
 {
     if (!peer.placement_preview) { return; }
     const auto& preview = peer.placement_preview->value;
-    const auto& key = peer.view_send.begin.key;
-    if (key.kind == ViewKind::object_visuals && key.context.world == preview.sources.world
-        && key.context.subscription == preview.request) {
-        ViewSendState released;
-        std::swap(peer.view_send, released);
+    for (size_t i = 0; i < transport_view_send_slots; ++i) {
+        auto& slot = connection_view_send_slot(peer, i);
+        const auto& key = slot.begin.key;
+        if (key.kind == ViewKind::object_visuals && key.context.world == preview.sources.world
+            && key.context.subscription == preview.request) {
+            ViewSendState released;
+            std::swap(slot, released);
+        }
     }
     peer.placement_preview.reset();
 }

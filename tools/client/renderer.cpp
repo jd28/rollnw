@@ -186,6 +186,19 @@ bool ClientRenderer::draw_browser_object_viewport(const nw::toolset::BrowserSess
     return false;
 }
 
+bool ClientRenderer::warm_viewer_runtime(
+    const std::filesystem::path& project_dir, uint64_t module_generation)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.warm_viewer_runtime(project_dir, module_generation);
+    }
+#endif
+    (void)project_dir;
+    (void)module_generation;
+    return false;
+}
+
 nw::render::viewer::ViewerSession* ClientRenderer::browser_viewer_session() noexcept
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
