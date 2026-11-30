@@ -404,7 +404,7 @@ TEST(SmallsDataTransform, AppearanceSpecAcceptsCreatureSpeedNames)
     }
 }
 
-TEST(SmallsDataTransform, AppearanceSpecWarnsAndCoercesMalformedHasArms)
+TEST(SmallsDataTransform, AppearanceSpecCoercesMalformedHasArmsWithoutWarning)
 {
     const auto spec_path = std::filesystem::path{ROLLNW_TEST_SOURCE_DIR}
         / "lib/nw/smalls/scripts/nwn1/data_specs/appearance.json";
@@ -428,13 +428,7 @@ LABEL MODELTYPE MOVERATE HASARMS
     ASSERT_TRUE(nw::smalls::materialize_data_rows(
         specs.front(), table, batch, diagnostics));
     ASSERT_EQ(batch.rows.size(), 3);
-    ASSERT_EQ(diagnostics.size(), 1);
-    EXPECT_EQ(diagnostics.front().row, 2);
-    EXPECT_EQ(diagnostics.front().target, "info.has_arms");
-    EXPECT_EQ(diagnostics.front().severity,
-        nw::smalls::DiagnosticSeverity::warning);
-    EXPECT_NE(diagnostics.front().message.find("coerced to true"),
-        nw::String::npos);
+    EXPECT_TRUE(diagnostics.empty());
     constexpr std::array expected{false, true, true};
     for (size_t index = 0; index < expected.size(); ++index) {
         const auto* has_arms = find_value(

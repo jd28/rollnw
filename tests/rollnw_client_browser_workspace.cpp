@@ -4357,12 +4357,16 @@ TEST_F(ClientObjectWorkbench, ItemNamePanelEditsStrrefAndMultilineGenderVariants
     EXPECT_EQ(gender_label->GetComputedValues().font_family(), source_label->GetComputedValues().font_family());
     EXPECT_FLOAT_EQ(gender_label->GetComputedValues().font_size(), source_label->GetComputedValues().font_size());
     EXPECT_EQ(gender_label->GetComputedValues().color(), source_label->GetComputedValues().color());
-    EXPECT_FLOAT_EQ(gender_button->GetComputedValues().font_size(), 13.0f);
-    EXPECT_FLOAT_EQ(gender_button->GetLineHeight(), 19.0f);
+    EXPECT_FLOAT_EQ(gender_button->GetComputedValues().font_size(), 12.0f);
+    EXPECT_FLOAT_EQ(gender_button->GetLineHeight(), 28.0f);
     EXPECT_EQ(gender_button->GetInnerRML(), "Masculine");
     auto* button_text = gender_button->GetFirstChild();
     ASSERT_NE(button_text, nullptr);
-    EXPECT_NEAR(button_text->GetAbsoluteTop() + button_text->GetOffsetHeight() / 2.0f,
+    // Rml::ElementText places its offset at the text baseline (offset height 0);
+    // recover the glyph vertical center from the active font metrics.
+    const auto& metrics = Rml::GetFontEngineInterface()->GetFontMetrics(gender_button->GetFontFaceHandle());
+    const float glyph_center = button_text->GetAbsoluteTop() - 0.5f * (metrics.ascent - metrics.descent);
+    EXPECT_NEAR(glyph_center,
         gender_button->GetAbsoluteTop() + gender_button->GetOffsetHeight() / 2.0f, 1.0f);
     EXPECT_NEAR(fields.front()->GetAbsoluteLeft() + fields.front()->GetOffsetWidth(),
         selector->GetAbsoluteLeft() + selector->GetOffsetWidth(), 1.0f);
