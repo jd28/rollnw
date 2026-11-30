@@ -6,6 +6,7 @@
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Elements/ElementFormControl.h>
 #include <RmlUi/Core/RenderInterface.h>
 #include <RmlUi/Core/SystemInterface.h>
 
@@ -74,6 +75,13 @@ TEST_F(ClientRmlRuntime, OwnsActualPackageFontsAndThreeContextRolesUntilExplicit
     EXPECT_FLOAT_EQ(contexts.palette->GetDensityIndependentPixelRatio(), 1.25f);
     auto* panel = runtime.load_document(*contexts.toolset, {nw::Resref{"ui/panel"}, nw::ResourceType::rml});
     ASSERT_NE(panel, nullptr);
+    auto button = panel->CreateElement("button");
+    auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(button.get());
+    ASSERT_NE(control, nullptr);
+    control->SetDisabled(true);
+    EXPECT_TRUE(control->IsDisabled());
+    EXPECT_TRUE(control->IsPseudoClassSet("disabled"));
+    button.reset();
     panel->Show();
     contexts.toolset->Update();
     contexts.toolset->Render();

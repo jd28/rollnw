@@ -1,4 +1,5 @@
 #include "client_rml_runtime.hpp"
+#include "rml_button.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 
@@ -102,6 +103,7 @@ bool ClientRmlRuntime::initialize(Rml::SystemInterface& system, Rml::RenderInter
         return false;
     }
     initialized_ = true;
+    register_rml_buttons();
     bool fonts_ok = true;
     for (size_t i = 0; i < required_fonts.size(); ++i) {
         const auto& font = required_fonts[i];

@@ -65,16 +65,12 @@
   display: flex;
   flex: 0 0 30dp;
   align-self: center;
+  align-items: center;
   margin: 10dp;
 }
 .door_appearance_open,
 .door_appearance_cycle_button {
   padding: 4dp 10dp;
-  border: 1dp #536371;
-  border-radius: 2dp;
-  background: #202930;
-  color: #e4e9ed;
-  cursor: pointer;
 }
 .door_appearance_open {
   flex: 0 0 auto;
@@ -85,14 +81,6 @@
   width: 30dp;
   padding-left: 0dp;
   padding-right: 0dp;
-  text-align: center;
-}
-.door_appearance_open:hover,
-.door_appearance_open:focus,
-.door_appearance_cycle_button:hover,
-.door_appearance_cycle_button:focus {
-  border-color: #bca36a;
-  background: #2a343d;
 }
 
 .door_appearance_selector_header {

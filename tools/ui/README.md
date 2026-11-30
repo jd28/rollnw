@@ -22,6 +22,17 @@ visibility, and focus. It must not directly write resource or gameplay state.
 Those mutations go through the command bus, normally through
 `core.commands.v1.command_execute`.
 
+## Buttons
+
+`rml_button.hpp` registers `<button>` as an RmlUi form control during client
+startup. The shared RCSS in `panel.rcss` supplies centered labels and the normal,
+hover, focus, pressed, selected, and disabled states. Set the `disabled`
+attribute to disable input; a CSS class alone only changes presentation.
+RmlUi supplies Tab navigation and Enter/Space activation. Button labels and
+icons are ordinary child markup, and command handling stays with the caller.
+Push buttons share one skin; local rules specify geometry. Tabs, choice fields,
+list rows, and color swatches retain their data-specific layouts.
+
 ## Smalls As UI Behavior
 
 An RmlUi document contains one inline, imports-only Smalls block. Event

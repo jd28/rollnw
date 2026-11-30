@@ -38,8 +38,8 @@
               <button id="item_tab_variables" class="object_workbench_tab" type="button" data-surface="variables">Variables</button>
             </div>
           </div>
-          <button id="object_workbench_tabs_previous" class="object_workbench_tab_scroll_button disabled" type="button" title="Scroll editor tabs left">&#x2039;</button>
-          <button id="object_workbench_tabs_next" class="object_workbench_tab_scroll_button disabled" type="button" title="Scroll editor tabs right">&#x203a;</button>
+          <button id="object_workbench_tabs_previous" class="object_workbench_tab_scroll_button disabled" type="button" disabled title="Scroll editor tabs left">&#x2039;</button>
+          <button id="object_workbench_tabs_next" class="object_workbench_tab_scroll_button disabled" type="button" disabled title="Scroll editor tabs right">&#x203a;</button>
         </div>
 
         <div id="item_surface_details" class="item_workbench_surface smalls_refresh"

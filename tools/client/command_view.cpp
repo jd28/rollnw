@@ -287,6 +287,9 @@ CommandFormEventResult handle_command_form_event(CommandViewState& state,
             if (index && *index >= 0) { return {true, static_cast<size_t>(*index)}; }
             return {true};
         }
+        // Let other native buttons (such as Browse) activate themselves.
+        auto* focus = context ? context->GetFocusElement() : nullptr;
+        if (focus && focus->GetTagName() == "button" && !focused_choice) { return {}; }
         return {true, 0};
     }
     return {};

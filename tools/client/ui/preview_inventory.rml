@@ -11,7 +11,7 @@
     #preview_inventory_main { display: flex; flex-direction: column; align-items: center; min-height: 0dp; overflow-y: auto; padding: 0dp 10dp 10dp; }
     #preview_equipment_slots { display: block; position: relative; flex-shrink: 0; width: 360dp; height: 192dp; margin-bottom: 12dp; }
     #preview_inventory_grid { flex-shrink: 0; }
-    .preview_equipment_slot, .preview_inventory_item, .preview_inventory_page { box-sizing: border-box; color: #eee5d2; cursor: pointer; tab-index: auto; font-size: 12dp; padding: 0dp; }
+    .preview_equipment_slot, .preview_inventory_item { box-sizing: border-box; color: #eee5d2; cursor: pointer; tab-index: auto; font-size: 12dp; padding: 0dp; }
     .preview_equipment_slot { position: absolute; display: flex; align-items: center; justify-content: center; background: transparent; border: 1dp #8d795335; overflow: hidden; }
     .preview_equipment_slot.assigned { border-color: #a38c5e60; }
     .preview_equipment_slot:hover, .preview_equipment_slot:focus { border-color: #d5b980; background: #b89b5818; }
@@ -29,8 +29,7 @@
     .preview_inventory_stack { position: absolute; right: 2dp; bottom: 0dp; padding: 0dp 2dp; background: #080806a0; color: #eee5d2; font-size: 11dp; }
     .preview_icon_fallback { font-size: 10dp; color: #eee5d2; }
     #preview_inventory_pages { display: flex; align-items: center; justify-content: space-between; margin-top: 8dp; width: 320dp; }
-    .preview_inventory_page { display: flex; align-items: center; justify-content: center; width: 28dp; height: 24dp; background: #08080640; border: 1dp #a38c5e70; }
-    .preview_inventory_page:hover, .preview_inventory_page:focus { background: #b89b5830; border-color: #d5b980; }
+    .preview_inventory_page { display: flex; align-items: center; justify-content: center; width: 28dp; height: 24dp; padding: 0dp; }
     .inventory_chevron { display: block; width: 7dp; height: 7dp; border-top: 2dp #d5b980; border-right: 2dp #d5b980; pointer-events: none; }
     .inventory_chevron.left { transform: rotate(-135deg); margin-left: 3dp; }
     .inventory_chevron.right { transform: rotate(45deg); margin-right: 3dp; }

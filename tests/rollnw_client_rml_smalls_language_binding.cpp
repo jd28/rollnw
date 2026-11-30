@@ -15,6 +15,7 @@
 #include "project.hpp"
 #include "project_resource_drag.hpp"
 #include "renderer.hpp"
+#include "rml_button.hpp"
 #include "rml_managed_list.hpp"
 #include "rml_smalls_bridge.hpp"
 #include "rml_smalls_language_binding.hpp"
@@ -94,6 +95,7 @@ public:
     {
         Rml::SetRenderInterface(&renderer);
         initialized_ = Rml::Initialise();
+        if (initialized_) { nw::toolset::register_rml_buttons(); }
     }
 
     ~RmlScope()
@@ -1639,10 +1641,21 @@ TEST(ClientRmlTemplates, WorkspaceTabBarProvidesOverflowControls)
     EXPECT_GT(next->GetOffsetWidth(), 0.0f);
     EXPECT_LT(tabs->GetClientWidth(), bar->GetClientWidth());
     EXPECT_GT(tabs->GetScrollWidth(), tabs->GetClientWidth());
-    previous->SetClass("disabled", true);
-    next->SetClass("disabled", false);
+    float scroll_x = 0.0f;
+    nw::toolset::apply_tab_scroll(document, nw::toolset::kWorkspaceTabScrollStrip, scroll_x);
+    context->Update();
     EXPECT_TRUE(previous->IsClassSet("disabled"));
     EXPECT_FALSE(next->IsClassSet("disabled"));
+    EXPECT_TRUE(previous->HasAttribute("disabled"));
+    EXPECT_FALSE(previous->Focus());
+    EXPECT_FALSE(next->HasAttribute("disabled"));
+    EXPECT_TRUE(next->Focus());
+    scroll_x = tabs->GetScrollWidth();
+    nw::toolset::apply_tab_scroll(document, nw::toolset::kWorkspaceTabScrollStrip, scroll_x);
+    context->Update();
+    EXPECT_FALSE(previous->HasAttribute("disabled"));
+    EXPECT_TRUE(next->HasAttribute("disabled"));
+    EXPECT_FALSE(next->Focus());
 
     document->Close();
     context->Update();
@@ -1676,6 +1689,120 @@ TEST(ClientRmlTemplates, DropdownMarkupUsesSharedComboboxInfrastructure)
                 });
             EXPECT_EQ(contents.find("<select"), std::string::npos)
                 << "Native select controls bypass VirtualComboBox";
+        }
+    }
+}
+
+TEST(ClientRmlTemplates, ButtonsShareStatesAlignmentAndNativeActivation)
+{
+    CurrentPathScope source_root{ROLLNW_TEST_SOURCE_DIR};
+    std::ifstream font_file{"tools/client/assets/fonts/inter/Inter-Medium.ttf", std::ios::binary};
+    const std::vector<Rml::byte> font{std::istreambuf_iterator<char>{font_file}, {}};
+    ASSERT_FALSE(font.empty());
+    NullRenderInterface renderer;
+    RmlScope rml{renderer};
+    ASSERT_TRUE(rml.initialized());
+    ASSERT_TRUE(Rml::LoadFontFace({font.data(), font.size()}, "RollnwSans", Rml::Style::FontStyle::Normal,
+        static_cast<Rml::Style::FontWeight>(500)));
+    auto* context = Rml::CreateContext("shared-buttons", {1200, 700});
+    ASSERT_NE(context, nullptr);
+    auto* document = context->LoadDocumentFromMemory(R"RML(
+<rml><head>
+<link type="text/rcss" href="tools/client/ui/panel.rcss"/>
+<link type="text/rcss" href="tools/client/ui/item_editor.rcss"/>
+<link type="text/rcss" href="tools/client/ui/door_editor.rcss"/>
+<link type="text/rcss" href="tools/client/ui/placeable_editor.rcss"/>
+<link type="text/rcss" href="tools/client/ui/object_locstring_editor.rcss"/>
+<style>#samples { display: flex; flex-wrap: wrap; align-items: center; gap: 12dp; }</style>
+</head><body>
+<div class="command_form">
+  <div class="home_project_actions"><button id="home">Open Project...</button></div>
+  <div id="samples">
+    <button id="cancel" class="command_form_action command_form_action_secondary">Cancel</button>
+    <button id="primary" class="command_form_action command_form_action_primary">Create</button>
+    <button id="browse" class="command_form_browse">Browse...</button>
+    <button id="compact" class="panel_action_button">Add Class</button>
+    <button id="step" class="object_details_integer_step">+</button>
+    <button id="close" class="icon_button_x"><span>&#215;</span></button>
+    <button id="collection" class="data_collection_action">+</button>
+    <button id="item" class="item_property_action">+</button>
+    <button id="door" class="door_appearance_cycle_button">&#x2039;</button>
+    <button id="placeable" class="placeable_appearance_cycle_button">&#x203a;</button>
+    <button id="gender" class="object_locstring_gender_toggle">Male</button>
+    <button id="preview" class="item_preview_gender">Female</button>
+    <button id="cycle" class="object_details_cycle_state">Looping</button>
+    <button id="output" class="output_toggle">info</button>
+  </div>
+</div>
+</body></rml>)RML");
+    ASSERT_NE(document, nullptr);
+    document->Show();
+
+    struct ButtonClicks final : Rml::EventListener {
+        void ProcessEvent(Rml::Event&) override { ++count; }
+        int count = 0;
+    } clicks;
+    const std::array ids{"home", "cancel", "primary", "browse", "compact", "step", "close", "collection", "item", "door", "placeable", "gender", "preview", "cycle", "output"};
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
+        SCOPED_TRACE(scale);
+        context->SetDensityIndependentPixelRatio(scale);
+        context->SetDimensions({static_cast<int>(1200 * scale), static_cast<int>(700 * scale)});
+        context->Update();
+        context->Render();
+        for (const auto* id : ids) {
+            SCOPED_TRACE(id);
+            auto* button = document->GetElementById(id);
+            ASSERT_NE(button, nullptr);
+            button->AddEventListener("click", &clicks);
+            const auto remove_listener = create_scope_exit([&] { button->RemoveEventListener("click", &clicks); });
+            ASSERT_NE(rmlui_dynamic_cast<Rml::ElementFormControl*>(button), nullptr);
+            EXPECT_EQ(button->GetProperty<Rml::Colourb>("background-color"), Rml::Colourb(32, 41, 48));
+            auto* child = button->GetChild(0);
+            ASSERT_NE(child, nullptr);
+            auto* text = rmlui_dynamic_cast<Rml::ElementText*>(child);
+            if (!text) { text = rmlui_dynamic_cast<Rml::ElementText*>(child->GetChild(0)); }
+            ASSERT_NE(text, nullptr);
+            ASSERT_EQ(text->GetLines().size(), 1u);
+            const auto& line = text->GetLines().front();
+            EXPECT_GT(line.width, 0);
+            EXPECT_NEAR(text->GetAbsoluteLeft() + line.position.x + static_cast<float>(line.width) / 2.0f,
+                button->GetAbsoluteLeft() + button->GetOffsetWidth() / 2.0f, 1.5f);
+
+            const int x = static_cast<int>(button->GetAbsoluteLeft() + button->GetOffsetWidth() / 2);
+            const int y = static_cast<int>(button->GetAbsoluteTop() + button->GetOffsetHeight() / 2);
+            context->ProcessMouseMove(x, y, 0);
+            context->Update();
+            EXPECT_EQ(button->GetProperty<Rml::Colourb>("background-color"), Rml::Colourb(40, 51, 61));
+            const int before = clicks.count;
+            context->ProcessMouseButtonDown(0, 0);
+            context->Update();
+            EXPECT_EQ(button->GetProperty<Rml::Colourb>("background-color"), Rml::Colourb(52, 67, 79));
+            context->ProcessMouseButtonUp(0, 0);
+            EXPECT_EQ(clicks.count, before + 1);
+            ASSERT_TRUE(button->Focus());
+            context->Update();
+            EXPECT_EQ(button->GetProperty<Rml::Colourb>("border-left-color"), Rml::Colourb(213, 190, 145));
+            for (const auto key : {Rml::Input::KI_RETURN, Rml::Input::KI_SPACE}) {
+                context->ProcessKeyDown(key, 0);
+                context->ProcessKeyUp(key, 0);
+            }
+            EXPECT_EQ(clicks.count, before + 3);
+
+            button->SetClass("active", true);
+            context->Update();
+            EXPECT_EQ(button->GetProperty<Rml::Colourb>("border-left-color"), Rml::Colourb(213, 190, 145));
+            button->SetAttribute("disabled", true);
+            context->Update();
+            EXPECT_FALSE(button->Focus());
+            EXPECT_EQ(button->GetProperty<Rml::Colourb>("background-color"), Rml::Colourb(23, 29, 35));
+            context->ProcessMouseButtonDown(0, 0);
+            context->ProcessMouseButtonUp(0, 0);
+            EXPECT_EQ(clicks.count, before + 3);
+            button->RemoveAttribute("disabled");
+            button->SetClass("active", false);
+            button->Blur();
+            context->ProcessMouseMove(0, 0, 0);
+            context->Update();
         }
     }
 }
@@ -1782,7 +1909,7 @@ TEST(ClientRmlTemplates, BlueprintModalsKeepVisibleControlsInsideTheCommandOverl
         const auto primary_red = create->GetProperty<Rml::Colourb>("background-color").red;
         const auto secondary_red = cancel->GetProperty<Rml::Colourb>("background-color").red;
         EXPECT_NE(primary_red, disabled_red);
-        EXPECT_NE(primary_red, secondary_red);
+        EXPECT_EQ(primary_red, secondary_red);
         EXPECT_TRUE(cancel->Focus());
         context->Update();
         EXPECT_EQ(context->GetFocusElement(), cancel);
@@ -2023,6 +2150,14 @@ TEST(ClientRmlTemplates, CommandFormKeysUseLiveFocusAndPreservePopupActionOrderi
     EXPECT_EQ(press(SDLK_KP_ENTER).action_index, 0u);
     key = press(SDLK_RETURN);
     EXPECT_EQ(key.action_index, 0u);
+    auto browse = document->CreateElement("button");
+    browse->SetClass("command_form_browse", true);
+    auto* browse_button = document->GetElementById("command_form_overlay")->AppendChild(std::move(browse));
+    context->Update();
+    ASSERT_TRUE(browse_button->Focus());
+    EXPECT_FALSE(press(SDLK_RETURN).handled);
+    EXPECT_FALSE(press(SDLK_SPACE).handled);
+    browse_button->Blur();
     state.command_form->actions.clear();
     EXPECT_FALSE(press(SDLK_RETURN).handled);
     EXPECT_TRUE(press(SDLK_ESCAPE).handled);
@@ -5948,13 +6083,13 @@ TEST(ClientWorkspaceView, RecentProjectErrorsAndRemovalHaveSeparateHitTargets)
         EXPECT_GT(glyph->GetOffsetWidth(), 0.0f);
         EXPECT_NE(remove->GetAttribute<Rml::String>("title", "").find("Project files are not deleted"), std::string::npos);
         const auto color = remove->GetProperty<Rml::Colourb>("color");
-        EXPECT_EQ(color, Rml::Colourb(143, 155, 167));
+        EXPECT_EQ(color, Rml::Colourb(228, 233, 237));
         EXPECT_GT(open->GetOffsetWidth(), 0.0f);
         EXPECT_FLOAT_EQ(remove->GetOffsetWidth(), 27.0f);
         EXPECT_FLOAT_EQ(remove->GetOffsetHeight(), 25.0f);
         remove->SetPseudoClass("hover", true);
         context->Update();
-        EXPECT_EQ(remove->GetProperty<Rml::Colourb>("color"), Rml::Colourb(240, 160, 160));
+        EXPECT_EQ(remove->GetProperty<Rml::Colourb>("color"), color);
         remove->SetPseudoClass("hover", false);
         EXPECT_GE(remove->GetAbsoluteLeft(), open->GetAbsoluteLeft() + open->GetOffsetWidth());
         const Rml::Vector2f point{

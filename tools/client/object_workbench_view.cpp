@@ -2025,50 +2025,50 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
     content_markup += "<div id=\"object_workbench_tab_bar\" class=\"object_workbench_tab_bar\">"
                       "<div id=\"object_workbench_tabs\" class=\"object_workbench_tabs\">"
                       "<div id=\"object_workbench_tab_track\" class=\"object_workbench_tab_track\">";
-    content_markup += "<div class=\"object_workbench_tab";
+    content_markup += "<button type=\"button\" class=\"object_workbench_tab";
     if (state.object_workbench_surface == ObjectWorkbenchSurface::details) {
         content_markup += " active";
     }
-    content_markup += "\" data-surface=\"details\">Details</div>";
+    content_markup += "\" data-surface=\"details\">Details</button>";
     if (object_type == nw::ObjectType::encounter) {
-        content_markup += "<div class=\"object_workbench_tab";
+        content_markup += "<button type=\"button\" class=\"object_workbench_tab";
         if (state.object_workbench_surface == ObjectWorkbenchSurface::spawns) {
             content_markup += " active";
         }
-        content_markup += "\" data-surface=\"spawns\">Spawns</div>";
+        content_markup += "\" data-surface=\"spawns\">Spawns</button>";
     } else if (object_type == nw::ObjectType::sound) {
-        content_markup += "<div class=\"object_workbench_tab";
+        content_markup += "<button type=\"button\" class=\"object_workbench_tab";
         if (state.object_workbench_surface == ObjectWorkbenchSurface::sounds) {
             content_markup += " active";
         }
-        content_markup += "\" data-surface=\"sounds\">Sounds</div>";
+        content_markup += "\" data-surface=\"sounds\">Sounds</button>";
     }
-    content_markup += "<div class=\"object_workbench_tab";
+    content_markup += "<button type=\"button\" class=\"object_workbench_tab";
     if (state.object_workbench_surface == ObjectWorkbenchSurface::variables) {
         content_markup += " active";
     }
-    content_markup += "\" data-surface=\"variables\">Variables</div>";
+    content_markup += "\" data-surface=\"variables\">Variables</button>";
     if (project_module) {
-        content_markup += "<div class=\"object_workbench_tab";
+        content_markup += "<button type=\"button\" class=\"object_workbench_tab";
         if (state.object_workbench_surface == ObjectWorkbenchSurface::haks) {
             content_markup += " active";
         }
-        content_markup += "\" data-surface=\"haks\">Haks</div>";
+        content_markup += "\" data-surface=\"haks\">Haks</button>";
     }
     if (object_type == nw::ObjectType::store) {
-        content_markup += "<div class=\"object_workbench_tab";
+        content_markup += "<button type=\"button\" class=\"object_workbench_tab";
         if (state.object_workbench_surface == ObjectWorkbenchSurface::store_inventory) {
             content_markup += " active";
         }
-        content_markup += "\" data-surface=\"store-inventory\">Inventory</div>";
+        content_markup += "\" data-surface=\"store-inventory\">Inventory</button>";
     }
     content_markup += "</div></div>"
                       "<button id=\"object_workbench_tabs_previous\" "
                       "class=\"object_workbench_tab_scroll_button disabled\" "
-                      "type=\"button\" title=\"Scroll editor tabs left\">&#x2039;</button>"
+                      "type=\"button\" disabled title=\"Scroll editor tabs left\">&#x2039;</button>"
                       "<button id=\"object_workbench_tabs_next\" "
                       "class=\"object_workbench_tab_scroll_button disabled\" "
-                      "type=\"button\" title=\"Scroll editor tabs right\">&#x203a;</button>"
+                      "type=\"button\" disabled title=\"Scroll editor tabs right\">&#x203a;</button>"
                       "</div>";
 
     if (state.object_workbench_surface == ObjectWorkbenchSurface::locstring) {

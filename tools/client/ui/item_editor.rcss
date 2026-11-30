@@ -291,8 +291,10 @@
   background: transparent;
 }
 .item_color_palette_cell:hover,
-.item_color_palette_cell:focus {
+.item_color_palette_cell:focus,
+.item_color_palette_cell:active {
   border: 1dp #ffffff;
+  background: transparent;
 }
 .item_color_selection {
   position: absolute;
@@ -485,21 +487,8 @@
   max-width: 28dp;
   height: 28dp;
   padding: 0dp;
-  border: 1dp #43505c;
-  border-radius: 0dp;
-  background: #202a32;
 }
-.item_property_action:hover,
-.item_property_action:focus {
-  border-color: #bca36a;
-  background: #2b3741;
-}
-.item_property_action:active {
-  background: #34434f;
-}
-.item_property_action:disabled {
-  opacity: 0.42;
-}
+
 .item_property_action_mark {
   position: absolute;
   display: block;
@@ -572,11 +561,8 @@
 .item_preview_controls span { flex: 1; color: #aeb8c3; }
 .item_preview_gender {
   padding: 5dp 10dp;
-  border: 1dp #43505c;
-  background: #202a32;
 }
-.item_preview_gender.active { border-color: #bca36a; background: #34434f; }
-.item_preview_gender:hover { background: #2b3741; }
+
 #item_preview_viewport {
   display: none;
   flex: 1;

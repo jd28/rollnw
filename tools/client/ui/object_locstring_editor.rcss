@@ -93,17 +93,5 @@
   width: 100dp;
   height: 30dp;
   padding: 0dp 10dp;
-  background: #2e3d48;
-  border: 1dp #49616e;
-  color: #d8e2e9;
-  font-size: 13dp;
-  line-height: 19dp;
-  text-align: center;
-  box-sizing: border-box;
-  cursor: pointer;
-}
-.object_locstring_gender_toggle.active {
-  background: #3a342b;
-  border-color: #7a6745;
-  color: #f0d6a5;
+  line-height: 28dp;
 }

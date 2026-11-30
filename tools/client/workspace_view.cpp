@@ -311,7 +311,7 @@ void append_workspace_document_markup(std::string& content_markup, const Workspa
                 "tiles", "Tiles"},
         };
         for (const auto& tab : tabs) {
-            content_markup += "<div class=\"area_workspace_tab object_workbench_tab";
+            content_markup += "<button type=\"button\" class=\"area_workspace_tab object_workbench_tab";
             if (surface == tab.surface) {
                 content_markup += " active";
             }
@@ -319,7 +319,7 @@ void append_workspace_document_markup(std::string& content_markup, const Workspa
             content_markup += tab.id;
             content_markup += "\">";
             content_markup += tab.label;
-            content_markup += "</div>";
+            content_markup += "</button>";
         }
         content_markup += "</div></div>";
         const bool item_workbench = surface == AreaWorkspaceSurface::objects
@@ -417,31 +417,29 @@ void apply_tab_scroll(Rml::ElementDocument* doc,
     auto* tabs = find_el(doc, strip.viewport_id);
     auto* previous = find_el(doc, strip.previous_id);
     auto* next = find_el(doc, strip.next_id);
-    if (!tabs) {
-        scroll_x = 0.0f;
-        if (previous) {
-            previous->SetClass("disabled", true);
-        }
-        if (next) {
-            next->SetClass("disabled", true);
-        }
-        return;
-    }
-
-    const float content_width = tabs->GetScrollWidth();
-    const float viewport_width = tabs->GetClientWidth();
+    const float content_width = tabs ? tabs->GetScrollWidth() : 0.0f;
+    const float viewport_width = tabs ? tabs->GetClientWidth() : 0.0f;
     const float max_scroll = std::max(0.0f, content_width - viewport_width);
     scroll_x = std::clamp(scroll_x, 0.0f, max_scroll);
-    tabs->SetScrollLeft(scroll_x);
-    scroll_x = tabs->GetScrollLeft();
-    constexpr float boundary_epsilon = 0.5f;
-    if (previous) {
-        previous->SetClass("disabled", scroll_x <= boundary_epsilon);
+    if (tabs) {
+        tabs->SetScrollLeft(scroll_x);
+        scroll_x = tabs->GetScrollLeft();
     }
-    if (next) {
-        next->SetClass(
-            "disabled",
-            scroll_x >= max_scroll - boundary_epsilon);
+    constexpr float boundary_epsilon = 0.5f;
+    const std::array buttons{
+        std::pair{previous, scroll_x <= boundary_epsilon},
+        std::pair{next, scroll_x >= max_scroll - boundary_epsilon},
+    };
+    for (const auto& [button, disabled] : buttons) {
+        if (!button) { continue; }
+        button->SetClass("disabled", disabled);
+        if (disabled != button->HasAttribute("disabled")) {
+            if (disabled) {
+                button->SetAttribute("disabled", true);
+            } else {
+                button->RemoveAttribute("disabled");
+            }
+        }
     }
 }
 
@@ -781,11 +779,11 @@ void append_workspace_subtabs_markup(std::string& content_markup, const nw::tool
         content_markup += escape_html(subtab.title);
         content_markup += "</span>";
         if (subtab.closable) {
-            content_markup += "<div class=\"workspace_subtab_close icon_button_x\" data-tab=\"";
+            content_markup += "<button type=\"button\" title=\"Close tab\" class=\"workspace_subtab_close icon_button_x\" data-tab=\"";
             content_markup += escape_html(active_tab.id);
             content_markup += "\" data-subtab=\"";
             content_markup += escape_html(subtab.id);
-            content_markup += "\"><span class=\"workspace_subtab_close_glyph\">&#215;</span></div>";
+            content_markup += "\"><span class=\"workspace_subtab_close_glyph\">&#215;</span></button>";
         }
         content_markup += "</div>";
     }
@@ -941,9 +939,9 @@ void refresh_workspace_tabs(Rml::ElementDocument* doc, WorkspaceViewState& state
             tab_markup += "<span class=\"workspace_tab_dirty\" title=\"Unsaved changes\"></span>";
         }
         if (tab.closable) {
-            tab_markup += "<div class=\"workspace_tab_close icon_button_x\" data-tab=\"";
+            tab_markup += "<button type=\"button\" title=\"Close tab\" class=\"workspace_tab_close icon_button_x\" data-tab=\"";
             tab_markup += escape_html(tab.id);
-            tab_markup += "\"><span class=\"workspace_tab_close_glyph\">&#215;</span></div>";
+            tab_markup += "\"><span class=\"workspace_tab_close_glyph\">&#215;</span></button>";
         }
         tab_markup += "</div>";
     }
