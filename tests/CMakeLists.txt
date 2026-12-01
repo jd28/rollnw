@@ -200,6 +200,7 @@ add_executable(rollnw_test
     nwn1_test_builders.cpp
     server_world.cpp
     server_simulation.cpp
+    server_navigation.cpp
     server_protocol.cpp
     server_tile_bindings.cpp
     server_tile_assignments.cpp
@@ -287,6 +288,7 @@ add_executable(rollnw_test
     objects_module.cpp
     objects_inventory_placements.cpp
     objects_spatial_edits.cpp
+    spatial_queries.cpp
     objects_area_tile_fields.cpp
     nwn1_area_tile_validation.cpp
     objects_placeable.cpp

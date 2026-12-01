@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gameplay/actions.hpp"
+#include "../objects/AreaSpatialIndex.hpp"
 #include "../objects/ObjectHandle.hpp"
 #include "../resources/assets.hpp"
 #include "../rules/Dice.hpp"
@@ -66,17 +67,8 @@ struct AreaActorPose {
 static_assert(sizeof(AreaActorPose) == 32);
 static_assert(std::is_trivially_copyable_v<AreaActorPose>);
 
-// Compact 24-byte spatial sweep entry, sorted deterministically by
-// (x, object.to_ull()) during per-area spatial reindex.
-struct AreaSpatialEntry {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    uint32_t actor_index = sim_invalid_slot;
-    ObjectHandle object{};
-};
-static_assert(sizeof(AreaSpatialEntry) == 24);
-static_assert(std::is_trivially_copyable_v<AreaSpatialEntry>);
+// Reuse canonical 24-byte SpatialEntry from lib/nw/objects/AreaSpatialIndex.hpp.
+using AreaSpatialEntry = nw::SpatialEntry;
 
 // Per-actor navigation corridor tracking inside one AreaSimState.
 struct AreaRouteState {

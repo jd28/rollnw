@@ -191,10 +191,12 @@ bool ObjectComponentSystem::from_json_spatial(ObjectHandle obj, const nlohmann::
     if (!row) {
         return false;
     }
+    const ObjectID old_area = row->area;
     row->area = parsed.area;
     row->position = parsed.position;
     row->orientation = parsed.orientation;
     row->scale = scale;
+    spatial_index_table_.on_area_changed(old_area, parsed.area, obj, parsed.position);
     return true;
 }
 
@@ -245,9 +247,11 @@ bool ObjectComponentSystem::set_location(ObjectHandle obj, Location location)
         return false;
     }
 
+    const ObjectID old_area = row->area;
     row->area = location.area;
     row->position = location.position;
     row->orientation = location.orientation;
+    spatial_index_table_.on_area_changed(old_area, location.area, obj, location.position);
     return true;
 }
 
@@ -258,7 +262,9 @@ bool ObjectComponentSystem::set_area(ObjectHandle obj, ObjectID area)
         return false;
     }
 
+    const ObjectID old_area = row->area;
     row->area = area;
+    spatial_index_table_.on_area_changed(old_area, area, obj, row->position);
     return true;
 }
 
@@ -1209,6 +1215,9 @@ bool ObjectComponentSystem::set_position(ObjectHandle obj, glm::vec3 position)
     }
 
     row->position = position;
+    if (row->area != object_invalid) {
+        spatial_index_table_.on_position_changed(row->area, obj, position);
+    }
     return true;
 }
 
@@ -1352,6 +1361,7 @@ void ObjectComponentSystem::remove_spatial(ObjectHandle obj) noexcept
     if (it != spatial_index_.end()) {
         const size_t index = it->second;
         const size_t last = spatial_.size() - 1;
+        spatial_index_table_.on_removed(spatial_[index].area, obj);
         spatial_index_.erase(it);
 
         if (index != last) {
@@ -1712,6 +1722,7 @@ void ObjectComponentSystem::clear() noexcept
 {
     spatial_index_.clear();
     spatial_.clear();
+    spatial_index_table_.clear();
     local_data_index_.clear();
     local_data_.clear();
     vitals_index_.clear();

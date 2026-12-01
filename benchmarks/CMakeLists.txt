@@ -36,6 +36,7 @@ add_executable(rollnw_benchmark
     propset.cpp
     smalls.cpp
     smalls_property_tree.cpp
+    spatial.cpp
     unmanaged_array.cpp
     ../tests/nwn1_test_builders.cpp
     ../tools/ui/smalls_property_tree.cpp

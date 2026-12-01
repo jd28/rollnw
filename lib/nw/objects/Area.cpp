@@ -222,7 +222,10 @@ bool Area::instantiate()
     }
     const auto attach_members = [&components, area = handle().id](const auto& members) {
         for (const auto* object : members) {
-            components.find_spatial(object->handle())->area = area;
+            auto* spatial = components.find_spatial(object->handle());
+            const ObjectID old_area = spatial->area;
+            spatial->area = area;
+            components.spatial_index().on_area_changed(old_area, area, object->handle(), spatial->position);
         }
     };
     attach_members(creatures);
@@ -234,6 +237,8 @@ bool Area::instantiate()
     attach_members(stores);
     attach_members(triggers);
     attach_members(waypoints);
+    const ObjectID area_id = handle().id;
+    reindex_area_spatials(components, std::span{&area_id, 1});
     return true;
 }
 
