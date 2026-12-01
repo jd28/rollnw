@@ -15,6 +15,7 @@ namespace nw::toolset {
 
 enum class EditorShortcutAction : uint8_t { none,
     palette_toggle,
+    left_dock_toggle,
     output_toggle,
     object_editor_toggle,
     terminal_toggle,

@@ -839,8 +839,8 @@ void ToolsetBackend::register_shell_commands()
                                 {"dock.toggle"},
                                 CommandScope::global,
                                 CommandFlags::none,
-                                {},
-                                "rollnw.client.dock.toggle <bottom>",
+                                "Ctrl+B",
+                                "rollnw.client.dock.toggle <left|bottom>",
                             },
         [this](const CommandInvocation& invocation, CommandContext&) {
             if (!shell_) {
@@ -853,6 +853,12 @@ void ToolsetBackend::register_shell_commands()
                 return command_result(CommandStatus::rejected,
                     std::string{"Unknown dock: "} + region_name,
                     CommandOutputChannel::warn);
+            }
+            if (region == DockRegion::left) {
+                shell_->set_left_dock_visible(!shell_->left_dock_visible());
+                return command_result(CommandStatus::success,
+                    shell_->left_dock_visible() ? "Left dock shown" : "Left dock hidden",
+                    CommandOutputChannel::none);
             }
             if (region != DockRegion::bottom) {
                 return command_result(CommandStatus::rejected,

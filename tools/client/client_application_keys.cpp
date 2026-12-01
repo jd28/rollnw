@@ -332,6 +332,13 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             return ClientEventFlow::finish;
         }
 
+        if (shortcut == nw::toolset::EditorShortcutAction::left_dock_toggle) {
+            append_command_result(state, dispatch_command(state, "rollnw.client.dock.toggle", {"left"}, nw::toolset::CommandSource::shortcut));
+            apply_shell_layout(doc, state);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+
         if (shortcut == nw::toolset::EditorShortcutAction::output_toggle) {
             append_command_result(state, dispatch_command(state, "rollnw.client.output.toggle", {}, nw::toolset::CommandSource::shortcut));
             toggle_output_panel(doc, state, state.shell.output_panel_visible());

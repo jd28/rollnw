@@ -53,8 +53,9 @@ Smalls access.
 | Ctrl+Shift+S | Save all modified open documents. |
 | Ctrl+W | Close the active closable tab. |
 | Ctrl+Z / Ctrl+Y | Undo / redo. |
+| Ctrl+B | Toggle the left project/areas sidebar. |
 | Ctrl+J | Toggle Output. |
-| Ctrl+Shift+E | Toggle properties beside the viewport or module browser (hidden by default for modules). |
+| Ctrl+Shift+E | Toggle properties / tile palette beside the viewport or module browser (hidden by default for modules). |
 | Backtick | Toggle the terminal. |
 | F9 | Enter or leave play preview. |
 

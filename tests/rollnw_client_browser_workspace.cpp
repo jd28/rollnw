@@ -2007,6 +2007,46 @@ TEST_F(ClientShellView, EditorCommandUsesSharedVisibilityForPaletteShortcutAndTe
     EXPECT_EQ(backend.execute_command("rollnw.client.object_editor.toggle", {}, {}).status, CommandStatus::failed);
 }
 
+TEST_F(ClientShellView, LeftDockToggleHidesAndRestoresSidebarWithoutLosingState)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+
+    const std::array shortcut_in{EditorShortcutInput{SDLK_B, SDL_KMOD_CTRL, false}};
+    std::array<EditorShortcutAction, 1> shortcut_out{};
+    ASSERT_TRUE(resolve_editor_shortcut_actions(shortcut_in, shortcut_out));
+    EXPECT_EQ(shortcut_out[0], EditorShortcutAction::left_dock_toggle);
+
+    shell.set_showing_project_tree(true);
+    apply_shell_layout(document, shell, {});
+    context->Update();
+    auto* panel = document->GetElementById("panel");
+    auto* search = document->GetElementById("recent_search");
+    ASSERT_NE(panel, nullptr);
+    ASSERT_NE(search, nullptr);
+    EXPECT_TRUE(panel->IsVisible());
+    search->Focus();
+    EXPECT_EQ(context->GetFocusElement(), search);
+
+    CommandContext command{.source = CommandSource::shortcut, .workspace = &workspace};
+    ASSERT_TRUE(backend.execute_command("rollnw.client.dock.toggle", {"left"}, command).ok());
+    EXPECT_FALSE(shell.left_dock_visible());
+    EXPECT_TRUE(shell.showing_project_tree);
+    apply_shell_layout(document, shell, {});
+    context->Update();
+    EXPECT_FALSE(panel->IsVisible());
+    EXPECT_NE(context->GetFocusElement(), search);
+
+    ASSERT_TRUE(backend.console_execute("dock.toggle left", {.source = CommandSource::terminal, .workspace = &workspace}).ok());
+    EXPECT_TRUE(shell.left_dock_visible());
+    apply_shell_layout(document, shell, {});
+    context->Update();
+    EXPECT_TRUE(panel->IsVisible());
+}
+
 TEST_F(ClientShellView, ModulePropertiesDefaultHiddenAndShareResizeWithoutChangingAreaVisibility)
 {
     KernelServiceScope services;

@@ -197,7 +197,7 @@ int bounded_dock_resize_request(double requested)
 
 bool left_dock_visible_for_active_tab(const ShellController& shell)
 {
-    return shell.showing_project_tree || shell.showing_areas;
+    return shell.left_dock_visible();
 }
 
 Rml::Element* right_dock_panel(Rml::ElementDocument* doc)
@@ -293,6 +293,15 @@ void apply_shell_layout(Rml::ElementDocument* doc, const ShellController& shell,
     const bool show_left_dock = !play_preview_active
         && left_dock_visible_for_active_tab(shell);
     if (auto* panel = doc->GetElementById("panel")) {
+        if (!show_left_dock) {
+            auto* focus = doc->GetContext() ? doc->GetContext()->GetFocusElement() : nullptr;
+            for (auto* ancestor = focus; ancestor; ancestor = ancestor->GetParentNode()) {
+                if (ancestor == panel) {
+                    focus->Blur();
+                    break;
+                }
+            }
+        }
         panel->SetProperty("display", show_left_dock ? "flex" : "none");
         panel->SetProperty("width", std::to_string(left.size_px) + "dp");
         panel->SetProperty("bottom", std::to_string(panel_bottom_px) + "dp");

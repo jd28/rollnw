@@ -46,6 +46,8 @@ public:
 
     void set_showing_areas(bool visible) noexcept;
     void set_showing_project_tree(bool visible) noexcept;
+    [[nodiscard]] bool left_dock_visible() const noexcept;
+    void set_left_dock_visible(bool visible) noexcept;
     void set_command_palette_visible(bool visible) noexcept;
     void set_terminal_visible(bool visible);
     void set_output_panel_visible(bool visible);

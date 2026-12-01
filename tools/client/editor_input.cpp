@@ -18,6 +18,12 @@ EditorShortcutAction shortcut_action(const EditorShortcutInput& input) noexcept
         return (modifiers & SDL_KMOD_CTRL) && (modifiers & SDL_KMOD_SHIFT)
             ? EditorShortcutAction::palette_toggle
             : EditorShortcutAction::none;
+    case SDLK_B:
+        if (!input.repeat && (modifiers & SDL_KMOD_CTRL)
+            && !(modifiers & (SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+            return EditorShortcutAction::left_dock_toggle;
+        }
+        break;
     case SDLK_J:
         return modifiers & SDL_KMOD_CTRL ? EditorShortcutAction::output_toggle : EditorShortcutAction::none;
     case SDLK_E:

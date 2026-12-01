@@ -59,6 +59,20 @@ void ShellController::set_showing_project_tree(bool visible) noexcept
     }
 }
 
+bool ShellController::left_dock_visible() const noexcept
+{
+    return docks.pane(DockRegion::left).visible && (showing_project_tree || showing_areas);
+}
+
+void ShellController::set_left_dock_visible(bool visible) noexcept
+{
+    if (visible && !showing_project_tree && !showing_areas) {
+        docks.set_visible(DockRegion::left, false);
+        return;
+    }
+    docks.set_visible(DockRegion::left, visible);
+}
+
 void ShellController::set_command_palette_visible(bool visible) noexcept
 {
     command_palette_visible = visible;
