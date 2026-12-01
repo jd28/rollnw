@@ -178,8 +178,10 @@ uint64_t step_sim_gc(nw::smalls::Runtime& rt, const SimScriptBudget& budget,
         return pause_ns;
     }
 
+    // Trigger a new minor cycle from actual young-generation pressure (young_bytes),
+    // not total live heap alloc_count (which includes permanent old-gen startup globals).
     const bool minor_due = (budget.gc_minor_trigger_bytes > 0 && rt.heap_.young_bytes() >= budget.gc_minor_trigger_bytes)
-        || (budget.gc_minor_trigger_allocs > 0 && rt.heap_.alloc_count() >= budget.gc_minor_trigger_allocs);
+        || (budget.gc_minor_trigger_allocs > 0 && rt.heap_.young_bytes() > 0 && rt.heap_.alloc_count() >= budget.gc_minor_trigger_allocs);
 
     if (minor_due) {
         auto cfg = gc->config();

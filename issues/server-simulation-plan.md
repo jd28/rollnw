@@ -303,9 +303,9 @@ Every milestone is an independently reviewable, headless-testable slice. **No pe
     - NPCs: `0`, `256`, `1024`, `2048` (synthetic idle / patrol / melee combat / mixed)
   - Measure per-stage wall time (p50/p95/p99/max), tick lateness/backlog, Smalls VM & GC time, nav path/move time, spatial reindex/query time, replication encode/bytes, and resident RSS over a 10-minute sustained run.
 - **Done criteria:**
-  - Recorded baseline report with full environment metadata (`HEAD`, compiler, CPU, RAM, seed, synthetic workload parameters).
-  - Clear go/no-go decision on whether serial execution meets the declared target envelope (`p99 <= 12 ms` at 60 Hz, or chosen cadence) or which exact measured stage justifies targeted optimization / [server-parallel-area-feasibility.md](server-parallel-area-feasibility.md).
-- **HYPOTHESIS (unverified):** Serial 60 Hz execution with staggered 5–10 Hz AI decisions, capped 32 pathfinds/area/tick, and 20 Hz AOI-filtered pose replication will fit 64–256 players in spread areas within 12 ms p99, while a 256-player single-area melee hotspot will expose either Smalls combat resolution (~126 µs/attack) or replication fanout (`O(N^2)` in one room) as the first real bottleneck. *Verified only by running Milestone 4.*
+  - Recorded baseline report with full environment metadata (`HEAD`, compiler, CPU, RAM, seed, synthetic workload parameters) — **completed in [server-simulation-baselines.md](server-simulation-baselines.md)**.
+  - Clear go/no-go decision on whether serial execution meets the declared target envelope (`p99 <= 12 ms` at 60 Hz, or chosen cadence) or which exact measured stage justifies targeted optimization / [server-parallel-area-feasibility.md](server-parallel-area-feasibility.md) — **GO: all 10 scenarios pass `p99 <= 12 ms` (`p256_a64_n2048_mixed` = `0.652 ms` p99; `p256_a1_n256_hotspot` = `9.791 ms` p99 dominated 95.7% by `S9` replication); parallel mutable areas not justified**.
+- **HYPOTHESIS (verified 2026-12-01 in [server-simulation-baselines.md](server-simulation-baselines.md)):** Serial 60 Hz execution with staggered AI/heartbeats, capped 32 pathfinds/area/tick, and 20 Hz AOI-filtered pose replication fits 64–256 players in spread areas well within 12 ms p99 (`0.123–0.652 ms` measured), and a 256-player single-area hotspot exposes `S9` replication fanout (`9.372 ms` p99, `141.78 KiB/s/peer`) as the exact first real bottleneck.
 
 ---
 

@@ -942,4 +942,54 @@ fn churn_tick(self: object) {
     EXPECT_LT(summary.p99_ns, 2'000'000ULL);
 }
 
+TEST(SimTimings, StageTimingsPopulateWithoutAlteringDeterministicWorldHash)
+{
+    auto run_once = [](bool collect_timings, SimTickTimings& last_timings) -> uint64_t {
+        reset_kernel();
+        auto& objects = nw::kernel::objects();
+        auto& components = objects.components();
+        auto* area = objects.make<nw::Area>();
+        auto* cre = objects.make<nw::Creature>();
+        EXPECT_NE(area, nullptr);
+        EXPECT_NE(cre, nullptr);
+        components.set_area(cre->handle(), area->handle().id);
+        components.set_position(cre->handle(), {4.0f, 4.0f, 0.0f});
+
+        World world_meta;
+        EXPECT_TRUE(initialize_world(world_meta, 606, 2));
+        SimRuntime sim;
+        EXPECT_TRUE(initialize_sim_runtime(sim, world_meta, RunMode::live_game, 0x4444ULL, 0));
+
+        const SimAreaRegistration reg{.area_handle = area->handle(), .template_resref = nw::Resref{"t_area"}};
+        AreaInstanceId area_id{};
+        Status reg_st{};
+        EXPECT_TRUE(register_sim_areas(sim.world, {&reg, 1}, {&area_id, 1}, {&reg_st, 1}));
+
+        const SimActorSpawn sp{.area = area_id, .actor = cre->handle(), .position = {4.0f, 4.0f, 0.0f}};
+        uint32_t idx = sim_invalid_slot;
+        Status sp_st{};
+        EXPECT_TRUE(spawn_sim_actors(sim.world, {&sp, 1}, {&idx, 1}, {&sp_st, 1}));
+
+        for (int t = 0; t < 10; ++t) {
+            SimTickStats stats{};
+            EXPECT_TRUE(step_sim_world(sim, stats, collect_timings ? &last_timings : nullptr));
+            ++sim.world.clock.current_tick;
+        }
+        return compute_sim_world_hash(sim.world);
+    };
+
+    SimTickTimings unused{};
+    SimTickTimings measured{};
+    const uint64_t hash_no_timings = run_once(false, unused);
+    const uint64_t hash_with_timings = run_once(true, measured);
+
+    EXPECT_EQ(hash_no_timings, hash_with_timings);
+    EXPECT_GT(measured.total_step_ns, 0u);
+    const uint64_t stage_sum = measured.s1_admission_ns + measured.s2_action_prepare_ns
+        + measured.s3_navigation_ns + measured.s4_spatial_reindex_ns + measured.s4b_triggers_ns
+        + measured.s5_action_complete_ns + measured.s6_events_combat_ns
+        + measured.s6b_scripts_heartbeats_ns + measured.s7_vitals_propsets_ns + measured.s8_gc_ns;
+    EXPECT_LE(stage_sum, measured.total_step_ns + 50'000ULL);
+}
+
 } // namespace

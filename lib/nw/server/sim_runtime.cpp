@@ -11,6 +11,7 @@
 #include "../smalls/runtime.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -304,12 +305,24 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     }
 }
 
-bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
+bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings* out_timings)
 {
     out_stats = {};
+    if (out_timings) {
+        *out_timings = {};
+    }
     if (!runtime.initialized || runtime.world.clock.paused) {
         return false;
     }
+
+    using SteadyClock = std::chrono::steady_clock;
+    const auto now_if = [out_timings]() noexcept -> SteadyClock::time_point {
+        return out_timings ? SteadyClock::now() : SteadyClock::time_point{};
+    };
+    const auto elapsed_ns = [](SteadyClock::time_point a, SteadyClock::time_point b) noexcept -> uint64_t {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count());
+    };
+    const auto tick_start = now_if();
 
     ensure_runtime_area_tables(runtime);
     SimExecutionScope scope{runtime.world};
@@ -331,6 +344,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
     runtime.world.combat_scheduler.recent_attacks.clear();
 
     // S1: Drain bounded per-session commands into per-area plural batches.
+    const auto s1_start = now_if();
     size_t drained_total = 0;
     for (uint32_t s = 0; s < runtime.sessions.size() && drained_total < sim_tick_command_batch_limit; ++s) {
         auto& session = runtime.sessions[s];
@@ -518,6 +532,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         combat::stop_auto_attacks(runtime.world.combat_scheduler, stop_attack_actors,
             std::span<bool>{stop_results.get(), stop_attack_actors.size()});
     }
+    if (out_timings) {
+        out_timings->s1_admission_ns = elapsed_ns(s1_start, SteadyClock::now());
+    }
 
     // S2..S5: Step every occupied area shard.
     auto& objects = nw::kernel::objects();
@@ -535,6 +552,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         const size_t actor_count = area.actor_handles.size();
 
         // S2: Submit & prepare actor actions.
+        const auto s2_start = now_if();
         if (!per_area_actions[slot].empty()) {
             std::vector<gameplay::ActorActionResult> submit_results(per_area_actions[slot].size());
             gameplay::submit_actor_actions(area.actions, per_area_actions[slot], submit_results);
@@ -544,8 +562,12 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         std::vector<gameplay::ActionMovement> action_movements(actor_count);
         std::vector<gameplay::ActorActionResult> prepare_results(actor_count);
         gameplay::prepare_actor_actions(area.area_handle, area.actions, action_movements, prepare_results);
+        if (out_timings) {
+            out_timings->s2_action_prepare_ns += elapsed_ns(s2_start, SteadyClock::now());
+        }
 
         // S3: Step batch area navigation (when nav is initialized for this area).
+        const auto s3_start = now_if();
         std::vector<gameplay::ActionMovementStatus> move_status(actor_count, gameplay::ActionMovementStatus::arrived);
         if (nav.initialized) {
             AreaNavigationStepStats nav_stats{};
@@ -579,6 +601,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
                 }
             }
         }
+        if (out_timings) {
+            out_timings->s3_navigation_ns += elapsed_ns(s3_start, SteadyClock::now());
+        }
 
         // S4: Reindex spatial bucket before trigger & action/ability completion so
         // trigger broadphase and AoE queries observe this tick's updated positions.
@@ -592,11 +617,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         }
     }
 
+    const auto s4_start = now_if();
     if (!dirty_spatial_areas.empty()) {
         out_stats.spatial_areas_reindexed = nw::reindex_area_spatials(components, dirty_spatial_areas);
     }
+    if (out_timings) {
+        out_timings->s4_spatial_reindex_ns = elapsed_ns(s4_start, SteadyClock::now());
+    }
 
     // S4b: Evaluate area trigger polygons against updated sorted-X spatial buckets.
+    const auto s4b_start = now_if();
     std::vector<OwnedScriptCall> pending_scripts;
     for (size_t slot = 0; slot < area_slots; ++slot) {
         auto& area = runtime.world.areas[slot];
@@ -632,7 +662,12 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         }
     }
 
+    if (out_timings) {
+        out_timings->s4b_triggers_ns = elapsed_ns(s4b_start, SteadyClock::now());
+    }
+
     // S5: Complete actor actions per area (now that spatial index reflects current positions).
+    const auto s5_start = now_if();
     for (size_t slot = 0; slot < area_slots; ++slot) {
         auto& area = runtime.world.areas[slot];
         if (!area.occupied) {
@@ -712,11 +747,20 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         }
     }
 
+    if (out_timings) {
+        out_timings->s5_action_complete_ns = elapsed_ns(s5_start, SteadyClock::now());
+    }
+
     // S6: Advance & process EventSystem (fires scheduled combat swings and recurring effect ticks).
+    const auto s6_start = now_if();
     nw::kernel::events().advance(1);
     nw::kernel::events().process();
+    if (out_timings) {
+        out_timings->s6_events_combat_ns = elapsed_ns(s6_start, SteadyClock::now());
+    }
 
     // S6b: Staggered area, creature, and trigger heartbeats + bounded tick script dispatch.
+    const auto s6b_start = now_if();
     auto& rt = nw::kernel::runtime();
     const uint32_t hb_interval = runtime.script_budget.heartbeat_interval_ticks > 0
         ? runtime.script_budget.heartbeat_interval_ticks
@@ -789,8 +833,12 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
     if (!pending_scripts.empty()) {
         execute_owned_script_batch(rt, runtime.script_budget, pending_scripts, out_stats.scripts);
     }
+    if (out_timings) {
+        out_timings->s6b_scripts_heartbeats_ns = elapsed_ns(s6b_start, SteadyClock::now());
+    }
 
     // Publish combat attack events into the attacker's area event queue.
+    const auto s7_start = now_if();
     for (const auto& atk : runtime.world.combat_scheduler.recent_attacks) {
         ++out_stats.attacks_resolved;
         const auto* sp = components.find_spatial(atk.attacker);
@@ -883,9 +931,18 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
     for (const auto& evs : runtime.area_events) {
         out_stats.events_emitted += evs.size();
     }
+    if (out_timings) {
+        out_timings->s7_vitals_propsets_ns = elapsed_ns(s7_start, SteadyClock::now());
+    }
 
     // S8: Bounded incremental Smalls GC step at end of tick.
+    const auto s8_start = now_if();
     out_stats.gc_pause_ns = step_sim_gc(rt, runtime.script_budget, runtime.gc_histogram);
+    if (out_timings) {
+        const auto tick_end = SteadyClock::now();
+        out_timings->s8_gc_ns = elapsed_ns(s8_start, tick_end);
+        out_timings->total_step_ns = elapsed_ns(tick_start, tick_end);
+    }
     return true;
 }
 

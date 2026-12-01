@@ -17,7 +17,7 @@ constexpr uint32_t sim_default_heartbeat_interval_ticks = 360; // 6.0s at 60 Hz
 constexpr uint64_t sim_default_gc_step_time_budget_us = 500;   // 0.5 ms target budget per tick
 constexpr size_t sim_default_gc_work_budget = 256;
 constexpr size_t sim_default_gc_minor_trigger_bytes = 256 * 1024;
-constexpr size_t sim_default_gc_minor_trigger_allocs = 2048;
+constexpr size_t sim_default_gc_minor_trigger_allocs = 65536;
 constexpr size_t sim_default_gc_major_trigger_bytes = 8 * 1024 * 1024;
 constexpr size_t sim_gc_histogram_capacity = 4096;
 

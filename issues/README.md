@@ -18,6 +18,8 @@ checkpoint history. Related work that remains unresolved stays active.
 ## Server work
 
 - [Server-owned client workspace](server-client-plan.md) — current status and roadmap index, with linked requirements, editing coverage and historical evidence.
+- [Server simulation plan](server-simulation-plan.md) — Tier 2 live/preview server simulation architecture (`SimClock`, `SimWorld`, spatial index, batch nav, `RNSC`/`RNSP`/`RNSE`, bounded scripts/triggers/GC, Milestones 0–4).
+- [Server simulation serial baselines](server-simulation-baselines.md) — Milestone 4 measured serial capacity gate results across 1–256 players, 1–64 areas, 0–2,048 NPCs, and a 36,000-tick sustained churn soak (`GO`: 10/10 scenarios pass `<= 12 ms` p99 at 60 Hz).
 - [Server performance baselines](server-performance-baselines.md) — measurement plan, phase breakdown, workloads, and three starter experiments to establish latency, checkpoint-interference, recovery, and memory baselines before setting budgets.
 - [Server inspector validation regressions](server-inspector-validation-regressions.md) — eleven Details failures corrected; layout passes with loopback permission; connected Module authoring remains incomplete.
 

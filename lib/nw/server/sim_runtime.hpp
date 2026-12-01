@@ -72,6 +72,23 @@ struct SimTickStats {
     uint64_t gc_pause_ns = 0;
 };
 
+// Optional per-stage monotonic wall-clock timings (nanoseconds) collected by
+// step_sim_world when non-null. Production ticks pass nullptr and pay zero
+// extra steady_clock calls.
+struct SimTickTimings {
+    uint64_t s1_admission_ns = 0;
+    uint64_t s2_action_prepare_ns = 0;
+    uint64_t s3_navigation_ns = 0;
+    uint64_t s4_spatial_reindex_ns = 0;
+    uint64_t s4b_triggers_ns = 0;
+    uint64_t s5_action_complete_ns = 0;
+    uint64_t s6_events_combat_ns = 0;
+    uint64_t s6b_scripts_heartbeats_ns = 0;
+    uint64_t s7_vitals_propsets_ns = 0;
+    uint64_t s8_gc_ns = 0;
+    uint64_t total_step_ns = 0;
+};
+
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
 // navigation state, trigger polygons, bounded script/GC budgets, per-session
 // bounded command queues, and per-tick event/dirty staging for Lane A and Lane B.
@@ -121,7 +138,7 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
 //   S7: Sync actor vitals/dead flags & drain PropsetPoolManager dirty entries.
 //   S8: Stage per-area reliable events (SimEventRow) for Lane B publication.
 // Returns false if runtime is uninitialized or paused (paused ticks do not mutate world).
-bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats);
+bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings* out_timings = nullptr);
 
 // Transport-agnostic Lane A (20 Hz replaceable) AOI-filtered pose collector.
 // Emits one SimPoseFrame per requested session index (parallel to session_indices).
