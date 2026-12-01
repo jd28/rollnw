@@ -216,7 +216,7 @@ set(input_dir "${build}/tool_versions/native_inputs/config-Release")
 set(descriptor "${input_dir}/../inputs.json")
 file(READ "${descriptor}" original_descriptor)
 set(capture_script "${TEST_ROOT}/${run_id}/capture.cmake")
-file(WRITE "${capture_script}" "include(\"${SOURCE_DIR}/cmake/NativeBuildInputs.cmake\")\nrollnw_capture_native_inputs(result)\n")
+file(WRITE "${capture_script}" "cmake_minimum_required(VERSION 3.21)\ninclude(\"${SOURCE_DIR}/cmake/NativeBuildInputs.cmake\")\nrollnw_capture_native_inputs(result)\n")
 function(capture_error expected)
     execute_process(COMMAND "${CMAKE_COMMAND}" -DROLLNW_NATIVE_INPUTS_REQUIRED=ON
         "-DROLLNW_NATIVE_INPUT_DIR=${input_dir}" -P "${capture_script}"

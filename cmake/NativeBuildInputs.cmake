@@ -1,4 +1,5 @@
 # Build-local native artifact observations. These are not compatibility grants.
+cmake_minimum_required(VERSION 3.21)
 include_guard(GLOBAL)
 
 function(rollnw_native_quote output value)

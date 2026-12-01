@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.21)
+
 # Narrow regression guard for the migrated consumer boundary. Alternate-profile
 # runtime tests establish semantics; this check prevents direct dependencies from
 # quietly returning. The broader core/profile build split remains separate work.

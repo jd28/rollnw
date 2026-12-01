@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.21)
+
 if(NOT DEFINED ROLLNW_TEST_TMP_DIR OR ROLLNW_TEST_TMP_DIR STREQUAL "")
     message(FATAL_ERROR "ROLLNW_TEST_TMP_DIR is required")
 endif()
