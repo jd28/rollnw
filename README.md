@@ -40,8 +40,16 @@ other supported object data.
 
 ## [server](tools/server/README.md)
 
-A game server in development for single-player, co-op, and persistent worlds. Installed as `rollnw-server`.
-It will also support shared, collaborative editing of modules, and isolated playtests.
+The authoritative workspace and game server, installed as `rollnw-server`.
+Today it powers collaborative multi-client module editing (up to eight editors
+over GameNetworkingSockets) with server-owned browsing, propset/property and
+terrain editing, inventory and collection authoring, durable SQLite journaling
+with crash recovery, per-client undo/redo, and atomic native JSON checkpoints.
+Opening a local project in `rollnw-client` starts and owns a local server
+automatically, or you can run `rollnw-server` standalone for shared remote
+editing. Live gameplay simulation (movement, combat, AI, scripts, and isolated
+playtests for single-player, co-op, and persistent worlds) is in active
+development.
 
 ## [mudl](tools/mudl/README.md)
 

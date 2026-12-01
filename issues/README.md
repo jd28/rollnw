@@ -68,3 +68,5 @@ risks and deferred opportunities are explicit on the current status page.
 - [TLK save boundaries](tlk-save-boundaries.md) — highest new entry and temporary-directory destination failures.
 
 ## Engine / memory
+
+- [Replace vendored Taskflow with a minimal fixed worker pool](replace-taskflow-worker-pool.md) — `external/taskflow-4.1.0` has a single `for_each_index` call site (`SceneParticleUpdates`); replace with a small zero-allocation batch worker pool rather than expanding Taskflow into server or renderer hot paths.
