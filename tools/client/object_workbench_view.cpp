@@ -11,6 +11,7 @@
 #include <RmlUi/Core/ElementUtilities.h>
 #include <RmlUi/Core/Elements/ElementFormControlInput.h>
 #include <SDL3/SDL.h>
+#include <absl/strings/charconv.h>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -604,7 +605,7 @@ bool queue_received_variable_edits(const ObjectWorkbenchViewState& state, const 
         }
         case ScalarVariableType::floating: {
             float parsed = 0;
-            const auto converted = std::from_chars(value.data(), value.data() + value.size(), parsed);
+            const auto converted = absl::from_chars(value.data(), value.data() + value.size(), parsed);
             if (converted.ec != std::errc{} || converted.ptr != value.data() + value.size() || !std::isfinite(parsed)) {
                 authoring->diagnostic = "Variable requires a finite float32 value";
                 return false;
