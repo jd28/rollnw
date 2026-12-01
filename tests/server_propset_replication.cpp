@@ -2182,7 +2182,7 @@ TEST(PropsetSnapshotNwnProfile, MetadataAllocationInventory)
 TEST(PropsetSnapshotNwnProfile, CompiledSchemaInventory)
 {
     auto& runtime = kernel::runtime();
-    nlohmann::json schemas = nlohmann::json::array();
+    nlohmann::json compiled_schemas = nlohmann::json::array();
     size_t fields = 0, editable = 0, transient_fields = 0;
     constexpr std::string_view prefix = "nwn1.propsets.";
     for (const auto& type : runtime.type_table_.types_) {
@@ -2195,7 +2195,7 @@ TEST(PropsetSnapshotNwnProfile, CompiledSchemaInventory)
         for (uint32_t i = 0; i < definition->field_count; ++i) {
             annotated += definition->fields[i].is_editable ? 1 : 0;
         }
-        schemas.push_back({{"schema", name}, {"fields", definition->field_count},
+        compiled_schemas.push_back({{"schema", name}, {"fields", definition->field_count},
             {"transient", definition->is_transient}, {"editable", annotated}});
         fields += definition->field_count;
         editable += annotated;
@@ -2227,7 +2227,7 @@ TEST(PropsetSnapshotNwnProfile, CompiledSchemaInventory)
         if (definition) { all_fields += definition->field_count; }
     }
     const nlohmann::json inventory{
-        {"schemas", schemas}, {"schema_count", schemas.size()}, {"fields", fields},
+        {"schemas", compiled_schemas}, {"schema_count", compiled_schemas.size()}, {"fields", fields},
         {"transient_fields", transient_fields}, {"editable_fields", editable},
         {"scalar_assignments", scalars.size()}, {"text_assignments", texts.size()},
         {"text_read_sources", runtime.profile_text_sources().size()}, {"record_exports", records.size()},

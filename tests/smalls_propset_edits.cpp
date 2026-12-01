@@ -265,7 +265,7 @@ TEST_F(PropsetEdits, ResourceArraysRejectMalformedValuesAndKeepOwnedSnapshots)
     desired.resources = {"bell", "wind"};
     PreparedPropsetArrays prepared;
     ASSERT_TRUE(rt.prepare_propset_arrays(bindings, empty, desired, prepared, error)) << error;
-    for (const std::string bad : {std::string(Resref::maximum_size + 1, 'a'), std::string{"a\0b", 3}, std::string{"\xff", 1}, std::string{"BELL"}}) {
+    for (const std::string& bad : {std::string(Resref::maximum_size + 1, 'a'), std::string{"a\0b", 3}, std::string{"\xff", 1}, std::string{"BELL"}}) {
         auto invalid = desired;
         invalid.resources[1] = bad;
         EXPECT_FALSE(rt.prepare_propset_arrays(bindings, empty, invalid, prepared, error));
@@ -595,7 +595,9 @@ TEST_F(PropsetEdits, IndexedMalformedSelectionsPreserveNativeStateAndPriorReadyO
     after.booleans = {1};
     const std::vector<uint32_t> indices{0, 0, 2, 0, 0};
     clean();
-    const auto flags = header(owner)->flags;
+    auto* owner_header = header(owner);
+    ASSERT_NE(owner_header, nullptr);
+    const auto flags = owner_header->flags;
     PreparedPropsetFields prepared;
     ASSERT_TRUE(kernel::runtime().prepare_propset_fields(bindings, before, after, indices, prepared, error)) << error;
     const auto reject = [&](PropsetSnapshot invalid_before, PropsetSnapshot invalid_after, std::vector<uint32_t> invalid_indices) {
@@ -603,8 +605,10 @@ TEST_F(PropsetEdits, IndexedMalformedSelectionsPreserveNativeStateAndPriorReadyO
         EXPECT_FALSE(error.empty());
         EXPECT_TRUE(prepared.ready());
         expect_snapshot(capture(watched), captured_before);
-        EXPECT_EQ(header(owner)->dirty_bits, 0u);
-        EXPECT_EQ(header(owner)->flags, flags);
+        auto* current_header = header(owner);
+        ASSERT_NE(current_header, nullptr);
+        EXPECT_EQ(current_header->dirty_bits, 0u);
+        EXPECT_EQ(current_header->flags, flags);
     };
     auto changed_indices = indices;
     changed_indices[2] = 0;
@@ -875,8 +879,10 @@ TEST_F(PropsetEdits, PreparedEmptyAndNoopBatchesConsumeReadinessOnce)
     watched = {{owner, 0}};
     const auto expected = capture(watched);
     clean();
-    header(owner)->flags |= PropsetHeader::HDR_IS_STATIC;
-    const auto flags = header(owner)->flags;
+    auto* owner_header = header(owner);
+    ASSERT_NE(owner_header, nullptr);
+    owner_header->flags |= PropsetHeader::HDR_IS_STATIC;
+    const auto flags = owner_header->flags;
     PreparedPropsetFields prepared;
     for (const auto& batch : std::array{expected, PropsetSnapshot{}}) {
         ASSERT_TRUE(kernel::runtime().prepare_propset_fields(bindings, batch, batch, prepared, error)) << error;
@@ -885,8 +891,10 @@ TEST_F(PropsetEdits, PreparedEmptyAndNoopBatchesConsumeReadinessOnce)
         EXPECT_FALSE(prepared.ready());
         EXPECT_FALSE(kernel::runtime().publish_propset_fields(std::move(prepared)));
         expect_snapshot(capture(watched), expected);
-        EXPECT_EQ(header(owner)->dirty_bits, 0u);
-        EXPECT_EQ(header(owner)->flags, flags);
+        auto* current_header = header(owner);
+        ASSERT_NE(current_header, nullptr);
+        EXPECT_EQ(current_header->dirty_bits, 0u);
+        EXPECT_EQ(current_header->flags, flags);
     }
 }
 
@@ -966,7 +974,9 @@ TEST_F(PropsetEdits, NonzeroFixedElementsMarkOnlyTheirOwningFieldsAndPreserveSib
     desired.reals[0] = -3.5f;
     desired.booleans[0] = 1;
     clean();
-    header(owner)->flags |= PropsetHeader::HDR_IS_STATIC;
+    auto* owner_header = header(owner);
+    ASSERT_NE(owner_header, nullptr);
+    owner_header->flags |= PropsetHeader::HDR_IS_STATIC;
     const auto flags = header(owner)->flags;
     ASSERT_TRUE(kernel::runtime().apply_propset_fields(bindings, expected, desired, error)) << error;
     auto after = full;
@@ -1066,7 +1076,9 @@ TEST_F(PropsetEdits, MalformedRowsAndPayloadsLeaveEveryValueAndDirtyFlagUnchange
         Case{"expected negative infinity", [](auto& a, auto&) { a.reals[0] = -std::numeric_limits<float>::infinity(); }, "validating expected snapshot", "real column index=0 value=-inf"},
     };
     clean();
-    header(owner)->flags |= PropsetHeader::HDR_IS_STATIC;
+    auto* owner_header = header(owner);
+    ASSERT_NE(owner_header, nullptr);
+    owner_header->flags |= PropsetHeader::HDR_IS_STATIC;
     for (const auto& test : cases) {
         SCOPED_TRACE(test.name);
         auto expected = current;
@@ -1317,7 +1329,9 @@ TEST_F(PropsetEdits, HighFieldIndicesRetainTheExistingDirtyMaskContract)
     auto desired = expected;
     desired.integers[0] = 17;
     clean();
-    header(owner)->flags |= PropsetHeader::HDR_IS_STATIC;
+    auto* owner_header = header(owner);
+    ASSERT_NE(owner_header, nullptr);
+    owner_header->flags |= PropsetHeader::HDR_IS_STATIC;
     const auto flags = header(owner)->flags;
     ASSERT_TRUE(kernel::runtime().apply_propset_fields(bindings, expected, desired, error)) << error;
     EXPECT_EQ(header(owner)->dirty_bits, uint64_t{1} << 63);

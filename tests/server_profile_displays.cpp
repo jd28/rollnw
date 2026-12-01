@@ -1624,6 +1624,7 @@ fn project_object_lists(objects: array!(object), surfaces: array!(int), language
     EXPECT_EQ(peer.rows[0].observed, (std::vector{encounter, sound}));
     EXPECT_EQ(authority.roots[0].pins, 1u);
     auto* owner = kernel::objects().get<Sound>(sound);
+    ASSERT_NE(owner, nullptr);
     auto changed = sound;
     ++changed.version;
     owner->set_handle(changed);
@@ -3420,6 +3421,7 @@ TEST_F(ProfileRecords, NestedItemsRequireOneInstalledInventoryParentAndCloseWith
     const auto source = authority.roots[0].source;
     ASSERT_TRUE(unregister_view_roots(authority, {&root, 1}, error)) << error;
     auto* scope = kernel::objects().get<Area>(root);
+    ASSERT_NE(scope, nullptr);
     auto* box = add(scope->placeables);
     kernel::objects().components().get_or_create_visual(box->handle());
     auto* item = kernel::objects().make<Item>();
@@ -3810,6 +3812,7 @@ TEST_F(ProfileRecords, InventoryParentContextsAdmitOnlyInstalledPeersAndRetireOn
     const auto source = authority.roots[0].source;
     ASSERT_TRUE(unregister_view_roots(authority, {&root, 1}, error)) << error;
     auto* scope = kernel::objects().get<Area>(root);
+    ASSERT_NE(scope, nullptr);
     auto* box = add(scope->placeables);
     box->tag = kernel::strings().intern("container");
     kernel::objects().components().get_or_create_visual(box->handle());
@@ -4930,7 +4933,7 @@ TEST(NwnArrayValidation, FeatCandidatesFollowStoragePolicyWithoutChangingObjects
     after = before;
     const auto validate = [&](std::vector<int32_t> values) {
         after.integers = std::move(values);
-        after.fields[0].total = after.fields[0].count = after.integers.size();
+        after.fields[0].total = after.fields[0].count = static_cast<uint32_t>(after.integers.size());
         return runtime.profile_validate_array_assignments(bindings, before, after, error);
     };
     EXPECT_TRUE(validate({})) << error;

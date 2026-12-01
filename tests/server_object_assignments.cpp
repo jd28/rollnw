@@ -1057,7 +1057,9 @@ TEST_F(ObjectAssignments, ColdSeedsMayRestoreAggregateContentBeyondOneEditBatchB
     std::vector<TextSlotVersion> seeds;
     size_t aggregate_bytes = 0;
     for (auto object : owners) {
-        kernel::objects().get<Item>(object)->name = authored;
+        auto* item = kernel::objects().get<Item>(object);
+        ASSERT_NE(item, nullptr);
+        item->name = authored;
         store(object, kernel::strings().make_text_ref(authored));
         aggregate_bytes += 2 * authored.retained_bytes();
         seeds.push_back({text("label", LanguageID::english, false, object), 2});

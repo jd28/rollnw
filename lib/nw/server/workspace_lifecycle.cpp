@@ -1834,7 +1834,7 @@ void run_set_preview_test_actor(WorkspaceLifecycleBindings& b,
             reply.diagnostic = "Project manifest must be a JSON object";
             return;
         }
-        if (const auto preview = manifest.find("preview"); preview != manifest.end() && !preview->is_object()) {
+        if (manifest.contains("preview") && !manifest.at("preview").is_object()) {
             reply.diagnostic = "Project preview settings must be a JSON object";
             return;
         }

@@ -1719,8 +1719,8 @@ TEST_F(PropsetAssignments, ReadDependenciesRejectMalformedAndBitChangedInputs)
 {
     initialize();
     const std::array selections{select("phase"), select("awake")};
-    PropsetReadDependencies original;
-    ASSERT_TRUE(capture_propset_dependencies(kernel::runtime(), bindings, grants, versions, selections, original, error)) << error;
+    PropsetReadDependencies captured;
+    ASSERT_TRUE(capture_propset_dependencies(kernel::runtime(), bindings, grants, versions, selections, captured, error)) << error;
     clean();
     const auto before = native();
     const auto rejected = [&](PropsetReadDependencies input) {
@@ -1728,19 +1728,19 @@ TEST_F(PropsetAssignments, ReadDependenciesRejectMalformedAndBitChangedInputs)
         EXPECT_EQ(native(), before);
         EXPECT_TRUE(versions.rows().empty());
     };
-    auto bad = original;
+    auto bad = captured;
     bad.expected.reals[0] = std::bit_cast<float>(std::bit_cast<uint32_t>(bad.expected.reals[0]) ^ 0x80000000u);
     rejected(bad);
-    bad = original;
+    bad = captured;
     bad.expected.booleans[0] = 2;
     rejected(bad);
-    bad = original;
+    bad = captured;
     bad.versions.clear();
     rejected(bad);
-    bad = original;
+    bad = captured;
     bad.fields.push_back(bad.fields.front());
     rejected(bad);
-    bad = original;
+    bad = captured;
     bad.expected.integers.resize(propset_assignment_elements_limit + 1);
     rejected(bad);
 }
