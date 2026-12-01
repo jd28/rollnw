@@ -1,4 +1,4 @@
-|License: MIT| |ci| |CodeQL| |codecov| |Documentation Status|
+|License: GPL v3| |ci| |CodeQL| |codecov| |Documentation Status|
 
 rollnw
 ======
@@ -140,8 +140,8 @@ Credits
 - `sphinx <https://www.sphinx-doc.org/en/master/>`__ - documentation
 
 
-.. |License: MIT| image:: https://img.shields.io/badge/License-MIT-yellow.svg
-   :target: https://opensource.org/licenses/MIT
+.. |License: GPL v3| image:: https://img.shields.io/badge/License-GPLv3-blue.svg
+   :target: https://www.gnu.org/licenses/gpl-3.0
 .. |ci| image:: https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg
    :target: https://github.com/jd28/rollnw/actions?query=workflow%3Aci
 .. |CodeQL| image:: https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml/badge.svg

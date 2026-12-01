@@ -1,4 +1,4 @@
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![ci](https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg)](https://github.com/jd28/rollnw/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml/badge.svg)](https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml)
 [![codecov](https://codecov.io/gh/jd28/rollnw/branch/main/graph/badge.svg?token=79PNROEEUU)](https://codecov.io/gh/jd28/rollnw)
@@ -113,8 +113,12 @@ so tests needing those assets skip unless `NWN_ROOT` is a full game install.
 [Tests](tests/) ·
 [Local issues](issues/README.md)
 
-MIT licensed. Thanks to BioWare, Beamdog, and the open-source projects that make
-rollnw possible; dependencies retain their own licenses.
+Copyright (c) 2011–2026 jmd (joshua.m.dean@gmail.com). Licensed under the
+[GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
+Modules, assets, and Smalls scripts authored with rollnw are not covered by
+this license and remain yours under whatever license you choose. Thanks to
+BioWare, Beamdog, and the open-source projects that make rollnw possible;
+dependencies retain their own licenses.
 
 rollnw is an independent, unofficial project. It is **not affiliated with,
 authorized by, sponsored by, or endorsed by BioWare, Beamdog, Electronic Arts,
