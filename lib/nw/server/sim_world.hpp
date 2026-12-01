@@ -221,6 +221,12 @@ bool bind_sim_sessions(SimWorld& sim, std::span<const SimSessionControlRequest> 
 [[nodiscard]] AreaSimState* find_sim_area(SimWorld& sim, AreaInstanceId id) noexcept;
 [[nodiscard]] const AreaSimState* find_sim_area(const SimWorld& sim, AreaInstanceId id) noexcept;
 
+// Batch area-instance-scoped tag lookup. Resolves strictly within `area_id`'s
+// live Area handle (never crossing into sibling instances of the same template).
+// Mismatched spans or invalid/stale `area_id` return false without mutating output.
+bool find_sim_area_objects_by_tag(const SimWorld& sim, AreaInstanceId area_id,
+    std::span<const StringView> tags, std::span<ObjectHandle> out_first_matches);
+
 // Marks one dense actor pose row dirty in its area bitset and bumps dirty_revision.
 void mark_sim_actor_pose_dirty(AreaSimState& area, uint32_t actor_index) noexcept;
 void clear_sim_area_dirty_poses(AreaSimState& area) noexcept;

@@ -286,6 +286,7 @@ ObjectBase* ObjectManager::get_object_base(ObjectHandle obj) const
 
 ObjectBase* ObjectManager::get_by_tag(StringView tag, int nth) const
 {
+    if (nth < 0) { return nullptr; }
     auto str = kernel::strings().get_interned(tag);
     if (!str) { return nullptr; }
     auto it = object_tag_map_.find(str);
@@ -297,6 +298,53 @@ ObjectBase* ObjectManager::get_by_tag(StringView tag, int nth) const
     if (it == std::end(object_tag_map_) || it->first != str) { return nullptr; }
 
     return get_object_base(it->second);
+}
+
+ObjectBase* ObjectManager::get_by_tag_in_area(ObjectID area_id, StringView tag, int nth) const
+{
+    if (area_id == object_invalid || nth < 0) { return nullptr; }
+    auto str = kernel::strings().get_interned(tag);
+    if (!str) { return nullptr; }
+
+    auto [it, end] = object_tag_map_.equal_range(str);
+    int remaining = nth;
+    for (; it != end; ++it) {
+        const ObjectHandle h = it->second;
+        bool in_area = false;
+        if (h.type == ObjectType::area) {
+            in_area = (h.id == area_id);
+        } else if (const auto* sp = components_.find_spatial(h)) {
+            in_area = (sp->area == area_id);
+        }
+        if (!in_area) { continue; }
+        auto* obj = get_object_base(h);
+        if (!obj) { continue; }
+        if (remaining == 0) { return obj; }
+        --remaining;
+    }
+    return nullptr;
+}
+
+size_t ObjectManager::find_by_tag_in_area(ObjectID area_id, StringView tag, std::vector<ObjectHandle>& out) const
+{
+    out.clear();
+    if (area_id == object_invalid) { return 0; }
+    auto str = kernel::strings().get_interned(tag);
+    if (!str) { return 0; }
+
+    auto [it, end] = object_tag_map_.equal_range(str);
+    for (; it != end; ++it) {
+        const ObjectHandle h = it->second;
+        bool in_area = false;
+        if (h.type == ObjectType::area) {
+            in_area = (h.id == area_id);
+        } else if (const auto* sp = components_.find_spatial(h)) {
+            in_area = (sp->area == area_id);
+        }
+        if (!in_area || !valid(h)) { continue; }
+        out.push_back(h);
+    }
+    return out.size();
 }
 
 nw::Player* ObjectManager::load_player(StringView cdkey, StringView resref)

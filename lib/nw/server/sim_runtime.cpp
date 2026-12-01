@@ -2,6 +2,7 @@
 
 #include "../kernel/EventSystem.hpp"
 #include "../kernel/Kernel.hpp"
+#include "../objects/Area.hpp"
 #include "../objects/AreaSpatialIndex.hpp"
 #include "../objects/Creature.hpp"
 #include "../objects/ObjectComponentSystem.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace nw::server {
 namespace {
@@ -55,9 +57,120 @@ void ensure_runtime_area_tables(SimRuntime& runtime)
     if (runtime.area_nav.size() != runtime.world.areas.size()) {
         runtime.area_nav.resize(runtime.world.areas.size());
     }
+    if (runtime.area_triggers.size() != runtime.world.areas.size()) {
+        runtime.area_triggers.resize(runtime.world.areas.size());
+    }
     if (runtime.area_events.size() != runtime.world.areas.size()) {
         runtime.area_events.resize(runtime.world.areas.size());
     }
+}
+
+struct OwnedScriptCall {
+    std::string module;
+    std::string function;
+    ObjectHandle self{};
+    ObjectHandle other{};
+    AreaInstanceId area{};
+    SimScriptKind kind = SimScriptKind::custom;
+};
+
+bool append_owned_script_call(std::vector<OwnedScriptCall>& out, StringView spec,
+    StringView default_fn, ObjectHandle self, ObjectHandle other,
+    AreaInstanceId area, SimScriptKind kind)
+{
+    if (spec.empty()) {
+        return false;
+    }
+    StringView mod = spec;
+    StringView fn = default_fn;
+    if (const size_t colon = spec.find(':'); colon != StringView::npos) {
+        mod = spec.substr(0, colon);
+        fn = spec.substr(colon + 1);
+    }
+    if (mod.empty() || fn.empty()) {
+        return false;
+    }
+    out.push_back(OwnedScriptCall{
+        .module = std::string(mod),
+        .function = std::string(fn),
+        .self = self,
+        .other = other,
+        .area = area,
+        .kind = kind,
+    });
+    return true;
+}
+
+struct CreatureHeartbeatFieldCache {
+    nw::smalls::TypeID propset_type = nw::smalls::invalid_type_id;
+    uint32_t offset = UINT32_MAX;
+    bool valid = false;
+};
+
+CreatureHeartbeatFieldCache resolve_creature_heartbeat_field(nw::smalls::Runtime& rt)
+{
+    CreatureHeartbeatFieldCache cache;
+    cache.propset_type = rt.type_id("nwn1.propsets.CreatureDescriptor", false);
+    const auto resref_type = rt.type_id("core.types.ResRef", false);
+    if (cache.propset_type == nw::smalls::invalid_type_id || resref_type == nw::smalls::invalid_type_id) {
+        return cache;
+    }
+    const auto* def = rt.get_struct_def(cache.propset_type);
+    if (!def) {
+        return cache;
+    }
+    for (uint32_t i = 0; i < def->field_count; ++i) {
+        const auto& f = def->fields[i];
+        if (f.name.view() == "on_heartbeat"
+            && f.type_id == resref_type
+            && static_cast<size_t>(f.offset) + sizeof(Resref) <= def->size) {
+            cache.offset = f.offset;
+            cache.valid = true;
+            break;
+        }
+    }
+    return cache;
+}
+
+Resref read_creature_heartbeat(nw::smalls::Runtime& rt, const CreatureHeartbeatFieldCache& cache, ObjectHandle actor)
+{
+    Resref out{};
+    if (!cache.valid) {
+        return out;
+    }
+    const auto ref = rt.find_propset_ref(cache.propset_type, actor);
+    if (ref.storage != nw::smalls::ValueStorage::propset || !ref.data.propset_ptr) {
+        return out;
+    }
+    const auto* hdr = reinterpret_cast<const nw::smalls::PropsetHeader*>(ref.data.propset_ptr);
+    if (!hdr->alive()) {
+        return out;
+    }
+    const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(nw::smalls::PropsetHeader);
+    std::memcpy(&out, base + cache.offset, sizeof(Resref));
+    return out;
+}
+
+void execute_owned_script_batch(nw::smalls::Runtime& rt, const SimScriptBudget& budget,
+    const std::vector<OwnedScriptCall>& owned_calls, SimScriptTickStats& out_stats)
+{
+    if (owned_calls.empty()) {
+        return;
+    }
+    std::vector<SimScriptCall> views;
+    views.reserve(owned_calls.size());
+    for (const auto& c : owned_calls) {
+        views.push_back(SimScriptCall{
+            .module = c.module,
+            .function = c.function,
+            .self = c.self,
+            .other = c.other,
+            .area = c.area,
+            .kind = c.kind,
+        });
+    }
+    std::vector<SimScriptStatus> statuses(views.size(), SimScriptStatus::missing);
+    dispatch_sim_scripts(rt, budget, views, statuses, out_stats);
 }
 
 } // namespace
@@ -75,6 +188,7 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
         return false;
     }
     staged.area_nav.resize(staged.world.areas.size());
+    staged.area_triggers.resize(staged.world.areas.size());
     staged.area_events.resize(staged.world.areas.size());
     staged.sessions.resize(staged.world.session_controls.size());
     staged.peer_events.resize(staged.world.session_controls.size());
@@ -213,6 +327,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
     for (auto& ev_list : runtime.area_events) {
         ev_list.clear();
     }
+    runtime.last_tick_trigger_crossings.clear();
     runtime.world.combat_scheduler.recent_attacks.clear();
 
     // S1: Drain bounded per-session commands into per-area plural batches.
@@ -465,16 +580,56 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
             }
         }
 
-        // S4: Reindex spatial bucket before action/ability completion so AoE queries
-        // observe this tick's updated actor positions.
-        if (area.spatial_dirty && area.area_handle.id != object_invalid) {
-            dirty_spatial_areas.push_back(area.area_handle.id);
-            area.spatial_dirty = false;
+        // S4: Reindex spatial bucket before trigger & action/ability completion so
+        // trigger broadphase and AoE queries observe this tick's updated positions.
+        if (area.area_handle.id != object_invalid) {
+            const auto* bucket = components.spatial_index().find_area(area.area_handle.id);
+            const bool bucket_stale = !bucket || bucket->dirty || bucket->needs_sync;
+            if (area.spatial_dirty || bucket_stale) {
+                dirty_spatial_areas.push_back(area.area_handle.id);
+                area.spatial_dirty = false;
+            }
         }
     }
 
     if (!dirty_spatial_areas.empty()) {
         out_stats.spatial_areas_reindexed = nw::reindex_area_spatials(components, dirty_spatial_areas);
+    }
+
+    // S4b: Evaluate area trigger polygons against updated sorted-X spatial buckets.
+    std::vector<OwnedScriptCall> pending_scripts;
+    for (size_t slot = 0; slot < area_slots; ++slot) {
+        auto& area = runtime.world.areas[slot];
+        auto& trig_state = runtime.area_triggers[slot];
+        if (!area.occupied || !trig_state.initialized || trig_state.instance_id != area.instance_id) {
+            continue;
+        }
+        const size_t before_count = runtime.last_tick_trigger_crossings.size();
+        AreaTriggerStepStats trig_stats{};
+        step_area_triggers(area, trig_state, components.spatial_index(),
+            runtime.last_tick_trigger_crossings, trig_stats);
+        out_stats.triggers.triggers_tested += trig_stats.triggers_tested;
+        out_stats.triggers.broadphase_candidates += trig_stats.broadphase_candidates;
+        out_stats.triggers.point_tests += trig_stats.point_tests;
+        out_stats.triggers.enters += trig_stats.enters;
+        out_stats.triggers.exits += trig_stats.exits;
+
+        for (size_t ci = before_count; ci < runtime.last_tick_trigger_crossings.size(); ++ci) {
+            const auto& crossing = runtime.last_tick_trigger_crossings[ci];
+            const auto& poly = trig_state.triggers[crossing.trigger_index];
+            const bool is_enter = crossing.kind == SimTriggerCrossingKind::enter;
+            StringView spec{};
+            if (const auto ov = runtime.script_overrides.find(crossing.trigger.to_ull());
+                ov != runtime.script_overrides.end()) {
+                spec = is_enter ? StringView{ov->second.on_enter} : StringView{ov->second.on_exit};
+            }
+            if (spec.empty()) {
+                spec = is_enter ? poly.on_enter.view() : poly.on_exit.view();
+            }
+            append_owned_script_call(pending_scripts, spec, runtime.default_script_entrypoint,
+                crossing.trigger, crossing.actor, crossing.area,
+                is_enter ? SimScriptKind::trigger_enter : SimScriptKind::trigger_exit);
+        }
     }
 
     // S5: Complete actor actions per area (now that spatial index reflects current positions).
@@ -557,9 +712,83 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         }
     }
 
-    // S6: Advance & process EventSystem (fires scheduled combat swings in CombatSchedulerState).
+    // S6: Advance & process EventSystem (fires scheduled combat swings and recurring effect ticks).
     nw::kernel::events().advance(1);
     nw::kernel::events().process();
+
+    // S6b: Staggered area, creature, and trigger heartbeats + bounded tick script dispatch.
+    auto& rt = nw::kernel::runtime();
+    const uint32_t hb_interval = runtime.script_budget.heartbeat_interval_ticks > 0
+        ? runtime.script_budget.heartbeat_interval_ticks
+        : sim_default_heartbeat_interval_ticks;
+    const uint32_t hb_phase = static_cast<uint32_t>((hb_interval - (tick % hb_interval)) % hb_interval);
+    const auto creature_hb_field = resolve_creature_heartbeat_field(rt);
+
+    for (size_t slot = 0; slot < area_slots; ++slot) {
+        auto& area = runtime.world.areas[slot];
+        if (!area.occupied) {
+            continue;
+        }
+
+        if (((tick + slot) % hb_interval) == 0) {
+            StringView area_hb{};
+            if (const auto ov = runtime.script_overrides.find(area.area_handle.to_ull());
+                ov != runtime.script_overrides.end()) {
+                area_hb = ov->second.on_heartbeat;
+            }
+            if (area_hb.empty()) {
+                if (const auto* area_obj = objects.get<nw::Area>(area.area_handle)) {
+                    area_hb = area_obj->scripts.on_heartbeat.view();
+                }
+            }
+            if (append_owned_script_call(pending_scripts, area_hb, runtime.default_script_entrypoint,
+                    area.area_handle, ObjectHandle{}, area.instance_id, SimScriptKind::area_heartbeat)) {
+                ++out_stats.heartbeats_scheduled;
+            }
+        }
+
+        // Stride by hb_interval so only actors due on this tick are visited: O(N / hb_interval).
+        for (size_t a = hb_phase; a < area.actor_handles.size(); a += hb_interval) {
+            const ObjectHandle actor = area.actor_handles[a];
+            StringView cre_hb{};
+            Resref propset_hb{};
+            if (const auto ov = runtime.script_overrides.find(actor.to_ull());
+                ov != runtime.script_overrides.end()) {
+                cre_hb = ov->second.on_heartbeat;
+            }
+            if (cre_hb.empty()) {
+                propset_hb = read_creature_heartbeat(rt, creature_hb_field, actor);
+                cre_hb = propset_hb.view();
+            }
+            if (append_owned_script_call(pending_scripts, cre_hb, runtime.default_script_entrypoint,
+                    actor, ObjectHandle{}, area.instance_id, SimScriptKind::creature_heartbeat)) {
+                ++out_stats.heartbeats_scheduled;
+            }
+        }
+
+        const auto& trig_state = runtime.area_triggers[slot];
+        if (trig_state.initialized && trig_state.instance_id == area.instance_id) {
+            for (size_t ti = hb_phase; ti < trig_state.triggers.size(); ti += hb_interval) {
+                const auto& poly = trig_state.triggers[ti];
+                StringView trig_hb{};
+                if (const auto ov = runtime.script_overrides.find(poly.trigger.to_ull());
+                    ov != runtime.script_overrides.end()) {
+                    trig_hb = ov->second.on_heartbeat;
+                }
+                if (trig_hb.empty()) {
+                    trig_hb = poly.on_heartbeat.view();
+                }
+                if (append_owned_script_call(pending_scripts, trig_hb, runtime.default_script_entrypoint,
+                        poly.trigger, ObjectHandle{}, area.instance_id, SimScriptKind::trigger_heartbeat)) {
+                    ++out_stats.heartbeats_scheduled;
+                }
+            }
+        }
+    }
+
+    if (!pending_scripts.empty()) {
+        execute_owned_script_batch(rt, runtime.script_budget, pending_scripts, out_stats.scripts);
+    }
 
     // Publish combat attack events into the attacker's area event queue.
     for (const auto& atk : runtime.world.combat_scheduler.recent_attacks) {
@@ -618,7 +847,6 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
         }
     }
 
-    auto& rt = nw::kernel::runtime();
     if (auto* propsets = rt.propsets_.get()) {
         std::vector<smalls::PropsetDirtyEntry> dirty_propsets;
         out_stats.dirty_propsets_drained = propsets->drain_dirty_propsets(dirty_propsets);
@@ -655,6 +883,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats)
     for (const auto& evs : runtime.area_events) {
         out_stats.events_emitted += evs.size();
     }
+
+    // S8: Bounded incremental Smalls GC step at end of tick.
+    out_stats.gc_pause_ns = step_sim_gc(rt, runtime.script_budget, runtime.gc_histogram);
     return true;
 }
 
@@ -842,6 +1073,66 @@ void clear_sim_tick_events(SimRuntime& runtime) noexcept
     for (auto& evs : runtime.peer_events) {
         evs.clear();
     }
+}
+
+size_t sync_sim_area_triggers(SimRuntime& runtime, std::span<const AreaInstanceId> areas)
+{
+    if (!runtime.initialized) {
+        return 0;
+    }
+    ensure_runtime_area_tables(runtime);
+    size_t synced = 0;
+    for (const auto id : areas) {
+        const auto* area = find_sim_area(runtime.world, id);
+        if (!area || id.slot >= runtime.area_triggers.size()) {
+            continue;
+        }
+        if (sync_area_triggers(*area, runtime.area_triggers[id.slot])) {
+            ++synced;
+        }
+    }
+    return synced;
+}
+
+bool dispatch_sim_area_transitions(SimRuntime& runtime,
+    std::span<const SimAreaTransition> transitions,
+    SimScriptTickStats& out_stats)
+{
+    out_stats = {};
+    if (!runtime.initialized) {
+        return false;
+    }
+    if (transitions.empty()) {
+        return true;
+    }
+
+    SimExecutionScope scope{runtime.world};
+    auto& objects = nw::kernel::objects();
+    std::vector<OwnedScriptCall> pending;
+    pending.reserve(transitions.size());
+
+    for (const auto& tr : transitions) {
+        const auto* area = find_sim_area(runtime.world, tr.area);
+        if (!area || tr.actor == ObjectHandle{}) {
+            continue;
+        }
+        StringView spec{};
+        if (const auto ov = runtime.script_overrides.find(area->area_handle.to_ull());
+            ov != runtime.script_overrides.end()) {
+            spec = tr.entering ? StringView{ov->second.on_enter} : StringView{ov->second.on_exit};
+        }
+        if (spec.empty()) {
+            if (const auto* area_obj = objects.get<nw::Area>(area->area_handle)) {
+                spec = tr.entering ? area_obj->scripts.on_enter.view() : area_obj->scripts.on_exit.view();
+            }
+        }
+        append_owned_script_call(pending, spec, runtime.default_script_entrypoint,
+            area->area_handle, tr.actor, tr.area,
+            tr.entering ? SimScriptKind::area_enter : SimScriptKind::area_exit);
+    }
+
+    execute_owned_script_batch(nw::kernel::runtime(), runtime.script_budget, pending, out_stats);
+    return true;
 }
 
 } // namespace nw::server

@@ -129,6 +129,14 @@ struct ObjectManager : public kernel::Service {
     /// Gets object by tag
     ObjectBase* get_by_tag(StringView tag, int nth = 0) const;
 
+    /// Gets object by tag scoped to a single live area instance (by Area ObjectID).
+    /// Returns nullptr for invalid area_id, negative nth, or no matching object in that area.
+    ObjectBase* get_by_tag_in_area(ObjectID area_id, StringView tag, int nth = 0) const;
+
+    /// Collects all live object handles matching `tag` inside `area_id`.
+    /// Clears `out` before appending. Returns the number of handles found.
+    size_t find_by_tag_in_area(ObjectID area_id, StringView tag, std::vector<ObjectHandle>& out) const;
+
     /// Loads an object from file system
     /// @note Player objects (BIC) loaded from the file system will be loaded as instances, all others as blueprints.
     template <typename T>

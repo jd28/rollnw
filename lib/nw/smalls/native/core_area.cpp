@@ -94,6 +94,35 @@ void register_core_area(Runtime& rt)
             return query_area_handles(runtime, area_h, x, y, z, radius,
                 static_cast<uint32_t>(type_mask),
                 runtime.object_type()); })
+        .function("find_by_tag", +[](nw::ObjectHandle area_h, ScriptString tag, int32_t nth) -> nw::ObjectHandle {
+            auto& runtime = nw::kernel::runtime();
+            auto& objects = nw::kernel::objects();
+            const auto* base = objects.get_object_base(area_h);
+            const auto* area = base ? base->as_area() : nullptr;
+            if (!area || nth < 0) { return nw::ObjectHandle{}; }
+            auto* found = objects.get_by_tag_in_area(area->handle().id, runtime.get_string_view(tag.ptr), nth);
+            return found ? found->handle() : nw::ObjectHandle{}; })
+        .function("objects_by_tag", +[](nw::ObjectHandle area_h, ScriptString tag) -> Value {
+            auto& runtime = nw::kernel::runtime();
+            auto& objects = nw::kernel::objects();
+            const auto* base = objects.get_object_base(area_h);
+            const auto* area = base ? base->as_area() : nullptr;
+
+            std::vector<nw::ObjectHandle> matched;
+            if (area) {
+                objects.find_by_tag_in_area(area->handle().id, runtime.get_string_view(tag.ptr), matched);
+            }
+
+            const TypeID elem_type = runtime.object_type();
+            const HeapPtr array_ptr = runtime.create_array_typed(elem_type, matched.size());
+            auto* arr = runtime.get_array_typed(array_ptr);
+            if (!arr) { return {}; }
+            for (const auto handle : matched) {
+                Value elem = Value::make_object(handle);
+                elem.type_id = elem_type;
+                arr->append_value(elem, runtime);
+            }
+            return Value::make_heap(array_ptr, runtime.heap_.get_header(array_ptr)->type_id); })
         .finalize();
 }
 

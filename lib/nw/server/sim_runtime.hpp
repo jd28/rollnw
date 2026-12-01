@@ -2,13 +2,17 @@
 
 #include "sim_navigation.hpp"
 #include "sim_protocol.hpp"
+#include "sim_scripts.hpp"
+#include "sim_triggers.hpp"
 #include "sim_world.hpp"
 
+#include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 
 #include <cstdint>
 #include <deque>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace nw::server {
@@ -39,28 +43,50 @@ struct SimCommandAdmissionStats {
     size_t rejected_overflow = 0;
 };
 
+struct SimObjectScripts {
+    std::string on_enter;
+    std::string on_exit;
+    std::string on_heartbeat;
+};
+
+struct SimAreaTransition {
+    AreaInstanceId area{};
+    ObjectHandle actor{};
+    bool entering = true;
+};
+
 struct SimTickStats {
     uint64_t tick = 0;
     SimCommandAdmissionStats admission;
     AreaNavigationStepStats nav;
+    AreaTriggerStepStats triggers;
+    SimScriptTickStats scripts;
     size_t areas_stepped = 0;
     size_t spatial_areas_reindexed = 0;
     size_t actions_submitted = 0;
     size_t actions_completed = 0;
     size_t attacks_resolved = 0;
+    size_t heartbeats_scheduled = 0;
     size_t dirty_propsets_drained = 0;
     size_t events_emitted = 0;
+    uint64_t gc_pause_ns = 0;
 };
 
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
-// navigation state, per-session bounded command queues, and per-tick event/dirty
-// staging for Lane A (20 Hz replaceable) and Lane B (reliable) publication.
+// navigation state, trigger polygons, bounded script/GC budgets, per-session
+// bounded command queues, and per-tick event/dirty staging for Lane A and Lane B.
 struct SimRuntime {
     SimWorld world;
-    std::vector<AreaNavigationState> area_nav; // Parallel to world.areas
+    std::vector<AreaNavigationState> area_nav;   // Parallel to world.areas
+    std::vector<AreaTriggerState> area_triggers; // Parallel to world.areas
     std::vector<SimSessionInputState> sessions;
     std::vector<std::vector<SimEventRow>> area_events; // Parallel to world.areas; cleared each tick
     std::vector<std::vector<SimEventRow>> peer_events; // Per-session targeted rejections; cleared after drain
+    std::vector<SimTriggerCrossing> last_tick_trigger_crossings;
+    absl::flat_hash_map<uint64_t, SimObjectScripts> script_overrides;
+    SimScriptBudget script_budget;
+    SimGcHistogram gc_histogram;
+    std::string default_script_entrypoint = "main";
     float aoi_radius = sim_default_aoi_radius;
     float pickup_reach = sim_default_pickup_reach;
     uint32_t pose_publish_stride = sim_pose_replication_stride;
@@ -116,5 +142,15 @@ bool collect_sim_event_batches(const SimRuntime& runtime,
 
 // Clears staged per-tick events and peer rejections after publication.
 void clear_sim_tick_events(SimRuntime& runtime) noexcept;
+
+// Batch trigger polygon sync for one or more registered live area instances.
+// Returns count of areas successfully synced.
+size_t sync_sim_area_triggers(SimRuntime& runtime, std::span<const AreaInstanceId> areas);
+
+// Dispatches area on_enter / on_exit script hooks for a batch of actor area transitions
+// under runtime.script_budget.
+bool dispatch_sim_area_transitions(SimRuntime& runtime,
+    std::span<const SimAreaTransition> transitions,
+    SimScriptTickStats& out_stats);
 
 } // namespace nw::server

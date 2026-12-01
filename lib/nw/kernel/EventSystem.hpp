@@ -17,6 +17,7 @@ inline constexpr uint64_t ticks_per_second = 60;
 enum struct EventType {
     apply_effect,
     remove_effect,
+    tick_effect,
     custom,
 };
 

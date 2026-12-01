@@ -1,6 +1,7 @@
 #include "sim_world.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../objects/ObjectManager.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -447,6 +448,24 @@ void mark_sim_actor_pose_dirty(AreaSimState& area, uint32_t actor_index) noexcep
     area.poses[actor_index].flags |= pose_flag_dirty;
     set_pose_bit(area, actor_index, true);
     ++area.dirty_revision;
+}
+
+bool find_sim_area_objects_by_tag(const SimWorld& sim, AreaInstanceId area_id,
+    std::span<const StringView> tags, std::span<ObjectHandle> out_first_matches)
+{
+    if (tags.size() != out_first_matches.size()) {
+        return false;
+    }
+    const auto* area = find_sim_area(sim, area_id);
+    if (!area || area->area_handle.id == object_invalid) {
+        return false;
+    }
+    const auto& objects = nw::kernel::objects();
+    for (size_t i = 0; i < tags.size(); ++i) {
+        const auto* obj = objects.get_by_tag_in_area(area->area_handle.id, tags[i], 0);
+        out_first_matches[i] = obj ? obj->handle() : ObjectHandle{};
+    }
+    return true;
 }
 
 void clear_sim_area_dirty_poses(AreaSimState& area) noexcept

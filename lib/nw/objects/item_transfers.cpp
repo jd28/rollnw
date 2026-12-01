@@ -171,6 +171,7 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
         spatial.velocity = {};
         spatial.angular_velocity = {};
     }
+    components.spatial_index().notify_membership_changed(area_handle.id);
     return {ItemTransferStatus::success, static_cast<uint32_t>(transfers.size())};
 }
 

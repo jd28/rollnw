@@ -12,6 +12,10 @@
 // expiry is scheduled at apply time.
 [[native]] fn get_duration(effect: Effect): float;
 [[native]] fn set_duration(effect: Effect, seconds: float): void;
+// Repeating tick cadence in seconds; zero or negative disables recurring ticks.
+// Set before applying -- first recurring tick is scheduled at apply time.
+[[native]] fn get_tick_interval(effect: Effect): float;
+[[native]] fn set_tick_interval(effect: Effect, seconds: float): void;
 [[native]] fn get_type(effect: Effect): int;
 [[native]] fn set_type(effect: Effect, effect_type: int): void;
 [[native]] fn get_subtype(effect: Effect): int;
