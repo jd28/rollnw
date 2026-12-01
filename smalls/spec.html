@@ -641,6 +641,9 @@
 - <code>lib/nw/smalls/Bytecode.hpp</code> — <code>NEWARRAY</code>, <code>GETARRAY</code>, <code>SETARRAY</code>, <code>NEWMAP</code>, <code>MAPGET</code>, <code>MAPSET</code> opcodes</p>
 <h3 id="strings">Strings</h3>
 <p>Strings in Smalls are heap-allocated, immutable sequences of characters.</p>
+<p><strong>Raw literals</strong>: Both <code>r"..."</code> and <code>R"..."</code> preserve the string body verbatim,
+including backslashes, and support multiline content. This syntax belongs to
+Smalls and does not depend on the selected game profile or game version.</p>
 <p><strong>Representation</strong>: Strings are stored as <code>StringRepr</code> objects on the <code>ScriptHeap</code>. Each <code>StringRepr</code> contains a backing buffer pointer, offset, and length — enabling zero-copy substrings (views into existing string data).</p>
 <p><strong>Script-side</strong>: The <code>string</code> type is a 4-byte <code>HeapPtr</code> — a handle into the script heap.</p>
 <p><strong>Interning</strong>: The empty string is interned (single canonical instance). All string operations return new strings rather than mutating existing ones.</p>

@@ -84,6 +84,15 @@ events, and UI-only element commands.</p>
 visibility, and focus. It must not directly write resource or gameplay state.
 Those mutations go through the command bus, normally through
 <code>core.commands.v1.command_execute</code>.</p>
+<h2 id="buttons">Buttons</h2>
+<p><code>rml_button.hpp</code> registers <code>&lt;button&gt;</code> as an RmlUi form control during client
+startup. The shared RCSS in <code>panel.rcss</code> supplies centered labels and the normal,
+hover, focus, pressed, selected, and disabled states. Set the <code>disabled</code>
+attribute to disable input; a CSS class alone only changes presentation.
+RmlUi supplies Tab navigation and Enter/Space activation. Button labels and
+icons are ordinary child markup, and command handling stays with the caller.
+Push buttons share one skin; local rules specify geometry. Tabs, choice fields,
+list rows, and color swatches retain their data-specific layouts.</p>
 <h2 id="smalls-as-ui-behavior">Smalls As UI Behavior</h2>
 <p>An RmlUi document contains one inline, imports-only Smalls block. Event
 attributes are direct call expressions resolved only through that host import

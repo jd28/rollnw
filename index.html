@@ -46,7 +46,7 @@
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/README.md">Source</a></div>
       <aside class="notice notice-transitional"><span class="notice-label">transitional</span><p>rollnw is in active transition. Older docs and APIs may show a narrower NWN-library view of the project.</p></aside>
       <article class="content">
-<p><a href="https://github.com/jd28/rollnw/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg"></a>
+<p><a href="https://github.com/jd28/rollnw/blob/main/LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg"></a>
 <a href="https://github.com/jd28/rollnw/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg"></a>
 <a href="https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml"><img alt="CodeQL" src="https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml/badge.svg"></a>
 <a href="https://codecov.io/gh/jd28/rollnw"><img alt="codecov" src="https://codecov.io/gh/jd28/rollnw/branch/main/graph/badge.svg?token=79PNROEEUU"></a></p>
@@ -75,6 +75,18 @@ and edit objects and terrain with previews, undo, and save. Focused editors
 cover creature appearance and progression, item properties, inventory, and
 other supported object data.</p>
 <p><strong>Watch the demos:</strong> <a href="https://youtu.be/1zftndVT2Is">Overview</a> · <a href="https://youtu.be/PvT9pjiYuU0">Area Editing</a> · <a href="https://youtu.be/EhH9qhWr8ok">Item Interactions</a></p>
+<h2 id="server"><a href="https://github.com/jd28/rollnw/blob/main/tools/server/README.md">server</a></h2>
+<p>The authoritative workspace and game server, installed as <code>rollnw-server</code>.
+Today it powers collaborative multi-client module editing (up to eight editors
+over GameNetworkingSockets) with server-owned browsing, propset/property and
+terrain editing, inventory and collection authoring, durable SQLite journaling
+with crash recovery, per-client undo/redo, and atomic native JSON checkpoints.
+Opening a local project in <code>rollnw-client</code> starts and owns a local server
+automatically, or you can run <code>rollnw-server</code> standalone for shared remote
+editing. Live gameplay simulation (movement, combat, AI, scripts, and isolated
+playtests for single-player, co-op, and persistent worlds) is in active
+development.</p>
+<p><strong>Watch the demo:</strong> <a href="https://youtu.be/RPTEqQSBILA">Collaborative Editing</a></p>
 <h2 id="mudl"><a href="mudl/index.html">mudl</a></h2>
 <p>A model and effects viewer for NWN and glTF assets. Inspect model hierarchies,
 play animations and effects, and check materials through the shared renderer.
@@ -119,8 +131,12 @@ so tests needing those assets skip unless <code>NWN_ROOT</code> is a full game i
 <p><a href="https://jd28.github.io/rollnw/">Documentation</a> ·
 <a href="https://github.com/jd28/rollnw/blob/main/tests">Tests</a> ·
 <a href="https://github.com/jd28/rollnw/blob/main/issues/README.md">Local issues</a></p>
-<p>MIT licensed. Thanks to BioWare, Beamdog, and the open-source projects that make
-rollnw possible; dependencies retain their own licenses.</p>
+<p>Copyright (c) 2011–2026 jmd (joshua.m.dean@gmail.com). Licensed under the
+<a href="https://github.com/jd28/rollnw/blob/main/LICENSE">GNU General Public License v3.0 or later</a> (<code>GPL-3.0-or-later</code>).
+Modules, assets, and Smalls scripts authored with rollnw are not covered by
+this license and remain yours under whatever license you choose. Thanks to
+BioWare, Beamdog, and the open-source projects that make rollnw possible;
+dependencies retain their own licenses.</p>
 <p>rollnw is an independent, unofficial project. It is <strong>not affiliated with,
 authorized by, sponsored by, or endorsed by BioWare, Beamdog, Electronic Arts,
 or Wizards of the Coast.</strong> Neverwinter Nights, Dungeons &amp; Dragons, and related

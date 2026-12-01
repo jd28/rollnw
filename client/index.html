@@ -113,12 +113,16 @@ Smalls access.</p>
 <td>Undo / redo.</td>
 </tr>
 <tr>
+<td>Ctrl+B</td>
+<td>Toggle the left project/areas sidebar.</td>
+</tr>
+<tr>
 <td>Ctrl+J</td>
 <td>Toggle Output.</td>
 </tr>
 <tr>
 <td>Ctrl+Shift+E</td>
-<td>Toggle properties beside the viewport or module browser (hidden by default for modules).</td>
+<td>Toggle properties / tile palette beside the viewport or module browser (hidden by default for modules).</td>
 </tr>
 <tr>
 <td>Backtick</td>
@@ -326,17 +330,20 @@ can interrupt it, preserving the equipment state already committed. Other slots
 and creatures without draw clips change immediately. Combat,
 encounters, general gameplay scripts, and gameplay persistence are not included.</p>
 <h2 id="command-line-import">Command-line import</h2>
-<div class="codehilite"><pre><span></span><code>rollnw-client<span class="w"> </span>import<span class="w"> </span>--json<span class="w"> </span><span class="s2">"/path/to/example.mod"</span><span class="w"> </span>./example-project
-rollnw-client<span class="w"> </span>import<span class="w"> </span>--legacy<span class="w"> </span><span class="s2">"/path/to/example.mod"</span><span class="w"> </span>./example-legacy
+<div class="codehilite"><pre><span></span><code>rollnw-client<span class="w"> </span>import<span class="w"> </span><span class="s2">"/path/to/example.mod"</span><span class="w"> </span>./example-project
 </code></pre></div>
 
-<p>Use <code>--json</code> for editable native projects. <code>--legacy</code> preserves the module's
-original binary GFF resources. If the destination is omitted, it defaults to
-the module name in the current directory. Relative paths are resolved from the
+<p>Import converts supported authored resources to native JSON, including combined
+CAF areas, and copies assets unchanged. There is no legacy output option.
+Auxiliary legacy resources without a native converter are retained as source
+material but cannot be opened through the server. If the destination is omitted,
+it defaults to the module name in the current directory. Relative paths are resolved from the
 working directory; quote paths containing spaces.</p>
 <p>Unlike the Home import workflow, command-line import can update an existing
-destination in place. It does not remove stale or unrelated files, so use a new
-or empty directory for a clean import.</p>
+destination in place. On success, its manifest selects the native module file
+and preserves other settings. Partial output stays available for diagnosis on
+failure. Import does not remove stale or unrelated files, so use a new or empty
+directory for a clean import.</p>
 <p>Run <code>rollnw-client --help</code> for CLI usage, or <code>--version</code> and <code>--build-info</code> to
 identify the build. Keep the executable with its packaged assets when moving
 an installation.</p>

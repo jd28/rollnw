@@ -97,11 +97,94 @@ propsets and <code>load_config</code> data, then emits the rows the renderer nee
 <li>optional attachment rows such as wings, tails, shields, cloaks, and weapons</li>
 <li>object-wide hold animation state for the assembled visual</li>
 </ul>
-<p>The renderer does not inspect equipment slots, base-item IDs, or NWN tables. It
-loads and submits the <code>ObjectVisualModel</code> rows already attached to the object.
+<p>Render passes consume the models and materials prepared by scene assembly.
+The NWN scene adapter loads the resolved <code>ObjectVisualModel</code> rows; it does not
+inspect native equipment objects or base-item IDs.
 If an equipped item changes the visible model, icon, attachment, or animation
 state, that change must be expressed as explicit row data before renderer
 assembly begins.</p>
+<p>Creature model assembly accepts prepared <code>ObjectVisualState</code> directly through
+the batch <code>build_creature_visual_scenes</code> entry point. It uses visible row
+kind/slot membership for equipment and cloak assembly; native <code>Item</code> or inventory
+objects are unnecessary. The selected-profile <code>project_creature_models</code> batch
+maps the existing appearance/body-variant integers into owned root candidates,
+humanoid assembly mode, attachment/helmet scales and hand visibility/scale.
+Candidates are ordered by the profile; consumers select the first available one.
+The hook needs no native creature, inventory or propset lookup.</p>
+<p><code>NwnCreatureAssets</code> resolves those candidates against the complete server catalog
+and installed resource precedence, then acquires root dependencies through the
+existing paced model job. It never downloads installed winners. Its bindings
+hold the selected root and exact policy for the prepared scene overload; that
+overload does not repeat base-rig resolution. Publication and generation checks
+must finish before synchronous scene loading. Specialized NWN wing mesh
+compatibility filtering remains a separate concern.
+Existing local loaders and gameplay action timing consume the same profile
+producer; local loaders select against the current resource registry and call
+the common assembly implementation.</p>
+<p>Recipe batches contain at most 4096 rows with 16 MiB of owned storage. Candidate
+names are nonempty resrefs and scales finite/nonnegative. Unknown appearances
+produce explicit row diagnostics; missing hooks, malformed results, unavailable
+roots or stale acquisition scope reject without replacing prior outputs. These
+recipes are local intermediates, not additional wire data or a new identity.</p>
+<p><code>NwnAreaAssets</code> composes decoded <code>AreaViewSnapshot</code> batches into one acquisition
+job for selected tiles, rigs, visible visual rows and toolset helper models. It
+reuses the wire validator, rig resolver, SET decoder and model dependency graph.
+The selected-profile <code>project_model_uses</code> hook interprets kind/slot/part metadata;
+<code>project_toolset_models</code> supplies helper names, scale and rendered/CPU source use.
+NWN slot choices and helper names remain in <code>nwn1.display</code>. No native objects or
+propsets are needed to run either projection.</p>
+<p>Model-use output is 0 to skip, 1 to include, 2 for the first visible nonempty row,
+or 3 for the first visible row even if empty. There is one first-row selection per
+object: the static root or creature cloak. Visibility is applied before selection;
+ground-item rows retain the existing consumer's game-mode visibility. Missing
+optional rows/helpers retain fallback bindings. Missing required rigs/SETs,
+malformed sources, IO failures and stale generations reject publication.</p>
+<p>Bindings index the caller's immutable snapshot arrays and retain server context
+and ObjectHandles. Acquiring a job owns the selected names and policies, with no
+borrow from those arrays. One catalog index and graph serve the complete batch;
+installed resource precedence is preserved and only winning module sources need
+transfer. CPU helpers omit materials and emitters, while retaining bitmap files
+whose presence affects imported topology. No scene is installed or acknowledged
+by this job; publication occurs explicitly at a consumer-safe boundary.</p>
+<p>After publication, <code>build_nwn_area_scenes</code> validates snapshot identity, acquisition
+scope, recipe/index shapes and publication of this job's dependency keys against
+the active kernel registry. It translates selected rows to <code>PreparedAreaVisual</code>
+batches, keeping transport types outside the renderer. <code>build_area_visual_scenes</code>
+then uses the existing tile placement, model caches, creature bindings, item-ground
+pose, palettes, lights and overlay transforms to return owned <code>PreviewScene</code>s.
+Failed batches leave all previous output scenes intact. Staging can retain normal
+resource-cache acquisitions even when scene construction fails.</p>
+<p>Prepared scenes mark their identities as external. Picking and record statistics
+validate those presentation handles without querying the local object pool, and
+destruction never treats an external root as native ownership. Root handles are
+otherwise left invalid by assembly. This prevents a server handle whose bits
+coincide with a local object from borrowing that object's state or destroying it.
+Ordinary local scenes retain their existing native validation and ownership.</p>
+<p>The overlay batch accepts borrowed point/spawn/sound rows and explicit marker
+source/scale values. Native wrappers and prepared consumers share the same batch
+implementation. Indices and server ObjectHandles identify renderer records;
+resource/model leases retain the existing renderer lifetime rules. Scene assembly
+is synchronous after acquisition, with no network waits or native object creation.
+UI installation and frame-budget measurement on large areas remain separate
+gates; no editing route is enabled by these APIs.</p>
+<p>The client <code>BrowserViews</code> lifecycle now receives these snapshots through the
+existing catalog/RNVI/RNWT protocols. Capability discovery is explicit after
+browser readiness and opens nothing. Its two indexed slots cover the pinned Area
+viewport and one replacement; the common receiver pulls bounded compressed parts
+alongside ordinary resource traffic. A complete receipt exposes staged data but
+never sends an applied acknowledgment. <code>install_browser_area_views</code> is an explicit
+consumer assertion that installation succeeded and the prior scene was released;
+it queues applied, then closes the previous live interest. The application does
+not call this assertion yet. Cancellation, resync and disconnect discard staging,
+and reconnect requires a fresh explicit selection. Consumer-owned scenes must
+observe invalidation before drawing or exposing stale data to inspection routes.</p>
+<p>The batch entry point does not resolve the supplied owner handle or create
+native creatures/items. Its scenes have no native root-object ownership;
+the receiving application keeps server identity in its presentation mapping.
+Only a complete successful scene batch replaces outputs. This is a renderer
+input boundary, not a network format or permission to expose partial native
+objects to gameplay scripts. Store inventories and other editing data are
+separate subscriptions and do not enter this display contract.</p>
 <p>Rows are mode-filterable data. Default rows render in both game and toolset
 contexts. Producers can mark a row hidden in game mode or hidden in toolset mode
 when editor helpers, placement previews, or gameplay-only visuals need different
