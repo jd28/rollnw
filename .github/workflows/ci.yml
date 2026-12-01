@@ -192,7 +192,7 @@ jobs:
           ccache -s
 
   linux-clang-tests:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     name: Linux Clang Tests
     steps:
@@ -219,9 +219,9 @@ jobs:
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-22.04-clang-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-ccache-${{ env.DATE }}
           restore-keys: |
-            ubuntu-22.04-clang-ccache-
+            ubuntu-24.04-clang-ccache-
 
       - name: setup ccache
         run: |
@@ -249,7 +249,7 @@ jobs:
           ccache -s
 
   linux-clang-asan-ubsan:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     name: Linux Clang Sanitizers
     steps:
@@ -276,9 +276,9 @@ jobs:
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-22.04-clang-asan-ubsan-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-asan-ubsan-ccache-${{ env.DATE }}
           restore-keys: |
-            ubuntu-22.04-clang-asan-ubsan-ccache-
+            ubuntu-24.04-clang-asan-ubsan-ccache-
 
       - name: setup ccache
         run: |
@@ -308,7 +308,7 @@ jobs:
           ccache -s
 
   linux-clang-fuzz-smoke:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     name: Linux Clang Fuzz Smoke
     steps:
@@ -335,9 +335,9 @@ jobs:
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-22.04-clang-fuzz-smoke-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-fuzz-smoke-ccache-${{ env.DATE }}
           restore-keys: |
-            ubuntu-22.04-clang-fuzz-smoke-ccache-
+            ubuntu-24.04-clang-fuzz-smoke-ccache-
 
       - name: setup ccache
         run: |
@@ -1148,7 +1148,7 @@ jobs:
        (vars.WINDOWS_SIGNING_ENABLED != 'true' && needs.windows-tools-sign.result == 'skipped')) &&
       ((vars.MACOS_SIGNING_ENABLED == 'true' && needs.macos-tools-sign.result == 'success') ||
        (vars.MACOS_SIGNING_ENABLED != 'true' && needs.macos-tools-sign.result == 'skipped'))
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     name: Release Packages
     permissions:
@@ -1208,7 +1208,7 @@ jobs:
             tmp/release/assets/*
 
   linux-clang-benchmark-canary:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     name: Linux Clang Benchmark Canary
     continue-on-error: true
@@ -1237,9 +1237,9 @@ jobs:
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-22.04-clang-bench-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-bench-ccache-${{ env.DATE }}
           restore-keys: |
-            ubuntu-22.04-clang-bench-ccache-
+            ubuntu-24.04-clang-bench-ccache-
 
       - name: setup ccache
         run: |
