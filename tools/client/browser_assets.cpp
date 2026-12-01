@@ -117,7 +117,7 @@ bool locate_browser_assets(const BrowserSession& session, const ResourceManager&
         for (const auto key : keys) {
             require(key.valid() && key.resref.length() <= Resref::maximum_size, "Invalid requested asset key");
             const auto found = std::lower_bound(index.entries.begin(), index.entries.end(), key, [](const auto& row, Resource value) {
-                return std::tie(row.name, row.type) < std::tuple{value.resref.view(), value.type};
+                return std::tuple{std::string_view{row.name}, row.type} < std::tuple{value.resref.view(), value.type};
             });
             if (found != index.entries.end() && found->name == key.resref.view() && found->type == key.type
                 && resources.module_can_override(key)) {
