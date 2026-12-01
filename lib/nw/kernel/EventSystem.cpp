@@ -86,6 +86,19 @@ void EventSystem::add_custom(ObjectHandle object, EventCallback callback, uint64
     enqueue(std::move(ev));
 }
 
+void EventSystem::add_custom_value(ObjectHandle object, EventCallback callback, uint64_t delay_ticks,
+    uint64_t user_value, int64_t priority)
+{
+    EventHandle ev;
+    ev.tick = current_tick_ + delay_ticks;
+    ev.priority = priority;
+    ev.type = EventType::custom;
+    ev.object = object;
+    ev.user_value = user_value;
+    ev.callback = callback;
+    enqueue(std::move(ev));
+}
+
 uint64_t EventSystem::current_tick() const noexcept
 {
     return current_tick_;

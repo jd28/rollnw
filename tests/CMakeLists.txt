@@ -199,6 +199,7 @@ add_executable(rollnw_test
     main.cpp
     nwn1_test_builders.cpp
     server_world.cpp
+    server_simulation.cpp
     server_protocol.cpp
     server_tile_bindings.cpp
     server_tile_assignments.cpp

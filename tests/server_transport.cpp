@@ -257,4 +257,42 @@ TEST_F(ServerTransport, InvalidCredentialClosesConnectionWithoutGrant)
     } while (std::chrono::steady_clock::now() < deadline);
     EXPECT_EQ(info.m_eState, k_ESteamNetworkingConnectionState_ClosedByPeer);
 }
+
+TEST(ServerTransportRunMode, EnforcesSessionLimitsAndDecouplesWorkspaceAttachment)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world;
+    ASSERT_TRUE(initialize_world(world, 789, live_session_limit));
+
+    BrowserCatalog catalog{.world = 789, .resources = {{1, 0, nw::ResourceType::ifo, "module.ifo", "Module", "gff", true}}};
+    AccessToken token{};
+    token.fill(0x55);
+    Transport transport;
+    std::string diagnostic;
+    const auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    for (uint32_t i = 0; i < 32; ++i) {
+        const auto port = static_cast<uint16_t>(20000 + (seed + i) % 30000);
+        if (open_browser_transport(transport, world, token, catalog, port, diagnostic, {}, {}, true)) { break; }
+    }
+    ASSERT_NE(transport.sockets, nullptr) << diagnostic;
+    EXPECT_EQ(transport.connection_capacity, live_session_limit);
+
+    // 256 sessions exceeds edit/preview limits, so only live_game is accepted.
+    EXPECT_FALSE(configure_transport_run_mode(transport, RunMode::edit_workspace, diagnostic));
+    EXPECT_FALSE(configure_transport_run_mode(transport, RunMode::preview_game, diagnostic));
+    ASSERT_TRUE(configure_transport_run_mode(transport, RunMode::live_game, diagnostic)) << diagnostic;
+    EXPECT_EQ(transport.run_mode, RunMode::live_game);
+    EXPECT_EQ(transport.max_messages_per_pump, transport_live_messages_per_pump);
+    EXPECT_EQ(transport.max_pump_ns, transport_live_pump_budget_ns);
+
+    // Workspace store attachment is explicitly rejected in live_game mode.
+    WorkspaceStore store;
+    EXPECT_FALSE(attach_workspace_transport(transport, store, "rollnw.workspace/1;operations=0", diagnostic));
+
+    TransportStats stats;
+    EXPECT_TRUE(pump_transport(transport, stats));
+    close_transport(transport);
+}
 } // namespace

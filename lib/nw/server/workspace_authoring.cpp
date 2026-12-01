@@ -2106,9 +2106,10 @@ bool attach_workspace_authoring(Transport& transport, WorkspaceAuthoring& owner,
     error.clear();
     try {
         require_with_context(owner.state_ && transport.sockets && !transport.authoring
+                && transport.run_mode == RunMode::edit_workspace
                 && (transport.connections.empty() || transport.toolset_text_authoring)
                 && std::ranges::none_of(transport.connections, [](const auto& peer) { return peer.workspace_stream != 0; }),
-            "Workspace authoring attachment requires an initialized owner and no edit streams");
+            "Workspace authoring attachment requires an edit host, initialized owner and no edit streams");
         const auto& state = *owner.state_;
         state.check();
         require_with_context(state.transport == &transport && state.store == transport.workspace

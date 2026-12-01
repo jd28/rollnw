@@ -2,12 +2,14 @@
 
 #include "identity.hpp"
 
+#include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/server/broker_gns.hpp>
 #include <nw/server/crypto_primitives.hpp>
 #include <nw/server/network_gns.hpp>
 #include <nw/server/protocol_json.hpp>
+#include <nw/server/sim_world.hpp>
 #include <nw/server/transport_gns.hpp>
 #include <nw/server/workspace_authoring.hpp>
 #include <nw/server/workspace_files.hpp>
@@ -47,9 +49,12 @@ std::filesystem::path argument_path(std::string_view value)
 
 void usage()
 {
-    fmt::print("Usage: rollnw-server --module PATH [--config PATH] [--port 5121]\n"
+    fmt::print("Usage: rollnw-server --module PATH [--mode edit|live|preview] [--config PATH] [--port 5121]\n"
                "       rollnw-server --broker --config PATH [--port 5120]\n"
                "       rollnw-server --generate-identity PATH\n"
+               "  --mode MODE      Host run mode: edit (default), live, or preview\n"
+               "  --max-players N  Standalone session cap (1..8 edit/preview, 1..256 live)\n"
+               "  --seed UINT64    Deterministic simulation PRNG seed (live/preview only)\n"
                "  --install PATH   NWN resource installation (otherwise auto-detect)\n"
                "  --user PATH      NWN user resource directory (otherwise auto-detect)\n"
                "  --stdlib PATH    Smalls packages (default: beside the executable)\n"
@@ -59,8 +64,15 @@ void usage()
                "  --port auto      Choose an available local standalone port\n"
                "  --ready-file PATH  Publish versioned local startup readiness JSON\n"
                "  --version | --build-info | --help\n"
-               "Development workspace host / admission broker; binds 127.0.0.1 only.\n"
-               "Without --config: up to eight local editors, generated token, authoring enabled for native JSON project directories.\n");
+               "Development workspace / simulation host & admission broker; binds 127.0.0.1 only.\n"
+               "Without --config: edit mode admits up to 8 local editors with authoring enabled for native JSON directories.\n");
+}
+
+uint64_t monotonic_wall_ns() noexcept
+{
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    const auto count = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+    return count > 0 ? static_cast<uint64_t>(count) : 0;
 }
 
 // Cold singleton startup: resolve packaged scripts without depending on cwd.
@@ -138,10 +150,12 @@ bool provision_broker(const Json& config, Broker& broker)
     return initialize_broker(broker, players, instances, grants);
 }
 
-bool provision(const Json& config, World& world, std::vector<AccessToken>& credentials, BrokerLink& broker)
+bool provision(const Json& config, RunMode mode, World& world, std::vector<AccessToken>& credentials, BrokerLink& broker)
 {
     if (!config.is_object() || !config.contains("version") || !config["version"].is_number_unsigned()
         || config["version"] != 3) { return false; }
+    const uint32_t session_limit = run_mode_session_limit(mode);
+    if (session_limit == 0) { return false; }
     uint32_t capacity = 0;
     if (config.contains("broker")) {
         uint32_t broker_port = 0;
@@ -153,7 +167,7 @@ bool provision(const Json& config, World& world, std::vector<AccessToken>& crede
         broker.port = static_cast<uint16_t>(broker_port);
     } else {
         if (!detail::fields(config, {"version", "tokens"}) || !config["tokens"].is_array()
-            || config["tokens"].empty() || config["tokens"].size() > 8) { return false; }
+            || config["tokens"].empty() || config["tokens"].size() > session_limit) { return false; }
         for (const auto& encoded : config["tokens"]) {
             AccessToken token;
             if (!read_token(encoded, token)) { return false; }
@@ -161,7 +175,7 @@ bool provision(const Json& config, World& world, std::vector<AccessToken>& crede
         }
         capacity = static_cast<uint32_t>(credentials.size());
     }
-    return capacity && capacity <= 8 && initialize_host_world(world, capacity);
+    return capacity && capacity <= session_limit && initialize_host_world(world, capacity);
 }
 
 } // namespace
@@ -190,6 +204,12 @@ int main(int argc, char** argv)
     std::filesystem::path module_path, config_path, install_path, user_path, identity_path, ready_path;
     nw::ConfigOptions options;
     options.profile = "nwn1";
+    RunMode run_mode = RunMode::edit_workspace;
+    bool mode_set = false;
+    uint32_t max_players = 0;
+    bool max_players_set = false;
+    uint64_t sim_seed = 0;
+    bool seed_set = false;
     uint16_t port = 5121;
     bool broker_mode = false;
     bool bypass_authentication = false;
@@ -221,6 +241,32 @@ int main(int argc, char** argv)
         }
         if (arg == "--module") {
             module_path = argument_path(value);
+        } else if (arg == "--mode") {
+            mode_set = true;
+            if (value == "edit") {
+                run_mode = RunMode::edit_workspace;
+            } else if (value == "live") {
+                run_mode = RunMode::live_game;
+            } else if (value == "preview") {
+                run_mode = RunMode::preview_game;
+            } else {
+                usage();
+                return 1;
+            }
+        } else if (arg == "--max-players") {
+            max_players_set = true;
+            const auto [end, code] = std::from_chars(value.data(), value.data() + value.size(), max_players);
+            if (code != std::errc{} || end != value.data() + value.size() || max_players == 0) {
+                usage();
+                return 1;
+            }
+        } else if (arg == "--seed") {
+            seed_set = true;
+            const auto [end, code] = std::from_chars(value.data(), value.data() + value.size(), sim_seed);
+            if (code != std::errc{} || end != value.data() + value.size()) {
+                usage();
+                return 1;
+            }
         } else if (arg == "--config") {
             config_path = argument_path(value);
         } else if (arg == "--identity") {
@@ -254,6 +300,19 @@ int main(int argc, char** argv)
         usage();
         return 1;
     }
+    if (broker_mode && (mode_set || max_players_set || seed_set)) {
+        fmt::print(stderr, "--mode, --max-players, and --seed cannot be used with --broker\n");
+        return 1;
+    }
+    if (seed_set && run_mode == RunMode::edit_workspace) {
+        fmt::print(stderr, "--seed requires --mode live or --mode preview\n");
+        return 1;
+    }
+    if (max_players_set && (!config_path.empty() || max_players > run_mode_session_limit(run_mode))) {
+        fmt::print(stderr, "--max-players requires standalone mode and must not exceed mode session limit ({})\n",
+            run_mode_session_limit(run_mode));
+        return 1;
+    }
     if (broker_mode && !port_set) { port = 5120; }
     if (bypass_authentication && (broker_mode || !config_path.empty())) {
         fmt::print(stderr, "--bypass-authentication requires a standalone module without --config or --broker\n");
@@ -264,6 +323,7 @@ int main(int argc, char** argv)
         return 1;
     }
     World world;
+    SimWorld sim_world;
     WorkspaceStore workspace;
     Transport transport;
     BrowserCatalog catalog;
@@ -271,6 +331,7 @@ int main(int argc, char** argv)
     WorkspaceAuthoring authoring;
     Broker group;
     BrokerTransport group_transport;
+    const bool simulation_mode = !broker_mode && run_mode != RunMode::edit_workspace;
     int result = 1;
     try {
         if (!ready_path.empty() && std::filesystem::exists(ready_path)) {
@@ -301,7 +362,8 @@ int main(int argc, char** argv)
                 port, group.players.size(), group.instances.size());
         } else {
             if (!std::filesystem::exists(module_path)) { throw std::runtime_error("Module path does not exist"); }
-            if (std::filesystem::is_directory(module_path) && !workspace.open_if_present_for_recovery(module_path, diagnostic)) {
+            if (!simulation_mode && std::filesystem::is_directory(module_path)
+                && !workspace.open_if_present_for_recovery(module_path, diagnostic)) {
                 throw std::runtime_error("Workspace recovery failed: " + diagnostic);
             }
             if (!stdlib_set) { options.stdlib_path = packaged_stdlib(argument_path(argv[0])); }
@@ -320,17 +382,18 @@ int main(int argc, char** argv)
             std::vector<AccessToken> credentials;
             BrokerLink broker;
             if (config_path.empty()) {
-                if (!initialize_host_world(world, 8)) { throw std::runtime_error("Cannot initialize module host"); }
+                const uint32_t standalone_capacity = max_players_set ? max_players : run_mode_session_limit(run_mode);
+                if (!initialize_host_world(world, standalone_capacity)) { throw std::runtime_error("Cannot initialize module host"); }
                 if (!bypass_authentication && (!detail::fill_random_bytes(token) || token == AccessToken{})) {
                     throw std::runtime_error("Cannot generate local client credential");
                 }
-            } else if (!provision(config, world, credentials, broker)) {
-                throw std::runtime_error("Invalid read-only host config; version 3 requires tokens or a broker/session capacity, not actor grants");
+            } else if (!provision(config, run_mode, world, credentials, broker)) {
+                throw std::runtime_error("Invalid read-only host config; version 3 requires tokens or a broker/session capacity within mode limits");
             }
             if (!build_browser_catalog(catalog, world.incarnation, diagnostic)) { throw std::runtime_error(diagnostic); }
             catalog_views.authority.world = world.incarnation;
             catalog_views.authority.service_generation = world.service_generation;
-            catalog_views.authority.sequence = workspace.ready() ? static_cast<uint64_t>(workspace.commit_sequence()) : 0;
+            catalog_views.authority.sequence = (!simulation_mode && workspace.ready()) ? static_cast<uint64_t>(workspace.commit_sequence()) : 0;
             catalog_views.generation = catalog.generation;
             if (!register_view_module(catalog_views.authority, module->handle(), diagnostic)) { throw std::runtime_error(diagnostic); }
             std::vector<nw::smalls::PropsetViewDefinition> information;
@@ -344,7 +407,7 @@ int main(int argc, char** argv)
                 || !nw::kernel::runtime().profile_text_assignments(text_assignments, diagnostic)
                 || !nw::kernel::runtime().profile_tile_assignments(tile_assignments, diagnostic)
                 || !register_view_information(catalog_views.authority, 1, information, diagnostic, records, assignments, text_assignments, tile_assignments)) { throw std::runtime_error(diagnostic); }
-            if (workspace.ready() && workspace.fenced()
+            if (!simulation_mode && workspace.ready() && workspace.fenced()
                 && !recover_workspace_operations(workspace, module_path, catalog_views, catalog, diagnostic)) {
                 throw std::runtime_error("Workspace recovery failed: " + diagnostic);
             }
@@ -361,7 +424,7 @@ int main(int argc, char** argv)
                 if (!register_catalog_module(catalog_views, catalog, module_document, diagnostic)) { throw std::runtime_error(diagnostic); }
             }
             if (!register_view_rule_catalogues(catalog_views.authority, 1, diagnostic)) { throw std::runtime_error(diagnostic); }
-            if (workspace.ready() && !initialize_workspace_authoring(workspace, module_path, catalog_views, catalog, transport, authoring, diagnostic)) {
+            if (!simulation_mode && workspace.ready() && !initialize_workspace_authoring(workspace, module_path, catalog_views, catalog, transport, authoring, diagnostic)) {
                 throw std::runtime_error("Workspace authoring initialization failed: " + diagnostic);
             }
             bool opened = false;
@@ -377,16 +440,28 @@ int main(int argc, char** argv)
                 if (opened) { break; }
             }
             if (!opened) { throw std::runtime_error(diagnostic); }
+            if (!configure_transport_run_mode(transport, run_mode, diagnostic)) { throw std::runtime_error(diagnostic); }
             if (!attach_catalog_views(transport, catalog_views, catalog, diagnostic)) { throw std::runtime_error(diagnostic); }
-            if (workspace.ready()) {
-                const auto schema = detail::workspace_digest("rollnw.workspace/1;operations=0");
-                if (!attach_workspace_transport(transport, workspace, schema, diagnostic)) { throw std::runtime_error(diagnostic); }
+            if (simulation_mode) {
+                if (!seed_set && RAND_bytes(reinterpret_cast<unsigned char*>(&sim_seed), sizeof(sim_seed)) != 1) {
+                    throw std::runtime_error("Cannot generate simulation seed");
+                }
+                if (!initialize_sim_world(sim_world, world, run_mode, sim_seed, monotonic_wall_ns())) {
+                    throw std::runtime_error("Cannot initialize server simulation world");
+                }
+                fmt::print("Simulation host ({}); seed {}; {} Hz; up to {} clients\n",
+                    run_mode_name(run_mode), sim_world.seed, sim_world.clock.ticks_per_second, transport.connection_capacity);
+            } else {
+                if (workspace.ready()) {
+                    const auto schema = detail::workspace_digest("rollnw.workspace/1;operations=0");
+                    if (!attach_workspace_transport(transport, workspace, schema, diagnostic)) { throw std::runtime_error(diagnostic); }
+                }
+                transport.toolset_text_authoring = config_path.empty() && std::filesystem::is_directory(module_path);
+                if (transport.toolset_text_authoring && authoring.ready()
+                    && !attach_workspace_authoring(transport, authoring, diagnostic)) { throw std::runtime_error(diagnostic); }
+                fmt::print("Browsing host; {} catalog resources; {} shared rule catalogues; up to {} clients\n",
+                    catalog.resources.size(), catalog_views.authority.rule_catalogues.catalogues().size(), transport.connection_capacity);
             }
-            transport.toolset_text_authoring = config_path.empty() && std::filesystem::is_directory(module_path);
-            if (transport.toolset_text_authoring && authoring.ready()
-                && !attach_workspace_authoring(transport, authoring, diagnostic)) { throw std::runtime_error(diagnostic); }
-            fmt::print("Browsing host; {} catalog resources; {} shared rule catalogues; up to {} clients\n",
-                catalog.resources.size(), catalog_views.authority.rule_catalogues.catalogues().size(), transport.connection_capacity);
             if (config_path.empty()) {
                 if (bypass_authentication) {
                     fmt::print("Local client authentication bypass enabled\n");
@@ -425,31 +500,47 @@ int main(int argc, char** argv)
         uint64_t last_activity_ms = 0;
         while (!stopping) {
             uint32_t received = 0;
+            uint32_t ticks_ran = 0;
             if (broker_mode) {
                 if (!pump_broker_transport(group_transport, received)) { throw std::runtime_error("Broker receive failed"); }
             } else {
                 TransportStats stats;
                 if (!pump_transport(transport, stats)) { throw std::runtime_error("Network or broker link failed"); }
                 received = stats.received;
-                if (transport.toolset_text_authoring && !transport.workspace
-                    && std::ranges::any_of(transport.connections, [](const auto& peer) { return !peer.closed && peer.workspace_discover_pending; })) {
-                    // Explicit field editing, never ordinary browsing, creates
-                    // the journal. No pump/native operation interleaves attachment.
-                    const auto schema = detail::workspace_digest("rollnw.workspace/1;operations=0");
-                    if (!workspace.create(module_path, diagnostic)
-                        || !attach_workspace_transport(transport, workspace, schema, diagnostic)
-                        || !initialize_workspace_authoring(workspace, module_path, catalog_views, catalog, transport, authoring, diagnostic)
-                        || !attach_workspace_authoring(transport, authoring, diagnostic)) {
-                        throw std::runtime_error("Cannot start workspace editing: " + diagnostic);
+                if (simulation_mode) {
+                    SimTickPlan plan;
+                    if (!advance_sim_clock(sim_world.clock, monotonic_wall_ns(), plan)) {
+                        throw std::runtime_error("Simulation clock advance failed");
                     }
-                }
-                if (authoring.fenced()) {
-                    throw std::runtime_error("Workspace authoring requires recovery: " + diagnostic);
-                }
-                if (authoring.ready()) {
-                    WorkspaceCheckpointStatus checkpoint_status;
-                    if (!maintain_workspace_checkpoints(authoring, detail::network_time_ms(), checkpoint_status, diagnostic)) {
-                        throw std::runtime_error("Workspace checkpoint failed: " + diagnostic);
+                    ticks_ran = plan.tick_count;
+                    if (plan.tick_count > 0) {
+                        SimExecutionScope scope{sim_world};
+                        for (uint32_t step = 0; step < plan.tick_count; ++step) {
+                            nw::kernel::events().advance(1);
+                            nw::kernel::events().process();
+                        }
+                    }
+                } else {
+                    if (transport.toolset_text_authoring && !transport.workspace
+                        && std::ranges::any_of(transport.connections, [](const auto& peer) { return !peer.closed && peer.workspace_discover_pending; })) {
+                        // Explicit field editing, never ordinary browsing, creates
+                        // the journal. No pump/native operation interleaves attachment.
+                        const auto schema = detail::workspace_digest("rollnw.workspace/1;operations=0");
+                        if (!workspace.create(module_path, diagnostic)
+                            || !attach_workspace_transport(transport, workspace, schema, diagnostic)
+                            || !initialize_workspace_authoring(workspace, module_path, catalog_views, catalog, transport, authoring, diagnostic)
+                            || !attach_workspace_authoring(transport, authoring, diagnostic)) {
+                            throw std::runtime_error("Cannot start workspace editing: " + diagnostic);
+                        }
+                    }
+                    if (authoring.fenced()) {
+                        throw std::runtime_error("Workspace authoring requires recovery: " + diagnostic);
+                    }
+                    if (authoring.ready()) {
+                        WorkspaceCheckpointStatus checkpoint_status;
+                        if (!maintain_workspace_checkpoints(authoring, detail::network_time_ms(), checkpoint_status, diagnostic)) {
+                            throw std::runtime_error("Workspace checkpoint failed: " + diagnostic);
+                        }
                     }
                 }
                 if (transport.broker_ready && !announced_admission) {
@@ -458,12 +549,21 @@ int main(int argc, char** argv)
                     announced_admission = true;
                 }
             }
-            if (received > 0) {
+            if (received > 0 || ticks_ran > 0) {
                 last_activity_ms = detail::network_time_ms();
-            } else if (detail::network_time_ms() - last_activity_ms < 20) {
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (simulation_mode) {
+                if (received == 0 && ticks_ran == 0) {
+                    const uint64_t wait_ns = ns_until_next_sim_tick(sim_world.clock);
+                    const uint64_t capped_ns = wait_ns == 0 ? 2000000ULL : std::min<uint64_t>(wait_ns, 2000000ULL);
+                    std::this_thread::sleep_for(std::chrono::nanoseconds(capped_ns));
+                }
+            } else if (received == 0) {
+                if (detail::network_time_ms() - last_activity_ms < 20) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
             }
         }
         result = 0;

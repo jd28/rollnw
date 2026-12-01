@@ -78,4 +78,29 @@ const char* status_name(Status status) noexcept
     return "invalid_status";
 }
 
+const char* run_mode_name(RunMode mode) noexcept
+{
+    switch (mode) {
+    case RunMode::edit_workspace:
+        return "edit";
+    case RunMode::live_game:
+        return "live";
+    case RunMode::preview_game:
+        return "preview";
+    }
+    return "invalid_mode";
+}
+
+uint32_t run_mode_session_limit(RunMode mode) noexcept
+{
+    switch (mode) {
+    case RunMode::edit_workspace:
+    case RunMode::preview_game:
+        return edit_session_limit;
+    case RunMode::live_game:
+        return live_session_limit;
+    }
+    return 0;
+}
+
 } // namespace nw::server

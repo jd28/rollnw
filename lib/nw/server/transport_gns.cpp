@@ -1883,15 +1883,41 @@ bool open_brokered_transport(Transport& transport, World& world,
     return open(transport, world, {}, broker, {}, {}, port, diagnostic, haks, tlk, false);
 }
 
+bool configure_transport_run_mode(Transport& transport, RunMode mode, std::string& diagnostic)
+{
+    diagnostic.clear();
+    const uint32_t mode_limit = run_mode_session_limit(mode);
+    if (active_transport != &transport || !transport.sockets || !transport.connections.empty()
+        || mode_limit == 0 || transport.connection_capacity > mode_limit) {
+        diagnostic = "Transport run mode requires an empty active host within mode session capacity";
+        return false;
+    }
+    if (mode != RunMode::edit_workspace
+        && (transport.workspace || transport.authoring || transport.toolset_text_authoring)) {
+        diagnostic = "Live and preview run modes cannot attach workspace authoring state";
+        return false;
+    }
+    transport.run_mode = mode;
+    if (mode == RunMode::edit_workspace) {
+        transport.max_messages_per_pump = transport_edit_messages_per_pump;
+        transport.max_pump_ns = 0;
+    } else {
+        transport.max_messages_per_pump = transport_live_messages_per_pump;
+        transport.max_pump_ns = transport_live_pump_budget_ns;
+    }
+    return true;
+}
+
 bool attach_workspace_transport(Transport& transport, WorkspaceStore& store,
     std::string_view schema_digest, std::string& diagnostic)
 {
     diagnostic.clear();
     if (active_transport != &transport || !transport.sockets || !transport.browser || transport.workspace
+        || transport.run_mode != RunMode::edit_workspace
         || (!transport.connections.empty() && !transport.toolset_text_authoring)
         || std::ranges::any_of(transport.connections, [](const auto& peer) { return peer.workspace_stream != 0; })
-        || transport.connection_capacity > 8 || !store.ready() || store.fenced() || store.pending_sequence()) {
-        diagnostic = "Workspace transport requires a host without edit streams and recovered store";
+        || transport.connection_capacity > edit_session_limit || !store.ready() || store.fenced() || store.pending_sequence()) {
+        diagnostic = "Workspace transport requires an edit host without edit streams and recovered store";
         return false;
     }
     WorkspaceReady ready{{store.token(), transport.world->incarnation, 1, std::string{schema_digest}}, false, 0, store.commit_sequence(), store.files_sequence()};
@@ -1912,7 +1938,8 @@ bool attach_view_authority(Transport& transport, ViewAuthority& authority, std::
     if (active_transport != &transport || !transport.sockets || transport.view_authority || !transport.connections.empty()
         || authority.world != transport.world->incarnation || authority.service_generation != transport.world->service_generation
         || !validate_view_grant(authority, {}, diagnostic)
-        || (transport.workspace && authority.sequence != static_cast<uint64_t>(transport.workspace->commit_sequence()))) {
+        || (transport.run_mode == RunMode::edit_workspace && transport.workspace
+            && authority.sequence != static_cast<uint64_t>(transport.workspace->commit_sequence()))) {
         diagnostic = "View authority requires an empty, current host";
         return false;
     }
@@ -2174,10 +2201,11 @@ bool pump_transport(Transport& transport, TransportStats& stats)
 {
     stats = {};
     if (active_transport != &transport || !transport.sockets) { return false; }
+    const bool edit_workspace_attached = transport.run_mode == RunMode::edit_workspace && transport.workspace != nullptr;
     if ((transport.authoring && transport.authoring->fenced())
         || transport.world->service_generation != kernel::services().generation()
-        || (transport.view_authority && (transport.view_authority->world != transport.world->incarnation || transport.view_authority->service_generation != transport.world->service_generation || (transport.workspace && transport.view_authority->sequence != static_cast<uint64_t>(transport.workspace->commit_sequence()))))
-        || (transport.workspace && (!transport.workspace->ready() || transport.workspace->token() != transport.workspace_context.store_token || transport.world->incarnation != transport.workspace_context.world))) {
+        || (transport.view_authority && (transport.view_authority->world != transport.world->incarnation || transport.view_authority->service_generation != transport.world->service_generation || (edit_workspace_attached && transport.view_authority->sequence != static_cast<uint64_t>(transport.workspace->commit_sequence()))))
+        || (edit_workspace_attached && (!transport.workspace->ready() || transport.workspace->token() != transport.workspace_context.store_token || transport.world->incarnation != transport.workspace_context.world))) {
         for (auto& connection : transport.connections) {
             disconnect(transport, connection, "Workspace or services replaced; reconnect required");
         }
@@ -2247,142 +2275,159 @@ bool pump_transport(Transport& transport, TransportStats& stats)
     remove_closed_connections(transport, stats);
     finish_browser_publication(transport);
     if (transport.broker_failed) { return false; }
-    detail::ReceivedMessages messages;
-    const int count = transport.sockets->ReceiveMessagesOnPollGroup(transport.poll_group, messages.rows.data(), static_cast<int>(messages.rows.size()));
-    if (count < 0) { return false; }
-    for (int i = 0; i < count; ++i) {
-        auto*& received = messages.rows[static_cast<size_t>(i)];
-        const auto handle = received->m_conn;
-        std::array<Status, 1> result{Status::invalid_input};
-        const bool from_broker = handle == transport.broker_connection;
-        std::array<BrowserMessage, 1> browser_requests;
-        bool browser_request = false;
-        bool workspace_request = false;
-        bool view_request = false;
-        bool interest_request = false;
-        bool intent_request = false;
-        bool capture_request = false;
-        WorkspaceCaptureQuery capture;
-        WorkspaceIntent intent;
-        std::array<ViewInterestMessage, 1> interest_requests;
-        std::array<ViewTransferMessage, 1> view_requests;
-        std::array<WorkspaceClientMessage, 1> workspace_requests;
-        std::array<ClientMessage, 1> decoded;
-        std::array<BrokerReply, 1> replies;
-        if (received->m_cbSize > 0 && received->m_cbSize <= static_cast<int>(max_message_bytes)) {
-            const std::array input{std::string_view{static_cast<const char*>(received->m_pData), static_cast<size_t>(received->m_cbSize)}};
+    const auto pump_start = std::chrono::steady_clock::now();
+    const uint32_t drain_limit = transport.max_messages_per_pump ? transport.max_messages_per_pump : transport_edit_messages_per_pump;
+    uint32_t drained = 0;
+    while (drained < drain_limit && !transport.broker_failed) {
+        detail::ReceivedMessages messages;
+        const int batch_cap = static_cast<int>(std::min<size_t>(messages.rows.size(), drain_limit - drained));
+        const int count = transport.sockets->ReceiveMessagesOnPollGroup(transport.poll_group, messages.rows.data(), batch_cap);
+        if (count < 0) { return false; }
+        if (count == 0) { break; }
+        drained += static_cast<uint32_t>(count);
+        for (int i = 0; i < count; ++i) {
+            auto*& received = messages.rows[static_cast<size_t>(i)];
+            const auto handle = received->m_conn;
+            std::array<Status, 1> result{Status::invalid_input};
+            const bool from_broker = handle == transport.broker_connection;
+            std::array<BrowserMessage, 1> browser_requests;
+            bool browser_request = false;
+            bool workspace_request = false;
+            bool view_request = false;
+            bool interest_request = false;
+            bool intent_request = false;
+            bool capture_request = false;
+            WorkspaceCaptureQuery capture;
+            WorkspaceIntent intent;
+            std::array<ViewInterestMessage, 1> interest_requests;
+            std::array<ViewTransferMessage, 1> view_requests;
+            std::array<WorkspaceClientMessage, 1> workspace_requests;
+            std::array<ClientMessage, 1> decoded;
+            std::array<BrokerReply, 1> replies;
+            if (received->m_cbSize > 0 && received->m_cbSize <= static_cast<int>(max_message_bytes)) {
+                const std::array input{std::string_view{static_cast<const char*>(received->m_pData), static_cast<size_t>(received->m_cbSize)}};
+                if (from_broker) {
+                    decode_broker_replies(input, replies, result);
+                } else if (input[0].starts_with("RNWQ")) {
+                    capture_request = true;
+                    std::string error;
+                    if (decode_workspace_capture_queries(input, {&capture, 1}, error)) {
+                        result[0] = Status::ok;
+                    } else {
+                        VLOG_F(1, "[server/transport] invalid workspace capture query: {}", error);
+                    }
+                } else if (input[0].starts_with("RNWI")) {
+                    intent_request = true;
+                    std::string error;
+                    if (decode_workspace_intents(input, {&intent, 1}, error)) {
+                        result[0] = Status::ok;
+                    } else {
+                        VLOG_F(1, "[server/transport] invalid workspace intent: {}", error);
+                    }
+                } else if (input[0].starts_with("RNVI")) {
+                    interest_request = true;
+                    std::string error;
+                    if (decode_view_interests(input, interest_requests, error)) {
+                        result[0] = Status::ok;
+                    } else {
+                        VLOG_F(1, "[server/transport] invalid view interest: {}", error);
+                    }
+                } else if (input[0].starts_with("RNWT")) {
+                    view_request = true;
+                    std::string error;
+                    if (decode_view_transfers(input, view_requests, error)) {
+                        result[0] = Status::ok;
+                    } else {
+                        VLOG_F(1, "[server/transport] invalid view transfer: {}", error);
+                    }
+                } else {
+                    browser_request = decode_browser_messages(input, browser_requests);
+                    if (browser_request) {
+                        result[0] = Status::ok;
+                    } else if (decode_workspace_client_messages(input, workspace_requests)) {
+                        workspace_request = true;
+                        result[0] = Status::ok;
+                    } else {
+                        decode_client_messages(input, decoded, result);
+                    }
+                }
+            }
+            bool deferred_native = false;
+            if (!from_broker && result[0] == Status::ok
+                && (interest_request || view_request || (browser_request && native_browser_message(browser_requests[0].kind)))) {
+                const auto peer_index = transport.connection_indices.find(handle);
+                if (peer_index != transport.connection_indices.end()) {
+                    auto& peer = transport.connections[peer_index->second];
+                    if (!peer.closed && peer.session_index != UINT32_MAX && peer.dependencies_ready
+                        && (!peer.native_controls.empty() || !native_control_capacity(transport, peer))) {
+                        deferred_native = true;
+                        const std::string_view wire{static_cast<const char*>(received->m_pData), static_cast<size_t>(received->m_cbSize)};
+                        if (!defer_native_control(transport, peer, wire)) { ++stats.rejected; }
+                    }
+                }
+            }
+            received->Release();
+            received = nullptr;
+            ++stats.received;
             if (from_broker) {
-                decode_broker_replies(input, replies, result);
-            } else if (input[0].starts_with("RNWQ")) {
-                capture_request = true;
-                std::string error;
-                if (decode_workspace_capture_queries(input, {&capture, 1}, error)) {
-                    result[0] = Status::ok;
+                if (result[0] == Status::ok) {
+                    accept_redemptions(transport, replies);
                 } else {
-                    VLOG_F(1, "[server/transport] invalid workspace capture query: {}", error);
+                    transport.broker_failed = true;
                 }
-            } else if (input[0].starts_with("RNWI")) {
-                intent_request = true;
-                std::string error;
-                if (decode_workspace_intents(input, {&intent, 1}, error)) {
-                    result[0] = Status::ok;
-                } else {
-                    VLOG_F(1, "[server/transport] invalid workspace intent: {}", error);
-                }
-            } else if (input[0].starts_with("RNVI")) {
-                interest_request = true;
-                std::string error;
-                if (decode_view_interests(input, interest_requests, error)) {
-                    result[0] = Status::ok;
-                } else {
-                    VLOG_F(1, "[server/transport] invalid view interest: {}", error);
-                }
-            } else if (input[0].starts_with("RNWT")) {
-                view_request = true;
-                std::string error;
-                if (decode_view_transfers(input, view_requests, error)) {
-                    result[0] = Status::ok;
-                } else {
-                    VLOG_F(1, "[server/transport] invalid view transfer: {}", error);
-                }
-            } else {
-                browser_request = decode_browser_messages(input, browser_requests);
-                if (browser_request) {
-                    result[0] = Status::ok;
-                } else if (decode_workspace_client_messages(input, workspace_requests)) {
-                    workspace_request = true;
-                    result[0] = Status::ok;
-                } else {
-                    decode_client_messages(input, decoded, result);
-                }
-            }
-        }
-        bool deferred_native = false;
-        if (!from_broker && result[0] == Status::ok
-            && (interest_request || view_request || (browser_request && native_browser_message(browser_requests[0].kind)))) {
-            const auto peer_index = transport.connection_indices.find(handle);
-            if (peer_index != transport.connection_indices.end()) {
-                auto& peer = transport.connections[peer_index->second];
-                if (!peer.closed && peer.session_index != UINT32_MAX && peer.dependencies_ready
-                    && (!peer.native_controls.empty() || !native_control_capacity(transport, peer))) {
-                    deferred_native = true;
-                    const std::string_view wire{static_cast<const char*>(received->m_pData), static_cast<size_t>(received->m_cbSize)};
-                    if (!defer_native_control(transport, peer, wire)) { ++stats.rejected; }
-                }
-            }
-        }
-        received->Release();
-        received = nullptr;
-        ++stats.received;
-        if (from_broker) {
-            if (result[0] == Status::ok) {
-                accept_redemptions(transport, replies);
-            } else {
-                transport.broker_failed = true;
-            }
-            continue;
-        }
-        if (transport.broker_failed || deferred_native) { continue; }
-        const auto found = transport.connection_indices.find(handle);
-        if (found == transport.connection_indices.end()) { continue; }
-        auto& connection = transport.connections[found->second];
-        if (connection.closed) { continue; }
-        if (!browser_request && !view_request && !interest_request && !detail::connection_has_capacity(*transport.sockets, connection.handle)) {
-            disconnect(transport, connection, "Slow consumer; reconnect and inspect state");
-            ++stats.rejected;
-        } else if (interest_request) {
-            if (result[0] != Status::ok || connection.session_index == UINT32_MAX || !connection.dependencies_ready) {
-                disconnect(transport, connection, "Invalid or unadmitted view interest");
-                ++stats.rejected;
-            } else {
-                process_interest(transport, found->second, interest_requests[0]);
-            }
-        } else if (view_request) {
-            if (result[0] != Status::ok || connection.session_index == UINT32_MAX || !connection.dependencies_ready) {
-                disconnect(transport, connection, "Invalid or unadmitted view request");
-                ++stats.rejected;
                 continue;
             }
-            process_view_request(transport, connection, view_requests[0], stats);
-        } else if (result[0] != Status::ok) {
-            send_status(transport, connection, result[0]);
-            ++stats.rejected;
-        } else if (capture_request) {
-            process_capture(transport, connection, capture, stats);
-        } else if (intent_request) {
-            process_intent(transport, connection, intent, stats);
-        } else if (workspace_request) {
-            process_workspace(transport, connection, workspace_requests[0], stats);
-        } else if (browser_request) {
-            if (process_catalog_view(transport, found->second, browser_requests[0])) { continue; }
-            if (!transport.browser || !connection.dependencies_ready || connection.session_index == UINT32_MAX) {
-                send_status(transport, connection, Status::invalid_input);
+            if (transport.broker_failed || deferred_native) { continue; }
+            const auto found = transport.connection_indices.find(handle);
+            if (found == transport.connection_indices.end()) { continue; }
+            auto& connection = transport.connections[found->second];
+            if (connection.closed) { continue; }
+            if (!browser_request && !view_request && !interest_request && !detail::connection_has_capacity(*transport.sockets, connection.handle)) {
+                disconnect(transport, connection, "Slow consumer; reconnect and inspect state");
                 ++stats.rejected;
+            } else if (interest_request) {
+                if (result[0] != Status::ok || connection.session_index == UINT32_MAX || !connection.dependencies_ready) {
+                    disconnect(transport, connection, "Invalid or unadmitted view interest");
+                    ++stats.rejected;
+                } else {
+                    process_interest(transport, found->second, interest_requests[0]);
+                }
+            } else if (view_request) {
+                if (result[0] != Status::ok || connection.session_index == UINT32_MAX || !connection.dependencies_ready) {
+                    disconnect(transport, connection, "Invalid or unadmitted view request");
+                    ++stats.rejected;
+                    continue;
+                }
+                process_view_request(transport, connection, view_requests[0], stats);
+            } else if (result[0] != Status::ok) {
+                send_status(transport, connection, result[0]);
+                ++stats.rejected;
+            } else if (capture_request) {
+                process_capture(transport, connection, capture, stats);
+            } else if (intent_request) {
+                process_intent(transport, connection, intent, stats);
+            } else if (workspace_request) {
+                process_workspace(transport, connection, workspace_requests[0], stats);
+            } else if (browser_request) {
+                if (process_catalog_view(transport, found->second, browser_requests[0])) { continue; }
+                if (!transport.browser || !connection.dependencies_ready || connection.session_index == UINT32_MAX) {
+                    send_status(transport, connection, Status::invalid_input);
+                    ++stats.rejected;
+                } else {
+                    process_browser_request(transport, connection, browser_requests[0], stats);
+                }
             } else {
-                process_browser_request(transport, connection, browser_requests[0], stats);
+                process(transport, connection, decoded[0], stats);
             }
-        } else {
-            process(transport, connection, decoded[0], stats);
+        }
+        if (count < batch_cap) { break; }
+        if (transport.max_pump_ns != 0) {
+            const auto elapsed_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - pump_start)
+                                        .count();
+            if (elapsed_ns >= 0 && static_cast<uint64_t>(elapsed_ns) >= transport.max_pump_ns) {
+                break;
+            }
         }
     }
     if (transport.broker_failed) {

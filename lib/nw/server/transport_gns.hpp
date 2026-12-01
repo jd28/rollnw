@@ -20,6 +20,9 @@ namespace nw::server {
 constexpr size_t transport_native_controls_limit = 128;
 constexpr size_t transport_native_control_bytes_limit = 256 * 1024;
 constexpr size_t transport_view_send_slots = view_transfer_concurrent_limit; // Slot 0 = view_send; slots 1..7 = extra_view_sends for streaming peers.
+constexpr uint32_t transport_edit_messages_per_pump = 64;
+constexpr uint32_t transport_live_messages_per_pump = 2048;
+constexpr uint64_t transport_live_pump_budget_ns = 1000000ULL;
 
 // Rare queue-pressure staging only: validated owned wire, decoded again on
 // drain. This avoids retaining the large selection union in every queued row.
@@ -179,8 +182,11 @@ struct Transport {
     CatalogViews* catalog_views = nullptr;   // optional catalog native owner
     WorkspaceStore* workspace = nullptr;     // recovered store owner outlives transport
     WorkspaceAuthoring* authoring = nullptr; // optional typed owner, explicit attachment
-    bool toolset_text_authoring = false;     // Explicit local-owner host policy, never a client flag.
-    WorkspaceContext workspace_context;      // grant is supplied by each admitted connection
+    RunMode run_mode = RunMode::edit_workspace;
+    uint32_t max_messages_per_pump = transport_edit_messages_per_pump;
+    uint64_t max_pump_ns = 0;            // 0 = unbounded single-batch drain (edit mode)
+    bool toolset_text_authoring = false; // Explicit local-owner host policy, never a client flag.
+    WorkspaceContext workspace_context;  // grant is supplied by each admitted connection
     ISteamNetworkingSockets* sockets = nullptr;
     HSteamListenSocket listener = k_HSteamListenSocket_Invalid;
     HSteamNetPollGroup poll_group = k_HSteamNetPollGroup_Invalid;
@@ -253,6 +259,11 @@ bool open_browser_transport(Transport& transport, World& world,
     const AccessToken& owner_token, const BrowserCatalog& catalog,
     uint16_t port, std::string& diagnostic, const std::vector<std::string>& haks, std::string_view tlk,
     bool bypass_authentication = false);
+
+// Cold singleton configuration before peers connect. Enforces per-mode session
+// capacity limits (<=8 for edit/preview, <=256 for live) and rejects live/preview
+// mode when a WorkspaceStore or WorkspaceAuthoring owner is already attached.
+bool configure_transport_run_mode(Transport& transport, RunMode mode, std::string& diagnostic);
 
 // Cold singleton attachment before any connections. Enables explicit stream
 // discovery/reconciliation on a recovered browsing host, never property writes.

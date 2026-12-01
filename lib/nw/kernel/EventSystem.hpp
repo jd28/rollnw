@@ -34,6 +34,7 @@ struct EventHandle {
     EventType type;
     ObjectHandle object;
     TypedHandle data_handle;
+    uint64_t user_value = 0;
     void* data = nullptr;
     EventCallback callback = nullptr;
     EventDataDeleter data_deleter = nullptr;
@@ -75,6 +76,8 @@ struct EventSystem : public Service {
         EventDataDeleter data_deleter = nullptr, int64_t priority = 0);
     void add_custom(ObjectHandle object, EventCallback callback, uint64_t delay_ticks = 0, void* data = nullptr,
         EventDataDeleter data_deleter = nullptr, int64_t priority = 0);
+    void add_custom_value(ObjectHandle object, EventCallback callback, uint64_t delay_ticks,
+        uint64_t user_value, int64_t priority = 0);
 
     uint64_t current_tick() const noexcept;
     void set_current_tick(uint64_t tick) noexcept;
