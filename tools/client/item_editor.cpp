@@ -253,14 +253,6 @@ bool selection_matches(const UiListSelection& selection,
 
 } // namespace
 
-std::string_view item_editor_palette_asset(int32_t palette) noexcept
-{
-    if (palette == 0) { return "mvpal_cloth.png"; }
-    if (palette == 1) { return "mvpal_leather.png"; }
-    if (palette == 2) { return "mvpal_armor01.png"; }
-    return {};
-}
-
 bool ItemEditor::ensure_lists(VirtualListHost& host)
 {
     if (host_generation_ == host.generation()) {

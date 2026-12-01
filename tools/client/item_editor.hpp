@@ -119,8 +119,14 @@ inline constexpr int32_t item_editor_palette_columns = 16;
 inline constexpr int32_t item_editor_palette_rows = 11;
 inline constexpr int32_t item_editor_palette_cell_count = item_editor_palette_columns * item_editor_palette_rows;
 
-[[nodiscard]] std::string_view item_editor_palette_asset(
-    int32_t palette) noexcept;
+[[nodiscard]] inline constexpr std::string_view item_editor_palette_asset(
+    int32_t palette) noexcept
+{
+    if (palette == 0) { return "mvpal_cloth.png"; }
+    if (palette == 1) { return "mvpal_leather.png"; }
+    if (palette == 2) { return "mvpal_armor01.png"; }
+    return {};
+}
 
 struct ItemEditorPropertyValueEdit {
     int32_t index = -1;

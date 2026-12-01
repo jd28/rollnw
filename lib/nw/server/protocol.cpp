@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 
 namespace nw::server {
 namespace {
@@ -101,5 +102,17 @@ bool encode_access_tokens(std::span<const AccessToken> input, std::span<std::str
     }
     return true;
 }
+
+namespace detail {
+
+uint64_t network_time_ms()
+{
+    static const auto origin = std::chrono::steady_clock::now();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - origin)
+            .count());
+}
+
+} // namespace detail
 
 } // namespace nw::server

@@ -5,7 +5,6 @@
 #include "workspace_files.hpp"
 
 #include <nlohmann/json.hpp>
-#include <openssl/crypto.h>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -930,7 +929,15 @@ bool WorkspaceStore::resume_stream(int64_t stream, std::string_view secret, std:
         Statement query{impl_->db, "SELECT secret_hash,principal,expires FROM streams WHERE id=?"};
         query.bind(1, stream);
         const auto hash = workspace_digest(secret);
-        require_with_context(query.step() && query.bytes(0, 64).size() == hash.size() && CRYPTO_memcmp(query.bytes(0, 64).data(), hash.data(), hash.size()) == 0 && query.bytes(1, 128) == principal
+        const auto constant_time_equal = [](std::string_view a, std::string_view b) noexcept {
+            if (a.size() != b.size()) { return false; }
+            volatile uint8_t diff = 0;
+            for (size_t i = 0; i < a.size(); ++i) {
+                diff = static_cast<uint8_t>(diff | static_cast<uint8_t>(static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i])));
+            }
+            return diff == 0;
+        };
+        require_with_context(query.step() && constant_time_equal(query.bytes(0, 64), hash) && query.bytes(1, 128) == principal
                 && query.number(2) >= now,
             "Stream resume rejected or expired");
         Statement update{impl_->db, "UPDATE streams SET expires=? WHERE id=?"};

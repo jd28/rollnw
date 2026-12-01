@@ -28,6 +28,5 @@ HSteamListenSocket open_loopback_listener(ISteamNetworkingSockets& sockets, uint
 bool connection_has_capacity(ISteamNetworkingSockets& sockets, HSteamNetConnection connection);
 bool send_network_messages(ISteamNetworkingSockets& sockets,
     std::span<const NetworkSend> input, std::span<bool> output);
-uint64_t network_time_ms();
 
 } // namespace nw::server::detail

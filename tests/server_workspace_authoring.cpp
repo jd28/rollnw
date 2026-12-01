@@ -1780,12 +1780,12 @@ TEST_F(WorkspaceAuthoringTest, TileCapturesCommitRetryUndoRedoAndCheckpointThrou
             << error;
         auto& field = request.assignments.tiles.fields[0];
         field.desired = field.expected == baseline ? baseline + 1 : baseline;
-        const auto previous = slot->area_changes.back().sequence;
+        const auto prev_sequence = slot->area_changes.back().sequence;
         ASSERT_TRUE(accept_workspace_intents(owner, {&admitted, 1}, {&request, 1}, {&result, 1}, error)) << error;
         ASSERT_EQ(result.outcome.status, WorkspaceOutcomeStatus::committed) << result.outcome.diagnostic;
         ASSERT_EQ(slot->area_changes.size(), std::min(static_cast<size_t>(next - 1), view_area_cuts_limit));
         const auto& cut = slot->area_changes.back();
-        EXPECT_EQ(cut.baseline, previous);
+        EXPECT_EQ(cut.baseline, prev_sequence);
         EXPECT_EQ(cut.sequence, static_cast<uint64_t>(store.commit_sequence()));
         ASSERT_EQ(cut.tiles.size(), 1u);
         EXPECT_EQ(cut.tiles[0].tile, kernel::objects().get<Area>(root)->tiles[0]);
@@ -4807,17 +4807,17 @@ TEST_F(WorkspaceAuthoringPeer, RemovalCompensationRequiresRenewedLiveToolsetArea
     request.assignments = captured.assignments;
     request.members = captured.removals;
     const auto scoped_outcome = [&] {
-        auto bytes = transmit(0, request);
-        for (size_t controls = 0; controls < view_interest_limit && bytes.starts_with("RNVI"); ++controls) {
-            const std::string_view wire = bytes;
+        auto reply_bytes = transmit(0, request);
+        for (size_t controls = 0; controls < view_interest_limit && reply_bytes.starts_with("RNVI"); ++controls) {
+            const std::string_view control_wire = reply_bytes;
             ViewInterestMessage control;
-            EXPECT_TRUE(decode_view_interests({&wire, 1}, {&control, 1}, error)) << error;
+            EXPECT_TRUE(decode_view_interests({&control_wire, 1}, {&control, 1}, error)) << error;
             EXPECT_EQ(control.op, ViewInterestOp::resync);
-            bytes = receive_wire(0);
+            reply_bytes = receive_wire(0);
         }
-        const std::string_view wire = bytes;
+        const std::string_view outcome_wire = reply_bytes;
         WorkspaceOutcomeReply reply;
-        EXPECT_TRUE(decode_workspace_outcomes({&wire, 1}, {&reply, 1})) << bytes;
+        EXPECT_TRUE(decode_workspace_outcomes({&outcome_wire, 1}, {&reply, 1})) << reply_bytes;
         EXPECT_EQ(reply.request.stream, request.stream);
         EXPECT_EQ(reply.request.sequence, request.sequence);
         return reply;
@@ -5841,8 +5841,8 @@ TEST_F(WorkspaceAuthoringPeer, ToolsetDependencyCaptureAndCompensationRequireLiv
 {
     transport.toolset_text_authoring = true;
     connect(0);
-    const auto stream = open_stream(0);
-    const auto peer_index = peer(stream.stream);
+    const auto opened_stream = open_stream(0);
+    const auto peer_index = peer(opened_stream.stream);
     const auto slot = uint32_t(std::ranges::find_if(views.authority.roots, [&](const auto& row) { return row.source.object == root; }) - views.authority.roots.begin());
     ASSERT_LT(slot, views.authority.roots.size());
     const auto live_scope = [&] {
@@ -5885,7 +5885,7 @@ TEST_F(WorkspaceAuthoringPeer, ToolsetDependencyCaptureAndCompensationRequireLiv
     ASSERT_EQ(baseline.assignments.dependencies.fields.size(), 1u);
     WorkspaceIntent input;
     input.store_token = store.token();
-    input.stream = stream.stream;
+    input.stream = opened_stream.stream;
     input.sequence = 1;
     input.assignments = baseline.assignments;
     input.assignments.localized[0].desired = "Scoped guarded edit";
@@ -5893,11 +5893,11 @@ TEST_F(WorkspaceAuthoringPeer, ToolsetDependencyCaptureAndCompensationRequireLiv
     EXPECT_EQ(capture().status, WorkspaceCaptureStatus::denied); // Invalidated cut cannot authorize.
     WorkspaceIntent undo;
     undo.store_token = store.token();
-    undo.stream = stream.stream;
+    undo.stream = opened_stream.stream;
     undo.sequence = 2;
     undo.kind = WorkspaceIntentKind::compensate;
     undo.assignments.propsets = {41, 5};
-    undo.compensation = {{stream.stream, 1}, 1, ObjectHistoryPhase::applied};
+    undo.compensation = {{opened_stream.stream, 1}, 1, ObjectHistoryPhase::applied};
     ASSERT_EQ(outcome(0, undo).outcome.status, WorkspaceOutcomeStatus::rejected);
     EXPECT_EQ(kernel::strings().get_authored(item->name, LanguageID::english), "Scoped guarded edit");
     live_scope();

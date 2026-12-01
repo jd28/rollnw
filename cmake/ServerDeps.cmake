@@ -127,12 +127,17 @@ ExternalProject_Add(rollnw-absl-build
 
 # 2. Static Protobuf + protoc built strictly against that isolated Abseil.
 set(server_deps_protobuf_source "${ROLLNW_SERVER_DEPS_SRC}/protobuf-${ROLLNW_PROTOBUF_VERSION}")
+set(server_deps_protobuf_archive "${PROJECT_BINARY_DIR}/rollnw-protobuf-build-prefix/src/protobuf-${ROLLNW_PROTOBUF_VERSION}.tar.gz")
 set(server_deps_protobuf_config "${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/protobuf/protobuf-config.cmake")
 ExternalProject_Add(rollnw-protobuf-build
     DEPENDS rollnw-absl-build
-    URL "${ROLLNW_PROTOBUF_URL}"
-    URL_HASH "SHA256=${ROLLNW_PROTOBUF_SHA256}"
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    DOWNLOAD_COMMAND ${CMAKE_COMMAND}
+        "-DURL=${ROLLNW_PROTOBUF_URL}"
+        "-DSHA256=${ROLLNW_PROTOBUF_SHA256}"
+        "-DARCHIVE=${server_deps_protobuf_archive}"
+        "-DSOURCE_DIR=${server_deps_protobuf_source}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/DownloadArchive.cmake"
+    UPDATE_COMMAND ""
     SOURCE_DIR "${server_deps_protobuf_source}"
     BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/protobuf-${ROLLNW_PROTOBUF_VERSION}"
     CMAKE_ARGS
@@ -214,10 +219,15 @@ else()
     set(openssl_install_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" install_dev)
 endif()
 
+set(server_deps_openssl_archive "${PROJECT_BINARY_DIR}/rollnw-openssl-build-prefix/src/openssl-${ROLLNW_OPENSSL_VERSION}.tar.gz")
 ExternalProject_Add(rollnw-openssl-build
-    URL "${ROLLNW_OPENSSL_URL}"
-    URL_HASH "SHA256=${ROLLNW_OPENSSL_SHA256}"
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    DOWNLOAD_COMMAND ${CMAKE_COMMAND}
+        "-DURL=${ROLLNW_OPENSSL_URL}"
+        "-DSHA256=${ROLLNW_OPENSSL_SHA256}"
+        "-DARCHIVE=${server_deps_openssl_archive}"
+        "-DSOURCE_DIR=${server_deps_openssl_source}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/DownloadArchive.cmake"
+    UPDATE_COMMAND ""
     SOURCE_DIR "${server_deps_openssl_source}"
     BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/openssl-${ROLLNW_OPENSSL_VERSION}"
     CONFIGURE_COMMAND ${openssl_configure_cmd}

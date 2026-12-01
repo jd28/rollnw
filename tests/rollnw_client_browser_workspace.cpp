@@ -33,7 +33,7 @@
 #include "workbench_information.hpp"
 #include "workbench_text.hpp"
 #include "workspace_view.hpp"
-#include <nw/server/network_gns.hpp>
+#include <nw/server/protocol.hpp>
 
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TilesetRegistry.hpp>

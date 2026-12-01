@@ -40,4 +40,8 @@ bool encode_statuses(std::span<const Status> input, std::span<std::string> outpu
 bool decode_access_tokens(std::span<const std::string_view> input, std::span<AccessToken> output);
 bool encode_access_tokens(std::span<const AccessToken> input, std::span<std::string> output);
 
+namespace detail {
+uint64_t network_time_ms();
+} // namespace detail
+
 } // namespace nw::server

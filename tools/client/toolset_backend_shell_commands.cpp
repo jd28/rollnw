@@ -1,3 +1,4 @@
+#include "browser_authoring.hpp"
 #include "toolset_backend_internal.hpp"
 
 namespace nw::toolset {

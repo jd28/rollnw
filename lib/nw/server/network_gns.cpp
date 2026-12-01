@@ -87,12 +87,4 @@ bool send_network_messages(ISteamNetworkingSockets& sockets,
     return true;
 }
 
-uint64_t network_time_ms()
-{
-    static const auto origin = std::chrono::steady_clock::now();
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - origin)
-            .count());
-}
-
 } // namespace nw::server::detail

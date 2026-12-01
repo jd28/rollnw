@@ -24,7 +24,7 @@
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
-#include <nw/server/network_gns.hpp>
+#include <nw/server/protocol.hpp>
 #include <nw/util/game_install.hpp>
 #include <nw/util/scope_exit.hpp>
 #include <utility>

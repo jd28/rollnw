@@ -23,6 +23,8 @@
 #endif
 
 #include <nw/kernel/Kernel.hpp>
+#include <nw/server/protocol.hpp>
+#include <nw/server/workspace_protocol.hpp>
 
 #include <cstdint>
 #include <filesystem>

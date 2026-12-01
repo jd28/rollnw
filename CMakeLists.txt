@@ -212,39 +212,6 @@ endif()
 if(ROLLNW_BUILD_SERVER)
   include(cmake/CompilerWarnings.cmake)
   include(cmake/ServerDeps.cmake)
-  target_sources(nw-server PRIVATE
-      lib/nw/server/workspace_store.cpp
-      lib/nw/server/workspace_files.cpp
-      lib/nw/server/workspace_protocol.cpp
-      lib/nw/server/workspace_targets.cpp
-      lib/nw/server/workspace_graphs.cpp
-      lib/nw/server/workspace_identities.cpp
-      lib/nw/server/workspace_operations.cpp
-      lib/nw/server/workspace_intents.cpp
-      lib/nw/server/workspace_history.cpp
-      lib/nw/server/workspace_checkpoints.cpp
-      lib/nw/server/workspace_memberships.cpp
-      lib/nw/server/workspace_insertions.cpp
-      lib/nw/server/workspace_duplicates.cpp
-      lib/nw/server/workspace_recovery.cpp
-      lib/nw/server/workspace_views.cpp
-      lib/nw/server/propset_replication.cpp
-      lib/nw/server/propset_assignments.cpp
-      lib/nw/server/text_assignments.cpp
-      lib/nw/server/tile_bindings.cpp
-      lib/nw/server/tile_assignments.cpp
-      lib/nw/server/object_assignments.cpp
-      lib/nw/server/object_history.cpp
-      lib/nw/server/propset_replica.cpp
-      lib/nw/server/rule_catalogues.cpp
-      lib/nw/server/rule_catalogue_cache.cpp
-      lib/nw/server/workspace_compression.cpp
-      lib/nw/server/view_transfer.cpp
-      lib/nw/server/view_membership_updates.cpp
-      lib/nw/server/view_subscriptions.cpp
-      lib/nw/server/catalog_views.cpp
-      lib/nw/server/catalog_blueprints.cpp)
-  target_link_libraries(nw-server PRIVATE OpenSSL::Crypto sqlite3 libzstd_static)
   include(cmake/GameNetworkingSockets.cmake)
   add_library(nw-server-gns STATIC
       lib/nw/server/workspace_authoring.cpp

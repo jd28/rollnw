@@ -53,9 +53,7 @@
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 #include <SDL3/SDL.h>
 
-#ifdef ROLLNW_WITH_SERVER
-#include <nw/server/network_gns.hpp>
-#endif
+#include <nw/server/protocol.hpp>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 

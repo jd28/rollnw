@@ -137,7 +137,10 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
     PropsetHeader* header(ObjectHandle object)
     {
         const auto ref = source(object);
-        return ref.storage == ValueStorage::propset ? reinterpret_cast<PropsetHeader*>(ref.data.propset_ptr) : nullptr;
+        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr) {
+            throw std::runtime_error("missing propset header");
+        }
+        return reinterpret_cast<PropsetHeader*>(ref.data.propset_ptr);
     }
     void clean()
     {
