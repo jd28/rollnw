@@ -150,8 +150,8 @@ ViewTransferStatus receive(ViewReceiveState& state, const ViewTransferMessage& m
     if (message.op == ViewTransferOp::cancel) { return fail(state, ViewTransferStatus::cancelled); }
     if (message.op == ViewTransferOp::begin) {
         if (!state.total) {
+            if (message.total > storage_limit(state.expected.kind)) { return fail(state, ViewTransferStatus::invalid); }
             state.bytes.reserve(message.total);
-            if (state.bytes.capacity() > storage_limit(state.expected.kind)) { return fail(state, ViewTransferStatus::invalid); }
             state.total = message.total;
             state.progress_ms = now;
         }
@@ -352,13 +352,14 @@ bool prepare_view_sends(std::span<const ViewSnapshot> input, std::span<ViewSendS
                 error = error_with_context("Empty view snapshot");
             }
             if (!ok) { return false; }
-            // The encoder grows its buffer geometrically. Do not retain excess
-            // capacity beyond the per-peer budget after staging has finished.
-            if (state.bytes.capacity() > storage_limit(state.begin.key.kind)) { state.bytes.shrink_to_fit(); }
-            if (state.bytes.capacity() > storage_limit(state.begin.key.kind)) {
+            if (state.bytes.size() > storage_limit(state.begin.key.kind)) {
                 error = error_with_context("View send allocation exceeds storage limit");
                 return false;
             }
+            // The encoder grows its buffer geometrically. Trim excess geometric growth
+            // after staging has finished without rejecting small std::string alignment
+            // rounding (e.g. libc++ / MSVC 16-byte capacity quanta).
+            if (state.bytes.capacity() > storage_limit(state.begin.key.kind)) { state.bytes.shrink_to_fit(); }
             if (state.bytes.size() > view_bytes_limit - bytes) {
                 error = error_with_context("View send batch exceeds storage limit");
                 return false;

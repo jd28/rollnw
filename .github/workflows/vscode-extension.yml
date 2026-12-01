@@ -225,21 +225,46 @@ jobs:
               print('No VSIX package found')
               sys.exit(1)
 
+          binaries = (
+              'smalls-lsp-linux-x64',
+              'smalls-lsp-win32-x64.exe',
+              'smalls-lsp-darwin-arm64',
+          )
+
+          def shared_identity(binary, doc):
+              # native_inputs records build-local compiled archive hashes and
+              # link graphs, which necessarily differ across OS/compiler builds.
+              tools = {}
+              for name, tool in doc['tools'].items():
+                  native = tool.get('native_inputs')
+                  if (
+                      not isinstance(native, dict)
+                      or native.get('schema') != 1
+                      or native.get('algorithm') != 'sha256'
+                      or not isinstance(native.get('artifacts'), list)
+                      or not native['artifacts']
+                  ):
+                      sys.exit(
+                          f'Bundled LSP metadata for {binary} has invalid native_inputs for {name}'
+                      )
+                  tools[name] = {k: v for k, v in tool.items() if k != 'native_inputs'}
+              return {**doc, 'tools': tools}
+
           with zipfile.ZipFile(matches[0]) as archive:
               entries = set(archive.namelist())
               identities = [
-                  json.loads(archive.read(f'extension/bin/{binary}.json'))
-                  for binary in (
-                      'smalls-lsp-linux-x64',
-                      'smalls-lsp-win32-x64.exe',
-                      'smalls-lsp-darwin-arm64',
-                  )
+                  (binary, shared_identity(binary, json.loads(archive.read(f'extension/bin/{binary}.json'))))
+                  for binary in binaries
               ]
               package = json.loads(archive.read('extension/package.json'))
 
-          if any(identity != identities[0] for identity in identities):
-              sys.exit('Bundled LSP binaries have different build identities')
-          identity = identities[0]
+          base_binary, identity = identities[0]
+          for binary, other in identities[1:]:
+              if other != identity:
+                  sys.exit(
+                      f'Bundled LSP binaries have different shared build identities '
+                      f'({base_binary} vs {binary})'
+                  )
           if identity['revision'] != os.environ['GITHUB_SHA']:
               sys.exit('Bundled LSP source revision does not match the workflow')
           if identity['release_tag'] != os.environ['ROLLNW_RELEASE_TAG']:

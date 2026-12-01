@@ -2627,7 +2627,7 @@ bool WorkspaceAuthoring::State::validate_placement_sources(const WorkspacePlacem
                 continue;
             }
             require_with_context(row.document <= catalog->resources.size(), "Placement source document is unavailable");
-            const auto document = std::ranges::find(documents, row.document, &WorkspaceAuthoring::State::Document::id);
+            const auto document = std::ranges::find(documents, row.document, &Document::id);
             if (document == documents.end()) {
                 require_with_context(row.root == ObjectHandle{} && !row.changed_sequence, "Placement source adoption changed");
                 continue;

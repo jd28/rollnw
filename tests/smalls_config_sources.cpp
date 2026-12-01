@@ -248,12 +248,22 @@ TEST_F(ScriptConfigSources, AllFailedMembersDoNotLookLikeAnEmptyDirectory)
 
 TEST_F(ScriptConfigSources, MetadataNameLimitPreservesOrdinaryArrayLoading)
 {
-    const std::string long_name(240, 'x');
-    write("sample/data/" + long_name + ".smalls", "Entry { id = 6, charge = 44 }");
-    const auto array = load();
+    const std::string long_type_name = "Long" + std::string(250, 'x');
+    write("sample/long_type.smalls", "type " + long_type_name + " { [[index]] id: int; charge: int; };");
+    write("sample/long_data/entry.smalls", long_type_name + " { id = 6, charge = 44 }");
+    prepare();
+    auto& rt = kernel::runtime();
+    auto* script = rt.get_module("sample.long_type");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    ASSERT_NE(rt.get_or_compile_module(script), nullptr);
+    const auto long_type = rt.type_id("sample.long_type." + long_type_name, false);
+    ASSERT_NE(long_type, invalid_type_id);
+    const auto array = rt.load_config_array_value("sample.long_data", long_type);
     ASSERT_EQ(array.storage, ValueStorage::heap);
     EXPECT_EQ(charge(array, 6), 44);
-    EXPECT_FALSE(inspect());
+    const ConfigSourceSelection selected{"sample.long_data", long_type};
+    EXPECT_FALSE(rt.describe_config_sources(std::span{&selected, 1}, output, error));
     EXPECT_NE(error.find("256"), std::string::npos);
     EXPECT_LT(error.size(), 4096);
 }
