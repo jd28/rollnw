@@ -5,7 +5,7 @@
 #include <nw/objects/ObjectInspection.hpp>
 
 namespace nw::smalls {
-class Runtime;
+struct Runtime;
 }
 
 namespace nw::toolset {

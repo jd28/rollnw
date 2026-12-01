@@ -113,9 +113,9 @@ json timing_summary(std::vector<double> values)
         return nullptr;
     }
     std::sort(values.begin(), values.end());
-    long double sum = 0.0;
+    long double sum = 0.0L;
     for (const double value : values) {
-        sum += value;
+        sum += static_cast<long double>(value);
     }
     const size_t median_index = values.size() / 2u;
     const double median = values.size() % 2u == 0u
@@ -126,7 +126,7 @@ json timing_summary(std::vector<double> values)
             std::ceil(static_cast<double>(values.size()) * 0.95))
             - 1u);
     return {
-        {"avg", static_cast<double>(sum / values.size())},
+        {"avg", static_cast<double>(sum / static_cast<long double>(values.size()))},
         {"min", values.front()},
         {"median", median},
         {"p95", values[p95_index]},
@@ -141,7 +141,7 @@ json sample_timing_summary(
     std::vector<double> values;
     values.reserve(samples.size());
     for (const auto& sample : samples) {
-        values.push_back(getter(sample));
+        values.push_back(static_cast<double>(getter(sample)));
     }
     return timing_summary(std::move(values));
 }

@@ -410,7 +410,7 @@ fn rejects(): bool {
         ASSERT_EQ(runtime.array_size(result.value.data.hptr), expected_rows.size());
         for (size_t i = 0; i < expected_rows.size(); ++i) {
             smalls::Value row;
-            ASSERT_TRUE(runtime.array_get(result.value.data.hptr, i, row));
+            ASSERT_TRUE(runtime.array_get(result.value.data.hptr, static_cast<uint32_t>(i), row));
             const auto* definition = runtime.get_struct_def(row.type_id);
             ASSERT_NE(definition, nullptr);
             const auto field = [&](const char* name) {
@@ -483,7 +483,7 @@ fn rejects(): bool {
         ASSERT_EQ(runtime.array_size(result.value.data.hptr), expected_rows.size());
         for (size_t i = 0; i < expected_rows.size(); ++i) {
             smalls::Value row;
-            ASSERT_TRUE(runtime.array_get(result.value.data.hptr, i, row));
+            ASSERT_TRUE(runtime.array_get(result.value.data.hptr, static_cast<uint32_t>(i), row));
             const auto* definition = runtime.get_struct_def(row.type_id);
             ASSERT_NE(definition, nullptr);
             const auto field = [&](const char* name) {
@@ -588,7 +588,7 @@ fn rejects(): bool {
         ASSERT_EQ(runtime.array_size(result.value.data.hptr), expected_rows.size());
         for (size_t i = 0; i < expected_rows.size(); ++i) {
             smalls::Value row;
-            ASSERT_TRUE(runtime.array_get(result.value.data.hptr, i, row));
+            ASSERT_TRUE(runtime.array_get(result.value.data.hptr, static_cast<uint32_t>(i), row));
             const auto* definition = runtime.get_struct_def(row.type_id);
             ASSERT_NE(definition, nullptr);
             const auto field = [&](const char* name) {
@@ -668,7 +668,7 @@ fn rejects(): bool {
     ASSERT_EQ(runtime.array_size(result.value.data.hptr), expected.size());
     for (size_t i = 0; i < expected.size(); ++i) {
         smalls::Value cell;
-        ASSERT_TRUE(runtime.array_get(result.value.data.hptr, i, cell));
+        ASSERT_TRUE(runtime.array_get(result.value.data.hptr, static_cast<uint32_t>(i), cell));
         EXPECT_EQ(cell.data.ival, expected[i]) << i;
     }
     result = runtime.execute_script("test.profile_spell_queries", "rejects");

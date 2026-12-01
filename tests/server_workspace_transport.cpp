@@ -3292,7 +3292,8 @@ fn prepare_area_duplicates(_area: object, _sources: array!(object), _copies: arr
         const auto original = snapshot->view.objects.front().object;
         if (placement) {
             query.preview_area = area;
-            query.preview_sources = {{region ? "recovery_region" : "recovery_item", region ? nw::ResourceType::utt : nw::ResourceType::uti}};
+            query.preview_sources = {{region ? "recovery_region" : "recovery_item",
+                static_cast<uint32_t>(region ? nw::ResourceType::utt : nw::ResourceType::uti)}};
         } else {
             query.removals = {{area, original}};
         }
@@ -5036,9 +5037,9 @@ TEST_F(WorkspaceStartup, SoundPlacementBatchRecoversByUuidAfterHostCrash)
             ASSERT_TRUE(WIFEXITED(child.status));
             ASSERT_EQ(WEXITSTATUS(child.status), 0);
             native["encounters"][0]["nwn1.propsets.EncounterState"]["creatures"][0]["single_spawn"] = 1;
-            const Json appended{{"appearance", 23}, {"cr", 12.5}, {"resref", "spawn_source"}, {"single_spawn", 0}};
-            native["encounters"][0]["nwn1.propsets.EncounterState"]["creatures"].push_back(appended);
-            native["encounters"][0]["nwn1.propsets.EncounterState"]["creatures"].push_back(appended);
+            const Json appended_creature{{"appearance", 23}, {"cr", 12.5}, {"resref", "spawn_source"}, {"single_spawn", 0}};
+            native["encounters"][0]["nwn1.propsets.EncounterState"]["creatures"].push_back(appended_creature);
+            native["encounters"][0]["nwn1.propsets.EncounterState"]["creatures"].push_back(appended_creature);
             EXPECT_EQ(detail::read_workspace_file(project / "shared/spawn_source.utc.json", 1024 * 1024), source_bytes);
             native["sounds"][0]["nwn1.propsets.SoundState"]["positional"] = 1;
             native["sounds"][0]["nwn1.propsets.SoundState"]["random_position"] = 1;

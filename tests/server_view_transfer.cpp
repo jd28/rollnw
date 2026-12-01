@@ -672,7 +672,7 @@ TEST(ViewInterest, SpatialControlsRequireDedicatedVersionAndCannotOpenInterests)
                 EXPECT_FALSE(decode_view_interests({&partial, 1}, {&decoded, 1}, error));
                 EXPECT_EQ(decoded, message);
             }
-            for (const uint8_t version : {0, 2, 16}) {
+            for (const uint8_t version : {uint8_t{0}, uint8_t{2}, uint8_t{16}}) {
                 auto invalid = wire;
                 invalid[4] = static_cast<char>(version);
                 const std::string_view bad = invalid;
@@ -1340,7 +1340,7 @@ TEST(ViewInterest, TileControlsRequireDedicatedVersionAndAreaScope)
                 EXPECT_FALSE(decode_view_interests({&partial, 1}, {&decoded, 1}, error));
                 EXPECT_EQ(decoded, message);
             }
-            for (const uint8_t version : {0, 2, 18}) {
+            for (const uint8_t version : {uint8_t{0}, uint8_t{2}, uint8_t{18}}) {
                 auto invalid = wire;
                 invalid[4] = static_cast<char>(version);
                 const std::string_view bad = invalid;
@@ -1462,7 +1462,7 @@ TEST(ViewInterest, CombinedAreaUpdatesRequireExplicitFlags)
         ViewInterestMessage decoded;
         ASSERT_TRUE(decode_view_interests({&bytes, 1}, {&decoded, 1}, error)) << error;
         EXPECT_EQ(decoded, message);
-        for (const uint8_t flags : {0x00u, 0x02u}) {
+        for (const uint8_t flags : {uint8_t{0x00u}, uint8_t{0x02u}}) {
             auto subset = wire;
             subset[48] = static_cast<char>(flags);
             const std::string_view subset_bytes = subset;

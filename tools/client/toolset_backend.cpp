@@ -385,9 +385,9 @@ void ToolsetBackend::sync_external_item_appearance(const AppearanceViewState* in
             values.model_axis = input->item_model_axis;
         }
     }
-    const std::string_view diagnostic = !input->appearance_diagnostic.empty() ? input->appearance_diagnostic
-        : input->received                                                     ? ""
-                                                                              : "Loading appearance...";
+    const std::string_view diagnostic = !input->appearance_diagnostic.empty()
+        ? std::string_view{input->appearance_diagnostic}
+        : (input->received ? std::string_view{} : std::string_view{"Loading appearance..."});
     item_editor_data_model_.refresh_external(values, input->appearance_publication, diagnostic, editable, input->item_ui_revision);
 }
 

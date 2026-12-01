@@ -1218,7 +1218,7 @@ TEST(WorkspaceIntents, NewVariableDestinationsUseVersionSixAndRejectMalformedFla
         EXPECT_FALSE(decode_workspace_capture_queries({&view, 1}, {&decoded, 1}, error)) << length;
         EXPECT_EQ(decoded, query);
     }
-    for (const uint8_t flag : {0, 2, 255}) {
+    for (const uint8_t flag : {uint8_t{0}, uint8_t{2}, uint8_t{255}}) {
         auto invalid = bytes;
         invalid[invalid.size() - 25] = static_cast<char>(flag);
         view = invalid;
@@ -1311,7 +1311,7 @@ TEST(WorkspaceIntents, PlacementCaptureVersionSevenRejectsMalformedBatchesAtomic
         EXPECT_FALSE(encode_workspace_capture_queries({&invalid, 1}, {&retained, 1}, error));
         EXPECT_EQ(retained, "retained");
     }
-    for (const uint8_t count : {0, 129, 255}) {
+    for (const uint8_t count : {uint8_t{0}, uint8_t{129}, uint8_t{255}}) {
         auto invalid = bytes;
         invalid[72] = static_cast<char>(count);
         view = invalid;

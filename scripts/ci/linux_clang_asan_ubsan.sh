@@ -32,7 +32,7 @@ export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
 "${script_dir}/ensure_nwn.sh"
 
 cmake --preset ci-linux-clang-asan-ubsan
-cmake --build --preset ci-linux-clang-asan-ubsan --target rollnw_test
+cmake --build --preset ci-linux-clang-asan-ubsan
 
 if ! ctest --preset ci-linux-clang-asan-ubsan --parallel 2 --output-on-failure; then
   echo "::group::rerun failing tests verbosely"

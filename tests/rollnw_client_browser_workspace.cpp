@@ -10454,8 +10454,8 @@ void ClientReceivedTextPanel::check_connected_appearance(nw::ObjectType type)
         ASSERT_GT(palette->GetClientWidth(), 0);
         ASSERT_GT(palette->GetClientHeight(), 0);
         const Rml::Vector2f point{
-            palette->GetAbsoluteLeft() + palette->GetClientLeft() + palette->GetClientWidth() * ((after_color % kPltPaletteColumns + 0.5f) / kPltPaletteColumns),
-            palette->GetAbsoluteTop() + palette->GetClientTop() + palette->GetClientHeight() * ((after_color / kPltPaletteColumns + 0.5f) / kPltPaletteRows)};
+            palette->GetAbsoluteLeft() + palette->GetClientLeft() + palette->GetClientWidth() * ((static_cast<float>(after_color % kPltPaletteColumns) + 0.5f) / kPltPaletteColumns),
+            palette->GetAbsoluteTop() + palette->GetClientTop() + palette->GetClientHeight() * ((static_cast<float>(after_color / kPltPaletteColumns) + 0.5f) / kPltPaletteRows)};
         color_click = capture_color_editor_click(palette, point, appearance_view, target(), workspace,
             backend.module_generation(), kernel::resman().generation());
         ASSERT_TRUE(color_click);
@@ -11752,7 +11752,7 @@ void ClientReceivedTextPanel::check_connected_sound_choice(bool placed)
     auto unbind_lists = create_scope_exit([&] { backend.bind_server_lists({}); });
     const auto list_id = "data.sound.resources";
     ASSERT_EQ(lists.rows(list_id).size(), 3u);
-    for (const std::vector<std::string_view> invalid : {std::vector<std::string_view>{}, {""}}) {
+    for (const std::vector<std::string_view>& invalid : {std::vector<std::string_view>{}, {""}}) {
         EXPECT_EQ(backend.execute_command("toolset.sound.resources.add", invalid, command).status, CommandStatus::rejected);
         EXPECT_FALSE(authoring->array_edit);
     }
