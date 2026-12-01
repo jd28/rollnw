@@ -51,6 +51,8 @@ editing. Live gameplay simulation (movement, combat, AI, scripts, and isolated
 playtests for single-player, co-op, and persistent worlds) is in active
 development.
 
+**Watch the demo:** [Collaborative Editing](https://youtu.be/RPTEqQSBILA)
+
 ## [mudl](tools/mudl/README.md)
 
 A model and effects viewer for NWN and glTF assets. Inspect model hierarchies,
