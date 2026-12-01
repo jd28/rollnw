@@ -17,6 +17,11 @@
 namespace nw::toolset::client_application_detail {
 namespace {
 
+bool has_active_or_suspended_workbench(const BrowserWorkbench& wb) noexcept
+{
+    return wb.target.area_request != 0 || wb.details.phase != BrowserDetailsPhase::idle;
+}
+
 bool browser_surface_reacquiring(const BrowserWorkbench& wb, ObjectWorkbenchSurface surface) noexcept
 {
     if (wb.details.phase == BrowserDetailsPhase::suspended
@@ -745,7 +750,7 @@ bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRend
             && viewer->active_object().type == ObjectType::invalid;
         const bool workbench_hidden = list_visible
             || (!standalone && state.area_workspace_surface == AreaWorkspaceSurface::tiles);
-        if (workbench_hidden && state.browser_workbench.target.area_request) {
+        if (workbench_hidden && has_active_or_suspended_workbench(state.browser_workbench)) {
             (void)cancel_browser_workbench(session, *views, *viewer, state.browser_area,
                 state.workbench, state.workspace, state.smalls, ui_v1_host(), now, state.browser_workbench, error, renderer.item_viewer_session());
             if (state.area_workspace_surface != AreaWorkspaceSurface::tiles) { refresh = true; }
@@ -781,7 +786,7 @@ bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRend
                 state.browser_area_refresh_text.reset();
             }
         }
-    } else if (state.browser_workbench.target.area_request) {
+    } else if (has_active_or_suspended_workbench(state.browser_workbench)) {
         // Preparation can invalidate and clear a scene before it returns. Its
         // dependent rows must disappear in the same frame, including disconnect.
         if (auto* previous = renderer.browser_viewer_session()) {

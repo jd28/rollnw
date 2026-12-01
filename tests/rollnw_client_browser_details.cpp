@@ -2011,6 +2011,25 @@ TEST_F(ClientBrowserWorkbench, RefreshCancellationAndReplacementKeepSameOwnerDet
     EXPECT_FALSE(widget.object_details.external);
 }
 
+TEST_F(ClientBrowserWorkbench, SuspendedWorkbenchWithoutTargetClearsDeletedObjectDetailsOnCancel)
+{
+    root_ready();
+    ASSERT_TRUE(widget.object_details.external);
+    ASSERT_EQ(widget.object_details.object, owner);
+    ASSERT_TRUE(cancel_browser_workbench(session, views, viewport, presentation,
+        widget, workspace, bridge, lists, ++now, composition, error, nullptr, true))
+        << error;
+    EXPECT_EQ(composition.target.area_request, 0u);
+    ASSERT_EQ(demand.phase, Phase::suspended);
+    ASSERT_TRUE(widget.object_details.external);
+    ASSERT_TRUE(cancel_browser_workbench(session, views, viewport, presentation,
+        widget, workspace, bridge, lists, ++now, composition, error))
+        << error;
+    EXPECT_EQ(demand.phase, Phase::idle);
+    EXPECT_FALSE(widget.object_details.external);
+    EXPECT_EQ(widget.object_details.object.type, ObjectType::invalid);
+}
+
 TEST_F(ClientBrowserWorkbench, SectionEntryRequestsNamedClassesAndLeavingClosesOnlyItsInterest)
 {
     root_ready();
