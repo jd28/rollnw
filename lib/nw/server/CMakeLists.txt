@@ -1,4 +1,4 @@
-add_library(nw-server STATIC world.cpp sim_clock.cpp sim_world.cpp sim_navigation.cpp protocol.cpp protocol_json.cpp crypto_primitives.cpp dependency_protocol.cpp browser_protocol.cpp browser_catalog.cpp view_protocol.cpp
+add_library(nw-server STATIC world.cpp sim_clock.cpp sim_world.cpp sim_navigation.cpp sim_protocol.cpp sim_runtime.cpp protocol.cpp protocol_json.cpp crypto_primitives.cpp dependency_protocol.cpp browser_protocol.cpp browser_catalog.cpp view_protocol.cpp
     view_protocol_area.cpp
     view_membership_snapshot.cpp
     view_protocol_details.cpp

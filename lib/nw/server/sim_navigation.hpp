@@ -93,6 +93,7 @@ struct AreaNavigationStepStats {
     size_t door_close_blocked = 0;
     size_t door_crossings = 0;
     size_t rebuilt_tile_count = 0;
+    uint64_t door_rebuild_nanoseconds = 0;
     size_t invalidated_routes = 0;
 };
 
@@ -108,6 +109,7 @@ struct AreaNavigationState {
     std::vector<AreaNavDoorState> doors;
     float radius_class = 0.0f;
     float default_walk_rate = sim_default_walk_rate;
+    float turn_radians_per_second = sim_default_turn_radians_per_second;
     uint32_t max_paths_per_tick = sim_default_max_paths_per_area_tick;
 
     // Contiguous retained route storage addressed by AreaRouteState offsets.

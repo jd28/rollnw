@@ -26,7 +26,14 @@ void release_network();
 HSteamListenSocket open_loopback_listener(ISteamNetworkingSockets& sockets, uint16_t port,
     void (*callback)(SteamNetConnectionStatusChangedCallback_t*));
 bool connection_has_capacity(ISteamNetworkingSockets& sockets, HSteamNetConnection connection);
+bool connection_has_reliable_capacity(ISteamNetworkingSockets& sockets, HSteamNetConnection connection,
+    int64_t max_pending_bytes);
+bool connection_has_unreliable_capacity(ISteamNetworkingSockets& sockets, HSteamNetConnection connection,
+    int64_t max_pending_bytes);
 bool send_network_messages(ISteamNetworkingSockets& sockets,
     std::span<const NetworkSend> input, std::span<bool> output);
+bool send_unreliable_messages(ISteamNetworkingSockets& sockets,
+    std::span<const NetworkSend> input, std::span<bool> output,
+    int64_t max_pending_bytes = 64 * 1024);
 
 } // namespace nw::server::detail

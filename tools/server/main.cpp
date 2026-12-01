@@ -9,7 +9,7 @@
 #include <nw/server/crypto_primitives.hpp>
 #include <nw/server/network_gns.hpp>
 #include <nw/server/protocol_json.hpp>
-#include <nw/server/sim_world.hpp>
+#include <nw/server/sim_runtime.hpp>
 #include <nw/server/transport_gns.hpp>
 #include <nw/server/workspace_authoring.hpp>
 #include <nw/server/workspace_files.hpp>
@@ -323,7 +323,7 @@ int main(int argc, char** argv)
         return 1;
     }
     World world;
-    SimWorld sim_world;
+    SimRuntime sim_runtime;
     WorkspaceStore workspace;
     Transport transport;
     BrowserCatalog catalog;
@@ -446,11 +446,12 @@ int main(int argc, char** argv)
                 if (!seed_set && RAND_bytes(reinterpret_cast<unsigned char*>(&sim_seed), sizeof(sim_seed)) != 1) {
                     throw std::runtime_error("Cannot generate simulation seed");
                 }
-                if (!initialize_sim_world(sim_world, world, run_mode, sim_seed, monotonic_wall_ns())) {
-                    throw std::runtime_error("Cannot initialize server simulation world");
+                if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns())
+                    || !attach_sim_runtime(transport, sim_runtime, diagnostic)) {
+                    throw std::runtime_error("Cannot initialize server simulation runtime: " + diagnostic);
                 }
                 fmt::print("Simulation host ({}); seed {}; {} Hz; up to {} clients\n",
-                    run_mode_name(run_mode), sim_world.seed, sim_world.clock.ticks_per_second, transport.connection_capacity);
+                    run_mode_name(run_mode), sim_runtime.world.seed, sim_runtime.world.clock.ticks_per_second, transport.connection_capacity);
             } else {
                 if (workspace.ready()) {
                     const auto schema = detail::workspace_digest("rollnw.workspace/1;operations=0");
@@ -509,16 +510,15 @@ int main(int argc, char** argv)
                 received = stats.received;
                 if (simulation_mode) {
                     SimTickPlan plan;
-                    if (!advance_sim_clock(sim_world.clock, monotonic_wall_ns(), plan)) {
+                    if (!advance_sim_clock(sim_runtime.world.clock, monotonic_wall_ns(), plan)) {
                         throw std::runtime_error("Simulation clock advance failed");
                     }
                     ticks_ran = plan.tick_count;
-                    if (plan.tick_count > 0) {
-                        SimExecutionScope scope{sim_world};
-                        for (uint32_t step = 0; step < plan.tick_count; ++step) {
-                            nw::kernel::events().advance(1);
-                            nw::kernel::events().process();
-                        }
+                    for (uint32_t step = 0; step < plan.tick_count; ++step) {
+                        SimTickStats sim_stats{};
+                        step_sim_world(sim_runtime, sim_stats);
+                        SimPublishStats pub_stats{};
+                        publish_sim_views(transport, sim_runtime, pub_stats);
                     }
                 } else {
                     if (transport.toolset_text_authoring && !transport.workspace
@@ -554,7 +554,7 @@ int main(int argc, char** argv)
             }
             if (simulation_mode) {
                 if (received == 0 && ticks_ran == 0) {
-                    const uint64_t wait_ns = ns_until_next_sim_tick(sim_world.clock);
+                    const uint64_t wait_ns = ns_until_next_sim_tick(sim_runtime.world.clock);
                     const uint64_t capped_ns = wait_ns == 0 ? 2000000ULL : std::min<uint64_t>(wait_ns, 2000000ULL);
                     std::this_thread::sleep_for(std::chrono::nanoseconds(capped_ns));
                 }

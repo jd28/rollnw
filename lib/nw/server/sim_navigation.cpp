@@ -562,6 +562,7 @@ bool apply_area_door_toggles(AreaSimState& area, AreaNavigationState& nav,
     }
 
     stats.rebuilt_tile_count += rebuild_stats.rebuilt_tile_count;
+    stats.door_rebuild_nanoseconds += rebuild_stats.total_nanoseconds;
     const auto rebuilt_keys = std::span<const uint32_t>{
         nav.rebuilt_tile_keys_scratch.data(), rebuild_stats.rebuilt_tile_count};
     invalidate_and_requeue_routes(area, nav, rebuilt_keys, stats);
@@ -720,8 +721,9 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
 
         if (direct_active[idx]) {
             if (std::abs(direct_turns[idx]) > movement_axis_epsilon) {
-                pose.yaw -= direct_turns[idx] * sim_default_turn_radians_per_second * dt;
+                pose.yaw -= direct_turns[idx] * nav.turn_radians_per_second * dt;
                 mark_sim_actor_pose_dirty(area, idx);
+                sync_live_object_position(area.actor_handles[idx], pose.position, pose.yaw, glm::vec3{0.0f});
             }
             pose.locomotion = direct_locomotion_kind(direct_axes[idx], direct_turns[idx]);
             const float rate = direct_rates[idx] > 0.0f ? direct_rates[idx] : nav.actor_walk_rates[idx];
@@ -776,9 +778,14 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
             }
         }
 
+        const bool was_moving = (pose.flags & pose_flag_moving) != 0;
         pose.speed = 0.0f;
         pose.locomotion = locomotion_idle;
         pose.flags = static_cast<uint16_t>(pose.flags & ~pose_flag_moving);
+        if (was_moving) {
+            mark_sim_actor_pose_dirty(area, idx);
+            sync_live_object_position(area.actor_handles[idx], pose.position, pose.yaw, glm::vec3{0.0f});
+        }
     }
 
     if (!motion_inputs.empty()) {
@@ -821,6 +828,7 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
             } else {
                 pose.speed = 0.0f;
                 pose.flags = static_cast<uint16_t>(pose.flags & ~pose_flag_moving);
+                sync_live_object_position(area.actor_handles[idx], pose.position, pose.yaw, glm::vec3{0.0f});
                 if (!direct_active[idx]) {
                     if (route.active_corner + 1 < route.corner_count) {
                         ++route.active_corner;
@@ -830,6 +838,8 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
                         pose.locomotion = locomotion_idle;
                         failed_this_tick[idx] = 1;
                     }
+                } else {
+                    ++stats.blocked_actors;
                 }
             }
 

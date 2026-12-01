@@ -11,6 +11,7 @@
 #include <nw/nav/NavTileBuild.hpp>
 #include <nw/nav/NavWorld.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaSpatialIndex.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -18,6 +19,9 @@
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/component_propset_json.hpp>
+#include <nw/server/sim_navigation.hpp>
+#include <nw/server/sim_world.hpp>
+#include <nw/server/world.hpp>
 #include <nw/util/string.hpp>
 
 #include <algorithm>
@@ -25,6 +29,7 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace nw::toolset {
 namespace {
@@ -34,9 +39,7 @@ constexpr double maximum_frame_seconds = 0.1;
 constexpr size_t maximum_catchup_ticks = 6;
 constexpr float fallback_walk_rate = 2.0f;
 constexpr float pickup_reach = 1.0f;
-constexpr float route_corner_epsilon = 0.05f;
 constexpr float movement_axis_epsilon = 1.0e-5f;
-constexpr size_t maximum_route_motion_attempts = 2;
 constexpr float turn_radians_per_second = 2.5f;
 constexpr float look_radians_per_second = 2.5f;
 constexpr float zoom_units_per_second = 8.0f;
@@ -62,21 +65,6 @@ float horizontal_distance_squared(const glm::vec3& lhs, const glm::vec3& rhs)
 {
     const glm::vec2 delta{lhs.x - rhs.x, lhs.y - rhs.y};
     return glm::dot(delta, delta);
-}
-
-bool overlaps_expanded_bounds_xy(
-    const glm::vec3& point,
-    const glm::vec3& minimum,
-    const glm::vec3& maximum,
-    float radius) noexcept
-{
-    return finite(point) && finite(minimum) && finite(maximum)
-        && std::isfinite(radius) && radius >= 0.0f
-        && minimum.x <= maximum.x && minimum.y <= maximum.y
-        && point.x >= minimum.x - radius
-        && point.x <= maximum.x + radius
-        && point.y >= minimum.y - radius
-        && point.y <= maximum.y + radius;
 }
 
 bool valid_camera(const PreviewCameraState& camera)
@@ -123,37 +111,37 @@ glm::vec3 horizontal_facing(glm::vec3 facing)
         : glm::vec3{1.0f, 0.0f, 0.0f};
 }
 
-glm::vec3 rotate_facing(glm::vec3 facing, float radians)
+PreviewActorLocomotion to_preview_locomotion(uint16_t locomotion) noexcept
 {
-    facing = horizontal_facing(facing);
-    const float cosine = std::cos(radians);
-    const float sine = std::sin(radians);
-    return {
-        facing.x * cosine - facing.y * sine,
-        facing.x * sine + facing.y * cosine,
-        0.0f,
-    };
+    switch (locomotion) {
+    case server::locomotion_walking_forward:
+        return PreviewActorLocomotion::walking_forward;
+    case server::locomotion_walking_backward:
+        return PreviewActorLocomotion::walking_backward;
+    case server::locomotion_strafing_left:
+        return PreviewActorLocomotion::strafing_left;
+    case server::locomotion_strafing_right:
+        return PreviewActorLocomotion::strafing_right;
+    case server::locomotion_turning_left:
+        return PreviewActorLocomotion::turning_left;
+    case server::locomotion_turning_right:
+        return PreviewActorLocomotion::turning_right;
+    default:
+        return PreviewActorLocomotion::idle;
+    }
 }
 
-PreviewActorLocomotion direct_locomotion(glm::vec2 movement_axis, float turn_axis)
+PreviewDoorState to_preview_door_state(nav::NavDoorState state) noexcept
 {
-    if (std::abs(movement_axis.y) >= std::abs(movement_axis.x)
-        && std::abs(movement_axis.y) > movement_axis_epsilon) {
-        return movement_axis.y > 0.0f
-            ? PreviewActorLocomotion::walking_forward
-            : PreviewActorLocomotion::walking_backward;
+    switch (state) {
+    case nav::NavDoorState::open1:
+        return PreviewDoorState::open1;
+    case nav::NavDoorState::open2:
+        return PreviewDoorState::open2;
+    case nav::NavDoorState::closed:
+    default:
+        return PreviewDoorState::closed;
     }
-    if (std::abs(movement_axis.x) > movement_axis_epsilon) {
-        return movement_axis.x > 0.0f
-            ? PreviewActorLocomotion::strafing_right
-            : PreviewActorLocomotion::strafing_left;
-    }
-    if (std::abs(turn_axis) > movement_axis_epsilon) {
-        return turn_axis > 0.0f
-            ? PreviewActorLocomotion::turning_right
-            : PreviewActorLocomotion::turning_left;
-    }
-    return PreviewActorLocomotion::idle;
 }
 
 bool build_projected_door_links(nav::NavAreaBuildSource& source,
@@ -322,17 +310,21 @@ bool set_preview_click_door(
 }
 
 struct ToolsetPreviewSession::Impl {
-    // The F9 v1 contract has exactly one locally controlled test actor. Keep
-    // that true singleton scalar; navigation and renderer boundaries retain
-    // their batch paths for the many-agent systems that actually own arrays.
-    AreaNavigationSource navigation;
+    // In-process authoritative simulation state shared with rollnw-server
+    // (Resolved Decision #4: zero-latency local preview backed by SimWorld +
+    // AreaNavigationState, keeping the --mode preview loopback seam clean).
+    server::World sim_world_meta;
+    server::SimWorld sim;
+    server::AreaInstanceId sim_area_id{};
+    server::AreaNavigationState sim_nav;
+
     Vector<ObjectHandle> door_handles;
     Vector<PreviewDoorVisualState> door_visual_states;
-    nav::NavWorldState nav_world;
-    nav::NavRouteArena route_arena;
-    Vector<uint32_t> rebuilt_tile_keys;
-    Vector<glm::vec3> route_corners;
+    Vector<glm::vec3> debug_route_corners;
     Vector<nav::NavDebugTriangle> navigation_debug_triangles;
+    Vector<glm::vec3> door_probe_corners;
+    nav::NavRouteArena door_probe_arena;
+
     ObjectHandle area{};
     ObjectHandle actor{};
     ObjectHandle item_area{};
@@ -340,21 +332,17 @@ struct ToolsetPreviewSession::Impl {
     Vector<ObjectHandle> ground_items;
     uint64_t service_generation = 0;
     uint64_t item_revision = 0;
-    gameplay::ActorActionState action;
-    uint32_t nav_agent = UINT32_MAX;
-    uint32_t route_corner = 0;
-    uint32_t route_end = 0;
-    uint32_t pending_door = UINT32_MAX;
-    uint8_t pending_door_side = 0;
+
     uint32_t route_action_door = UINT32_MAX;
     uint8_t route_action_side = 0;
     glm::vec3 route_action_bounds_min{0.0f};
     glm::vec3 route_action_bounds_max{0.0f};
+
     ObjectSpatialState spatial;
     PreviewCameraState camera;
     PreviewActorLocomotion locomotion = PreviewActorLocomotion::idle;
     glm::vec3 debug_requested_target{0.0f};
-    glm::vec3 route_destination{0.0f};
+    uint32_t debug_active_route_corner = 0;
     float walk_rate = 0.0f;
     float clearance = 0.0f;
     float radius_class = 0.0f;
@@ -368,10 +356,19 @@ struct ToolsetPreviewSession::Impl {
 
     void clear() noexcept
     {
-        if (nav_agent != UINT32_MAX) {
-            const std::array agents{nav_agent};
-            nav::release_nav_agents(nav_world, agents);
+        if (sim_nav.initialized) {
+            if (auto* sim_area = server::find_sim_area(sim, sim_area_id)) {
+                if (!sim_area->actor_handles.empty()) {
+                    const std::array<uint32_t, 1> actor_indices{0};
+                    server::release_area_nav_actors(*sim_area, sim_nav, actor_indices);
+                }
+            }
         }
+        sim_nav = server::AreaNavigationState{};
+        sim = server::SimWorld{};
+        sim_world_meta = server::World{};
+        sim_area_id = server::AreaInstanceId{};
+
         if (service_generation == kernel::services().generation()) {
             if (auto* item_area_obj = kernel::objects().get<Area>(item_area)) {
                 // Area destruction releases its rows; clear explicitly destroys
@@ -388,22 +385,14 @@ struct ToolsetPreviewSession::Impl {
         ground_items.clear();
         service_generation = 0;
         item_revision = 0;
-        action = {};
-        route_corners.clear();
+        debug_route_corners.clear();
         navigation_debug_triangles.clear();
-        nav_world = nav::NavWorldState{};
-        navigation = {};
+        door_probe_corners.clear();
+        door_probe_arena.clear();
         door_handles.clear();
         door_visual_states.clear();
-        route_arena.clear();
-        rebuilt_tile_keys.clear();
         area = ObjectHandle{};
         actor = ObjectHandle{};
-        nav_agent = UINT32_MAX;
-        route_corner = 0;
-        route_end = 0;
-        pending_door = UINT32_MAX;
-        pending_door_side = 0;
         route_action_door = UINT32_MAX;
         route_action_side = 0;
         route_action_bounds_min = {};
@@ -412,7 +401,7 @@ struct ToolsetPreviewSession::Impl {
         camera = PreviewCameraState{};
         locomotion = PreviewActorLocomotion::idle;
         debug_requested_target = {};
-        route_destination = {};
+        debug_active_route_corner = 0;
         walk_rate = 0.0f;
         clearance = 0.0f;
         radius_class = 0.0f;
@@ -553,9 +542,6 @@ PreviewSessionStartResult start_toolset_preview(
         = input.spawn_source == PreviewSessionStartInput::SpawnSource::position
         ? input.spawn_position
         : glm::vec3{0.0f};
-    // Load the detached actor inside the area to obtain its clearance. A
-    // placement ray can start outside the area; its navigation hit is applied
-    // after the radius-class world is built.
     const glm::vec3 spawn_facing{
         std::cos(input.camera.yaw),
         std::sin(input.camera.yaw),
@@ -592,33 +578,18 @@ PreviewSessionStartResult start_toolset_preview(
     }
     result.stats.actor_clearance = state.clearance;
 
-    if (!build_area_navigation_source(*area, state.navigation, result.diagnostic)) {
+    AreaNavigationSource navigation;
+    if (!build_area_navigation_source(*area, navigation, result.diagnostic)) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::navigation_failed;
         return result;
     }
-    result.stats.tile_count = state.navigation.tiles.tile_count;
+    result.stats.tile_count = navigation.tiles.tile_count;
     result.stats.authored_surface_triangle_count
-        = state.navigation.geometry.surface_indices.size() / 3;
+        = navigation.geometry.surface_indices.size() / 3;
     result.stats.obstacle_triangle_count
-        = state.navigation.geometry.obstacle_indices.size() / 3;
-    state.rebuilt_tile_keys.resize(
-        static_cast<size_t>(area->width) * static_cast<size_t>(area->height));
-    state.door_handles.clear();
-    state.door_handles.reserve(state.navigation.doors.size());
-    state.door_visual_states.clear();
-    state.door_visual_states.reserve(state.navigation.doors.size());
-    for (const auto& door : state.navigation.doors) {
-        state.door_handles.push_back(door.door);
-        state.door_visual_states.push_back({
-            .door = door.door,
-            .state = door.state == nav::NavDoorState::open1
-                ? PreviewDoorState::open1
-                : door.state == nav::NavDoorState::open2
-                ? PreviewDoorState::open2
-                : PreviewDoorState::closed,
-        });
-    }
+        = navigation.geometry.obstacle_indices.size() / 3;
+
     nav::NavTileBuildConfig nav_config;
     const double erosion_cells = std::ceil(
         static_cast<double>(state.clearance)
@@ -634,39 +605,68 @@ PreviewSessionStartResult start_toolset_preview(
     nav_config.erosion_cells = static_cast<uint16_t>(erosion_cells);
     state.radius_class = static_cast<float>(nav_config.erosion_cells)
         * nav_config.cell_size;
-    if (!build_projected_door_links(state.navigation.geometry, state.navigation.doors,
-            state.navigation.obstacle_active, nav_config)) {
+    if (!build_projected_door_links(navigation.geometry, navigation.doors,
+            navigation.obstacle_active, nav_config)) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::navigation_failed;
         result.diagnostic = "Door approach projection failed";
         return result;
     }
+
+    state.door_handles.clear();
+    state.door_handles.reserve(navigation.doors.size());
+    state.door_visual_states.clear();
+    state.door_visual_states.reserve(navigation.doors.size());
+    std::vector<server::AreaNavDoorSpec> door_specs;
+    door_specs.reserve(navigation.doors.size());
+    for (const auto& door : navigation.doors) {
+        state.door_handles.push_back(door.door);
+        state.door_visual_states.push_back({
+            .door = door.door,
+            .state = to_preview_door_state(door.state),
+        });
+        door_specs.push_back(server::AreaNavDoorSpec{
+            .door = door.door,
+            .position = door.position,
+            .normal = door.normal,
+            .approach_positions = door.approach_positions,
+            .approach_valid = door.approach_valid,
+            .closed_obstacle_state = door.closed_obstacle_state,
+            .open1_obstacle_state = door.open1_obstacle_state,
+            .open2_obstacle_state = door.open2_obstacle_state,
+            .initial_state = door.state,
+        });
+    }
+
     nav::NavTiledWorldBuildStats nav_stats;
-    if (nav::build_tiled_nav_world(state.navigation.geometry,
-            state.navigation.obstacle_active, nav_config, state.nav_world, nav_stats)
-        != nav::NavStatus::ok) {
+    if (!server::initialize_area_navigation(state.sim_nav,
+            std::move(navigation.geometry),
+            std::move(navigation.obstacle_active),
+            nav_config,
+            door_specs,
+            state.radius_class,
+            &nav_stats)) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::navigation_failed;
         result.diagnostic = "Area Recast navigation construction failed";
         return result;
     }
+    state.sim_nav.turn_radians_per_second = turn_radians_per_second;
     result.stats.navigation_payload_bytes = nav_stats.payload_bytes;
     result.stats.navigation_polygon_count = nav_stats.polygon_count;
     result.stats.rasterized_obstacle_triangle_count
         = nav_stats.rasterized_obstacle_triangle_count;
 
-    // Path output is retained session storage. Reserve the transform's fixed
-    // Detour limits during cold startup so click routes and post-door re-paths
-    // do not grow heap-backed arenas on the 60 Hz path.
-    state.route_corners.reserve(nav::maximum_nav_path_corners);
-    state.route_arena.polygons.reserve(nav::maximum_nav_path_polygons);
-    state.route_arena.tile_keys.reserve(nav::maximum_nav_path_polygons);
-    state.route_arena.traversals.reserve(nav::maximum_nav_path_corners);
+    state.debug_route_corners.reserve(nav::maximum_nav_path_corners);
+    state.door_probe_corners.reserve(nav::maximum_nav_path_corners);
+    state.door_probe_arena.polygons.reserve(nav::maximum_nav_path_polygons);
+    state.door_probe_arena.tile_keys.reserve(nav::maximum_nav_path_polygons);
+    state.door_probe_arena.traversals.reserve(nav::maximum_nav_path_corners);
 
     if (input.spawn_source
         == PreviewSessionStartInput::SpawnSource::navigation_ray) {
         std::array<nav::NavRayProjectionResult, 1> projected{};
-        nav::project_nav_rays(state.nav_world,
+        nav::project_nav_rays(state.sim_nav.nav_world,
             std::span<const nav::NavRayProjectionInput>{&input.spawn_ray, 1},
             projected);
         if (projected[0].status != nav::NavStatus::ok) {
@@ -678,39 +678,6 @@ PreviewSessionStartResult start_toolset_preview(
         }
         spawn_position = projected[0].position;
     }
-
-    const std::array registrations{
-        nav::NavAgentRegistrationInput{spawn_position},
-    };
-    std::array<nav::NavAgentRegistrationResult, 1> registered{};
-    nav::register_nav_agents(state.nav_world, registrations, registered);
-    if (registered[0].status != nav::NavStatus::ok
-        && registered[0].status != nav::NavStatus::clamped) {
-        stop_toolset_preview(session);
-        result.status = PreviewStatus::actor_failed;
-        result.diagnostic = "Preview actor could not be placed on reachable geometry";
-        return result;
-    }
-
-    state.nav_agent = registered[0].agent;
-    auto* spatial = kernel::objects().components().find_spatial(state.actor);
-    if (!spatial
-        || !kernel::objects().components().set_position(state.actor, registered[0].position)) {
-        stop_toolset_preview(session);
-        result.status = PreviewStatus::actor_failed;
-        result.diagnostic = "Preview actor spatial initialization failed";
-        return result;
-    }
-    spatial = kernel::objects().components().find_spatial(state.actor);
-    state.spatial = *spatial;
-    state.camera = input.camera;
-    state.camera.focus = state.spatial.position;
-    state.camera.pitch = std::clamp(state.camera.pitch, minimum_camera_pitch, maximum_camera_pitch);
-    state.camera.distance = std::clamp(
-        state.camera.distance, minimum_camera_distance, maximum_camera_distance);
-    state.walk_rate = resolve_walk_rate(
-        state.actor, result.stats.walk_rate_fallback, result.stats.movement_disabled);
-    result.stats.walk_rate = state.walk_rate;
 
     // Only participating objects are cloned. The detached Area is their native
     // lifetime owner; navigation continues to use the authored geometry snapshot.
@@ -759,23 +726,109 @@ PreviewSessionStartResult start_toolset_preview(
         result.diagnostic = "Preview actor ownership initialization failed";
         return result;
     }
-    state.spatial.area = state.item_area.id;
+
+    // Mount the detached preview area inside an in-process SimWorld.
+    state.sim_world_meta = server::World{};
+    if (!server::initialize_world(state.sim_world_meta, 1, 1)
+        || !server::initialize_sim_world(state.sim, state.sim_world_meta,
+            server::RunMode::preview_game, 0x50524556u, 0, 1)) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::actor_failed;
+        result.diagnostic = "Preview simulation world initialization failed";
+        return result;
+    }
+    const std::array<server::SimAreaRegistration, 1> area_regs{
+        server::SimAreaRegistration{.area_handle = state.item_area},
+    };
+    std::array<server::AreaInstanceId, 1> area_ids{};
+    std::array<server::Status, 1> area_statuses{};
+    if (!server::register_sim_areas(state.sim, area_regs, area_ids, area_statuses)
+        || area_statuses[0] != server::Status::ok) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::actor_failed;
+        result.diagnostic = "Preview simulation area registration failed";
+        return result;
+    }
+    state.sim_area_id = area_ids[0];
+    auto* sim_area = server::find_sim_area(state.sim, state.sim_area_id);
+    if (!sim_area) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::actor_failed;
+        result.diagnostic = "Preview simulation area lookup failed";
+        return result;
+    }
+
+    const float spawn_yaw = std::atan2(spawn_facing.y, spawn_facing.x);
+    const std::array<server::SimActorSpawn, 1> spawn_reqs{
+        server::SimActorSpawn{
+            .area = state.sim_area_id,
+            .actor = state.actor,
+            .position = spawn_position,
+            .yaw = spawn_yaw,
+        },
+    };
+    std::array<uint32_t, 1> spawn_indices{};
+    std::array<server::Status, 1> spawn_statuses{};
+    if (!server::spawn_sim_actors(state.sim, spawn_reqs, spawn_indices, spawn_statuses)
+        || spawn_statuses[0] != server::Status::ok) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::actor_failed;
+        result.diagnostic = "Preview actor simulation spawn failed";
+        return result;
+    }
+
+    std::array<nav::NavStatus, 1> reg_statuses{};
+    if (!server::register_area_nav_actors(*sim_area, state.sim_nav, spawn_indices, reg_statuses)
+        || (reg_statuses[0] != nav::NavStatus::ok && reg_statuses[0] != nav::NavStatus::clamped)) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::actor_failed;
+        result.diagnostic = "Preview actor could not be placed on reachable geometry";
+        return result;
+    }
+
+    auto* spatial = kernel::objects().components().find_spatial(state.actor);
+    if (!spatial) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::actor_failed;
+        result.diagnostic = "Preview actor spatial initialization failed";
+        return result;
+    }
+    state.spatial = *spatial;
+    state.camera = input.camera;
+    state.camera.focus = state.spatial.position;
+    state.camera.pitch = std::clamp(state.camera.pitch, minimum_camera_pitch, maximum_camera_pitch);
+    state.camera.distance = std::clamp(
+        state.camera.distance, minimum_camera_distance, maximum_camera_distance);
+    state.walk_rate = resolve_walk_rate(
+        state.actor, result.stats.walk_rate_fallback, result.stats.movement_disabled);
+    result.stats.walk_rate = state.walk_rate;
+    state.sim_nav.default_walk_rate = state.walk_rate;
+    if (!state.sim_nav.actor_walk_rates.empty()) {
+        state.sim_nav.actor_walk_rates[0] = state.walk_rate;
+    }
+
     state.item_revision = 1;
-    state.action.actor = state.actor;
+    auto& action = sim_area->actions[0];
+    action.actor = state.actor;
     nwn1::CreatureActionAnimationTimings timings;
     nwn1::resolve_creature_action_animation_timings({&state.actor, 1}, {&timings, 1});
     const auto ticks = [](float seconds) {
         const double value = std::ceil(static_cast<double>(seconds) * gameplay::action_ticks_per_second);
         return std::isfinite(value) && value > 0.0 && value <= UINT32_MAX ? static_cast<uint32_t>(value) : 0u;
     };
-    state.action.pickup_ticks = ticks(timings.pickup_duration);
+    action.pickup_ticks = ticks(timings.pickup_duration);
     for (size_t hand = 0; hand < timings.hands.size(); ++hand) {
         const auto& source = timings.hands[hand];
-        auto& target = state.action.hand_timings[hand];
+        auto& target = action.hand_timings[hand];
         target.duration_ticks = ticks(source.duration);
         if (target.duration_ticks == 0) { continue; }
         target.equip_tick = source.draw_marker >= 0.0f ? ticks(source.draw_marker) : target.duration_ticks;
         target.unequip_tick = source.draw_marker >= 0.0f ? ticks(source.duration - source.draw_marker) : target.duration_ticks;
+    }
+    if (sim_area->spatial_dirty) {
+        const std::array<ObjectID, 1> dirty_areas{state.item_area.id};
+        nw::reindex_area_spatials(kernel::objects().components(), dirty_areas);
+        sim_area->spatial_dirty = false;
     }
     state.active = true;
 
@@ -793,7 +846,10 @@ PreviewItemWorldView toolset_preview_item_world(const ToolsetPreviewSession& ses
 
 gameplay::ActorActionState toolset_preview_action_state(const ToolsetPreviewSession& session) noexcept
 {
-    return session.impl_ && session.impl_->active ? session.impl_->action : gameplay::ActorActionState{};
+    if (!session.impl_ || !session.impl_->active) { return {}; }
+    const auto* sim_area = server::find_sim_area(session.impl_->sim, session.impl_->sim_area_id);
+    if (!sim_area || sim_area->actions.empty()) { return {}; }
+    return sim_area->actions[0];
 }
 
 const char* preview_item_message(const PreviewItemResult& result) noexcept
@@ -834,7 +890,7 @@ nav::NavBatchStats project_toolset_preview_rays(
         stats.rejected_count = inputs.size();
         return stats;
     }
-    return nav::project_nav_rays(session.impl_->nav_world, inputs, results);
+    return nav::project_nav_rays(session.impl_->sim_nav.nav_world, inputs, results);
 }
 
 PreviewStatus set_toolset_preview_navigation_debug(
@@ -856,7 +912,7 @@ PreviewStatus set_toolset_preview_navigation_debug(
     }
 
     const auto stats = nav::collect_nav_debug_triangles(
-        state.nav_world, state.navigation_debug_triangles);
+        state.sim_nav.nav_world, state.navigation_debug_triangles);
     if (stats.output_count == 0) {
         state.navigation_debug_triangles.clear();
         return PreviewStatus::navigation_failed;
@@ -877,9 +933,9 @@ PreviewNavigationDebugView toolset_preview_navigation_debug(
     const auto& state = *session.impl_;
     return {
         .triangles = state.navigation_debug_triangles,
-        .route_corners = state.route_corners,
+        .route_corners = state.debug_route_corners,
         .requested_target = state.debug_requested_target,
-        .active_route_corner = state.route_corner,
+        .active_route_corner = state.debug_active_route_corner,
         .path_status = state.debug_path_status,
         .revision = state.debug_revision,
         .enabled = true,
@@ -922,7 +978,11 @@ PreviewTickStats tick_toolset_preview(
         return stats;
     }
     auto& state = *session.impl_;
-    if (state.service_generation != kernel::services().generation() || !kernel::objects().valid(state.actor)) {
+    auto* sim_area = server::find_sim_area(state.sim, state.sim_area_id);
+    if (state.service_generation != kernel::services().generation()
+        || !kernel::objects().valid(state.actor)
+        || !sim_area
+        || sim_area->actor_handles.empty()) {
         stats.status = PreviewStatus::actor_failed;
         return stats;
     }
@@ -931,124 +991,67 @@ PreviewTickStats tick_toolset_preview(
         return stats;
     }
 
+    server::SimExecutionScope exec{state.sim};
     stats.status = PreviewStatus::ok;
     stats.sample_count = samples.size();
     for (auto& door : state.door_visual_states) {
         door.transition = false;
     }
+
+    const auto clear_door_action = [&state]() noexcept {
+        state.route_action_door = UINT32_MAX;
+        state.route_action_side = 0;
+        state.route_action_bounds_min = {};
+        state.route_action_bounds_max = {};
+    };
+    const auto sync_debug_route = [&state, sim_area]() {
+        const auto& route = sim_area->routes[0];
+        if ((route.flags & server::route_flag_active) != 0
+            && route.corner_count > 0
+            && route.corner_offset + route.corner_count <= state.sim_nav.retained_corners.size()) {
+            state.debug_route_corners.assign(
+                state.sim_nav.retained_corners.begin() + route.corner_offset,
+                state.sim_nav.retained_corners.begin() + route.corner_offset + route.corner_count);
+            state.debug_active_route_corner = route.active_corner;
+        } else {
+            state.debug_route_corners.clear();
+            state.debug_active_route_corner = 0;
+        }
+        if (!state.sim_nav.actor_paths.empty()) {
+            state.debug_path_status = state.sim_nav.actor_paths[0].status;
+        }
+    };
+    const auto clear_active_route = [&state, sim_area, &clear_door_action]() {
+        auto& route = sim_area->routes[0];
+        route.corner_offset = 0;
+        route.corner_count = 0;
+        route.active_corner = 0;
+        route.pending_door = server::sim_invalid_slot;
+        route.pending_door_side = 0;
+        route.flags = server::route_flag_none;
+        if (!state.sim_nav.actor_paths.empty()) {
+            state.sim_nav.actor_paths[0] = nav::NavPathResult{};
+        }
+        state.sim_nav.pending_paths.clear();
+        state.debug_route_corners.clear();
+        state.debug_active_route_corner = 0;
+        clear_door_action();
+    };
+
     for (const auto& sample : samples) {
         if (!finite(sample.move_axis) || !finite(sample.look_axis)
             || !std::isfinite(sample.turn_axis)
             || !std::isfinite(sample.zoom_axis)
             || !std::isfinite(sample.zoom_delta)
             || !valid_preview_pointer_action(sample)
-            || ((sample.flags & preview_input_click_door) != 0 && sample.door_index >= state.navigation.doors.size())) {
+            || ((sample.flags & preview_input_click_door) != 0 && sample.door_index >= state.sim_nav.doors.size())) {
             stats.status = PreviewStatus::invalid_input;
             continue;
         }
 
+        const uint32_t prev_active_corner = sim_area->routes[0].active_corner;
+        const uint32_t prev_corner_count = sim_area->routes[0].corner_count;
         bool debug_route_changed = false;
-        const auto clear_route = [&state, &debug_route_changed]() {
-            debug_route_changed = debug_route_changed
-                || !state.route_corners.empty() || state.route_corner != 0;
-            state.route_corners.clear();
-            state.route_arena.clear();
-            state.route_corner = 0;
-            state.route_end = 0;
-            state.pending_door = UINT32_MAX;
-            state.pending_door_side = 0;
-            state.route_action_door = UINT32_MAX;
-            state.route_action_side = 0;
-            state.route_action_bounds_min = {};
-            state.route_action_bounds_max = {};
-        };
-        // A preview session owns exactly one actor. Crossing a door is a
-        // singleton event, implemented through the count-one batch APIs.
-        const auto relocate_agent = [&state](const glm::vec3& destination) {
-            const std::array registrations{
-                nav::NavAgentRegistrationInput{.position = destination},
-            };
-            std::array<nav::NavAgentRegistrationResult, 1> registered{};
-            const auto registration = nav::register_nav_agents(
-                state.nav_world, registrations, registered);
-            if (registration.output_count != 1
-                || (registered[0].status != nav::NavStatus::ok
-                    && registered[0].status != nav::NavStatus::clamped)) {
-                return false;
-            }
-
-            const std::array released{state.nav_agent};
-            if (nav::release_nav_agents(state.nav_world, released).output_count
-                != 1) {
-                const std::array rollback{registered[0].agent};
-                nav::release_nav_agents(state.nav_world, rollback);
-                return false;
-            }
-            state.nav_agent = registered[0].agent;
-            state.spatial.position = registered[0].position;
-            state.spatial.velocity = {};
-            return true;
-        };
-        const auto assign_route = [&](const glm::vec3& destination) {
-            const std::array request{
-                nav::NavPathRequest{
-                    .start = state.spatial.position,
-                    .end = destination,
-                },
-            };
-            std::array<nav::NavPathResult, 1> path_result{};
-            nav::find_nav_paths(state.nav_world, request, state.route_corners,
-                state.route_arena, path_result);
-            state.debug_requested_target = destination;
-            state.debug_path_status = path_result[0].status;
-            state.debug_has_requested_target = true;
-            debug_route_changed = true;
-            if (path_result[0].status != nav::NavStatus::ok
-                && path_result[0].status != nav::NavStatus::clamped) {
-                clear_route();
-                return false;
-            }
-
-            state.route_destination = destination;
-            state.route_corner = path_result[0].corner_offset;
-            state.route_end
-                = path_result[0].corner_offset + path_result[0].corner_count;
-            state.pending_door = UINT32_MAX;
-            state.pending_door_side = 0;
-            if (path_result[0].traversal_count > 0) {
-                const size_t row = path_result[0].traversal_offset;
-                const size_t available = state.route_arena.traversals.size();
-                if (row >= available
-                    || path_result[0].traversal_count > available - row) {
-                    clear_route();
-                    return false;
-                }
-                const auto& traversal = state.route_arena.traversals[row];
-                if (traversal.door_index >= state.navigation.doors.size()) {
-                    clear_route();
-                    return false;
-                }
-                const uint32_t approach = path_result[0].corner_offset
-                    + traversal.corner;
-                if (approach >= state.route_end) {
-                    clear_route();
-                    return false;
-                }
-                state.route_end = approach + 1;
-                state.pending_door = traversal.door_index;
-                state.pending_door_side = traversal.side;
-                state.route_corners.resize(state.route_end);
-            }
-            while (state.route_corner < state.route_end) {
-                if (horizontal_distance_squared(state.spatial.position,
-                        state.route_corners[state.route_corner])
-                    > route_corner_epsilon * route_corner_epsilon) {
-                    break;
-                }
-                ++state.route_corner;
-            }
-            return true;
-        };
 
         state.camera.yaw += sample.look_axis.x * look_radians_per_second
             * static_cast<float>(fixed_step_seconds);
@@ -1068,16 +1071,16 @@ PreviewTickStats tick_toolset_preview(
         const bool direct_input = direct_movement
             || std::abs(turn_axis) > movement_axis_epsilon;
 
-        if ((sample.flags & preview_input_cancel) != 0) {
-            clear_route();
+        if ((sample.flags & preview_input_cancel) != 0 || direct_input) {
+            clear_door_action();
         }
-        const size_t failures_before = stats.path_failure_count;
-        const size_t blocked_before = stats.blocked_count;
-        const auto action_states = std::span{&state.action, 1};
+
+        auto& action = sim_area->actions[0];
+        const auto action_states = std::span{sim_area->actions.data(), 1};
         std::array<gameplay::ActorActionResult, 1> action_results;
         const bool interrupt = direct_input || (sample.flags & (preview_input_cancel | preview_input_click_door)) != 0;
-        const bool has_action = state.action.phase != gameplay::ActionPhase::idle
-            && state.action.phase != gameplay::ActionPhase::finished;
+        const bool has_action = action.phase != gameplay::ActionPhase::idle
+            && action.phase != gameplay::ActionPhase::finished;
         if ((interrupt && has_action) || (!interrupt && (sample.flags & (preview_input_click_target | preview_input_item_action)) != 0)) {
             gameplay::ActorActionRequest request{.actor_index = 0};
             if (!interrupt && (sample.flags & preview_input_item_action) != 0) {
@@ -1092,295 +1095,200 @@ PreviewTickStats tick_toolset_preview(
             gameplay::submit_actor_actions(action_states, {&request, 1}, action_results);
             stats.action_result = action_results[0];
         }
-        std::array<gameplay::ActionMovement, 1> action_movement;
+
+        std::array<gameplay::ActionMovement, 1> action_movement{};
         gameplay::prepare_actor_actions(state.item_area, action_states, action_movement, action_results);
-        if (action_results[0].status != gameplay::ActionStatus::none) { stats.action_result = action_results[0]; }
-        if (action_movement[0].kind != gameplay::ActionMovementKind::none) { clear_route(); }
-        if (action_movement[0].kind == gameplay::ActionMovementKind::move_to) {
-            ++stats.path_request_count;
-            if (!assign_route(action_movement[0].destination)) { ++stats.path_failure_count; }
+        if (action_results[0].status != gameplay::ActionStatus::none) {
+            stats.action_result = action_results[0];
         }
+        if (action_movement[0].kind != gameplay::ActionMovementKind::none) {
+            clear_door_action();
+        }
+        if ((sample.flags & preview_input_cancel) != 0
+            && action_movement[0].kind == gameplay::ActionMovementKind::none) {
+            action_movement[0].kind = gameplay::ActionMovementKind::stop;
+        }
+        if (action_movement[0].kind == gameplay::ActionMovementKind::move_to) {
+            state.debug_requested_target = action_movement[0].destination;
+            state.debug_has_requested_target = true;
+            debug_route_changed = true;
+        }
+
         if ((sample.flags & preview_input_click_door) != 0) {
-            clear_route();
-            const auto& door = state.navigation.doors[sample.door_index];
+            clear_active_route();
+            const auto& door = state.sim_nav.doors[sample.door_index];
             std::array<uint8_t, 2> side_order{0, 1};
-            if (horizontal_distance_squared(state.spatial.position,
-                    door.approach_positions[1])
-                < horizontal_distance_squared(state.spatial.position,
-                    door.approach_positions[0])) {
+            if (horizontal_distance_squared(sim_area->poses[0].position, door.approach_positions[1])
+                < horizontal_distance_squared(sim_area->poses[0].position, door.approach_positions[0])) {
                 std::swap(side_order[0], side_order[1]);
             }
             bool assigned = false;
             for (const uint8_t side : side_order) {
                 if (!door.approach_valid[side]) continue;
-                ++stats.path_request_count;
-                if (!assign_route(door.approach_positions[side])) continue;
-                if (state.pending_door == sample.door_index) {
-                    clear_route();
+                const std::array probe_req{
+                    nav::NavPathRequest{
+                        .start = sim_area->poses[0].position,
+                        .end = door.approach_positions[side],
+                    },
+                };
+                std::array<nav::NavPathResult, 1> probe_res{};
+                nav::find_nav_paths(state.sim_nav.nav_world, probe_req,
+                    state.door_probe_corners, state.door_probe_arena, probe_res);
+                if (probe_res[0].status != nav::NavStatus::ok
+                    && probe_res[0].status != nav::NavStatus::clamped) {
+                    ++stats.path_request_count;
                     continue;
                 }
+                bool traverses_self = false;
+                if (probe_res[0].traversal_count > 0
+                    && probe_res[0].traversal_offset < state.door_probe_arena.traversals.size()) {
+                    traverses_self = state.door_probe_arena.traversals[probe_res[0].traversal_offset].door_index
+                        == sample.door_index;
+                }
+                if (traverses_self) {
+                    ++stats.path_request_count;
+                    continue;
+                }
+                action_movement[0].kind = gameplay::ActionMovementKind::move_to;
+                action_movement[0].destination = door.approach_positions[side];
                 state.route_action_door = sample.door_index;
                 state.route_action_side = side;
                 state.route_action_bounds_min = sample.door_bounds_min;
                 state.route_action_bounds_max = sample.door_bounds_max;
+                state.debug_requested_target = door.approach_positions[side];
+                state.debug_has_requested_target = true;
+                debug_route_changed = true;
                 assigned = true;
                 break;
             }
             if (!assigned) {
-                clear_route();
+                action_movement[0].kind = gameplay::ActionMovementKind::stop;
                 ++stats.path_failure_count;
             }
         }
 
-        if (std::abs(turn_axis) > movement_axis_epsilon) {
-            state.spatial.orientation = rotate_facing(
-                state.spatial.orientation,
-                -turn_axis * turn_radians_per_second
-                    * static_cast<float>(fixed_step_seconds));
+        std::array<server::AreaDirectMoveInput, 1> direct_inputs{};
+        std::span<const server::AreaDirectMoveInput> direct_span{};
+        if (direct_input) {
+            direct_inputs[0] = server::AreaDirectMoveInput{
+                .actor_index = 0,
+                .move_axis = movement_axis,
+                .turn_axis = turn_axis,
+                .walk_rate = state.walk_rate,
+            };
+            direct_span = direct_inputs;
         }
 
-        glm::vec3 desired{0.0f};
-        const auto route_displacement = [&state, &debug_route_changed]() {
-            while (state.route_corner < state.route_end) {
-                if (horizontal_distance_squared(state.spatial.position,
-                        state.route_corners[state.route_corner])
-                    > route_corner_epsilon * route_corner_epsilon) {
-                    break;
-                }
-                ++state.route_corner;
-                debug_route_changed = true;
-            }
-            if (state.route_corner >= state.route_end) return glm::vec3{};
-
-            glm::vec3 remaining = state.route_corners[state.route_corner] - state.spatial.position;
-            remaining.z = 0.0f;
-            const float distance = glm::length(glm::vec2{remaining.x, remaining.y});
-            if (distance <= route_corner_epsilon) return glm::vec3{};
-            return remaining / distance
-                * std::min(distance, state.walk_rate * static_cast<float>(fixed_step_seconds));
+        std::array<gameplay::ActionMovementStatus, 1> motion_statuses{
+            gameplay::ActionMovementStatus::arrived,
         };
-        if (direct_input) {
-            clear_route();
-        }
-        if (direct_movement) {
-            const glm::vec3 forward = horizontal_facing(state.spatial.orientation);
-            const glm::vec3 right{forward.y, -forward.x, 0.0f};
-            desired = (forward * movement_axis.y + right * movement_axis.x)
-                * state.walk_rate * static_cast<float>(fixed_step_seconds);
-        } else if (state.route_corner < state.route_end) {
-            desired = route_displacement();
+        server::AreaNavigationStepStats nav_step_stats{};
+        if (!server::step_area_navigation(*sim_area, state.sim_nav,
+                action_movement, direct_span, {},
+                static_cast<float>(fixed_step_seconds),
+                motion_statuses, nav_step_stats)) {
+            stats.status = PreviewStatus::actor_failed;
+            break;
         }
 
-        if (direct_input) {
-            state.locomotion = direct_locomotion(movement_axis, turn_axis);
-        } else if (glm::dot(desired, desired) > movement_axis_epsilon) {
-            state.locomotion = PreviewActorLocomotion::walking_forward;
-        } else {
-            state.locomotion = PreviewActorLocomotion::idle;
+        stats.movement_count += nav_step_stats.moved_actors;
+        stats.blocked_count += nav_step_stats.blocked_actors;
+        stats.path_request_count += nav_step_stats.path_requests_run;
+        stats.path_failure_count += nav_step_stats.path_failures;
+        stats.door_open_count += nav_step_stats.doors_opened;
+        stats.door_close_count += nav_step_stats.doors_closed;
+        stats.door_close_blocked_count += nav_step_stats.door_close_blocked;
+        stats.rebuilt_tile_count += nav_step_stats.rebuilt_tile_count;
+        stats.door_rebuild_nanoseconds += nav_step_stats.door_rebuild_nanoseconds;
+
+        bool doors_rebuilt_this_sample = nav_step_stats.rebuilt_tile_count > 0;
+        if (!direct_input
+            && state.route_action_door != UINT32_MAX
+            && motion_statuses[0] == gameplay::ActionMovementStatus::arrived) {
+            const uint32_t door_index = state.route_action_door;
+            if (door_index < state.sim_nav.doors.size()) {
+                auto& door = state.sim_nav.doors[door_index];
+                door.bounds_min = state.route_action_bounds_min;
+                door.bounds_max = state.route_action_bounds_max;
+                const auto current = door.state;
+                const uint8_t side = current == nav::NavDoorState::open1
+                    ? 0
+                    : current == nav::NavDoorState::open2
+                    ? 1
+                    : state.route_action_side;
+                const auto target = current == nav::NavDoorState::closed
+                    ? (state.route_action_side == 0
+                              ? nav::NavDoorState::open1
+                              : nav::NavDoorState::open2)
+                    : nav::NavDoorState::closed;
+                const std::array<server::AreaDoorToggleRequest, 1> toggle_reqs{
+                    server::AreaDoorToggleRequest{
+                        .door_index = door_index,
+                        .target_state = target,
+                        .side = side,
+                    },
+                };
+                std::array<server::Status, 1> toggle_results{};
+                server::AreaNavigationStepStats toggle_stats{};
+                server::apply_area_door_toggles(*sim_area, state.sim_nav,
+                    toggle_reqs, toggle_results, toggle_stats);
+                stats.door_open_count += toggle_stats.doors_opened;
+                stats.door_close_count += toggle_stats.doors_closed;
+                stats.door_close_blocked_count += toggle_stats.door_close_blocked;
+                stats.rebuilt_tile_count += toggle_stats.rebuilt_tile_count;
+                stats.door_rebuild_nanoseconds += toggle_stats.door_rebuild_nanoseconds;
+                if (toggle_results[0] == server::Status::unavailable) {
+                    ++stats.path_failure_count;
+                }
+                doors_rebuilt_this_sample = doors_rebuilt_this_sample
+                    || toggle_stats.rebuilt_tile_count > 0;
+            } else {
+                ++stats.path_failure_count;
+            }
+            clear_door_action();
+        } else if (motion_statuses[0] == gameplay::ActionMovementStatus::failed) {
+            clear_door_action();
         }
 
-        state.spatial.velocity = {0.0f, 0.0f, 0.0f};
-        if (glm::dot(desired, desired) > movement_axis_epsilon) {
-            const size_t attempt_count = direct_movement ? 1 : maximum_route_motion_attempts;
-            for (size_t attempt = 0; attempt < attempt_count; ++attempt) {
-                const std::array motion{nav::NavAgentMotionInput{
-                    state.nav_agent, state.spatial.position, desired}};
-                std::array<nav::NavAgentMotionResult, 1> moved{};
-                nav::move_nav_agents(state.nav_world, motion, moved);
-                if (moved[0].status != nav::NavStatus::ok
-                    && moved[0].status != nav::NavStatus::clamped) {
-                    ++stats.blocked_count;
-                    if (!direct_movement) {
-                        clear_route();
-                        state.locomotion = PreviewActorLocomotion::idle;
-                    }
-                    break;
-                }
-
-                state.spatial.position = moved[0].position;
-                state.spatial.velocity = moved[0].applied_displacement
-                    / static_cast<float>(fixed_step_seconds);
-                glm::vec3 horizontal_displacement = moved[0].applied_displacement;
-                horizontal_displacement.z = 0.0f;
-                const float horizontal_displacement_squared = glm::dot(horizontal_displacement, horizontal_displacement);
-                if (horizontal_displacement_squared > movement_axis_epsilon) {
-                    if (!direct_input) {
-                        state.spatial.orientation = glm::normalize(horizontal_displacement);
-                    }
-                    ++stats.movement_count;
-                    break;
-                }
-
-                if (!direct_movement
-                    && state.route_corner + 1 < state.route_end) {
-                    ++state.route_corner;
-                    debug_route_changed = true;
-                    desired = route_displacement();
-                    if (glm::dot(desired, desired) > movement_axis_epsilon) continue;
-                }
-
-                ++stats.blocked_count;
-                if (!direct_movement) {
-                    clear_route();
-                    state.locomotion = PreviewActorLocomotion::idle;
-                }
-                break;
+        for (size_t d = 0; d < state.sim_nav.doors.size() && d < state.door_visual_states.size(); ++d) {
+            const auto& door = state.sim_nav.doors[d];
+            auto& visual = state.door_visual_states[d];
+            visual.state = to_preview_door_state(door.state);
+            visual.side = door.side;
+            if (door.transitioned_this_tick) {
+                visual.transition = true;
             }
         }
 
-        while (state.route_corner < state.route_end
-            && horizontal_distance_squared(state.spatial.position,
-                   state.route_corners[state.route_corner])
-                <= route_corner_epsilon * route_corner_epsilon) {
-            ++state.route_corner;
+        if (doors_rebuilt_this_sample && state.navigation_debug_enabled) {
+            nav::collect_nav_debug_triangles(state.sim_nav.nav_world,
+                state.navigation_debug_triangles);
+            ++state.debug_revision;
+        }
+        sync_debug_route();
+        if (sim_area->routes[0].active_corner != prev_active_corner
+            || sim_area->routes[0].corner_count != prev_corner_count) {
             debug_route_changed = true;
         }
-        const auto transition_door = [&](uint32_t door_index,
-                                         nav::NavDoorState target,
-                                         uint8_t side) {
-            if (door_index >= state.navigation.doors.size()
-                || door_index >= state.door_visual_states.size()) {
-                return false;
-            }
-            auto& door = state.navigation.doors[door_index];
-            const std::array changes{
-                nav::NavObstacleStateChange{
-                    .obstacle_state = door.closed_obstacle_state,
-                    .active = static_cast<uint8_t>(
-                        target == nav::NavDoorState::closed),
-                },
-                nav::NavObstacleStateChange{
-                    .obstacle_state = door.open1_obstacle_state,
-                    .active = static_cast<uint8_t>(
-                        target == nav::NavDoorState::open1),
-                },
-                nav::NavObstacleStateChange{
-                    .obstacle_state = door.open2_obstacle_state,
-                    .active = static_cast<uint8_t>(
-                        target == nav::NavDoorState::open2),
-                },
-            };
-            nav::NavTileRebuildStats rebuild;
-            if (nav::rebuild_nav_tiles(state.nav_world, state.navigation.geometry,
-                    changes, state.rebuilt_tile_keys, rebuild)
-                != nav::NavStatus::ok) {
-                return false;
-            }
-            for (const auto& change : changes) {
-                state.navigation.obstacle_active[change.obstacle_state]
-                    = change.active;
-            }
-
-            door.state = target;
-            auto& visual = state.door_visual_states[door_index];
-            visual.state = target == nav::NavDoorState::open1
-                ? PreviewDoorState::open1
-                : target == nav::NavDoorState::open2
-                ? PreviewDoorState::open2
-                : PreviewDoorState::closed;
-            visual.side = side;
-            visual.transition = true;
-            stats.door_open_count += static_cast<size_t>(
-                target != nav::NavDoorState::closed);
-            stats.door_close_count += static_cast<size_t>(
-                target == nav::NavDoorState::closed);
-            stats.rebuilt_tile_count += rebuild.rebuilt_tile_count;
-            stats.door_rebuild_nanoseconds += rebuild.total_nanoseconds;
-            if (state.navigation_debug_enabled) {
-                nav::collect_nav_debug_triangles(state.nav_world,
-                    state.navigation_debug_triangles);
-                ++state.debug_revision;
-            }
-            return true;
-        };
-
-        if (!direct_input && state.route_corner >= state.route_end) {
-            if (state.pending_door != UINT32_MAX) {
-                const uint32_t door_index = state.pending_door;
-                const uint8_t side = state.pending_door_side;
-                const glm::vec3 destination = state.route_destination;
-                state.pending_door = UINT32_MAX;
-                if (door_index >= state.navigation.doors.size()) {
-                    clear_route();
-                    ++stats.path_failure_count;
-                } else {
-                    auto& door = state.navigation.doors[door_index];
-                    const auto target = side == 0
-                        ? nav::NavDoorState::open1
-                        : nav::NavDoorState::open2;
-                    const bool opened = door.state != nav::NavDoorState::closed
-                        || transition_door(door_index, target, side);
-                    const uint8_t destination_side
-                        = static_cast<uint8_t>(1u - side);
-                    if (!opened
-                        || !door.approach_valid[destination_side]
-                        || !relocate_agent(
-                            door.approach_positions[destination_side])) {
-                        clear_route();
-                        ++stats.path_failure_count;
-                    } else if (!assign_route(destination)) {
-                        ++stats.path_failure_count;
-                    }
-                }
-            } else if (state.route_action_door != UINT32_MAX) {
-                const uint32_t door_index = state.route_action_door;
-                if (door_index >= state.navigation.doors.size()) {
-                    clear_route();
-                    ++stats.path_failure_count;
-                } else {
-                    const auto current = state.navigation.doors[door_index].state;
-                    if (current != nav::NavDoorState::closed
-                        && overlaps_expanded_bounds_xy(
-                            state.spatial.position,
-                            state.route_action_bounds_min,
-                            state.route_action_bounds_max,
-                            state.radius_class)) {
-                        ++stats.door_close_blocked_count;
-                        clear_route();
-                    } else {
-                        const uint8_t side = current == nav::NavDoorState::open1
-                            ? 0
-                            : current == nav::NavDoorState::open2
-                            ? 1
-                            : state.route_action_side;
-                        const auto target = current == nav::NavDoorState::closed
-                            ? (state.route_action_side == 0
-                                      ? nav::NavDoorState::open1
-                                      : nav::NavDoorState::open2)
-                            : nav::NavDoorState::closed;
-                        if (!transition_door(door_index, target, side)) {
-                            ++stats.path_failure_count;
-                        }
-                        clear_route();
-                    }
-                }
-            }
-        }
-
         if (state.navigation_debug_enabled && debug_route_changed) {
             ++state.debug_revision;
         }
 
-        auto& components = kernel::objects().components();
-        if (!components.set_position(state.actor, state.spatial.position)
-            || !components.set_orientation(state.actor, state.spatial.orientation)
-            || !components.set_velocity(state.actor, state.spatial.velocity)) {
-            stats.status = PreviewStatus::actor_failed;
-            break;
+        if (sim_area->spatial_dirty) {
+            const std::array<ObjectID, 1> dirty_areas{state.item_area.id};
+            nw::reindex_area_spatials(kernel::objects().components(), dirty_areas);
+            sim_area->spatial_dirty = false;
         }
-        auto motion_status = state.route_corner < state.route_end || state.pending_door != UINT32_MAX
-            ? gameplay::ActionMovementStatus::moving
-            : gameplay::ActionMovementStatus::arrived;
-        if (stats.path_failure_count != failures_before || stats.blocked_count != blocked_before) {
-            motion_status = gameplay::ActionMovementStatus::failed;
-        } else if (state.walk_rate <= 0.0f && motion_status == gameplay::ActionMovementStatus::moving) {
+
+        auto motion_status = motion_statuses[0];
+        if (state.walk_rate <= 0.0f && motion_status == gameplay::ActionMovementStatus::moving) {
             // NOMOVE actors may still pick up reachable items, but cannot wait
             // indefinitely for an approach they cannot perform.
-            motion_status = state.action.kind == gameplay::ActionKind::pickup
+            motion_status = action.kind == gameplay::ActionKind::pickup
                 ? gameplay::ActionMovementStatus::arrived
                 : gameplay::ActionMovementStatus::failed;
         }
-        if (state.action.kind == gameplay::ActionKind::drop && state.action.phase == gameplay::ActionPhase::requested) {
+        if (action.kind == gameplay::ActionKind::drop && action.phase == gameplay::ActionPhase::requested) {
             const auto* area = kernel::objects().get<Area>(state.item_area);
             if (!area) {
                 stats.status = PreviewStatus::actor_failed;
@@ -1388,25 +1296,31 @@ PreviewTickStats tick_toolset_preview(
             }
             state.ground_items.reserve(area->items.size() + 1);
         }
-        gameplay::complete_actor_actions(state.item_area, state.nav_world, pickup_reach,
+
+        gameplay::complete_actor_actions(state.item_area, state.sim_nav.nav_world, pickup_reach,
             action_states, {&motion_status, 1}, action_results);
-        if (state.action.phase == gameplay::ActionPhase::grabbing || state.action.phase == gameplay::ActionPhase::recovering
-            || state.action.phase == gameplay::ActionPhase::drawing) {
-            clear_route();
-            state.locomotion = PreviewActorLocomotion::idle;
-            state.spatial.velocity = glm::vec3{0.0f};
-            if (state.action.phase == gameplay::ActionPhase::grabbing && state.action.elapsed_ticks == 0) {
-                const auto delta = state.action.destination - state.spatial.position;
-                if (horizontal_distance_squared(state.action.destination, state.spatial.position) > movement_axis_epsilon) {
-                    state.spatial.orientation = horizontal_facing(delta);
+        auto& components = kernel::objects().components();
+        if (action.phase == gameplay::ActionPhase::grabbing
+            || action.phase == gameplay::ActionPhase::recovering
+            || action.phase == gameplay::ActionPhase::drawing) {
+            clear_active_route();
+            sim_area->poses[0].locomotion = server::locomotion_idle;
+            sim_area->poses[0].speed = 0.0f;
+            sim_area->poses[0].flags = static_cast<uint16_t>(
+                sim_area->poses[0].flags & ~server::pose_flag_moving);
+            if (action.phase == gameplay::ActionPhase::grabbing && action.elapsed_ticks == 0) {
+                const auto delta = action.destination - sim_area->poses[0].position;
+                if (horizontal_distance_squared(action.destination, sim_area->poses[0].position) > movement_axis_epsilon) {
+                    const glm::vec3 facing = horizontal_facing(delta);
+                    sim_area->poses[0].yaw = std::atan2(facing.y, facing.x);
+                    components.set_orientation(state.actor, facing);
                 }
             }
-            components.set_orientation(state.actor, state.spatial.orientation);
-            components.set_velocity(state.actor, state.spatial.velocity);
+            components.set_velocity(state.actor, glm::vec3{0.0f});
         }
         if (action_results[0].status != gameplay::ActionStatus::none) {
             stats.action_result = action_results[0];
-            clear_route();
+            clear_active_route();
         }
         if (state.service_generation != kernel::services().generation() || !kernel::objects().valid(state.actor)) {
             stats.status = PreviewStatus::actor_failed;
@@ -1414,7 +1328,7 @@ PreviewTickStats tick_toolset_preview(
         }
         if (action_results[0].changed) {
             ++state.item_revision;
-            if (state.action.kind == gameplay::ActionKind::pickup || state.action.kind == gameplay::ActionKind::drop) {
+            if (action.kind == gameplay::ActionKind::pickup || action.kind == gameplay::ActionKind::drop) {
                 const auto* area = kernel::objects().get<Area>(state.item_area);
                 if (!area) {
                     stats.status = PreviewStatus::actor_failed;
@@ -1426,7 +1340,16 @@ PreviewTickStats tick_toolset_preview(
                 }
             }
         }
+
+        const auto* live_spatial = components.find_spatial(state.actor);
+        if (!live_spatial) {
+            stats.status = PreviewStatus::actor_failed;
+            break;
+        }
+        state.spatial = *live_spatial;
+        state.locomotion = to_preview_locomotion(sim_area->poses[0].locomotion);
         state.camera.focus = state.spatial.position;
+        ++state.sim.clock.current_tick;
     }
 
     spatial_output[0] = state.spatial;

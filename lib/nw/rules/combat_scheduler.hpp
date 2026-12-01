@@ -33,6 +33,15 @@ struct AutoAttackRow {
     bool active = false;
 };
 
+/// Flat record of one resolved & committed attack swing during a simulation tick.
+struct AttackEventRecord {
+    ObjectHandle attacker{};
+    ObjectHandle target{};
+    int32_t damage_applied = 0;
+    int32_t attack_result = 0;
+    bool killing_blow = false;
+};
+
 /// World/simulation-owned indexed combat scheduler table.
 /// Replaces thread-local vector storage and per-swing heap allocations:
 /// active combatants live in dense `rows`, indexed O(1) by attacker handle,
@@ -42,6 +51,7 @@ struct CombatSchedulerState {
     uint64_t next_generation = 1;
     std::vector<AutoAttackRow> rows;
     absl::flat_hash_map<uint64_t, uint32_t> attacker_index;
+    std::vector<AttackEventRecord> recent_attacks;
 
     void clear() noexcept;
     void sync_service_generation(uint64_t generation) noexcept;

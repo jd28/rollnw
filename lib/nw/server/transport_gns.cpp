@@ -95,6 +95,9 @@ void remove_closed_connections(Transport& transport, TransportStats& stats)
             ++index;
             continue;
         }
+        if (transport.sim_runtime && connection.session_index != UINT32_MAX) {
+            reset_sim_session_state(*transport.sim_runtime, connection.session_index);
+        }
         revoke_session(transport, connection.session_index);
         transport.connection_indices.erase(connection.handle);
         if (index + 1 != transport.connections.size()) {
@@ -882,6 +885,13 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                 .content_revision = transport.browser->content_revision}};
             std::array<std::string, 1> encoded;
             if (encode_browser_messages(ready, encoded)) { send(transport, connection, encoded[0]); }
+        } else if (transport.sim_runtime) {
+            const nlohmann::json ready{
+                {"version", protocol_version},
+                {"kind", "session_ready"},
+                {"world", std::to_string(world.incarnation)},
+            };
+            send(transport, connection, ready.dump());
         }
         return;
     }
@@ -1908,6 +1918,134 @@ bool configure_transport_run_mode(Transport& transport, RunMode mode, std::strin
     return true;
 }
 
+bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& diagnostic)
+{
+    diagnostic.clear();
+    if (active_transport != &transport || !transport.sockets || !transport.connections.empty()
+        || transport.run_mode == RunMode::edit_workspace || transport.sim_runtime
+        || !runtime.initialized || !transport.world
+        || runtime.world.incarnation != transport.world->incarnation
+        || runtime.world.service_generation != transport.world->service_generation) {
+        diagnostic = "SimRuntime attachment requires an empty active live/preview host matching World";
+        return false;
+    }
+    transport.sim_runtime = &runtime;
+    return true;
+}
+
+bool publish_sim_views(Transport& transport, SimRuntime& runtime,
+    SimPublishStats& out_stats, bool force_pose_baseline)
+{
+    out_stats = {};
+    if (active_transport != &transport || !transport.sockets || !runtime.initialized
+        || transport.sim_runtime != &runtime) {
+        return false;
+    }
+
+    std::vector<uint32_t> conn_indices;
+    std::vector<uint32_t> session_indices;
+    conn_indices.reserve(transport.connections.size());
+    session_indices.reserve(transport.connections.size());
+    for (uint32_t i = 0; i < transport.connections.size(); ++i) {
+        const auto& peer = transport.connections[i];
+        if (!peer.closed && peer.session_index != UINT32_MAX && peer.dependencies_ready) {
+            conn_indices.push_back(i);
+            session_indices.push_back(peer.session_index);
+        }
+    }
+
+    if (conn_indices.empty()) {
+        clear_sim_tick_events(runtime);
+        return true;
+    }
+
+    // Lane A (20 Hz replaceable): AOI-filtered RNSP v1 over UnreliableNoNagle.
+    // Congested peers drop the stale pose frame without stalling or closing any peer.
+    {
+        std::vector<SimPoseFrame> frames(session_indices.size());
+        std::vector<uint8_t> has_frame(session_indices.size(), 0);
+        if (collect_sim_pose_frames(runtime, session_indices, frames, has_frame, force_pose_baseline)) {
+            std::vector<SimPoseFrame> to_encode;
+            std::vector<size_t> peer_slots;
+            for (size_t i = 0; i < session_indices.size(); ++i) {
+                if (has_frame[i]) {
+                    to_encode.push_back(std::move(frames[i]));
+                    peer_slots.push_back(i);
+                }
+            }
+            if (!to_encode.empty()) {
+                std::vector<std::string> wires(to_encode.size());
+                std::string error;
+                if (encode_sim_pose_frames(to_encode, wires, error)) {
+                    std::vector<detail::NetworkSend> sends(wires.size());
+                    auto sent = std::make_unique<bool[]>(wires.size());
+                    for (size_t k = 0; k < wires.size(); ++k) {
+                        const auto& peer = transport.connections[conn_indices[peer_slots[k]]];
+                        sends[k] = detail::NetworkSend{peer.handle, wires[k]};
+                    }
+                    detail::send_unreliable_messages(
+                        *transport.sockets, sends, std::span<bool>{sent.get(), wires.size()},
+                        transport.sim_lane_a_pending_limit);
+                    for (size_t k = 0; k < wires.size(); ++k) {
+                        if (sent[k]) {
+                            ++out_stats.lane_a_frames_sent;
+                            out_stats.lane_a_bytes_sent += wires[k].size();
+                        } else {
+                            ++out_stats.lane_a_frames_dropped;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Lane B (reliable): RNSE v1 event batches over ReliableNoNagle.
+    // Congested peers are marked resync_required without stalling healthy peers.
+    {
+        std::vector<SimEventBatch> batches(session_indices.size());
+        std::vector<uint8_t> has_batch(session_indices.size(), 0);
+        if (collect_sim_event_batches(runtime, session_indices, batches, has_batch)) {
+            std::vector<SimEventBatch> to_encode;
+            std::vector<size_t> peer_slots;
+            for (size_t i = 0; i < session_indices.size(); ++i) {
+                if (has_batch[i]) {
+                    to_encode.push_back(std::move(batches[i]));
+                    peer_slots.push_back(i);
+                }
+            }
+            if (!to_encode.empty()) {
+                std::vector<std::string> wires(to_encode.size());
+                std::string error;
+                if (encode_sim_event_batches(to_encode, wires, error)) {
+                    for (size_t k = 0; k < wires.size(); ++k) {
+                        const size_t slot = peer_slots[k];
+                        const auto& peer = transport.connections[conn_indices[slot]];
+                        const uint32_t s_idx = session_indices[slot];
+                        if (!detail::connection_has_reliable_capacity(
+                                *transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                            || transport.sockets->SendMessageToConnection(peer.handle, wires[k].data(),
+                                   static_cast<uint32_t>(wires[k].size()),
+                                   k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                                != k_EResultOK) {
+                            if (s_idx < runtime.sessions.size()) {
+                                runtime.sessions[s_idx].resync_required = true;
+                                runtime.sessions[s_idx].needs_pose_baseline = true;
+                            }
+                            ++out_stats.lane_b_resync_marked;
+                            continue;
+                        }
+                        ++out_stats.lane_b_batches_sent;
+                        out_stats.lane_b_bytes_sent += wires[k].size();
+                    }
+                }
+            }
+        }
+    }
+
+    clear_sim_tick_events(runtime);
+    return true;
+}
+
 bool attach_workspace_transport(Transport& transport, WorkspaceStore& store,
     std::string_view schema_digest, std::string& diagnostic)
 {
@@ -2297,6 +2435,8 @@ bool pump_transport(Transport& transport, TransportStats& stats)
             bool interest_request = false;
             bool intent_request = false;
             bool capture_request = false;
+            bool sim_command_request = false;
+            SimCommandPacket sim_commands;
             WorkspaceCaptureQuery capture;
             WorkspaceIntent intent;
             std::array<ViewInterestMessage, 1> interest_requests;
@@ -2308,6 +2448,14 @@ bool pump_transport(Transport& transport, TransportStats& stats)
                 const std::array input{std::string_view{static_cast<const char*>(received->m_pData), static_cast<size_t>(received->m_cbSize)}};
                 if (from_broker) {
                     decode_broker_replies(input, replies, result);
+                } else if (input[0].starts_with("RNSC")) {
+                    sim_command_request = true;
+                    std::string error;
+                    if (decode_sim_commands(input, std::span{&sim_commands, 1}, error)) {
+                        result[0] = Status::ok;
+                    } else {
+                        VLOG_F(1, "[server/transport] invalid RNSC command packet: {}", error);
+                    }
                 } else if (input[0].starts_with("RNWQ")) {
                     capture_request = true;
                     std::string error;
@@ -2382,9 +2530,27 @@ bool pump_transport(Transport& transport, TransportStats& stats)
             if (found == transport.connection_indices.end()) { continue; }
             auto& connection = transport.connections[found->second];
             if (connection.closed) { continue; }
-            if (!browser_request && !view_request && !interest_request && !detail::connection_has_capacity(*transport.sockets, connection.handle)) {
+            if (!browser_request && !view_request && !interest_request && !sim_command_request && !detail::connection_has_capacity(*transport.sockets, connection.handle)) {
                 disconnect(transport, connection, "Slow consumer; reconnect and inspect state");
                 ++stats.rejected;
+            } else if (sim_command_request) {
+                if (result[0] != Status::ok
+                    || !transport.sim_runtime
+                    || transport.run_mode == RunMode::edit_workspace
+                    || connection.session_index == UINT32_MAX
+                    || !connection.dependencies_ready
+                    || sim_commands.world != transport.world->incarnation) {
+                    ++stats.rejected;
+                } else {
+                    std::vector<Status> cmd_statuses(sim_commands.commands.size(), Status::invalid_input);
+                    SimCommandAdmissionStats admit_stats{};
+                    enqueue_sim_commands(*transport.sim_runtime, connection.session_index,
+                        sim_commands.commands, cmd_statuses, &admit_stats);
+                    stats.rejected += static_cast<uint32_t>(
+                        admit_stats.rejected_paused + admit_stats.rejected_unauthorized
+                        + admit_stats.rejected_stale + admit_stats.rejected_invalid
+                        + admit_stats.rejected_overflow);
+                }
             } else if (interest_request) {
                 if (result[0] != Status::ok || connection.session_index == UINT32_MAX || !connection.dependencies_ready) {
                     disconnect(transport, connection, "Invalid or unadmitted view interest");
@@ -2456,6 +2622,9 @@ void close_transport(Transport& transport)
     if (active_transport != &transport) { return; }
     for (auto& connection : transport.connections) {
         disconnect(transport, connection, "Server shutdown");
+        if (transport.sim_runtime && connection.session_index != UINT32_MAX) {
+            reset_sim_session_state(*transport.sim_runtime, connection.session_index);
+        }
         revoke_session(transport, connection.session_index);
     }
     if (transport.listener != k_HSteamListenSocket_Invalid) { transport.sockets->CloseListenSocket(transport.listener); }

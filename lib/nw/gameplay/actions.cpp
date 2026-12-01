@@ -8,6 +8,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/equipment_changes.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
+#include <nw/rules/combat_scheduler.hpp>
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,9 @@ namespace {
 
 static_assert(std::is_trivially_copyable_v<ActorActionState>);
 
+constexpr float default_melee_attack_range = 2.5f;
+constexpr float default_ability_cast_range = 12.0f;
+
 bool finite(glm::vec3 value)
 {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
@@ -28,7 +32,32 @@ bool active(const ActorActionState& state)
 {
     return state.phase == ActionPhase::requested || state.phase == ActionPhase::moving
         || state.phase == ActionPhase::grabbing || state.phase == ActionPhase::recovering
-        || state.phase == ActionPhase::drawing;
+        || state.phase == ActionPhase::drawing || state.phase == ActionPhase::casting
+        || state.phase == ActionPhase::attacking;
+}
+
+bool valid_combat_target_type(ObjectType type) noexcept
+{
+    return type == ObjectType::creature || type == ObjectType::player
+        || type == ObjectType::door || type == ObjectType::placeable;
+}
+
+bool creature_is_dead(ObjectHandle handle) noexcept
+{
+    if (handle.type != ObjectType::creature && handle.type != ObjectType::player) {
+        return false;
+    }
+    const auto* vitals = kernel::objects().components().find_vitals(handle);
+    return vitals && vitals->hp_current <= 0;
+}
+
+void stop_actor_auto_attack(ObjectHandle actor) noexcept
+{
+    auto& scheduler = combat::active_scheduler_state();
+    if (scheduler.find(actor)) {
+        bool stopped = false;
+        combat::stop_auto_attacks(scheduler, std::span{&actor, 1}, std::span{&stopped, 1});
+    }
 }
 
 EquipmentActionTiming equipment_timing(const ActorActionState& state)
@@ -67,6 +96,17 @@ bool valid_request(const ActorActionRequest& request)
     case ActionKind::drop:
     case ActionKind::move_inventory:
         return request.target.type == ObjectType::item;
+    case ActionKind::attack:
+        return valid_combat_target_type(request.target.type)
+            && std::isfinite(request.ability_range) && request.ability_range >= 0.0f;
+    case ActionKind::use_ability:
+        return request.ability_domain >= 0 && request.ability_domain <= 3
+            && request.ability_id >= 0
+            && std::isfinite(request.ability_range) && request.ability_range >= 0.0f
+            && std::isfinite(request.ability_aoe_radius) && request.ability_aoe_radius >= 0.0f
+            && ((request.ability_flags & action_ability_flag_has_point) != 0
+                    ? finite(request.destination)
+                    : request.target != ObjectHandle{});
     }
     return false;
 }
@@ -76,7 +116,8 @@ bool valid_request(const ActorActionRequest& request)
 // movement protocol remain contiguous, indexed rows. No new object graph.
 bool actor_in_area(ObjectHandle actor, ObjectHandle area)
 {
-    if (actor.type != ObjectType::creature || !kernel::objects().valid(actor)) { return false; }
+    if ((actor.type != ObjectType::creature && actor.type != ObjectType::player)
+        || !kernel::objects().valid(actor)) { return false; }
     const auto* spatial = kernel::objects().components().find_spatial(actor);
     return spatial && spatial->area == area.id && finite(spatial->position);
 }
@@ -94,10 +135,21 @@ bool submit_actor_actions(std::span<ActorActionState> states,
         result.item = request.target;
         if (request.actor_index >= states.size() || !valid_request(request)) { continue; }
         auto& state = states[request.actor_index];
+        if (state.kind == ActionKind::attack && request.kind != ActionKind::attack) {
+            stop_actor_auto_attack(state.actor);
+        }
         state.target = request.target;
         state.destination = request.destination;
         state.slot = request.slot;
         state.inventory_cell = request.inventory_cell;
+        state.ability_domain = request.ability_domain;
+        state.ability_id = request.ability_id;
+        state.ability_source = request.ability_source;
+        state.ability_modifier = request.ability_modifier;
+        state.ability_range = request.ability_range;
+        state.ability_aoe_radius = request.ability_aoe_radius;
+        state.cast_ticks = request.cast_ticks;
+        state.ability_flags = request.ability_flags;
         state.elapsed_ticks = 0;
         state.kind = request.kind;
         state.phase = ActionPhase::requested;
@@ -121,11 +173,13 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
             && (timing.duration_ticks == 0 || state.elapsed_ticks > timing.duration_ticks
                 || (state.status != ActionStatus::accepted && state.status != ActionStatus::applied
                     && state.status != ActionStatus::profile_failed));
-        if (state.phase > ActionPhase::drawing || state.kind > ActionKind::move_inventory
+        if (state.phase > ActionPhase::attacking || state.kind > ActionKind::use_ability
             || timing.equip_tick > timing.duration_ticks || timing.unequip_tick > timing.duration_ticks
             || invalid_draw
             || ((state.phase == ActionPhase::grabbing || state.phase == ActionPhase::recovering)
                 && state.kind != ActionKind::pickup)
+            || (state.phase == ActionPhase::casting && state.kind != ActionKind::use_ability)
+            || (state.phase == ActionPhase::attacking && state.kind != ActionKind::attack)
             || (state.kind == ActionKind::move_to && !finite(state.destination))) {
             movement[index].kind = ActionMovementKind::stop;
             finish(state, results[index], ActionStatus::invalid_input);
@@ -135,13 +189,90 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
         auto& motion = movement[index];
         auto& result = results[index];
         if (!area_valid || !actor_in_area(state.actor, area)) {
+            if (state.kind == ActionKind::attack) {
+                stop_actor_auto_attack(state.actor);
+            }
             motion.kind = ActionMovementKind::stop;
             finish(state, result, ActionStatus::inactive);
             continue;
         }
         if (state.kind == ActionKind::cancel) {
+            stop_actor_auto_attack(state.actor);
             motion.kind = ActionMovementKind::stop;
             finish(state, result, ActionStatus::cancelled);
+        } else if (state.kind == ActionKind::attack) {
+            if (!valid_combat_target_type(state.target.type)
+                || !kernel::objects().valid(state.target)
+                || state.target == state.actor) {
+                stop_actor_auto_attack(state.actor);
+                motion.kind = ActionMovementKind::stop;
+                finish(state, result, ActionStatus::rejected);
+                continue;
+            }
+            if (creature_is_dead(state.target)) {
+                stop_actor_auto_attack(state.actor);
+                motion.kind = ActionMovementKind::stop;
+                finish(state, result, ActionStatus::applied);
+                continue;
+            }
+            const auto& components = kernel::objects().components();
+            const auto* actor_sp = components.find_spatial(state.actor);
+            const auto* target_sp = components.find_spatial(state.target);
+            if (!actor_sp || !target_sp || target_sp->area != area.id || !finite(target_sp->position)) {
+                stop_actor_auto_attack(state.actor);
+                motion.kind = ActionMovementKind::stop;
+                finish(state, result, ActionStatus::rejected);
+                continue;
+            }
+            const float range = state.ability_range > 0.0f ? state.ability_range : default_melee_attack_range;
+            const float dist = glm::distance(actor_sp->position, target_sp->position);
+            if (dist > range) {
+                if (state.phase == ActionPhase::attacking) {
+                    stop_actor_auto_attack(state.actor);
+                }
+                if (state.phase != ActionPhase::moving || target_sp->position != state.destination) {
+                    state.destination = target_sp->position;
+                    motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
+                    state.phase = ActionPhase::moving;
+                }
+            } else {
+                motion.kind = ActionMovementKind::stop;
+            }
+        } else if (state.kind == ActionKind::use_ability) {
+            if (state.phase == ActionPhase::casting) {
+                motion.kind = ActionMovementKind::stop;
+                continue;
+            }
+            const bool has_point = (state.ability_flags & action_ability_flag_has_point) != 0;
+            glm::vec3 target_pos = state.destination;
+            if (!has_point) {
+                const auto* target_sp = kernel::objects().valid(state.target)
+                    ? kernel::objects().components().find_spatial(state.target)
+                    : nullptr;
+                if (!target_sp || target_sp->area != area.id || !finite(target_sp->position)) {
+                    motion.kind = ActionMovementKind::stop;
+                    finish(state, result, ActionStatus::rejected);
+                    continue;
+                }
+                target_pos = target_sp->position;
+            } else if (!finite(target_pos)) {
+                motion.kind = ActionMovementKind::stop;
+                finish(state, result, ActionStatus::invalid_input);
+                continue;
+            }
+            const auto* actor_sp = kernel::objects().components().find_spatial(state.actor);
+            const float range = state.ability_range > 0.0f ? state.ability_range : default_ability_cast_range;
+            const float dist = actor_sp ? glm::distance(actor_sp->position, target_pos) : range + 1.0f;
+            if (dist > range) {
+                if (state.phase == ActionPhase::requested || target_pos != state.destination) {
+                    state.destination = target_pos;
+                    motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
+                    state.phase = ActionPhase::moving;
+                }
+            } else {
+                state.destination = target_pos;
+                motion.kind = ActionMovementKind::stop;
+            }
         } else if (state.kind == ActionKind::pickup) {
             if (state.phase == ActionPhase::recovering) {
                 motion.kind = ActionMovementKind::stop;
@@ -222,6 +353,132 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             }
         }
         auto* actor = kernel::objects().get<Creature>(state.actor);
+        if (!actor) {
+            finish(state, result, ActionStatus::inactive);
+            continue;
+        }
+        if (state.kind == ActionKind::attack) {
+            if (state.phase == ActionPhase::moving && movement[index] == ActionMovementStatus::failed) {
+                stop_actor_auto_attack(state.actor);
+                finish(state, result, ActionStatus::movement_failed);
+                continue;
+            }
+            auto* target_obj = kernel::objects().get_object_base(state.target);
+            if (!target_obj || state.target == state.actor) {
+                stop_actor_auto_attack(state.actor);
+                finish(state, result, ActionStatus::rejected);
+                continue;
+            }
+            if (creature_is_dead(state.target)) {
+                stop_actor_auto_attack(state.actor);
+                finish(state, result, ActionStatus::applied);
+                continue;
+            }
+            const auto& components = kernel::objects().components();
+            const auto* actor_sp = components.find_spatial(state.actor);
+            const auto* target_sp = components.find_spatial(state.target);
+            const float range = state.ability_range > 0.0f ? state.ability_range : default_melee_attack_range;
+            const bool in_range = actor_sp && target_sp && target_sp->area == area.id
+                && glm::distance(actor_sp->position, target_sp->position) <= range;
+            if (!in_range) {
+                if (movement[index] == ActionMovementStatus::moving) { continue; }
+                stop_actor_auto_attack(state.actor);
+                finish(state, result, ActionStatus::movement_failed);
+                continue;
+            }
+            auto& scheduler = combat::active_scheduler_state();
+            const auto* existing = scheduler.find(state.actor);
+            if (!existing || !existing->active || existing->target != state.target) {
+                const combat::AutoAttackStartRequest req{
+                    .attacker = actor,
+                    .target = target_obj,
+                    .initial_delay_ticks = 0,
+                    .pacing_ticks = 0,
+                };
+                bool started = false;
+                combat::start_auto_attacks(scheduler, std::span{&req, 1}, std::span{&started, 1});
+                if (!started) {
+                    finish(state, result, ActionStatus::profile_failed);
+                    continue;
+                }
+                result.attack_started = true;
+                result.changed = true;
+            }
+            state.phase = ActionPhase::attacking;
+            state.status = ActionStatus::accepted;
+            result.status = ActionStatus::accepted;
+            continue;
+        }
+        if (state.kind == ActionKind::use_ability) {
+            if (state.phase == ActionPhase::moving && movement[index] == ActionMovementStatus::failed) {
+                finish(state, result, ActionStatus::movement_failed);
+                continue;
+            }
+            const bool has_point = (state.ability_flags & action_ability_flag_has_point) != 0;
+            glm::vec3 target_pos = state.destination;
+            if (!has_point) {
+                const auto* target_sp = kernel::objects().valid(state.target)
+                    ? kernel::objects().components().find_spatial(state.target)
+                    : nullptr;
+                if (!target_sp || target_sp->area != area.id || !finite(target_sp->position)) {
+                    finish(state, result, ActionStatus::rejected);
+                    continue;
+                }
+                target_pos = target_sp->position;
+                state.destination = target_pos;
+            }
+            if (state.phase != ActionPhase::casting) {
+                const auto* actor_sp = kernel::objects().components().find_spatial(state.actor);
+                const float range = state.ability_range > 0.0f ? state.ability_range : default_ability_cast_range;
+                const bool in_range = actor_sp && glm::distance(actor_sp->position, target_pos) <= range;
+                if (!in_range) {
+                    if (movement[index] == ActionMovementStatus::moving) { continue; }
+                    finish(state, result, ActionStatus::movement_failed);
+                    continue;
+                }
+                if (state.cast_ticks > 0) {
+                    state.phase = ActionPhase::casting;
+                    state.elapsed_ticks = 0;
+                    continue;
+                }
+            } else {
+                if (state.elapsed_ticks < state.cast_ticks) { ++state.elapsed_ticks; }
+                if (state.elapsed_ticks < state.cast_ticks) { continue; }
+            }
+
+            Vector<smalls::Value> args;
+            args.reserve(13);
+            args.push_back(nwn1::bridge::make_object_arg(area));
+            args.push_back(nwn1::bridge::make_object_arg(state.actor));
+            args.push_back(smalls::Value::make_int(state.ability_domain));
+            args.push_back(smalls::Value::make_int(state.ability_id));
+            args.push_back(smalls::Value::make_int(state.ability_source));
+            args.push_back(smalls::Value::make_int(state.ability_modifier));
+            args.push_back(smalls::Value::make_object(state.target));
+            args.push_back(smalls::Value::make_bool(has_point));
+            args.push_back(smalls::Value::make_float(target_pos.x));
+            args.push_back(smalls::Value::make_float(target_pos.y));
+            args.push_back(smalls::Value::make_float(target_pos.z));
+            args.push_back(smalls::Value::make_float(state.ability_aoe_radius));
+            args.push_back(smalls::Value::make_bool((state.ability_flags & action_ability_flag_hostile) != 0));
+
+            const auto exec_status = nwn1::bridge::call_nwn1_module_int(
+                "nwn1.ability", "execute_ability_use", args);
+            if (kernel::services().generation() != generation || !exec_status.has_value()) {
+                finish(state, result, ActionStatus::profile_failed);
+                continue;
+            }
+            const auto applied = nwn1::bridge::call_nwn1_module_int(
+                "nwn1.ability", "get_last_applied_effects", {});
+            const auto affected = nwn1::bridge::call_nwn1_module_int(
+                "nwn1.ability", "get_last_affected_count", {});
+            result.ability_status = *exec_status;
+            result.applied_effects = applied && *applied > 0 ? static_cast<uint32_t>(*applied) : 0u;
+            result.affected_count = affected && *affected > 0 ? static_cast<uint32_t>(*affected) : 0u;
+            result.changed = (*exec_status == 1);
+            finish(state, result, *exec_status == 1 ? ActionStatus::applied : ActionStatus::rejected);
+            continue;
+        }
         auto* item = state.target.type == ObjectType::item ? kernel::objects().get<Item>(state.target) : nullptr;
         if (!item) {
             finish(state, result, ActionStatus::rejected);

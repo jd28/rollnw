@@ -200,6 +200,7 @@ add_executable(rollnw_test
     nwn1_test_builders.cpp
     server_world.cpp
     server_simulation.cpp
+    server_sim_runtime.cpp
     server_navigation.cpp
     server_protocol.cpp
     server_tile_bindings.cpp
@@ -488,7 +489,7 @@ target_link_libraries(rollnw_test PRIVATE
     GTest::gtest)
 
 if(ROLLNW_BUILD_SERVER)
-    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp)
+    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
     if(WIN32)
         add_custom_command(TARGET rollnw_test POST_BUILD

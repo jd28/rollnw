@@ -261,6 +261,23 @@ bool creature_is_dead(const Creature& cre) noexcept
     return false;
 }
 
+constexpr size_t max_recent_attack_records = 4096;
+
+void record_attack_event(CombatSchedulerState& scheduler, ObjectHandle attacker, ObjectHandle target,
+    const AttackData& data, int damage_applied)
+{
+    if (scheduler.recent_attacks.size() >= max_recent_attack_records) {
+        return;
+    }
+    scheduler.recent_attacks.push_back(AttackEventRecord{
+        .attacker = attacker,
+        .target = target,
+        .damage_applied = damage_applied,
+        .attack_result = static_cast<int32_t>(data.result),
+        .killing_blow = data.is_killing_blow,
+    });
+}
+
 void scheduled_attack_event_callback(const kernel::EventHandle& ev)
 {
     const ObjectHandle target_handle = ObjectHandle::from_ull(ev.user_value);
@@ -272,7 +289,9 @@ void scheduled_attack_event_callback(const kernel::EventHandle& ev)
 
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        combat::commit_attack(&data);
+        const int applied = combat::commit_attack_damage(&data);
+        combat::commit_attack_effects(&data);
+        record_attack_event(current_scheduler_state(), ev.object, target_handle, data, applied);
     }
 }
 
@@ -288,7 +307,8 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
         return;
     }
 
-    auto* target = kernel::objects().get_object_base(state->target);
+    const ObjectHandle target_handle = state->target;
+    auto* target = kernel::objects().get_object_base(target_handle);
     if (!target) {
         scheduler.remove(attacker_handle);
         return;
@@ -302,7 +322,9 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
     const uint32_t pacing_ticks = state->pacing_ticks;
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        combat::commit_attack(&data);
+        const int applied = combat::commit_attack_damage(&data);
+        combat::commit_attack_effects(&data);
+        record_attack_event(scheduler, attacker_handle, target_handle, data, applied);
     }
 
     // Re-resolve after script callbacks: target death, stop_auto_attack, or
@@ -323,6 +345,7 @@ void CombatSchedulerState::clear() noexcept
 {
     rows.clear();
     attacker_index.clear();
+    recent_attacks.clear();
 }
 
 void CombatSchedulerState::sync_service_generation(uint64_t generation) noexcept
