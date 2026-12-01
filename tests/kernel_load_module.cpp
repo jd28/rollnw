@@ -256,8 +256,9 @@ TEST(Kernel, ConfiguredPackageRootSurvivesServiceAndModuleRecreation)
     });
     const auto root = fs::absolute("tmp/kernel_package_recreation/stdlib with spaces");
     fs::remove_all(root.parent_path());
-    fs::create_directories(root.parent_path());
-    fs::copy("stdlib", root, fs::copy_options::recursive);
+    fs::create_directories(root);
+    fs::copy("stdlib/core", root / "core", fs::copy_options::recursive);
+    fs::copy("stdlib/nwn1", root / "nwn1", fs::copy_options::recursive);
     services.shutdown();
     auto options = previous_options;
     options.stdlib_path = root;

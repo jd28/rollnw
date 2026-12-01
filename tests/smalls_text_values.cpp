@@ -9,6 +9,7 @@
 #include <nw/smalls/GarbageCollector.hpp>
 #include <nw/smalls/record_snapshot.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <gtest/gtest.h>
@@ -411,8 +412,7 @@ TEST_F(AuthoredTextReads, ReturnedRecordsOwnTextAcrossSourceChangesAndGc)
 
 TEST_F(AuthoredTextReads, OversizedTlkTextRejectsOnlyTheSelectedRead)
 {
-    const auto directory = std::filesystem::path{"tmp/authored_text_values"};
-    std::filesystem::create_directories(directory);
+    const auto directory = nw::create_unique_tmp_path();
     SCOPE_EXIT([&] {
         kernel::strings().load_dialog_tlk(nw::test::dedicated_dialog_tlk().value());
         std::filesystem::remove_all(directory);

@@ -8,6 +8,7 @@
 #include <nw/smalls/PropsetPool.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 
 #include <gtest/gtest.h>
 
@@ -88,7 +89,8 @@ void expect_effects(const PropsetAssignmentEffects& actual, const PropsetAssignm
 
 class PropsetAssignments : public ::testing::Test {
 protected:
-    std::filesystem::path package = std::filesystem::path{"stdlib"} / "assignment_test";
+    std::filesystem::path stdlib_root = nw::create_unique_tmp_path();
+    std::filesystem::path package = stdlib_root / "assignment_test";
     ConfigOptions original;
     TypeID schema;
     ObjectHandle owner;
@@ -104,6 +106,7 @@ protected:
         nw::test::defer_game_services_restore();
         original = kernel::config().options();
         kernel::services().shutdown();
+        std::filesystem::copy("stdlib/core", stdlib_root / "core", std::filesystem::copy_options::recursive);
         std::filesystem::create_directories(package / "data_specs");
         std::ofstream{package / "resources.json"} << "[]";
         std::ofstream{package / "package.json"} << R"({"name":"assignment-test","version":"1.0.0"})";
@@ -116,6 +119,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
 )";
         ConfigOptions options;
         options.profile = "assignment_test";
+        options.stdlib_path = stdlib_root;
         options.include_install = options.include_user = false;
         kernel::config().initialize(std::move(options));
         kernel::config().set_init_module("");
@@ -130,7 +134,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
     void TearDown() override
     {
         kernel::services().shutdown();
-        std::filesystem::remove_all(package);
+        std::filesystem::remove_all(stdlib_root);
         kernel::config().initialize(original);
     }
     void configure(uint64_t world = 41, uint64_t generation = 5, int32_t minimum = INT32_MIN, int32_t maximum = INT32_MAX)

@@ -9,6 +9,7 @@
 #include <nw/smalls/propset_records.hpp>
 #include <nw/smalls/propset_snapshot.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <gtest/gtest.h>
@@ -83,7 +84,8 @@ void expect_snapshot(const PropsetSnapshot& actual, const PropsetSnapshot& expec
 
 class PropsetEdits : public ::testing::Test {
 protected:
-    std::filesystem::path package = std::filesystem::path{"stdlib"} / "propset_edit_test";
+    std::filesystem::path stdlib_root = nw::create_unique_tmp_path();
+    std::filesystem::path package = stdlib_root / "propset_edit_test";
     ConfigOptions original;
     TypeID schema;
     ObjectHandle owner;
@@ -97,6 +99,7 @@ protected:
         nw::test::defer_game_services_restore();
         original = kernel::config().options();
         kernel::services().shutdown();
+        std::filesystem::copy("stdlib/core", stdlib_root / "core", std::filesystem::copy_options::recursive);
         std::filesystem::create_directories(package / "data_specs");
         std::ofstream{package / "resources.json"} << "[]";
         std::ofstream{package / "package.json"} << R"({"name":"propset-edit-test","version":"1.0.0"})";
@@ -116,6 +119,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
 )";
         ConfigOptions options;
         options.profile = "propset_edit_test";
+        options.stdlib_path = stdlib_root;
         options.include_install = options.include_user = false;
         kernel::config().initialize(std::move(options));
         kernel::config().set_init_module("");
@@ -129,7 +133,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
     void TearDown() override
     {
         kernel::services().shutdown();
-        std::filesystem::remove_all(package);
+        std::filesystem::remove_all(stdlib_root);
         kernel::config().initialize(original);
     }
     uint32_t field(std::string_view name) { return kernel::runtime().get_struct_def(schema)->field_index(name); }

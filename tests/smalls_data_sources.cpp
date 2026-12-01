@@ -6,6 +6,7 @@
 #include <nw/smalls/data_transform.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/content_receipt.hpp>
+#include <nw/util/platform.hpp>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -308,7 +309,7 @@ TEST(SmallsDataSources, SourceBytesAreNotLimitedByMetadataBudget)
 class StructuredConfigSources : public ::testing::Test {
 protected:
     ConfigOptions original;
-    const std::filesystem::path directory = "tmp/config_sources_test";
+    const std::filesystem::path directory = nw::create_unique_tmp_path();
     TypeID entry_type = invalid_type_id;
     DataSpec spec = spec_template();
     std::string error;

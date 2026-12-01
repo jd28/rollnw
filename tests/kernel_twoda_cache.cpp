@@ -4,6 +4,7 @@
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/TwoDACache.hpp>
+#include <nw/util/platform.hpp>
 #include <nw/resources/Container.hpp>
 #include <nw/resources/ResourceManager.hpp>
 
@@ -38,7 +39,7 @@ using namespace nw;
 class NativeTableSources : public ::testing::Test {
 protected:
     ConfigOptions original;
-    const std::filesystem::path directory = "tmp/native_table_sources";
+    const std::filesystem::path directory = nw::create_unique_tmp_path();
     std::unique_ptr<nwk::TwoDACache> cache;
     std::vector<nwk::TwoDASourceDescription> output;
     std::string error;

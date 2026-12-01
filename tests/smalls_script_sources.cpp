@@ -3,6 +3,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <gtest/gtest.h>
@@ -20,7 +21,7 @@ using namespace nw::smalls;
 class SmallsScriptSources : public ::testing::Test {
 protected:
     ConfigOptions original;
-    const std::filesystem::path directory = "tmp/script_sources_test";
+    const std::filesystem::path directory = nw::create_unique_tmp_path();
     ScriptSources sources;
     std::string error;
 

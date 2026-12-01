@@ -3,6 +3,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -19,7 +20,7 @@ using namespace nw::smalls;
 class ScriptConfigSources : public ::testing::Test {
 protected:
     ConfigOptions original;
-    const std::filesystem::path directory = "tmp/script_config_sources";
+    const std::filesystem::path directory = nw::create_unique_tmp_path();
     TypeID entry_type = invalid_type_id;
     std::vector<DataSourceDescription> output;
     std::string error;
