@@ -4,10 +4,12 @@
 #include "../../rules/attributes.hpp"
 #include "../../rules/creature_body_parts.hpp"
 
+#include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <map>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -87,42 +89,22 @@ struct AssemblyLookup {
     int32_t assembly_id = -1;
 };
 
-using ModelKey = std::pair<nw::String, int32_t>;
-using PrefixModels = std::map<ModelKey, nw::Resref>;
-using ModelBatch = std::map<nw::String, PrefixModels>;
+struct PrefixModels {
+    std::array<nw::Vector<std::pair<int32_t, nw::Resref>>, part_descriptors.size()> by_part;
+};
+
+using ModelBatch = absl::flat_hash_map<nw::String, PrefixModels>;
 
 nw::Vector<AssemblyLookup> assembly_lookup;
 
-const nw::Resref* find_model(
-    const ModelBatch& models,
-    const nw::String& prefix,
-    std::string_view token,
-    int32_t option_id)
+int32_t find_part_index(std::string_view token) noexcept
 {
-    const auto prefix_it = models.find(prefix);
-    if (prefix_it == models.end()) { return nullptr; }
-    const auto model_it = prefix_it->second.find(
-        {nw::String{token}, option_id});
-    return model_it == prefix_it->second.end() ? nullptr : &model_it->second;
-}
-
-nw::Resref resolve_model(
-    const ModelBatch& models,
-    const AssemblyDescriptor& assembly,
-    const PartDescriptor& part,
-    int32_t option_id)
-{
-    if (const auto* model = find_model(
-            models, assembly.prefix, part.token, option_id)) {
-        return *model;
-    }
-    if (assembly.fallback_prefix != assembly.prefix) {
-        if (const auto* model = find_model(
-                models, assembly.fallback_prefix, part.token, option_id)) {
-            return *model;
+    for (size_t i = 0; i < part_descriptors.size(); ++i) {
+        if (part_descriptors[i].token == token) {
+            return static_cast<int32_t>(i);
         }
     }
-    return {};
+    return -1;
 }
 
 bool decode_model_resource(
@@ -131,13 +113,19 @@ bool decode_model_resource(
 {
     if (resource.type != nw::ResourceType::mdl) { return false; }
     const auto name = resource.resref.view();
+    if (name.size() < 6 || name[0] != 'p' || (name[1] != 'm' && name[1] != 'f')) {
+        return false;
+    }
     const auto separator = name.find('_');
     if (separator == nw::StringView::npos || separator + 4 >= name.size()) {
         return false;
     }
 
-    const nw::String prefix{name.substr(0, separator + 1)};
-    const auto prefix_it = models.try_emplace(prefix).first;
+    const auto prefix = name.substr(0, separator + 1);
+    auto prefix_it = models.find(prefix);
+    if (prefix_it == models.end()) {
+        prefix_it = models.emplace(nw::String{prefix}, PrefixModels{}).first;
+    }
 
     const auto suffix = name.substr(name.size() - 3);
     int32_t option_id = -1;
@@ -149,12 +137,18 @@ bool decode_model_resource(
     }
 
     const auto token = name.substr(separator + 1, name.size() - separator - 4);
-    if (std::ranges::find(part_descriptors, token, &PartDescriptor::token)
-        == part_descriptors.end()) {
+    const int32_t part_index = find_part_index(token);
+    if (part_index < 0) {
         return false;
     }
-    prefix_it->second.insert_or_assign(
-        {nw::String{token}, option_id}, resource.resref);
+    auto& entries = prefix_it->second.by_part[static_cast<size_t>(part_index)];
+    for (auto& [existing_id, existing_ref] : entries) {
+        if (existing_id == option_id) {
+            existing_ref = resource.resref;
+            return true;
+        }
+    }
+    entries.emplace_back(option_id, resource.resref);
     return true;
 }
 
@@ -181,18 +175,20 @@ bool build_body_part_catalog(
     }
 
     nw::Vector<AssemblyDescriptor> assemblies;
+    absl::flat_hash_set<uint64_t> seen_assemblies;
     ModelBatch models;
+    const auto assembly_key = [](size_t appearance, int32_t gender, int32_t phenotype) noexcept -> uint64_t {
+        return (static_cast<uint64_t>(appearance) << 33)
+            | (static_cast<uint64_t>(gender & 1) << 32)
+            | static_cast<uint32_t>(phenotype);
+    };
     const auto append_assembly = [&](size_t appearance,
                                      int32_t gender,
                                      int32_t phenotype,
                                      int32_t fallback) {
-        const auto duplicate = std::ranges::find_if(
-            assemblies, [&](const auto& row) {
-                return row.appearance == static_cast<int32_t>(appearance)
-                    && row.gender == gender
-                    && row.phenotype == phenotype;
-            });
-        if (duplicate != assemblies.end()) { return; }
+        if (!seen_assemblies.insert(assembly_key(appearance, gender, phenotype)).second) {
+            return;
+        }
 
         const auto& info = appearances.entries[appearance];
         const char sex = gender == 1 ? 'f' : 'm';
@@ -206,8 +202,6 @@ bool build_body_part_catalog(
             "p{}{}{}_", sex, info.model.view(), phenotype);
         assembly.fallback_prefix = fmt::format(
             "p{}{}{}_", sex, info.model.view(), fallback);
-        models.try_emplace(assembly.prefix);
-        models.try_emplace(assembly.fallback_prefix);
         assemblies.push_back(std::move(assembly));
     };
 
@@ -234,6 +228,13 @@ bool build_body_part_catalog(
     // Persisted phenotypes and hak resources are not constrained to the rows
     // declared by phenotype.2da. Add every assembly prefix observed in the
     // resolved model registry, using the table only to select its fallback.
+    nw::Vector<nw::StringView> observed_prefixes;
+    observed_prefixes.reserve(models.size());
+    for (const auto& [prefix, _] : models) {
+        observed_prefixes.push_back(prefix);
+    }
+    std::ranges::sort(observed_prefixes);
+
     for (size_t appearance = 0; appearance < appearances.entries.size(); ++appearance) {
         const auto& info = appearances.entries[appearance];
         if (!info.valid()
@@ -244,8 +245,7 @@ bool build_body_part_catalog(
         for (int32_t gender = 0; gender <= 1; ++gender) {
             const char sex = gender == 1 ? 'f' : 'm';
             const nw::String base = fmt::format("p{}{}", sex, info.model.view());
-            for (const auto& [prefix, _] : models) {
-                const nw::StringView name{prefix};
+            for (const nw::StringView name : observed_prefixes) {
                 if (!name.starts_with(base) || name.back() != '_') {
                     continue;
                 }
@@ -280,20 +280,22 @@ bool build_body_part_catalog(
         set.assembly_id = assembly.assembly_id;
         set.part_offset = static_cast<uint32_t>(parts.size());
 
-        for (const auto& descriptor : part_descriptors) {
-            std::array<nw::Resref, 255> resolved;
-            uint32_t resolved_count = 0;
-            for (int32_t option_id = 1; option_id < 255; ++option_id) {
-                resolved[static_cast<size_t>(option_id)] = resolve_model(
-                    models, assembly, descriptor, option_id);
-                if (!resolved[static_cast<size_t>(option_id)].empty()) {
-                    ++resolved_count;
-                }
-            }
+        const auto primary_it = models.find(assembly.prefix);
+        const PrefixModels* primary = primary_it != models.end() ? &primary_it->second : nullptr;
+        const PrefixModels* fallback = nullptr;
+        if (assembly.fallback_prefix != assembly.prefix) {
+            const auto fallback_it = models.find(assembly.fallback_prefix);
+            if (fallback_it != models.end()) { fallback = &fallback_it->second; }
+        }
+
+        for (size_t part_index = 0; part_index < part_descriptors.size(); ++part_index) {
+            const auto& descriptor = part_descriptors[part_index];
+            const bool has_primary = primary && !primary->by_part[part_index].empty();
+            const bool has_fallback = fallback && !fallback->by_part[part_index].empty();
             // Robe selections are pure NWN1 policy values: 0 inherits the
             // equipped armor robe and 255 suppresses it. They remain valid
             // even when the assembly has no standalone robe model resource.
-            if (resolved_count == 0 && descriptor.part_id != part_robe) {
+            if (!has_primary && !has_fallback && descriptor.part_id != part_robe) {
                 continue;
             }
 
@@ -312,14 +314,27 @@ bool build_body_part_catalog(
                     ? nw::creature_body_part_option_flag_armor
                     : nw::creature_body_part_option_flag_empty,
             });
-            for (int32_t option_id = 1; option_id < 255; ++option_id) {
-                auto& model = resolved[static_cast<size_t>(option_id)];
-                if (model.empty()) { continue; }
-                options.push_back({
-                    .part_id = descriptor.part_id,
-                    .option_id = option_id,
-                    .model = model,
-                });
+            if (has_primary || has_fallback) {
+                std::array<nw::Resref, 255> resolved;
+                if (has_fallback) {
+                    for (const auto& [opt_id, resref] : fallback->by_part[part_index]) {
+                        resolved[static_cast<size_t>(opt_id)] = resref;
+                    }
+                }
+                if (has_primary) {
+                    for (const auto& [opt_id, resref] : primary->by_part[part_index]) {
+                        resolved[static_cast<size_t>(opt_id)] = resref;
+                    }
+                }
+                for (int32_t option_id = 1; option_id < 255; ++option_id) {
+                    auto& model = resolved[static_cast<size_t>(option_id)];
+                    if (model.empty()) { continue; }
+                    options.push_back({
+                        .part_id = descriptor.part_id,
+                        .option_id = option_id,
+                        .model = model,
+                    });
+                }
             }
             if (descriptor.mirror_part_id >= 0 || descriptor.part_id == part_robe) {
                 options.push_back({

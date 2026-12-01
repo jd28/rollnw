@@ -13,6 +13,7 @@
 #include "client_edit_trace.hpp"
 #include "client_input.hpp"
 #include "client_null_render.hpp"
+#include "test_kernel_restore.hpp"
 #include "client_preferences.hpp"
 #include "creature_body_part_editor.hpp"
 #include "creature_workbench_view.hpp"
@@ -2574,17 +2575,21 @@ TEST(ClientShellInput, GraveToggleSuppressesOnlyTheNextTextEvent)
 
 class ClientObjectWorkbench : public ClientBrowserWorkspace {
 protected:
+    virtual bool preload_runtime_modules() const { return true; }
+    virtual bool restart_kernel_on_teardown() const { return true; }
     void SetUp() override
     {
         ClientBrowserWorkspace::SetUp();
-        auto& runtime = nw::kernel::runtime();
-        runtime.add_module_path("stdlib/core");
-        runtime.add_module_path("stdlib/nwn1");
-        runtime.add_module_path("stdlib/toolset");
-        ASSERT_NE(runtime.load_module("core.creature"), nullptr);
-        ASSERT_NE(runtime.load_module("core.item"), nullptr);
-        ASSERT_NE(runtime.load_module("nwn1.propsets"), nullptr);
-        ASSERT_NE(runtime.load_module("toolset.ui"), nullptr);
+        if (preload_runtime_modules()) {
+            auto& runtime = nw::kernel::runtime();
+            runtime.add_module_path("stdlib/core");
+            runtime.add_module_path("stdlib/nwn1");
+            runtime.add_module_path("stdlib/toolset");
+            ASSERT_NE(runtime.load_module("core.creature"), nullptr);
+            ASSERT_NE(runtime.load_module("core.item"), nullptr);
+            ASSERT_NE(runtime.load_module("nwn1.propsets"), nullptr);
+            ASSERT_NE(runtime.load_module("toolset.ui"), nullptr);
+        }
         workspace.open_tab("first", "First", WorkspaceTabKind::preview);
         backend.bind(&bridge, &shell, &workspace);
         command.source = CommandSource::widget;
@@ -2597,7 +2602,9 @@ protected:
         smalls_rmlui_host().clear_active_object();
         ClientBrowserWorkspace::TearDown();
         nw::kernel::services().shutdown();
-        nw::kernel::services().start();
+        if (restart_kernel_on_teardown()) {
+            nw::kernel::services().start();
+        }
     }
     class Listener final : public Rml::EventListener {
     public:
@@ -7368,6 +7375,13 @@ TEST_F(ClientInventoryWorkbench, SharedItemAndPlaceableGridsReportInvalidFootpri
 
 class ClientAppearanceView : public ClientObjectWorkbench {
 protected:
+    bool preload_runtime_modules() const override { return false; }
+    bool restart_kernel_on_teardown() const override { return false; }
+    void SetUp() override
+    {
+        nw::test::defer_game_services_restore();
+        ClientObjectWorkbench::SetUp();
+    }
     void load_fixture()
     {
         ASSERT_NE(nw::kernel::load_module("test_data/user/modules/DockerDemo.mod"), nullptr);
