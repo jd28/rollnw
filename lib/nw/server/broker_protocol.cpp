@@ -46,7 +46,7 @@ bool status_value(const Json& value, Status& status)
     // Status values are contiguous; used_admission is the last protocol status.
     for (uint32_t i = 0; i <= static_cast<uint32_t>(Status::used_admission); ++i) {
         const auto candidate = static_cast<Status>(i);
-        if (value == status_name(candidate)) {
+        if (value.get_ref<const std::string&>() == status_name(candidate)) {
             status = candidate;
             return true;
         }

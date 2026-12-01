@@ -90,7 +90,7 @@ bool envelope(const Json& j, std::string_view kind, uint32_t expected_version = 
     uint32_t version = 0;
     return j.is_object() && j.contains("protocol") && j["protocol"] == "workspace"
         && j.contains("version") && number(j["version"], version) && version == expected_version
-        && j.contains("kind") && j["kind"] == kind;
+        && j.contains("kind") && j["kind"].is_string() && j["kind"].get_ref<const std::string&>() == kind;
 }
 Json envelope(std::string_view kind)
 {
