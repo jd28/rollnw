@@ -1,6 +1,25 @@
 #pragma once
 
 // Generated from VERSION.txt, source/native inputs, and explicit release approval.
+#include <string>
+
 #define ROLLNW_TOOL_NAME "@tool_name@"
 #define ROLLNW_TOOL_VERSION "@tool_version@"
-#define ROLLNW_TOOL_BUILD_INFO R"rollnw(@tool_build_info@)rollnw"
+
+namespace rollnw_tool_version_detail {
+inline const char* build_info()
+{
+    static constexpr const char* chunks[] = {
+@tool_build_info_chunks@    };
+    static const std::string value = [] {
+        std::string out;
+        for (const char* chunk : chunks) {
+            out += chunk;
+        }
+        return out;
+    }();
+    return value.c_str();
+}
+} // namespace rollnw_tool_version_detail
+
+#define ROLLNW_TOOL_BUILD_INFO (::rollnw_tool_version_detail::build_info())

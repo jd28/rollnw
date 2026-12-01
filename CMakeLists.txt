@@ -16,7 +16,6 @@ enable_global_sanitizers()
 
 option(ROLLNW_BUILD_BENCHMARKS "Build benchmarks" OFF)
 option(ROLLNW_BUILD_DOCS "Build documentation" OFF)
-option(ROLLNW_BUILD_RUNTIME_SCRIPTING "Build Luau scripting language" ON)
 option(ROLLNW_BUILD_TESTS "Build tests" OFF)
 option(ROLLNW_BUILD_FUZZERS "Build libFuzzer targets" OFF)
 option(ROLLNW_BUILD_WITH_MIMALLOC "Build with mimalloc" OFF)

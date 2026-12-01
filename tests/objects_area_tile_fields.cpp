@@ -170,15 +170,20 @@ TEST_F(AreaTileFields, EnforcesBudgetsOrderingAndServiceGeneration)
     owners.pop_back();
     ASSERT_TRUE(prepare(owners, token)) << error;
     auto* last = kernel::objects().get<Area>(owners.back().target.owner);
+    ASSERT_NE(last, nullptr);
     last->tiles[0].id = 9;
     EXPECT_FALSE(publish_area_tile_fields(std::move(token)));
     for (size_t i = 0; i + 1 < owners.size(); ++i) {
-        EXPECT_EQ(kernel::objects().get<Area>(owners[i].target.owner)->tiles[0].id, 0);
+        auto* current = kernel::objects().get<Area>(owners[i].target.owner);
+        ASSERT_NE(current, nullptr);
+        EXPECT_EQ(current->tiles[0].id, 0);
     }
     last->tiles[0].id = 0;
     ASSERT_TRUE(publish_area_tile_fields(std::move(token)));
     for (const auto& row : owners) {
-        EXPECT_EQ(kernel::objects().get<Area>(row.target.owner)->tiles[0].id, 1);
+        auto* current = kernel::objects().get<Area>(row.target.owner);
+        ASSERT_NE(current, nullptr);
+        EXPECT_EQ(current->tiles[0].id, 1);
     }
     ASSERT_TRUE(prepare({}, token));
     EXPECT_FALSE(prepare_area_tile_fields({}, 0, token, error, &failure));

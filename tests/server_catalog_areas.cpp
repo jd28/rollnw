@@ -1044,6 +1044,7 @@ TEST_F(CatalogAreaLoading, SharedAuthorityPreservesForeignRootsAndRejectsForeign
     ObjectHandle owned;
     ASSERT_TRUE(load(ids[0], owned)) << error;
     const auto* original = objects.get<Area>(owned);
+    ASSERT_NE(original, nullptr);
     auto* borrowed = objects.make<Area>();
     auto* standalone = objects.make<Item>();
     const std::array foreign{standalone->handle(), borrowed->handle()};

@@ -314,6 +314,8 @@ bool capture_workspace_operations(smalls::Runtime& runtime, const PropsetBinding
                 case smalls::PropsetPrimitive::boolean:
                     append_values(dependencies.expected.booleans, staged.dependencies.expected.booleans);
                     break;
+                case smalls::PropsetPrimitive::resref:
+                    break;
                 }
                 columns[static_cast<size_t>(row.primitive)] += row.count;
                 element += row.count;
@@ -404,12 +406,12 @@ bool capture_workspace_operations(smalls::Runtime& runtime, const PropsetBinding
             staged.spatial.push_back({owner_index(row.target.owner), row.target.field, row.expected, row.desired});
         }
         if (!packed.placements.empty()) {
-            std::array<InventoryPlacementTarget, inventory_placement_rows_limit> targets;
+            std::array<InventoryPlacementTarget, inventory_placement_rows_limit> placement_targets;
             std::array<InventoryPlacementAssignment, inventory_placement_rows_limit> values;
             for (size_t i = 0; i < packed.placements.size(); ++i) {
-                targets[i] = packed.placements[i].target;
+                placement_targets[i] = packed.placements[i].target;
             }
-            const bool captured = capture_inventory_placements(std::span{targets}.first(packed.placements.size()),
+            const bool captured = capture_inventory_placements(std::span{placement_targets}.first(packed.placements.size()),
                 std::span{values}.first(packed.placements.size()), error);
             require_with_context(captured, error);
         }
@@ -447,20 +449,20 @@ bool capture_workspace_operations(smalls::Runtime& runtime, const PropsetBinding
             require_with_context(items_identified, error);
         }
         if (!packed.tiles.fields.empty()) {
-            std::vector<TileFieldTarget> targets;
+            std::vector<TileFieldTarget> tile_targets;
             for (const auto& row : packed.tiles.fields) {
-                targets.push_back(row.target);
+                tile_targets.push_back(row.target);
             }
-            std::vector<AreaTileFieldTarget> native(targets.size());
+            std::vector<AreaTileFieldTarget> native_tiles(tile_targets.size());
             require_with_context(tiles, "Durable tile capture requires explicit tile bindings");
-            const bool resolved = resolve_tile_fields(runtime, *tiles, targets, native, error);
+            const bool resolved = resolve_tile_fields(runtime, *tiles, tile_targets, native_tiles, error);
             require_with_context(resolved, error);
             for (const auto& grid : packed.tiles.grids) {
                 staged.tile_grids.push_back({owner_index(grid.owner), grid.width, grid.height, grid.tileset});
             }
             for (size_t i = 0; i < packed.tiles.fields.size(); ++i) {
                 const auto& row = packed.tiles.fields[i];
-                const WorkspaceTileDescriptor descriptor{tiles->fields()[row.target.field - 1], native[i].field};
+                const WorkspaceTileDescriptor descriptor{tiles->fields()[row.target.field - 1], native_tiles[i].field};
                 const auto found = std::ranges::find(staged.tile_fields, descriptor);
                 const auto field = uint32_t(found - staged.tile_fields.begin());
                 if (found == staged.tile_fields.end()) { staged.tile_fields.push_back(descriptor); }
@@ -623,14 +625,14 @@ bool prepare_workspace_operations(smalls::Runtime& runtime, kernel::Strings& str
                     destination.schema = descriptor.record_schema;
                     destination.total = destination.count = source.count;
                     destination.columns = descriptor.columns;
-                    std::array<uint32_t, 4> offsets{};
+                    std::array<uint32_t, 4> column_offsets{};
                     for (auto& column : destination.columns) {
                         const size_t index = column.type == smalls::DataValueType::integer ? 0
                             : column.type == smalls::DataValueType::floating               ? 1
                             : column.type == smalls::DataValueType::boolean                ? 2
                                                                                            : 3;
-                        column.offset = offsets[index];
-                        offsets[index] += source.count * column.extent;
+                        column.offset = column_offsets[index];
+                        column_offsets[index] += source.count * column.extent;
                     }
                     destination.integers = source.integers;
                     destination.reals = source.reals;
@@ -776,11 +778,11 @@ bool prepare_workspace_operations(smalls::Runtime& runtime, kernel::Strings& str
                 require_with_context(found != tiles->fields().end() && *found == descriptor.field, "Durable tile field name or domain changed");
                 descriptors.push_back({owners.front(), 0, uint32_t(found - tiles->fields().begin()) + 1});
             }
-            std::vector<AreaTileFieldTarget> native(descriptors.size());
-            const bool resolved = resolve_tile_fields(runtime, *tiles, descriptors, native, error);
-            require_with_context(resolved, error);
-            for (size_t i = 0; i < native.size(); ++i) {
-                require_with_context(native[i].field == input.tile_fields[i].storage, "Durable tile native storage changed");
+            std::vector<AreaTileFieldTarget> native_tiles(descriptors.size());
+            const bool tiles_resolved = resolve_tile_fields(runtime, *tiles, descriptors, native_tiles, error);
+            require_with_context(tiles_resolved, error);
+            for (size_t i = 0; i < native_tiles.size(); ++i) {
+                require_with_context(native_tiles[i].field == input.tile_fields[i].storage, "Durable tile native storage changed");
             }
             staged.tiles.world = texts.world();
             staged.tiles.generation = texts.generation();
@@ -790,7 +792,7 @@ bool prepare_workspace_operations(smalls::Runtime& runtime, kernel::Strings& str
             for (const auto& row : input.tiles) {
                 const auto owner = owners[input.tile_grids[row.grid].owner];
                 const TileFieldTarget target{owner, row.cell, descriptors[row.field].field};
-                const AreaTileFieldTarget local{owner, row.cell, native[row.field].field};
+                const AreaTileFieldTarget local{owner, row.cell, native_tiles[row.field].field};
                 const auto counters = text_versions.tile_rows();
                 const auto found = std::ranges::lower_bound(counters, local, {}, &TileSlotVersion::target);
                 const auto version = found != counters.end() && found->target == local ? found->version : 1;

@@ -89,7 +89,9 @@ bool capture_object_spatial_fields(std::span<const ObjectSpatialTarget> input,
         for (size_t i = 0; i < input.size(); ++i) {
             const auto target = input[i];
             ERRARE("[objects/spatial] capture row={} owner={} field={}", i, target.owner.to_ull(), int(target.field));
-            const auto value = *field(kernel::objects().components().find_spatial(target.owner), target.field);
+            const auto* current = field(kernel::objects().components().find_spatial(target.owner), target.field);
+            require_with_context(current != nullptr, "Missing spatial field");
+            const auto value = *current;
             require_with_context(valid(value, target.field), "Invalid stored spatial value");
             staged[i] = {target, value, value};
         }
@@ -166,7 +168,9 @@ void PreparedObjectSpatialFields::publish_unchecked() noexcept
     auto& components = kernel::objects().components();
     for (size_t i = 0; i < count_; ++i) {
         const auto& row = rows_[i];
-        *field(components.find_spatial(row.target.owner), row.target.field) = row.desired;
+        if (auto* dest = field(components.find_spatial(row.target.owner), row.target.field)) {
+            *dest = row.desired;
+        }
     }
     generation_ = 0;
     count_ = 0;

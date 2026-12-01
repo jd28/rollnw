@@ -220,7 +220,6 @@ add_executable(rollnw_test
     rollnw_client_workbench_catalogues.cpp
     rollnw_client_workbench_lists.cpp
     rollnw_client_workbench_spells.cpp
-    rollnw_client_workbench_titles.cpp
     rollnw_client_workbench_text.cpp
     rollnw_client_body_preview.cpp
     rollnw_client_item_preview.cpp
@@ -228,7 +227,6 @@ add_executable(rollnw_test
     rollnw_client_helper_preview.cpp
     rollnw_client_gallery_preview.cpp
     rollnw_client_workbench_appearance.cpp
-    rollnw_client_appearance_records.cpp
     rollnw_client_smalls_creature_inventory.cpp
     rollnw_client_smalls_item_editor.cpp
     rollnw_client_smalls_creature_spells.cpp
@@ -535,6 +533,8 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_browser_spells.cpp
         rollnw_client_browser_sheet.cpp
         rollnw_client_browser_details.cpp
+        rollnw_client_workbench_titles.cpp
+        rollnw_client_appearance_records.cpp
         ../tools/client/shell_view.cpp
         ../tools/client/smalls_view.cpp
         ../tools/client/client_preferences.cpp

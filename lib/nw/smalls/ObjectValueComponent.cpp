@@ -214,7 +214,9 @@ bool ObjectValueComponent::flat_elements(HeapPtr ptr,
 
 void ObjectValueComponent::exchange_flat_array(HeapPtr ptr, std::vector<uint8_t>& bytes, size_t count) noexcept
 {
-    static_cast<ComponentArray*>(get_array(ptr))->exchange_flat_array(bytes, count);
+    if (auto* array = static_cast<ComponentArray*>(get_array(ptr))) {
+        array->exchange_flat_array(bytes, count);
+    }
 }
 
 void ObjectValueComponent::release(ObjectHandle object) noexcept

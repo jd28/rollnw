@@ -1282,11 +1282,13 @@ TEST_F(WorkspaceCheckpoints, RestorationPreparationRejectsLiveCollisionsAndPubli
     auto distinct_archive = source["creatures"][0];
     distinct_archive["object"]["uuid"] = uuids::to_string(changed_uuid);
     distinct_root.memberships[0].archive = distinct_archive.dump();
-    objects.get<Creature>(restored[0])->uuid = changed_uuid;
+    auto* restored_creature = objects.get<Creature>(restored[0]);
+    ASSERT_NE(restored_creature, nullptr);
+    restored_creature->uuid = changed_uuid;
     // Root identity is free, but the nested bag/item still collide.
     EXPECT_FALSE(prepare_workspace_area_restorations(objects, world, identities, distinct_root, restored, prepared, error));
     EXPECT_TRUE(prepared.empty());
-    objects.get<Creature>(restored[0])->uuid = creature->uuid;
+    restored_creature->uuid = creature->uuid;
     area->creatures.clear();
     ASSERT_TRUE(prepare_workspace_area_restorations(objects, world, identities, record, restored, prepared, error)) << error;
     ASSERT_EQ(prepared.size(), 1u);

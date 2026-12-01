@@ -936,8 +936,8 @@ bool prepare_workspace_area_restorations(ObjectManager& objects, uint64_t world,
                 return false;
             }
         }
-        for (auto& rows : candidate) {
-            std::ranges::sort(rows, [](const auto& a, const auto& b) { return a.uuid < b.uuid; });
+        for (auto& candidate_rows : candidate) {
+            std::ranges::sort(candidate_rows, [](const auto& a, const auto& b) { return a.uuid < b.uuid; });
         }
         for (size_t i = 0; i < bindings.size(); ++i) {
             bindings[i] = std::move(candidate[i]);

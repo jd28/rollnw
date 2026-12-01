@@ -101,7 +101,9 @@ protected:
         ASSERT_TRUE(unregister_view_roots(authority, std::span{areas}.first(1), error)) << error;
         auto* waypoint = kernel::objects().make<Waypoint>();
         object = waypoint->handle();
-        kernel::objects().get<Area>(areas[0])->waypoints.push_back(waypoint);
+        auto* area = kernel::objects().get<Area>(areas[0]);
+        ASSERT_NE(area, nullptr);
+        area->waypoints.push_back(waypoint);
         kernel::objects().components().get_or_create_spatial(object)->area = areas[0].id;
         ASSERT_TRUE(register_view_roots(authority, {&source, 1}, error)) << error;
     }
@@ -1610,6 +1612,7 @@ TEST_F(ViewSubscriptionsTest, ListsRequireGrantedOwnersExactSequenceAndIndepende
     const auto source = authority.roots[0].source;
     ASSERT_TRUE(unregister_view_roots(authority, std::span{&areas[0], 1}, error));
     auto* area = kernel::objects().get<Area>(areas[0]);
+    ASSERT_NE(area, nullptr);
     auto* store = kernel::objects().make<Store>();
     area->stores.push_back(store);
     kernel::objects().components().get_or_create_spatial(store->handle())->area = areas[0].id;
@@ -1680,6 +1683,7 @@ TEST_F(ViewSubscriptionsTest, ListsAtSequenceZeroDetectReplacedMembersAndOwners)
     ASSERT_TRUE(unregister_view_roots(authority, areas, error));
     authority.sequence = 0;
     auto* area = kernel::objects().get<Area>(areas[0]);
+    ASSERT_NE(area, nullptr);
     auto* store = kernel::objects().make<Store>();
     area->stores.push_back(store);
     kernel::objects().components().get_or_create_spatial(store->handle())->area = areas[0].id;
@@ -2362,7 +2366,9 @@ TEST_F(ViewModuleTest, TwoPeersInspectTheHostModuleWithoutGrantingOrLoadingDesce
     }
     EXPECT_EQ(open(0, request(3), unchanged).status, ViewInterestStatus::denied);
     EXPECT_EQ(kernel::objects().object_count(), count);
-    EXPECT_TRUE(kernel::objects().get<Module>(module)->areas.is<Vector<Resref>>());
+    const auto* module_obj = kernel::objects().get<Module>(module);
+    ASSERT_NE(module_obj, nullptr);
+    EXPECT_TRUE(module_obj->areas.is<Vector<Resref>>());
     EXPECT_EQ(authority.roots[0].pins, 0u);
     for (size_t i = 0; i < peers.size(); ++i) {
         EXPECT_EQ(control(i, accepted[i], ViewInterestOp::close).op, ViewInterestOp::closed);
@@ -2533,6 +2539,7 @@ TEST_F(ViewSubscriptionsTest, VariablesCannotReadForeignOrNestedOwnersAndObserve
     const auto source = authority.roots[0].source;
     ASSERT_TRUE(unregister_view_roots(authority, {&areas[0], 1}, error));
     auto* area = kernel::objects().get<Area>(areas[0]);
+    ASSERT_NE(area, nullptr);
     auto* store = kernel::objects().make<Store>();
     const auto handle = store->handle();
     auto* nested = kernel::objects().make<Item>();
@@ -2802,6 +2809,7 @@ TEST_F(PropsetSubscriptionsTest, FullOwnerHandlesAndServiceReplacementInvalidate
     const auto parent = install_manifest(0, output);
     ASSERT_EQ(open(0, propset_admission_test::baseline(parent, areas[0]), output).op, ViewInterestOp::accepted);
     auto* area = kernel::objects().get<Area>(areas[0]);
+    ASSERT_NE(area, nullptr);
     auto changed = areas[0];
     ++changed.version;
     area->set_handle(changed);

@@ -172,7 +172,7 @@ bool print_client_build_info_if_requested(int argc, char* argv[])
         return true;
     }
     if (argc == 2 && std::string_view{argv[1]} == "--build-info") {
-        std::cout << ROLLNW_TOOL_BUILD_INFO "\n";
+        std::cout << ROLLNW_TOOL_BUILD_INFO << '\n';
         return true;
     }
     return false;

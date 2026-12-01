@@ -1138,13 +1138,13 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
             require_with_context(native_visual || ref.type_id != smalls::invalid_type_id, "Workspace checkpoint primitive component is absent");
             const auto& object = objects[group.owner];
             Json* parent = nullptr;
-            size_t parent_depth = object.depth + 2;
+            uint32_t parent_depth = object.depth + 2u;
             if (native_visual) {
                 auto& components = object.value->at("components");
                 auto& visuals = components.at("item_visuals");
                 require_with_context(components.is_object() && visuals.is_object(), "Workspace item visual source has no item_visuals component");
                 parent = &visuals;
-                parent_depth = object.depth + 3;
+                parent_depth = object.depth + 3u;
             } else {
                 parent = &object.value->at(descriptor.schema);
             }

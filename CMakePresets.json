@@ -41,10 +41,6 @@
                 "ROLLNW_BUILD_BENCHMARKS": {
                     "type": "BOOL",
                     "value": "OFF"
-                },
-                "LUAU_BUILD_TESTS": {
-                    "type": "BOOL",
-                    "value": "OFF"
                 }
             }
         },

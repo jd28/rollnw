@@ -267,6 +267,8 @@ bool changed(const PropsetAssignmentBatch& input, const PropsetBaselineField& ro
         return std::bit_cast<uint32_t>(input.expected.reals[index]) != std::bit_cast<uint32_t>(input.desired.reals[index]);
     case smalls::PropsetPrimitive::boolean:
         return input.expected.booleans[index] != input.desired.booleans[index];
+    case smalls::PropsetPrimitive::resref:
+        return false;
     }
     return false;
 }
@@ -294,6 +296,8 @@ uint32_t append_effect(PropsetAssignmentEffects& output, const PropsetAssignment
         output.after.booleans.push_back(input.desired.booleans[index]);
         return destination;
     }
+    case smalls::PropsetPrimitive::resref:
+        return 0;
     }
     return 0;
 }
@@ -636,6 +640,8 @@ void detail::PropsetAssignmentChanges::validate_policy(smalls::Runtime& runtime,
             break;
         case smalls::PropsetPrimitive::boolean:
             pack(before.booleans, after.booleans, expected.booleans, desired ? &desired->booleans : nullptr);
+            break;
+        case smalls::PropsetPrimitive::resref:
             break;
         }
         rows.push_back(candidate);
@@ -1502,6 +1508,8 @@ bool pack_propset_assignments(const PropsetBindings& bindings, const PropsetAssi
                 different = before != after;
                 break;
             }
+            case smalls::PropsetPrimitive::resref:
+                break;
             }
             require_with_context(different, "Assignment effects must contain changed slots only");
             order.push_back(static_cast<uint32_t>(i));
@@ -1545,6 +1553,8 @@ bool pack_propset_assignments(const PropsetBindings& bindings, const PropsetAssi
                 offset = static_cast<uint32_t>(staged.expected.booleans.size());
                 staged.expected.booleans.push_back(reverse ? input.after.booleans[row.offset] : input.before.booleans[row.offset]);
                 staged.desired.booleans.push_back(reverse ? input.before.booleans[row.offset] : input.after.booleans[row.offset]);
+                break;
+            case smalls::PropsetPrimitive::resref:
                 break;
             }
             if (staged.fields.empty() || staged.fields.back().target != row.target) {

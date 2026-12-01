@@ -55,6 +55,28 @@ using namespace nw::server;
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
 
+nw::toolset::BrowserView& require_row(nw::toolset::BrowserView* value)
+{
+    if (!value) { throw std::runtime_error("Expected BrowserView row"); }
+    return *value;
+}
+
+bool row_phase_is(const nw::toolset::BrowserView* value, nw::toolset::BrowserViewPhase phase) noexcept
+{
+    return value && value->phase == phase;
+}
+
+bool row_absent_or_phase(const nw::toolset::BrowserView* value, nw::toolset::BrowserViewPhase phase) noexcept
+{
+    return !value || value->phase == phase;
+}
+
+bool row_absent_or_closing_or_invalid(const nw::toolset::BrowserView* value) noexcept
+{
+    return !value || value->phase == nw::toolset::BrowserViewPhase::closing
+        || value->phase == nw::toolset::BrowserViewPhase::invalid;
+}
+
 class WorkspaceTransport : public ::testing::Test {
 protected:
     fs::path project;
@@ -907,7 +929,7 @@ TEST_P(WorkspaceSpatialStartup, ActualHostMovesRecoverAfterCrashAndCleanShutdown
         };
         await([&] { const auto* current = row(); return current && current->phase == BrowserViewPhase::ready; });
         ASSERT_FALSE(HasFatalFailure());
-        const auto* snapshot = std::get_if<AreaViewSnapshot>(&row()->snapshot);
+        const auto* snapshot = std::get_if<AreaViewSnapshot>(&require_row(row()).snapshot);
         ASSERT_NE(snapshot, nullptr);
         ASSERT_EQ(snapshot->view.objects.size(), 2u);
         const auto selected = std::ranges::find_if(snapshot->view.objects, [&](const auto& value) { return value.object.type == selected_kind; });
@@ -992,9 +1014,9 @@ TEST_P(WorkspaceSpatialStartup, ActualHostMovesRecoverAfterCrashAndCleanShutdown
             ASSERT_FALSE(HasFatalFailure());
             ASSERT_EQ(authoring.outcome->outcome.status, WorkspaceOutcomeStatus::committed) << authoring.diagnostic;
             if (spatial_updates) {
-                const auto subscription = row()->accepted.key.context.subscription;
+                const auto subscription = require_row(row()).accepted.key.context.subscription;
                 const auto index = static_cast<size_t>(row() - views.rows.data());
-                await([&] { return row()->phase == BrowserViewPhase::invalid || views.area_updates[index].phase == BrowserViewPhase::ready; });
+                await([&] { return row_phase_is(row(), BrowserViewPhase::invalid) || views.area_updates[index].phase == BrowserViewPhase::ready; });
                 ASSERT_FALSE(HasFatalFailure());
                 if (!restart) {
                     // UUID bootstrap changes the source before the first native
@@ -1009,10 +1031,10 @@ TEST_P(WorkspaceSpatialStartup, ActualHostMovesRecoverAfterCrashAndCleanShutdown
                         EXPECT_EQ(delta->objects[0].object, target);
                         EXPECT_EQ(delta->objects[0].position, position);
                         ASSERT_TRUE(install_browser_area_updates(views, {&request, 1}, now(), error)) << error;
-                        await([&] { return row()->phase == BrowserViewPhase::live; });
+                        await([&] { const auto* current = row(); return current && current->phase == BrowserViewPhase::live; });
                         ASSERT_FALSE(HasFatalFailure());
-                        EXPECT_EQ(row()->accepted.key.context.subscription, subscription);
-                        const auto& installed = std::get<AreaViewSnapshot>(row()->snapshot);
+                        EXPECT_EQ(require_row(row()).accepted.key.context.subscription, subscription);
+                        const auto& installed = std::get<AreaViewSnapshot>(require_row(row()).snapshot);
                         const auto moved = std::ranges::find(installed.view.objects, target, &ViewObject::object);
                         ASSERT_NE(moved, installed.view.objects.end());
                         EXPECT_EQ(moved->position, position);
@@ -1337,14 +1359,14 @@ TEST_P(WorkspaceEditingStartup, ActualHostEditsAndRecovers)
             nw::ObjectHandle untouched_owner;
             if (standalone) {
                 ASSERT_TRUE(open_browser_area(browser_session, views, untouched->id, false, now(), untouched_request, error)) << error;
-                await([&] { return untouched_row() && untouched_row()->phase == BrowserViewPhase::ready; });
+                await([&] { return row_phase_is(untouched_row(), BrowserViewPhase::ready); });
                 ASSERT_FALSE(HasFatalFailure());
                 const auto* installed = untouched_row();
                 ASSERT_NE(installed, nullptr);
                 untouched_context = installed->accepted.key.context;
                 untouched_owner = installed->accepted.area;
                 ASSERT_TRUE(install_browser_views(views, {&untouched_request, 1}, now(), error)) << error;
-                await([&] { return untouched_row() && untouched_row()->phase == BrowserViewPhase::live; });
+                await([&] { return row_phase_is(untouched_row(), BrowserViewPhase::live); });
                 ASSERT_FALSE(HasFatalFailure());
             }
             if (!restart) { EXPECT_FALSE(fs::exists(project / ".rollnw/workspace.sqlite3")); }
@@ -1469,7 +1491,7 @@ TEST_P(WorkspaceEditingStartup, ActualHostEditsAndRecovers)
                     const auto it = std::ranges::find(views.rows, inspect_request, &BrowserView::request);
                     return it == views.rows.end() ? nullptr : &*it;
                 };
-                await([&] { return inspection_row() && inspection_row()->phase == BrowserViewPhase::ready; });
+                await([&] { return row_phase_is(inspection_row(), BrowserViewPhase::ready); });
                 ASSERT_FALSE(HasFatalFailure());
                 EXPECT_EQ(inspection_row()->accepted.key.context.sequence, untouched_context.sequence);
                 EXPECT_EQ(detail::read_workspace_file(project / "shared/untouched.caf.json", 1024 * 1024), untouched_source);
@@ -1549,14 +1571,14 @@ TEST_F(WorkspaceStartup, ModuleTextBatchRecoversAfterHostCrashWithoutRewritingOt
         uint64_t request = 0;
         ASSERT_TRUE(open_browser_module(browser_session, views, nw::LanguageID::english, now(), request, error)) << error;
         const auto row = [&]() -> BrowserView* {
-            const auto found = std::ranges::find(views.rows, request, &BrowserView::request);
-            return found == views.rows.end() ? nullptr : &*found;
+            const auto matched = std::ranges::find(views.rows, request, &BrowserView::request);
+            return matched == views.rows.end() ? nullptr : &*matched;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         const auto target = row()->accepted.module;
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         auto& authoring = browser_connection.authoring;
         ASSERT_TRUE(begin_browser_authoring(authoring, browser_session.dependencies.world, 1, now(), error)) << error;
@@ -1661,15 +1683,15 @@ TEST_F(WorkspaceStartup, TwoModuleClientsKeepDisjointEditsAndPersonalUndoIndepen
             if (requests[i]) { ASSERT_TRUE(close_browser_views(views, {&requests[i], 1}, now(), error)) << error; }
             ASSERT_TRUE(open_browser_module(sessions[i], views, nw::LanguageID::english, now(), requests[i], error)) << error;
         }
-        await([&] { return row(0) && row(1) && row(0)->phase == BrowserViewPhase::ready && row(1)->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(0), BrowserViewPhase::ready) && row_phase_is(row(1), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_TRUE(install_browser_views(connections[i].views, {&requests[i], 1}, now(), error)) << error;
         }
-        await([&] { return row(0) && row(1) && row(0)->phase == BrowserViewPhase::live && row(1)->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(0), BrowserViewPhase::live) && row_phase_is(row(1), BrowserViewPhase::live); });
     };
     ASSERT_NO_FATAL_FAILURE(reopen());
-    const auto target = row(0)->accepted.module;
+    const auto target = require_row(row(0)).accepted.module;
     EXPECT_EQ(target, row(1)->accepted.module);
     for (size_t i = 0; i < connections.size(); ++i) {
         ASSERT_TRUE(begin_browser_authoring(connections[i].authoring, sessions[i].dependencies.world, 1, now(), error)) << error;
@@ -2649,9 +2671,9 @@ void WorkspaceStartup::check_destructive_terrain(bool erase)
             const auto current = std::ranges::find(views.rows, request, &BrowserView::request);
             return current == views.rows.end() ? nullptr : &*current;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto* snapshot = std::get_if<AreaViewSnapshot>(&row()->snapshot);
+        const auto* snapshot = std::get_if<AreaViewSnapshot>(&require_row(row()).snapshot);
         ASSERT_NE(snapshot, nullptr);
         ASSERT_EQ(snapshot->view.tiles.size(), static_cast<size_t>(width));
         ASSERT_EQ(snapshot->view.objects.size(), boot ? 0u : 1u);
@@ -2662,7 +2684,7 @@ void WorkspaceStartup::check_destructive_terrain(bool erase)
             const auto member = snapshot->view.objects[0].object;
             ASSERT_EQ(member.type, nw::ObjectType::door);
             const auto generation = snapshot->tile_generation;
-            const auto subscription = row()->accepted.key.context.subscription;
+            const auto subscription = require_row(row()).accepted.key.context.subscription;
             const auto index = static_cast<size_t>(row() - views.rows.data());
             ASSERT_LT(index, views.area_updates.size());
             const std::array<uint32_t, 1> cells{0};
@@ -2682,7 +2704,7 @@ void WorkspaceStartup::check_destructive_terrain(bool erase)
             ASSERT_TRUE(build_browser_tile_removals(*snapshot, tileset, targets, edits, draft.removals, error)) << error;
             ASSERT_EQ(draft.removals, (std::vector<WorkspaceAreaMemberGrant>{{snapshot->view.area, member}}));
             ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-            await([&] { return row()->phase == BrowserViewPhase::live; });
+            await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
             ASSERT_FALSE(HasFatalFailure());
             auto& authoring = browser_connection.authoring;
             ASSERT_TRUE(begin_browser_authoring(authoring, browser_session.dependencies.world, generation, now(), error)) << error;
@@ -2709,7 +2731,7 @@ void WorkspaceStartup::check_destructive_terrain(bool erase)
                 ASSERT_TRUE(install_browser_area_updates(views, {&request, 1}, now(), error)) << error;
                 await([&] { return views.area_updates[index].phase == BrowserViewPhase::live; });
                 ASSERT_FALSE(HasFatalFailure());
-                const auto& installed = std::get<AreaViewSnapshot>(row()->snapshot);
+                const auto& installed = std::get<AreaViewSnapshot>(require_row(row()).snapshot);
                 for (int tile = 0; tile < width; ++tile) {
                     EXPECT_EQ(installed.view.tiles[tile].id, removed ? replacement : tile);
                 }
@@ -2826,14 +2848,14 @@ void WorkspaceStartup::check_duplicate_placements(bool mixed)
             const auto current = std::ranges::find(views.rows, request, &BrowserView::request);
             return current == views.rows.end() ? nullptr : &*current;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto snapshot = std::get<AreaViewSnapshot>(row()->snapshot);
+        const auto snapshot = std::get<AreaViewSnapshot>(require_row(row()).snapshot);
         ASSERT_EQ(snapshot.view.objects.size(), sources.size() * (boot ? 2 : 1));
-        const auto subscription = row()->accepted.key.context.subscription;
-        const auto index = static_cast<size_t>(row() - views.rows.data());
+        const auto subscription = require_row(row()).accepted.key.context.subscription;
+        const auto index = static_cast<size_t>(&require_row(row()) - views.rows.data());
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row()->phase == BrowserViewPhase::live; });
+        await([&] { const auto* current = row(); return current && current->phase == BrowserViewPhase::live; });
         ASSERT_FALSE(HasFatalFailure());
         if (!boot) {
             auto& authoring = browser_connection.authoring;
@@ -2880,7 +2902,7 @@ void WorkspaceStartup::check_duplicate_placements(bool mixed)
                 ASSERT_TRUE(install_browser_area_updates(views, {&request, 1}, now(), error)) << error;
                 await([&] { return views.area_updates[index].phase == BrowserViewPhase::live; });
                 ASSERT_FALSE(HasFatalFailure());
-                const auto& installed = std::get<AreaViewSnapshot>(row()->snapshot);
+                const auto& installed = std::get<AreaViewSnapshot>(require_row(row()).snapshot);
                 EXPECT_EQ(installed.view.objects.size(), sources.size() * (step == 1 ? 1 : 2));
                 for (const auto& original : snapshot.view.objects) {
                     const auto retained = std::ranges::find(installed.view.objects, original.object, &ViewObject::object);
@@ -2895,7 +2917,7 @@ void WorkspaceStartup::check_duplicate_placements(bool mixed)
             ASSERT_FALSE(HasFatalFailure());
             EXPECT_EQ(authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected) << authoring.diagnostic;
             EXPECT_NE(authoring.diagnostic.find("unoccupied door hook"), std::string::npos);
-            EXPECT_EQ(std::get<AreaViewSnapshot>(row()->snapshot).view.objects.size(), sources.size() * 2);
+            EXPECT_EQ(std::get<AreaViewSnapshot>(require_row(row()).snapshot).view.objects.size(), sources.size() * 2);
             EXPECT_FALSE(browser_session.complete[found->id - 1]);
             ASSERT_EQ(kill(child.pid, SIGKILL), 0);
             ASSERT_EQ(waitpid(child.pid, &child.status, 0), child.pid);
@@ -3026,9 +3048,9 @@ void WorkspaceTileStartup::client_tile_recovery(bool remove_member)
             const auto current = std::ranges::find(views.rows, request, &BrowserView::request);
             return current == views.rows.end() ? nullptr : &*current;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto* snapshot = std::get_if<AreaViewSnapshot>(&row()->snapshot);
+        const auto* snapshot = std::get_if<AreaViewSnapshot>(&require_row(row()).snapshot);
         ASSERT_NE(snapshot, nullptr);
         ASSERT_EQ(snapshot->view.tiles.size(), 1u);
         ASSERT_NE(snapshot->tile_generation, 0u);
@@ -3044,7 +3066,7 @@ void WorkspaceTileStartup::client_tile_recovery(bool remove_member)
         query.tile_grids = {{snapshot->view.area, snapshot->view.width, snapshot->view.height, nw::Resref{snapshot->view.tileset}}};
         query.tiles = {{snapshot->view.area, 0, 1}}; // Fixture declares one public tile field.
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         auto& authoring = browser_connection.authoring;
         ASSERT_TRUE(begin_browser_authoring(authoring, browser_session.dependencies.world, tile_generation, now(), error)) << error;
@@ -3079,7 +3101,7 @@ void WorkspaceTileStartup::client_tile_recovery(bool remove_member)
             expected_file["tiles"][0]["height"] = height + 1;
             if (remove_member && boot == 0) {
                 const auto member = snapshot->view.objects[0].object;
-                const auto subscription = row()->accepted.key.context.subscription;
+                const auto subscription = require_row(row()).accepted.key.context.subscription;
                 const auto index = static_cast<size_t>(row() - views.rows.data());
                 ASSERT_LT(index, views.area_updates.size());
                 const auto install_combined = [&](bool removed) {
@@ -3100,7 +3122,7 @@ void WorkspaceTileStartup::client_tile_recovery(bool remove_member)
                     ASSERT_TRUE(install_browser_area_updates(views, {&request, 1}, now(), error)) << error;
                     await([&] { return views.area_updates[index].phase == BrowserViewPhase::live; });
                     ASSERT_FALSE(HasFatalFailure());
-                    const auto& installed = std::get<AreaViewSnapshot>(row()->snapshot);
+                    const auto& installed = std::get<AreaViewSnapshot>(require_row(row()).snapshot);
                     EXPECT_EQ(installed.view.tiles[0].height, height + (removed ? 1 : 0));
                     ASSERT_EQ(installed.view.objects.size(), removed ? 0u : 1u);
                     if (!removed) { EXPECT_EQ(installed.view.objects[0].object, member); }
@@ -3281,9 +3303,9 @@ fn prepare_area_duplicates(_area: object, _sources: array!(object), _copies: arr
             const auto current = std::ranges::find(views.rows, request, &BrowserView::request);
             return current == views.rows.end() ? nullptr : &*current;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto* snapshot = std::get_if<AreaViewSnapshot>(&row()->snapshot);
+        const auto* snapshot = std::get_if<AreaViewSnapshot>(&require_row(row()).snapshot);
         ASSERT_NE(snapshot, nullptr);
         ASSERT_EQ(snapshot->view.objects.size(), boot == 0 ? 1u : 2u);
         const auto generation = snapshot->tile_generation;
@@ -3351,7 +3373,7 @@ fn prepare_area_duplicates(_area: object, _sources: array!(object), _copies: arr
         {
             ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
         }
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         if (boot == 0) {
             auto& authoring = browser_connection.authoring;
@@ -3381,10 +3403,10 @@ fn prepare_area_duplicates(_area: object, _sources: array!(object), _copies: arr
                     auto& destination = presentations[0];
                     BrowserPreviewAssets ghost;
                     await([&] {
-                        const bool ready = advance_browser_preview_assets(browser_session, views, preview,
+                        const bool preview_ready = advance_browser_preview_assets(browser_session, views, preview,
                             destination.viewer, destination.area, now(), ghost, error);
                         EXPECT_TRUE(error.empty()) << error;
-                        return ready || !error.empty();
+                        return preview_ready || !error.empty();
                     });
                     ASSERT_FALSE(HasFailure());
                     ASSERT_TRUE(install_browser_preview_ghost(browser_session, views, preview,
@@ -3437,10 +3459,10 @@ fn prepare_area_duplicates(_area: object, _sources: array!(object), _copies: arr
                         ASSERT_FALSE(HasFatalFailure());
                         BrowserMembershipAssets assets;
                         await([&] {
-                            const bool ready = advance_browser_membership_assets(session, connection.views,
+                            const bool assets_ready = advance_browser_membership_assets(session, connection.views,
                                 destination.viewer, destination.area, now(), assets, error);
                             EXPECT_TRUE(error.empty()) << error;
-                            return ready || !error.empty();
+                            return assets_ready || !error.empty();
                         });
                         ASSERT_FALSE(HasFailure());
                         ASSERT_TRUE(install_browser_area_membership_presentation(session, connection.views, assets.key,
@@ -3785,14 +3807,14 @@ TEST_F(WorkspaceStartup, ModuleVariableBatchRecoversAfterHostCrashWithoutRewriti
         uint64_t request = 0;
         ASSERT_TRUE(open_browser_module(browser_session, views, nw::LanguageID::english, now(), request, error)) << error;
         const auto row = [&]() -> BrowserView* {
-            const auto found = std::ranges::find(views.rows, request, &BrowserView::request);
-            return found == views.rows.end() ? nullptr : &*found;
+            const auto matched = std::ranges::find(views.rows, request, &BrowserView::request);
+            return matched == views.rows.end() ? nullptr : &*matched;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         const auto target = row()->accepted.module;
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         auto& authoring = browser_connection.authoring;
         ASSERT_TRUE(begin_browser_authoring(authoring, browser_session.dependencies.world, 1, now(), error)) << error;
@@ -3944,10 +3966,10 @@ TEST_F(WorkspaceStartup, TwoClientsObserveEncounterRowsAndRejectStaleCollections
             ASSERT_NE(entry, sessions[i].catalog.end());
             ASSERT_TRUE(open_browser_area(sessions[i], views, entry->id, true, now(), requests[i], error)) << error;
         }
-        await([&] { return row(0, requests[0]) && row(1, requests[1]) && row(0, requests[0])->phase == BrowserViewPhase::ready && row(1, requests[1])->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(0, requests[0]), BrowserViewPhase::ready) && row_phase_is(row(1, requests[1]), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
-            const auto& snapshot = std::get<AreaViewSnapshot>(row(i, requests[i])->snapshot);
+            const auto& snapshot = std::get<AreaViewSnapshot>(require_row(row(i, requests[i])).snapshot);
             ASSERT_EQ(snapshot.view.objects.size(), 1u);
             for (size_t j = 0; j < targets.size(); ++j) {
                 if (targets[j] != nw::ObjectHandle{}) { EXPECT_EQ(targets[j], snapshot.view.objects[j].object); }
@@ -3955,29 +3977,29 @@ TEST_F(WorkspaceStartup, TwoClientsObserveEncounterRowsAndRejectStaleCollections
             }
             ASSERT_TRUE(install_browser_views(connections[i].views, {&requests[i], 1}, now(), error)) << error;
         }
-        await([&] { return row(0, requests[0])->phase == BrowserViewPhase::live && row(1, requests[1])->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(0, requests[0]), BrowserViewPhase::live) && row_phase_is(row(1, requests[1]), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             const nw::ObjectListSelection selection{targets[0], nw::ObjectListSurface::encounter_spawns, nw::LanguageID::english, 0, 16};
             ASSERT_TRUE(open_browser_lists(sessions[i], connections[i].views, requests[i], {&selection, 1}, now(), lists[i], error)) << error;
         }
-        await([&] { return row(0, lists[0]) && row(1, lists[1]) && row(0, lists[0])->phase == BrowserViewPhase::ready && row(1, lists[1])->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(0, lists[0]), BrowserViewPhase::ready) && row_phase_is(row(1, lists[1]), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_TRUE(install_browser_views(connections[i].views, {&lists[i], 1}, now(), error)) << error;
         }
-        await([&] { return row(0, lists[0])->phase == BrowserViewPhase::live && row(1, lists[1])->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(0, lists[0]), BrowserViewPhase::live) && row_phase_is(row(1, lists[1]), BrowserViewPhase::live); });
     };
     ASSERT_NO_FATAL_FAILURE(reopen());
     for (size_t i = 0; i < connections.size(); ++i) {
         ASSERT_TRUE(open_browser_information(sessions[i], connections[i].views, now(), manifests[i], error)) << error;
     }
-    await([&] { return row(0, manifests[0]) && row(1, manifests[1]) && row(0, manifests[0])->phase == BrowserViewPhase::ready && row(1, manifests[1])->phase == BrowserViewPhase::ready; });
+    await([&] { return row_phase_is(row(0, manifests[0]), BrowserViewPhase::ready) && row_phase_is(row(1, manifests[1]), BrowserViewPhase::ready); });
     ASSERT_FALSE(HasFatalFailure());
     for (size_t i = 0; i < connections.size(); ++i) {
         ASSERT_TRUE(install_browser_views(connections[i].views, {&manifests[i], 1}, now(), error)) << error;
     }
-    await([&] { return row(0, manifests[0])->phase == BrowserViewPhase::live && row(1, manifests[1])->phase == BrowserViewPhase::live; });
+    await([&] { return row_phase_is(row(0, manifests[0]), BrowserViewPhase::live) && row_phase_is(row(1, manifests[1]), BrowserViewPhase::live); });
     ASSERT_FALSE(HasFatalFailure());
     std::array<WorkspaceCaptureQuery, 2> queries;
     for (size_t i = 0; i < connections.size(); ++i) {
@@ -4013,7 +4035,7 @@ TEST_F(WorkspaceStartup, TwoClientsObserveEncounterRowsAndRejectStaleCollections
     };
     const auto check_lists = [&](int first, int second, size_t count = 2) {
         for (size_t i = 0; i < connections.size(); ++i) {
-            const auto* snapshot = std::get_if<ListViewSnapshot>(&row(i, lists[i])->snapshot);
+            const auto* snapshot = std::get_if<ListViewSnapshot>(&require_row(row(i, lists[i])).snapshot);
             ASSERT_NE(snapshot, nullptr);
             ASSERT_EQ(snapshot->pages.size(), 1u);
             const auto& rows = snapshot->pages[0].rows;
@@ -4032,7 +4054,7 @@ TEST_F(WorkspaceStartup, TwoClientsObserveEncounterRowsAndRejectStaleCollections
         ASSERT_EQ(authoring.outcome->outcome.status, expected) << authoring.diagnostic;
     };
     const auto refresh = [&](int first, int second, size_t count = 2) {
-        await([&] { return row(0, requests[0])->phase == BrowserViewPhase::invalid && row(1, requests[1])->phase == BrowserViewPhase::invalid; });
+        await([&] { return row_phase_is(row(0, requests[0]), BrowserViewPhase::invalid) && row_phase_is(row(1, requests[1]), BrowserViewPhase::invalid); });
         ASSERT_FALSE(HasFatalFailure());
         ASSERT_NO_FATAL_FAILURE(reopen());
         ASSERT_NO_FATAL_FAILURE(check_lists(first, second, count));
@@ -4210,10 +4232,10 @@ void WorkspaceStartup::check_two_client_creature_edits(bool classes)
             ASSERT_NE(entry, sessions[i].catalog.end());
             ASSERT_TRUE(open_browser_area(sessions[i], views, entry->id, true, now(), requests[i], error)) << error;
         }
-        await([&] { return row(0, requests[0]) && row(1, requests[1]) && row(0, requests[0])->phase == BrowserViewPhase::ready && row(1, requests[1])->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(0, requests[0]), BrowserViewPhase::ready) && row_phase_is(row(1, requests[1]), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
-            const auto& snapshot = std::get<AreaViewSnapshot>(row(i, requests[i])->snapshot);
+            const auto& snapshot = std::get<AreaViewSnapshot>(require_row(row(i, requests[i])).snapshot);
             ASSERT_EQ(snapshot.view.objects.size(), 2u);
             for (size_t j = 0; j < targets.size(); ++j) {
                 if (targets[j] != nw::ObjectHandle{}) { EXPECT_EQ(targets[j], snapshot.view.objects[j].object); }
@@ -4221,18 +4243,18 @@ void WorkspaceStartup::check_two_client_creature_edits(bool classes)
             }
             ASSERT_TRUE(install_browser_views(connections[i].views, {&requests[i], 1}, now(), error)) << error;
         }
-        await([&] { return row(0, requests[0])->phase == BrowserViewPhase::live && row(1, requests[1])->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(0, requests[0]), BrowserViewPhase::live) && row_phase_is(row(1, requests[1]), BrowserViewPhase::live); });
     };
     ASSERT_NO_FATAL_FAILURE(reopen());
     for (size_t i = 0; i < connections.size(); ++i) {
         ASSERT_TRUE(open_browser_information(sessions[i], connections[i].views, now(), manifests[i], error)) << error;
     }
-    await([&] { return row(0, manifests[0]) && row(1, manifests[1]) && row(0, manifests[0])->phase == BrowserViewPhase::ready && row(1, manifests[1])->phase == BrowserViewPhase::ready; });
+    await([&] { return row_phase_is(row(0, manifests[0]), BrowserViewPhase::ready) && row_phase_is(row(1, manifests[1]), BrowserViewPhase::ready); });
     ASSERT_FALSE(HasFatalFailure());
     for (size_t i = 0; i < connections.size(); ++i) {
         ASSERT_TRUE(install_browser_views(connections[i].views, {&manifests[i], 1}, now(), error)) << error;
     }
-    await([&] { return row(0, manifests[0])->phase == BrowserViewPhase::live && row(1, manifests[1])->phase == BrowserViewPhase::live; });
+    await([&] { return row_phase_is(row(0, manifests[0]), BrowserViewPhase::live) && row_phase_is(row(1, manifests[1]), BrowserViewPhase::live); });
     ASSERT_FALSE(HasFatalFailure());
     std::array<WorkspaceCaptureQuery, 2> queries;
     for (size_t i = 0; i < connections.size(); ++i) {
@@ -4281,7 +4303,7 @@ void WorkspaceStartup::check_two_client_creature_edits(bool classes)
         ASSERT_EQ(authoring.outcome->outcome.status, expected) << authoring.diagnostic;
     };
     const auto refresh = [&](std::vector<int32_t> expected) {
-        await([&] { return row(0, requests[0])->phase == BrowserViewPhase::invalid && row(1, requests[1])->phase == BrowserViewPhase::invalid; });
+        await([&] { return row_phase_is(row(0, requests[0]), BrowserViewPhase::invalid) && row_phase_is(row(1, requests[1]), BrowserViewPhase::invalid); });
         ASSERT_FALSE(HasFatalFailure());
         ASSERT_NO_FATAL_FAILURE(reopen());
         ASSERT_NO_FATAL_FAILURE(capture());
@@ -4289,20 +4311,20 @@ void WorkspaceStartup::check_two_client_creature_edits(bool classes)
             EXPECT_EQ(classes ? connection.authoring.captured->assignments.propsets.expected.integers : connection.authoring.captured->assignments.arrays.expected.integers, expected);
         }
     };
-    const auto selected = [&](size_t owner, int32_t desired) {
+    const auto selected = [&](size_t owner_index, int32_t desired) {
         auto batch = baseline;
         if (classes) {
-            batch.propsets.fields = {baseline.propsets.fields[owner]};
+            batch.propsets.fields = {baseline.propsets.fields[owner_index]};
             batch.propsets.fields[0].offset = 0;
-            batch.propsets.expected.integers = {baseline.propsets.expected.integers[owner]};
+            batch.propsets.expected.integers = {baseline.propsets.expected.integers[owner_index]};
             batch.propsets.desired.integers = {desired};
-            batch.propsets.versions = {baseline.propsets.versions[owner]};
-            batch.dependencies.fields = {baseline.dependencies.fields[owner]};
+            batch.propsets.versions = {baseline.propsets.versions[owner_index]};
+            batch.dependencies.fields = {baseline.dependencies.fields[owner_index]};
             batch.dependencies.fields[0].offset = 0;
-            batch.dependencies.expected.integers = {baseline.dependencies.expected.integers[owner]};
-            batch.dependencies.versions = {baseline.dependencies.versions[owner]};
+            batch.dependencies.expected.integers = {baseline.dependencies.expected.integers[owner_index]};
+            batch.dependencies.versions = {baseline.dependencies.versions[owner_index]};
         } else {
-            batch.arrays.fields = {baseline.arrays.fields[owner]};
+            batch.arrays.fields = {baseline.arrays.fields[owner_index]};
             batch.arrays.fields[0].after_count = 1;
             batch.arrays.desired.integers = {desired};
         }
@@ -4330,7 +4352,7 @@ void WorkspaceStartup::check_two_client_creature_edits(bool classes)
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_TRUE(open_browser_rule_catalogues(sessions[i], connections[i].views, now(), rules[i], error)) << error;
         }
-        await([&] { return row(0, rules[0])->phase == BrowserViewPhase::ready && row(1, rules[1])->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(0, rules[0]), BrowserViewPhase::ready) && row_phase_is(row(1, rules[1]), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_TRUE(install_browser_views(connections[i].views, {&rules[i], 1}, now(), error)) << error;
@@ -4349,11 +4371,11 @@ void WorkspaceStartup::check_two_client_creature_edits(bool classes)
             ASSERT_TRUE(open_browser_records(sessions[peer], views, requests[peer], manifests[peer], rules[peer],
                 {&selection, 1}, now(), spell_views[peer], error))
                 << error;
-            await([&] { return row(peer, spell_views[peer])->phase == BrowserViewPhase::ready; });
+            await([&] { return row_phase_is(row(peer, spell_views[peer]), BrowserViewPhase::ready); });
             ASSERT_FALSE(HasFatalFailure());
             ASSERT_TRUE(build_browser_record_values(views, spell_views[peer], values, error)) << error;
             ASSERT_TRUE(install_browser_views(views, {&spell_views[peer], 1}, now(), error)) << error;
-            await([&] { return row(peer, spell_views[peer])->phase == BrowserViewPhase::live; });
+            await([&] { return row_phase_is(row(peer, spell_views[peer]), BrowserViewPhase::live); });
         };
         int prepared_spell = -1;
         const auto check_uses = [&](int expected) {
@@ -4523,29 +4545,29 @@ TEST_F(WorkspaceStartup, TwoVariableViewsInvalidateAndRefreshDisjointEditsAndPer
             if (requests[i]) { ASSERT_TRUE(close_browser_views(views, {&requests[i], 1}, now(), error)) << error; }
             ASSERT_TRUE(open_browser_module(sessions[i], views, nw::LanguageID::english, now(), requests[i], error)) << error;
         }
-        await([&] { return row(0) && row(1) && row(0)->phase == BrowserViewPhase::ready && row(1)->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(0), BrowserViewPhase::ready) && row_phase_is(row(1), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_TRUE(install_browser_views(connections[i].views, {&requests[i], 1}, now(), error)) << error;
         }
-        await([&] { return row(0) && row(1) && row(0)->phase == BrowserViewPhase::live && row(1)->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(0), BrowserViewPhase::live) && row_phase_is(row(1), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             const nw::ScalarVariableSelection selection{row(i)->accepted.module, 0, 16};
             ASSERT_TRUE(open_browser_variables(sessions[i], connections[i].views, requests[i], {&selection, 1}, now(), variable_requests[i], error)) << error;
         }
-        await([&] { return variables(0) && variables(1) && variables(0)->phase == BrowserViewPhase::ready && variables(1)->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(variables(0), BrowserViewPhase::ready) && row_phase_is(variables(1), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_TRUE(install_browser_views(connections[i].views, {&variable_requests[i], 1}, now(), error)) << error;
         }
-        await([&] { return variables(0) && variables(1) && variables(0)->phase == BrowserViewPhase::live && variables(1)->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(variables(0), BrowserViewPhase::live) && row_phase_is(variables(1), BrowserViewPhase::live); });
     };
     const auto check_views = [&](int first, int second) {
         for (size_t i = 0; i < connections.size(); ++i) {
             ASSERT_NE(variables(i), nullptr);
             ASSERT_EQ(variables(i)->phase, BrowserViewPhase::live);
-            const auto* snapshot = std::get_if<VariableViewSnapshot>(&variables(i)->snapshot);
+            const auto* snapshot = std::get_if<VariableViewSnapshot>(&require_row(variables(i)).snapshot);
             ASSERT_NE(snapshot, nullptr);
             ASSERT_EQ(snapshot->pages.size(), 1u);
             const auto& rows = snapshot->pages[0].rows;
@@ -4557,13 +4579,13 @@ TEST_F(WorkspaceStartup, TwoVariableViewsInvalidateAndRefreshDisjointEditsAndPer
         }
     };
     const auto invalidated = [&] {
-        await([&] { return row(0) && row(1) && row(0)->phase == BrowserViewPhase::invalid && row(1)->phase == BrowserViewPhase::invalid
-                        && (!variables(0) || variables(0)->phase == BrowserViewPhase::closing || variables(0)->phase == BrowserViewPhase::invalid)
-                        && (!variables(1) || variables(1)->phase == BrowserViewPhase::closing || variables(1)->phase == BrowserViewPhase::invalid); });
+        await([&] { return row_phase_is(row(0), BrowserViewPhase::invalid) && row_phase_is(row(1), BrowserViewPhase::invalid)
+                        && row_absent_or_closing_or_invalid(variables(0))
+                        && row_absent_or_closing_or_invalid(variables(1)); });
     };
     ASSERT_NO_FATAL_FAILURE(reopen());
     ASSERT_NO_FATAL_FAILURE(check_views(1, 2));
-    const auto target = row(0)->accepted.module;
+    const auto target = require_row(row(0)).accepted.module;
     EXPECT_EQ(target, row(1)->accepted.module);
     for (size_t i = 0; i < connections.size(); ++i) {
         ASSERT_TRUE(begin_browser_authoring(connections[i].authoring, sessions[i].dependencies.world, 1, now(), error)) << error;
@@ -4716,12 +4738,12 @@ TEST_F(WorkspaceStartup, NestedVariableBatchRecoversByUuidAfterHostCrash)
         uint64_t request = 0;
         ASSERT_TRUE(open_browser_area(browser_session, views, found->id, true, now(), request, error)) << error;
         const auto row = [&]() -> BrowserView* {
-            const auto found = std::ranges::find(views.rows, request, &BrowserView::request);
-            return found == views.rows.end() ? nullptr : &*found;
+            const auto matched = std::ranges::find(views.rows, request, &BrowserView::request);
+            return matched == views.rows.end() ? nullptr : &*matched;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto* snapshot = std::get_if<AreaViewSnapshot>(&row()->snapshot);
+        const auto* snapshot = std::get_if<AreaViewSnapshot>(&require_row(row()).snapshot);
         ASSERT_NE(snapshot, nullptr);
         ASSERT_EQ(snapshot->view.objects.size(), 1u);
         const auto target = snapshot->view.objects[0].object;
@@ -4732,7 +4754,7 @@ TEST_F(WorkspaceStartup, NestedVariableBatchRecoversByUuidAfterHostCrash)
             old_target = target;
         }
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         auto& authoring = browser_connection.authoring;
         ASSERT_TRUE(begin_browser_authoring(authoring, browser_session.dependencies.world, 1, now(), error)) << error;
@@ -4993,15 +5015,15 @@ TEST_F(WorkspaceStartup, SoundPlacementBatchRecoversByUuidAfterHostCrash)
             ASSERT_EQ(authoring.outcome->outcome.status, WorkspaceOutcomeStatus::committed) << authoring.diagnostic;
             // Reacquire the current scope before the independent blueprint-derived edit.
             ASSERT_TRUE(close_browser_views(views, {&request, 1}, now(), error)) << error;
-            await([&] { return !row() || row()->phase == BrowserViewPhase::empty; });
+            await([&] { return row_absent_or_phase(row(), BrowserViewPhase::empty); });
             ASSERT_FALSE(HasFatalFailure());
             const auto refreshed = std::ranges::find(browser_session.catalog, "selected.caf.json", &CatalogResource::path);
             ASSERT_NE(refreshed, browser_session.catalog.end());
             ASSERT_TRUE(open_browser_area(browser_session, views, refreshed->id, true, now(), request, error)) << error;
-            await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+            await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
             ASSERT_FALSE(HasFatalFailure());
             ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-            await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+            await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
             ASSERT_FALSE(HasFatalFailure());
             query.primitives.clear();
             query.arrays.clear();
@@ -5430,12 +5452,12 @@ void WorkspaceStartup::check_inventory_recovery(bool wait_for_checkpoint)
         uint64_t request = 0;
         ASSERT_TRUE(open_browser_area(browser_session, views, found->id, true, now(), request, error)) << error;
         const auto row = [&]() -> BrowserView* {
-            const auto found = std::ranges::find(views.rows, request, &BrowserView::request);
-            return found == views.rows.end() ? nullptr : &*found;
+            const auto matched = std::ranges::find(views.rows, request, &BrowserView::request);
+            return matched == views.rows.end() ? nullptr : &*matched;
         };
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto* snapshot = std::get_if<AreaViewSnapshot>(&row()->snapshot);
+        const auto* snapshot = std::get_if<AreaViewSnapshot>(&require_row(row()).snapshot);
         ASSERT_NE(snapshot, nullptr);
         ASSERT_EQ(snapshot->view.objects.size(), 1u);
         const auto target = snapshot->view.objects[0].object;
@@ -5446,7 +5468,7 @@ void WorkspaceStartup::check_inventory_recovery(bool wait_for_checkpoint)
             old_target = target;
         }
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         auto& authoring = browser_connection.authoring;
         ASSERT_TRUE(begin_browser_authoring(authoring, browser_session.dependencies.world, 1, now(), error)) << error;
@@ -5456,17 +5478,17 @@ void WorkspaceStartup::check_inventory_recovery(bool wait_for_checkpoint)
         uint64_t page_request = 0;
         ASSERT_TRUE(open_browser_inventory_pages(browser_session, views, request, {&selection, 1}, now(), page_request, error)) << error;
         const auto page_row = [&]() -> BrowserView* {
-            const auto found = std::ranges::find(views.rows, page_request, &BrowserView::request);
-            return found == views.rows.end() ? nullptr : &*found;
+            const auto matched = std::ranges::find(views.rows, page_request, &BrowserView::request);
+            return matched == views.rows.end() ? nullptr : &*matched;
         };
-        await([&] { return page_row() && page_row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(page_row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto pages = std::get<InventoryPageSnapshot>(page_row()->snapshot);
+        const auto pages = std::get<InventoryPageSnapshot>(require_row(page_row()).snapshot);
         ASSERT_EQ(pages.pages.size(), 1u);
         ASSERT_EQ(pages.pages[0].items.size(), 1u);
         const auto child_handle = pages.pages[0].items[0].item;
         ASSERT_TRUE(install_browser_views(views, {&page_request, 1}, now(), error)) << error;
-        await([&] { return page_row() && page_row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(page_row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         WorkspaceCaptureQuery query;
         query.placements = {{target, child_handle}};
@@ -5501,28 +5523,28 @@ void WorkspaceStartup::check_inventory_recovery(bool wait_for_checkpoint)
                 // Reacquire the current root and page; the first edit invalidated
                 // the old grant, and file publication refreshed the catalog.
                 ASSERT_TRUE(close_browser_views(views, {&request, 1}, now(), error)) << error;
-                await([&] { return !row() || row()->phase == BrowserViewPhase::empty; });
+                await([&] { return row_absent_or_phase(row(), BrowserViewPhase::empty); });
                 ASSERT_FALSE(HasFatalFailure());
                 const auto refreshed = std::ranges::find(browser_session.catalog, "selected.caf.json", &CatalogResource::path);
                 ASSERT_NE(refreshed, browser_session.catalog.end());
                 ASSERT_TRUE(open_browser_area(browser_session, views, refreshed->id, true, now(), request, error)) << error;
-                await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+                await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
                 ASSERT_FALSE(HasFatalFailure());
-                const auto refreshed_area = std::get<AreaViewSnapshot>(row()->snapshot);
+                const auto refreshed_area = std::get<AreaViewSnapshot>(require_row(row()).snapshot);
                 ASSERT_EQ(refreshed_area.view.objects.size(), 1u);
                 const auto refreshed_owner = refreshed_area.view.objects[0].object;
                 ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-                await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+                await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
                 ASSERT_FALSE(HasFatalFailure());
                 const WorkspaceInventorySelection refreshed_selection{refreshed_owner, 0};
                 ASSERT_TRUE(open_browser_inventory_pages(browser_session, views, request, {&refreshed_selection, 1}, now(), page_request, error)) << error;
-                await([&] { return page_row() && page_row()->phase == BrowserViewPhase::ready; });
+                await([&] { return row_phase_is(page_row(), BrowserViewPhase::ready); });
                 ASSERT_FALSE(HasFatalFailure());
-                const auto refreshed_pages = std::get<InventoryPageSnapshot>(page_row()->snapshot);
+                const auto refreshed_pages = std::get<InventoryPageSnapshot>(require_row(page_row()).snapshot);
                 ASSERT_EQ(refreshed_pages.pages.size(), 1u);
                 ASSERT_EQ(refreshed_pages.pages[0].items.size(), 1u);
                 ASSERT_TRUE(install_browser_views(views, {&page_request, 1}, now(), error)) << error;
-                await([&] { return page_row() && page_row()->phase == BrowserViewPhase::live; });
+                await([&] { return row_phase_is(page_row(), BrowserViewPhase::live); });
                 ASSERT_FALSE(HasFatalFailure());
                 query.placements = {{refreshed_owner, refreshed_pages.pages[0].items[0].item}};
                 ASSERT_TRUE(request_browser_capture(authoring, query, now(), error)) << error;
@@ -5639,17 +5661,17 @@ TEST_F(WorkspaceStartup, OptionalLargeAreaScheduledCheckpointMeasurement)
     for (int value = 1; value <= 2; ++value) {
         if (request) {
             ASSERT_TRUE(close_browser_views(views, {&request, 1}, now(), error)) << error;
-            await([&] { return !row() || row()->phase == BrowserViewPhase::empty; });
+            await([&] { return row_absent_or_phase(row(), BrowserViewPhase::empty); });
             ASSERT_FALSE(HasFatalFailure());
         }
         const auto found = std::ranges::find(browser_session.catalog, "measured.caf.json", &CatalogResource::path);
         ASSERT_NE(found, browser_session.catalog.end());
         ASSERT_TRUE(open_browser_area(browser_session, views, found->id, true, now(), request, error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::ready; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::ready); });
         ASSERT_FALSE(HasFatalFailure());
-        const auto target = std::get<AreaViewSnapshot>(row()->snapshot).view.area;
+        const auto target = std::get<AreaViewSnapshot>(require_row(row()).snapshot).view.area;
         ASSERT_TRUE(install_browser_views(views, {&request, 1}, now(), error)) << error;
-        await([&] { return row() && row()->phase == BrowserViewPhase::live; });
+        await([&] { return row_phase_is(row(), BrowserViewPhase::live); });
         ASSERT_FALSE(HasFatalFailure());
         WorkspaceCaptureQuery query;
         query.variables = {{target, "checkpoint_probe", nw::ScalarVariableType::integer}};

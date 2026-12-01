@@ -101,7 +101,7 @@ TEST(WorkbenchListDeclarations, BoundsAndDuplicateWidgetsRejectBeforeUse)
         if (mode == 3) { target.row_limit = 65536; }
         if (mode == 4) { target.list_id.clear(); }
         if (mode == 5) { target.list_id.assign(257, 'x'); }
-        if (mode == 6) { target.list_id = std::string(1, char(0xff)); }
+        if (mode == 6) { target.list_id = "\xff"; }
         if (mode == 7) { target.empty_text.clear(); }
         if (mode == 8) { target.empty_text.assign(object_list_text_limit + 1, 'x'); }
         if (mode == 9) { target.empty_text.push_back('\0'); }

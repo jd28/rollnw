@@ -312,6 +312,8 @@ std::optional<LocString> read_text(smalls::Runtime& runtime,
         }
         return *authored;
     }
+    case ObjectTextStorage::object_tag:
+    case ObjectTextStorage::object_comment:
     case ObjectTextStorage::none:
         break;
     }
@@ -376,6 +378,8 @@ bool write_text(smalls::Runtime& runtime,
         }
         return true;
     }
+    case ObjectTextStorage::object_tag:
+    case ObjectTextStorage::object_comment:
     case ObjectTextStorage::none:
         break;
     }

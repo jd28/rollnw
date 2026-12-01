@@ -167,6 +167,8 @@ bool restored_primitive(const PropsetAssignmentEffects& other, const PropsetAssi
         return std::bit_cast<uint32_t>(other.after.reals[a.offset]) == std::bit_cast<uint32_t>(selected.before.reals[b.offset]);
     case smalls::PropsetPrimitive::boolean:
         return other.after.booleans[a.offset] == selected.before.booleans[b.offset];
+    case smalls::PropsetPrimitive::resref:
+        return false;
     }
     return false;
 }
@@ -763,6 +765,8 @@ void PreparedObjectHistory::stage_rebases(const ObjectHistoryStream& stream, con
                     break;
                 case smalls::PropsetPrimitive::boolean:
                     restored = dependencies.expected.booleans[offset] == selected.effects.propsets.before.booleans[source.offset];
+                    break;
+                case smalls::PropsetPrimitive::resref:
                     break;
                 }
                 if (restored) {

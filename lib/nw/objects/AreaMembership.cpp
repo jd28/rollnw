@@ -123,8 +123,11 @@ bool prepare_area_memberships(ObjectManager& objects, Area& area,
             while (last < insertions.size() && insertions[last].object.type == type) {
                 ++last;
             }
-            const auto removed = std::ranges::equal_range(removals, type, {}, [](const auto& row) { return row.object.type; });
-            const auto removed_count = static_cast<size_t>(removed.size());
+            const auto removed_first = std::lower_bound(removals.begin(), removals.end(), type,
+                [](const AreaMembershipRow& row, ObjectType value) { return row.object.type < value; });
+            const auto removed_last = std::upper_bound(removed_first, removals.end(), type,
+                [](ObjectType value, const AreaMembershipRow& row) { return value < row.object.type; });
+            const auto removed_count = static_cast<size_t>(removed_last - removed_first);
             reason = FieldEditFailure::value_changed;
             const bool valid = visit_members(area, type, [&](auto& members) {
                 const auto retained = members.size() - removed_count; // Validated distinct original indices above.

@@ -58,7 +58,7 @@ void to_json(nlohmann::json& j, ObjectType type);
 /// Basic means of referring to an object
 /// @note Default constructed is "invalid"
 struct ObjectHandle {
-    ObjectID id : 32 = object_invalid;
+    ObjectID id = object_invalid;
     ObjectType type : 8 = ObjectType::invalid;
     uint32_t version : 24 = max_version;
 

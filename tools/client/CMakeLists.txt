@@ -206,8 +206,10 @@ add_executable(rollnw-client
     ${RMLUI_BACKENDS_DIR}/RmlUi_Platform_SDL.cpp
 )
 
-add_dependencies(rollnw-client rollnw-server)
-if(WIN32)
+if(TARGET rollnw-server)
+    add_dependencies(rollnw-client rollnw-server)
+endif()
+if(WIN32 AND TARGET rollnw-gns)
     add_custom_command(TARGET rollnw-client POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw-client>)

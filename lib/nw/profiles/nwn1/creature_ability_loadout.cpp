@@ -246,9 +246,9 @@ bool prepare_creature_spellbooks(std::span<const nw::ObjectAbilityAssignment> in
                 }
                 for (size_t i = 0; i < values.size(); ++i) {
                     const auto& entry = values[i];
-                    const std::array cells{entry.source, entry.tier, entry.slot, entry.ability, entry.modifier, std::bit_cast<int32_t>(entry.flags)};
+                    const std::array row_cells{entry.source, entry.tier, entry.slot, entry.ability, entry.modifier, std::bit_cast<int32_t>(entry.flags)};
                     for (size_t c = 0; c < 6; ++c) {
-                        page.integers[c * values.size() + i] = cells[c];
+                        page.integers[c * values.size() + i] = row_cells[c];
                     }
                 }
             };

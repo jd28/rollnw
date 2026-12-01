@@ -155,9 +155,10 @@ BrowserAreaLoadingPhase advance_browser_area_loading(BrowserSession& session, Br
                             loading.changed_objects.push_back(changed.index);
                         }
                         if (repair) {
-                            std::ranges::sort(loading.changed_objects);
-                            const auto duplicates = std::ranges::unique(loading.changed_objects);
-                            loading.changed_objects.erase(duplicates.begin(), duplicates.end());
+                            std::sort(loading.changed_objects.begin(), loading.changed_objects.end());
+                            loading.changed_objects.erase(
+                                std::unique(loading.changed_objects.begin(), loading.changed_objects.end()),
+                                loading.changed_objects.end());
                         }
                         loading.refreshing = true;
                         loading.visual_publication = viewer.prepared_visual_publication();

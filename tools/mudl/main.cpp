@@ -279,7 +279,7 @@ int main(int argc, char* argv[])
         return 0;
     }
     if (argc == 2 && std::string_view{argv[1]} == "--build-info") {
-        std::cout << ROLLNW_TOOL_BUILD_INFO "\n";
+        std::cout << ROLLNW_TOOL_BUILD_INFO << '\n';
         return 0;
     }
     nw::init_logger(argc, argv);

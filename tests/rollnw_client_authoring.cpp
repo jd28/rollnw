@@ -1566,7 +1566,7 @@ TEST_F(BrowserAuthoringTest, ReceivedTileRowsMapExplicitProfileIdentitiesAndPres
         if (mode == 4) { definitions[1].schema = "another.Grid"; }
         if (mode == 5) { definitions[1].storage = AreaTileField::id; }
         if (mode == 6) { definitions[1].domain = smalls::TileIntegerDomain{0, 2}; }
-        if (mode == 7) { bad.area.version += 1; }
+        if (mode == 7) { ++bad.area.version; }
         EXPECT_FALSE(build_browser_tile_edits(source, definitions, bad, 23, result, error));
         ASSERT_EQ(result.rows.size(), 4u);
         EXPECT_EQ(result.rows[3].desired, 2);

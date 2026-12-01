@@ -696,7 +696,9 @@ TEST_F(ClientLocalServer, TileEditRefreshesBrowsingPeerThumbnailBeforeCheckpoint
         return found == views->rows.end() ? nullptr : &*found;
     };
     ASSERT_TRUE(await([&] { const auto* current = row(); return current && current->phase == BrowserViewPhase::ready; })) << views->diagnostic;
-    const auto snapshot = std::get<AreaViewSnapshot>(row()->snapshot);
+    const auto* ready_row = row();
+    ASSERT_NE(ready_row, nullptr);
+    const auto snapshot = std::get<AreaViewSnapshot>(ready_row->snapshot);
     ASSERT_TRUE(install_browser_views(*views, {&request, 1}, now(), error)) << error;
     ASSERT_TRUE(await([&] { const auto* current = row(); return current && current->phase == BrowserViewPhase::live; }));
     const std::array visible{LoadedAreaEntry{"Thumbnail", "thumbnail", "areas/thumbnail.caf.json", {}}};
