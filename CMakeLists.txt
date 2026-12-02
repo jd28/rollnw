@@ -63,7 +63,9 @@ if(MSVC)
         -D_SILENCE_ALL_MS_EXT_DEPRECATION_WARNINGS # fmt
         -DSTBI_WINDOWS_UTF8 # stbi_image
     )
-    add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/MP>)
+    if(NOT CMAKE_GENERATOR MATCHES "Ninja")
+        add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/MP>)
+    endif()
 endif()
 
 # Code Coverage Configuration
@@ -129,6 +131,13 @@ endif()
 
 add_subdirectory(external/fzy EXCLUDE_FROM_ALL SYSTEM)
 add_subdirectory(external/immer EXCLUDE_FROM_ALL SYSTEM)
+# external/immer sets GLOBAL RULE_LAUNCH_COMPILE to ccache unconditionally,
+# which wraps every compile command twice when Cache.cmake already configures
+# CMAKE_{C,CXX}_COMPILER_LAUNCHER (notably spawning Chocolatey's ccache.exe
+# shim twice per TU on Windows).
+if(CMAKE_C_COMPILER_LAUNCHER OR CMAKE_CXX_COMPILER_LAUNCHER)
+    set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "")
+endif()
 add_subdirectory(external/inih EXCLUDE_FROM_ALL SYSTEM)
 add_subdirectory(external/libiconv EXCLUDE_FROM_ALL SYSTEM)
 add_subdirectory(external/OffsetAllocator EXCLUDE_FROM_ALL SYSTEM)

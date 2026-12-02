@@ -30,6 +30,7 @@ on:
 env:
   buildDir: "${{ github.workspace }}/build/"
   NWN_ROOT: "${{ github.workspace }}/nwn/"
+  CCACHE_DIR: "${{ github.workspace }}/.ccache"
   CI_GITHUB_ACTIONS: "1"
   ROLLNW_RELEASE_TAG: ${{ github.event_name == 'release' && github.ref_name || '' }}
 
@@ -148,6 +149,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: ccache - setenv
         if: ${{ runner.os != 'Windows' }}
@@ -191,7 +193,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -239,6 +241,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -259,7 +262,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -307,6 +310,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -329,7 +333,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -377,6 +381,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: fuzz smoke
         run: |
@@ -395,7 +400,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -463,6 +468,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: ccache - setenv
         run: |
@@ -512,7 +518,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -563,6 +569,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           CCACHE_LIBEXEC="$(brew --prefix ccache)/libexec"
           export PATH="$CCACHE_LIBEXEC:$PATH"
           echo "$CCACHE_LIBEXEC" >> $GITHUB_PATH
@@ -606,7 +613,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -664,6 +671,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           echo "/usr/lib/ccache:/usr/local/opt/ccache/libexec" >> $GITHUB_PATH
           HOST_CCACHE_DIR="$(ccache -k cache_dir)"
@@ -755,7 +763,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -811,6 +819,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           $env:HOST_CCACHE_DIR="$(ccache -k cache_dir)"
           md $env:HOST_CCACHE_DIR -ea 0
 
@@ -893,7 +902,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -949,6 +958,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           CCACHE_LIBEXEC="$(brew --prefix ccache)/libexec"
           export PATH="$CCACHE_LIBEXEC:$PATH"
           echo "$CCACHE_LIBEXEC" >> $GITHUB_PATH
@@ -1028,7 +1038,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -1345,6 +1355,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -1454,7 +1465,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
@@ -1516,6 +1527,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -1602,7 +1614,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
 
       - name: save ccache
         if: always()
