@@ -111,6 +111,14 @@ struct VirtualMachine {
     bool failed() const { return failed_; }
     StringView error_message() const { return error_message_; }
 
+    /// Gas consumed by the most recent top-level execution (0 when unmetered).
+    [[nodiscard]] uint64_t gas_used() const noexcept
+    {
+        return initial_gas_ >= remaining_gas_ ? (initial_gas_ - remaining_gas_) : initial_gas_;
+    }
+    [[nodiscard]] uint64_t remaining_gas() const noexcept { return remaining_gas_; }
+    [[nodiscard]] bool gas_exhausted() const noexcept { return gas_exhausted_; }
+
     /// Aborts script with message
     void fail(StringView msg);
 
@@ -147,6 +155,8 @@ private:
     uint64_t remaining_steps_ = 0;
 
     bool gas_enabled_ = false;
+    bool gas_exhausted_ = false;
+    uint64_t initial_gas_ = 0;
     uint64_t remaining_gas_ = 0;
 
     // Cached base register offset of the current frame.

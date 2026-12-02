@@ -1,6 +1,12 @@
 #pragma once
 
+#include "../objects/ObjectHandle.hpp"
+
+#include <absl/container/flat_hash_map.h>
+
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace nw {
 struct AttackData;
@@ -12,6 +18,64 @@ struct Runtime;
 }
 
 namespace combat {
+
+constexpr uint32_t max_auto_attack_rows = 65536;
+
+/// Flat indexed row for one active auto-attack sequence.
+struct AutoAttackRow {
+    ObjectHandle attacker{};
+    ObjectHandle target{};
+    uint64_t generation = 0;
+    // 0 = defer to the policy's own pacing; see resolve_attack_cooldown_ticks.
+    uint32_t pacing_ticks = 0;
+    // Rolled once, on the transition into combat, and cleared on the way out.
+    int32_t initiative = 0;
+    bool active = false;
+};
+
+/// Flat record of one resolved & committed attack swing during a simulation tick.
+struct AttackEventRecord {
+    ObjectHandle attacker{};
+    ObjectHandle target{};
+    int32_t damage_applied = 0;
+    int32_t attack_result = 0;
+    bool killing_blow = false;
+};
+
+/// World/simulation-owned indexed combat scheduler table.
+/// Replaces thread-local vector storage and per-swing heap allocations:
+/// active combatants live in dense `rows`, indexed O(1) by attacker handle,
+/// and EventSystem carries `generation` by value (`EventHandle::user_value`).
+struct CombatSchedulerState {
+    uint64_t service_generation = 0;
+    uint64_t next_generation = 1;
+    std::vector<AutoAttackRow> rows;
+    absl::flat_hash_map<uint64_t, uint32_t> attacker_index;
+    std::vector<AttackEventRecord> recent_attacks;
+
+    void clear() noexcept;
+    void sync_service_generation(uint64_t generation) noexcept;
+
+    [[nodiscard]] const AutoAttackRow* find(ObjectHandle attacker) const noexcept;
+    [[nodiscard]] AutoAttackRow* find(ObjectHandle attacker) noexcept;
+    [[nodiscard]] AutoAttackRow* upsert(ObjectHandle attacker);
+    bool remove(ObjectHandle attacker) noexcept;
+};
+
+struct AutoAttackStartRequest {
+    Creature* attacker = nullptr;
+    ObjectBase* target = nullptr;
+    uint64_t initial_delay_ticks = 0;
+    uint32_t pacing_ticks = 0;
+};
+
+/// Binds an owner-thread CombatSchedulerState for combat scheduler APIs and
+/// EventSystem callbacks. Pass nullptr to restore the fallback state.
+/// Returns the previously bound pointer.
+CombatSchedulerState* bind_scheduler_state(CombatSchedulerState* state) noexcept;
+
+/// Returns the currently bound CombatSchedulerState, or the fallback state.
+CombatSchedulerState& active_scheduler_state() noexcept;
 
 /// Resolves and validates the configured package combat policy for this
 /// Runtime/service generation.
@@ -37,6 +101,14 @@ int resolve_initiative(const Creature* attacker);
 /// combat. Rolled once per combat: starting an auto-attack while already
 /// attacking (retargeting) keeps the existing roll.
 int current_initiative(const Creature* attacker);
+int current_initiative(const CombatSchedulerState& state, ObjectHandle attacker) noexcept;
+
+/// Batch auto-attack start/stop against an explicit CombatSchedulerState.
+/// Mismatched input/result sizes return false without mutating state.
+bool start_auto_attacks(CombatSchedulerState& state,
+    std::span<const AutoAttackStartRequest> requests, std::span<bool> results);
+bool stop_auto_attacks(CombatSchedulerState& state,
+    std::span<const ObjectHandle> attackers, std::span<bool> results) noexcept;
 
 bool schedule_attack(Creature* attacker, ObjectBase* target, uint64_t delay_ticks);
 bool start_auto_attack(Creature* attacker, ObjectBase* target,

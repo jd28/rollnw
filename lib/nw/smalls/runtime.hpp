@@ -356,6 +356,8 @@ struct ExecutionResult {
     String error_module;
     SourceLocation error_location;
     String error_snippet;
+    uint64_t gas_used = 0;
+    bool gas_exhausted = false;
 
     bool ok() const { return !failed; }
     explicit operator bool() const { return !failed; }

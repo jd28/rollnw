@@ -7,8 +7,10 @@
 // testable without a world, keeps interruption uniform, and makes a dry run
 // ("what would this do?") free for toolset preview.
 
+import core.area as Area;
 import core.array as arr;
 import core.effects as eff;
+import core.object as Obj;
 from core.types import { Class, Spell };
 
 import nwn1.creature as NCre;
@@ -223,5 +225,117 @@ fn resolve_spell_use(
     if (!result.handled) {
         return use_status_unhandled;
     }
+    return use_status_handled;
+}
+
+var last_applied_effects: int = 0;
+var last_affected_count: int = 0;
+
+fn get_last_applied_effects(): int {
+    return last_applied_effects;
+}
+
+fn get_last_affected_count(): int {
+    return last_affected_count;
+}
+
+// Full ability pipeline entry point called by ActionKind::use_ability:
+// gates spell availability, populates AoE targets via core.area.creatures_within
+// (read-only AreaSpatialIndex), snapshots cast-time context, resolves handlers,
+// commits returned EffectApplications, and spends one spell slot when requested.
+fn execute_ability_use(
+    area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    meta: int,
+    target: object,
+    has_point: bool,
+    px: float,
+    py: float,
+    pz: float,
+    aoe_radius: float,
+    is_hostile: bool,
+): int {
+    last_applied_effects = 0;
+    last_affected_count = 0;
+
+    if (domain == domain_spell) {
+        if (!can_use_spell(caster, Class(source), Spell(ability), meta)) {
+            return use_status_unavailable;
+        }
+    }
+
+    var affected: array!(object) = {};
+    if (aoe_radius > 0.0) {
+        var nearby = Area.creatures_within(area, px, py, pz, aoe_radius);
+        for (var cre in nearby) {
+            if (Obj.is_valid(cre)) {
+                arr.push(affected, cre as object);
+            }
+        }
+    } else {
+        if (Obj.is_valid(target)) {
+            arr.push(affected, target);
+        }
+    }
+    last_affected_count = arr.len(affected);
+
+    var tier = 0;
+    var caster_level = 0;
+    var effective_level = 0;
+    var save_dc = 0;
+    if (domain == domain_spell) {
+        var c = Class(source);
+        var s = Spell(ability);
+        tier = NCre.effective_spell_level(c, s, meta);
+        caster_level = NCre.get_caster_level(caster, c);
+        effective_level = tier;
+        save_dc = NCre.get_spell_dc(caster, c, s);
+    }
+
+    var use = AbilityUse {
+        domain = domain,
+        ability = ability,
+        source = source,
+        tier = tier,
+        modifier = meta,
+
+        caster = caster,
+        target = target,
+
+        has_point = has_point,
+        point_x = px,
+        point_y = py,
+        point_z = pz,
+
+        affected = affected,
+
+        caster_level = caster_level,
+        effective_level = effective_level,
+        save_dc = save_dc,
+        is_hostile = is_hostile,
+    };
+
+    var result = resolve_use(use);
+    if (!result.handled) {
+        return use_status_unhandled;
+    }
+
+    var applied = 0;
+    for (var app in result.effects) {
+        if (Obj.is_valid(app.target) && eff.is_valid(app.effect)) {
+            if (Obj.apply_effect(app.target, app.effect)) {
+                applied = applied + 1;
+            }
+        }
+    }
+    last_applied_effects = applied;
+
+    if (result.consume_use && domain == domain_spell) {
+        NCre.remove_memorized_spell(caster, Class(source), Spell(ability), meta);
+    }
+
     return use_status_handled;
 }

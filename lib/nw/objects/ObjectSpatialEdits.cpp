@@ -170,6 +170,9 @@ void PreparedObjectSpatialFields::publish_unchecked() noexcept
         const auto& row = rows_[i];
         if (auto* dest = field(components.find_spatial(row.target.owner), row.target.field)) {
             *dest = row.desired;
+            if (row.target.field == ObjectSpatialField::position && areas_[i] != object_invalid) {
+                components.spatial_index().notify_membership_changed(areas_[i]);
+            }
         }
     }
     generation_ = 0;

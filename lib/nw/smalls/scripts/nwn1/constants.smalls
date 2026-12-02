@@ -594,6 +594,9 @@ const effect_type_death = EffectType(900);
 const effect_type_paralyze = EffectType(901);
 const effect_type_stunned = EffectType(902);
 const effect_type_sleep = EffectType(903);
+const effect_type_wounding = EffectType(904);
+const effect_type_poison = EffectType(905);
+const effect_type_disease = EffectType(906);
 
 // Effect aggregation policies (used with C.aggregate_effect_int)
 const effect_agg_sum = 0;

@@ -11,6 +11,12 @@ if(TARGET nw-server)
     target_include_directories(rollnw_server_blueprints_benchmark PRIVATE ../tests)
     target_compile_definitions(rollnw_server_blueprints_benchmark PRIVATE
         ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_executable(rollnw_server_simulation_benchmark server_simulation.cpp)
+    target_link_libraries(rollnw_server_simulation_benchmark PRIVATE nw-server)
+    target_include_directories(rollnw_server_simulation_benchmark PRIVATE ../tests)
+    target_compile_definitions(rollnw_server_simulation_benchmark PRIVATE
+        ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_dependencies(rollnw_server_simulation_benchmark copy-benchmark-files)
 endif()
 
 add_custom_target(copy-benchmark-files ALL
@@ -36,6 +42,7 @@ add_executable(rollnw_benchmark
     propset.cpp
     smalls.cpp
     smalls_property_tree.cpp
+    spatial.cpp
     unmanaged_array.cpp
     ../tests/nwn1_test_builders.cpp
     ../tools/ui/smalls_property_tree.cpp

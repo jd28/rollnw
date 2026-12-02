@@ -3,6 +3,7 @@
 #include "../formats/Plt.hpp"
 #include "../resources/assets.hpp"
 #include "../rules/items.hpp"
+#include "AreaSpatialIndex.hpp"
 #include "Inventory.hpp"
 #include "LocalData.hpp"
 #include "ObjectHandle.hpp"
@@ -320,6 +321,9 @@ struct ObjectComponentSystem {
     void clear() noexcept;
 
     size_t spatial_count() const noexcept { return spatial_.size(); }
+    [[nodiscard]] std::span<const ObjectSpatialState> spatial_rows() const noexcept { return spatial_; }
+    [[nodiscard]] AreaSpatialIndex& spatial_index() noexcept { return spatial_index_table_; }
+    [[nodiscard]] const AreaSpatialIndex& spatial_index() const noexcept { return spatial_index_table_; }
     size_t local_data_count() const noexcept { return local_data_.size(); }
     size_t vitals_count() const noexcept { return vitals_.size(); }
     size_t geometry_count() const noexcept { return geometry_.size(); }
@@ -342,6 +346,7 @@ private:
 
     absl::flat_hash_map<uint64_t, size_t> spatial_index_;
     Vector<ObjectSpatialState> spatial_;
+    AreaSpatialIndex spatial_index_table_;
 
     absl::flat_hash_map<uint64_t, size_t> local_data_index_;
     Vector<ObjectLocalDataState> local_data_;

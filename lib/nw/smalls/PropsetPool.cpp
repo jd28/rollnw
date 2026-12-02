@@ -458,8 +458,14 @@ void PropsetPoolManager::free_entry(Runtime& rt, Pool& pool, uint32_t /*object_i
     hdr->flags = 0; // Clears HDR_ALIVE and all other flags
 }
 
-void PropsetPoolManager::mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool /*is_heap_field*/) noexcept
+void PropsetPoolManager::mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool is_heap_field) noexcept
 {
+    mark_entry_dirty(invalid_type_id, hdr, field_index, is_heap_field);
+}
+
+void PropsetPoolManager::mark_entry_dirty(TypeID propset_type, PropsetHeader* hdr, uint32_t field_index, bool /*is_heap_field*/) noexcept
+{
+    const bool newly_dirty = (hdr->flags & PropsetHeader::HDR_AGGREGATE_DIRTY) == 0;
     if (field_index < 64) {
         hdr->dirty_bits |= (uint64_t{1} << field_index);
     } else {
@@ -467,6 +473,16 @@ void PropsetPoolManager::mark_entry_dirty(PropsetHeader* hdr, uint32_t field_ind
     }
     hdr->flags |= PropsetHeader::HDR_AGGREGATE_DIRTY;
     hdr->flags &= ~PropsetHeader::HDR_IS_STATIC;
+    if (newly_dirty) {
+        if (propset_type != invalid_type_id && dirty_ring_count_ < dirty_ring_capacity) {
+            dirty_ring_[dirty_ring_count_++] = DirtyKey{
+                .propset_type = propset_type,
+                .owner = unpack_owner(hdr->owner_bits),
+            };
+        } else {
+            dirty_overflow_ = true;
+        }
+    }
 }
 
 void PropsetPoolManager::bind_heap_owner(Pool& pool, uint32_t object_id, uint32_t field_index, HeapPtr ptr)
@@ -681,7 +697,7 @@ Value PropsetPoolManager::read_field(Runtime& rt, const Value& propset_ref, uint
         }
         Value out = Value::make_object_component_array(*handle_ptr, field_type);
         if (mark_heap_get_dirty) {
-            mark_entry_dirty(hdr, field_it->second, /*is_heap_field=*/false);
+            mark_entry_dirty(pool->info.type_id, hdr, field_it->second, /*is_heap_field=*/false);
         }
         return out;
     }
@@ -729,7 +745,7 @@ Value PropsetPoolManager::read_field(Runtime& rt, const Value& propset_ref, uint
 
     if (mark_heap_get_dirty && rt.type_table_.is_heap_type(field_type)) {
         if (field_it != pool->info.offset_to_field.end()) {
-            mark_entry_dirty(hdr, field_it->second, /*is_heap_field=*/true);
+            mark_entry_dirty(pool->info.type_id, hdr, field_it->second, /*is_heap_field=*/true);
             if (out.storage == ValueStorage::heap) {
                 uint32_t object_id = unpack_owner_id(hdr->owner_bits);
                 bind_heap_owner(*pool, object_id, field_it->second, out.data.hptr);
@@ -982,7 +998,7 @@ bool PropsetPoolManager::write_field(Runtime& rt, const Value& propset_ref, uint
     }
 
     if (field_it != pool->info.offset_to_field.end()) {
-        mark_entry_dirty(hdr, field_it->second, is_heap_field);
+        mark_entry_dirty(pool->info.type_id, hdr, field_it->second, is_heap_field);
         if (is_heap_field) {
             HeapPtr ptr = *reinterpret_cast<HeapPtr*>(data + offset);
             uint32_t object_id = unpack_owner_id(hdr->owner_bits);
@@ -1006,8 +1022,129 @@ bool PropsetPoolManager::mark_field_mutation(const Value& propset_ref, uint32_t 
         return false;
     }
 
-    mark_entry_dirty(hdr, field_index);
+    mark_entry_dirty(pool->info.type_id, hdr, field_index);
     return true;
+}
+
+bool PropsetPoolManager::mark_offset_mutation(const Value& propset_ref, uint32_t offset)
+{
+    if (propset_ref.storage != ValueStorage::propset || !propset_ref.data.propset_ptr) {
+        return false;
+    }
+
+    Pool* pool = get_pool(propset_ref.type_id);
+    auto* hdr = reinterpret_cast<PropsetHeader*>(propset_ref.data.propset_ptr);
+    if (!pool || !hdr->alive() || !pool->info.def || offset >= pool->info.def->size) {
+        return false;
+    }
+
+    const auto it = pool->info.offset_to_field.find(offset);
+    if (it != pool->info.offset_to_field.end()) {
+        mark_entry_dirty(pool->info.type_id, hdr, it->second);
+        return true;
+    }
+
+    // Sub-field inside an inline value_type struct or fixed array: find the owning top-level field.
+    uint32_t owner_field = 64u;
+    for (uint32_t i = 0; i < pool->info.def->field_count; ++i) {
+        const auto& f = pool->info.def->fields[i];
+        if (offset >= f.offset) {
+            owner_field = i;
+        } else {
+            break;
+        }
+    }
+    mark_entry_dirty(pool->info.type_id, hdr, owner_field);
+    return true;
+}
+
+size_t PropsetPoolManager::drain_dirty_propsets(std::vector<PropsetDirtyEntry>& out)
+{
+    out.clear();
+    if (!dirty_overflow_) {
+        out.reserve(dirty_ring_count_);
+        for (uint32_t i = 0; i < dirty_ring_count_; ++i) {
+            const auto& key = dirty_ring_[i];
+            Pool* pool = get_pool(key.propset_type);
+            if (!pool) { continue; }
+            uint8_t* entry = get_entry(*pool, static_cast<uint32_t>(key.owner.id));
+            if (!entry) { continue; }
+            auto* hdr = reinterpret_cast<PropsetHeader*>(entry);
+            if (!hdr->alive() || unpack_owner(hdr->owner_bits) != key.owner
+                || (hdr->flags & PropsetHeader::HDR_AGGREGATE_DIRTY) == 0) {
+                continue;
+            }
+            out.push_back(PropsetDirtyEntry{
+                .propset_type = key.propset_type,
+                .owner = key.owner,
+                .dirty_bits = hdr->dirty_bits,
+            });
+            hdr->dirty_bits = 0;
+            hdr->flags &= ~PropsetHeader::HDR_AGGREGATE_DIRTY;
+        }
+        dirty_ring_count_ = 0;
+        return out.size();
+    }
+
+    // Overflow or untyped-edit fallback: scan allocated chunks once and clear flags.
+    for (auto& [type_id, pool] : pools_) {
+        if (pool.entry_stride == 0) { continue; }
+        for (auto& chunk : pool.chunks) {
+            if (!chunk) { continue; }
+            for (uint32_t slot = 0; slot < chunk_size; ++slot) {
+                auto* hdr = reinterpret_cast<PropsetHeader*>(chunk.get() + static_cast<size_t>(slot) * pool.entry_stride);
+                if (!hdr->alive() || (hdr->flags & PropsetHeader::HDR_AGGREGATE_DIRTY) == 0) {
+                    continue;
+                }
+                out.push_back(PropsetDirtyEntry{
+                    .propset_type = type_id,
+                    .owner = unpack_owner(hdr->owner_bits),
+                    .dirty_bits = hdr->dirty_bits,
+                });
+                hdr->dirty_bits = 0;
+                hdr->flags &= ~PropsetHeader::HDR_AGGREGATE_DIRTY;
+            }
+        }
+    }
+    dirty_ring_count_ = 0;
+    dirty_overflow_ = false;
+    return out.size();
+}
+
+void PropsetPoolManager::clear_dirty_propsets() noexcept
+{
+    if (!dirty_overflow_) {
+        for (uint32_t i = 0; i < dirty_ring_count_; ++i) {
+            const auto& key = dirty_ring_[i];
+            Pool* pool = get_pool(key.propset_type);
+            if (!pool) { continue; }
+            uint8_t* entry = get_entry(*pool, static_cast<uint32_t>(key.owner.id));
+            if (!entry) { continue; }
+            auto* hdr = reinterpret_cast<PropsetHeader*>(entry);
+            if (hdr->alive() && unpack_owner(hdr->owner_bits) == key.owner) {
+                hdr->dirty_bits = 0;
+                hdr->flags &= ~PropsetHeader::HDR_AGGREGATE_DIRTY;
+            }
+        }
+        dirty_ring_count_ = 0;
+        return;
+    }
+
+    for (auto& [_, pool] : pools_) {
+        if (pool.entry_stride == 0) { continue; }
+        for (auto& chunk : pool.chunks) {
+            if (!chunk) { continue; }
+            for (uint32_t slot = 0; slot < chunk_size; ++slot) {
+                auto* hdr = reinterpret_cast<PropsetHeader*>(chunk.get() + static_cast<size_t>(slot) * pool.entry_stride);
+                if (hdr->alive()) {
+                    hdr->dirty_bits = 0;
+                    hdr->flags &= ~PropsetHeader::HDR_AGGREGATE_DIRTY;
+                }
+            }
+        }
+    }
+    dirty_ring_count_ = 0;
+    dirty_overflow_ = false;
 }
 
 // == Object Lifecycle =========================================================
@@ -1081,7 +1218,7 @@ void PropsetPoolManager::mark_heap_mutation(HeapPtr ptr)
     }
 
     auto* hdr = reinterpret_cast<PropsetHeader*>(entry);
-    mark_entry_dirty(hdr, it->second.field_index, /*is_heap_field=*/true);
+    mark_entry_dirty(pool->info.type_id, hdr, it->second.field_index, /*is_heap_field=*/true);
 }
 
 void PropsetPoolManager::mark_component_mutation(HeapPtr ptr)
@@ -1099,7 +1236,7 @@ void PropsetPoolManager::mark_component_mutation(HeapPtr ptr)
     if (!header->alive() || unpack_owner(header->owner_bits) != value_owner->object) {
         return;
     }
-    mark_entry_dirty(header, value_owner->field_index);
+    mark_entry_dirty(pool->info.type_id, header, value_owner->field_index);
 }
 
 IArray* PropsetPoolManager::component_array(HeapPtr ptr) noexcept

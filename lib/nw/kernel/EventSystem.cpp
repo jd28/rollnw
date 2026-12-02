@@ -58,9 +58,14 @@ void EventSystem::add_at(EventType type, ObjectHandle object, uint64_t at_tick, 
     ev.object = object;
     ev.data = data;
 
-    if ((type == EventType::apply_effect || type == EventType::remove_effect) && data) {
+    if ((type == EventType::apply_effect || type == EventType::remove_effect || type == EventType::tick_effect) && data) {
         auto* eff = reinterpret_cast<Effect*>(data);
         ev.data_handle = eff->handle().runtime_handle;
+    }
+    if (type == EventType::tick_effect) {
+        // Run recurring effect ticks before same-tick expiry removal so a
+        // duration = N * interval DoT fires all N scheduled ticks before expiring.
+        ev.priority = -1;
     }
 
     enqueue(std::move(ev));
@@ -83,6 +88,19 @@ void EventSystem::add_custom(ObjectHandle object, EventCallback callback, uint64
     ev.data = data;
     ev.callback = callback;
     ev.data_deleter = data_deleter;
+    enqueue(std::move(ev));
+}
+
+void EventSystem::add_custom_value(ObjectHandle object, EventCallback callback, uint64_t delay_ticks,
+    uint64_t user_value, int64_t priority)
+{
+    EventHandle ev;
+    ev.tick = current_tick_ + delay_ticks;
+    ev.priority = priority;
+    ev.type = EventType::custom;
+    ev.object = object;
+    ev.user_value = user_value;
+    ev.callback = callback;
     enqueue(std::move(ev));
 }
 
@@ -143,6 +161,15 @@ int EventSystem::process()
             if (!object || effects().remove_from(object, eff)) {
                 effects().destroy(eff);
             }
+        } break;
+        case EventType::tick_effect: {
+            auto* eff = ev.data_handle.is_valid()
+                ? effects().get(ev.data_handle)
+                : reinterpret_cast<Effect*>(ev.data);
+            if (!object || !eff) {
+                break;
+            }
+            effects().tick_effect(object, eff);
         } break;
         case EventType::custom: {
             if (ev.callback) {

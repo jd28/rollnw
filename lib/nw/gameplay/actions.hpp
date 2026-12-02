@@ -21,14 +21,20 @@ enum class ActionKind : uint8_t { pickup,
     drop,
     move_to,
     cancel,
-    move_inventory };
+    move_inventory,
+    attack,
+    use_ability };
 enum class ActionPhase : uint8_t { idle,
     requested,
     moving,
     grabbing,
     recovering,
     finished,
-    drawing };
+    drawing,
+    casting,
+    attacking };
+constexpr uint8_t action_ability_flag_has_point = 1u << 0;
+constexpr uint8_t action_ability_flag_hostile = 1u << 1;
 enum class ActionStatus : uint8_t {
     none,
     accepted,
@@ -54,6 +60,14 @@ struct ActorActionRequest {
     glm::vec3 destination{0.0f};
     int32_t slot = -1;
     InventorySlot inventory_cell; // all -1 means automatic placement for unequip
+    int32_t ability_domain = -1;
+    int32_t ability_id = -1;
+    int32_t ability_source = -1;
+    int32_t ability_modifier = 0;
+    float ability_range = 0.0f;
+    float ability_aoe_radius = 0.0f;
+    uint32_t cast_ticks = 0;
+    uint8_t ability_flags = 0;
 };
 
 struct EquipmentActionTiming {
@@ -80,6 +94,14 @@ struct ActorActionState {
     // duration. Zero duration selects immediate equipment changes. Retained on replace.
     std::array<EquipmentActionTiming, 2> hand_timings;
     uint32_t elapsed_ticks = 0;
+    int32_t ability_domain = -1;
+    int32_t ability_id = -1;
+    int32_t ability_source = -1;
+    int32_t ability_modifier = 0;
+    float ability_range = 0.0f;
+    float ability_aoe_radius = 0.0f;
+    uint32_t cast_ticks = 0;
+    uint8_t ability_flags = 0;
     ActionKind kind = ActionKind::cancel;
     ActionPhase phase = ActionPhase::idle;
     ActionStatus status = ActionStatus::none;
@@ -94,8 +116,12 @@ struct ActorActionResult {
     ActionStatus status = ActionStatus::none;
     ItemTransferStatus transfer_status = ItemTransferStatus::success;
     ObjectHandle item{};
+    int32_t ability_status = 0;
+    uint32_t applied_effects = 0;
+    uint32_t affected_count = 0;
     bool changed = false;
     bool equipment_changed = false;
+    bool attack_started = false;
     [[nodiscard]] bool ok() const noexcept { return status == ActionStatus::applied; }
 };
 

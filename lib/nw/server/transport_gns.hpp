@@ -3,6 +3,7 @@
 #include "browser_catalog.hpp"
 #include "catalog_views.hpp"
 #include "protocol.hpp"
+#include "sim_runtime.hpp"
 #include "view_subscriptions.hpp"
 #include "view_transfer.hpp"
 #include "workspace_authoring.hpp"
@@ -20,6 +21,9 @@ namespace nw::server {
 constexpr size_t transport_native_controls_limit = 128;
 constexpr size_t transport_native_control_bytes_limit = 256 * 1024;
 constexpr size_t transport_view_send_slots = view_transfer_concurrent_limit; // Slot 0 = view_send; slots 1..7 = extra_view_sends for streaming peers.
+constexpr uint32_t transport_edit_messages_per_pump = 64;
+constexpr uint32_t transport_live_messages_per_pump = 2048;
+constexpr uint64_t transport_live_pump_budget_ns = 1000000ULL;
 
 // Rare queue-pressure staging only: validated owned wire, decoded again on
 // drain. This avoids retaining the large selection union in every queued row.
@@ -168,6 +172,15 @@ struct TransportStats {
     uint32_t disconnected = 0;
 };
 
+struct SimPublishStats {
+    size_t lane_a_frames_sent = 0;
+    size_t lane_a_frames_dropped = 0;
+    size_t lane_a_bytes_sent = 0;
+    size_t lane_b_batches_sent = 0;
+    size_t lane_b_resync_marked = 0;
+    size_t lane_b_bytes_sent = 0;
+};
+
 // Process singleton, same owner thread as World. GNS's internal workers retain
 // only GNS-owned buffers; callbacks update connection rows, never kernel state.
 // The World borrow must outlive this transport. GNS requires its own opaque
@@ -179,8 +192,14 @@ struct Transport {
     CatalogViews* catalog_views = nullptr;   // optional catalog native owner
     WorkspaceStore* workspace = nullptr;     // recovered store owner outlives transport
     WorkspaceAuthoring* authoring = nullptr; // optional typed owner, explicit attachment
-    bool toolset_text_authoring = false;     // Explicit local-owner host policy, never a client flag.
-    WorkspaceContext workspace_context;      // grant is supplied by each admitted connection
+    SimRuntime* sim_runtime = nullptr;       // optional live/preview simulation owner
+    RunMode run_mode = RunMode::edit_workspace;
+    uint32_t max_messages_per_pump = transport_edit_messages_per_pump;
+    uint64_t max_pump_ns = 0; // 0 = unbounded single-batch drain (edit mode)
+    int64_t sim_lane_a_pending_limit = 64 * 1024;
+    int64_t sim_lane_b_pending_limit = 192 * 1024;
+    bool toolset_text_authoring = false; // Explicit local-owner host policy, never a client flag.
+    WorkspaceContext workspace_context;  // grant is supplied by each admitted connection
     ISteamNetworkingSockets* sockets = nullptr;
     HSteamListenSocket listener = k_HSteamListenSocket_Invalid;
     HSteamNetPollGroup poll_group = k_HSteamNetPollGroup_Invalid;
@@ -253,6 +272,23 @@ bool open_browser_transport(Transport& transport, World& world,
     const AccessToken& owner_token, const BrowserCatalog& catalog,
     uint16_t port, std::string& diagnostic, const std::vector<std::string>& haks, std::string_view tlk,
     bool bypass_authentication = false);
+
+// Cold singleton configuration before peers connect. Enforces per-mode session
+// capacity limits (<=8 for edit/preview, <=256 for live) and rejects live/preview
+// mode when a WorkspaceStore or WorkspaceAuthoring owner is already attached.
+bool configure_transport_run_mode(Transport& transport, RunMode mode, std::string& diagnostic);
+
+// Cold singleton attachment before peers connect. Attaches an initialized
+// SimRuntime in live_game or preview_game mode for RNSC gameplay command
+// ingestion and Lane A (RNSP unreliable) / Lane B (RNSE reliable) publication.
+bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& diagnostic);
+
+// Publishes Lane A (20 Hz unreliable AOI-filtered RNSP pose frames) and Lane B
+// (reliable RNSE gameplay event batches) to all bound authenticated peers.
+// Lane A drops stale frames for congested peers without stalling or disconnecting
+// others; Lane B marks congested slow consumers resync_required without stalling peers.
+bool publish_sim_views(Transport& transport, SimRuntime& runtime,
+    SimPublishStats& out_stats, bool force_pose_baseline = false);
 
 // Cold singleton attachment before any connections. Enables explicit stream
 // discovery/reconciliation on a recovered browsing host, never property writes.

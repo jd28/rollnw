@@ -7,6 +7,14 @@
 namespace nw::server {
 
 constexpr uint32_t world_session_limit = 1024;
+constexpr uint32_t edit_session_limit = 8;
+constexpr uint32_t live_session_limit = 256;
+
+enum class RunMode : uint8_t {
+    edit_workspace = 0,
+    live_game = 1,
+    preview_game = 2,
+};
 
 enum class Status : uint32_t { ok,
     invalid_input,
@@ -52,5 +60,7 @@ bool advance_session_generations(World& world, std::span<const uint32_t> session
     std::span<Status> results);
 
 const char* status_name(Status status) noexcept;
+const char* run_mode_name(RunMode mode) noexcept;
+uint32_t run_mode_session_limit(RunMode mode) noexcept;
 
 } // namespace nw::server

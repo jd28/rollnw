@@ -82,6 +82,8 @@ void VirtualMachine::reset()
     error_message_.clear();
 
     gas_enabled_ = false;
+    gas_exhausted_ = false;
+    initial_gas_ = 0;
     remaining_gas_ = 0;
     current_base_ = 0;
 }
@@ -98,6 +100,7 @@ bool VirtualMachine::consume_gas(uint64_t amount)
 
     if (remaining_gas_ < amount) {
         remaining_gas_ = 0;
+        gas_exhausted_ = true;
         fail("Script exceeded execution limit");
         return false;
     }
@@ -357,6 +360,8 @@ void VirtualMachine::close_upvalues(CallFrame& frame)
 
 void VirtualMachine::init_gas(uint64_t gas_limit)
 {
+    gas_exhausted_ = false;
+    initial_gas_ = gas_limit;
     if (gas_limit == 0) {
         gas_enabled_ = false;
         remaining_gas_ = 0;
@@ -4194,6 +4199,8 @@ void VirtualMachine::op_field_offset_access(Opcode op, uint8_t a, uint8_t b, uin
             std::memcpy(dst, src, access_type->size);
             if (struct_val.storage == ValueStorage::heap) {
                 rt_->write_barrier_for_value(struct_val.data.hptr, access_type_id, val, dst);
+            } else if (struct_val.storage == ValueStorage::propset && rt_->propsets_) {
+                rt_->propsets_->mark_offset_mutation(struct_val, effective_offset);
             }
         } else {
             if (!rt_->write_value_field_at_offset(struct_val, effective_offset, access_type_id, val)) {

@@ -47,6 +47,7 @@ add_library(nw STATIC
     objects/equipment_changes.cpp
     objects/Area.cpp
     objects/AreaMembership.cpp
+    objects/AreaSpatialIndex.cpp
     objects/AreaTransforms.cpp
     objects/Creature.cpp
     objects/CreatureClasses.cpp

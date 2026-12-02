@@ -229,82 +229,28 @@ bool resolve_attack_data_offsets(smalls::Runtime& runtime,
     return result.valid;
 }
 
-struct ScheduledAttackEvent {
-    ObjectHandle attacker;
-    ObjectHandle target;
-};
+thread_local CombatSchedulerState fallback_scheduler_state;
+thread_local CombatSchedulerState* bound_scheduler_state = nullptr;
 
-struct AutoAttackEvent {
-    ObjectHandle attacker;
-    uint64_t generation;
-};
-
-struct AutoAttackState {
-    ObjectHandle attacker;
-    ObjectHandle target;
-    uint64_t generation = 0;
-    // 0 = defer to the policy's own pacing; see resolve_attack_cooldown_ticks.
-    uint32_t pacing_ticks = 0;
-    // Rolled once, on the transition into combat, and cleared on the way out.
-    int32_t initiative = 0;
-    bool active = false;
-};
-
-thread_local std::vector<AutoAttackState> auto_attack_states;
-thread_local uint64_t auto_attack_service_generation = 0;
-
-void sync_auto_attack_service_generation()
+CombatSchedulerState& current_scheduler_state() noexcept
 {
-    const uint64_t generation = kernel::services().generation();
-    if (auto_attack_service_generation != generation) {
-        auto_attack_states.clear();
-        auto_attack_service_generation = generation;
-    }
-}
-
-AutoAttackState* find_auto_attack_state(ObjectHandle attacker)
-{
-    sync_auto_attack_service_generation();
-    for (auto& state : auto_attack_states) {
-        if (state.attacker == attacker) {
-            return &state;
-        }
-    }
-    return nullptr;
-}
-
-AutoAttackState& upsert_auto_attack_state(ObjectHandle attacker)
-{
-    if (auto* state = find_auto_attack_state(attacker)) {
-        return *state;
-    }
-
-    auto_attack_states.push_back(AutoAttackState{.attacker = attacker});
-    return auto_attack_states.back();
+    auto& state = bound_scheduler_state ? *bound_scheduler_state : fallback_scheduler_state;
+    state.sync_service_generation(kernel::services().generation());
+    return state;
 }
 
 // Same-tick ordering for one creature's combat events. Negated because the
 // event queue takes the lowest priority first, and higher initiative acts
 // first. A creature not in combat sorts at 0 alongside everything that does
 // not care about initiative.
-int64_t combat_event_priority(const AutoAttackState* state)
+int64_t combat_event_priority(const AutoAttackRow* state) noexcept
 {
     return state && state->active ? -static_cast<int64_t>(state->initiative) : 0;
 }
 
-int64_t combat_event_priority(ObjectHandle attacker)
+int64_t combat_event_priority(const CombatSchedulerState& state, ObjectHandle attacker) noexcept
 {
-    return combat_event_priority(find_auto_attack_state(attacker));
-}
-
-void scheduled_attack_payload_delete(void* data)
-{
-    delete static_cast<ScheduledAttackEvent*>(data);
-}
-
-void auto_attack_payload_delete(void* data)
-{
-    delete static_cast<AutoAttackEvent*>(data);
+    return combat_event_priority(state.find(attacker));
 }
 
 bool creature_is_dead(const Creature& cre) noexcept
@@ -315,63 +261,164 @@ bool creature_is_dead(const Creature& cre) noexcept
     return false;
 }
 
-void scheduled_attack_event_callback(const kernel::EventHandle& ev)
+constexpr size_t max_recent_attack_records = 4096;
+
+void record_attack_event(CombatSchedulerState& scheduler, ObjectHandle attacker, ObjectHandle target,
+    const AttackData& data, int damage_applied)
 {
-    auto* payload = static_cast<ScheduledAttackEvent*>(ev.data);
-    if (!payload) {
+    if (scheduler.recent_attacks.size() >= max_recent_attack_records) {
         return;
     }
+    scheduler.recent_attacks.push_back(AttackEventRecord{
+        .attacker = attacker,
+        .target = target,
+        .damage_applied = damage_applied,
+        .attack_result = static_cast<int32_t>(data.result),
+        .killing_blow = data.is_killing_blow,
+    });
+}
 
-    auto* attacker = kernel::objects().get<Creature>(payload->attacker);
-    auto* target = kernel::objects().get_object_base(payload->target);
+void scheduled_attack_event_callback(const kernel::EventHandle& ev)
+{
+    const ObjectHandle target_handle = ObjectHandle::from_ull(ev.user_value);
+    auto* attacker = kernel::objects().get<Creature>(ev.object);
+    auto* target = kernel::objects().get_object_base(target_handle);
     if (!attacker || !target) {
         return;
     }
 
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        combat::commit_attack(&data);
+        const int applied = combat::commit_attack_damage(&data);
+        combat::commit_attack_effects(&data);
+        record_attack_event(current_scheduler_state(), ev.object, target_handle, data, applied);
     }
 }
 
 void auto_attack_event_callback(const kernel::EventHandle& ev)
 {
-    auto* payload = static_cast<AutoAttackEvent*>(ev.data);
-    if (!payload) {
+    auto& scheduler = current_scheduler_state();
+    const ObjectHandle attacker_handle = ev.object;
+    const uint64_t event_generation = ev.user_value;
+
+    auto* attacker = kernel::objects().get<Creature>(attacker_handle);
+    auto* state = scheduler.find(attacker_handle);
+    if (!attacker || !state || !state->active || state->generation != event_generation) {
         return;
     }
 
-    auto* attacker = kernel::objects().get<Creature>(payload->attacker);
-    auto* state = find_auto_attack_state(payload->attacker);
-    if (!attacker || !state || !state->active || state->generation != payload->generation) {
-        return;
-    }
-
-    auto* target = kernel::objects().get_object_base(state->target);
+    const ObjectHandle target_handle = state->target;
+    auto* target = kernel::objects().get_object_base(target_handle);
     if (!target) {
-        state->active = false;
-        state->initiative = 0;
+        scheduler.remove(attacker_handle);
         return;
     }
 
     if (auto* cre = target->as_creature(); cre && creature_is_dead(*cre)) {
-        state->active = false;
-        state->initiative = 0;
+        scheduler.remove(attacker_handle);
         return;
     }
 
+    const uint32_t pacing_ticks = state->pacing_ticks;
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        combat::commit_attack(&data);
+        const int applied = combat::commit_attack_damage(&data);
+        combat::commit_attack_effects(&data);
+        record_attack_event(scheduler, attacker_handle, target_handle, data, applied);
     }
 
-    auto delay = combat::resolve_attack_cooldown_ticks(attacker, state->pacing_ticks);
-    auto* next = new AutoAttackEvent{.attacker = payload->attacker, .generation = payload->generation};
-    kernel::events().add_custom(payload->attacker, &auto_attack_event_callback, delay,
-        next, &auto_attack_payload_delete, combat_event_priority(state));
+    // Re-resolve after script callbacks: target death, stop_auto_attack, or
+    // retargeting may have removed or advanced this row.
+    auto* updated = scheduler.find(attacker_handle);
+    if (!updated || !updated->active || updated->generation != event_generation) {
+        return;
+    }
+
+    const auto delay = combat::resolve_attack_cooldown_ticks(attacker, pacing_ticks);
+    kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback, delay,
+        event_generation, combat_event_priority(updated));
 }
 
 } // namespace
+
+void CombatSchedulerState::clear() noexcept
+{
+    rows.clear();
+    attacker_index.clear();
+    recent_attacks.clear();
+}
+
+void CombatSchedulerState::sync_service_generation(uint64_t generation) noexcept
+{
+    if (service_generation != generation) {
+        clear();
+        service_generation = generation;
+    }
+}
+
+const AutoAttackRow* CombatSchedulerState::find(ObjectHandle attacker) const noexcept
+{
+    const auto it = attacker_index.find(attacker.to_ull());
+    if (it == attacker_index.end() || it->second >= rows.size()) {
+        return nullptr;
+    }
+    return &rows[it->second];
+}
+
+AutoAttackRow* CombatSchedulerState::find(ObjectHandle attacker) noexcept
+{
+    const auto it = attacker_index.find(attacker.to_ull());
+    if (it == attacker_index.end() || it->second >= rows.size()) {
+        return nullptr;
+    }
+    return &rows[it->second];
+}
+
+AutoAttackRow* CombatSchedulerState::upsert(ObjectHandle attacker)
+{
+    if (auto* existing = find(attacker)) {
+        return existing;
+    }
+    if (rows.size() >= max_auto_attack_rows) {
+        return nullptr;
+    }
+    const uint32_t index = static_cast<uint32_t>(rows.size());
+    rows.push_back(AutoAttackRow{.attacker = attacker});
+    attacker_index.emplace(attacker.to_ull(), index);
+    return &rows[index];
+}
+
+bool CombatSchedulerState::remove(ObjectHandle attacker) noexcept
+{
+    const auto it = attacker_index.find(attacker.to_ull());
+    if (it == attacker_index.end()) {
+        return false;
+    }
+    const uint32_t index = it->second;
+    attacker_index.erase(it);
+    if (index >= rows.size()) {
+        return false;
+    }
+    const uint32_t last = static_cast<uint32_t>(rows.size() - 1);
+    if (index != last) {
+        rows[index] = rows[last];
+        attacker_index[rows[index].attacker.to_ull()] = index;
+    }
+    rows.pop_back();
+    return true;
+}
+
+CombatSchedulerState* bind_scheduler_state(CombatSchedulerState* state) noexcept
+{
+    CombatSchedulerState* previous = bound_scheduler_state;
+    bound_scheduler_state = state;
+    return previous;
+}
+
+CombatSchedulerState& active_scheduler_state() noexcept
+{
+    return current_scheduler_state();
+}
 
 bool initialize_policy(smalls::Runtime& runtime)
 {
@@ -573,11 +620,16 @@ int resolve_initiative(const Creature* attacker)
     return result.value.data.ival;
 }
 
+int current_initiative(const CombatSchedulerState& state, ObjectHandle attacker) noexcept
+{
+    const auto* row = state.find(attacker);
+    return row && row->active ? row->initiative : 0;
+}
+
 int current_initiative(const Creature* attacker)
 {
     if (!attacker) { return 0; }
-    const auto* state = find_auto_attack_state(attacker->handle());
-    return state && state->active ? state->initiative : 0;
+    return current_initiative(current_scheduler_state(), attacker->handle());
 }
 
 bool schedule_attack(Creature* attacker, ObjectBase* target, uint64_t delay_ticks)
@@ -586,36 +638,81 @@ bool schedule_attack(Creature* attacker, ObjectBase* target, uint64_t delay_tick
         return false;
     }
 
-    auto* payload = new ScheduledAttackEvent{attacker->handle(), target->handle()};
-    kernel::events().add_custom(attacker->handle(), &scheduled_attack_event_callback, delay_ticks,
-        payload, &scheduled_attack_payload_delete, combat_event_priority(attacker->handle()));
+    const auto& scheduler = current_scheduler_state();
+    kernel::events().add_custom_value(attacker->handle(), &scheduled_attack_event_callback, delay_ticks,
+        target->handle().to_ull(), combat_event_priority(scheduler, attacker->handle()));
+    return true;
+}
+
+bool start_auto_attacks(CombatSchedulerState& state,
+    std::span<const AutoAttackStartRequest> requests, std::span<bool> results)
+{
+    if (requests.size() != results.size()) {
+        return false;
+    }
+    state.sync_service_generation(kernel::services().generation());
+    for (size_t i = 0; i < requests.size(); ++i) {
+        results[i] = false;
+        const auto& req = requests[i];
+        if (!req.attacker || !req.target || state.next_generation == UINT64_MAX) {
+            continue;
+        }
+        const ObjectHandle attacker_handle = req.attacker->handle();
+        AutoAttackRow* existing = state.find(attacker_handle);
+        const bool entering_combat = !existing || !existing->active;
+        int32_t initiative = existing ? existing->initiative : 0;
+        if (entering_combat) {
+            if (!existing && state.rows.size() >= max_auto_attack_rows) {
+                continue;
+            }
+            // Once per combat, not once per call: retargeting mid-fight keeps
+            // the existing roll. stop_auto_attack ends combat and clears it.
+            initiative = resolve_initiative(req.attacker);
+        }
+
+        AutoAttackRow* row = state.upsert(attacker_handle);
+        if (!row) {
+            continue;
+        }
+        row->target = req.target->handle();
+        // 0 is meaningful here -- it defers to the policy -- so it is not clamped.
+        row->pacing_ticks = req.pacing_ticks;
+        row->active = true;
+        row->initiative = initiative;
+        row->generation = ++state.next_generation;
+
+        kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback,
+            req.initial_delay_ticks, row->generation, combat_event_priority(row));
+        results[i] = true;
+    }
+    return true;
+}
+
+bool stop_auto_attacks(CombatSchedulerState& state,
+    std::span<const ObjectHandle> attackers, std::span<bool> results) noexcept
+{
+    if (attackers.size() != results.size()) {
+        return false;
+    }
+    state.sync_service_generation(kernel::services().generation());
+    for (size_t i = 0; i < attackers.size(); ++i) {
+        results[i] = state.remove(attackers[i]);
+    }
     return true;
 }
 
 bool start_auto_attack(Creature* attacker, ObjectBase* target,
     uint64_t initial_delay_ticks, uint32_t pacing_ticks)
 {
-    if (!attacker || !target) {
-        return false;
-    }
-
-    auto& state = upsert_auto_attack_state(attacker->handle());
-    const bool entering_combat = !state.active;
-    state.target = target->handle();
-    // 0 is meaningful here -- it defers to the policy -- so it is not clamped.
-    state.pacing_ticks = pacing_ticks;
-    state.active = true;
-    ++state.generation;
-    // Once per combat, not once per call: retargeting mid-fight must not buy a
-    // fresh roll. stop_auto_attack is what ends a combat and clears this.
-    if (entering_combat) {
-        state.initiative = resolve_initiative(attacker);
-    }
-
-    auto* payload = new AutoAttackEvent{.attacker = attacker->handle(), .generation = state.generation};
-    kernel::events().add_custom(attacker->handle(), &auto_attack_event_callback, initial_delay_ticks,
-        payload, &auto_attack_payload_delete, combat_event_priority(&state));
-    return true;
+    const AutoAttackStartRequest request{
+        .attacker = attacker,
+        .target = target,
+        .initial_delay_ticks = initial_delay_ticks,
+        .pacing_ticks = pacing_ticks,
+    };
+    bool started = false;
+    return start_auto_attacks(current_scheduler_state(), std::span{&request, 1}, std::span{&started, 1})
+        && started;
 }
 
 bool stop_auto_attack(Creature* attacker)
@@ -623,16 +720,10 @@ bool stop_auto_attack(Creature* attacker)
     if (!attacker) {
         return false;
     }
-
-    auto* state = find_auto_attack_state(attacker->handle());
-    if (!state || !state->active) {
-        return false;
-    }
-
-    state->active = false;
-    state->initiative = 0;
-    ++state->generation;
-    return true;
+    const ObjectHandle handle = attacker->handle();
+    bool stopped = false;
+    return stop_auto_attacks(current_scheduler_state(), std::span{&handle, 1}, std::span{&stopped, 1})
+        && stopped;
 }
 
 bool resolve_attack_and_schedule(Creature* attacker, ObjectBase* target,

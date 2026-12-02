@@ -10,6 +10,7 @@
 
 #include <absl/container/flat_hash_map.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -53,6 +54,12 @@ struct PropsetHeader {
 static_assert(sizeof(PropsetHeader) == 24, "PropsetHeader must be exactly 24 bytes");
 static_assert(alignof(PropsetHeader) == 8, "PropsetHeader must be 8-byte aligned");
 
+struct PropsetDirtyEntry {
+    TypeID propset_type = invalid_type_id;
+    ObjectHandle owner{};
+    uint64_t dirty_bits = 0;
+};
+
 class PropsetPoolManager {
 public:
     /// Slots per chunk — matches the object manager's ObjectArray chunk size.
@@ -80,6 +87,13 @@ public:
     Value read_field(Runtime& rt, const Value& propset_ref, uint32_t offset, TypeID field_type, bool mark_heap_get_dirty);
     bool write_field(Runtime& rt, const Value& propset_ref, uint32_t offset, TypeID field_type, const Value& value);
     bool mark_field_mutation(const Value& propset_ref, uint32_t field_index);
+    bool mark_offset_mutation(const Value& propset_ref, uint32_t offset);
+
+    // Drains all propset entries dirtied since the last drain, clearing their
+    // dirty_bits and HDR_AGGREGATE_DIRTY flags. Fast path is O(dirty) via a
+    // fixed noexcept ring; rare ring overflow falls back to scanning pools.
+    size_t drain_dirty_propsets(std::vector<PropsetDirtyEntry>& out);
+    void clear_dirty_propsets() noexcept;
 
     void mark_heap_mutation(HeapPtr ptr);
     void mark_component_mutation(HeapPtr ptr);
@@ -162,10 +176,17 @@ private:
 
     void free_entry(Runtime& rt, Pool& pool, uint32_t object_id, PropsetHeader* hdr, uint8_t* data);
     void mark_entry_dirty(PropsetHeader* hdr, uint32_t field_index, bool is_heap_field = false) noexcept;
+    void mark_entry_dirty(TypeID propset_type, PropsetHeader* hdr, uint32_t field_index, bool is_heap_field = false) noexcept;
     void update_entry_heap_liveness(Runtime& rt, Pool& pool, PropsetHeader* hdr, uint8_t* data);
     void bind_heap_owner(Pool& pool, uint32_t object_id, uint32_t field_index, HeapPtr ptr);
     void unbind_heap_owner(HeapPtr ptr);
     void prune_invalid_owners(Runtime& rt);
+
+    struct DirtyKey {
+        TypeID propset_type = invalid_type_id;
+        ObjectHandle owner{};
+    };
+    static constexpr size_t dirty_ring_capacity = 1024;
 
     // The thread-local lookup cache outlives Runtime instances. A monotonic
     // identity is required because allocators may reconstruct this manager at
@@ -175,6 +196,9 @@ private:
     absl::flat_hash_map<uint32_t, HeapOwner> heap_owners_;
     absl::flat_hash_map<uint8_t, std::vector<TypeID>> object_type_propsets_;
     ObjectValueComponent object_values_;
+    std::array<DirtyKey, dirty_ring_capacity> dirty_ring_{};
+    uint32_t dirty_ring_count_ = 0;
+    bool dirty_overflow_ = false;
 };
 
 } // namespace nw::smalls

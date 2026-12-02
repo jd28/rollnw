@@ -106,6 +106,10 @@ struct Effect : RuntimeObject {
     /// lasts until something removes it explicitly. A positive duration is
     /// scheduled for removal by EffectSystem::apply_to().
     float duration = 0.0f;
+    /// Recurring tick interval in seconds. Zero or negative means non-repeating.
+    /// A positive interval schedules EventType::tick_effect every
+    /// ceil(tick_interval * ticks_per_second) ticks while the effect stays active.
+    float tick_interval = 0.0f;
     /// Calendar expiry, unused: nothing maintains a world calendar yet, and
     /// expiry runs off the EventSystem tick clock instead. Retained because
     /// the serialization profile mirrors NWN's fields.
@@ -180,6 +184,7 @@ constexpr uint32_t effect_object_mask_all = 0xffffffffu;
 constexpr uint32_t effect_event_none = 0;
 constexpr uint32_t effect_event_apply = 1u << 0;
 constexpr uint32_t effect_event_remove = 1u << 1;
+constexpr uint32_t effect_event_tick = 1u << 2;
 constexpr uint32_t effect_event_all = effect_event_apply | effect_event_remove;
 
 constexpr uint32_t effect_object_mask(ObjectType type)
@@ -235,6 +240,11 @@ struct EffectSystem : public kernel::Service {
     /// read, so every applied effect reached the policy's ``on_effects``
     /// whether or not it had a handler there.
     bool wants_event_dispatch(EffectType type, bool is_apply) const;
+    bool wants_tick_dispatch(EffectType type) const;
+
+    /// Executes one recurring tick for a live effect on `obj` and reschedules
+    /// the next tick if the effect remains attached to `obj`.
+    bool tick_effect(ObjectBase* obj, Effect* effect);
 
     /// Applies an effect to an object
     bool apply(ObjectBase* obj, Effect* effect);

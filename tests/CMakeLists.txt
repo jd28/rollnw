@@ -199,6 +199,10 @@ add_executable(rollnw_test
     main.cpp
     nwn1_test_builders.cpp
     server_world.cpp
+    server_simulation.cpp
+    server_sim_runtime.cpp
+    server_sim_milestone3.cpp
+    server_navigation.cpp
     server_protocol.cpp
     server_tile_bindings.cpp
     server_tile_assignments.cpp
@@ -286,6 +290,7 @@ add_executable(rollnw_test
     objects_module.cpp
     objects_inventory_placements.cpp
     objects_spatial_edits.cpp
+    spatial_queries.cpp
     objects_area_tile_fields.cpp
     nwn1_area_tile_validation.cpp
     objects_placeable.cpp
@@ -485,7 +490,7 @@ target_link_libraries(rollnw_test PRIVATE
     GTest::gtest)
 
 if(ROLLNW_BUILD_SERVER)
-    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp)
+    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
     if(WIN32)
         add_custom_command(TARGET rollnw_test POST_BUILD

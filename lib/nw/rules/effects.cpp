@@ -4,6 +4,7 @@
 #include "../kernel/Kernel.hpp"
 #include "../kernel/TwoDACache.hpp"
 #include "../objects/ObjectBase.hpp"
+#include "../objects/ObjectManager.hpp"
 #include "../smalls/Array.hpp"
 #include "../smalls/Bytecode.hpp"
 #include "../smalls/runtime.hpp"
@@ -145,6 +146,58 @@ void dispatch_on_effects(nw::ObjectBase* obj, const nw::Vector<nw::Effect*>& eff
     }
 }
 
+void dispatch_on_effect_tick(nw::ObjectBase* obj, nw::Effect* effect)
+{
+    if (!obj || !effect) { return; }
+
+    auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>();
+    if (!rt) { return; }
+
+    auto* script = rt->get_module(nw::kernel::config().effects_policy_module());
+    if (!script) { return; }
+
+    auto* bytecode_module = rt->get_or_compile_module(script);
+    if (!bytecode_module) { return; }
+
+    auto* fn = bytecode_module->get_function("on_effect_tick");
+    if (!fn) { return; }
+
+    const nw::TypedHandle effect_handle = effect->handle().to_typed_handle();
+    rt->intern_handle(effect_handle, nw::smalls::OwnershipMode::ENGINE_OWNED, true);
+    auto effect_value = nw::smalls::detail::make_value(rt, effect_handle);
+    if (effect_value.type_id == nw::smalls::invalid_type_id) {
+        return;
+    }
+
+    auto object_value = nw::smalls::Value::make_object(obj->handle());
+    object_value.type_id = rt->object_subtype_for_tag(obj->handle().type);
+
+    nw::Vector<nw::smalls::Value> args;
+    args.push_back(object_value);
+    args.push_back(effect_value);
+
+    auto result = rt->execute_compiled(bytecode_module, fn, args);
+    if (!result.ok()) {
+        LOG_F(WARNING, "[effects] on_effect_tick failed: {}", result.error_message);
+    }
+}
+
+void pin_tick_effect_handle(nw::Effect* effect, bool pin)
+{
+    if (!effect || !(effect->tick_interval > 0.0f) || !std::isfinite(effect->tick_interval)) {
+        return;
+    }
+    auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>();
+    if (!rt) { return; }
+    const nw::TypedHandle effect_handle = effect->handle().to_typed_handle();
+    if (!effect_handle.is_valid()) { return; }
+    if (pin) {
+        rt->intern_handle(effect_handle, nw::smalls::OwnershipMode::ENGINE_OWNED, true);
+    } else {
+        rt->set_handle_ownership(effect_handle, nw::smalls::OwnershipMode::VM_OWNED);
+    }
+}
+
 struct ItemPropertyCatalog {
     Vector<ItemPropertyDefinition> definitions;
     Vector<const StaticTwoDA*> cost_tables;
@@ -266,6 +319,7 @@ void Effect::reset()
     handle_.effect = nullptr;
     handle_.runtime_handle = TypedHandle{};
     duration = 0.0f;
+    tick_interval = 0.0f;
     expire_day = 0;
     expire_time = 0;
 
@@ -433,6 +487,13 @@ bool EffectSystem::wants_event_dispatch(EffectType type, bool is_apply) const
     return (it->second.event_mask & wanted) != 0;
 }
 
+bool EffectSystem::wants_tick_dispatch(EffectType type) const
+{
+    auto it = registry_.find(*type);
+    if (it == std::end(registry_)) { return false; }
+    return (it->second.event_mask & effect_event_tick) != 0;
+}
+
 bool EffectSystem::apply(ObjectBase* obj, Effect* effect)
 {
     if (!effect) { return false; }
@@ -490,6 +551,28 @@ void schedule_effect_expiry(ObjectBase* obj, Effect* effect)
     event_system->add_in(kernel::EventType::remove_effect, obj, delay, effect);
 }
 
+void schedule_effect_tick(ObjectBase* obj, Effect* effect)
+{
+    if (!obj || !effect || !(effect->tick_interval > 0.0f) || !std::isfinite(effect->tick_interval)) {
+        return;
+    }
+
+    auto* event_system = kernel::services().get_mut<kernel::EventSystem>();
+    if (!event_system) {
+        return;
+    }
+
+    const double ticks = std::ceil(static_cast<double>(effect->tick_interval)
+        * static_cast<double>(kernel::ticks_per_second));
+    if (!(ticks >= 1.0)) {
+        return;
+    }
+    constexpr double max_ticks = 1e15;
+    const uint64_t delay = static_cast<uint64_t>(std::min(ticks, max_ticks));
+
+    event_system->add_in(kernel::EventType::tick_effect, obj, delay, effect);
+}
+
 } // namespace
 
 bool EffectSystem::apply_to(ObjectBase* obj, Effect* effect)
@@ -506,6 +589,7 @@ bool EffectSystem::apply_to(ObjectBase* obj, Effect* effect)
         return false;
     }
 
+    pin_tick_effect_handle(effect, true);
     dispatch_on_effects(obj, {effect}, true);
 
     if (event_callback_) {
@@ -513,6 +597,7 @@ bool EffectSystem::apply_to(ObjectBase* obj, Effect* effect)
     }
 
     schedule_effect_expiry(obj, effect);
+    schedule_effect_tick(obj, effect);
 
     return true;
 }
@@ -535,6 +620,7 @@ size_t EffectSystem::apply_to(ObjectBase* obj, const Vector<Effect*>& effects, V
             if (failed) { failed->push_back(effect); }
             continue;
         }
+        pin_tick_effect_handle(effect, true);
         ++applied;
         applied_effects.push_back(effect);
     }
@@ -548,9 +634,47 @@ size_t EffectSystem::apply_to(ObjectBase* obj, const Vector<Effect*>& effects, V
         dispatch_on_effects(obj, applied_effects, true, timing);
         if (timing) { ++timing->batches; }
         if (event_batch_callback_) { event_batch_callback_(obj, applied_effects, true); }
+        for (auto* effect : applied_effects) {
+            schedule_effect_expiry(obj, effect);
+            schedule_effect_tick(obj, effect);
+        }
     }
 
     return applied;
+}
+
+bool EffectSystem::tick_effect(ObjectBase* obj, Effect* effect)
+{
+    if (!obj || !effect || !(effect->tick_interval > 0.0f) || !std::isfinite(effect->tick_interval)) {
+        return false;
+    }
+
+    const ObjectHandle obj_handle = obj->handle();
+    const TypedHandle effect_handle = effect->handle().runtime_handle;
+    auto is_still_applied = [](const ObjectBase* target, TypedHandle h) {
+        return std::any_of(target->effects().begin(), target->effects().end(),
+            [h](const EffectHandle& eh) { return eh.runtime_handle == h; });
+    };
+    if (!is_still_applied(obj, effect_handle)) {
+        return false;
+    }
+
+    const uint64_t gen_before = kernel::services().generation();
+    if (wants_tick_dispatch(effect->handle().type)) {
+        dispatch_on_effect_tick(obj, effect);
+    }
+    if (kernel::services().generation() != gen_before) {
+        return true;
+    }
+
+    auto* live_obj = kernel::objects().get_object_base(obj_handle);
+    auto* live_effect = get(effect_handle);
+    if (!live_obj || !live_effect || !is_still_applied(live_obj, effect_handle)) {
+        return true;
+    }
+
+    schedule_effect_tick(live_obj, live_effect);
+    return true;
 }
 
 Effect* EffectSystem::create(EffectType type)
@@ -688,6 +812,7 @@ bool EffectSystem::remove_from(ObjectBase* obj, Effect* effect)
     }
 
     dispatch_on_effects(obj, {effect}, false);
+    pin_tick_effect_handle(effect, false);
 
     if (event_callback_) {
         event_callback_(obj, effect, false);
@@ -726,6 +851,9 @@ size_t EffectSystem::remove_from(ObjectBase* obj, const Vector<Effect*>& effects
             timing->effects_dispatched += removed_effects.size();
         }
         dispatch_on_effects(obj, removed_effects, false, timing);
+        for (auto* effect : removed_effects) {
+            pin_tick_effect_handle(effect, false);
+        }
         if (timing) { ++timing->batches; }
         if (event_batch_callback_) { event_batch_callback_(obj, removed_effects, false); }
     }

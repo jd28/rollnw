@@ -6,6 +6,17 @@
 [[native]] fn get_sun_shadows(obj: Area): int;
 [[native]] fn get_moon_shadows(obj: Area): int;
 
+// Read-only spatial neighbor queries over the area's sorted-X spatial index.
+// Never creates spatial rows or mutates index state. Returns an empty array on
+// invalid area, non-finite coordinates, or negative radius.
+[[native]] fn creatures_within(area: Area, x: float, y: float, z: float, radius: float): array!(Creature);
+[[native]] fn objects_within(area: Area, x: float, y: float, z: float, radius: float, type_mask: int): array!(object);
+
+// Instance-scoped tag lookups restricted strictly to objects inside `area`.
+// Never crosses into sibling instances of the same area template.
+[[native]] fn find_by_tag(area: Area, tag: string, nth: int): object;
+[[native]] fn objects_by_tag(area: Area, tag: string): array!(object);
+
 fn get_size(obj: Area): (int, int) {
     return (get_width(obj), get_height(obj));
 }

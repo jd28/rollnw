@@ -2390,6 +2390,8 @@ ExecutionResult Runtime::execute_compiled(BytecodeModule* module, const Compiled
     }
 
     Value result = vm_->execute(module, function, args, gas_limit);
+    const uint64_t gas_used = vm_->gas_used();
+    const bool gas_exhausted = vm_->gas_exhausted();
 
     if (vm_->failed()) {
         ExecutionResult exec_result{
@@ -2399,7 +2401,9 @@ ExecutionResult Runtime::execute_compiled(BytecodeModule* module, const Compiled
             .stack_trace = vm_->get_stack_trace(),
             .error_module = {},
             .error_location = {},
-            .error_snippet = {}};
+            .error_snippet = {},
+            .gas_used = gas_used,
+            .gas_exhausted = gas_exhausted};
 
         SourceLocation loc;
         StringView module_name;
@@ -2422,7 +2426,9 @@ ExecutionResult Runtime::execute_compiled(BytecodeModule* module, const Compiled
         .stack_trace = {},
         .error_module = {},
         .error_location = {},
-        .error_snippet = {}};
+        .error_snippet = {},
+        .gas_used = gas_used,
+        .gas_exhausted = gas_exhausted};
 }
 
 ExecutionResult Runtime::execute_script(StringView path, StringView function_name, const Vector<Value>& args,

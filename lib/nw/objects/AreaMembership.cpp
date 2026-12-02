@@ -204,6 +204,9 @@ void publish_area_memberships(PreparedAreaMemberships&& prepared) noexcept
     for (size_t i = 0; i < area_membership_types.size(); ++i) {
         if (prepared.changed_collections_ & (1u << i)) { ++area->membership_revisions[i]; }
     }
+    if (prepared.changed_collections_ != 0) {
+        objects->components().spatial_index().notify_membership_changed(area->handle().id);
+    }
     prepared.changed_collections_ = 0;
 }
 } // namespace nw
