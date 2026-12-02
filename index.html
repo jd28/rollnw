@@ -83,9 +83,11 @@ terrain editing, inventory and collection authoring, durable SQLite journaling
 with crash recovery, per-client undo/redo, and atomic native JSON checkpoints.
 Opening a local project in <code>rollnw-client</code> starts and owns a local server
 automatically, or you can run <code>rollnw-server</code> standalone for shared remote
-editing. Live gameplay simulation (movement, combat, AI, scripts, and isolated
-playtests for single-player, co-op, and persistent worlds) is in active
-development.</p>
+editing. Headless 60 Hz gameplay simulation (<code>--mode live</code> and <code>--mode preview</code>,
+up to 256 players, deterministic PRNG/combat, spatial queries and Detour
+navigation, Lane A/B wire replication, and gas-bounded Smalls scripts, triggers,
+and repeating effects) is implemented in <code>rollnw-server</code>; full client gameplay
+integration is in active development.</p>
 <p><strong>Watch the demo:</strong> <a href="https://youtu.be/RPTEqQSBILA">Collaborative Editing</a></p>
 <h2 id="mudl"><a href="mudl/index.html">mudl</a></h2>
 <p>A model and effects viewer for NWN and glTF assets. Inspect model hierarchies,
