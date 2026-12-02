@@ -1292,6 +1292,34 @@ void validate_brace_init(AstResolver& ctx, BraceInitLiteral* expr)
         } else {
             ctx.errorf(expr->range_, "initializer syntax not valid for fixed array type '{}'", type_name);
         }
+    } else if (type->type_kind == TK_array) {
+        if (!expr->items.empty() && expr->init_type != BraceInitType::list) {
+            ctx.errorf(expr->range_, "initializer syntax not valid for array type '{}'", type_name);
+        }
+    } else if (type->type_kind == TK_map) {
+        if (!expr->items.empty() && expr->init_type != BraceInitType::kv) {
+            ctx.errorf(expr->range_, "map initializer requires 'key: value' syntax for '{}'", type_name);
+        } else {
+            const TypeID key_type = type->type_params[0].as<TypeID>();
+            const TypeID value_type = type->type_params[1].as<TypeID>();
+            TypeCompatibility compatibility{ctx, rt};
+            for (const auto& item : expr->items) {
+                if (!item.key || !item.value) {
+                    ctx.errorf(expr->range_, "map initializer entry requires both key and value for '{}'", type_name);
+                    continue;
+                }
+                if (compatibility.check_types_compatible(key_type, item.key->type_id_, item.key->range_)
+                    == ArgCheckResult::type_mismatch) {
+                    ctx.errorf(item.key->range_, "map initializer key expected '{}', got '{}'",
+                        key_type, item.key->type_id_);
+                }
+                if (compatibility.check_types_compatible(value_type, item.value->type_id_, item.value->range_)
+                    == ArgCheckResult::type_mismatch) {
+                    ctx.errorf(item.value->range_, "map initializer value expected '{}', got '{}'",
+                        value_type, item.value->type_id_);
+                }
+            }
+        }
     }
 }
 

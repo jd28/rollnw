@@ -4047,6 +4047,10 @@ void AstCompiler::visit(BraceInitLiteral* expr)
         // 4. Initialize fields (Struct)
         auto struct_id = type->type_params[0].as<StructID>();
         const StructDef* struct_def = runtime_->type_table_.get(struct_id);
+        if (!struct_def) {
+            fail("Struct definition not found for brace initialization");
+            return;
+        }
 
         // Check if this is a value type (stack-allocated)
         bool use_stack = is_value_type(tid);
@@ -4063,6 +4067,10 @@ void AstCompiler::visit(BraceInitLiteral* expr)
                 if (!var) continue;
                 StringView field_name = var->ident.loc.view();
                 uint32_t field_idx = struct_def->field_index(field_name);
+                if (field_idx >= struct_def->field_count || !item.value) {
+                    fail("Invalid field in struct brace initializer");
+                    return;
+                }
                 const FieldDef& field = struct_def->fields[field_idx];
 
                 item.value->accept(this);
@@ -4077,6 +4085,10 @@ void AstCompiler::visit(BraceInitLiteral* expr)
             }
         } else if (expr->init_type == BraceInitType::list) {
             for (size_t i = 0; i < expr->items.size(); ++i) {
+                if (i >= struct_def->field_count || !expr->items[i].value) {
+                    fail("Invalid positional field in struct brace initializer");
+                    return;
+                }
                 expr->items[i].value->accept(this);
                 uint8_t val_reg = result_reg_;
                 const FieldDef& field = struct_def->fields[i];
@@ -4090,10 +4102,19 @@ void AstCompiler::visit(BraceInitLiteral* expr)
             }
         }
     } else if (type->type_kind == TK_map) {
+        if (!expr->items.empty() && expr->init_type != BraceInitType::kv) {
+            fail("Map brace initializer requires key-value syntax");
+            return;
+        }
+
         emit_abx(Opcode::NEWMAP, dest_reg, type_idx);
 
         // 4. Initialize elements (Map)
         for (const auto& item : expr->items) {
+            if (!item.key || !item.value) {
+                fail("Map brace initializer entry missing key or value");
+                return;
+            }
             // Key
             item.key->accept(this);
             uint8_t key_reg = result_reg_;
@@ -4125,6 +4146,10 @@ void AstCompiler::visit(BraceInitLiteral* expr)
         }
 
         for (size_t i = 0; i < limit; ++i) {
+            if (!expr->items[i].value) {
+                fail("Fixed array brace initializer entry missing value");
+                return;
+            }
             expr->items[i].value->accept(this);
             uint8_t val_reg = result_reg_;
             uint32_t offset = static_cast<uint32_t>(i * elem_type->size);
@@ -4132,6 +4157,11 @@ void AstCompiler::visit(BraceInitLiteral* expr)
             registers_.free(val_reg);
         }
     } else if (type->type_kind == TK_array) {
+        if (!expr->items.empty() && expr->init_type != BraceInitType::list) {
+            fail("Array brace initializer requires list syntax");
+            return;
+        }
+
         uint32_t size = static_cast<uint32_t>(expr->items.size());
 
         // Load size into dest_reg
@@ -4147,6 +4177,10 @@ void AstCompiler::visit(BraceInitLiteral* expr)
 
         // Initialize elements
         for (size_t i = 0; i < expr->items.size(); ++i) {
+            if (!expr->items[i].value) {
+                fail("Array brace initializer entry missing value");
+                return;
+            }
             expr->items[i].value->accept(this);
             uint8_t val_reg = result_reg_;
 

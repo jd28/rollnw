@@ -1,15 +1,25 @@
-# Self-contained static server dependencies (Abseil, Protobuf, OpenSSL) built
-# into an isolated prefix so rollnw-server, rollnw-client, and
+# Self-contained static server dependencies (Abseil, Protobuf, and on Unix
+# OpenSSL) built into an isolated prefix so rollnw-server, rollnw-client, and
 # libGameNetworkingSockets have no runtime dependency on system libcrypto,
-# libprotobuf, or libabsl shared libraries.
+# libprotobuf, or libabsl shared libraries. On Windows, GameNetworkingSockets
+# uses OS BCrypt + vendored Reference 25519, eliminating OpenSSL/Perl/nmake.
 include_guard(GLOBAL)
 include(ExternalProject)
+include(ProcessorCount)
 
 if(ROLLNW_USE_SYSTEM_SERVER_DEPS)
-    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    if(NOT WIN32)
+        find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    endif()
     return()
 endif()
 
+ProcessorCount(server_deps_build_jobs)
+if(NOT server_deps_build_jobs OR server_deps_build_jobs LESS 1)
+    set(server_deps_build_jobs 4)
+endif()
+
+set(ROLLNW_PROTOBUF_VERSION "36.2")
 set(ROLLNW_OPENSSL_VERSION "3.5.9")
 set(ROLLNW_OPENSSL_SHA256
     "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a")
@@ -17,39 +27,16 @@ set(ROLLNW_OPENSSL_URL
     "https://github.com/openssl/openssl/releases/download/openssl-${ROLLNW_OPENSSL_VERSION}/openssl-${ROLLNW_OPENSSL_VERSION}.tar.gz"
     CACHE STRING "OpenSSL source archive URL")
 
-set(ROLLNW_PROTOBUF_VERSION "36.2")
-set(ROLLNW_PROTOBUF_SHA256
-    "3d9642a662d10e68ebae5e53f14dcce5105684212d5078f8e0d47d1ab3ae6b64")
-set(ROLLNW_PROTOBUF_URL
-    "https://github.com/protocolbuffers/protobuf/releases/download/v${ROLLNW_PROTOBUF_VERSION}/protobuf-${ROLLNW_PROTOBUF_VERSION}.tar.gz"
-    CACHE STRING "Protobuf source archive URL")
-
-if(WIN32)
-    find_program(ROLLNW_PERL_EXECUTABLE
-        NAMES perl
-        HINTS "C:/Strawberry/perl/bin"
-        DOC "Perl interpreter used to configure OpenSSL")
-else()
+if(NOT WIN32)
     find_program(ROLLNW_PERL_EXECUTABLE
         NAMES perl
         DOC "Perl interpreter used to configure OpenSSL")
-endif()
-if(NOT ROLLNW_PERL_EXECUTABLE)
-    message(FATAL_ERROR
-        "Perl is required to build bundled OpenSSL ${ROLLNW_OPENSSL_VERSION}. "
-        "Install Perl (Strawberry Perl on Windows) or pass -DROLLNW_USE_SYSTEM_SERVER_DEPS=ON.")
-endif()
-
-if(WIN32)
-    find_program(ROLLNW_OPENSSL_BUILD_TOOL
-        NAMES nmake
-        DOC "nmake executable used to build OpenSSL on Windows")
-    if(NOT ROLLNW_OPENSSL_BUILD_TOOL)
+    if(NOT ROLLNW_PERL_EXECUTABLE)
         message(FATAL_ERROR
-            "nmake is required to build bundled OpenSSL ${ROLLNW_OPENSSL_VERSION} on Windows. "
-            "Configure from a Visual Studio Developer shell or pass -DROLLNW_USE_SYSTEM_SERVER_DEPS=ON.")
+            "Perl is required to build bundled OpenSSL ${ROLLNW_OPENSSL_VERSION}. "
+            "Install Perl or pass -DROLLNW_USE_SYSTEM_SERVER_DEPS=ON.")
     endif()
-else()
+
     find_program(ROLLNW_OPENSSL_BUILD_TOOL
         NAMES gmake make
         DOC "make executable used to build OpenSSL")
@@ -121,25 +108,18 @@ ExternalProject_Add(rollnw-absl-build
         -DABSL_BUILD_TESTING=OFF
         -DABSL_MSVC_STATIC_RUNTIME=OFF
     BUILD_BYPRODUCTS "${server_deps_absl_config}"
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel 2
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${server_deps_build_jobs}
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config $<CONFIG>
 )
 
-# 2. Static Protobuf + protoc built strictly against that isolated Abseil.
-set(server_deps_protobuf_source "${ROLLNW_SERVER_DEPS_SRC}/protobuf-${ROLLNW_PROTOBUF_VERSION}")
-set(server_deps_protobuf_archive "${PROJECT_BINARY_DIR}/rollnw-protobuf-build-prefix/src/protobuf-${ROLLNW_PROTOBUF_VERSION}.tar.gz")
+# 2. Static Protobuf + protoc from the vendored C++-only tree, built strictly
+# against that isolated Abseil.
+set(server_deps_protobuf_source "${PROJECT_SOURCE_DIR}/external/protobuf-${ROLLNW_PROTOBUF_VERSION}")
 set(server_deps_protobuf_config "${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/protobuf/protobuf-config.cmake")
 ExternalProject_Add(rollnw-protobuf-build
     DEPENDS rollnw-absl-build
-    DOWNLOAD_COMMAND ${CMAKE_COMMAND}
-        "-DURL=${ROLLNW_PROTOBUF_URL}"
-        "-DSHA256=${ROLLNW_PROTOBUF_SHA256}"
-        "-DARCHIVE=${server_deps_protobuf_archive}"
-        "-DSOURCE_DIR=${server_deps_protobuf_source}"
-        -P "${PROJECT_SOURCE_DIR}/cmake/DownloadArchive.cmake"
-    UPDATE_COMMAND ""
     SOURCE_DIR "${server_deps_protobuf_source}"
-    BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/protobuf-${ROLLNW_PROTOBUF_VERSION}"
+    BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/protobuf-${ROLLNW_PROTOBUF_VERSION}-vendored"
     CMAKE_ARGS
         ${server_deps_common_cmake_args}
         "-DCMAKE_PREFIX_PATH=${ROLLNW_SERVER_DEPS_PREFIX}"
@@ -152,49 +132,34 @@ ExternalProject_Add(rollnw-protobuf-build
         -Dprotobuf_LOCAL_DEPENDENCIES_ONLY=ON
         -Dprotobuf_MSVC_STATIC_RUNTIME=OFF
     BUILD_BYPRODUCTS "${server_deps_protobuf_config}"
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel 2
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${server_deps_build_jobs}
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config $<CONFIG>
 )
 
-# 3. Static OpenSSL (libcrypto + libssl for GNS FindOpenSSL compatibility).
-set(server_deps_openssl_source "${ROLLNW_SERVER_DEPS_SRC}/openssl-${ROLLNW_OPENSSL_VERSION}")
-set(server_deps_openssl_common_flags
-    no-shared
-    no-apps
-    no-docs
-    no-tests
-    no-dso
-    no-legacy
-    no-engine
-    no-ssl3
-    no-dtls
-    no-comp
-    no-srp
-    no-psk
-    no-ts
-    no-ocsp
-    no-cms
-    "--prefix=${ROLLNW_SERVER_DEPS_PREFIX}"
-    "--openssldir=${ROLLNW_SERVER_DEPS_PREFIX}/ssl"
-    --libdir=lib
-)
+# 3. Static OpenSSL on Unix (libcrypto + libssl for GNS FindOpenSSL).
+if(NOT WIN32)
+    set(server_deps_openssl_source "${ROLLNW_SERVER_DEPS_SRC}/openssl-${ROLLNW_OPENSSL_VERSION}")
+    set(server_deps_openssl_common_flags
+        no-shared
+        no-apps
+        no-docs
+        no-tests
+        no-dso
+        no-legacy
+        no-engine
+        no-ssl3
+        no-dtls
+        no-comp
+        no-srp
+        no-psk
+        no-ts
+        no-ocsp
+        no-cms
+        "--prefix=${ROLLNW_SERVER_DEPS_PREFIX}"
+        "--openssldir=${ROLLNW_SERVER_DEPS_PREFIX}/ssl"
+        --libdir=lib
+    )
 
-if(WIN32)
-    set(ROLLNW_OPENSSL_CRYPTO_LIBRARY "${ROLLNW_SERVER_DEPS_PREFIX}/lib/libcrypto.lib")
-    set(ROLLNW_OPENSSL_SSL_LIBRARY "${ROLLNW_SERVER_DEPS_PREFIX}/lib/libssl.lib")
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
-        set(openssl_win_target "VC-WIN64-ARM")
-    else()
-        set(openssl_win_target "VC-WIN64A")
-    endif()
-    set(openssl_configure_cmd
-        "${ROLLNW_PERL_EXECUTABLE}" "<SOURCE_DIR>/Configure"
-        ${openssl_win_target}
-        no-asm
-        ${server_deps_openssl_common_flags})
-    set(openssl_build_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" build_libs)
-    set(openssl_install_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" install_dev)
-else()
     set(ROLLNW_OPENSSL_CRYPTO_LIBRARY "${ROLLNW_SERVER_DEPS_PREFIX}/lib/libcrypto.a")
     set(ROLLNW_OPENSSL_SSL_LIBRARY "${ROLLNW_SERVER_DEPS_PREFIX}/lib/libssl.a")
     set(openssl_unix_flags -fPIC -fvisibility=hidden)
@@ -215,46 +180,33 @@ else()
         ${openssl_target}
         ${server_deps_openssl_common_flags}
         ${openssl_unix_flags})
-    set(openssl_build_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" -j2 build_libs)
+    set(openssl_build_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" -j${server_deps_build_jobs} build_libs)
     set(openssl_install_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" install_dev)
-endif()
 
-set(server_deps_openssl_archive "${PROJECT_BINARY_DIR}/rollnw-openssl-build-prefix/src/openssl-${ROLLNW_OPENSSL_VERSION}.tar.gz")
-ExternalProject_Add(rollnw-openssl-build
-    DOWNLOAD_COMMAND ${CMAKE_COMMAND}
-        "-DURL=${ROLLNW_OPENSSL_URL}"
-        "-DSHA256=${ROLLNW_OPENSSL_SHA256}"
-        "-DARCHIVE=${server_deps_openssl_archive}"
-        "-DSOURCE_DIR=${server_deps_openssl_source}"
-        -P "${PROJECT_SOURCE_DIR}/cmake/DownloadArchive.cmake"
-    UPDATE_COMMAND ""
-    SOURCE_DIR "${server_deps_openssl_source}"
-    BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/openssl-${ROLLNW_OPENSSL_VERSION}"
-    CONFIGURE_COMMAND ${openssl_configure_cmd}
-    BUILD_COMMAND ${openssl_build_cmd}
-    INSTALL_COMMAND ${openssl_install_cmd}
-    BUILD_BYPRODUCTS
-        "${ROLLNW_OPENSSL_CRYPTO_LIBRARY}"
-        "${ROLLNW_OPENSSL_SSL_LIBRARY}"
-)
+    set(server_deps_openssl_archive "${PROJECT_BINARY_DIR}/rollnw-openssl-build-prefix/src/openssl-${ROLLNW_OPENSSL_VERSION}.tar.gz")
+    ExternalProject_Add(rollnw-openssl-build
+        DOWNLOAD_COMMAND ${CMAKE_COMMAND}
+            "-DURL=${ROLLNW_OPENSSL_URL}"
+            "-DSHA256=${ROLLNW_OPENSSL_SHA256}"
+            "-DARCHIVE=${server_deps_openssl_archive}"
+            "-DSOURCE_DIR=${server_deps_openssl_source}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/DownloadArchive.cmake"
+        UPDATE_COMMAND ""
+        SOURCE_DIR "${server_deps_openssl_source}"
+        BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/openssl-${ROLLNW_OPENSSL_VERSION}"
+        CONFIGURE_COMMAND ${openssl_configure_cmd}
+        BUILD_COMMAND ${openssl_build_cmd}
+        INSTALL_COMMAND ${openssl_install_cmd}
+        BUILD_BYPRODUCTS
+            "${ROLLNW_OPENSSL_CRYPTO_LIBRARY}"
+            "${ROLLNW_OPENSSL_SSL_LIBRARY}"
+    )
 
-add_library(OpenSSL::Crypto STATIC IMPORTED GLOBAL)
-set_target_properties(OpenSSL::Crypto PROPERTIES
-    IMPORTED_LOCATION "${ROLLNW_OPENSSL_CRYPTO_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${ROLLNW_SERVER_DEPS_PREFIX}/include"
-)
-if(WIN32)
-    set_property(TARGET OpenSSL::Crypto PROPERTY
-        INTERFACE_LINK_LIBRARIES ws2_32 crypt32 advapi32 user32)
-else()
-    set_property(TARGET OpenSSL::Crypto PROPERTY
-        INTERFACE_LINK_LIBRARIES Threads::Threads ${CMAKE_DL_LIBS})
+    install(FILES "${server_deps_openssl_source}/LICENSE.txt"
+        DESTINATION share/licenses/rollnw/openssl)
 endif()
-add_dependencies(OpenSSL::Crypto rollnw-openssl-build)
 
 install(FILES "${server_deps_absl_source}/LICENSE"
     DESTINATION share/licenses/rollnw/abseil-cpp)
 install(FILES "${server_deps_protobuf_source}/LICENSE"
     DESTINATION share/licenses/rollnw/protobuf)
-install(FILES "${server_deps_openssl_source}/LICENSE.txt"
-    DESTINATION share/licenses/rollnw/openssl)

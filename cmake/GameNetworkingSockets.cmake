@@ -31,25 +31,34 @@ if(APPLE)
     endif()
 endif()
 
+if(WIN32)
+    set(gns_crypto_args -DUSE_CRYPTO=BCrypt -DUSE_CRYPTO25519=Reference)
+else()
+    set(gns_crypto_args -DUSE_CRYPTO=OpenSSL -DUSE_CRYPTO25519=OpenSSL)
+endif()
+
 if(ROLLNW_USE_SYSTEM_SERVER_DEPS)
     set(gns_binary_dir "${PROJECT_BINARY_DIR}/gns-build-1.6.1-system")
-    # Track the detected system OpenSSL version so system upgrades trigger reconfigure.
-    list(APPEND gns_extra_args "-DROLLNW_OPENSSL_VERSION=${OPENSSL_VERSION}")
+    if(NOT WIN32)
+        # Track the detected system OpenSSL version so system upgrades trigger reconfigure.
+        list(APPEND gns_extra_args "-DROLLNW_OPENSSL_VERSION=${OPENSSL_VERSION}")
+    endif()
 else()
     set(gns_binary_dir "${PROJECT_BINARY_DIR}/gns-build-1.6.1-static")
-    list(APPEND gns_depends rollnw-protobuf-build rollnw-openssl-build)
+    list(APPEND gns_depends rollnw-protobuf-build)
     list(APPEND gns_extra_args
         "-DCMAKE_PREFIX_PATH=${ROLLNW_SERVER_DEPS_PREFIX}"
         "-DProtobuf_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/protobuf"
         "-Dabsl_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/absl"
         -DProtobuf_USE_STATIC_LIBS=ON
-        "-DOPENSSL_ROOT_DIR=${ROLLNW_SERVER_DEPS_PREFIX}"
-        -DOPENSSL_USE_STATIC_LIBS=ON
-        "-DROLLNW_OPENSSL_VERSION=${ROLLNW_OPENSSL_VERSION}"
         "-DROLLNW_PROTOBUF_VERSION=${ROLLNW_PROTOBUF_VERSION}"
     )
     if(NOT WIN32)
+        list(APPEND gns_depends rollnw-openssl-build)
         list(APPEND gns_extra_args
+            "-DOPENSSL_ROOT_DIR=${ROLLNW_SERVER_DEPS_PREFIX}"
+            -DOPENSSL_USE_STATIC_LIBS=ON
+            "-DROLLNW_OPENSSL_VERSION=${ROLLNW_OPENSSL_VERSION}"
             "-DOPENSSL_INCLUDE_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/include"
             "-DOPENSSL_CRYPTO_LIBRARY=${ROLLNW_OPENSSL_CRYPTO_LIBRARY}"
             "-DOPENSSL_SSL_LIBRARY=${ROLLNW_OPENSSL_SSL_LIBRARY}"
@@ -61,6 +70,12 @@ else()
         # vendored Abseil or OpenSSL symbols.
         list(APPEND gns_extra_args "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL")
     endif()
+endif()
+
+include(ProcessorCount)
+ProcessorCount(gns_build_jobs)
+if(NOT gns_build_jobs OR gns_build_jobs LESS 1)
+    set(gns_build_jobs 4)
 endif()
 
 if(WIN32)
@@ -82,10 +97,10 @@ ExternalProject_Add(rollnw-gns-build
         -DBUILD_STATIC_LIB=OFF -DBUILD_SHARED_LIB=ON
         -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF
         -DENABLE_ICE=OFF -DUSE_STEAMWEBRTC=OFF
-        -DUSE_CRYPTO=OpenSSL -DUSE_CRYPTO25519=OpenSSL
+        ${gns_crypto_args}
         ${gns_extra_args}
     BUILD_BYPRODUCTS ${gns_byproducts}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel 2
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${gns_build_jobs}
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config $<CONFIG>)
 add_library(rollnw-gns SHARED IMPORTED GLOBAL)
 set_target_properties(rollnw-gns PROPERTIES
@@ -93,6 +108,13 @@ set_target_properties(rollnw-gns PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${gns_source}/include")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TARGET rollnw-gns PROPERTY INTERFACE_COMPILE_DEFINITIONS LINUX)
+endif()
+if(ENABLE_SANITIZER_UNDEFINED_BEHAVIOR AND NOT MSVC)
+    # libGameNetworkingSockets is built with -fno-rtti -fvisibility=hidden, so
+    # ISteamNetworkingSockets / ISteamNetworkingUtils vtables carry no RTTI
+    # typeinfo across the DSO boundary. Keep all other UBSan checks active.
+    set_property(TARGET rollnw-gns APPEND PROPERTY
+        INTERFACE_COMPILE_OPTIONS -fno-sanitize=vptr)
 endif()
 if(WIN32)
     set_target_properties(rollnw-gns PROPERTIES

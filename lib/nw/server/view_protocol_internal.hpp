@@ -536,11 +536,18 @@ inline constexpr size_t owned_limit<PropsetManifestView> = propset_manifest_owne
 template <>
 inline constexpr size_t owned_limit<PropsetBaselineView> = smalls::propset_snapshot_bytes_limit + sizeof(ViewContext);
 
-template <>
-inline constexpr size_t owned_limit<ViewTransferMessage> = sizeof(ViewTransferMessage) + workspace_frame_wire_limit + 1;
+// Account for standard-library std::string allocation rounding (e.g. MSVC/libc++ 16-byte quanta).
+constexpr size_t string_owned_bytes(size_t max_length) noexcept
+{
+    constexpr size_t quantum = 32;
+    return ((max_length + 1 + quantum - 1) / quantum) * quantum;
+}
 
 template <>
-inline constexpr size_t owned_limit<ViewInterestMessage> = sizeof(ViewInterestMessage) + std::max(smalls::propset_snapshot_fields_limit * sizeof(PropsetRequestedField), object_inspection_batch_limit * (sizeof(NamedInspectionSelection) + 257));
+inline constexpr size_t owned_limit<ViewTransferMessage> = sizeof(ViewTransferMessage) + string_owned_bytes(workspace_frame_wire_limit);
+
+template <>
+inline constexpr size_t owned_limit<ViewInterestMessage> = sizeof(ViewInterestMessage) + std::max(smalls::propset_snapshot_fields_limit * sizeof(PropsetRequestedField), object_inspection_batch_limit * (sizeof(NamedInspectionSelection) + string_owned_bytes(256)));
 
 template <typename T>
 bool encode(std::span<const T> input, std::span<std::string> output, std::string& error)

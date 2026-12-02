@@ -15,9 +15,9 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/crypto_primitives.hpp>
 #include <nw/util/error_context.hpp>
 #include <nw/util/platform.hpp>
-#include <openssl/sha.h>
 
 #include <algorithm>
 #include <chrono>
@@ -30,15 +30,7 @@ using namespace nw::toolset;
 namespace {
 std::string digest(std::string_view bytes)
 {
-    unsigned char value[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), value);
-    std::string hex;
-    constexpr auto digits = "0123456789abcdef";
-    for (unsigned char ch : value) {
-        hex += digits[ch >> 4];
-        hex += digits[ch & 15];
-    }
-    return hex;
+    return nw::server::detail::sha256_hex(bytes);
 }
 } // namespace
 

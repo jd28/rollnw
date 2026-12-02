@@ -597,8 +597,8 @@ TEST_F(WorkspaceOperations, ArraysReplayWithMixedFieldsAcrossRestartAndRejectDup
     EXPECT_FALSE(effects.propsets.fields.empty());
     EXPECT_FALSE(effects.localized.empty());
     const auto after = snapshot();
-    const auto child = std::ranges::find_if(after.at("items"), [&](const auto& item) {
-        return item.at("object").at("uuid") == first_uuid;
+    const auto child = std::ranges::find_if(after.at("items"), [&](const Json& item) {
+        return item.at("object").at("uuid").get_ref<const std::string&>() == first_uuid;
     });
     ASSERT_NE(child, after.at("items").end());
     EXPECT_EQ(child->at(std::string{schema_name}).at("history"), Json::array({7, 11, 13}));

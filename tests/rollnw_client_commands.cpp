@@ -722,7 +722,7 @@ TEST(ClientProject, PersistsValidatedPreviewTestActorWithoutChangingManifestVers
     input >> manifest;
     EXPECT_EQ(manifest["version"], 1);
     EXPECT_EQ(manifest["preserved"], "yes");
-    EXPECT_EQ(manifest["preview"]["test_actor"], actor_path.generic_string());
+    EXPECT_EQ(manifest["preview"]["test_actor"].get_ref<const std::string&>(), actor_path.generic_string());
 
     EXPECT_FALSE(save_project_preview_test_actor(
         root, "../outside.utc.json")

@@ -32,11 +32,11 @@ protected:
         credentials[0].fill(0x11);
         credentials[1].fill(0x22);
         std::string diagnostic;
-        // GNS requires an explicit port. Retry a small range to coexist with
-        // another test process; no application state depends on the port chosen.
+        // GNS requires an explicit port. Stride across ports below Windows'
+        // ephemeral range so excluded Hyper-V port blocks cannot trap retries.
         const auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-        for (uint32_t i = 0; i < 32; ++i) {
-            const auto port = static_cast<uint16_t>(20000 + (seed + i) % 30000);
+        for (uint32_t i = 0; i < 64; ++i) {
+            const auto port = static_cast<uint16_t>(20000 + (seed + uint64_t{i} * 1009) % 29000);
             if (open_transport(transport, world, credentials, port, diagnostic, {}, {})) { break; }
         }
         ASSERT_NE(transport.sockets, nullptr) << diagnostic;

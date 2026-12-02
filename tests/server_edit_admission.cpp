@@ -44,13 +44,13 @@ protected:
         ASSERT_TRUE(initialize_broker(broker, players, std::span{&instance, 1}, grants));
         std::string diagnostic;
         const auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-        for (uint32_t i = 0; i < 32; ++i) {
-            const auto port = static_cast<uint16_t>(20000 + (seed + i) % 30000);
+        for (uint32_t i = 0; i < 64; ++i) {
+            const auto port = static_cast<uint16_t>(20000 + (seed + uint64_t{i} * 1009) % 29000);
             if (open_broker_transport(broker_transport, broker, port, diagnostic)) { break; }
         }
         ASSERT_NE(broker_transport.sockets, nullptr) << diagnostic;
-        for (uint32_t i = 0; i < 32; ++i) {
-            const auto port = static_cast<uint16_t>(20000 + (seed + 100 + i) % 30000);
+        for (uint32_t i = 0; i < 64; ++i) {
+            const auto port = static_cast<uint16_t>(20000 + (seed + 503 + uint64_t{i} * 1009) % 29000);
             if (open_brokered_transport(transport, world, {broker_transport.port, instance.credential}, port, diagnostic, {}, {})) { break; }
         }
         ASSERT_NE(transport.sockets, nullptr) << diagnostic;

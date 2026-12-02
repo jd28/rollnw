@@ -114,8 +114,8 @@ protected:
         ASSERT_TRUE(initialize_world(world, incarnation, 2));
         catalog = {.world = incarnation, .resources = {{1, 2, nw::ResourceType::ifo, "module.ifo.json", "Module", "json", true}}};
         const auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-        for (uint32_t i = 0; i < 32; ++i) {
-            const auto port = static_cast<uint16_t>(20000 + (seed + i) % 30000);
+        for (uint32_t i = 0; i < 64; ++i) {
+            const auto port = static_cast<uint16_t>(20000 + (seed + uint64_t{i} * 1009) % 29000);
             if (open_browser_transport(transport, world, owner, catalog, port, error, {}, {})) { break; }
         }
         ASSERT_NE(transport.sockets, nullptr) << error;
@@ -319,7 +319,7 @@ TEST_F(WorkspaceTransport, TwoClientsOwnIndependentStreamsAndForeignAccessReject
     query(0, key);
     const auto receipt = response(0);
     EXPECT_EQ(receipt["result"]["status"], "committed");
-    EXPECT_EQ(receipt["request"]["digest"], key.digest);
+    EXPECT_EQ(receipt["request"]["digest"].get<std::string>(), key.digest);
     acknowledge(0, streams[0].stream, 2);
     EXPECT_EQ(response(0)["status"], "rejected");
     EXPECT_EQ(sql("SELECT sum(acknowledged) FROM streams"), 0);
@@ -3697,7 +3697,7 @@ TEST_F(WorkspaceTypedStartup, ActualHostCheckpointsTypedTailBeforeReadinessAndRe
         EXPECT_TRUE(dirty.empty());
         store.close();
     }
-    EXPECT_EQ(Json::parse(checkpoint)["items"][0]["object"]["uuid"], item_uuid);
+    EXPECT_EQ(Json::parse(checkpoint)["items"][0]["object"]["uuid"].get<std::string>(), item_uuid);
     EXPECT_EQ(detail::read_workspace_file(project / "shared/module.ifo.json", workspace_document_limit), module_source);
 }
 
@@ -3769,8 +3769,6 @@ TEST_F(WorkspaceTypedStartup, InsufficientCheckpointReservationRetainsSourceAndA
     --checkpoint_bytes;
     failed_start("Workspace JSON exceeds byte limit");
 }
-#endif
-} // namespace
 
 TEST_F(WorkspaceStartup, ModuleVariableBatchRecoversAfterHostCrashWithoutRewritingOtherFields)
 {
@@ -6013,3 +6011,5 @@ TEST_F(WorkspaceStartup, TwoClientsEditItemVisualsAndPropertiesAndRecoverAfterHo
     }
     (void)first_live_handle;
 }
+#endif
+} // namespace

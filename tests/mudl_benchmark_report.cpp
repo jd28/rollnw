@@ -24,7 +24,7 @@ TEST(MudlBenchmarkReport, PathMetadataPreservesInputPathAndAddsAbsolutePath)
     const auto metadata = mudl::benchmark_path_metadata_json(input_path);
 
     ASSERT_TRUE(metadata.is_object());
-    ASSERT_EQ(metadata.at("path"), input_path);
+    ASSERT_EQ(metadata.at("path").get_ref<const std::string&>(), input_path);
     ASSERT_TRUE(metadata.contains("absolute_path"));
     const std::filesystem::path absolute_path = metadata.at("absolute_path").get<std::string>();
     EXPECT_TRUE(absolute_path.is_absolute());

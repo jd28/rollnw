@@ -30,6 +30,7 @@ on:
 env:
   buildDir: "${{ github.workspace }}/build/"
   NWN_ROOT: "${{ github.workspace }}/nwn/"
+  CCACHE_DIR: "${{ github.workspace }}/.ccache"
   CI_GITHUB_ACTIONS: "1"
   ROLLNW_RELEASE_TAG: ${{ github.event_name == 'release' && github.ref_name || '' }}
 
@@ -104,11 +105,11 @@ jobs:
           cmakeVersion: 3.29.4
 
       - name: all - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ${{ matrix.os }}-ccache-${{ env.DATE }}
+          key: ${{ matrix.os }}-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ matrix.os }}-ccache-
 
@@ -148,6 +149,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: ccache - setenv
         if: ${{ runner.os != 'Windows' }}
@@ -167,7 +169,7 @@ jobs:
       - name: windows - configure
         if: matrix.os == 'windows-2022'
         run: |
-          cmake --preset ci-windows
+          cmake --preset ci-windows -DROLLNW_BUILD_SERVER=ON
 
       - name: macOS - configure
         if: matrix.os == 'macos-15'
@@ -188,8 +190,19 @@ jobs:
           ctest --preset default --parallel 2
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ${{ matrix.os }}-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   linux-clang-tests:
     runs-on: ubuntu-24.04
@@ -215,11 +228,11 @@ jobs:
           packages: ninja-build clang llvm ccache
 
       - name: linux - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-24.04-clang-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ubuntu-24.04-clang-ccache-
 
@@ -228,6 +241,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -245,8 +259,19 @@ jobs:
           ./scripts/ci/linux_clang_tests.sh
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ubuntu-24.04-clang-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   linux-clang-asan-ubsan:
     runs-on: ubuntu-24.04
@@ -272,11 +297,11 @@ jobs:
           packages: ninja-build clang llvm ccache
 
       - name: linux - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-24.04-clang-asan-ubsan-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-asan-ubsan-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ubuntu-24.04-clang-asan-ubsan-ccache-
 
@@ -285,6 +310,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -304,8 +330,19 @@ jobs:
           ./scripts/ci/linux_clang_asan_ubsan.sh
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ubuntu-24.04-clang-asan-ubsan-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   linux-clang-fuzz-smoke:
     runs-on: ubuntu-24.04
@@ -331,11 +368,11 @@ jobs:
           packages: ninja-build clang llvm ccache
 
       - name: linux - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-24.04-clang-fuzz-smoke-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-fuzz-smoke-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ubuntu-24.04-clang-fuzz-smoke-ccache-
 
@@ -344,6 +381,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: fuzz smoke
         run: |
@@ -359,8 +397,19 @@ jobs:
             tmp/fuzz-artifacts/**
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ubuntu-24.04-clang-fuzz-smoke-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   windows-renderer-tools:
     runs-on: windows-2022
@@ -384,11 +433,11 @@ jobs:
           cmakeVersion: 3.29.4
 
       - name: windows - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: windows-2022-renderer-ccache-${{ env.DATE }}
+          key: windows-2022-renderer-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             windows-2022-renderer-ccache-
 
@@ -419,6 +468,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: ccache - setenv
         run: |
@@ -465,8 +515,19 @@ jobs:
           cmake --build --preset ci-windows-renderer --target mudl rollnw-client
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: windows-2022-renderer-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   macos-renderer-tools:
     runs-on: macos-15
@@ -495,11 +556,11 @@ jobs:
           cmakeVersion: 3.29.4
 
       - name: macOS - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: macos-15-renderer-ccache-${{ env.DATE }}
+          key: macos-15-renderer-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             macos-15-renderer-ccache-
 
@@ -508,6 +569,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           CCACHE_LIBEXEC="$(brew --prefix ccache)/libexec"
           export PATH="$CCACHE_LIBEXEC:$PATH"
           echo "$CCACHE_LIBEXEC" >> $GITHUB_PATH
@@ -548,8 +610,19 @@ jobs:
           cmake --build --preset ci-macos-renderer --target mudl rollnw-client
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: macos-15-renderer-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   linux-tools-package:
     needs: [build, linux-clang-tests, linux-clang-asan-ubsan]
@@ -585,11 +658,11 @@ jobs:
           sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
 
       - name: linux - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-24.04-tools-package-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-tools-package-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ubuntu-24.04-tools-package-ccache-
 
@@ -598,6 +671,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           echo "/usr/lib/ccache:/usr/local/opt/ccache/libexec" >> $GITHUB_PATH
           HOST_CCACHE_DIR="$(ccache -k cache_dir)"
@@ -686,8 +760,19 @@ jobs:
           path: ${{ env.PACKAGE_ARTIFACT }}
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ubuntu-24.04-tools-package-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   windows-tools-package:
     needs: [build, linux-clang-tests, linux-clang-asan-ubsan]
@@ -716,11 +801,11 @@ jobs:
           cmakeVersion: 3.29.4
 
       - name: windows - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: windows-2022-tools-package-ccache-${{ env.DATE }}
+          key: windows-2022-tools-package-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             windows-2022-tools-package-ccache-
 
@@ -734,6 +819,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           $env:HOST_CCACHE_DIR="$(ccache -k cache_dir)"
           md $env:HOST_CCACHE_DIR -ea 0
 
@@ -813,8 +899,19 @@ jobs:
           path: ${{ env.PACKAGE_ARTIFACT }}
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: windows-2022-tools-package-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   macos-tools-package:
     needs: [build, linux-clang-tests, linux-clang-asan-ubsan]
@@ -848,11 +945,11 @@ jobs:
           cmakeVersion: 3.29.4
 
       - name: macOS - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: macos-15-tools-package-ccache-${{ env.DATE }}
+          key: macos-15-tools-package-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             macos-15-tools-package-ccache-
 
@@ -861,6 +958,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
           CCACHE_LIBEXEC="$(brew --prefix ccache)/libexec"
           export PATH="$CCACHE_LIBEXEC:$PATH"
           echo "$CCACHE_LIBEXEC" >> $GITHUB_PATH
@@ -937,8 +1035,19 @@ jobs:
           path: ${{ env.PACKAGE_ARTIFACT }}
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: macos-15-tools-package-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   windows-tools-sign:
     needs: windows-tools-package
@@ -1233,11 +1342,11 @@ jobs:
           packages: ninja-build clang llvm ccache
 
       - name: linux - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-24.04-clang-bench-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-clang-bench-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ubuntu-24.04-clang-bench-ccache-
 
@@ -1246,6 +1355,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -1352,8 +1462,19 @@ jobs:
             tmp/bench/compare-bench-pr.json
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ubuntu-24.04-clang-bench-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
   linux-renderer-headless:
     # Mesa 23.2.1 / LLVM 15 stalls optimizing the first dragon frame on 22.04.
@@ -1393,11 +1514,11 @@ jobs:
           sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
 
       - name: linux - cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/.ccache/
-          key: ubuntu-24.04-renderer-ccache-${{ env.DATE }}
+          key: ubuntu-24.04-renderer-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ubuntu-24.04-renderer-ccache-
 
@@ -1406,6 +1527,7 @@ jobs:
           ccache --set-config=cache_dir=${{ github.workspace }}/.ccache
           ccache --set-config=max_size=5G
           ccache --set-config=compression=true
+          ccache -z
 
       - name: linux - cache nwn
         uses: actions/cache@v6
@@ -1442,11 +1564,21 @@ jobs:
         run: |
           ./scripts/ci/ensure_nwn.sh
           cmake --preset ci-linux-renderer \
+            -DROLLNW_BUILD_TESTS=ON \
             "-DROLLNW_SLANG_URL=file://$SLANG_ARCHIVE"
 
       - name: linux - build renderer tools
         run: |
-          cmake --build --preset ci-linux-renderer --target mudl rollnw-client
+          cmake --build --preset ci-linux-renderer --target mudl rollnw-client rollnw_browser_test rollnw_browser_scene_test
+
+      - name: linux - headless renderer and browser tests
+        timeout-minutes: 10
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LP_NUM_THREADS: "2"
+        run: |
+          xvfb-run -a ctest --test-dir build-ci-linux-renderer --output-on-failure \
+            -R "^(server_browser_contracts|server_browser_presentation_contracts|server_browser_viewport_contracts)$"
 
       - name: linux - headless graphics smoke
         timeout-minutes: 5
@@ -1479,5 +1611,16 @@ jobs:
             build-ci-linux-renderer/ttd01_a04_03.png
 
       - name: ccache stats
+        if: always()
+        continue-on-error: true
         run: |
-          ccache -s
+          ccache -sv
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache/
+          key: ubuntu-24.04-renderer-ccache-${{ github.run_id }}-${{ github.run_attempt }}

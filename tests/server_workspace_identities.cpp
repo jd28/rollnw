@@ -301,7 +301,7 @@ TEST_F(WorkspaceIdentities, RootUsesPathAndPreservesUnusedSourceUuidWithoutAssig
     source = snapshot(populated);
     source["object"]["uuid"] = second_uuid;
     ASSERT_TRUE(prepare(populated, source.dump(), prepared)) << error;
-    EXPECT_EQ(Json::parse(prepared.changes()[0].bytes)["object"]["uuid"], second_uuid);
+    EXPECT_EQ(Json::parse(prepared.changes()[0].bytes)["object"]["uuid"].get<std::string>(), second_uuid);
 }
 
 TEST_F(WorkspaceIdentities, BlueprintRootUsesPathWithoutStampingReferencedInventory)
@@ -858,7 +858,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
     ASSERT_NE(component.type_id, smalls::invalid_type_id);
     ASSERT_TRUE(runtime.write_struct_value_field(component, runtime.get_struct_def(schema), 0, smalls::Value::make_int(37)));
     auto source = snapshot(original);
-    EXPECT_EQ(source["items"][0]["object"]["uuid"], first_uuid);
+    EXPECT_EQ(source["items"][0]["object"]["uuid"].get<std::string>(), first_uuid);
     EXPECT_EQ(source["items"][0]["workspace_identities_test.propsets.State"]["charge"], 37);
     PreparedWorkspaceIdentities prepared;
     ASSERT_TRUE(prepare(original, source.dump(), prepared)) << error;

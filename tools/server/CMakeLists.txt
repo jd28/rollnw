@@ -1,7 +1,17 @@
 include(GNUInstallDirs)
+add_library(rollnw-ed25519 STATIC ed25519_shim.c)
+target_include_directories(rollnw-ed25519 PRIVATE
+    "${PROJECT_SOURCE_DIR}/external/GameNetworkingSockets-1.6.1/src/external/ed25519-donna")
+if(MSVC)
+    target_compile_options(rollnw-ed25519 PRIVATE /w)
+else()
+    target_compile_options(rollnw-ed25519 PRIVATE -w)
+endif()
+enable_sanitizers(rollnw-ed25519)
+
 add_executable(rollnw-server main.cpp identity.cpp)
 rollnw_use_tool_version(rollnw-server)
-target_link_libraries(rollnw-server PRIVATE nw-server-gns OpenSSL::Crypto)
+target_link_libraries(rollnw-server PRIVATE nw-server-gns rollnw-ed25519)
 set_project_warnings(rollnw-server OWN_SOURCES)
 enable_sanitizers(rollnw-server)
 

@@ -57,8 +57,8 @@ protected:
         owner.fill(0x11);
         catalog = {.world = 456, .resources = {{1, 2, nw::ResourceType::ifo, "module.ifo.json", "Module", "json", true}}};
         const auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-        for (uint32_t i = 0; i < 32; ++i) {
-            if (open_browser_transport(transport, world, owner, catalog, static_cast<uint16_t>(20000 + (seed + i) % 30000), error, {}, {})) { break; }
+        for (uint32_t i = 0; i < 64; ++i) {
+            if (open_browser_transport(transport, world, owner, catalog, static_cast<uint16_t>(20000 + (seed + uint64_t{i} * 1009) % 29000), error, {}, {})) { break; }
         }
         ASSERT_NE(transport.sockets, nullptr) << error;
     }

@@ -893,8 +893,8 @@ TEST_F(ClientBlueprints, SaveAsPreservesSourceAndRejectsFolderLocalCollisions)
     EXPECT_EQ(before, after);
     const auto saved = nlohmann::json::parse(kernel::resman().demand(destination).bytes.string_view());
     EXPECT_FALSE(saved.at("object").contains("uuid"));
-    EXPECT_EQ(saved.at("object").at("resref"), destination.resref.string());
-    EXPECT_EQ(saved.at("object").at("comment"), original->comment);
+    EXPECT_EQ(saved.at("object").at("resref").get_ref<const std::string&>(), destination.resref.string());
+    EXPECT_EQ(saved.at("object").at("comment").get_ref<const std::string&>(), original->comment);
     {
         ObjectDocument instance;
         auto* placed = kernel::objects().load<Item>(destination.resref);
