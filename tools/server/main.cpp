@@ -443,7 +443,7 @@ int main(int argc, char** argv)
             if (!configure_transport_run_mode(transport, run_mode, diagnostic)) { throw std::runtime_error(diagnostic); }
             if (!attach_catalog_views(transport, catalog_views, catalog, diagnostic)) { throw std::runtime_error(diagnostic); }
             if (simulation_mode) {
-                if (!seed_set && RAND_bytes(reinterpret_cast<unsigned char*>(&sim_seed), sizeof(sim_seed)) != 1) {
+                if (!seed_set && !detail::fill_random_bytes({reinterpret_cast<uint8_t*>(&sim_seed), sizeof(sim_seed)})) {
                     throw std::runtime_error("Cannot generate simulation seed");
                 }
                 if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns())
