@@ -109,6 +109,13 @@ set_target_properties(rollnw-gns PROPERTIES
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TARGET rollnw-gns PROPERTY INTERFACE_COMPILE_DEFINITIONS LINUX)
 endif()
+if(ENABLE_SANITIZER_UNDEFINED_BEHAVIOR AND NOT MSVC)
+    # libGameNetworkingSockets is built with -fno-rtti -fvisibility=hidden, so
+    # ISteamNetworkingSockets / ISteamNetworkingUtils vtables carry no RTTI
+    # typeinfo across the DSO boundary. Keep all other UBSan checks active.
+    set_property(TARGET rollnw-gns APPEND PROPERTY
+        INTERFACE_COMPILE_OPTIONS -fno-sanitize=vptr)
+endif()
 if(WIN32)
     set_target_properties(rollnw-gns PROPERTIES
         IMPORTED_IMPLIB "${gns_prefix}/lib/GameNetworkingSockets.lib")
