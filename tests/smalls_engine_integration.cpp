@@ -7600,10 +7600,14 @@ TEST_F(SmallsEngineIntegration, Nwn1ScriptsCanScheduleAttacks)
     events.advance(1);
     events.process();
 
-    // An auto-attack sequence started from script reschedules itself.
+    // An auto-attack sequence started from script reschedules itself and
+    // commits damage once at least one swing lands (advancing beyond one round
+    // avoids flaking when every early attack roll misses).
     ASSERT_EQ(call("start_auto", 0), 1);
-    events.advance(360);
-    events.process();
+    for (int i = 0; i == 0 || (i < 50 && call("target_hp", 0) == start_hp); ++i) {
+        events.advance(360);
+        events.process();
+    }
     EXPECT_GT(events.pending(), 0u) << "auto-attack must keep a future event queued";
 
     // And stopping it from script drains the sequence.
