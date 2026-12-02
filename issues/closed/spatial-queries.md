@@ -1,7 +1,6 @@
 # Spatial queries: "what is near this point"
 
-Status (2026-11-20): plan only, nothing implemented. Unblocks the largest entry
-in [blocked combat subsystems](nwn1-combat-blocked-subsystems.md) — attacks of
+Status: **Closed 2026-12-02** — Phase 0 linear oracle, Phase 1 per-area sorted-X `AreaSpatialIndex` (`lib/nw/objects/AreaSpatialIndex.{hpp,cpp}`), Smalls `core.area` spatial queries, `tests/spatial_queries.cpp`, and `benchmarks/spatial.cpp` landed on `main` via PR #130 (`78814355d`). Unblocks [blocked combat subsystems](../nwn1-combat-blocked-subsystems.md) — attacks of
 opportunity, reach, Cleave, Mobility and the firing-into-melee penalty all wait
 on one missing capability: **there is no way to ask which objects are near a
 point.** Perception, area-effect spells and AI will all want the same thing.

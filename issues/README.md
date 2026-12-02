@@ -18,7 +18,7 @@ checkpoint history. Related work that remains unresolved stays active.
 ## Server work
 
 - [Server-owned client workspace](server-client-plan.md) — current status and roadmap index, with linked requirements, editing coverage and historical evidence.
-- [Server simulation plan](server-simulation-plan.md) — Tier 2 live/preview server simulation architecture (`SimClock`, `SimWorld`, spatial index, batch nav, `RNSC`/`RNSP`/`RNSE`, bounded scripts/triggers/GC, Milestones 0–4).
+- [Server simulation plan](closed/server-simulation-plan.md) — closed 2026-12-02 (PR #130); Milestones 0–4 landed on `main`.
 - [Server simulation serial baselines](server-simulation-baselines.md) — Milestone 4 measured serial capacity gate results across 1–256 players, 1–64 areas, 0–2,048 NPCs, and a 36,000-tick sustained churn soak (`GO`: 10/10 scenarios pass `<= 12 ms` p99 at 60 Hz).
 - [Server performance baselines](server-performance-baselines.md) — measurement plan, phase breakdown, workloads, and three starter experiments to establish latency, checkpoint-interference, recovery, and memory baselines before setting budgets.
 - [Server inspector validation regressions](server-inspector-validation-regressions.md) — eleven Details failures corrected; layout passes with loopback permission; connected Module authoring remains incomplete.
@@ -45,11 +45,7 @@ risks and deferred opportunities are explicit on the current status page.
   163 MB and carries complete game TLKs, models, haks and rule tables. Synthetic fixtures are also the
   stronger test for data-driven code; migration tiers plus `probe_nwn_install()` + `GTEST_SKIP()` for
   what cannot be synthesised.
-- [Spatial queries](spatial-queries.md) — plan for "what is near this point", the capability attacks of
-  opportunity, reach, Cleave, Mobility and firing-into-melee all wait on. Recommends a per-area array
-  sorted by `position.x` (sweep and prune, as NWN did) over a 10 m tile grid, because combat radii are
-  ~2 m. Carries a declared workload contract, eight registered benchmarks, and a stress plan whose
-  differential oracle is the retained phase-0 linear scan.
+- [Spatial queries](closed/spatial-queries.md) — closed 2026-12-02 (PR #130); per-area sorted-X `AreaSpatialIndex`, Smalls `core.area` queries, differential oracle tests, and `benchmarks/spatial.cpp` landed on `main`.
 - [Blocked combat subsystems](nwn1-combat-blocked-subsystems.md) — what is left of the combat ledger,
   grouped by shared blocker: the `iprp_onhittype` data, spatial/movement events for attacks of
   opportunity, a cast pipeline, and per-combat acted-yet state. Initiative is built as of 2026-11-21 —
@@ -61,7 +57,7 @@ risks and deferred opportunities are explicit on the current status page.
 
 ## Smalls runtime
 
-- [`load_config!` early-call corruption](smalls-load-config-early-call-corruption.md) — fixed in `ResourceManager`; root cause confirmed and closed, not just avoided.
+- [`load_config!` early-call corruption](closed/smalls-load-config-early-call-corruption.md) — closed 2026-12-02; fixed in `ResourceManager`.
 - [Temporary struct field access](smalls-temporary-struct-field-access.md) — observed returned-appearance field failure; local-variable workaround in use.
 - [Implicit user-prelude constants](smalls-user-prelude-constants.md) — resolution succeeds but bytecode compilation rejects a prelude constant.
 

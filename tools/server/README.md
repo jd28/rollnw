@@ -84,7 +84,7 @@ clock, deterministic `DiceRng` and combat scheduling, spatial index and batch
 Detour navigation with live door tile rebuilds, binary `RNSC`/`RNSP`/`RNSE`
 gameplay wire codecs (20 Hz unreliable spatial + reliable event lanes), and
 gas-bounded Smalls scripts, trigger polygons, repeating effects, and
-incremental GC. See the [simulation plan](../../issues/server-simulation-plan.md)
+incremental GC. See the [simulation plan](../../issues/closed/server-simulation-plan.md)
 and [serial capacity baselines](../../issues/server-simulation-baselines.md)
 for details and measured limits.
 

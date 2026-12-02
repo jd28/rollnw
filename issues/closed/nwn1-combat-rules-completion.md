@@ -35,7 +35,7 @@ constructed `ResourceManager` left its registry unbuilt between
 `module_pre_load` and `module_post_load`, so a resman query in that window got a
 real-at-the-time "not found" that then cached permanently. Root-caused and fixed
 separately in `lib/nw/resources/ResourceManager.cpp`; see
-[the dedicated writeup](../smalls-load-config-early-call-corruption.md). Lazy
+[the dedicated writeup](smalls-load-config-early-call-corruption.md). Lazy
 registration was kept regardless.
 
 **Attacks per round were under-counted at every tier.** Found while fixing Rapid

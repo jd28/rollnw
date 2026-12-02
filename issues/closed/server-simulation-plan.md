@@ -1,16 +1,15 @@
 # Server Simulation Subsystem — Data-Oriented Design Plan
 
-Status: **Approved — implementing Milestone 0** (2026-11-30). **Tier 2** (subsystem-scale).
-Branch: `server-simulation`.
+Status: **Closed 2026-12-02** — Milestones 0–4 implemented and merged to `main` via PR #130 (`78814355d`); all 10 serial capacity scenarios passed the 60 Hz (`p99 <= 12 ms`) gate ([baselines](../server-simulation-baselines.md)). **Tier 2** (subsystem-scale).
 Parent / related plans:
-- [Connected live-world architecture](rollnw-server-live-world-architecture.md)
-- [Server-owned client workspace](server-client-plan.md)
-- [Ability use pipeline](server-ability-use-pipeline.md)
+- [Connected live-world architecture](../rollnw-server-live-world-architecture.md)
+- [Server-owned client workspace](../server-client-plan.md)
+- [Ability use pipeline](../server-ability-use-pipeline.md)
 - [Spatial queries](spatial-queries.md)
-- [Blocked NWN1 combat subsystems](nwn1-combat-blocked-subsystems.md)
-- [Parallel area feasibility](server-parallel-area-feasibility.md)
-- [Server performance baselines](server-performance-baselines.md)
-- [Navigation radius classes & crowd](nav-character-radius-and-crowd.md) / [Missing PERSPACE policy](nav-missing-perspace-policy.md)
+- [Blocked NWN1 combat subsystems](../nwn1-combat-blocked-subsystems.md)
+- [Parallel area feasibility](../server-parallel-area-feasibility.md)
+- [Server performance baselines](../server-performance-baselines.md)
+- [Navigation radius classes & crowd](../nav-character-radius-and-crowd.md) / [Missing PERSPACE policy](../nav-missing-perspace-policy.md)
 
 ---
 

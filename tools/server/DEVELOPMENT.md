@@ -134,5 +134,5 @@ authoring. Gameplay traffic uses binary codecs `RNSC` (client commands), `RNSP`
 over the existing GNS transport. Contract and loopback coverage lives in
 `tests/server_simulation.cpp`, `tests/server_navigation.cpp`,
 `tests/server_sim_runtime.cpp`, `tests/server_sim_milestone3.cpp`, and
-`tests/server_sim_loopback.cpp`; see [server-simulation-plan.md](../../issues/server-simulation-plan.md)
+`tests/server_sim_loopback.cpp`; see [server-simulation-plan.md](../../issues/closed/server-simulation-plan.md)
 and [server-simulation-baselines.md](../../issues/server-simulation-baselines.md).
