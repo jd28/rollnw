@@ -192,6 +192,9 @@ add_library(nw STATIC
     smalls/profile_preparation.cpp
     smalls/script_sources.cpp
     smalls/runtime.cpp
+    smalls/runtime_config.cpp
+    smalls/runtime_types.cpp
+    smalls/runtime_values.cpp
     smalls/ScriptHeap.cpp
     smalls/Smalls.cpp
     smalls/TypeResolver.cpp
