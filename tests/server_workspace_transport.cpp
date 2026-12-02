@@ -3769,8 +3769,6 @@ TEST_F(WorkspaceTypedStartup, InsufficientCheckpointReservationRetainsSourceAndA
     --checkpoint_bytes;
     failed_start("Workspace JSON exceeds byte limit");
 }
-#endif
-} // namespace
 
 TEST_F(WorkspaceStartup, ModuleVariableBatchRecoversAfterHostCrashWithoutRewritingOtherFields)
 {
@@ -6013,3 +6011,5 @@ TEST_F(WorkspaceStartup, TwoClientsEditItemVisualsAndPropertiesAndRecoverAfterHo
     }
     (void)first_live_handle;
 }
+#endif
+} // namespace

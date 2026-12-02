@@ -7,13 +7,13 @@
 #include "../smalls/runtime.hpp"
 #include "../util/error_context.hpp"
 #include "broker_protocol.hpp"
+#include "crypto_primitives.hpp"
 #include "dependency_protocol.hpp"
 #include "network_gns.hpp"
 #include "protocol_json.hpp"
 #include "transport_scopes.hpp"
 
 #include <nlohmann/json.hpp>
-#include <openssl/crypto.h>
 
 #include <algorithm>
 #include <bit>
@@ -815,7 +815,7 @@ void begin_admission(Transport& transport, Connection& connection,
     if (uses_owner_token(transport)) {
         const auto free = std::ranges::find(transport.connected_sessions, uint8_t{0});
         if (free == transport.connected_sessions.end()
-            || (!transport.bypass_authentication && CRYPTO_memcmp(token.data(), transport.owner_token.data(), token.size()) != 0)) {
+            || (!transport.bypass_authentication && !detail::constant_time_equal(token, transport.owner_token))) {
             disconnect(transport, connection, "Access denied");
             ++stats.rejected;
             return;
@@ -834,7 +834,7 @@ void begin_admission(Transport& transport, Connection& connection,
     }
     uint32_t granted = UINT32_MAX;
     for (uint32_t i = 0; i < transport.credentials.size(); ++i) {
-        if (CRYPTO_memcmp(token.data(), transport.credentials[i].data(), token.size()) == 0) { granted = i; }
+        if (detail::constant_time_equal(token, transport.credentials[i])) { granted = i; }
     }
     if (granted == UINT32_MAX || transport.connected_sessions[granted]) {
         disconnect(transport, connection, "Access denied");

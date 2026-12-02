@@ -5,6 +5,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/server/broker_gns.hpp>
+#include <nw/server/crypto_primitives.hpp>
 #include <nw/server/network_gns.hpp>
 #include <nw/server/protocol_json.hpp>
 #include <nw/server/transport_gns.hpp>
@@ -18,7 +19,6 @@
 #include <nowide/args.hpp>
 #include <nowide/convert.hpp>
 #include <nowide/cstdlib.hpp>
-#include <openssl/rand.h>
 
 #include <algorithm>
 #include <charconv>
@@ -96,7 +96,7 @@ std::filesystem::path packaged_stdlib(const std::filesystem::path& executable)
 bool initialize_host_world(World& world, uint32_t capacity)
 {
     uint64_t incarnation = 0;
-    return RAND_bytes(reinterpret_cast<unsigned char*>(&incarnation), sizeof(incarnation)) == 1
+    return detail::fill_random_bytes({reinterpret_cast<uint8_t*>(&incarnation), sizeof(incarnation)})
         && incarnation != 0 && initialize_world(world, incarnation, capacity);
 }
 
@@ -321,7 +321,7 @@ int main(int argc, char** argv)
             BrokerLink broker;
             if (config_path.empty()) {
                 if (!initialize_host_world(world, 8)) { throw std::runtime_error("Cannot initialize module host"); }
-                if (!bypass_authentication && (RAND_bytes(token.data(), static_cast<int>(token.size())) != 1 || token == AccessToken{})) {
+                if (!bypass_authentication && (!detail::fill_random_bytes(token) || token == AccessToken{})) {
                     throw std::runtime_error("Cannot generate local client credential");
                 }
             } else if (!provision(config, world, credentials, broker)) {
@@ -368,7 +368,7 @@ int main(int argc, char** argv)
             for (uint32_t attempt = 0; attempt < (auto_port ? 32u : 1u); ++attempt) {
                 if (auto_port) {
                     uint32_t random = 0;
-                    if (RAND_bytes(reinterpret_cast<unsigned char*>(&random), sizeof(random)) != 1) { throw std::runtime_error("Cannot choose local server port"); }
+                    if (!detail::fill_random_bytes({reinterpret_cast<uint8_t*>(&random), sizeof(random)})) { throw std::runtime_error("Cannot choose local server port"); }
                     port = static_cast<uint16_t>(20000 + random % 40000);
                 }
                 opened = broker.port       ? open_brokered_transport(transport, world, broker, port, diagnostic, module->haks, module->tlk)

@@ -223,7 +223,7 @@ if(ROLLNW_BUILD_SERVER)
       lib/nw/server/broker.cpp
       lib/nw/server/broker_protocol.cpp
       lib/nw/server/broker_gns.cpp)
-  target_link_libraries(nw-server-gns PUBLIC nw-server rollnw-gns PRIVATE OpenSSL::Crypto)
+  target_link_libraries(nw-server-gns PUBLIC nw-server rollnw-gns)
   set_project_warnings(nw-server-gns OWN_SOURCES)
   enable_sanitizers(nw-server-gns)
   add_subdirectory(tools/server)

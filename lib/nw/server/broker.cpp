@@ -1,7 +1,6 @@
 #include "broker.hpp"
 
-#include <openssl/crypto.h>
-#include <openssl/rand.h>
+#include "crypto_primitives.hpp"
 
 namespace nw::server {
 namespace {
@@ -19,7 +18,7 @@ bool unique_credentials(std::span<const BrokerIdentity> rows)
 
 bool matches(const AccessToken& lhs, const AccessToken& rhs)
 {
-    return CRYPTO_memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
+    return detail::constant_time_equal(lhs, rhs);
 }
 
 } // namespace
@@ -114,7 +113,7 @@ bool issue_admissions(Broker& broker, std::span<const AdmissionRequest> input,
             }
             AdmissionTicket ticket;
             if (now > UINT64_MAX - admission_lifetime_ms
-                || RAND_bytes(ticket.token.data(), static_cast<int>(ticket.token.size())) != 1
+                || !detail::fill_random_bytes(ticket.token)
                 || ticket.token == AccessToken{}) {
                 result.status = Status::capacity;
                 break;
