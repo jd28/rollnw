@@ -64,7 +64,7 @@ protected:
     std::string error;
     void write(const fs::path& path, std::string_view bytes)
     {
-        std::ofstream out{path};
+        std::ofstream out{path, std::ios::binary};
         out << bytes;
         ASSERT_TRUE(out.good());
     }
@@ -282,6 +282,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
         ASSERT_NO_THROW(kernel::services().start());
         project = fs::temp_directory_path() / ("rollnw-authoring-" + server::detail::workspace_random_token());
         fs::create_directories(project / "shared/areas");
+        project = fs::canonical(project);
         write(project / "rollnw.json", R"({"format":"rollnw.module","version":1,"module":"shared/module.ifo.json","roots":{"shared":"shared"}})");
         write(project / "shared/module.ifo.json", R"({"$type":"IFO","name":"fixture"})");
         ASSERT_TRUE(store.create(project, error)) << error;
@@ -368,8 +369,9 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
         for (size_t i = 0; i < document_count(); ++i) {
             const auto name = i == 0 ? std::string{"one"} : "area_" + std::to_string(i);
             const auto relative = "areas/" + name + ".caf.json";
-            const auto path = project / "shared" / relative;
-            write(path, bytes);
+            const auto raw_path = project / "shared" / relative;
+            write(raw_path, bytes);
+            const auto path = fs::canonical(raw_path);
             ids.push_back(static_cast<uint32_t>(i + 1));
             catalog.resources.push_back({ids.back(), static_cast<uint32_t>(bytes.size()), ResourceType::caf, relative, name, "json", false});
             catalog.sources.push_back({path, fs::last_write_time(path)});
@@ -393,10 +395,12 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
                 }
                 const auto relative = std::string{name} + ".uti.json";
                 const auto encoded = blueprint.dump();
-                write(project / "shared" / relative, encoded);
+                const auto raw_path = project / "shared" / relative;
+                write(raw_path, encoded);
+                const auto path = fs::canonical(raw_path);
                 catalog.resources.push_back({static_cast<uint32_t>(catalog.resources.size() + 1),
                     static_cast<uint32_t>(encoded.size()), ResourceType::uti, relative, name, "json", false});
-                catalog.sources.push_back({project / "shared" / relative, fs::last_write_time(project / "shared" / relative)});
+                catalog.sources.push_back({path, fs::last_write_time(path)});
             }
             if (standalone_container_blueprints() && seed_store_and_creature()) {
                 auto cr_bp = json["creatures"][0];
@@ -406,9 +410,10 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
                 cr_bp["object"]["source_extension"] = "preserve";
                 const auto cr_bytes = cr_bp.dump();
                 write(project / "shared/standalone_cr.utc.json", cr_bytes);
+                const auto cr_path = fs::canonical(project / "shared/standalone_cr.utc.json");
                 catalog.resources.push_back({static_cast<uint32_t>(catalog.resources.size() + 1),
                     static_cast<uint32_t>(cr_bytes.size()), ResourceType::utc, "standalone_cr.utc.json", "standalone_cr", "json", false});
-                catalog.sources.push_back({project / "shared/standalone_cr.utc.json", fs::last_write_time(project / "shared/standalone_cr.utc.json")});
+                catalog.sources.push_back({cr_path, fs::last_write_time(cr_path)});
 
                 auto st_bp = json["stores"][0];
                 st_bp["components"].erase("location");
@@ -417,9 +422,10 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
                 st_bp["object"]["source_extension"] = "preserve";
                 const auto st_bytes = st_bp.dump();
                 write(project / "shared/standalone_st.utm.json", st_bytes);
+                const auto st_path = fs::canonical(project / "shared/standalone_st.utm.json");
                 catalog.resources.push_back({static_cast<uint32_t>(catalog.resources.size() + 1),
                     static_cast<uint32_t>(st_bytes.size()), ResourceType::utm, "standalone_st.utm.json", "standalone_st", "json", false});
-                catalog.sources.push_back({project / "shared/standalone_st.utm.json", fs::last_write_time(project / "shared/standalone_st.utm.json")});
+                catalog.sources.push_back({st_path, fs::last_write_time(st_path)});
             }
             ASSERT_TRUE(kernel::resman().load_module(project));
             catalog.container = kernel::resman().module_container();
@@ -483,7 +489,7 @@ fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value:
     }
     std::string source() const
     {
-        std::ifstream file{project / "shared/areas/one.caf.json"};
+        std::ifstream file{project / "shared/areas/one.caf.json", std::ios::binary};
         return {std::istreambuf_iterator<char>{file}, {}};
     }
     WorkspaceIntent edit(std::string value)
@@ -1903,9 +1909,11 @@ TEST_F(WorkspaceAuthoringTest, EditCheckpointUndoAndDuplicateUseComposedOwner)
     const auto cut = store.commit_sequence();
     ASSERT_TRUE(checkpoint_workspace_authoring(owner, error)) << error;
     EXPECT_EQ(store.files_sequence(), cut);
-    std::ifstream file{project / "shared/areas/one.caf.json"};
-    const std::string bytes{std::istreambuf_iterator<char>{file}, {}};
-    EXPECT_NE(bytes.find("Changed"), std::string::npos);
+    {
+        std::ifstream file{project / "shared/areas/one.caf.json"};
+        const std::string bytes{std::istreambuf_iterator<char>{file}, {}};
+        EXPECT_NE(bytes.find("Changed"), std::string::npos);
+    }
     ASSERT_TRUE(accept_workspace_intents(owner, {&admitted, 1}, {&request, 1}, {&result, 1}, error)) << error;
     EXPECT_EQ(store.commit_sequence(), cut);
     const auto* entry = owner.history()->find({stream.number, 1});
@@ -5206,7 +5214,7 @@ TEST_F(WorkspaceAuthoringBatch, ScheduledConflictPreservesEntireBatchUntilExplic
     std::vector<std::string> originals;
     std::vector<nlohmann::json> expected;
     for (const auto& source : catalog.sources) {
-        std::ifstream file{source.path};
+        std::ifstream file{source.path, std::ios::binary};
         originals.emplace_back(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
         auto bytes = originals.back();
         const auto position = bytes.find("Initial");
@@ -5245,7 +5253,7 @@ TEST_F(WorkspaceAuthoringBatch, ScheduledConflictPreservesEntireBatchUntilExplic
     EXPECT_EQ(store.pending_sequence(), cut);
     EXPECT_EQ(store.files_sequence(), written);
     for (size_t i = 0; i < catalog.sources.size(); ++i) {
-        std::ifstream file{catalog.sources[i].path};
+        std::ifstream file{catalog.sources[i].path, std::ios::binary};
         const std::string bytes{std::istreambuf_iterator<char>{file}, {}};
         EXPECT_EQ(bytes, i + 1 == originals.size() ? external : originals[i]) << i;
     }

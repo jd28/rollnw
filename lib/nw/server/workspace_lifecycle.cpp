@@ -970,9 +970,10 @@ void run_create_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
         added_meta.reserve(staged.size() * 2);
         added_sources.reserve(staged.size() * 2);
         for (const auto& s : staged) {
-            const auto key_it = keys.find(path_to_string(s.target));
+            const auto canonical_target = fs::canonical(s.target);
+            const auto key_it = keys.find(path_to_string(canonical_target));
             added_meta.push_back({0, static_cast<uint32_t>(s.bytes.size()), ResourceType::caf, s.rel_path, s.name, "json", false});
-            added_sources.push_back({s.target, fs::last_write_time(s.target), key_it == keys.end() ? nullptr : key_it->second, {}});
+            added_sources.push_back({canonical_target, fs::last_write_time(canonical_target), key_it == keys.end() ? nullptr : key_it->second, {}});
             added_meta.push_back({0, static_cast<uint32_t>(s.tiles_bytes.size()), ResourceType::caf, s.rel_path + ".tiles", s.name, "tiles", false});
             added_sources.push_back({{}, {}, nullptr, s.tiles_bytes});
             reply.paths.push_back(s.rel_path);
@@ -1248,10 +1249,11 @@ void run_create_blueprints(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings
         std::vector<CatalogResource> added_meta;
         std::vector<CatalogSource> added_sources;
         for (const auto& s : staged) {
-            const auto key_it = keys.find(path_to_string(s.target));
-            const auto label = file_catalog_label(s.target, s.resource.type, s.resource.resref.view());
+            const auto canonical_target = fs::canonical(s.target);
+            const auto key_it = keys.find(path_to_string(canonical_target));
+            const auto label = file_catalog_label(canonical_target, s.resource.type, s.resource.resref.view());
             added_meta.push_back({0, static_cast<uint32_t>(s.bytes.size()), static_cast<uint32_t>(s.resource.type), s.rel_path, label, "json", false});
-            added_sources.push_back({s.target, fs::last_write_time(s.target), key_it == keys.end() ? nullptr : key_it->second, {}});
+            added_sources.push_back({canonical_target, fs::last_write_time(canonical_target), key_it == keys.end() ? nullptr : key_it->second, {}});
             reply.paths.push_back(s.rel_path);
         }
         if (!refresh_and_publish(b, {}, added_meta, added_sources, {}, {}, error)) {
@@ -1440,9 +1442,10 @@ void run_save_as_or_update_blueprints(WorkspaceAuthoring& owner, WorkspaceLifecy
             if (s.existing_catalog_id) {
                 patches.push_back({s.existing_catalog_id, static_cast<uint32_t>(s.bytes.size()), label, true});
             } else {
-                const auto key_it = keys.find(path_to_string(s.target));
+                const auto canonical_target = fs::canonical(s.target);
+                const auto key_it = keys.find(path_to_string(canonical_target));
                 added_meta.push_back({0, static_cast<uint32_t>(s.bytes.size()), static_cast<uint32_t>(s.resource.type), s.rel_path, label, "json", false});
-                added_sources.push_back({s.target, fs::last_write_time(s.target), key_it == keys.end() ? nullptr : key_it->second, {}});
+                added_sources.push_back({canonical_target, fs::last_write_time(canonical_target), key_it == keys.end() ? nullptr : key_it->second, {}});
             }
             reply.paths.push_back(s.rel_path);
         }

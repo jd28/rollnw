@@ -450,7 +450,8 @@ bool resolve_catalog_blueprint_documents(const BrowserCatalog& catalog, const Ca
                 const auto* key = static_cast<const nw::detail::StaticDirectoryKey*>(source.key);
                 require_with_context(!found->second && row.id == i + 1 && row.format == "json"
                         && row.type == uint32_t(key->name.type) && !source.path.empty()
-                        && path_to_string(source.path) == key->path,
+                        && (path_to_string(source.path) == key->path
+                            || path_to_string(std::filesystem::weakly_canonical(source.path)) == key->path),
                     "Winning blueprint catalog entry is inconsistent");
                 found->second = row.id;
             }

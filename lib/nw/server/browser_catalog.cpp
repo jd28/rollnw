@@ -312,7 +312,10 @@ bool rebind_browser_catalog_container(BrowserCatalog& catalog, std::string& erro
         std::vector<const ContainerKey*> rebound(catalog.sources.size(), nullptr);
         for (size_t i = 0; i < catalog.sources.size(); ++i) {
             if (catalog.resources[i].format == "deleted" || catalog.sources[i].path.empty()) { continue; }
-            const auto found = keys.find(path_to_string(catalog.sources[i].path));
+            auto found = keys.find(path_to_string(catalog.sources[i].path));
+            if (found == keys.end()) {
+                found = keys.find(path_to_string(std::filesystem::weakly_canonical(catalog.sources[i].path)));
+            }
             if (found != keys.end()) { rebound[i] = found->second; }
         }
         catalog.container = container;

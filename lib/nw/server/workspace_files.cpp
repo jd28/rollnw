@@ -142,18 +142,36 @@ std::string hex(const unsigned char* data, size_t size)
     return out;
 }
 
+#ifdef _WIN32
+fs::path win32_io_path(const fs::path& path)
+{
+    auto normalized = fs::absolute(path).lexically_normal();
+    normalized.make_preferred();
+    const auto& native = normalized.native();
+    if (native.size() < 240 || native.starts_with(L"\\\\?\\")) { return normalized; }
+    if (native.starts_with(L"\\\\")) { return fs::path{L"\\\\?\\UNC\\" + native.substr(2)}; }
+    return fs::path{L"\\\\?\\" + native};
+}
+#else
+const fs::path& win32_io_path(const fs::path& path) noexcept
+{
+    return path;
+}
+#endif
+
 void ensure_directories(const fs::path& directory)
 {
     const auto context_path = path_to_string(directory);
     ERRARE("[server/files] ensure_directories path='{}'", std::string_view{context_path});
     try {
         if (directory.empty()) { return; }
-        const auto status = fs::symlink_status(directory);
+        const auto io_dir = win32_io_path(directory);
+        const auto status = fs::symlink_status(io_dir);
         if (fs::is_symlink(status)) { throw std::runtime_error(error_with_context("Workspace directory is a symlink")); }
         if (fs::is_directory(status)) { return; }
         if (fs::exists(status)) { throw std::runtime_error(error_with_context("Workspace directory is not a directory")); }
         ensure_directories(directory.parent_path());
-        fs::create_directory(directory);
+        fs::create_directory(io_dir);
         sync_workspace_directory(directory.parent_path());
     } catch (const fs::filesystem_error& ex) {
         throw fs::filesystem_error(error_with_context(ex.what()), ex.path1(), ex.path2(), ex.code());
@@ -263,9 +281,10 @@ fs::path workspace_path(const fs::path& root, std::string_view path)
 #endif
         for (const auto& part : native) {
             result /= part;
-            const auto status = fs::symlink_status(result);
+            const auto io_result = win32_io_path(result);
+            const auto status = fs::symlink_status(io_result);
             if (fs::is_symlink(status)) { throw std::runtime_error(error_with_context("Workspace path contains a symlink")); }
-            if (fs::is_regular_file(status) && fs::hard_link_count(result) != 1) {
+            if (fs::is_regular_file(status) && fs::hard_link_count(io_result) != 1) {
                 throw std::runtime_error(error_with_context("Workspace file has hard-link aliases"));
             }
         }
@@ -280,20 +299,21 @@ std::string read_workspace_file(const fs::path& path, uint64_t limit)
     const auto context_path = path_to_string(path);
     ERRARE("[server/files] read_workspace_file path='{}'", std::string_view{context_path});
     try {
-        if (!fs::is_regular_file(fs::symlink_status(path)) || fs::hard_link_count(path) != 1) {
+        const auto io_path = win32_io_path(path);
+        if (!fs::is_regular_file(fs::symlink_status(io_path)) || fs::hard_link_count(io_path) != 1) {
             throw std::runtime_error(error_with_context("Workspace input is not an unaliased regular file: " + path_to_string(path)));
         }
-        const auto size = fs::file_size(path);
-        const auto modified = fs::last_write_time(path);
+        const auto size = fs::file_size(io_path);
+        const auto modified = fs::last_write_time(io_path);
         ERRARE("[server/files] actual_bytes={} limit={}", size, limit);
         if (size > limit || size > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max())) {
             throw std::runtime_error(error_with_context("Workspace file exceeds byte limit"));
         }
-        std::ifstream input{path, std::ios::binary};
+        std::ifstream input{io_path, std::ios::binary};
         std::string bytes(static_cast<size_t>(size), '\0');
         if (!input || !input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))
             || input.peek() != std::char_traits<char>::eof() || input.bad()
-            || fs::file_size(path) != size || fs::last_write_time(path) != modified) {
+            || fs::file_size(io_path) != size || fs::last_write_time(io_path) != modified) {
             throw std::runtime_error(error_with_context("Cannot read stable workspace bytes: " + path_to_string(path)));
         }
         return bytes;
@@ -332,7 +352,8 @@ void write_workspace_file(const fs::path& path, std::string_view bytes)
     ERRARE("[server/files] write bytes={}", bytes.size());
     ensure_directories(path.parent_path());
 #ifdef _WIN32
-    const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const auto io_path = win32_io_path(path);
+    const auto handle = CreateFileW(io_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) { os_error("create workspace file"); }
     try {
         while (!bytes.empty()) {
@@ -379,7 +400,8 @@ void publish_workspace_file(const fs::path& temporary, const fs::path& destinati
     const auto context_from = path_to_string(temporary), context_to = path_to_string(destination);
     ERRARE("[server/files] publish temporary='{}' destination='{}'", std::string_view{context_from}, std::string_view{context_to});
 #ifdef _WIN32
-    if (!MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    const auto io_from = win32_io_path(temporary), io_to = win32_io_path(destination);
+    if (!MoveFileExW(io_from.c_str(), io_to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         os_error("publish workspace file");
     }
 #else
@@ -394,7 +416,8 @@ void sync_workspace_file(const fs::path& path)
     const auto context_path = path_to_string(path);
     ERRARE("[server/files] sync_workspace_file path='{}'", std::string_view{context_path});
 #ifdef _WIN32
-    const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const auto io_path = win32_io_path(path);
+    const auto handle = CreateFileW(io_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) { os_error("open workspace sync file"); }
     const bool flushed = FlushFileBuffers(handle);
     const auto saved_error = GetLastError();
@@ -421,7 +444,7 @@ void remove_workspace_file(const fs::path& path)
     const auto context_path = path_to_string(path);
     ERRARE("[server/files] remove_workspace_file path='{}'", std::string_view{context_path});
     try {
-        if (!fs::remove(path)) { throw std::runtime_error(error_with_context("Cannot remove workspace temporary file")); }
+        if (!fs::remove(win32_io_path(path))) { throw std::runtime_error(error_with_context("Cannot remove workspace temporary file")); }
         sync_workspace_directory(path.parent_path());
     } catch (const fs::filesystem_error& ex) {
         throw fs::filesystem_error(error_with_context(ex.what()), ex.path1(), ex.path2(), ex.code());
@@ -444,7 +467,8 @@ void WorkspaceLock::acquire(const fs::path& path)
     ERRARE("[server/files] WorkspaceLock::acquire path='{}'", std::string_view{context_path});
     if (handle_ != -1) { throw std::runtime_error(error_with_context("Workspace lock already held")); }
 #ifdef _WIN32
-    const auto handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    const auto io_path = win32_io_path(path);
+    const auto handle = CreateFileW(io_path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) { os_error("open workspace lock"); }
     BY_HANDLE_FILE_INFORMATION info{};
