@@ -77,6 +77,9 @@ print("  CMake -P scripts OK")
     if git grep -n -E 'directory = "tmp/|package = std::filesystem::path\{"stdlib"\}' -- tests/smalls_*.cpp tests/kernel_twoda_cache.cpp tests/server_propset_assignments.cpp; then
         fail "Shared test fixtures compiled into sharded rollnw_test must use nw::create_unique_tmp_path()"
     fi
+    if git grep -n -E "\{[^{}]*[0-9]+ul\b" -- lib/ tools/ tests/; then
+        fail "Avoid mixing ul (32-bit on Windows LLP64) with size_t in braced initializer lists"
+    fi
     echo "  Portability checks OK"
 fi
 

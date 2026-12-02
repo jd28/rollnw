@@ -543,7 +543,7 @@ TEST_F(ViewTransfer, WireRejectsMalformedHeadersExtentsAndUnknownValuesAtomicall
         EXPECT_FALSE(decode_view_transfers(std::span{&input, 1}, std::span{&output, 1}, error));
         EXPECT_EQ(output, sender.begin);
     }
-    for (size_t offset : {size_t{0}, 4ul, 6ul, 7ul, 32ul, 36ul, 40ul, 44ul}) {
+    for (size_t offset : {size_t{0}, size_t{4}, size_t{6}, size_t{7}, size_t{32}, size_t{36}, size_t{40}, size_t{44}}) {
         auto bad = bytes;
         bad[offset] = static_cast<char>(255);
         const std::string_view input = bad;
