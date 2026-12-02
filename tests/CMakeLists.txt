@@ -583,6 +583,7 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/workspace_view.cpp
         ../tools/client/dialog_view.cpp
         ../tools/client/object_workbench_view.cpp
+        ../tools/client/object_workbench_view_interactions.cpp
         ../tools/ui/rml_smalls_data_model.cpp
         ../tools/ui/rml_smalls_expression_binding.cpp
         ../tools/ui/rml_smalls_language_binding.cpp
