@@ -114,8 +114,8 @@ protected:
         ASSERT_TRUE(initialize_world(world, incarnation, 2));
         catalog = {.world = incarnation, .resources = {{1, 2, nw::ResourceType::ifo, "module.ifo.json", "Module", "json", true}}};
         const auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-        for (uint32_t i = 0; i < 32; ++i) {
-            const auto port = static_cast<uint16_t>(20000 + (seed + i) % 30000);
+        for (uint32_t i = 0; i < 64; ++i) {
+            const auto port = static_cast<uint16_t>(20000 + (seed + uint64_t{i} * 1009) % 29000);
             if (open_browser_transport(transport, world, owner, catalog, port, error, {}, {})) { break; }
         }
         ASSERT_NE(transport.sockets, nullptr) << error;
