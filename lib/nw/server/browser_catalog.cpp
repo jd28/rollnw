@@ -129,6 +129,10 @@ std::string source_bytes(const BrowserCatalog& catalog, uint32_t id, uint32_t of
         const auto data = catalog.container->demand(source.key, row.size);
         if (data.bytes.size() != row.size) { throw std::runtime_error(error_with_context("Module resource size changed")); }
         return std::string{data.bytes.string_view().substr(offset, count)};
+    } catch (const std::filesystem::filesystem_error& ex) {
+        const std::string_view message = ex.what();
+        throw std::runtime_error(error_with_context(
+            message.starts_with("filesystem error") ? std::string{message} : std::string{"filesystem error: "} + ex.what()));
     } catch (const std::exception& ex) {
         throw std::runtime_error(error_with_context(ex.what()));
     }

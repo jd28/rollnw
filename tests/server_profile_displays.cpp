@@ -5493,7 +5493,7 @@ TEST(NwnPrimitiveValidation, EncounterCandidatesPreserveOrderedDuplicatesWithout
     nlohmann::json original;
     ASSERT_TRUE(serialize(encounter, original, SerializationProfile::blueprint));
     const nlohmann::json spawn{{"appearance", 23}, {"cr", 399.0}, {"resref", "pause_test_arch"}, {"single_spawn", 0}};
-    original["nwn1.propsets.EncounterState"]["creatures"] = {spawn, spawn};
+    original["nwn1.propsets.EncounterState"]["creatures"] = nlohmann::json::array({spawn, spawn});
     ASSERT_TRUE(deserialize(encounter, original, SerializationProfile::blueprint));
     ProfileRecordSelection request{encounter->handle(), "authored_encounter_spawn_single_v1", PropsetClient::toolset, {1, 0, 1}};
     const auto project = [&](RecordPage& page) {
@@ -5561,7 +5561,7 @@ TEST(NwnPrimitiveValidation, EncounterCandidatesPreserveOrderedDuplicatesWithout
     nlohmann::json after;
     ASSERT_TRUE(serialize(encounter, after, SerializationProfile::blueprint));
     EXPECT_EQ(after, original);
-    original["nwn1.propsets.EncounterState"]["creatures"] = {spawn};
+    original["nwn1.propsets.EncounterState"]["creatures"] = nlohmann::json::array({spawn});
     ASSERT_TRUE(deserialize(encounter, original, SerializationProfile::blueprint));
     ASSERT_TRUE(project(page));
     EXPECT_EQ(page.count, 0u);
