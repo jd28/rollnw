@@ -201,6 +201,7 @@ add_library(nw STATIC
 
     util/Allocator.cpp
     util/base64.cpp
+    util/BatchWorkerPool.cpp
     util/ByteArray.cpp
     util/compression.cpp
     util/content_receipt.cpp

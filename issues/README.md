@@ -67,4 +67,4 @@ risks and deferred opportunities are explicit on the current status page.
 
 ## Engine / memory
 
-- [Replace vendored Taskflow with a minimal fixed worker pool](replace-taskflow-worker-pool.md) — `external/taskflow-4.1.0` has a single `for_each_index` call site (`SceneParticleUpdates`); replace with a small zero-allocation batch worker pool rather than expanding Taskflow into server or renderer hot paths.
+- [Replace vendored Taskflow with a minimal fixed worker pool](closed/replace-taskflow-worker-pool.md) — closed 2026-12-02; replaced `external/taskflow-4.1.0` with `nw::BatchWorkerPool`.

@@ -35,13 +35,12 @@
 #include <nw/resources/assets.hpp>
 #include <nw/serialization/Gff.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/BatchWorkerPool.hpp>
 #include <nw/util/error_context.hpp>
 #include <nw/util/platform.hpp>
 #include <nw/util/string.hpp>
 
 #include <absl/container/flat_hash_map.h>
-#include <taskflow/algorithm/for_each.hpp>
-#include <taskflow/taskflow.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -64,10 +63,6 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
-
-#if defined(__linux__)
-#include <pthread.h>
-#endif
 
 namespace nw::render::viewer {
 
@@ -106,59 +101,37 @@ SceneParticleSystem::SceneParticleSystem(std::shared_ptr<const SceneParticleDefi
     system = nw::render::create_particle_system(definition->compiled.effect);
 }
 
-namespace {
-
-struct ParticleWorkerNames final : tf::WorkerInterface {
-    void scheduler_prologue(tf::Worker& worker) override
-    {
-        constexpr std::array names{"particles0", "particles1", "particles2", "particles3"};
-        loguru::set_thread_name(names.at(worker.id()));
-#if defined(__linux__)
-        // Loguru uses TLS-only names on Linux; expose workers to CPU profilers.
-        pthread_setname_np(pthread_self(), names.at(worker.id()));
-#endif
-    }
-
-    void scheduler_epilogue(tf::Worker&, std::exception_ptr error) override
-    {
-        // Task exceptions go through the future. Losing a scheduler worker is
-        // fatal: returning would leave a frame waiting for unfinished work.
-        if (error) { std::terminate(); }
-    }
-};
-
-} // namespace
-
 struct SceneParticleUpdates {
     static constexpr size_t batch_size = 64;
 
     const PreviewScene& scene;
-    size_t batch_count = 0;
     int32_t dt_ms = 0;
     std::span<SceneParticleSystem> rows;
-    tf::Taskflow tasks;
-    // Destroy/join the executor before destroying the graph and borrowed input.
-    tf::Executor executor;
+    // Destroy/join the pool before destroying the borrowed input state.
+    nw::BatchWorkerPool pool;
 
     SceneParticleUpdates(const PreviewScene& owner, size_t worker_count)
         : scene(owner)
-        , executor(worker_count, std::make_shared<ParticleWorkerNames>())
+        , pool(worker_count, "particles")
     {
-        tasks.for_each_index(size_t{0}, std::ref(batch_count), size_t{1}, [this](size_t batch) {
-            const size_t begin = batch * batch_size;
-            const size_t count = std::min(batch_size, rows.size() - begin);
-            // Only this disjoint system span is mutable. The owner tables and
-            // definitions remain read-only until every batch has joined.
-            update_scene_particles(scene, rows.subspan(begin, count), dt_ms);
-        });
+    }
+
+    static void run_batch(void* context, size_t batch) noexcept
+    {
+        auto& self = *static_cast<SceneParticleUpdates*>(context);
+        const size_t begin = batch * batch_size;
+        const size_t count = std::min(batch_size, self.rows.size() - begin);
+        // Only this disjoint system span is mutable. The owner tables and
+        // definitions remain read-only until every batch has joined.
+        update_scene_particles(self.scene, self.rows.subspan(begin, count), self.dt_ms);
     }
 
     void update(std::span<SceneParticleSystem> systems, int32_t step_ms)
     {
         rows = systems;
         dt_ms = step_ms;
-        batch_count = rows.size() / batch_size + (rows.size() % batch_size != 0);
-        executor.run(tasks).get();
+        const size_t batch_count = rows.size() / batch_size + (rows.size() % batch_size != 0);
+        pool.run_batches(batch_count, &SceneParticleUpdates::run_batch, this);
     }
 };
 

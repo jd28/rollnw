@@ -1,6 +1,6 @@
 # Replace vendored Taskflow with a minimal fixed worker pool
 
-Open, 2026-11-30.
+Closed, 2026-12-02: replaced `external/taskflow-4.1.0` with `nw::BatchWorkerPool` (`lib/nw/util/BatchWorkerPool.{hpp,cpp}`), migrated `SceneParticleUpdates` in `lib/nw/render/viewer/preview_scene.cpp`, removed `external/taskflow-4.1.0`, and added unit coverage in `tests/util_containers.cpp`.
 
 ## Observed usage
 
