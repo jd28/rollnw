@@ -164,6 +164,8 @@ add_library(nw-render-viewer STATIC
     viewer/preview_load_report.cpp
     viewer/preview_nwn_creature.cpp
     viewer/preview_scene.cpp
+    viewer/preview_scene_loaders.cpp
+    viewer/preview_scene_visuals.cpp
     viewer/preview_render_resources.cpp
     viewer/scene_debug.cpp
     viewer/scene_lights.cpp
