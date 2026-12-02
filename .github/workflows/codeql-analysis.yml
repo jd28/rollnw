@@ -89,12 +89,12 @@ jobs:
         with:
           cmakeVersion: 3.29.4
 
-      - name: cache ccache
-        uses: actions/cache@v6
+      - name: restore ccache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/ccache
-          key: ${{ runner.os }}-analyze-${{ env.DATE }}
+          key: ${{ runner.os }}-analyze-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-analyze-
 
@@ -108,3 +108,12 @@ jobs:
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/ccache
+          key: ${{ runner.os }}-analyze-${{ github.run_id }}-${{ github.run_attempt }}

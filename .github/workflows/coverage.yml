@@ -64,12 +64,12 @@ jobs:
         with:
           cmakeVersion: 3.29.4
 
-      - name: cache ccache
-        uses: actions/cache@v6
+      - name: restore ccache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ github.workspace }}/ccache
-          key: ${{ runner.os }}-coverage-${{ env.DATE }}
+          key: ${{ runner.os }}-coverage-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-coverage-
 
@@ -107,3 +107,12 @@ jobs:
           lcov --remove coverage.info '/usr/*' '*/tests/*' '*/external/*' --output-file coverage.info --ignore-errors inconsistent
           lcov --list coverage.info
           bash <(curl -s https://codecov.io/bash) -f coverage.info -t ${{ secrets.CODECOV_TOKEN }} || echo "Codecov did not collect coverage reports"
+
+      - name: save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ github.workspace }}/ccache
+          key: ${{ runner.os }}-coverage-${{ github.run_id }}-${{ github.run_attempt }}

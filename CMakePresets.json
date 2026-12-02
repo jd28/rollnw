@@ -167,6 +167,10 @@
             },
             "binaryDir": "${sourceDir}/build-ci-linux-clang-asan-ubsan",
             "cacheVariables": {
+                "ROLLNW_BUILD_SERVER": {
+                    "type": "BOOL",
+                    "value": "ON"
+                },
                 "ENABLE_SANITIZER_ADDRESS": {
                     "type": "BOOL",
                     "value": "ON"
