@@ -510,6 +510,10 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/client_rml_runtime.cpp
         ../tools/client/client_rml_file_interface.cpp
         rollnw_client_browser_workspace.cpp
+        rollnw_client_object_workbench.cpp
+        rollnw_client_inventory_appearance.cpp
+        rollnw_client_external_workbench.cpp
+        rollnw_client_received_text_panel.cpp
         rollnw_client_runtime_input.cpp
         ../tools/client/runtime_input.cpp
         ../tools/client/loading_view.cpp
