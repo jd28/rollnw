@@ -1280,3 +1280,49 @@ TEST_F(SmallsCompiler, DCE_ForConstFalse)
         EXPECT_NE(instr.opcode(), nw::smalls::Opcode::ADD) << "Loop body/increment should be DCE'd";
     }
 }
+
+TEST_F(SmallsCompiler, RejectInvalidMapAndArrayBraceInitializers)
+{
+    const std::string_view invalid_syntax_cases[] = {
+        R"(fn main() { var m: map!(string, int) = { 1 }; })",
+        R"(fn main() { var m: map!(string, int) = { a = 1 }; })",
+        R"(fn main() { var a: array!(int) = { "k": 1 }; })",
+        R"(fn main() { var m: map!(string, int) = { a = 1, "b": 2 }; })",
+    };
+
+    for (const auto src : invalid_syntax_cases) {
+        auto script = make_script(src);
+        EXPECT_NO_THROW(script.parse());
+        if (script.errors() == 0) {
+            EXPECT_NO_THROW(script.resolve());
+        }
+        EXPECT_GT(script.errors(), 0u) << "Expected error for: " << src;
+
+        // Even if invoked on an invalid AST, AstCompiler must fail cleanly rather than dereferencing null.
+        nw::smalls::BytecodeModule module("test");
+        nw::smalls::AstCompiler compiler(&script, &module, &nw::kernel::runtime(), nw::kernel::runtime().diagnostic_context());
+        EXPECT_FALSE(compiler.compile()) << "Expected compile failure for: " << src;
+    }
+
+    auto bad_types = make_script(R"(fn main() { var m: map!(string, int) = { 1: "bad" }; })"sv);
+    EXPECT_NO_THROW(bad_types.parse());
+    EXPECT_EQ(bad_types.errors(), 0u);
+    EXPECT_NO_THROW(bad_types.resolve());
+    EXPECT_GT(bad_types.errors(), 0u);
+
+    auto valid = make_script(R"(
+        fn main(): int {
+            var empty: map!(string, int) = {};
+            var filled: map!(string, int) = { "a": 1 };
+            return filled["a"];
+        }
+    )"sv);
+    EXPECT_NO_THROW(valid.parse());
+    EXPECT_EQ(valid.errors(), 0u);
+    EXPECT_NO_THROW(valid.resolve());
+    EXPECT_EQ(valid.errors(), 0u);
+
+    nw::smalls::BytecodeModule module("test");
+    nw::smalls::AstCompiler compiler(&valid, &module, &nw::kernel::runtime(), nw::kernel::runtime().diagnostic_context());
+    EXPECT_TRUE(compiler.compile()) << compiler.error_message_;
+}

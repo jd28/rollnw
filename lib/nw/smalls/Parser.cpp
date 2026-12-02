@@ -919,6 +919,9 @@ BraceInitLiteral* Parser::parse_brace_init_literal()
     if (!check({TokenType::BRACE_CLOSE})) {
         start = previous();
         bool first_item = true;
+        bool has_field = false;
+        bool has_kv = false;
+        bool has_list = false;
         do {
             BraceInitItem item;
 
@@ -933,6 +936,7 @@ BraceInitLiteral* Parser::parse_brace_init_literal()
             if (peek().type == TokenType::EQ) {
                 // Field syntax: key = value
                 if (first_item) expr->init_type = BraceInitType::field;
+                has_field = true;
                 if (auto path = dynamic_cast<PathExpression*>(first_expr)) {
                     if (path->parts.size() == 1) {
                         item.key = dynamic_cast<IdentifierExpression*>(path->parts[0]);
@@ -954,6 +958,7 @@ BraceInitLiteral* Parser::parse_brace_init_literal()
             } else if (peek().type == TokenType::COLON) {
                 // KV syntax: key: value
                 if (first_item) expr->init_type = BraceInitType::kv;
+                has_kv = true;
                 if (auto path = dynamic_cast<PathExpression*>(first_expr)) {
                     if (path->parts.size() == 1) {
                         item.key = dynamic_cast<IdentifierExpression*>(path->parts[0]);
@@ -974,6 +979,7 @@ BraceInitLiteral* Parser::parse_brace_init_literal()
             } else {
                 // List syntax: just value
                 if (first_item) expr->init_type = BraceInitType::list;
+                has_list = true;
                 item.value = first_expr;
             }
 
@@ -989,24 +995,17 @@ BraceInitLiteral* Parser::parse_brace_init_literal()
             }
 
         } while (true);
+
+        if ((has_field || has_kv) && has_list) {
+            diagnostic("cannot mix positional and named syntax in brace initializer", start);
+        } else if (has_field && has_kv) {
+            diagnostic("cannot mix field and key-value syntax in brace initializer", start);
+        }
     }
 
     consume(TokenType::BRACE_CLOSE, "Expected '}'");
     expr->range_.start = start.loc.range.start;
     expr->range_.end = previous().loc.range.end;
-
-    bool has_named = false, has_positional = false;
-    for (const auto& it : expr->items) {
-        if (it.key) {
-            has_named = true;
-        } else {
-            has_positional = true;
-        }
-    }
-
-    if (has_named && has_positional) {
-        diagnostic("cannot mix positional and named syntax in brace initializer", start);
-    }
 
     return expr;
 }
