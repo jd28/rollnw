@@ -73,8 +73,8 @@ TEST(WorkspaceProtocol, NamesUseCompleteHandlesAndIndependentFieldVersions)
     const auto input = request();
     const auto wire = encoded(input);
     const auto json = Json::parse(wire);
-    EXPECT_EQ(json["context"]["world"], std::to_string(UINT64_MAX));
-    EXPECT_EQ(json["rows"][0]["object"], std::to_string(creature().to_ull()));
+    EXPECT_EQ(json["context"]["world"].get<std::string>(), std::to_string(UINT64_MAX));
+    EXPECT_EQ(json["rows"][0]["object"].get<std::string>(), std::to_string(creature().to_ull()));
     WorkspaceEditRequest output;
     ASSERT_TRUE(decoded(wire, output));
     EXPECT_EQ(output, input);

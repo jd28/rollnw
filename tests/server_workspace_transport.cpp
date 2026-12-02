@@ -319,7 +319,7 @@ TEST_F(WorkspaceTransport, TwoClientsOwnIndependentStreamsAndForeignAccessReject
     query(0, key);
     const auto receipt = response(0);
     EXPECT_EQ(receipt["result"]["status"], "committed");
-    EXPECT_EQ(receipt["request"]["digest"], key.digest);
+    EXPECT_EQ(receipt["request"]["digest"].get<std::string>(), key.digest);
     acknowledge(0, streams[0].stream, 2);
     EXPECT_EQ(response(0)["status"], "rejected");
     EXPECT_EQ(sql("SELECT sum(acknowledged) FROM streams"), 0);
@@ -3697,7 +3697,7 @@ TEST_F(WorkspaceTypedStartup, ActualHostCheckpointsTypedTailBeforeReadinessAndRe
         EXPECT_TRUE(dirty.empty());
         store.close();
     }
-    EXPECT_EQ(Json::parse(checkpoint)["items"][0]["object"]["uuid"], item_uuid);
+    EXPECT_EQ(Json::parse(checkpoint)["items"][0]["object"]["uuid"].get<std::string>(), item_uuid);
     EXPECT_EQ(detail::read_workspace_file(project / "shared/module.ifo.json", workspace_document_limit), module_source);
 }
 
