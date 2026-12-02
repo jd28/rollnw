@@ -78,20 +78,31 @@ Windows runtime verification, and post-merge performance baselines
 See the [authoritative plan](../../issues/server-client-plan.md) for current
 status and verification limits.
 
+Headless 60 Hz gameplay simulation is also implemented behind `--mode live`
+(up to 256 sessions) and `--mode preview` (up to 8 sessions): fixed-step tick
+clock, deterministic `DiceRng` and combat scheduling, spatial index and batch
+Detour navigation with live door tile rebuilds, binary `RNSC`/`RNSP`/`RNSE`
+gameplay wire codecs (20 Hz unreliable spatial + reliable event lanes), and
+gas-bounded Smalls scripts, trigger polygons, repeating effects, and
+incremental GC. See the [simulation plan](../../issues/server-simulation-plan.md)
+and [serial capacity baselines](../../issues/server-simulation-baselines.md)
+for details and measured limits.
+
 ## Try the current build
 
-From the repository root, `rollnw` builds self-contained static Abseil,
-Protobuf, and OpenSSL into `${BUILD_DIR}/server-deps` alongside vendored GNS
-so `rollnw-server`, `rollnw-client`, and `libGameNetworkingSockets` require no
-system `libcrypto`, `libprotobuf`, or `libabsl` runtime libraries (pass
+From the repository root, `rollnw` builds self-contained static Abseil and
+Protobuf alongside vendored GNS (no first-party OpenSSL dependency) so
+`rollnw-server`, `rollnw-client`, and `libGameNetworkingSockets` require no
+system `libprotobuf` or `libabsl` runtime libraries (pass
 `-DROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to opt into system packages instead):
 
 ```sh
 cmake -S . -B build-server -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DROLLNW_BUILD_SERVER=ON -DROLLNW_BUILD_RENDERER=OFF
-cmake --build build-server -j2
+cmake --build build-server
 ./build/tools/client/rollnw-client import /path/to/module.mod /path/to/project
 ./build-server/tools/server/rollnw-server --module /path/to/project
+./build-server/tools/server/rollnw-server --module /path/to/project --mode live --max-players 64 --seed 42
 ```
 
 A native JSON project directory without `--config` enables full multi-client

@@ -10,9 +10,9 @@ databases are untouched and are not opened by the browser.
 
 The normal desktop build includes `rollnw-server`; building `rollnw-client` also
 builds its required sibling server. A headless-only build uses
-`ROLLNW_BUILD_SERVER=ON`. GNS and Abseil are vendored; OpenSSL and Protobuf are
-built statically into `${BUILD_DIR}/server-deps` by default (pass
-`-DROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to use system OpenSSL and Protobuf instead).
+`ROLLNW_BUILD_SERVER=ON`. GNS, Abseil, and Protobuf are vendored and built
+statically by default with no first-party OpenSSL dependency (pass
+`-DROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to use system Protobuf instead).
 The headless server discovers packaged Smalls scripts beside its executable or
 accepts `--stdlib PATH`. NWN paths can be explicit with `--install` and `--user`.
 
@@ -123,3 +123,16 @@ rejects old redeemed actor/permission fields. Tickets retain expiry, single-atte
 redemption, incarnation binding and duplicate-player rejection. Disconnecting the
 broker revokes its connected sessions. This remains development admission, not
 verified remote access, character ownership or a gameplay simulation.
+
+## Simulation mode
+
+Pass `--mode live` (1..256 sessions) or `--mode preview` (1..8 sessions) with
+optional `--max-players N` (standalone) and `--seed UINT64` (deterministic
+`DiceRng`) to run the 60 Hz fixed-step gameplay runtime instead of workspace
+authoring. Gameplay traffic uses binary codecs `RNSC` (client commands), `RNSP`
+(20 Hz unreliable AOI spatial updates), and `RNSE` (reliable gameplay events)
+over the existing GNS transport. Contract and loopback coverage lives in
+`tests/server_simulation.cpp`, `tests/server_navigation.cpp`,
+`tests/server_sim_runtime.cpp`, `tests/server_sim_milestone3.cpp`, and
+`tests/server_sim_loopback.cpp`; see [server-simulation-plan.md](../../issues/server-simulation-plan.md)
+and [server-simulation-baselines.md](../../issues/server-simulation-baselines.md).

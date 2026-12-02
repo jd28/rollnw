@@ -4,10 +4,11 @@ This directory contains the Google Benchmark suite for rollnw and its profile-ba
 
 ## Domains
 
-- `cpp`: native C++ engine/rules hot paths.
+- `cpp`: native C++ engine/rules hot paths (including `spatial.cpp` for area spatial index queries).
 - `smalls`: Smalls VM/runtime/compiler and Smalls combat policy paths.
 - `nwscript`: NWScript lexer/parser/resolver pipeline.
 - `parity`: explicit C++ vs Smalls migration pairs.
+- `server` (when `nw-server` is enabled): standalone `rollnw_server_protocol_benchmark`, `rollnw_server_blueprints_benchmark`, and `rollnw_server_simulation_benchmark` (`--mode=sweep` / `--mode=soak`; see [server-simulation-baselines.md](../issues/server-simulation-baselines.md)).
 
 Benchmark metadata and profile membership are defined in `benchmarks/benchmark_profiles.json`.
 
