@@ -15,6 +15,7 @@
 #include <absl/strings/charconv.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <initializer_list>
@@ -201,7 +202,7 @@ public:
             if (read_only_ && row.editor != nw::toolset::ObjectDetailsEditorKind::locstring
                 && !(snapshot_.external && row.editor == ObjectDetailsEditorKind::integer_choice && row.authored_choice_source && row.authored_choice_property > 0)
                 && !(snapshot_.external && row.editor == ObjectDetailsEditorKind::plain_string && !snapshot_.text_view(row.authored_assignment).empty())
-                && !(snapshot_.external && row.authored_schema && row.authored_member && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state))) {
+                && !(snapshot_.external && row.authored_schema && row.authored_member && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state || row.editor == ObjectDetailsEditorKind::floating))) {
                 markup += "<span title=\"Read only — this field cannot be edited\">" + escape_html(value) + "</span>";
             } else if (row.editor == ObjectDetailsEditorKind::plain_string && snapshot_.external) {
                 markup += "<input class=\"object_details_plain_string\" type=\"text\" data-row=\"";
@@ -210,6 +211,13 @@ public:
                 markup += "\" value=\"";
                 markup += escape_html(value);
                 markup += "\" title=\"Autosaves on Enter or leaving the field. Escape cancels.\" />";
+            } else if (row.editor == ObjectDetailsEditorKind::floating && snapshot_.external) {
+                markup += "<input class=\"object_details_float\" type=\"text\" data-row=\"";
+                markup += std::to_string(index);
+                markup += "\" data-publication=\"" + std::to_string(publication_);
+                markup += "\" value=\"";
+                markup += escape_html(value);
+                markup += "\" title=\"Finite number. Autosaves on Enter or leaving the field. Escape cancels.\" />";
             } else if (row.editor == nw::toolset::ObjectDetailsEditorKind::boolean
                 || row.editor
                     == nw::toolset::ObjectDetailsEditorKind::area_weather_boolean) {
@@ -498,6 +506,49 @@ bool queue_received_string_edit(Rml::Element* control, const ObjectWorkbenchView
     return true;
 }
 
+bool current_float_control(Rml::Element* control, const ObjectWorkbenchViewState& state)
+{
+    if (!control || !control->IsClassSet("object_details_float")
+        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return false; }
+    const auto index = parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
+    if (!index || *index < 0 || static_cast<size_t>(*index) >= state.object_details.rows.size()) { return false; }
+    const auto& row = state.object_details.rows[*index];
+    return row.editor == ObjectDetailsEditorKind::floating && row.authored_schema && row.authored_member;
+}
+
+bool queue_received_float_edit(Rml::Element* control, const ObjectWorkbenchViewState& state,
+    const WorkspaceState& workspace, ToolsetBackend& backend)
+{
+    if (!state.object_details.external || !active_object_details_matches_tab(state, workspace)
+        || !current_float_control(control, state)) { return false; }
+    auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(control);
+    if (!input) { return false; }
+    const auto index = *parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
+    const auto& row = state.object_details.rows[index];
+    const auto raw = input->GetValue();
+    std::string_view trimmed{raw};
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
+        trimmed.remove_prefix(1);
+    }
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) {
+        trimmed.remove_suffix(1);
+    }
+    float desired = 0.0f;
+    const auto parsed = absl::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), desired);
+    if (trimmed.empty() || parsed.ec != std::errc{} || parsed.ptr != trimmed.data() + trimmed.size() || !std::isfinite(desired)) {
+        return false;
+    }
+    if (std::bit_cast<uint32_t>(desired) == std::bit_cast<uint32_t>(row.edit_real)) { return true; }
+    auto* authoring = backend.server_authoring();
+    if (!authoring || authoring->integer_edit || authoring->array_edit || authoring->string_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit || authoring->spatial_edit || authoring->pending || !authoring->outgoing.empty()
+        || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled
+            && authoring->phase != BrowserAuthoringPhase::disconnected)) { return false; }
+    authoring->integer_edit = BrowserIntegerEdit{{{{state.object_details.object, row.authored_schema, row.authored_member},
+                                                     0, 0, static_cast<uint32_t>(std::max(row.element_index, 0)), true, row.edit_real, desired}},
+        state.object_details_publication, 0};
+    return true;
+}
+
 bool current_comment_control(Rml::Element* control, const ObjectWorkbenchViewState& state)
 {
     if (!control || !control->IsClassSet("object_comments_input")
@@ -680,9 +731,16 @@ bool queue_received_integer_edit(const ObjectWorkbenchViewState& state, const Wo
     if (desired < minimum || desired > maximum) { return false; }
     if (desired == expected) { return true; }
     auto* authoring = backend.server_authoring();
-    if (!authoring || authoring->integer_edit || authoring->string_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit || authoring->spatial_edit || authoring->pending || !authoring->outgoing.empty()
+    if (!authoring || authoring->integer_edit || authoring->array_edit || authoring->string_edit || authoring->member_edit || authoring->tile_edit || authoring->placement_edit || authoring->variable_edit || authoring->spatial_edit || authoring->pending || !authoring->outgoing.empty()
         || (authoring->phase != BrowserAuthoringPhase::ready && authoring->phase != BrowserAuthoringPhase::disabled
             && authoring->phase != BrowserAuthoringPhase::disconnected)) { return false; }
+    if (row.authored_dynamic_array) {
+        if (row.element_index < 0) { return false; }
+        authoring->array_edit = BrowserArrayEdit{{}, state.object_details_publication, 0, 0,
+            BrowserArrayElementEdit{{state.object_details.object, row.authored_schema, row.authored_member},
+                static_cast<uint32_t>(row.element_index), expected, desired}};
+        return true;
+    }
     authoring->integer_edit = BrowserIntegerEdit{{{{state.object_details.object, row.authored_schema, row.authored_member},
                                                      expected, desired, static_cast<uint32_t>(std::max(row.element_index, 0))}},
         state.object_details_publication, 0};
@@ -739,6 +797,18 @@ public:
                     (void)queue_received_string_edit(target, state_, workspace_, backend_);
                 } else if (event == Rml::EventId::Change && event.GetParameter<bool>("linebreak", false)) {
                     if (queue_received_string_edit(target, state_, workspace_, backend_)) {
+                        state_.suppress_blur_commit = true;
+                        target->Blur();
+                        state_.suppress_blur_commit = false;
+                    }
+                }
+                return;
+            }
+            if (target && target->IsClassSet("object_details_float")) {
+                if (event == Rml::EventId::Blur && !state_.suppress_blur_commit) {
+                    (void)queue_received_float_edit(target, state_, workspace_, backend_);
+                } else if (event == Rml::EventId::Change && event.GetParameter<bool>("linebreak", false)) {
+                    if (queue_received_float_edit(target, state_, workspace_, backend_)) {
                         state_.suppress_blur_commit = true;
                         target->Blur();
                         state_.suppress_blur_commit = false;

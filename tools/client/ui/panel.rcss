@@ -2388,7 +2388,8 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
 .property_tree_row .object_details_integer {
   pointer-events: auto;
 }
-.property_tree_row .object_details_plain_string {
+.property_tree_row .object_details_plain_string,
+.property_tree_row .object_details_float {
   pointer-events: auto;
 }
 .property_tree_row .action_line_edit_action {
@@ -2531,7 +2532,8 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
 .object_details_integer:focus {
   border-color: #a78d62;
 }
-.object_details_plain_string {
+.object_details_plain_string,
+.object_details_float {
   display: block;
   width: 100%;
   min-width: 0dp;
@@ -2548,7 +2550,8 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   box-sizing: border-box;
   cursor: text;
 }
-.object_details_plain_string:focus {
+.object_details_plain_string:focus,
+.object_details_float:focus {
   border-color: #a78d62;
 }
 .object_comments_panel {

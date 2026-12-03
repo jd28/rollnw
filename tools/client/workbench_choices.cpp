@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <tuple>
 
 namespace nw::toolset {
@@ -28,10 +29,17 @@ bool current_workbench_integer_edits(const BrowserIntegerEdit& edit,
     }
     return std::ranges::all_of(edit.rows, [&](const auto& assignment) {
         return std::ranges::any_of(details.rows, [&](const auto& row) {
-            return row.authored_schema == assignment.target.schema && row.authored_member == assignment.target.field
-                && static_cast<uint32_t>(std::max(row.element_index, 0)) == assignment.element
-                && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer
-                    || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state)
+            if (row.authored_schema != assignment.target.schema || row.authored_member != assignment.target.field
+                || static_cast<uint32_t>(std::max(row.element_index, 0)) != assignment.element) {
+                return false;
+            }
+            if (assignment.is_real) {
+                return row.editor == ObjectDetailsEditorKind::floating
+                    && std::bit_cast<uint32_t>(row.edit_real) == std::bit_cast<uint32_t>(assignment.expected_real);
+            }
+            return (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer
+                       || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state)
+                && !row.authored_dynamic_array
                 && row.edit_value == assignment.expected;
         });
     });

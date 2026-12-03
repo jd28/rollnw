@@ -18,6 +18,9 @@ bool locstring_source_language(int32_t key, std::optional<LanguageID>& language)
 bool current_plain_control(Rml::Element* control, const ObjectWorkbenchViewState& state);
 bool queue_received_string_edit(Rml::Element* control, const ObjectWorkbenchViewState& state,
     const WorkspaceState& workspace, ToolsetBackend& backend);
+bool current_float_control(Rml::Element* control, const ObjectWorkbenchViewState& state);
+bool queue_received_float_edit(Rml::Element* control, const ObjectWorkbenchViewState& state,
+    const WorkspaceState& workspace, ToolsetBackend& backend);
 bool current_comment_control(Rml::Element* control, const ObjectWorkbenchViewState& state);
 bool queue_received_comment_edit(Rml::Element* control, const ObjectWorkbenchViewState& state,
     const WorkspaceState& workspace, ToolsetBackend& backend);
