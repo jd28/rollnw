@@ -86,6 +86,10 @@ if(APPLE)
         list(APPEND server_deps_common_cmake_args
             "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
     endif()
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND server_deps_common_cmake_args
+            "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}")
+    endif()
 endif()
 if(UNIX)
     list(APPEND server_deps_common_cmake_args
@@ -164,6 +168,7 @@ if(NOT WIN32)
     set(ROLLNW_OPENSSL_SSL_LIBRARY "${ROLLNW_SERVER_DEPS_PREFIX}/lib/libssl.a")
     set(openssl_unix_flags -fPIC -fvisibility=hidden)
     set(openssl_target)
+    set(openssl_env "CC=${CMAKE_C_COMPILER}")
     if(APPLE)
         if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
             set(openssl_target "darwin64-arm64-cc")
@@ -173,9 +178,12 @@ if(NOT WIN32)
         if(CMAKE_OSX_DEPLOYMENT_TARGET)
             list(APPEND openssl_unix_flags "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
         endif()
+        if(CMAKE_OSX_SYSROOT)
+            list(APPEND openssl_env "SDKROOT=${CMAKE_OSX_SYSROOT}")
+        endif()
     endif()
     set(openssl_configure_cmd
-        ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+        ${CMAKE_COMMAND} -E env ${openssl_env}
         "${ROLLNW_PERL_EXECUTABLE}" "<SOURCE_DIR>/Configure"
         ${openssl_target}
         ${server_deps_openssl_common_flags}

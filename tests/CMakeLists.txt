@@ -387,32 +387,43 @@ endif()
 
 add_dependencies(rollnw_test copy-files2)
 
-if(APPLE)
-    set_target_properties(rollnw_test PROPERTIES
-        INSTALL_RPATH "@loader_path"
-        BUILD_RPATH "@loader_path"
-    )
-elseif(UNIX)
-    set_target_properties(rollnw_test PROPERTIES
-        INSTALL_RPATH "$ORIGIN"
-        BUILD_RPATH_USE_ORIGIN TRUE
-    )
-endif()
+function(rollnw_configure_test_runtime_libs target)
+    cmake_parse_arguments(RTRL "GNS;RENDER" "" "" ${ARGN})
+    if(APPLE)
+        set_target_properties(${target} PROPERTIES
+            INSTALL_RPATH "@loader_path"
+            BUILD_RPATH "@loader_path"
+        )
+    elseif(UNIX)
+        set_target_properties(${target} PROPERTIES
+            INSTALL_RPATH "$ORIGIN"
+            BUILD_RPATH_USE_ORIGIN TRUE
+        )
+    endif()
+    if(RTRL_GNS AND (WIN32 OR APPLE) AND TARGET rollnw-gns)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:rollnw-gns>
+                $<TARGET_FILE_DIR:${target}>
+        )
+    endif()
+    if(RTRL_RENDER AND APPLE AND ROLLNW_BUNDLED_SDL AND TARGET SDL3::SDL3-shared)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:SDL3::SDL3-shared>
+                $<TARGET_FILE_DIR:${target}>
+        )
+    endif()
+    if(RTRL_RENDER AND APPLE AND ROLLNW_SHADER_COMPILER_RUNTIME_LIBS)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${ROLLNW_SHADER_COMPILER_RUNTIME_LIBS}
+                $<TARGET_FILE_DIR:${target}>
+        )
+    endif()
+endfunction()
 
-if(APPLE AND ROLLNW_BUNDLED_SDL AND TARGET SDL3::SDL3-shared)
-    add_custom_command(TARGET rollnw_test POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_FILE:SDL3::SDL3-shared>
-            $<TARGET_FILE_DIR:rollnw_test>
-    )
-endif()
-if(APPLE AND ROLLNW_SHADER_COMPILER_RUNTIME_LIBS)
-    add_custom_command(TARGET rollnw_test POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${ROLLNW_SHADER_COMPILER_RUNTIME_LIBS}
-            $<TARGET_FILE_DIR:rollnw_test>
-    )
-endif()
+rollnw_configure_test_runtime_libs(rollnw_test GNS RENDER)
 
 
 if(TARGET nw-render-nwn)
@@ -492,11 +503,6 @@ target_link_libraries(rollnw_test PRIVATE
 if(ROLLNW_BUILD_SERVER)
     target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
-    if(WIN32)
-        add_custom_command(TARGET rollnw_test POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw_test>)
-    endif()
 endif()
 
 if(TARGET RmlUi::RmlUi)
@@ -676,6 +682,7 @@ if(ROLLNW_BUILD_SERVER)
         target_link_libraries(rollnw_browser_probe PRIVATE rollnw_client_nwn)
         target_compile_definitions(rollnw_browser_probe PRIVATE ROLLNW_BROWSER_PROBE_AREA_ASSETS=1)
     endif()
+    rollnw_configure_test_runtime_libs(rollnw_browser_probe GNS)
     set_project_warnings(rollnw_browser_probe OWN_SOURCES)
 endif()
 
@@ -687,6 +694,7 @@ if(TARGET rollnw_client_nwn)
     target_sources(rollnw_browser_test PRIVATE server_nwn_object_assets.cpp server_nwn_body_assets.cpp server_nwn_item_assets.cpp server_nwn_model_assets.cpp server_nwn_tile_assets.cpp server_nwn_creature_assets.cpp server_nwn_area_assets.cpp)
     target_link_libraries(rollnw_browser_test PRIVATE rollnw_client_nwn)
 endif()
+rollnw_configure_test_runtime_libs(rollnw_browser_test GNS)
 add_test(NAME server_browser_contracts COMMAND rollnw_browser_test)
 set_tests_properties(server_browser_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -697,6 +705,7 @@ if(TARGET rollnw_client_scene)
     target_include_directories(rollnw_browser_scene_test PRIVATE ../tools/ui)
     target_compile_definitions(rollnw_browser_scene_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(rollnw_browser_scene_test PRIVATE rollnw_client_scene GTest::gtest)
+    rollnw_configure_test_runtime_libs(rollnw_browser_scene_test GNS RENDER)
     set_project_warnings(rollnw_browser_scene_test OWN_SOURCES)
     foreach(viewport_test IN ITEMS rollnw_browser_scene_test rollnw_test)
         add_custom_command(TARGET ${viewport_test} POST_BUILD
@@ -772,11 +781,9 @@ if(ROLLNW_BUILD_SERVER)
     if(TARGET rollnw_client_scene)
         target_link_libraries(rollnw_workspace_transport_test PRIVATE rollnw_client_scene)
         target_compile_definitions(rollnw_workspace_transport_test PRIVATE ROLLNW_TEST_CLIENT_SCENES=1)
-    endif()
-    if(WIN32)
-        add_custom_command(TARGET rollnw_workspace_transport_test POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw_workspace_transport_test>)
+        rollnw_configure_test_runtime_libs(rollnw_workspace_transport_test GNS RENDER)
+    else()
+        rollnw_configure_test_runtime_libs(rollnw_workspace_transport_test GNS)
     endif()
     set_project_warnings(rollnw_workspace_transport_test OWN_SOURCES)
     set(ROLLNW_WORKSPACE_TRANSPORT_STARTUP_FILTER

@@ -210,7 +210,7 @@ add_executable(rollnw-client
 if(TARGET rollnw-server)
     add_dependencies(rollnw-client rollnw-server)
 endif()
-if(WIN32 AND TARGET rollnw-gns)
+if((WIN32 OR APPLE) AND TARGET rollnw-gns)
     add_custom_command(TARGET rollnw-client POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw-client>)
