@@ -5,6 +5,10 @@ Status: **Phase 1 complete on macOS Apple Silicon** (native Metal 3 backend in
 `mudl` with `imgui_impl_metal.mm`, and `rollnw-client` with native RmlUi MSL
 shaders — verified under `MTL_DEBUG_LAYER=1` via `RenderGfx*`, `Render*:ClientGfx*`,
 `mudl`, and live module rendering in `rollnw-client` on Apple M5).
+**Phase 2 (macOS client/server/CI/packaging/signing parity) implemented on
+`macos-parity` (verified locally on Linux GCC/Clang; pending `macos-15` CI and
+Apple Silicon hardware verification, plus Apple Developer Program activation
+for notarization in [macos-signing-and-notarization.md](macos-signing-and-notarization.md)).**
 **Amended 2026-11-25: Phase 0 (MoltenVK bring-up) has been skipped and removed.**
 Because the Slang shader toolchain migration has already landed on `main`
 (providing pinned `macos-aarch64` prebuilts and native MSL output), the port
@@ -236,24 +240,19 @@ unless a specific regression demands it, consistent with how
 
 Builds directly on Phase 1's native Metal backend.
 
-- Code signing / notarization for `rollnw-client` and `rollnw-server`
-  (`codesign`, `notarytool`), since both are distributed outside the Mac App
-  Store at this stage — Gatekeeper will block an unsigned/unnotarized binary
-  by default on a fresh machine.
-- `GameNetworkingSockets` on macOS: confirm the OpenSSL crypto backend
-  builds against macOS's OpenSSL (not the deprecated system
-  LibreSSL/Secure Transport shim) — likely needs the same vendored/brew
-  OpenSSL path the project already requires for the Linux server build,
-  pinned the same way.
-- Add a macOS CI leg (GitHub Actions ships Apple Silicon runners) running
-  the same `render_gfx_*` suite, so the Metal backend has a continuously
-  verified oracle instead of depending on manual runs on one laptop. This is
-  the point where "runs on my Mac" becomes a durable guarantee rather than a
-  one-time fact.
-- Packaging: reuse whatever `scripts/ci/validate_tool_packages.cmake` /
-  `prepare_release.cmake` already do for Linux/Windows, extended for a macOS
-  artifact (`.app` bundle or plain binary + `bin/shaders`/`bin/stdlib`
-  alongside, matching the existing install layout).
+Implemented (verified locally on Linux GCC/Clang; pending `macos-15` CI and Apple Silicon hardware verification):
+
+- `ROLLNW_BUILD_SERVER=ON` enabled on macOS (automatically when `ROLLNW_BUILD_RENDERER=ON` in `CMakeLists.txt`, and explicitly in the `macos-15` CI test matrix job).
+- Self-contained static `ServerDeps` (`cmake/ServerDeps.cmake`: static Abseil, Protobuf, and OpenSSL 3.5.9 targeting `darwin64-arm64-cc` with deployment target / `SDKROOT` forwarding) and `GameNetworkingSockets` (`cmake/GameNetworkingSockets.cmake`: `@rpath` `install_name`, `OSX` interface macro, and Mach-O `-exported_symbols_list` restricting exports to `_GameNetworkingSockets*`/`_Steam*` so static OpenSSL/Protobuf/Abseil symbols stay private and no Homebrew dylibs leak). First-party crypto remains OpenSSL-free (`lib/nw/server/crypto_primitives.cpp` uses `arc4random_buf` on Darwin).
+- `@loader_path` `BUILD_RPATH`/`INSTALL_RPATH` and post-build `libGameNetworkingSockets.dylib` staging for `rollnw-server`, `rollnw-client`, and server/browser test executables.
+- Darwin portability fixes: 1-arg `pthread_setname_np` in `lib/nw/util/BatchWorkerPool.cpp`, `_NSGetExecutablePath` in `tools/ui/rml_smalls_bridge.cpp`, canonical project path resolution in `lib/nw/server/workspace_lifecycle.cpp`, `AppleClang` support in `rollnw_silence_target_warnings`, and `HOME`-isolated `ClientPanelProcesses` test execution on macOS.
+- Packaging and signing wiring in `.github/workflows/ci.yml`: `rollnw-server` built, validated via `scripts/ci/validate_tool_packages.cmake`, checked with `otool -L` against `/opt/homebrew` and `/usr/local` dylib leakage, signed in `macos-tools-sign` (alongside `libGameNetworkingSockets.dylib` and the other 5 tools), and marked executable in `release-packages`.
+
+Remaining external / hardware verification gates for Phase 2:
+
+- Green `macos-15` CI runs covering `build` (`ci-macos -DROLLNW_BUILD_SERVER=ON`), `macos-renderer-tools`, and `macos-tools-package` (including `otool -L` and `validate_tool_packages.cmake` for `rollnw-server`).
+- Live Apple Silicon verification of `rollnw-client` local-server launch (`local_server.cpp` -> `rollnw-server`) and Metal headless test suite.
+- Apple Developer Program activation and dry-run of `macos-tools-sign` notarization (tracked in [macos-signing-and-notarization.md](macos-signing-and-notarization.md)).
 
 ### Phase 3 — iPadOS client, full toolset, touch-adapted
 

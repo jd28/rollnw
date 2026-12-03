@@ -11,8 +11,9 @@ confirmation email).
   `workflow_dispatch` input `sign_macos: true`.
 - `macos-tools-sign` imports a Developer ID Application `.p12` into an ephemeral
   keychain on `macos-15`, signs all bundled `*.dylib` files (`libSDL3.0.dylib`,
-  `libslang*.dylib`) and all five executables (`rollnw-client`, `mudl`,
-  `smalls`, `smalls-lsp`, `smalls-datagen`) with `--options runtime --timestamp`,
+  `libslang*.dylib`, `libGameNetworkingSockets.dylib`) and all six executables
+  (`rollnw-client`, `rollnw-server`, `mudl`, `smalls`, `smalls-lsp`,
+  `smalls-datagen`) with `--options runtime --timestamp`,
   verifies signatures and timestamps, re-runs
   `scripts/ci/validate_tool_packages.cmake` under Hardened Runtime, and
   notarizes via `xcrun notarytool submit --wait`.
@@ -40,14 +41,14 @@ confirmation email).
    - `APPLE_NOTARY_ISSUER_ID`
 5. Run a dry-run on `main` via **Actions → CI → Run workflow → `sign_macos: true`**
    and verify:
-   - all bundled dylibs and all 5 executables pass `codesign --verify --strict`
+   - all bundled dylibs and all 6 executables pass `codesign --verify --strict`
    - `validate_tool_packages.cmake` passes under Hardened Runtime (confirming
-     `libSDL3.0.dylib` and `libslang*.dylib` load cleanly without relaxed
-     entitlements)
+     `libSDL3.0.dylib`, `libslang*.dylib`, and `libGameNetworkingSockets.dylib`
+     load cleanly without relaxed entitlements)
    - `xcrun notarytool submit --wait` returns `Accepted`
 6. Download the `macos-tools-package-signed` artifact on macOS (or apply
-   `com.apple.quarantine` manually) and verify `rollnw-client` and `mudl` launch
-   without Gatekeeper blocking.
+   `com.apple.quarantine` manually) and verify `rollnw-client`, `rollnw-server`,
+   and `mudl` launch without Gatekeeper blocking.
 7. Set repository variable `MACOS_SIGNING_ENABLED=true`.
 
 ## Optional follow-up

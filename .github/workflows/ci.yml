@@ -174,7 +174,7 @@ jobs:
       - name: macOS - configure
         if: matrix.os == 'macos-15'
         run: |
-          cmake --preset ci-macos
+          cmake --preset ci-macos -DROLLNW_BUILD_SERVER=ON
 
       - name: linux - configure
         if: matrix.os == 'ubuntu-24.04'
@@ -512,7 +512,7 @@ jobs:
 
       - name: windows - build renderer tools
         run: |
-          cmake --build --preset ci-windows-renderer --target mudl rollnw-client
+          cmake --build --preset ci-windows-renderer --target mudl rollnw-client rollnw-server
 
       - name: ccache stats
         if: always()
@@ -607,7 +607,7 @@ jobs:
 
       - name: macOS - build renderer tools
         run: |
-          cmake --build --preset ci-macos-renderer --target mudl rollnw-client
+          cmake --build --preset ci-macos-renderer --target mudl rollnw-client rollnw-server
 
       - name: ccache stats
         if: always()
@@ -709,7 +709,7 @@ jobs:
 
       - name: linux - build tools package
         run: |
-          cmake --build --preset ci-linux-tools-package --target mudl rollnw-client smalls smalls-lsp smalls-datagen
+          cmake --build --preset ci-linux-tools-package --target mudl rollnw-client rollnw-server smalls smalls-lsp smalls-datagen
 
       - name: linux - package install tree
         env:
@@ -733,7 +733,7 @@ jobs:
           mkdir -p "$ARTIFACT_DIR"
           tar -xzf "$ARCHIVE_PATH" -C "$ARTIFACT_DIR"
           cmake "-DPACKAGE_ROOT=$ARTIFACT_DIR/$PACKAGE_ROOT" \
-            '-DTOOLS=rollnw-client;mudl;smalls;smalls-lsp;smalls-datagen' \
+            '-DTOOLS=rollnw-client;rollnw-server;mudl;smalls;smalls-lsp;smalls-datagen' \
             -P scripts/ci/validate_tool_packages.cmake
           python3 - "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/libSDL3.so.0" <<'PY'
           import ctypes
@@ -860,7 +860,7 @@ jobs:
 
       - name: windows - build tools package
         run: |
-          cmake --build --preset ci-windows-tools-package --target mudl rollnw-client smalls smalls-lsp smalls-datagen
+          cmake --build --preset ci-windows-tools-package --target mudl rollnw-client rollnw-server smalls smalls-lsp smalls-datagen
 
       - name: windows - package install tree
         env:
@@ -885,7 +885,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
           Expand-Archive -Path $archivePath -DestinationPath $artifactDir -Force
           cmake "-DPACKAGE_ROOT=$artifactDir/$packageRoot" `
-            '-DTOOLS=rollnw-client;mudl;smalls;smalls-lsp;smalls-datagen' `
+            '-DTOOLS=rollnw-client;rollnw-server;mudl;smalls;smalls-lsp;smalls-datagen' `
             -P scripts/ci/validate_tool_packages.cmake
           if ($LASTEXITCODE -ne 0) { throw "Packaged tool identity validation failed." }
           Set-Content -Path (Join-Path $artifactDir "package-root.txt") -Value $packageRoot -NoNewline
@@ -998,7 +998,7 @@ jobs:
 
       - name: macOS - build tools package
         run: |
-          cmake --build --preset ci-macos-tools-package --target mudl rollnw-client smalls smalls-lsp smalls-datagen
+          cmake --build --preset ci-macos-tools-package --target mudl rollnw-client rollnw-server smalls smalls-lsp smalls-datagen
 
       - name: macOS - package install tree
         env:
@@ -1022,8 +1022,23 @@ jobs:
           mkdir -p "$ARTIFACT_DIR"
           tar -xzf "$ARCHIVE_PATH" -C "$ARTIFACT_DIR"
           cmake "-DPACKAGE_ROOT=$ARTIFACT_DIR/$PACKAGE_ROOT" \
-            '-DTOOLS=rollnw-client;mudl;smalls;smalls-lsp;smalls-datagen' \
+            '-DTOOLS=rollnw-client;rollnw-server;mudl;smalls;smalls-lsp;smalls-datagen' \
             -P scripts/ci/validate_tool_packages.cmake
+          test -f "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/libGameNetworkingSockets.dylib"
+          for binary in \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/rollnw-client" \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/rollnw-server" \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/mudl" \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/smalls" \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/smalls-lsp" \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/smalls-datagen" \
+            "$ARTIFACT_DIR/$PACKAGE_ROOT/bin/"*.dylib; do
+            deps="$(otool -L "$binary")"
+            if grep -E '/opt/homebrew|/usr/local' <<< "$deps"; then
+              echo "Packaged macOS binary leaks non-system dylib dependency: $binary" >&2
+              exit 1
+            fi
+          done
           printf '%s\n' "$PACKAGE_ROOT" > "$ARTIFACT_DIR/package-root.txt"
           echo "PACKAGE_ARTIFACT=$ARTIFACT_DIR" >> $GITHUB_ENV
 
@@ -1193,7 +1208,7 @@ jobs:
               "$dylib"
           done < <(find "$BIN_DIR" -type f -name '*.dylib' -print0)
 
-          tools=(rollnw-client mudl smalls smalls-lsp smalls-datagen)
+          tools=(rollnw-client rollnw-server mudl smalls smalls-lsp smalls-datagen)
           for tool in "${tools[@]}"; do
             bin="$BIN_DIR/$tool"
             chmod +x "$bin"
@@ -1219,7 +1234,7 @@ jobs:
           # Re-run package identity checks after signing to prove Hardened
           # Runtime loads all bundled dylibs cleanly.
           cmake "-DPACKAGE_ROOT=$PACKAGE_DIR" \
-            '-DTOOLS=rollnw-client;mudl;smalls;smalls-lsp;smalls-datagen' \
+            '-DTOOLS=rollnw-client;rollnw-server;mudl;smalls;smalls-lsp;smalls-datagen' \
             -P scripts/ci/validate_tool_packages.cmake
 
           # Notarize the signed archive with Apple's notary service.
@@ -1300,7 +1315,7 @@ jobs:
           test -d "tmp/release/windows/$WINDOWS_PACKAGE"
           test -d "tmp/release/macos/$MACOS_PACKAGE"
 
-          chmod +x "tmp/release/macos/$MACOS_PACKAGE/bin/"{rollnw-client,mudl,smalls,smalls-lsp,smalls-datagen}
+          chmod +x "tmp/release/macos/$MACOS_PACKAGE/bin/"{rollnw-client,rollnw-server,mudl,smalls,smalls-lsp,smalls-datagen}
 
           tar -C tmp/release/linux -czf "tmp/release/assets/${LINUX_PACKAGE}.tar.gz" "$LINUX_PACKAGE"
           (cd tmp/release/windows && zip -qr "${{ github.workspace }}/tmp/release/assets/${WINDOWS_PACKAGE}.zip" "$WINDOWS_PACKAGE")
