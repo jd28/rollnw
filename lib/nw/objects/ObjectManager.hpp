@@ -75,6 +75,9 @@ struct ObjectArray {
     /// Gets an object if valid
     ObjectBase* get(ObjectHandle hndl) const;
 
+    /// Resolves a live handle from a raw ObjectID when its slot holds `expected_type`.
+    ObjectHandle find_handle(ObjectID id, ObjectType expected_type) const noexcept;
+
     /// Determines of object handle is valid
     bool valid(ObjectHandle obj) const;
 
@@ -125,6 +128,9 @@ struct ObjectManager : public kernel::Service {
 
     /// Gets an object
     ObjectBase* get_object_base(ObjectHandle obj) const;
+
+    /// Resolves a live handle from a raw ObjectID when its slot holds `expected_type`.
+    ObjectHandle find_handle(ObjectID id, ObjectType expected_type) const noexcept;
 
     /// Gets object by tag
     ObjectBase* get_by_tag(StringView tag, int nth = 0) const;

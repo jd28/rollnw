@@ -217,6 +217,17 @@ ObjectBase* ObjectArray::get(ObjectHandle hndl) const
     return nullptr;
 }
 
+ObjectHandle ObjectArray::find_handle(ObjectID id, ObjectType expected_type) const noexcept
+{
+    if (id == object_invalid) { return ObjectHandle{}; }
+    const uint32_t idx = static_cast<uint32_t>(id);
+    const auto& internal = expected_type == ObjectType::player ? player_array_ : object_array_;
+    if (idx >= internal.array.size()) { return ObjectHandle{}; }
+    const ObjectBase* obj = internal.array[idx].obj;
+    if (!obj || obj->handle().type != expected_type) { return ObjectHandle{}; }
+    return obj->handle();
+}
+
 bool ObjectArray::valid(ObjectHandle handle) const
 {
     return !!get(handle);
@@ -282,6 +293,11 @@ void ObjectManager::destroy(ObjectHandle obj)
 ObjectBase* ObjectManager::get_object_base(ObjectHandle obj) const
 {
     return objects_array_.get(obj);
+}
+
+ObjectHandle ObjectManager::find_handle(ObjectID id, ObjectType expected_type) const noexcept
+{
+    return objects_array_.find_handle(id, expected_type);
 }
 
 ObjectBase* ObjectManager::get_by_tag(StringView tag, int nth) const

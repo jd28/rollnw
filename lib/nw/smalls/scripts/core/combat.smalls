@@ -20,6 +20,14 @@ import core.effects as effects;
 [[native]] fn stop_auto_attack(attacker: Creature): bool;
 // The initiative the attacker rolled on entering combat; 0 when out of combat.
 [[native]] fn combat_initiative(attacker: Creature): int;
+// Per-combat acted-yet state. True when the creature has an active combat row.
+[[native]] fn combat_in_combat(actor: Creature): bool;
+// True once the creature has resolved an attack or marked acted in this combat.
+[[native]] fn combat_has_acted(actor: Creature): bool;
+// Marks an active combatant as having acted (e.g. after resolving an ability).
+[[native]] fn mark_combat_acted(actor: Creature): bool;
+// Current combat round index derived from EventSystem::current_tick() / round_ticks.
+[[native]] fn current_combat_round(round_ticks: int): int;
 
 [[native]] fn creature_effect_version(obj: Creature): int;
 [[native]] fn creature_equip_version(obj: Creature): int;

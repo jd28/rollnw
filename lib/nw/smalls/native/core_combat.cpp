@@ -1,6 +1,7 @@
 #include "../runtime.hpp"
 
 #include "../../functions.hpp"
+#include "../../kernel/EventSystem.hpp"
 #include "../../objects/Creature.hpp"
 #include "../../objects/ObjectManager.hpp"
 #include "../../rules/Dice.hpp"
@@ -401,6 +402,39 @@ int32_t combat_initiative(nw::ObjectHandle attacker)
     return cre ? nw::combat::current_initiative(cre) : 0;
 }
 
+bool combat_in_combat(nw::ObjectHandle actor)
+{
+    auto* cre = as_creature(actor);
+    return cre && nw::combat::in_combat(cre);
+}
+
+bool combat_has_acted(nw::ObjectHandle actor)
+{
+    auto* cre = as_creature(actor);
+    return cre && nw::combat::has_acted_in_combat(cre);
+}
+
+bool mark_combat_acted(nw::ObjectHandle actor)
+{
+    auto* cre = as_creature(actor);
+    return cre && nw::combat::mark_acted_in_combat(cre);
+}
+
+int32_t current_combat_round(int32_t round_ticks)
+{
+    if (round_ticks <= 0) {
+        return 0;
+    }
+    const auto* ev = nw::kernel::services().get<nw::kernel::EventSystem>();
+    if (!ev) {
+        return 0;
+    }
+    const uint64_t round = ev->current_tick() / static_cast<uint64_t>(round_ticks);
+    return round <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max())
+        ? static_cast<int32_t>(round)
+        : std::numeric_limits<int32_t>::max();
+}
+
 } // namespace
 
 void register_core_combat(Runtime& rt)
@@ -430,6 +464,10 @@ void register_core_combat(Runtime& rt)
         .function("start_auto_attack", +[](nw::ObjectHandle attacker, nw::ObjectHandle target, int32_t initial_delay_ticks, int32_t pacing_ticks) -> bool { return start_auto_attack(attacker, target, initial_delay_ticks, pacing_ticks); })
         .function("stop_auto_attack", +[](nw::ObjectHandle attacker) -> bool { return stop_auto_attack(attacker); })
         .function("combat_initiative", +[](nw::ObjectHandle attacker) -> int32_t { return combat_initiative(attacker); })
+        .function("combat_in_combat", +[](nw::ObjectHandle actor) -> bool { return combat_in_combat(actor); })
+        .function("combat_has_acted", +[](nw::ObjectHandle actor) -> bool { return combat_has_acted(actor); })
+        .function("mark_combat_acted", +[](nw::ObjectHandle actor) -> bool { return mark_combat_acted(actor); })
+        .function("current_combat_round", +[](int32_t round_ticks) -> int32_t { return current_combat_round(round_ticks); })
         .function("creature_equip_version", +[](nw::ObjectHandle obj) -> int32_t { return creature_equip_version(obj); })
         .finalize();
 }

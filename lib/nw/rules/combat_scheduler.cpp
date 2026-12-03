@@ -137,6 +137,7 @@ struct CombatPolicyCache {
     const smalls::CompiledFunction* resolve_attack_cooldown_ticks = nullptr;
     const smalls::CompiledFunction* commit_attack_damage = nullptr;
     const smalls::CompiledFunction* resolve_initiative = nullptr;
+    const smalls::CompiledFunction* resolve_cleave_target = nullptr;
     AttackDataOffsetCache offsets;
 };
 
@@ -278,6 +279,38 @@ void record_attack_event(CombatSchedulerState& scheduler, ObjectHandle attacker,
     });
 }
 
+constexpr uint32_t max_cleave_chain_per_tick = 16;
+thread_local uint64_t cleave_chain_tick = UINT64_MAX;
+thread_local uint32_t cleave_chain_count = 0;
+
+void maybe_schedule_cleave(Creature* attacker, ObjectBase* target, const AttackData& data)
+{
+    if (!attacker || !target || !data.is_killing_blow) {
+        return;
+    }
+    const uint64_t now_tick = kernel::events().current_tick();
+    if (cleave_chain_tick != now_tick) {
+        cleave_chain_tick = now_tick;
+        cleave_chain_count = 0;
+    }
+    if (cleave_chain_count >= max_cleave_chain_per_tick) {
+        return;
+    }
+    const ObjectHandle next_handle = combat::resolve_cleave_target(attacker, target);
+    if (next_handle == ObjectHandle{} || next_handle == attacker->handle() || next_handle == target->handle()) {
+        return;
+    }
+    auto* next_target = kernel::objects().get_object_base(next_handle);
+    if (!next_target) {
+        return;
+    }
+    if (auto* cre = next_target->as_creature(); cre && creature_is_dead(*cre)) {
+        return;
+    }
+    ++cleave_chain_count;
+    combat::schedule_attack(attacker, next_target, 0);
+}
+
 void scheduled_attack_event_callback(const kernel::EventHandle& ev)
 {
     const ObjectHandle target_handle = ObjectHandle::from_ull(ev.user_value);
@@ -287,11 +320,22 @@ void scheduled_attack_event_callback(const kernel::EventHandle& ev)
         return;
     }
 
+    auto& scheduler = current_scheduler_state();
+    if (auto* row = scheduler.find(ev.object); row && row->active) {
+        row->has_acted = true;
+    }
+
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
         const int applied = combat::commit_attack_damage(&data);
         combat::commit_attack_effects(&data);
-        record_attack_event(current_scheduler_state(), ev.object, target_handle, data, applied);
+        if (!data.is_killing_blow) {
+            if (auto* cre = target->as_creature(); cre && creature_is_dead(*cre)) {
+                data.is_killing_blow = true;
+            }
+        }
+        record_attack_event(scheduler, ev.object, target_handle, data, applied);
+        maybe_schedule_cleave(attacker, target, data);
     }
 }
 
@@ -320,11 +364,18 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
     }
 
     const uint32_t pacing_ticks = state->pacing_ticks;
+    state->has_acted = true;
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
         const int applied = combat::commit_attack_damage(&data);
         combat::commit_attack_effects(&data);
+        if (!data.is_killing_blow) {
+            if (auto* cre = target->as_creature(); cre && creature_is_dead(*cre)) {
+                data.is_killing_blow = true;
+            }
+        }
         record_attack_event(scheduler, attacker_handle, target_handle, data, applied);
+        maybe_schedule_cleave(attacker, target, data);
     }
 
     // Re-resolve after script callbacks: target death, stop_auto_attack, or
@@ -497,6 +548,19 @@ bool initialize_policy(smalls::Runtime& runtime)
         candidate.resolve_initiative = nullptr;
     }
 
+    // Optional Cleave / Great Cleave follow-up target hook.
+    const std::array cleave_parameters{creature_type, runtime.object_type()};
+    candidate.resolve_cleave_target = candidate.bytecode_module->get_function("resolve_cleave_target");
+    if (candidate.resolve_cleave_target
+        && !(function_has_parameters(runtime, candidate.resolve_cleave_target,
+                 cleave_parameters)
+            && candidate.resolve_cleave_target->return_type == runtime.object_type())) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.resolve_cleave_target' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.resolve_cleave_target = nullptr;
+    }
+
     if (!resolve_attack_data_offsets(runtime,
             candidate.resolve_attack->return_type, candidate.offsets)) {
         LOG_F(ERROR,
@@ -632,6 +696,96 @@ int current_initiative(const Creature* attacker)
     return current_initiative(current_scheduler_state(), attacker->handle());
 }
 
+bool query_combatants_acted(const CombatSchedulerState& state,
+    std::span<const ObjectHandle> actors,
+    std::span<uint8_t> out_in_combat,
+    std::span<uint8_t> out_has_acted) noexcept
+{
+    if (actors.size() != out_in_combat.size() || actors.size() != out_has_acted.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < actors.size(); ++i) {
+        const auto* row = state.find(actors[i]);
+        const bool active = row && row->active;
+        out_in_combat[i] = active ? 1u : 0u;
+        out_has_acted[i] = (active && row->has_acted) ? 1u : 0u;
+    }
+    return true;
+}
+
+bool mark_combatants_acted(CombatSchedulerState& state,
+    std::span<const ObjectHandle> actors,
+    std::span<bool> results) noexcept
+{
+    if (actors.size() != results.size()) {
+        return false;
+    }
+    state.sync_service_generation(kernel::services().generation());
+    for (size_t i = 0; i < actors.size(); ++i) {
+        auto* row = state.find(actors[i]);
+        if (row && row->active) {
+            row->has_acted = true;
+            results[i] = true;
+        } else {
+            results[i] = false;
+        }
+    }
+    return true;
+}
+
+bool in_combat(const Creature* actor)
+{
+    if (!actor) { return false; }
+    const ObjectHandle handle = actor->handle();
+    uint8_t active = 0;
+    uint8_t acted = 0;
+    return query_combatants_acted(current_scheduler_state(),
+               std::span{&handle, 1}, std::span{&active, 1}, std::span{&acted, 1})
+        && active != 0;
+}
+
+bool has_acted_in_combat(const Creature* actor)
+{
+    if (!actor) { return false; }
+    const ObjectHandle handle = actor->handle();
+    uint8_t active = 0;
+    uint8_t acted = 0;
+    return query_combatants_acted(current_scheduler_state(),
+               std::span{&handle, 1}, std::span{&active, 1}, std::span{&acted, 1})
+        && acted != 0;
+}
+
+bool mark_acted_in_combat(const Creature* actor)
+{
+    if (!actor) { return false; }
+    const ObjectHandle handle = actor->handle();
+    bool marked = false;
+    return mark_combatants_acted(current_scheduler_state(),
+               std::span{&handle, 1}, std::span{&marked, 1})
+        && marked;
+}
+
+ObjectHandle resolve_cleave_target(Creature* attacker, ObjectBase* slain_target)
+{
+    if (!attacker || !slain_target || !combat_policy_is_current() || !combat_policy.resolve_cleave_target) {
+        return ObjectHandle{};
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.push_back(make_object_arg(runtime, attacker->handle()));
+    args.push_back(make_object_arg(runtime, slain_target->handle()));
+
+    const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+        combat_policy.resolve_cleave_target, args);
+    if (!result.ok()) {
+        LOG_F(WARNING, "[combat] {}.resolve_cleave_target failed: {}",
+            combat_policy.module, result.error_message);
+        return ObjectHandle{};
+    }
+    return result.value.data.oval;
+}
+
 bool schedule_attack(Creature* attacker, ObjectBase* target, uint64_t delay_ticks)
 {
     if (!attacker || !target) {
@@ -679,6 +833,9 @@ bool start_auto_attacks(CombatSchedulerState& state,
         row->pacing_ticks = req.pacing_ticks;
         row->active = true;
         row->initiative = initiative;
+        if (entering_combat) {
+            row->has_acted = false;
+        }
         row->generation = ++state.next_generation;
 
         kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback,

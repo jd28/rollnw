@@ -31,6 +31,10 @@ struct AutoAttackRow {
     // Rolled once, on the transition into combat, and cleared on the way out.
     int32_t initiative = 0;
     bool active = false;
+    // Per-combat acted-yet state: starts false on entry into combat, flips true
+    // on the actor's first resolved attack or explicit mark_combatants_acted().
+    // Cleared when the combatant leaves combat.
+    bool has_acted = false;
 };
 
 /// Flat record of one resolved & committed attack swing during a simulation tick.
@@ -102,6 +106,32 @@ int resolve_initiative(const Creature* attacker);
 /// attacking (retargeting) keeps the existing roll.
 int current_initiative(const Creature* attacker);
 int current_initiative(const CombatSchedulerState& state, ObjectHandle attacker) noexcept;
+
+/// Batch query of active-combat membership and acted-yet state.
+/// Contract: actors, out_in_combat, and out_has_acted must have equal length;
+/// mismatched spans return false without mutating outputs. Actors not in combat
+/// produce out_in_combat[i]=0, out_has_acted[i]=0.
+bool query_combatants_acted(const CombatSchedulerState& state,
+    std::span<const ObjectHandle> actors,
+    std::span<uint8_t> out_in_combat,
+    std::span<uint8_t> out_has_acted) noexcept;
+
+/// Batch transition of active combatants to has_acted=true (e.g., on first
+/// swing or ability cast). Mismatched spans return false without mutating state.
+/// Inactive/unknown actors produce results[i]=false.
+bool mark_combatants_acted(CombatSchedulerState& state,
+    std::span<const ObjectHandle> actors,
+    std::span<bool> results) noexcept;
+
+/// Singular thin wrappers over query_combatants_acted / mark_combatants_acted (count = 1).
+bool in_combat(const Creature* actor);
+bool has_acted_in_combat(const Creature* actor);
+bool mark_acted_in_combat(const Creature* actor);
+
+/// Resolves an optional Cleave / Great Cleave follow-up target via the policy's
+/// `resolve_cleave_target` hook after a killing blow. Returns invalid handle if
+/// the policy has no hook or grants no follow-up target.
+ObjectHandle resolve_cleave_target(Creature* attacker, ObjectBase* slain_target);
 
 /// Batch auto-attack start/stop against an explicit CombatSchedulerState.
 /// Mismatched input/result sizes return false without mutating state.
