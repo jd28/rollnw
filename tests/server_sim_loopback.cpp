@@ -972,6 +972,129 @@ TEST_F(SimLoopback, LaneBCongestionResyncRecoversAndConvergesAfterDrain)
     EXPECT_TRUE(converged_pose);
 }
 
+TEST_F(SimLoopback, EventBurstOver64AndOverflowResyncRecoverOverGNS)
+{
+    start_host();
+    auto* live_area = nw::kernel::objects().make<nw::Area>();
+    auto* hero = nw::kernel::objects().make<nw::Creature>();
+    auto* inv_item = nw::kernel::objects().make<nw::Item>();
+    auto* eq_item = nw::kernel::objects().make<nw::Item>();
+    auto* ground_item = nw::kernel::objects().make<nw::Item>();
+    ASSERT_TRUE(live_area && hero && inv_item && eq_item && ground_item);
+
+    auto& comps = nw::kernel::objects().components();
+    ASSERT_TRUE(comps.set_area(hero->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_area(ground_item->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_position(ground_item->handle(), {3.0f, 3.0f, 0.0f}));
+    ASSERT_TRUE(comps.set_item_layout(inv_item->handle(), 1, 1));
+    ASSERT_TRUE(comps.set_item_layout(eq_item->handle(), 1, 1));
+    hero->inventory() = nw::Inventory{6, 10, 6, hero};
+    ASSERT_TRUE(hero->inventory().add_item(inv_item));
+    hero->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)] = eq_item->handle();
+    live_area->items.push_back(ground_item);
+
+    const SimAreaRegistration area_reg{.area_handle = live_area->handle()};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(sim_rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    const SimActorSpawn spawn{.area = area_id, .actor = hero->handle(), .position = {2.0f, 2.0f, 0.0f}};
+    uint32_t idx{};
+    Status sp_status{};
+    ASSERT_TRUE(spawn_sim_actors(sim_rt.world, {&spawn, 1}, {&idx, 1}, {&sp_status, 1}));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = hero->handle()};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(sim_rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    connect_peer(0);
+
+    // 1. Burst 64 peer rejections + 1 item_transferred area event in one tick over GNS:
+    // multi-chunk publish_sim_views MUST deliver all 65 events across 2 RNSE chunks without resync.
+    for (int i = 0; i < 64; ++i) {
+        sim_rt.peer_events[0].push_back(SimEventRow{
+            .source = hero->handle(),
+            .value0 = i,
+            .kind = SimEventKind::command_rejected,
+        });
+    }
+    sim_rt.area_events[area_id.slot].push_back(SimEventRow{
+        .source = hero->handle(),
+        .target = inv_item->handle(),
+        .kind = SimEventKind::item_transferred,
+        .status = static_cast<uint8_t>(Status::ok),
+    });
+
+    sim_rt.world.clock.current_tick = 1;
+    SimPublishStats pub{};
+    ASSERT_TRUE(publish_sim_views(transport, sim_rt, pub));
+    EXPECT_EQ(pub.lane_b_batches_sent, 2u);
+    EXPECT_EQ(pub.lane_b_resync_marked, 0u);
+    EXPECT_FALSE(sim_rt.sessions[0].resync_required);
+
+    ReceivedPackets burst_rx{};
+    const auto burst_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    bool saw_burst_transfer = false;
+    while (!saw_burst_transfer && std::chrono::steady_clock::now() < burst_deadline) {
+        pump();
+        drain_client_packets(0, burst_rx);
+        for (const auto& b : burst_rx.events) {
+            for (const auto& ev : b.events) {
+                if (ev.kind == SimEventKind::item_transferred && ev.target == inv_item->handle()) {
+                    saw_burst_transfer = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(saw_burst_transfer);
+
+    // 2. Deliberately overflow Peer 0's reliable queue (>512 events in one tick):
+    // publish_sim_views MUST mark resync_required (never drop silently), and the next publish
+    // MUST send the full recovery snapshot restoring actor + inventory + ground + equipment state!
+    for (size_t k = 0; k < sim_peer_reliable_event_queue_limit + 5u; ++k) {
+        sim_rt.area_events[area_id.slot].push_back(SimEventRow{
+            .source = hero->handle(),
+            .value0 = static_cast<int32_t>(k),
+            .kind = SimEventKind::propset_dirty,
+        });
+    }
+    sim_rt.world.clock.current_tick = 2;
+    SimPublishStats overflow_pub{};
+    ASSERT_TRUE(publish_sim_views(transport, sim_rt, overflow_pub));
+    EXPECT_GE(overflow_pub.lane_b_resync_marked, 1u);
+    EXPECT_TRUE(sim_rt.sessions[0].resync_required);
+
+    // Next tick recovers via Phase 1 reliable snapshot.
+    sim_rt.world.clock.current_tick = 3;
+    SimPublishStats recover_pub{};
+    ASSERT_TRUE(publish_sim_views(transport, sim_rt, recover_pub));
+    EXPECT_EQ(recover_pub.lane_b_resync_sent, 1u);
+    EXPECT_FALSE(sim_rt.sessions[0].resync_required);
+
+    ReceivedPackets rec_rx{};
+    bool saw_resync = false;
+    bool saw_inv = false;
+    bool saw_ground = false;
+    bool saw_eq = false;
+    const auto rec_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while ((!saw_resync || !saw_inv || !saw_ground || !saw_eq) && std::chrono::steady_clock::now() < rec_deadline) {
+        pump();
+        drain_client_packets(0, rec_rx);
+        for (const auto& b : rec_rx.events) {
+            for (const auto& ev : b.events) {
+                if (ev.kind == SimEventKind::resync_required) { saw_resync = true; }
+                if (saw_resync && ev.kind == SimEventKind::item_transferred && ev.target == inv_item->handle()) { saw_inv = true; }
+                if (saw_resync && ev.kind == SimEventKind::item_transferred && ev.target == ground_item->handle()) { saw_ground = true; }
+                if (saw_resync && ev.kind == SimEventKind::equipment_changed && ev.target == eq_item->handle()) { saw_eq = true; }
+            }
+        }
+    }
+    EXPECT_TRUE(saw_resync);
+    EXPECT_TRUE(saw_inv);
+    EXPECT_TRUE(saw_ground);
+    EXPECT_TRUE(saw_eq);
+}
+
 #ifdef ROLLNW_TEST_SERVER_EXECUTABLE
 struct ScopedServerChild {
 #ifdef _WIN32

@@ -27,6 +27,7 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -891,6 +892,344 @@ TEST(SimReplication, DroppedActorRemovalPosePacketStillConvergesReliablyOnLaneB)
         }
     }
     EXPECT_TRUE(saw_left);
+}
+
+TEST(SimReplication, CrowdedAreaOver256GuaranteesControlledActorAndFairDelivery)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 908, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xAAAAULL, 0));
+
+    const SimAreaRegistration area_reg{.area_handle = make_handle(1, nw::ObjectType::area)};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    constexpr size_t actor_count = 270; // > sim_pose_frame_actor_limit (256)
+    std::vector<SimActorSpawn> spawns(actor_count);
+    std::vector<uint32_t> indices(actor_count);
+    std::vector<Status> statuses(actor_count);
+    for (size_t i = 0; i < actor_count; ++i) {
+        spawns[i] = SimActorSpawn{
+            .area = area_id,
+            .actor = make_handle(static_cast<uint32_t>(1000 + i), nw::ObjectType::creature),
+            .position = {static_cast<float>(i % 16) * 1.0f, static_cast<float>(i / 16) * 1.0f, 0.0f},
+        };
+    }
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+
+    // Bind session 0 to the LAST actor (index 269, past the 256 single-packet cap!).
+    const nw::ObjectHandle controlled = spawns.back().actor;
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = controlled};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+    ASSERT_EQ(bind_status, Status::ok);
+
+    auto* sim_area = find_sim_area(rt.world, area_id);
+    ASSERT_NE(sim_area, nullptr);
+
+    const std::array<uint32_t, 1> sessions{0};
+    std::array<SimPoseFrame, 1> frames{};
+    std::array<uint8_t, 1> has_frame{};
+
+    // 1. Initial baseline: controlled actor MUST be emitted at slot 0 despite index 269,
+    // packet size MUST stay <= 256, and visible_actors MUST retain all 270 AOI actors.
+    rt.world.clock.current_tick = 1;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+    ASSERT_EQ(has_frame[0], 1u);
+    ASSERT_EQ(frames[0].actors.size(), sim_pose_frame_actor_limit);
+    EXPECT_EQ(frames[0].actors[0].actor, controlled);
+    EXPECT_EQ(rt.sessions[0].visible_actors.size(), actor_count);
+
+    // 2. Stationary convergence for overflow actors (indices 255..268) via bounded keyframe refresh.
+    std::unordered_set<uint64_t> seen_stationary;
+    for (const auto& row : frames[0].actors) {
+        seen_stationary.insert(row.actor.to_ull());
+    }
+    const uint64_t overflow_count = actor_count - sim_pose_frame_actor_limit;
+    const uint32_t slice = std::max<uint32_t>(1u, rt.pose_keyframe_slice);
+    const uint64_t keyframe_window = ((overflow_count + slice - 1u) / slice) * rt.pose_publish_stride;
+    for (uint64_t dt = 1; dt <= keyframe_window; ++dt) {
+        rt.world.clock.current_tick = rt.pose_publish_stride + dt;
+        ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+        if (has_frame[0]) {
+            for (const auto& row : frames[0].actors) {
+                seen_stationary.insert(row.actor.to_ull());
+            }
+        }
+    }
+    EXPECT_EQ(seen_stationary.size(), actor_count);
+
+    // 3. Steady-state crowded movement: mark ALL 270 actors dirty every cadence tick.
+    // Controlled actor MUST appear at slot 0 EVERY tick, and ALL 270 actors MUST rotate fairly within 2 cadence ticks.
+    std::unordered_set<uint64_t> seen_dirty;
+    for (uint64_t step = 0; step < 2; ++step) {
+        for (uint32_t a = 0; a < actor_count; ++a) {
+            sim_area->poses[a].position.x += 0.05f;
+            mark_sim_actor_pose_dirty(*sim_area, a);
+        }
+        rt.world.clock.current_tick = (10u + step) * rt.pose_publish_stride;
+        ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+        ASSERT_EQ(has_frame[0], 1u);
+        ASSERT_EQ(frames[0].actors.size(), sim_pose_frame_actor_limit);
+        EXPECT_EQ(frames[0].actors[0].actor, controlled);
+        for (const auto& row : frames[0].actors) {
+            seen_dirty.insert(row.actor.to_ull());
+        }
+    }
+    EXPECT_EQ(seen_dirty.size(), actor_count);
+
+    // 4. Recovery snapshot MUST put controlled actor FIRST and include ALL 270 actors across 64-row chunks!
+    std::vector<SimEventBatch> resync_batches;
+    absl::flat_hash_set<uint64_t> snap_visible;
+    ASSERT_TRUE(build_sim_resync_event_batches(rt, 0, resync_batches, snap_visible));
+    EXPECT_EQ(snap_visible.size(), actor_count);
+    ASSERT_GE(resync_batches.size(), 5u);
+    ASSERT_GE(resync_batches[0].events.size(), 2u);
+    EXPECT_EQ(resync_batches[0].events[0].kind, SimEventKind::resync_required);
+    EXPECT_EQ(resync_batches[0].events[0].value0, static_cast<int32_t>(actor_count));
+    EXPECT_EQ(resync_batches[0].events[1].kind, SimEventKind::actor_entered);
+    EXPECT_EQ(resync_batches[0].events[1].source, controlled);
+
+    std::unordered_set<uint64_t> resync_actors;
+    for (const auto& b : resync_batches) {
+        EXPECT_LE(b.events.size(), sim_event_batch_limit);
+        for (const auto& ev : b.events) {
+            if (ev.kind == SimEventKind::actor_entered) {
+                resync_actors.insert(ev.source.to_ull());
+            }
+        }
+    }
+    EXPECT_EQ(resync_actors.size(), actor_count);
+}
+
+TEST(SimReplication, EventBurstOver64RetainsAreaEventsWithoutSilentDrop)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 909, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xBBBBULL, 0));
+
+    const SimAreaRegistration area_reg{.area_handle = make_handle(1, nw::ObjectType::area)};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    const SimActorSpawn spawn{.area = area_id, .actor = make_handle(400, nw::ObjectType::creature)};
+    uint32_t idx{};
+    Status sp_status{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, {&spawn, 1}, {&idx, 1}, {&sp_status, 1}));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = spawn.actor};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    const nw::ObjectHandle loot = make_handle(499, nw::ObjectType::item);
+
+    // Sub-test A: 64 peer events + item_transferred + equipment_changed in one tick with single-batch
+    // collect_sim_event_batches + clear_sim_tick_events MUST retain overflow events across ticks.
+    rt.world.clock.current_tick = 1;
+    for (int i = 0; i < 64; ++i) {
+        rt.peer_events[0].push_back(SimEventRow{
+            .source = spawn.actor,
+            .value0 = i,
+            .kind = SimEventKind::command_rejected,
+            .status = static_cast<uint8_t>(Status::invalid_input),
+        });
+    }
+    rt.area_events[area_id.slot].push_back(SimEventRow{
+        .source = spawn.actor,
+        .target = loot,
+        .kind = SimEventKind::item_transferred,
+        .status = static_cast<uint8_t>(Status::ok),
+    });
+    rt.area_events[area_id.slot].push_back(SimEventRow{
+        .source = spawn.actor,
+        .target = loot,
+        .value1 = static_cast<int32_t>(nw::EquipIndex::righthand),
+        .value2 = 1,
+        .kind = SimEventKind::equipment_changed,
+        .status = static_cast<uint8_t>(Status::ok),
+    });
+
+    const std::array<uint32_t, 1> sessions{0};
+    std::array<SimEventBatch, 1> batches{};
+    std::array<uint8_t, 1> has_batch{};
+    ASSERT_TRUE(collect_sim_event_batches(rt, sessions, batches, has_batch));
+    ASSERT_EQ(has_batch[0], 1u);
+    EXPECT_EQ(batches[0].events.size(), sim_event_batch_limit);
+    clear_sim_tick_events(rt);
+    EXPECT_FALSE(rt.sessions[0].resync_required);
+    EXPECT_EQ(rt.sessions[0].pending_reliable_events.size(), 2u);
+
+    // Next tick drains the 2 retained area events without loss!
+    rt.world.clock.current_tick = 2;
+    ASSERT_TRUE(collect_sim_event_batches(rt, sessions, batches, has_batch));
+    ASSERT_EQ(has_batch[0], 1u);
+    ASSERT_EQ(batches[0].events.size(), 2u);
+    EXPECT_EQ(batches[0].events[0].kind, SimEventKind::item_transferred);
+    EXPECT_EQ(batches[0].events[0].target, loot);
+    EXPECT_EQ(batches[0].events[1].kind, SimEventKind::equipment_changed);
+    EXPECT_EQ(batches[0].events[1].target, loot);
+
+    // Sub-test B: multi-chunk drain delivers all 64 peer events + 5 area events in the SAME tick.
+    rt.world.clock.current_tick = 3;
+    for (int i = 0; i < 64; ++i) {
+        rt.peer_events[0].push_back(SimEventRow{
+            .source = spawn.actor,
+            .value0 = i,
+            .kind = SimEventKind::command_rejected,
+        });
+    }
+    for (int i = 0; i < 5; ++i) {
+        rt.area_events[area_id.slot].push_back(SimEventRow{
+            .source = spawn.actor,
+            .target = loot,
+            .value0 = i,
+            .kind = SimEventKind::item_transferred,
+        });
+    }
+    std::vector<uint32_t> chunk_sessions;
+    std::vector<SimEventBatch> chunk_batches;
+    ASSERT_TRUE(collect_sim_event_batch_chunks(rt, sessions, chunk_sessions, chunk_batches));
+    ASSERT_EQ(chunk_batches.size(), 2u);
+    EXPECT_EQ(chunk_batches[0].events.size(), 64u);
+    EXPECT_EQ(chunk_batches[1].events.size(), 5u);
+    for (const auto& ev : chunk_batches[1].events) {
+        EXPECT_EQ(ev.kind, SimEventKind::item_transferred);
+        EXPECT_EQ(ev.target, loot);
+    }
+    EXPECT_FALSE(rt.sessions[0].resync_required);
+}
+
+TEST(SimReplication, EventQueueOverflowTriggersResyncAndRecoversActorsDoorsInventoryEquipment)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 910, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xCCCCULL, 0));
+
+    auto* live_area = nw::kernel::objects().make<nw::Area>();
+    auto* hero = nw::kernel::objects().make<nw::Creature>();
+    auto* ally = nw::kernel::objects().make<nw::Creature>();
+    auto* inv_item = nw::kernel::objects().make<nw::Item>();
+    auto* eq_item = nw::kernel::objects().make<nw::Item>();
+    auto* ground_item = nw::kernel::objects().make<nw::Item>();
+    ASSERT_TRUE(live_area && hero && ally && inv_item && eq_item && ground_item);
+
+    auto& comps = nw::kernel::objects().components();
+    ASSERT_TRUE(comps.set_area(hero->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_area(ally->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_area(ground_item->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_position(ground_item->handle(), {4.0f, 3.0f, 0.0f}));
+    ASSERT_TRUE(comps.set_item_layout(inv_item->handle(), 1, 1));
+    ASSERT_TRUE(comps.set_item_layout(eq_item->handle(), 1, 1));
+    hero->inventory() = nw::Inventory{6, 10, 6, hero};
+    ASSERT_TRUE(hero->inventory().add_item(inv_item));
+    hero->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)] = eq_item->handle();
+    live_area->items.push_back(ground_item);
+
+    const SimAreaRegistration area_reg{.area_handle = live_area->handle()};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    // Install a tracked door state on area_nav.
+    rt.area_nav[area_id.slot].initialized = true;
+    rt.area_nav[area_id.slot].doors.push_back(AreaNavDoorState{
+        .door = make_handle(7777, nw::ObjectType::door),
+        .position = {10.0f, 5.0f, 0.0f},
+        .state = nw::nav::NavDoorState::open1,
+        .side = 0u,
+    });
+
+    const std::array<SimActorSpawn, 2> spawns{
+        SimActorSpawn{.area = area_id, .actor = hero->handle(), .position = {2.0f, 2.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = ally->handle(), .position = {5.0f, 2.0f, 0.0f}},
+    };
+    std::array<uint32_t, 2> indices{};
+    std::array<Status, 2> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = hero->handle()};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    // Deliberately overflow session 0's bounded reliable event queue (>512 events in one tick).
+    rt.world.clock.current_tick = 1;
+    for (size_t k = 0; k < sim_peer_reliable_event_queue_limit + 10u; ++k) {
+        rt.area_events[area_id.slot].push_back(SimEventRow{
+            .source = hero->handle(),
+            .value0 = static_cast<int32_t>(k),
+            .kind = SimEventKind::propset_dirty,
+        });
+    }
+
+    const std::array<uint32_t, 1> sessions{0};
+    std::vector<uint32_t> chunk_sessions;
+    std::vector<SimEventBatch> chunk_batches;
+    ASSERT_TRUE(collect_sim_event_batch_chunks(rt, sessions, chunk_sessions, chunk_batches));
+    EXPECT_TRUE(rt.sessions[0].resync_required);
+    EXPECT_TRUE(rt.sessions[0].needs_pose_baseline);
+    EXPECT_TRUE(chunk_batches.empty());
+
+    // Build authoritative recovery snapshot and verify actors, doors, inventory, ground items, and equipment.
+    std::vector<SimEventBatch> resync_batches;
+    absl::flat_hash_set<uint64_t> snap_visible;
+    ASSERT_TRUE(build_sim_resync_event_batches(rt, 0, resync_batches, snap_visible));
+    EXPECT_EQ(snap_visible.size(), 2u);
+    ASSERT_FALSE(resync_batches.empty());
+    ASSERT_FALSE(resync_batches[0].events.empty());
+    EXPECT_EQ(resync_batches[0].events[0].kind, SimEventKind::resync_required);
+    EXPECT_EQ(resync_batches[0].events[0].value0, 2);
+    EXPECT_EQ(resync_batches[0].events[0].value1, 1);
+    EXPECT_EQ(resync_batches[0].events[0].value2, 3);
+
+    bool saw_hero = false;
+    bool saw_ally = false;
+    bool saw_door_open = false;
+    bool saw_inv_item = false;
+    bool saw_ground_item = false;
+    bool saw_eq_item = false;
+    for (const auto& b : resync_batches) {
+        for (const auto& ev : b.events) {
+            if (ev.kind == SimEventKind::actor_entered && ev.source == hero->handle()) { saw_hero = true; }
+            if (ev.kind == SimEventKind::actor_entered && ev.source == ally->handle()) { saw_ally = true; }
+            if (ev.kind == SimEventKind::door_state_changed
+                && ev.value0 == 0 && ev.value1 == static_cast<int32_t>(nw::nav::NavDoorState::open1)) {
+                saw_door_open = true;
+            }
+            if (ev.kind == SimEventKind::item_transferred && ev.source == hero->handle()
+                && ev.target == inv_item->handle() && ev.value1 >= 0) {
+                saw_inv_item = true;
+            }
+            if (ev.kind == SimEventKind::item_transferred && ev.source == live_area->handle()
+                && ev.target == ground_item->handle()) {
+                saw_ground_item = true;
+            }
+            if (ev.kind == SimEventKind::equipment_changed && ev.source == hero->handle()
+                && ev.target == eq_item->handle()
+                && ev.value1 == static_cast<int32_t>(nw::EquipIndex::righthand)) {
+                saw_eq_item = true;
+            }
+        }
+    }
+    EXPECT_TRUE(saw_hero);
+    EXPECT_TRUE(saw_ally);
+    EXPECT_TRUE(saw_door_open);
+    EXPECT_TRUE(saw_inv_item);
+    EXPECT_TRUE(saw_ground_item);
+    EXPECT_TRUE(saw_eq_item);
 }
 
 TEST(SimPolicy, ForgedClientAttackRangeParam0CannotWidenReach)

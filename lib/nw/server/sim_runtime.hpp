@@ -22,6 +22,7 @@ struct Module;
 namespace nw::server {
 
 constexpr size_t sim_peer_command_queue_limit = 16;
+constexpr size_t sim_peer_reliable_event_queue_limit = 1024;
 constexpr size_t sim_tick_command_batch_limit = 2048;
 constexpr uint32_t sim_pose_replication_stride = 3; // 60 Hz / 3 = 20 Hz Lane A pose cadence
 constexpr uint32_t sim_default_pose_keyframe_slice = 8;
@@ -37,8 +38,9 @@ struct SimSessionInputState {
     bool resync_required = false;
     bool owns_spawned_actor = false;
     uint32_t pose_keyframe_cursor = 0;
+    uint32_t pose_overflow_cursor = 0;
     absl::flat_hash_set<uint64_t> visible_actors;
-    std::deque<SimEventRow> pending_visibility_events;
+    std::deque<SimEventRow> pending_reliable_events;
 };
 
 struct SimModuleBootstrapStats {
@@ -193,24 +195,41 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
     std::span<uint8_t> out_has_frame,
     bool force_all = false);
 
-// Collects staged Lane B reliable gameplay event batches per requested session
-// (combining targeted command rejections + reliable visibility transitions + area events).
+// Stages pending per-tick peer/area events into each active session's bounded
+// pending_reliable_events FIFO (marking resync_required on overflow rather than
+// silently dropping) and drains up to sim_event_batch_limit (64) events per
+// requested session. Any overflow rows remain queued in pending_reliable_events.
 // Skips sessions currently marked resync_required.
-bool collect_sim_event_batches(const SimRuntime& runtime,
+bool collect_sim_event_batches(SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::span<SimEventBatch> out_batches,
     std::span<uint8_t> out_has_batch);
 
+// Multi-chunk Lane B event drain: stages pending per-tick peer/area events into
+// each active session's bounded pending_reliable_events FIFO (marking
+// resync_required on overflow rather than silently dropping) and drains all
+// queued events for each requested non-resyncing session into one or more
+// <=64-row SimEventBatch chunks. Parallel output vectors carry the owning
+// session index and chunk batch.
+bool collect_sim_event_batch_chunks(SimRuntime& runtime,
+    std::span<const uint32_t> session_indices,
+    std::vector<uint32_t>& out_session_indices,
+    std::vector<SimEventBatch>& out_batches);
+
 // Builds an authoritative reliable RNSE v1 recovery snapshot for a resync_required
 // session: begins with SimEventKind::resync_required followed by actor_entered rows
-// for all actors currently in AOI and current area door states. Caller must clear
-// resync_required and commit out_visible_actors only after every chunk sends reliably.
+// for the controlled actor FIRST and all remaining actors in AOI (unbounded via
+// 64-row chunking), current area door states, controlled actor inventory & AOI
+// ground items (item_transferred), and visible actor equipped items (equipment_changed).
+// Caller must clear resync_required and commit out_visible_actors only after every
+// chunk sends reliably.
 bool build_sim_resync_event_batches(const SimRuntime& runtime,
     uint32_t session_index,
     std::vector<SimEventBatch>& out_batches,
     absl::flat_hash_set<uint64_t>& out_visible_actors);
 
-// Clears staged per-tick events, peer rejections, and drained visibility events.
+// Clears unconsumed per-tick area/peer staging buffers without dropping events
+// already retained in per-session pending_reliable_events FIFOs.
 void clear_sim_tick_events(SimRuntime& runtime) noexcept;
 
 // Batch trigger polygon sync for one or more registered live area instances.

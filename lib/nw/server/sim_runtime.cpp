@@ -8,6 +8,7 @@
 #include "../objects/Area.hpp"
 #include "../objects/AreaSpatialIndex.hpp"
 #include "../objects/Creature.hpp"
+#include "../objects/Item.hpp"
 #include "../objects/Module.hpp"
 #include "../objects/ObjectComponentSystem.hpp"
 #include "../objects/ObjectManager.hpp"
@@ -38,7 +39,9 @@ void push_peer_rejection(SimRuntime& runtime, uint32_t session_index,
         return;
     }
     auto& events = runtime.peer_events[session_index];
-    if (events.size() >= sim_event_batch_limit) {
+    // Retain up to queue_limit + 1 so any overflow above sim_peer_reliable_event_queue_limit
+    // explicitly sets resync_required when flushed instead of silently dropping events.
+    if (events.size() > sim_peer_reliable_event_queue_limit) {
         return;
     }
     events.push_back(SimEventRow{
@@ -56,7 +59,9 @@ void push_peer_rejection(SimRuntime& runtime, uint32_t session_index,
 
 void push_area_event(std::vector<SimEventRow>& events, const SimEventRow& row)
 {
-    if (events.size() < sim_event_batch_limit) {
+    // Retain up to queue_limit + 1 so any overflow above sim_peer_reliable_event_queue_limit
+    // explicitly triggers resync_required on flush instead of silently dropping events.
+    if (events.size() <= sim_peer_reliable_event_queue_limit) {
         events.push_back(row);
     }
 }
@@ -113,7 +118,6 @@ bool append_owned_script_call(std::vector<OwnedScriptCall>& out, StringView spec
 constexpr float default_server_melee_attack_range = 2.5f;
 constexpr float default_server_ability_range = 12.0f;
 constexpr float movement_aoo_broadphase_radius = 4.0f;
-constexpr size_t sim_max_pending_visibility_events = 512;
 
 bool has_departing_creature_within(const nw::AreaSpatialIndex& spatial, ObjectID area_id,
     ObjectHandle exclude_actor, glm::vec3 from, glm::vec3 to, float radius) noexcept
@@ -153,10 +157,53 @@ bool has_departing_creature_within(const nw::AreaSpatialIndex& spatial, ObjectID
     return false;
 }
 
-void append_visibility_event(SimSessionInputState& session, const SimEventRow& row)
+// Stages one reliable Lane B event into a session's bounded FIFO.
+// Overflow NEVER silently drops state: exceeding sim_peer_reliable_event_queue_limit
+// marks resync_required = true, needs_pose_baseline = true, and drops partial deltas
+// so the peer recovers atomically via build_sim_resync_event_batches.
+bool stage_session_reliable_event(SimSessionInputState& session, const SimEventRow& row)
 {
-    if (session.pending_visibility_events.size() < sim_max_pending_visibility_events) {
-        session.pending_visibility_events.push_back(row);
+    if (session.resync_required) {
+        return false;
+    }
+    if (session.pending_reliable_events.size() >= sim_peer_reliable_event_queue_limit) {
+        session.resync_required = true;
+        session.needs_pose_baseline = true;
+        session.pending_reliable_events.clear();
+        return false;
+    }
+    session.pending_reliable_events.push_back(row);
+    return true;
+}
+
+void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
+{
+    for (size_t s = 0; s < runtime.sessions.size(); ++s) {
+        auto& session = runtime.sessions[s];
+        if (s < runtime.peer_events.size() && !runtime.peer_events[s].empty()) {
+            for (const auto& ev : runtime.peer_events[s]) {
+                if (!stage_session_reliable_event(session, ev)) {
+                    break;
+                }
+            }
+        }
+        if (s < runtime.world.session_controls.size()) {
+            const auto& binding = runtime.world.session_controls[s];
+            if (binding.bound() && binding.area.slot < runtime.area_events.size()
+                && !runtime.area_events[binding.area.slot].empty()) {
+                for (const auto& ev : runtime.area_events[binding.area.slot]) {
+                    if (!stage_session_reliable_event(session, ev)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for (auto& evs : runtime.peer_events) {
+        evs.clear();
+    }
+    for (auto& evs : runtime.area_events) {
+        evs.clear();
     }
 }
 
@@ -768,8 +815,9 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     session.resync_required = false;
     session.owns_spawned_actor = false;
     session.pose_keyframe_cursor = 0;
+    session.pose_overflow_cursor = 0;
     session.visible_actors.clear();
-    session.pending_visibility_events.clear();
+    session.pending_reliable_events.clear();
     if (session_index < runtime.peer_events.size()) {
         runtime.peer_events[session_index].clear();
     }
@@ -1552,22 +1600,32 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
         frame.flags = static_cast<uint8_t>((baseline ? sim_pose_frame_flag_baseline : 0u)
             | (runtime.world.clock.paused ? sim_pose_frame_flag_paused : 0u));
 
+        const size_t area_actor_count = area->actor_handles.size();
         absl::flat_hash_set<uint64_t> next_visible;
-        next_visible.reserve(std::min<size_t>(area->actor_handles.size(), sim_pose_frame_actor_limit));
+        next_visible.reserve(area_actor_count);
+
+        std::vector<size_t> priority_visible;
+        priority_visible.reserve(std::min<size_t>(area_actor_count, sim_pose_frame_actor_limit));
         std::vector<size_t> stationary_visible;
         if (!baseline && runtime.pose_keyframe_slice > 0) {
-            stationary_visible.reserve(std::min<size_t>(area->actor_handles.size(), sim_pose_frame_actor_limit));
+            stationary_visible.reserve(area_actor_count);
         }
 
-        const auto append_pose_row = [&](size_t actor_idx, int32_t& out_hp_cur, int32_t& out_hp_max) {
-            const auto& pose = area->poses[actor_idx];
-            const ObjectHandle h = area->actor_handles[actor_idx];
+        const auto read_actor_vitals = [&](ObjectHandle h, int32_t& out_hp_cur, int32_t& out_hp_max) noexcept {
             out_hp_cur = 0;
             out_hp_max = 0;
             if (const auto* vitals = components.find_vitals(h)) {
                 out_hp_cur = vitals->hp_current;
                 out_hp_max = vitals->hp_max;
             }
+        };
+
+        const auto append_pose_row = [&](size_t actor_idx) {
+            const auto& pose = area->poses[actor_idx];
+            const ObjectHandle h = area->actor_handles[actor_idx];
+            int32_t hp_cur = 0;
+            int32_t hp_max = 0;
+            read_actor_vitals(h, hp_cur, hp_max);
             frame.actors.push_back(SimPoseWireRow{
                 .actor = h,
                 .position = pose.position,
@@ -1577,12 +1635,58 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
                 .pose_flags = pose.flags,
                 .action_kind = static_cast<uint8_t>(area->actions[actor_idx].kind),
                 .action_phase = static_cast<uint8_t>(area->actions[actor_idx].phase),
-                .hp_current = out_hp_cur,
-                .hp_max = out_hp_max,
+                .hp_current = hp_cur,
+                .hp_max = hp_max,
             });
         };
 
-        for (size_t a = 0; a < area->actor_handles.size() && next_visible.size() < sim_pose_frame_actor_limit; ++a) {
+        const auto stage_actor_entered = [&](size_t actor_idx) {
+            if (baseline || session.resync_required) {
+                return;
+            }
+            const auto& pose = area->poses[actor_idx];
+            const ObjectHandle h = area->actor_handles[actor_idx];
+            int32_t hp_cur = 0;
+            int32_t hp_max = 0;
+            read_actor_vitals(h, hp_cur, hp_max);
+            stage_session_reliable_event(session, SimEventRow{
+                                                      .source = h,
+                                                      .target = area->area_handle,
+                                                      .point = pose.position,
+                                                      .value0 = hp_cur,
+                                                      .value1 = hp_max,
+                                                      .value2 = static_cast<int32_t>(pose.flags),
+                                                      .kind = SimEventKind::actor_entered,
+                                                      .status = static_cast<uint8_t>(Status::ok),
+                                                      .flags = pose.locomotion,
+                                                  });
+        };
+
+        // 1. Always guarantee inclusion of the session's own controlled actor FIRST,
+        // regardless of storage index or area crowding (>256 actors).
+        const size_t self_idx = binding.actor_index;
+        {
+            const ObjectHandle self_h = area->actor_handles[self_idx];
+            const uint64_t self_key = self_h.to_ull();
+            next_visible.insert(self_key);
+            const bool self_newly_visible = !session.visible_actors.contains(self_key);
+            const bool self_dirty = (area->poses[self_idx].flags & pose_flag_dirty) != 0;
+            if (self_newly_visible) {
+                stage_actor_entered(self_idx);
+            }
+            if (baseline || self_newly_visible || self_dirty) {
+                append_pose_row(self_idx);
+            } else if (runtime.pose_keyframe_slice > 0) {
+                stationary_visible.push_back(self_idx);
+            }
+        }
+
+        // 2. Build full AOI visibility membership across ALL area actors (decoupled
+        // from single-packet sim_pose_frame_actor_limit = 256).
+        for (size_t a = 0; a < area_actor_count; ++a) {
+            if (a == self_idx) {
+                continue;
+            }
             const auto& pose = area->poses[a];
             const float dx = pose.position.x - viewer_pos.x;
             const float dy = pose.position.y - viewer_pos.y;
@@ -1595,35 +1699,43 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
 
             const bool newly_visible = !session.visible_actors.contains(key);
             const bool dirty = (pose.flags & pose_flag_dirty) != 0;
-            if (!baseline && !newly_visible && !dirty) {
-                if (runtime.pose_keyframe_slice > 0) {
-                    stationary_visible.push_back(a);
-                }
-                continue;
+            if (newly_visible) {
+                stage_actor_entered(a);
             }
-
-            if (frame.actors.size() < sim_pose_frame_actor_limit) {
-                int32_t hp_cur = 0;
-                int32_t hp_max = 0;
-                append_pose_row(a, hp_cur, hp_max);
-                if (!baseline && newly_visible && !session.resync_required) {
-                    append_visibility_event(session, SimEventRow{
-                                                         .source = h,
-                                                         .target = area->area_handle,
-                                                         .point = pose.position,
-                                                         .value0 = hp_cur,
-                                                         .value1 = hp_max,
-                                                         .value2 = static_cast<int32_t>(pose.flags),
-                                                         .kind = SimEventKind::actor_entered,
-                                                         .status = static_cast<uint8_t>(Status::ok),
-                                                         .flags = pose.locomotion,
-                                                     });
-                }
+            if (baseline || newly_visible || dirty) {
+                priority_visible.push_back(a);
+            } else if (runtime.pose_keyframe_slice > 0) {
+                stationary_visible.push_back(a);
             }
         }
 
-        // Bounded periodic round-robin keyframe refresh for stationary visible actors:
-        // guarantees eventual convergence even if a final movement RNSP frame is lost.
+        // 3. Fill up to sim_pose_frame_actor_limit (256) with priority actors,
+        // using fair round-robin rotation when crowded areas exceed packet capacity.
+        const size_t priority_slots = frame.actors.size() < sim_pose_frame_actor_limit
+            ? (sim_pose_frame_actor_limit - frame.actors.size())
+            : 0u;
+        if (priority_visible.size() <= priority_slots) {
+            for (const size_t actor_idx : priority_visible) {
+                append_pose_row(actor_idx);
+            }
+        } else if (priority_slots > 0) {
+            const size_t start = baseline
+                ? 0u
+                : (static_cast<size_t>(session.pose_overflow_cursor) % priority_visible.size());
+            for (size_t k = 0; k < priority_slots; ++k) {
+                append_pose_row(priority_visible[(start + k) % priority_visible.size()]);
+            }
+            session.pose_overflow_cursor = static_cast<uint32_t>((start + priority_slots) % priority_visible.size());
+            if (baseline) {
+                // Start subsequent keyframe rotation directly on actors that overflowed the
+                // initial 256-row baseline packet so crowded stationary actors converge promptly.
+                session.pose_keyframe_cursor = static_cast<uint32_t>(priority_slots);
+            }
+        }
+
+        // 4. Bounded periodic round-robin keyframe refresh for stationary visible actors:
+        // guarantees eventual convergence even if a final movement RNSP frame is lost
+        // or a crowded baseline exceeded 256 actors.
         if (!baseline && !stationary_visible.empty() && runtime.pose_keyframe_slice > 0
             && frame.actors.size() < sim_pose_frame_actor_limit) {
             const size_t start = static_cast<size_t>(session.pose_keyframe_cursor) % stationary_visible.size();
@@ -1632,36 +1744,39 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
                 stationary_visible.size(), remaining_slots});
             for (size_t k = 0; k < budget; ++k) {
                 const size_t actor_idx = stationary_visible[(start + k) % stationary_visible.size()];
-                int32_t hp_cur = 0;
-                int32_t hp_max = 0;
-                append_pose_row(actor_idx, hp_cur, hp_max);
+                append_pose_row(actor_idx);
             }
             session.pose_keyframe_cursor = static_cast<uint32_t>((start + budget) % stationary_visible.size());
         }
 
-        // Emit explicit removals for actors that left this session's AOI or despawned,
-        // both in Lane A RNSP and reliably on Lane B RNSE so a lost Lane A packet never
-        // leaves a permanent ghost actor on the client.
+        // 5. Emit explicit removals for ALL actors that left this session's AOI or despawned:
+        // reliable Lane B receives every removal (never capped at 256), while Lane A RNSP
+        // carries up to sim_pose_frame_removed_limit (256) rows per wire packet.
+        std::vector<ObjectHandle> all_removed;
         for (const uint64_t prev_key : session.visible_actors) {
-            if (!next_visible.contains(prev_key) && frame.removed.size() < sim_pose_frame_removed_limit) {
-                frame.removed.push_back(ObjectHandle::from_ull(prev_key));
+            if (!next_visible.contains(prev_key)) {
+                all_removed.push_back(ObjectHandle::from_ull(prev_key));
             }
         }
-        std::sort(frame.removed.begin(), frame.removed.end(),
+        std::sort(all_removed.begin(), all_removed.end(),
             [](ObjectHandle a, ObjectHandle b) noexcept { return a.to_ull() < b.to_ull(); });
+        const size_t lane_a_removed = std::min<size_t>(all_removed.size(), sim_pose_frame_removed_limit);
+        frame.removed.assign(all_removed.begin(), all_removed.begin() + static_cast<std::ptrdiff_t>(lane_a_removed));
         if (!session.resync_required) {
-            for (const ObjectHandle removed_actor : frame.removed) {
-                append_visibility_event(session, SimEventRow{
-                                                     .source = removed_actor,
-                                                     .target = area->area_handle,
-                                                     .point = glm::vec3{0.0f},
-                                                     .value0 = 0,
-                                                     .value1 = 0,
-                                                     .value2 = 0,
-                                                     .kind = SimEventKind::actor_left,
-                                                     .status = static_cast<uint8_t>(Status::ok),
-                                                     .flags = 0,
-                                                 });
+            for (const ObjectHandle removed_actor : all_removed) {
+                if (!stage_session_reliable_event(session, SimEventRow{
+                                                               .source = removed_actor,
+                                                               .target = area->area_handle,
+                                                               .point = glm::vec3{0.0f},
+                                                               .value0 = 0,
+                                                               .value1 = 0,
+                                                               .value2 = 0,
+                                                               .kind = SimEventKind::actor_left,
+                                                               .status = static_cast<uint8_t>(Status::ok),
+                                                               .flags = 0,
+                                                           })) {
+                    break;
+                }
             }
         }
 
@@ -1685,7 +1800,7 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
     return true;
 }
 
-bool collect_sim_event_batches(const SimRuntime& runtime,
+bool collect_sim_event_batches(SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::span<SimEventBatch> out_batches,
     std::span<uint8_t> out_has_batch)
@@ -1696,6 +1811,8 @@ bool collect_sim_event_batches(const SimRuntime& runtime,
         return false;
     }
 
+    flush_sim_tick_events_to_sessions(runtime);
+
     const uint64_t tick = runtime.world.clock.current_tick;
     for (size_t i = 0; i < session_indices.size(); ++i) {
         out_has_batch[i] = 0;
@@ -1705,9 +1822,8 @@ bool collect_sim_event_batches(const SimRuntime& runtime,
         if (s >= runtime.sessions.size() || s >= runtime.world.session_controls.size()) {
             continue;
         }
-        const auto& session = runtime.sessions[s];
-        if (session.resync_required) {
-            // Skip incremental Lane B events while awaiting full recovery snapshot.
+        auto& session = runtime.sessions[s];
+        if (session.resync_required || session.pending_reliable_events.empty()) {
             continue;
         }
 
@@ -1715,33 +1831,69 @@ bool collect_sim_event_batches(const SimRuntime& runtime,
         batch.world = runtime.world.incarnation;
         batch.tick = tick;
 
-        if (s < runtime.peer_events.size()) {
-            for (const auto& ev : runtime.peer_events[s]) {
-                if (batch.events.size() >= sim_event_batch_limit) { break; }
-                batch.events.push_back(ev);
-            }
-        }
-
-        for (const auto& ev : session.pending_visibility_events) {
-            if (batch.events.size() >= sim_event_batch_limit) { break; }
-            batch.events.push_back(ev);
-        }
-
         const auto& binding = runtime.world.session_controls[s];
         if (binding.bound()) {
             if (const auto* area = find_sim_area(runtime.world, binding.area)) {
                 batch.area = area->area_handle;
-                if (binding.area.slot < runtime.area_events.size()) {
-                    for (const auto& ev : runtime.area_events[binding.area.slot]) {
-                        if (batch.events.size() >= sim_event_batch_limit) { break; }
-                        batch.events.push_back(ev);
-                    }
-                }
             }
         }
 
-        if (!batch.events.empty()) {
-            out_has_batch[i] = 1;
+        const size_t take = std::min<size_t>(sim_event_batch_limit, session.pending_reliable_events.size());
+        batch.events.reserve(take);
+        for (size_t k = 0; k < take; ++k) {
+            batch.events.push_back(session.pending_reliable_events.front());
+            session.pending_reliable_events.pop_front();
+        }
+        out_has_batch[i] = 1;
+    }
+
+    return true;
+}
+
+bool collect_sim_event_batch_chunks(SimRuntime& runtime,
+    std::span<const uint32_t> session_indices,
+    std::vector<uint32_t>& out_session_indices,
+    std::vector<SimEventBatch>& out_batches)
+{
+    out_session_indices.clear();
+    out_batches.clear();
+    if (!runtime.initialized) {
+        return false;
+    }
+
+    flush_sim_tick_events_to_sessions(runtime);
+
+    const uint64_t tick = runtime.world.clock.current_tick;
+    for (const uint32_t s : session_indices) {
+        if (s >= runtime.sessions.size() || s >= runtime.world.session_controls.size()) {
+            continue;
+        }
+        auto& session = runtime.sessions[s];
+        if (session.resync_required || session.pending_reliable_events.empty()) {
+            continue;
+        }
+
+        ObjectHandle area_handle{};
+        const auto& binding = runtime.world.session_controls[s];
+        if (binding.bound()) {
+            if (const auto* area = find_sim_area(runtime.world, binding.area)) {
+                area_handle = area->area_handle;
+            }
+        }
+
+        while (!session.pending_reliable_events.empty()) {
+            const size_t take = std::min<size_t>(sim_event_batch_limit, session.pending_reliable_events.size());
+            SimEventBatch batch;
+            batch.world = runtime.world.incarnation;
+            batch.tick = tick;
+            batch.area = area_handle;
+            batch.events.reserve(take);
+            for (size_t k = 0; k < take; ++k) {
+                batch.events.push_back(session.pending_reliable_events.front());
+                session.pending_reliable_events.pop_front();
+            }
+            out_session_indices.push_back(s);
+            out_batches.push_back(std::move(batch));
         }
     }
 
@@ -1771,36 +1923,48 @@ bool build_sim_resync_event_batches(const SimRuntime& runtime,
     }
 
     const uint64_t tick = runtime.world.clock.current_tick;
-    const auto& components = nw::kernel::objects().components();
+    auto& objects = nw::kernel::objects();
+    const auto& components = objects.components();
     const glm::vec3 viewer_pos = area->poses[binding.actor_index].position;
     const float aoi_r = runtime.aoi_radius > 0.0f ? runtime.aoi_radius : sim_default_aoi_radius;
     const float aoi_r2 = aoi_r * aoi_r;
 
+    // Collect ALL actors in AOI with the session's controlled actor guaranteed FIRST
+    // (decoupled from single-packet 256-row Lane A limit via 64-row Lane B chunking).
+    std::vector<size_t> visible_indices;
+    visible_indices.reserve(area->actor_handles.size());
+    visible_indices.push_back(binding.actor_index);
+    for (size_t a = 0; a < area->actor_handles.size(); ++a) {
+        if (a == binding.actor_index) {
+            continue;
+        }
+        const auto& pose = area->poses[a];
+        const float dx = pose.position.x - viewer_pos.x;
+        const float dy = pose.position.y - viewer_pos.y;
+        if (dx * dx + dy * dy <= aoi_r2) {
+            visible_indices.push_back(a);
+        }
+    }
+
     std::vector<SimEventRow> all_rows;
-    all_rows.reserve(std::min<size_t>(area->actor_handles.size(), sim_pose_frame_actor_limit) + 8u);
+    all_rows.reserve(visible_indices.size() + 16u);
     all_rows.push_back(SimEventRow{
         .source = binding.actor,
         .target = area->area_handle,
         .point = viewer_pos,
         .value0 = 0, // Backfilled with visible actor count below.
         .value1 = 0, // Backfilled with door count below.
-        .value2 = 0,
+        .value2 = 0, // Backfilled with item + equipment row count below.
         .kind = SimEventKind::resync_required,
         .status = static_cast<uint8_t>(Status::ok),
         .flags = 1u,
     });
 
-    size_t visible_count = 0;
-    for (size_t a = 0; a < area->actor_handles.size() && visible_count < sim_pose_frame_actor_limit; ++a) {
+    out_visible_actors.reserve(visible_indices.size());
+    for (const size_t a : visible_indices) {
         const auto& pose = area->poses[a];
-        const float dx = pose.position.x - viewer_pos.x;
-        const float dy = pose.position.y - viewer_pos.y;
-        if (dx * dx + dy * dy > aoi_r2) {
-            continue;
-        }
         const ObjectHandle h = area->actor_handles[a];
         out_visible_actors.insert(h.to_ull());
-        ++visible_count;
 
         int32_t hp_cur = 0;
         int32_t hp_max = 0;
@@ -1835,13 +1999,101 @@ bool build_sim_resync_event_batches(const SimRuntime& runtime,
                 .value2 = static_cast<int32_t>(doors[d].side),
                 .kind = SimEventKind::door_state_changed,
                 .status = static_cast<uint8_t>(Status::ok),
-                .flags = 0,
+                .flags = 1u,
             });
         }
     }
 
-    all_rows[0].value0 = static_cast<int32_t>(visible_count);
+    // Replicate authoritative inventory & ground items plus equipped items across visible actors
+    // so resync recovery restores item transfers and equipment changes alongside actors and doors.
+    size_t item_and_equip_count = 0;
+    if (const auto* controlled = objects.get<nw::Creature>(binding.actor)) {
+        for (const auto& entry : controlled->inventory().items) {
+            if (!entry.item.is<ObjectHandle>()) {
+                continue;
+            }
+            const ObjectHandle item_h = entry.item.as<ObjectHandle>();
+            if (item_h == ObjectHandle{}) {
+                continue;
+            }
+            const auto slot = controlled->inventory().xy_to_slot(entry.pos_x, entry.pos_y);
+            all_rows.push_back(SimEventRow{
+                .source = binding.actor,
+                .target = item_h,
+                .point = viewer_pos,
+                .value0 = static_cast<int32_t>(gameplay::ActionKind::pickup),
+                .value1 = pack_sim_inventory_cell(slot.page, slot.row, slot.col),
+                .value2 = 0,
+                .kind = SimEventKind::item_transferred,
+                .status = static_cast<uint8_t>(Status::ok),
+                .flags = 1u,
+            });
+            ++item_and_equip_count;
+        }
+    }
+    if (const auto* area_obj = objects.get<nw::Area>(area->area_handle)) {
+        for (const auto* item : area_obj->items) {
+            if (!item) {
+                continue;
+            }
+            const ObjectHandle item_h = item->handle();
+            glm::vec3 item_pos{0.0f};
+            if (const auto* sp = components.find_spatial(item_h)) {
+                item_pos = sp->position;
+            }
+            const float dx = item_pos.x - viewer_pos.x;
+            const float dy = item_pos.y - viewer_pos.y;
+            if (dx * dx + dy * dy > aoi_r2) {
+                continue;
+            }
+            all_rows.push_back(SimEventRow{
+                .source = area->area_handle,
+                .target = item_h,
+                .point = item_pos,
+                .value0 = static_cast<int32_t>(gameplay::ActionKind::drop),
+                .value1 = -1,
+                .value2 = 0,
+                .kind = SimEventKind::item_transferred,
+                .status = static_cast<uint8_t>(Status::ok),
+                .flags = 1u,
+            });
+            ++item_and_equip_count;
+        }
+    }
+    for (const size_t a : visible_indices) {
+        const ObjectHandle actor_h = area->actor_handles[a];
+        const auto* cre = objects.get<nw::Creature>(actor_h);
+        if (!cre) {
+            continue;
+        }
+        const glm::vec3 actor_pos = area->poses[a].position;
+        for (size_t slot = 0; slot < cre->equipment.equips.size(); ++slot) {
+            const auto& eq = cre->equipment.equips[slot];
+            if (!eq.is<ObjectHandle>()) {
+                continue;
+            }
+            const ObjectHandle item_h = eq.as<ObjectHandle>();
+            if (item_h == ObjectHandle{}) {
+                continue;
+            }
+            all_rows.push_back(SimEventRow{
+                .source = actor_h,
+                .target = item_h,
+                .point = actor_pos,
+                .value0 = static_cast<int32_t>(gameplay::ActionKind::equip),
+                .value1 = static_cast<int32_t>(slot),
+                .value2 = 1,
+                .kind = SimEventKind::equipment_changed,
+                .status = static_cast<uint8_t>(Status::ok),
+                .flags = 1u,
+            });
+            ++item_and_equip_count;
+        }
+    }
+
+    all_rows[0].value0 = static_cast<int32_t>(visible_indices.size());
     all_rows[0].value1 = static_cast<int32_t>(door_count);
+    all_rows[0].value2 = static_cast<int32_t>(item_and_equip_count);
 
     for (size_t offset = 0; offset < all_rows.size(); offset += sim_event_batch_limit) {
         const size_t chunk_len = std::min<size_t>(sim_event_batch_limit, all_rows.size() - offset);
@@ -1861,17 +2113,6 @@ void clear_sim_tick_events(SimRuntime& runtime) noexcept
 {
     for (auto& evs : runtime.area_events) {
         evs.clear();
-    }
-    for (size_t s = 0; s < runtime.sessions.size(); ++s) {
-        auto& session = runtime.sessions[s];
-        const size_t peer_count = s < runtime.peer_events.size() ? runtime.peer_events[s].size() : 0u;
-        if (!session.resync_required && !session.pending_visibility_events.empty()) {
-            const size_t room = peer_count < sim_event_batch_limit ? (sim_event_batch_limit - peer_count) : 0u;
-            const size_t drained = std::min(room, session.pending_visibility_events.size());
-            for (size_t k = 0; k < drained; ++k) {
-                session.pending_visibility_events.pop_front();
-            }
-        }
     }
     for (auto& evs : runtime.peer_events) {
         evs.clear();
