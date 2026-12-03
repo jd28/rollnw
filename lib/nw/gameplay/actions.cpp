@@ -149,6 +149,11 @@ bool submit_actor_actions(std::span<ActorActionState> states,
         state.ability_range = request.ability_range;
         state.ability_aoe_radius = request.ability_aoe_radius;
         state.cast_ticks = request.cast_ticks;
+        state.cast_caster_level = 0;
+        state.cast_effective_level = 0;
+        state.cast_save_dc = 0;
+        state.cast_last_hp = 0;
+        state.cast_snapshotted = 0;
         state.ability_flags = request.ability_flags;
         state.elapsed_ticks = 0;
         state.kind = request.kind;
@@ -415,6 +420,7 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 continue;
             }
             const bool has_point = (state.ability_flags & action_ability_flag_has_point) != 0;
+            const bool is_defensive = (state.ability_flags & action_ability_flag_defensive) != 0;
             glm::vec3 target_pos = state.destination;
             if (!has_point) {
                 const auto* target_sp = kernel::objects().valid(state.target)
@@ -427,6 +433,16 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 target_pos = target_sp->position;
                 state.destination = target_pos;
             }
+
+            auto read_actor_hp = [](ObjectHandle h) noexcept -> int32_t {
+                const auto* v = kernel::objects().components().find_vitals(h);
+                return v ? v->hp_current : 0;
+            };
+            auto has_actor_vitals = [](ObjectHandle h) noexcept -> bool {
+                const auto* v = kernel::objects().components().find_vitals(h);
+                return v && v->hp_max > 0;
+            };
+
             if (state.phase != ActionPhase::casting) {
                 const auto* actor_sp = kernel::objects().components().find_spatial(state.actor);
                 const float range = state.ability_range > 0.0f ? state.ability_range : default_ability_cast_range;
@@ -436,18 +452,140 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                     finish(state, result, ActionStatus::movement_failed);
                     continue;
                 }
+
+                // Cast-time snapshot: capture caster_level, effective_level, save_dc
+                // at the start of casting rather than at impact.
+                Vector<smalls::Value> snap_args;
+                snap_args.reserve(5);
+                snap_args.push_back(nwn1::bridge::make_object_arg(state.actor));
+                snap_args.push_back(smalls::Value::make_int(state.ability_domain));
+                snap_args.push_back(smalls::Value::make_int(state.ability_id));
+                snap_args.push_back(smalls::Value::make_int(state.ability_source));
+                snap_args.push_back(smalls::Value::make_int(state.ability_modifier));
+                const auto snap_status = nwn1::bridge::call_nwn1_module_int(
+                    "nwn1.ability", "snapshot_ability_use", snap_args);
+                if (kernel::services().generation() != generation || !snap_status.has_value()) {
+                    finish(state, result, ActionStatus::profile_failed);
+                    continue;
+                }
+                if (*snap_status != 1) {
+                    result.ability_status = *snap_status;
+                    finish(state, result, ActionStatus::rejected);
+                    continue;
+                }
+                const auto cl = nwn1::bridge::call_nwn1_module_int("nwn1.ability", "get_last_snapshot_caster_level", {});
+                const auto el = nwn1::bridge::call_nwn1_module_int("nwn1.ability", "get_last_snapshot_effective_level", {});
+                const auto dc = nwn1::bridge::call_nwn1_module_int("nwn1.ability", "get_last_snapshot_save_dc", {});
+                state.cast_caster_level = cl.value_or(0);
+                state.cast_effective_level = el.value_or(0);
+                state.cast_save_dc = dc.value_or(0);
+                state.cast_last_hp = read_actor_hp(state.actor);
+                state.cast_snapshotted = 1;
+
+                // Casting in combat: defensive cast checks Concentration vs 15 + spell_level
+                // (+4 DC within 4m of enemy unless Combat Casting); non-defensive provokes AoO.
+                if (is_defensive) {
+                    Vector<smalls::Value> def_args;
+                    def_args.reserve(3);
+                    def_args.push_back(nwn1::bridge::make_object_arg(area));
+                    def_args.push_back(nwn1::bridge::make_object_arg(state.actor));
+                    def_args.push_back(smalls::Value::make_int(state.cast_effective_level));
+                    const auto passed = nwn1::bridge::call_nwn1_module_bool(
+                        "nwn1.ability", "check_defensive_casting", def_args);
+                    if (kernel::services().generation() != generation || !passed.has_value()) {
+                        finish(state, result, ActionStatus::profile_failed);
+                        continue;
+                    }
+                    if (!*passed) {
+                        result.ability_status = -2; // interrupted
+                        finish(state, result, ActionStatus::rejected);
+                        continue;
+                    }
+                } else {
+                    Vector<smalls::Value> aoo_args;
+                    aoo_args.reserve(2);
+                    aoo_args.push_back(nwn1::bridge::make_object_arg(area));
+                    aoo_args.push_back(nwn1::bridge::make_object_arg(state.actor));
+                    const auto aoo_count = nwn1::bridge::call_nwn1_module_int(
+                        "nwn1.combat", "provoke_aoo_casting", aoo_args);
+                    if (kernel::services().generation() != generation) {
+                        finish(state, result, ActionStatus::profile_failed);
+                        continue;
+                    }
+                    if (aoo_count.has_value() && *aoo_count > 0 && has_actor_vitals(state.actor)) {
+                        const int32_t hp_now = read_actor_hp(state.actor);
+                        const int32_t dmg = state.cast_last_hp - hp_now;
+                        state.cast_last_hp = hp_now;
+                        if (hp_now <= 0) {
+                            result.ability_status = -2;
+                            finish(state, result, ActionStatus::rejected);
+                            continue;
+                        }
+                        if (dmg > 0) {
+                            Vector<smalls::Value> int_args;
+                            int_args.reserve(3);
+                            int_args.push_back(nwn1::bridge::make_object_arg(state.actor));
+                            int_args.push_back(smalls::Value::make_int(dmg));
+                            int_args.push_back(smalls::Value::make_int(state.cast_effective_level));
+                            const auto held = nwn1::bridge::call_nwn1_module_bool(
+                                "nwn1.ability", "check_cast_interruption", int_args);
+                            if (kernel::services().generation() != generation || !held.has_value()) {
+                                finish(state, result, ActionStatus::profile_failed);
+                                continue;
+                            }
+                            if (!*held) {
+                                result.ability_status = -2;
+                                finish(state, result, ActionStatus::rejected);
+                                continue;
+                            }
+                        }
+                    }
+                }
+
                 if (state.cast_ticks > 0) {
                     state.phase = ActionPhase::casting;
                     state.elapsed_ticks = 0;
                     continue;
                 }
             } else {
+                // Mid-cast damage / interruption check while ActionPhase::casting is active.
+                if (has_actor_vitals(state.actor)) {
+                    const int32_t hp_now = read_actor_hp(state.actor);
+                    if (hp_now <= 0) {
+                        result.ability_status = -2;
+                        finish(state, result, ActionStatus::rejected);
+                        continue;
+                    }
+                    if (hp_now < state.cast_last_hp) {
+                        const int32_t dmg = state.cast_last_hp - hp_now;
+                        state.cast_last_hp = hp_now;
+                        Vector<smalls::Value> int_args;
+                        int_args.reserve(3);
+                        int_args.push_back(nwn1::bridge::make_object_arg(state.actor));
+                        int_args.push_back(smalls::Value::make_int(dmg));
+                        int_args.push_back(smalls::Value::make_int(state.cast_effective_level));
+                        const auto held = nwn1::bridge::call_nwn1_module_bool(
+                            "nwn1.ability", "check_cast_interruption", int_args);
+                        if (kernel::services().generation() != generation || !held.has_value()) {
+                            finish(state, result, ActionStatus::profile_failed);
+                            continue;
+                        }
+                        if (!*held) {
+                            result.ability_status = -2;
+                            finish(state, result, ActionStatus::rejected);
+                            continue;
+                        }
+                    } else if (hp_now > state.cast_last_hp) {
+                        state.cast_last_hp = hp_now;
+                    }
+                }
+
                 if (state.elapsed_ticks < state.cast_ticks) { ++state.elapsed_ticks; }
                 if (state.elapsed_ticks < state.cast_ticks) { continue; }
             }
 
             Vector<smalls::Value> args;
-            args.reserve(13);
+            args.reserve(16);
             args.push_back(nwn1::bridge::make_object_arg(area));
             args.push_back(nwn1::bridge::make_object_arg(state.actor));
             args.push_back(smalls::Value::make_int(state.ability_domain));
@@ -461,9 +599,12 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             args.push_back(smalls::Value::make_float(target_pos.z));
             args.push_back(smalls::Value::make_float(state.ability_aoe_radius));
             args.push_back(smalls::Value::make_bool((state.ability_flags & action_ability_flag_hostile) != 0));
+            args.push_back(smalls::Value::make_int(state.cast_caster_level));
+            args.push_back(smalls::Value::make_int(state.cast_effective_level));
+            args.push_back(smalls::Value::make_int(state.cast_save_dc));
 
             const auto exec_status = nwn1::bridge::call_nwn1_module_int(
-                "nwn1.ability", "execute_ability_use", args);
+                "nwn1.ability", "execute_ability_impact", args);
             if (kernel::services().generation() != generation || !exec_status.has_value()) {
                 finish(state, result, ActionStatus::profile_failed);
                 continue;

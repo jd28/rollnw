@@ -9,11 +9,22 @@
 
 import core.area as Area;
 import core.array as arr;
+import core.bit as bit;
+import core.combat as NativeCombat;
 import core.effects as eff;
 import core.object as Obj;
 from core.types import { Class, Spell };
 
+import nwn1.classes as Classes;
+import nwn1.combat_primitives as C;
+import nwn1.constants as Const;
 import nwn1.creature as NCre;
+import nwn1.creature_state as Cre;
+import nwn1.equipment as Equipment;
+import nwn1.feats as Feats;
+import nwn1.metamagic as Metamagic;
+import nwn1.modifier as Mod;
+import nwn1.spatial_combat as SpatialCombat;
 
 // Ability domains. What `ability` means depends on the domain; core carries
 // both as opaque integers and never learns that 0 is a spell.
@@ -30,7 +41,7 @@ type EffectApplication {
 };
 
 // Everything a handler is allowed to know. Caster-derived values are snapshots
-// taken when the ability was used, not lookups at impact: the caster may be
+// taken when the ability was cast, not lookups at impact: the caster may be
 // buffed, drained or dead by the time a delayed ability resolves.
 [[value_type]]
 type AbilityUse {
@@ -48,8 +59,8 @@ type AbilityUse {
     point_y: float;
     point_z: float;
 
-    // Filled by the pipeline at impact. Empty until area collection exists,
-    // which is blocked on a spatial query -- see the design doc.
+    // Filled by the pipeline at impact via AreaSpatialIndex, after spell
+    // immunity and spell resistance filtering for hostile spells.
     affected: array!(object);
 
     caster_level: int;
@@ -157,6 +168,130 @@ fn can_use_spell(caster: Creature, class_: Class, spell: Spell, meta: int): bool
     return NCre.get_available_spell_uses(caster, class_, spell, 0, meta) > 0;
 }
 
+// == Spell Resistance & Spell Immunity =======================================
+
+// Spell Penetration chain: Spell Penetration (+2, SUCCESSOR=Greater),
+// Greater Spell Penetration (+4), Epic Spell Penetration (+6).
+// Higher tiers supersede lower tiers rather than stacking.
+fn spell_penetration_bonus(caster: Creature): int {
+    if (!Obj.is_valid(caster as object)) {
+        return 0;
+    }
+    const has_epic = Cre.has_feat(caster, Const.feat_epic_spell_penetration);
+    const has_greater = Cre.has_feat(caster, Const.feat_greater_spell_penetration);
+    const has_base = Cre.has_feat(caster, Const.feat_spell_penetration);
+
+    if (has_epic) {
+        return 6;
+    }
+    if (has_greater) {
+        if (has_base && Feats.exists(Const.feat_spell_penetration)
+            && Feats.successor(Const.feat_spell_penetration) != Const.feat_greater_spell_penetration as int) {
+            return 6;
+        }
+        return 4;
+    }
+    if (has_base) {
+        return 2;
+    }
+    return 0;
+}
+
+// Target's effective Spell Resistance: highest of modifier-registry SR
+// (mod_type_spell_resistance, e.g. Monk Diamond Soul) and effect-granted SR.
+fn get_spell_resistance(target: object, versus: object): int {
+    if (!Obj.is_valid(target)) {
+        return 0;
+    }
+    var mod_sr = 0;
+    if (target is Creature) {
+        mod_sr = Mod.sum_modifiers(target, Const.mod_type_spell_resistance, -1, versus);
+    }
+    var eff_sr = C.aggregate_effect_int(target, Const.effect_type_spell_resistance, -1, versus, 0, Const.effect_agg_max);
+    var best = mod_sr > eff_sr ? mod_sr : eff_sr;
+    return best > 0 ? best : 0;
+}
+
+// Returns true when `target` resists the spell (d20 + caster_level + spell_pen < SR).
+fn resolve_spell_resistance(caster: Creature, caster_level: int, target: object): bool {
+    const sr = get_spell_resistance(target, caster as object);
+    if (sr <= 0) {
+        return false;
+    }
+    const pen = spell_penetration_bonus(caster);
+    const roll = NativeCombat.roll_uniform_int(1, 20);
+    return roll + caster_level + pen < sr;
+}
+
+// Returns true when `target` is immune to `spell_id` / `spell_level` via either
+// mod_type_spell_immunity, effect_type_spell_immunity (exact or -1 wildcard),
+// or effect_type_spell_level_immunity (max_level >= spell_level).
+fn is_spell_immune(target: object, spell_id: int, spell_level: int, caster: object): bool {
+    if (!Obj.is_valid(target)) {
+        return false;
+    }
+    if (target is Creature) {
+        if (Mod.sum_modifiers(target, Const.mod_type_spell_immunity, spell_id, caster) > 0) {
+            return true;
+        }
+    }
+    if (spell_id >= 0
+        && NativeCombat.object_find_first_effect_of(target, Const.effect_type_spell_immunity as int, spell_id, 0) >= 0) {
+        return true;
+    }
+    // Check wildcard spell immunity (subtype == -1).
+    var idx = NativeCombat.object_find_first_effect_of(target, Const.effect_type_spell_immunity as int, -1, 0);
+    for (idx >= 0) {
+        var e = NativeCombat.object_effect_at(target, idx);
+        if (eff.is_valid(e) && eff.get_type(e) == Const.effect_type_spell_immunity as int && eff.get_subtype(e) == -1) {
+            return true;
+        }
+        idx = NativeCombat.object_find_first_effect_of(target, Const.effect_type_spell_immunity as int, -1, idx + 1);
+    }
+    if (spell_level >= 0
+        && NativeCombat.object_find_first_effect_of(target, Const.effect_type_spell_level_immunity as int, -1, 0) >= 0) {
+        var max_immune_lvl = C.aggregate_effect_int(target, Const.effect_type_spell_level_immunity, -1, caster, 0, Const.effect_agg_max);
+        if (max_immune_lvl >= spell_level) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// == Casting-in-Combat: Defensive Casting & Interruption =====================
+
+// Defensive casting Concentration check: DC = 15 + spell_level, with the NWN1
+// -4 Concentration penalty (+4 DC) when an enemy is within 4m, cancelled by
+// Combat Casting (feat 7).
+fn check_defensive_casting(area: Area, caster: Creature, effective_level: int): bool {
+    if (!Obj.is_valid(caster as object) || !SpatialCombat.is_creature_alive(caster) || C.is_helpless(caster as object)) {
+        return false;
+    }
+    var level = effective_level > 0 ? effective_level : 0;
+    var dc = 15 + level;
+    if (SpatialCombat.has_enemy_within(area, caster, SpatialCombat.defensive_cast_threat_radius)
+        && !Cre.has_feat(caster, Const.feat_combat_casting)) {
+        dc += 4;
+    }
+    return NCre.resolve_skill_check(caster, Const.skill_concentration, dc, Obj.invalid);
+}
+
+// Concentration check on taking damage during ActionPhase::casting:
+// DC = 10 + damage_taken + spell_level. Returns true if concentration holds.
+fn check_cast_interruption(caster: Creature, damage_taken: int, effective_level: int): bool {
+    if (!Obj.is_valid(caster as object) || !SpatialCombat.is_creature_alive(caster) || C.is_helpless(caster as object)) {
+        return false;
+    }
+    if (damage_taken <= 0) {
+        return true;
+    }
+    var level = effective_level > 0 ? effective_level : 0;
+    var dc = 10 + damage_taken + level;
+    return NCre.resolve_skill_check(caster, Const.skill_concentration, dc, Obj.invalid);
+}
+
+// == Pure Handler Dispatch ===================================================
+
 // Dispatches to every handler matching (domain, ability) and merges what they
 // return. Matching mirrors on_hit: an ability of -1 means "any in domain".
 fn resolve_use(use: AbilityUse): AbilityUseResult {
@@ -196,18 +331,13 @@ fn register_default_handlers() {
     register_handler("stub_spell", domain_spell, -1, _stub_spell);
 }
 
-// Status returned by the bridge entry point below.
+// Status returned by the bridge entry points below.
+const use_status_spell_failure = -3; // arcane spell failure fizzled
+const use_status_interrupted = -2;   // interrupted (silenced / failed concentration / died)
 const use_status_unavailable = -1;   // caster has no use of this available
 const use_status_unhandled = 0;      // no handler claimed it
 const use_status_handled = 1;        // a handler resolved it
 
-// The entry point the action layer calls through scriptbridge: gate on slot
-// availability, snapshot the cast-time context, dispatch.
-//
-// It deliberately stops at resolution. Applying the returned effects and
-// spending the slot belong to the caller that owns the action row and the
-// ability store, and are wired when ActionKind::use_ability lands; doing half
-// of it here would leave a use spent with nothing applied on an interrupt.
 fn resolve_spell_use(
     caster: Creature,
     class_: Class,
@@ -228,22 +358,66 @@ fn resolve_spell_use(
     return use_status_handled;
 }
 
+// Bridge result / snapshot transfer slots read immediately by actions.cpp.
 var last_applied_effects: int = 0;
 var last_affected_count: int = 0;
+var last_resisted_count: int = 0;
+var last_immune_count: int = 0;
+var last_snapshot_caster_level: int = 0;
+var last_snapshot_effective_level: int = 0;
+var last_snapshot_save_dc: int = 0;
 
-fn get_last_applied_effects(): int {
-    return last_applied_effects;
+fn get_last_applied_effects(): int { return last_applied_effects; }
+fn get_last_affected_count(): int { return last_affected_count; }
+fn get_last_resisted_count(): int { return last_resisted_count; }
+fn get_last_immune_count(): int { return last_immune_count; }
+fn get_last_snapshot_caster_level(): int { return last_snapshot_caster_level; }
+fn get_last_snapshot_effective_level(): int { return last_snapshot_effective_level; }
+fn get_last_snapshot_save_dc(): int { return last_snapshot_save_dc; }
+
+// Phase 1 (cast start): gates availability + silence and snapshots caster-derived
+// values so later buffs/drains/death before impact do not change cast parameters.
+// Returns use_status_handled (1) on success, use_status_unavailable (-1) if no
+// slot, or use_status_interrupted (-2) if silenced/helpless/dead.
+fn snapshot_ability_use(
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    meta: int,
+): int {
+    last_snapshot_caster_level = 0;
+    last_snapshot_effective_level = 0;
+    last_snapshot_save_dc = 0;
+
+    if (!Obj.is_valid(caster as object) || !SpatialCombat.is_creature_alive(caster) || C.is_helpless(caster as object)) {
+        return use_status_interrupted;
+    }
+
+    if (domain == domain_spell) {
+        if (!can_use_spell(caster, Class(source), Spell(ability), meta)) {
+            return use_status_unavailable;
+        }
+        // Silenced casters cannot cast spells without Silent Spell metamagic.
+        const is_silent = meta >= 0 && bit.and(meta, Metamagic.metamagic_silent) != 0;
+        if (C.is_silenced(caster as object) && !is_silent) {
+            return use_status_interrupted;
+        }
+        var c = Class(source);
+        var s = Spell(ability);
+        last_snapshot_caster_level = NCre.get_caster_level(caster, c);
+        last_snapshot_effective_level = NCre.effective_spell_level(c, s, meta);
+        last_snapshot_save_dc = NCre.get_spell_dc(caster, c, s);
+    }
+
+    return use_status_handled;
 }
 
-fn get_last_affected_count(): int {
-    return last_affected_count;
-}
-
-// Full ability pipeline entry point called by ActionKind::use_ability:
-// gates spell availability, populates AoE targets via core.area.creatures_within
-// (read-only AreaSpatialIndex), snapshots cast-time context, resolves handlers,
-// commits returned EffectApplications, and spends one spell slot when requested.
-fn execute_ability_use(
+// Phase 2 (impact): uses the caller-supplied cast-time snapshot, checks arcane
+// spell failure, collects AoE targets via AreaSpatialIndex, filters hostile
+// spell targets through Spell Immunity and Spell Resistance, dispatches pure
+// handlers, commits effects, and spends one slot when requested.
+fn execute_ability_impact(
     area: Area,
     caster: Creature,
     domain: int,
@@ -257,49 +431,72 @@ fn execute_ability_use(
     pz: float,
     aoe_radius: float,
     is_hostile: bool,
+    caster_level: int,
+    effective_level: int,
+    save_dc: int,
 ): int {
     last_applied_effects = 0;
     last_affected_count = 0;
+    last_resisted_count = 0;
+    last_immune_count = 0;
 
     if (domain == domain_spell) {
         if (!can_use_spell(caster, Class(source), Spell(ability), meta)) {
             return use_status_unavailable;
         }
+
+        // Arcane Spell Failure (shields + armor.2da), bypassed by Still Spell metamagic.
+        const is_still = meta >= 0 && bit.and(meta, Metamagic.metamagic_still) != 0;
+        if (Classes.arcane(Class(source)) && !is_still) {
+            const asf = Equipment.arcane_spell_failure(caster);
+            if (asf > 0 && NativeCombat.roll_uniform_int(1, 100) <= asf) {
+                NCre.remove_memorized_spell(caster, Class(source), Spell(ability), meta);
+                NativeCombat.mark_combat_acted(caster);
+                return use_status_spell_failure;
+            }
+        }
     }
 
-    var affected: array!(object) = {};
+    var candidates: array!(object) = {};
     if (aoe_radius > 0.0) {
         var nearby = Area.creatures_within(area, px, py, pz, aoe_radius);
         for (var cre in nearby) {
-            if (Obj.is_valid(cre)) {
-                arr.push(affected, cre as object);
+            if (Obj.is_valid(cre as object)) {
+                arr.push(candidates, cre as object);
             }
         }
     } else {
         if (Obj.is_valid(target)) {
-            arr.push(affected, target);
+            arr.push(candidates, target);
         }
     }
-    last_affected_count = arr.len(affected);
 
-    var tier = 0;
-    var caster_level = 0;
-    var effective_level = 0;
-    var save_dc = 0;
-    if (domain == domain_spell) {
-        var c = Class(source);
-        var s = Spell(ability);
-        tier = NCre.effective_spell_level(c, s, meta);
-        caster_level = NCre.get_caster_level(caster, c);
-        effective_level = tier;
-        save_dc = NCre.get_spell_dc(caster, c, s);
+    // Spell Immunity & Spell Resistance sit in the pipeline before handler dispatch.
+    var affected: array!(object) = {};
+    var resisted = 0;
+    var immune = 0;
+    for (var cand in candidates) {
+        if (domain == domain_spell && is_hostile) {
+            if (is_spell_immune(cand, ability, effective_level, caster as object)) {
+                immune += 1;
+                continue;
+            }
+            if (resolve_spell_resistance(caster, caster_level, cand)) {
+                resisted += 1;
+                continue;
+            }
+        }
+        arr.push(affected, cand);
     }
+    last_affected_count = arr.len(affected);
+    last_resisted_count = resisted;
+    last_immune_count = immune;
 
     var use = AbilityUse {
         domain = domain,
         ability = ability,
         source = source,
-        tier = tier,
+        tier = effective_level,
         modifier = meta,
 
         caster = caster,
@@ -326,6 +523,12 @@ fn execute_ability_use(
     var applied = 0;
     for (var app in result.effects) {
         if (Obj.is_valid(app.target) && eff.is_valid(app.effect)) {
+            if (!Obj.is_valid(eff.get_creator(app.effect))) {
+                eff.set_creator(app.effect, caster as object);
+            }
+            if (domain == domain_spell && eff.get_spell_id(app.effect) < 0) {
+                eff.set_spell_id(app.effect, ability);
+            }
             if (Obj.apply_effect(app.target, app.effect)) {
                 applied = applied + 1;
             }
@@ -336,6 +539,38 @@ fn execute_ability_use(
     if (result.consume_use && domain == domain_spell) {
         NCre.remove_memorized_spell(caster, Class(source), Spell(ability), meta);
     }
+    NativeCombat.mark_combat_acted(caster);
 
     return use_status_handled;
+}
+
+// Single-call entry point combining cast-time snapshot and impact resolution
+// (used by instantaneous casts and existing callers).
+fn execute_ability_use(
+    area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    meta: int,
+    target: object,
+    has_point: bool,
+    px: float,
+    py: float,
+    pz: float,
+    aoe_radius: float,
+    is_hostile: bool,
+): int {
+    const snap = snapshot_ability_use(caster, domain, ability, source, meta);
+    if (snap != use_status_handled) {
+        last_applied_effects = 0;
+        last_affected_count = 0;
+        last_resisted_count = 0;
+        last_immune_count = 0;
+        return snap;
+    }
+    return execute_ability_impact(
+        area, caster, domain, ability, source, meta, target,
+        has_point, px, py, pz, aoe_radius, is_hostile,
+        last_snapshot_caster_level, last_snapshot_effective_level, last_snapshot_save_dc);
 }

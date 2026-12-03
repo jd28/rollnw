@@ -35,6 +35,7 @@ enum class ActionPhase : uint8_t { idle,
     attacking };
 constexpr uint8_t action_ability_flag_has_point = 1u << 0;
 constexpr uint8_t action_ability_flag_hostile = 1u << 1;
+constexpr uint8_t action_ability_flag_defensive = 1u << 2;
 enum class ActionStatus : uint8_t {
     none,
     accepted,
@@ -101,6 +102,12 @@ struct ActorActionState {
     float ability_range = 0.0f;
     float ability_aoe_radius = 0.0f;
     uint32_t cast_ticks = 0;
+    // Cast-time snapshot (captured on transition into casting; immutable at impact).
+    int32_t cast_caster_level = 0;
+    int32_t cast_effective_level = 0;
+    int32_t cast_save_dc = 0;
+    int32_t cast_last_hp = 0;
+    uint8_t cast_snapshotted = 0;
     uint8_t ability_flags = 0;
     ActionKind kind = ActionKind::cancel;
     ActionPhase phase = ActionPhase::idle;
