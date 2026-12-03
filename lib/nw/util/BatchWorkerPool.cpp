@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <pthread.h>
 #endif
 
@@ -78,6 +78,8 @@ void BatchWorkerPool::worker_loop(size_t worker_index)
         loguru::set_thread_name(name);
 #if defined(__linux__)
         pthread_setname_np(pthread_self(), name);
+#elif defined(__APPLE__)
+        pthread_setname_np(name);
 #endif
     }
 

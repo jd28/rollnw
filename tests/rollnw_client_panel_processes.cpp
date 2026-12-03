@@ -361,6 +361,8 @@ void launch_panel_clients(std::span<PanelActor> actors, std::string_view endpoin
         const auto cleanup = scope_exit([&] { SDL_DestroyProperties(properties); });
 #ifdef _WIN32
         constexpr auto cache_environment = "LOCALAPPDATA";
+#elif defined(__APPLE__)
+        constexpr auto cache_environment = "HOME";
 #else
         constexpr auto cache_environment = "XDG_CACHE_HOME";
 #endif
@@ -416,9 +418,6 @@ std::map<std::string, std::string> authored_files(const fs::path& root)
 
 TEST(ClientPanelProcesses, IndependentTranslationsReconnectAndAttachedServerLifetime)
 {
-#ifdef __APPLE__
-    GTEST_SKIP() << "This process fixture requires an isolated XDG_CACHE_HOME or LOCALAPPDATA";
-#endif
     const auto scenario_deadline = SDL_GetTicks() + 45000;
     const auto root = fs::absolute("tmp/client_panel_processes");
     fs::remove_all(root);

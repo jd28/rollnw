@@ -28,6 +28,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #elif defined(__linux__)
 #include <unistd.h>
 #endif
@@ -292,6 +294,21 @@ std::filesystem::path executable_dir()
         buffer.resize(buffer.size() * 2);
     }
     return fs::path(buffer).parent_path();
+#elif defined(__APPLE__)
+    uint32_t size = 4096;
+    std::string buffer(size, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+        if (size == 0) {
+            return {};
+        }
+        buffer.resize(size);
+        if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+            return {};
+        }
+    }
+    std::error_code ec;
+    const fs::path resolved = fs::weakly_canonical(fs::path(buffer.c_str()), ec);
+    return (ec ? fs::path(buffer.c_str()) : resolved).parent_path();
 #elif defined(__linux__)
     std::string buffer(4096, '\0');
     const ssize_t size = readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
