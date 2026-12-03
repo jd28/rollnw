@@ -134,6 +134,9 @@ type SpellEntry {
     innate_level:  int;      // -1 if invalid
     school:        int;      // SpellSchool int, -1=none
     school_letter: string;   // active spells.2da source value
+    range_code:    string;   // active spells.2da Range (P/T/S/M/L)
+    conj_time_ms:  int;      // active spells.2da ConjTime (ms)
+    cast_time_ms:  int;      // active spells.2da CastTime (ms)
     user_type:     int;
     class_levels:  int[6];   // Bard, Cleric, Druid, Paladin, Ranger, Wiz/Sorc; -1=not a class spell
 };

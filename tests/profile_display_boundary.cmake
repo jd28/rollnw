@@ -9,6 +9,11 @@ foreach(path IN ITEMS
     lib/nw/kernel/ModelCache.hpp
     lib/nw/kernel/TwoDACache.hpp
     lib/nw/kernel/TwoDACache.cpp
+    lib/nw/gameplay/actions.hpp
+    lib/nw/gameplay/actions.cpp
+    lib/nw/server/sim_runtime.hpp
+    lib/nw/server/sim_runtime.cpp
+    lib/nw/server/sim_triggers.cpp
     lib/nw/server/workspace_views.cpp
     lib/nw/server/world.hpp
     lib/nw/server/world.cpp

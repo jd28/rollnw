@@ -11,6 +11,7 @@ import core.area as Area;
 import core.array as arr;
 import core.bit as bit;
 import core.combat as NativeCombat;
+from core.combat import { AbilityPolicy, AbilitySnapshot, AbilityImpactResult };
 import core.effects as eff;
 import core.object as Obj;
 from core.types import { Class, Spell };
@@ -25,6 +26,7 @@ import nwn1.feats as Feats;
 import nwn1.metamagic as Metamagic;
 import nwn1.modifier as Mod;
 import nwn1.spatial_combat as SpatialCombat;
+import nwn1.spells as Spells;
 
 // Ability domains. What `ability` means depends on the domain; core carries
 // both as opaque integers and never learns that 0 is a spell.
@@ -86,6 +88,98 @@ type AbilityHandler {
 };
 
 var handlers: array!(AbilityHandler) = {};
+
+[[value_type]]
+type AbilityPolicyEntry {
+    domain: int;
+    ability: int;
+    range: float;
+    aoe_radius: float;
+    cast_ticks: int;
+};
+
+var ability_policies: array!(AbilityPolicyEntry) = {};
+
+fn clear_ability_policies() {
+    arr.clear(ability_policies);
+}
+
+fn register_ability_policy(
+    domain: int,
+    ability: int,
+    range: float,
+    aoe_radius: float,
+    cast_ticks: int,
+) {
+    var clamped_range = range > 0.0 ? range : 0.0;
+    var clamped_aoe = aoe_radius > 0.0 ? aoe_radius : 0.0;
+    var clamped_ticks = cast_ticks > 0 ? cast_ticks : 0;
+    for (var i = 0; i < arr.len(ability_policies); i += 1) {
+        var existing = arr.get(ability_policies, i);
+        if (existing.domain == domain && existing.ability == ability) {
+            arr.set(ability_policies, i, AbilityPolicyEntry {
+                domain = domain,
+                ability = ability,
+                range = clamped_range,
+                aoe_radius = clamped_aoe,
+                cast_ticks = clamped_ticks,
+            });
+            return;
+        }
+    }
+    arr.push(ability_policies, AbilityPolicyEntry {
+        domain = domain,
+        ability = ability,
+        range = clamped_range,
+        aoe_radius = clamped_aoe,
+        cast_ticks = clamped_ticks,
+    });
+}
+
+// Authoritative server-side ability policy resolution. Client wire commands
+// never supply range, AoE radius, or cast timing; this table and spells.2da
+// are the sole authority for NWN1.
+fn resolve_ability_policy(
+    _caster: Creature,
+    domain: int,
+    ability: int,
+    _source: int,
+    _meta: int,
+): AbilityPolicy {
+    if (domain < domain_spell || domain > domain_item_property || ability < 0) {
+        return AbilityPolicy {
+            range = 0.0,
+            aoe_radius = 0.0,
+            cast_ticks = 0,
+            valid = false,
+        };
+    }
+    for (var p in ability_policies) {
+        if (p.domain == domain && p.ability == ability) {
+            return AbilityPolicy {
+                range = p.range > 0.0 ? p.range : 12.0,
+                aoe_radius = p.aoe_radius > 0.0 ? p.aoe_radius : 0.0,
+                cast_ticks = p.cast_ticks > 0 ? p.cast_ticks : 0,
+                valid = true,
+            };
+        }
+    }
+    if (domain == domain_spell) {
+        var sp = Spell(ability);
+        return AbilityPolicy {
+            range = Spells.cast_range_meters(sp),
+            aoe_radius = 0.0,
+            cast_ticks = Spells.cast_time_ticks(sp),
+            valid = true,
+        };
+    }
+    return AbilityPolicy {
+        range = 12.0,
+        aoe_radius = 0.0,
+        cast_ticks = 0,
+        valid = true,
+    };
+}
 
 fn empty_result(): AbilityUseResult {
     var effects: array!(EffectApplication) = {};
@@ -573,4 +667,51 @@ fn execute_ability_use(
         area, caster, domain, ability, source, meta, target,
         has_point, px, py, pz, aoe_radius, is_hostile,
         last_snapshot_caster_level, last_snapshot_effective_level, last_snapshot_save_dc);
+}
+
+// Selected-profile hook wrappers returning structured core.combat rows so C++
+// consumers execute a single VM crossing without extra getter calls.
+fn snapshot_ability_use_struct(
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    meta: int,
+): AbilitySnapshot {
+    var status = snapshot_ability_use(caster, domain, ability, source, meta);
+    return AbilitySnapshot {
+        status = status,
+        caster_level = last_snapshot_caster_level,
+        effective_level = last_snapshot_effective_level,
+        save_dc = last_snapshot_save_dc,
+    };
+}
+
+fn execute_ability_impact_struct(
+    area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    meta: int,
+    target: object,
+    has_point: bool,
+    px: float,
+    py: float,
+    pz: float,
+    aoe_radius: float,
+    is_hostile: bool,
+    caster_level: int,
+    effective_level: int,
+    save_dc: int,
+): AbilityImpactResult {
+    var status = execute_ability_impact(
+        area, caster, domain, ability, source, meta, target,
+        has_point, px, py, pz, aoe_radius, is_hostile,
+        caster_level, effective_level, save_dc);
+    return AbilityImpactResult {
+        status = status,
+        applied_effects = last_applied_effects,
+        affected_count = last_affected_count,
+    };
 }

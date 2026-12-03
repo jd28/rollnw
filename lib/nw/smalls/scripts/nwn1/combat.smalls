@@ -3124,3 +3124,9 @@ fn provoke_aoo_ranged(area: Area, shooter: Creature): int {
 fn resolve_cleave_target(attacker: Creature, slain_target: object): object {
     return SpatialCombat.select_cleave_target(attacker, slain_target, SpatialCombat.current_round());
 }
+
+// Optional combat-scheduler policy hook: authoritative attack reach in metres
+// derived from the attacker's equipped weapon (baseitems.2da PrefAttackDist + fallback).
+fn resolve_attack_range(attacker: Creature): float {
+    return SpatialCombat.weapon_attack_range(attacker);
+}

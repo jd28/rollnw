@@ -118,3 +118,34 @@ fn class_level(spell: Spell, class_spell_table: int): int {
     }
     return Array.get(_spells, spell as int).class_levels[class_spell_table];
 }
+
+// Returns authoritative spell cast range in metres from spells.2da Range (P/T/S/M/L).
+// Falls back explicitly to 12.0m when unset or unknown.
+fn cast_range_meters(spell: Spell): float {
+    if (!exists(spell)) {
+        return 12.0;
+    }
+    var code = String.to_lower(Array.get(_spells, spell as int).range_code);
+    if (code == "p") { return 2.0; }
+    if (code == "t") { return 2.5; }
+    if (code == "s") { return 8.0; }
+    if (code == "m") { return 20.0; }
+    if (code == "l") { return 40.0; }
+    return 12.0;
+}
+
+// Returns authoritative spell cast duration in 60 Hz ticks from spells.2da ConjTime + CastTime (ms).
+fn cast_time_ticks(spell: Spell): int {
+    if (!exists(spell)) {
+        return 0;
+    }
+    var entry = Array.get(_spells, spell as int);
+    var total_ms = 0;
+    if (entry.conj_time_ms > 0) { total_ms += entry.conj_time_ms; }
+    if (entry.cast_time_ms > 0) { total_ms += entry.cast_time_ms; }
+    if (total_ms <= 0) {
+        return 0;
+    }
+    // Round up ms -> 60 Hz ticks: ceil(total_ms * 60 / 1000).
+    return (total_ms * 60 + 999) / 1000;
+}

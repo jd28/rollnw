@@ -10,6 +10,9 @@
       { "target": "innate_level", "value": { "kind": "column", "column": "Innate", "type": "int", "on_missing": "default", "default": -1 } },
       { "target": "school", "value": { "kind": "constant", "type": "int", "value": -1 } },
       { "target": "school_letter", "value": { "kind": "column", "column": "School", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "range_code", "value": { "kind": "column", "column": "Range", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "conj_time_ms", "value": { "kind": "column", "column": "ConjTime", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "cast_time_ms", "value": { "kind": "column", "column": "CastTime", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "user_type", "value": { "kind": "column", "column": "UserType", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "class_levels", "value": { "kind": "fixed_array", "columns": ["Bard", "Cleric", "Druid", "Paladin", "Ranger", "Wiz_Sorc"], "on_missing": "default", "default": -1 } }
     ]

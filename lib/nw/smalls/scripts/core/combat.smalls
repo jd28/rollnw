@@ -31,3 +31,29 @@ import core.effects as effects;
 
 [[native]] fn creature_effect_version(obj: Creature): int;
 [[native]] fn creature_equip_version(obj: Creature): int;
+
+// Profile-neutral ability policy, cast-time snapshot, and impact result rows.
+// Selected profiles implement hooks returning these types so core/server code
+// never trusts client range/AoE/timing parameters or names profile modules.
+[[value_type]]
+type AbilityPolicy {
+    range: float;
+    aoe_radius: float;
+    cast_ticks: int;
+    valid: bool;
+};
+
+[[value_type]]
+type AbilitySnapshot {
+    status: int;
+    caster_level: int;
+    effective_level: int;
+    save_dc: int;
+};
+
+[[value_type]]
+type AbilityImpactResult {
+    status: int;
+    applied_effects: int;
+    affected_count: int;
+};

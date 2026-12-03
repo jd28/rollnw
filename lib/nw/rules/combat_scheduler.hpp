@@ -3,6 +3,7 @@
 #include "../objects/ObjectHandle.hpp"
 
 #include <absl/container/flat_hash_map.h>
+#include <glm/vec3.hpp>
 
 #include <cstdint>
 #include <span>
@@ -132,6 +133,28 @@ bool mark_acted_in_combat(const Creature* actor);
 /// `resolve_cleave_target` hook after a killing blow. Returns invalid handle if
 /// the policy has no hook or grants no follow-up target.
 ObjectHandle resolve_cleave_target(Creature* attacker, ObjectBase* slain_target);
+
+/// Batch authoritative attack reach resolution via the policy's optional
+/// `resolve_attack_range` hook. Invalid attackers, missing hooks, or non-finite/
+/// non-positive hook results fall back explicitly to `fallback` (must be finite > 0).
+/// Mismatched span sizes or invalid fallback return false without mutating out_ranges.
+bool resolve_attack_ranges(std::span<const Creature* const> attackers,
+    std::span<float> out_ranges, float fallback = 2.5f);
+
+/// Singular thin wrapper over resolve_attack_ranges (count = 1).
+float resolve_attack_range(const Creature* attacker, float fallback = 2.5f);
+
+/// Returns true when the active combat policy provides a movement AoO hook.
+bool has_movement_aoo_policy() noexcept;
+
+/// Provokes movement AoOs via the policy's optional `provoke_aoo_movement` hook.
+/// Returns 0 when the hook is absent or invalid.
+int32_t provoke_aoo_movement(ObjectHandle area, ObjectHandle mover,
+    glm::vec3 from, glm::vec3 to);
+
+/// Provokes casting AoOs via the policy's optional `provoke_aoo_casting` hook.
+/// Returns 0 when the hook is absent or invalid.
+int32_t provoke_aoo_casting(ObjectHandle area, ObjectHandle caster);
 
 /// Batch auto-attack start/stop against an explicit CombatSchedulerState.
 /// Mismatched input/result sizes return false without mutating state.

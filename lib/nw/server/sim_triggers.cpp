@@ -55,38 +55,11 @@ void read_trigger_scripts(ObjectHandle trigger_handle, Resref& on_enter, Resref&
     if (!rt) {
         return;
     }
-    const auto propset_type = rt->type_id("nwn1.propsets.TriggerState", false);
-    const auto resref_type = rt->type_id("core.types.ResRef", false);
-    if (propset_type == nw::smalls::invalid_type_id || resref_type == nw::smalls::invalid_type_id) {
-        return;
-    }
-    const auto ref = rt->find_propset_ref(propset_type, trigger_handle);
-    if (ref.storage != nw::smalls::ValueStorage::propset || !ref.data.propset_ptr) {
-        return;
-    }
-    const auto* hdr = reinterpret_cast<const nw::smalls::PropsetHeader*>(ref.data.propset_ptr);
-    if (!hdr->alive()) {
-        return;
-    }
-    const auto* def = rt->get_struct_def(propset_type);
-    if (!def) {
-        return;
-    }
-    const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(nw::smalls::PropsetHeader);
-    for (uint32_t i = 0; i < def->field_count; ++i) {
-        const auto& f = def->fields[i];
-        if (f.type_id != resref_type || static_cast<size_t>(f.offset) + sizeof(Resref) > def->size) {
-            continue;
-        }
-        const StringView name = f.name.view();
-        if (name == "on_enter") {
-            std::memcpy(&on_enter, base + f.offset, sizeof(Resref));
-        } else if (name == "on_exit") {
-            std::memcpy(&on_exit, base + f.offset, sizeof(Resref));
-        } else if (name == "on_heartbeat") {
-            std::memcpy(&on_heartbeat, base + f.offset, sizeof(Resref));
-        }
-    }
+    rt->profile_trigger_scripts(
+        std::span{&trigger_handle, 1},
+        std::span{&on_enter, 1},
+        std::span{&on_exit, 1},
+        std::span{&on_heartbeat, 1});
 }
 
 bool handle_less(ObjectHandle a, ObjectHandle b) noexcept

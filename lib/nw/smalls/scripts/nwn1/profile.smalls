@@ -1,6 +1,8 @@
 from nwn1.propsets import { SpellEntry, EncounterSpawn };
+import core.combat as CoreCombat;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
+import nwn1.ability as Ability;
 import nwn1.inspection as Inspection;
 import nwn1.object_list as ObjectLists;
 import core.object_list as ListRows;
@@ -579,4 +581,65 @@ fn propset_assignments(): array!(ReplicationRows.Assignment) {
         ReplicationRows.assignment("core.module.ModuleFields", "start_hour", 0, 23),
         ReplicationRows.assignment("core.module.ModuleFields", "entry_position"),
         ReplicationRows.assignment("core.module.ModuleFields", "entry_orientation")};
+}
+
+// Selected-profile simulation & gameplay hooks.
+fn creature_heartbeat_propset(): string {
+    return "nwn1.propsets.CreatureDescriptor";
+}
+
+fn trigger_scripts_propset(): string {
+    return "nwn1.propsets.TriggerState";
+}
+
+fn equip_item(creature: Creature, item: Item, slot: int): bool {
+    return Item.equip_item(creature, item, CoreItem.EquipIndex(slot));
+}
+
+fn unequip_item(creature: Creature, slot: int): object {
+    return Item.unequip_item(creature, CoreItem.EquipIndex(slot)) as object;
+}
+
+fn publish_equipment_changes(creature: Creature, changes: array!(CoreItem.EquipmentChange), authoring: bool) {
+    Item.publish_equipment_changes(creature, changes, authoring);
+}
+
+fn resolve_ability_policy(caster: Creature, domain: int, ability: int, source: int, modifier: int): CoreCombat.AbilityPolicy {
+    return Ability.resolve_ability_policy(caster, domain, ability, source, modifier);
+}
+
+fn snapshot_ability_use(caster: Creature, domain: int, ability: int, source: int, modifier: int): CoreCombat.AbilitySnapshot {
+    return Ability.snapshot_ability_use_struct(caster, domain, ability, source, modifier);
+}
+
+fn check_defensive_casting(area: Area, caster: Creature, effective_level: int): bool {
+    return Ability.check_defensive_casting(area, caster, effective_level);
+}
+
+fn check_cast_interruption(caster: Creature, damage_taken: int, effective_level: int): bool {
+    return Ability.check_cast_interruption(caster, damage_taken, effective_level);
+}
+
+fn execute_ability_impact(
+    area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    modifier: int,
+    target: object,
+    has_point: bool,
+    px: float,
+    py: float,
+    pz: float,
+    aoe_radius: float,
+    is_hostile: bool,
+    caster_level: int,
+    effective_level: int,
+    save_dc: int,
+): CoreCombat.AbilityImpactResult {
+    return Ability.execute_ability_impact_struct(
+        area, caster, domain, ability, source, modifier, target,
+        has_point, px, py, pz, aoe_radius, is_hostile,
+        caster_level, effective_level, save_dc);
 }

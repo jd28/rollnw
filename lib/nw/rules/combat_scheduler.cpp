@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -138,6 +139,9 @@ struct CombatPolicyCache {
     const smalls::CompiledFunction* commit_attack_damage = nullptr;
     const smalls::CompiledFunction* resolve_initiative = nullptr;
     const smalls::CompiledFunction* resolve_cleave_target = nullptr;
+    const smalls::CompiledFunction* resolve_attack_range = nullptr;
+    const smalls::CompiledFunction* provoke_aoo_movement = nullptr;
+    const smalls::CompiledFunction* provoke_aoo_casting = nullptr;
     AttackDataOffsetCache offsets;
 };
 
@@ -561,6 +565,49 @@ bool initialize_policy(smalls::Runtime& runtime)
         candidate.resolve_cleave_target = nullptr;
     }
 
+    // Optional authoritative attack reach hook.
+    const std::array attack_range_parameters{creature_type};
+    candidate.resolve_attack_range = candidate.bytecode_module->get_function("resolve_attack_range");
+    if (candidate.resolve_attack_range
+        && !(function_has_parameters(runtime, candidate.resolve_attack_range,
+                 attack_range_parameters)
+            && (candidate.resolve_attack_range->return_type == runtime.float_type()
+                || is_int_compatible_type(runtime, candidate.resolve_attack_range->return_type)))) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.resolve_attack_range' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.resolve_attack_range = nullptr;
+    }
+
+    // Optional spatial AoO hooks (movement & casting).
+    const auto area_type = runtime.object_subtype_for_tag(ObjectType::area);
+    const std::array move_aoo_parameters{
+        area_type, creature_type,
+        runtime.float_type(), runtime.float_type(), runtime.float_type(),
+        runtime.float_type(), runtime.float_type(), runtime.float_type()};
+    candidate.provoke_aoo_movement = candidate.bytecode_module->get_function("provoke_aoo_movement");
+    if (candidate.provoke_aoo_movement
+        && !(function_has_parameters(runtime, candidate.provoke_aoo_movement,
+                 move_aoo_parameters)
+            && is_int_compatible_type(runtime, candidate.provoke_aoo_movement->return_type))) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.provoke_aoo_movement' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.provoke_aoo_movement = nullptr;
+    }
+
+    const std::array cast_aoo_parameters{area_type, creature_type};
+    candidate.provoke_aoo_casting = candidate.bytecode_module->get_function("provoke_aoo_casting");
+    if (candidate.provoke_aoo_casting
+        && !(function_has_parameters(runtime, candidate.provoke_aoo_casting,
+                 cast_aoo_parameters)
+            && is_int_compatible_type(runtime, candidate.provoke_aoo_casting->return_type))) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.provoke_aoo_casting' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.provoke_aoo_casting = nullptr;
+    }
+
     if (!resolve_attack_data_offsets(runtime,
             candidate.resolve_attack->return_type, candidate.offsets)) {
         LOG_F(ERROR,
@@ -784,6 +831,115 @@ ObjectHandle resolve_cleave_target(Creature* attacker, ObjectBase* slain_target)
         return ObjectHandle{};
     }
     return result.value.data.oval;
+}
+
+bool resolve_attack_ranges(std::span<const Creature* const> attackers,
+    std::span<float> out_ranges, float fallback)
+{
+    if (attackers.size() != out_ranges.size() || !std::isfinite(fallback) || fallback <= 0.0f) {
+        return false;
+    }
+    std::fill(out_ranges.begin(), out_ranges.end(), fallback);
+    if (!combat_policy_is_current() || !combat_policy.resolve_attack_range) {
+        return true;
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.resize(1);
+    for (size_t i = 0; i < attackers.size(); ++i) {
+        const Creature* attacker = attackers[i];
+        if (!attacker) {
+            continue;
+        }
+        args[0] = make_object_arg(runtime, attacker->handle());
+        const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+            combat_policy.resolve_attack_range, args);
+        if (!result.ok()) {
+            LOG_F(WARNING, "[combat] {}.resolve_attack_range failed: {}",
+                combat_policy.module, result.error_message);
+            continue;
+        }
+        float resolved = 0.0f;
+        if (result.value.type_id == runtime.float_type()) {
+            resolved = result.value.data.fval;
+        } else if (is_int_compatible_type(runtime, result.value.type_id)) {
+            resolved = static_cast<float>(result.value.data.ival);
+        }
+        if (std::isfinite(resolved) && resolved > 0.0f) {
+            out_ranges[i] = resolved;
+        }
+    }
+    return true;
+}
+
+float resolve_attack_range(const Creature* attacker, float fallback)
+{
+    float range = (std::isfinite(fallback) && fallback > 0.0f) ? fallback : 2.5f;
+    resolve_attack_ranges(std::span{&attacker, 1}, std::span{&range, 1}, range);
+    return range;
+}
+
+bool has_movement_aoo_policy() noexcept
+{
+    return combat_policy_is_current() && combat_policy.provoke_aoo_movement != nullptr;
+}
+
+int32_t provoke_aoo_movement(ObjectHandle area, ObjectHandle mover,
+    glm::vec3 from, glm::vec3 to)
+{
+    if (!combat_policy_is_current() || !combat_policy.provoke_aoo_movement
+        || area.type != ObjectType::area
+        || (mover.type != ObjectType::creature && mover.type != ObjectType::player)
+        || !std::isfinite(from.x) || !std::isfinite(from.y) || !std::isfinite(from.z)
+        || !std::isfinite(to.x) || !std::isfinite(to.y) || !std::isfinite(to.z)) {
+        return 0;
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.reserve(8);
+    args.push_back(make_object_arg(runtime, area));
+    args.push_back(make_object_arg(runtime, mover));
+    args.push_back(smalls::Value::make_float(from.x));
+    args.push_back(smalls::Value::make_float(from.y));
+    args.push_back(smalls::Value::make_float(from.z));
+    args.push_back(smalls::Value::make_float(to.x));
+    args.push_back(smalls::Value::make_float(to.y));
+    args.push_back(smalls::Value::make_float(to.z));
+
+    const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+        combat_policy.provoke_aoo_movement, args);
+    if (!result.ok()) {
+        LOG_F(WARNING, "[combat] {}.provoke_aoo_movement failed: {}",
+            combat_policy.module, result.error_message);
+        return 0;
+    }
+    return result.value.data.ival > 0 ? result.value.data.ival : 0;
+}
+
+int32_t provoke_aoo_casting(ObjectHandle area, ObjectHandle caster)
+{
+    if (!combat_policy_is_current() || !combat_policy.provoke_aoo_casting
+        || area.type != ObjectType::area
+        || (caster.type != ObjectType::creature && caster.type != ObjectType::player)) {
+        return 0;
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.reserve(2);
+    args.push_back(make_object_arg(runtime, area));
+    args.push_back(make_object_arg(runtime, caster));
+
+    const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+        combat_policy.provoke_aoo_casting, args);
+    if (!result.ok()) {
+        LOG_F(WARNING, "[combat] {}.provoke_aoo_casting failed: {}",
+            combat_policy.module, result.error_message);
+        return 0;
+    }
+    return result.value.data.ival > 0 ? result.value.data.ival : 0;
 }
 
 bool schedule_attack(Creature* attacker, ObjectBase* target, uint64_t delay_ticks)
