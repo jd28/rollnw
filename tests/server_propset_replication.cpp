@@ -2127,7 +2127,7 @@ TEST(PropsetSnapshotNwnProfile, MetadataAllocationInventory)
         const bool scalar_ok = runtime.profile_propset_assignments(scalar, error);
         const auto scalar_count = scalar_scope.stop();
         ASSERT_TRUE(scalar_ok) << error;
-        ASSERT_EQ(scalar.size(), 286u);
+        ASSERT_EQ(scalar.size(), 326u);
         measurements["scalar_declarations"].push_back(scalar_count);
 
         std::vector<TextAssignmentDefinition> texts;
@@ -2135,7 +2135,7 @@ TEST(PropsetSnapshotNwnProfile, MetadataAllocationInventory)
         const bool text_ok = runtime.profile_text_assignments(texts, error);
         const auto text_count = text_scope.stop();
         ASSERT_TRUE(text_ok) << error;
-        ASSERT_EQ(texts.size(), 15u); // Nine TextRefs plus six intrinsic assignment destinations.
+        ASSERT_EQ(texts.size(), 108u); // Nine TextRefs, 67 propset strings/ResRefs, 6 base intrinsics, 26 Area/Module native strings/ResRefs.
         measurements["text_declarations"].push_back(text_count);
     }
 
@@ -2211,17 +2211,21 @@ TEST(PropsetSnapshotNwnProfile, CompiledSchemaInventory)
     ASSERT_TRUE(runtime.profile_propset_assignments(scalars, error)) << error;
     ASSERT_TRUE(runtime.profile_text_assignments(texts, error)) << error;
     ASSERT_TRUE(runtime.profile_record_views(records, error)) << error;
-    const auto text_fields = std::ranges::count(texts, ObjectTextStorage::propset_text_ref, &TextAssignmentDefinition::storage);
-    // Record collections and native component arrays have explicit profile assignments, not propset edit metadata.
+    const auto text_fields = std::ranges::count_if(texts, [](const auto& field) {
+        return is_propset_text_storage(field.storage);
+    });
+    // Record collections and native component/Area/Module fields have explicit profile assignments, not propset edit metadata.
     const auto explicit_assignments = std::ranges::count_if(scalars, [](const auto& field) {
         return (field.schema == "nwn1.propsets.CreatureSpellbook" && field.field == "entries")
             || (field.schema == "nwn1.propsets.EncounterState" && field.field == "creatures")
             || field.schema == smalls::item_visuals_schema_name
-            || field.schema == smalls::item_properties_schema_name;
+            || field.schema == smalls::item_properties_schema_name
+            || field.schema == smalls::area_fields_schema_name
+            || field.schema == smalls::module_fields_schema_name;
     });
-    EXPECT_EQ(explicit_assignments, 6);
+    EXPECT_EQ(explicit_assignments, 46);
     EXPECT_EQ(editable, scalars.size() - explicit_assignments + text_fields);
-    EXPECT_EQ(editable, 289u);
+    EXPECT_EQ(editable, 356u);
     size_t all_fields = 0;
     for (const auto* definition : runtime.type_table_.structs_) {
         if (definition) { all_fields += definition->field_count; }
@@ -2255,7 +2259,7 @@ TEST(PropsetSnapshotNwnProfile, DeclaresSharedHealthAndAuthoredToolsetFieldsOnce
     ASSERT_TRUE(rt.profile_replication_views(declarations, error)) << error;
     std::vector<PropsetAssignmentDefinition> assignments{{"old.State", "old_field"}};
     ASSERT_TRUE(rt.profile_propset_assignments(assignments, error)) << error;
-    ASSERT_EQ(assignments.size(), 286u);
+    ASSERT_EQ(assignments.size(), 326u);
     const std::array constrained{
         PropsetAssignmentDefinition{"nwn1.propsets.CreatureStats", "save_fort", -32768, 32767},
         PropsetAssignmentDefinition{"nwn1.propsets.CreatureStats", "abilities", 0, 255},
@@ -2286,7 +2290,7 @@ TEST(PropsetSnapshotNwnProfile, DeclaresSharedHealthAndAuthoredToolsetFieldsOnce
     PropsetViewBindings views;
     ASSERT_TRUE(declare_propset_views(rt, 42, 6, declarations, views, error, {}, assignments)) << error;
     const auto& manifest = views.fields().manifest();
-    ASSERT_EQ(manifest.schemas.size(), 18); // Includes profile-owned record arrays and native core.item.{ItemProperties,ItemVisuals}.
+    ASSERT_EQ(manifest.schemas.size(), 20); // Includes profile-owned record arrays and native core.{item,area,module} schemas.
     for (uint32_t schema = 0; schema < manifest.schemas.size(); ++schema) {
         for (uint32_t field = 0; field < manifest.schemas[schema].fields.size(); ++field) {
             EXPECT_EQ(views.fields().assignment_allowed(schema + 1, field + 1), std::ranges::any_of(assignments, [&](const auto& row) { return row.schema == manifest.schemas[schema].name && row.field == manifest.schemas[schema].fields[field].name; }));

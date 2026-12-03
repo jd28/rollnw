@@ -4946,8 +4946,13 @@ TEST(NwnArrayValidation, FeatCandidatesFollowStoragePolicyWithoutChangingObjects
     EXPECT_TRUE(validate({2, 5})) << error;
     EXPECT_TRUE(validate({})) << error;
     before.fields[0].binding = after.fields[0].binding = 1;
-    EXPECT_FALSE(validate({}));
-    EXPECT_NE(error.find("not available"), std::string::npos);
+    before.fields[0].total = before.fields[0].count = 0;
+    before.integers.clear();
+    EXPECT_TRUE(validate({0, 12, 255})) << error;
+    EXPECT_FALSE(validate({-1}));
+    EXPECT_FALSE(validate({256}));
+    std::vector<int32_t> too_many(257, 1);
+    EXPECT_FALSE(validate(std::move(too_many)));
 }
 
 TEST(NwnArrayValidation, SoundCandidatesPreserveOrderDuplicatesAndNativeStorage)

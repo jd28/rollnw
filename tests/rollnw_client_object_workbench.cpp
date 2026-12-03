@@ -1108,7 +1108,7 @@ TEST_F(ClientObjectWorkbench, ItemNamePreviewOpensLocalizedEditor)
     context->Update();
     Rml::ElementList fields;
     document->GetElementsByClassName(fields, "action_line_edit_input");
-    ASSERT_EQ(fields.size(), 2u);
+    ASSERT_EQ(fields.size(), 3u);
     const auto name_field = std::ranges::find_if(fields, [](Rml::Element* field) {
         const auto* input = rmlui_dynamic_cast<Rml::ElementFormControlInput*>(field);
         return input && input->GetValue() == "Old <&>";
@@ -1126,7 +1126,7 @@ TEST_F(ClientObjectWorkbench, ItemNamePreviewOpensLocalizedEditor)
         preview->GetAbsoluteTop() + preview->GetOffsetHeight() / 2.0f, 1.0f);
     fields.clear();
     document->GetElementsByClassName(fields, "action_line_edit_action");
-    ASSERT_EQ(fields.size(), 2u);
+    ASSERT_EQ(fields.size(), 3u);
     const auto name_action = std::ranges::find_if(fields, [&](Rml::Element* field) {
         return field->GetParentNode() == preview->GetParentNode();
     });

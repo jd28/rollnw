@@ -572,14 +572,14 @@ TEST_F(ClientSmallsPropertyTree, PreparesExplicitBooleanDetailsForEverySupported
         nw::kernel::objects().destroy(object->handle());
     };
 
-    verify_object(make_creature(), 5, "Creature");
-    verify_object(nw::kernel::objects().make<nw::Door>(), 5, "Door");
+    verify_object(make_creature(), 6, "Creature");
+    verify_object(nw::kernel::objects().make<nw::Door>(), 10, "Door");
     verify_object(nw::kernel::objects().make<nw::Encounter>(), 3, "Encounter");
     verify_object(make_item(), 4, "Item");
-    verify_object(nw::kernel::objects().make<nw::Placeable>(), 8, "Placeable");
+    verify_object(nw::kernel::objects().make<nw::Placeable>(), 13, "Placeable");
     verify_object(nw::kernel::objects().make<nw::Sound>(), 4, "Sound");
     verify_object(nw::kernel::objects().make<nw::Store>(), 1, "Store");
-    verify_object(nw::kernel::objects().make<nw::Trigger>(), 1, "Trigger");
+    verify_object(nw::kernel::objects().make<nw::Trigger>(), 4, "Trigger");
     verify_object(nw::kernel::objects().make<nw::Waypoint>(), 2, "Waypoint");
 }
 
@@ -787,19 +787,30 @@ TEST_F(ClientSmallsPropertyTree, PreparesExplicitRangedIntegerDetails)
         nw::kernel::objects().destroy(object->handle());
     };
 
-    verify_object(nw::kernel::objects().make<nw::Door>(), {{0, 250, 7}}, "Door");
-    verify_object(nw::kernel::objects().make<nw::Placeable>(), {{0, 250, 7}}, "Placeable");
-    verify_object(nw::kernel::objects().make<nw::Sound>(), {{0, 255, 1}, {0, INT32_MAX, 2}}, "Sound");
-    verify_object(nw::kernel::objects().make<nw::Trigger>(), {{0, 250, 2}}, "Trigger");
-    verify_object(make_creature(), {{0, 255, 6}, {-32768, 32767, 3}}, "Creature");
+    verify_object(nw::kernel::objects().make<nw::Door>(),
+        {{0, 250, 7}, {0, 255, 3}, {0, 32767, 1}, {-32768, 32767, 1}, {0, 65535, 3}}, "Door");
+    verify_object(nw::kernel::objects().make<nw::Placeable>(),
+        {{0, 250, 7}, {0, 255, 4}, {0, 32767, 1}, {-32768, 32767, 1}, {0, 65535, 2}}, "Placeable");
+    verify_object(nw::kernel::objects().make<nw::Sound>(),
+        {{0, 127, 1}, {0, 255, 1}, {0, 16777215, 1}, {0, INT32_MAX, 2}}, "Sound");
+    verify_object(nw::kernel::objects().make<nw::Trigger>(),
+        {{0, 250, 2}, {0, 255, 2}, {0, 65535, 3}}, "Trigger");
+    verify_object(make_creature(),
+        {{0, 255, 9}, {0, 100, 2}, {-128, 127, 1}, {-100, 100, 1}, {0, 32767, 1},
+            {-32768, 32767, 4}, {0, 65535, 2}, {0, INT32_MAX, 2}},
+        "Creature");
     verify_object(
         nw::kernel::objects().load_file<nw::Creature>(
             "test_data/user/development/pl_agent_001.utc"),
-        {{0, 255, 34}, {-32768, 32767, 3}}, "Loaded Creature");
-    verify_object(nw::kernel::objects().make<nw::Encounter>(), {{0, INT32_MAX, 3}, {-1, INT32_MAX, 1}}, "Encounter");
+        {{0, 255, 37}, {0, 100, 2}, {-128, 127, 1}, {-100, 100, 1}, {0, 32767, 1},
+            {-32768, 32767, 4}, {0, 65535, 2}, {0, INT32_MAX, 2}},
+        "Loaded Creature");
+    verify_object(nw::kernel::objects().make<nw::Encounter>(),
+        {{0, 255, 1}, {0, 65535, 1}, {0, INT32_MAX, 4}, {-1, INT32_MAX, 1}}, "Encounter");
     verify_object(make_item(), {{1, 65535, 1}, {0, 255, 1}, {0, INT32_MAX, 1}}, "Item");
-    verify_object(nw::kernel::objects().make<nw::Store>(), {}, "Store");
-    verify_object(nw::kernel::objects().make<nw::Waypoint>(), {}, "Waypoint");
+    verify_object(nw::kernel::objects().make<nw::Store>(),
+        {{0, 1000, 3}, {-1, INT32_MAX, 3}}, "Store");
+    verify_object(nw::kernel::objects().make<nw::Waypoint>(), {{0, 255, 1}}, "Waypoint");
 }
 
 TEST_F(ClientSmallsPropertyTree, RejectsIntegerDetailsValuesOutsidePolicyRange)

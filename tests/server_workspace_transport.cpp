@@ -6011,5 +6011,327 @@ TEST_F(WorkspaceStartup, TwoClientsEditItemVisualsAndPropertiesAndRecoverAfterHo
     }
     (void)first_live_handle;
 }
+
+TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpointAcrossObjects)
+{
+    using namespace nw::toolset;
+    write("shared/module.ifo.json", module_bytes(false));
+
+    // Create standalone Creature blueprint JSON.
+    auto* bp_creature = nw::kernel::objects().load<nw::Creature>("wizard_pm");
+    ASSERT_NE(bp_creature, nullptr);
+    bp_creature->resref = nw::Resref{"edit_bp_cr"};
+    bp_creature->uuid = *uuids::uuid::from_string("b1111111-1234-4234-8234-123456789abc");
+    Json bp_json;
+    ASSERT_TRUE(nw::serialize(bp_creature, bp_json, nw::SerializationProfile::blueprint));
+    nw::kernel::objects().destroy(bp_creature->handle());
+    write("shared/edit_bp_cr.utc.json", bp_json.dump());
+
+    // Create Area with placed Door and Sound.
+    auto* area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(area, nullptr);
+    area->width = area->height = 1;
+    area->tiles.resize(1);
+    area->tileset_resref = nw::Resref{"tcn01"};
+    area->flags = nw::AreaFlags::interior;
+    area->weather.chance_rain = 15;
+    area->weather.fog_clip_distance = 50.0f;
+    area->scripts.on_enter = nw::Resref{"old_a_enter"};
+    area->uuid = *uuids::uuid::from_string("b2222222-1234-4234-8234-123456789abc");
+
+    auto* door = nw::kernel::objects().load<nw::Door>("door_ttr_002");
+    ASSERT_NE(door, nullptr);
+    door->uuid = *uuids::uuid::from_string("b3333333-1234-4234-8234-123456789abc");
+    ASSERT_TRUE(nw::kernel::objects().components().set_area(door->handle(), area->handle().id));
+    ASSERT_TRUE(nw::kernel::objects().components().set_position(door->handle(), glm::vec3{2.0f, 2.0f, 0.0f}));
+    area->doors.push_back(door);
+
+    auto* sound = nw::kernel::objects().make<nw::Sound>();
+    ASSERT_NE(sound, nullptr);
+    sound->resref = nw::Resref{"placed_snd"};
+    sound->uuid = *uuids::uuid::from_string("b4444444-1234-4234-8234-123456789abc");
+    ASSERT_TRUE(nw::kernel::objects().components().set_area(sound->handle(), area->handle().id));
+    ASSERT_TRUE(nw::kernel::objects().components().set_position(sound->handle(), glm::vec3{3.0f, 3.0f, 0.0f}));
+    area->sounds.push_back(sound);
+
+    Json area_json;
+    nw::serialize(area, area_json);
+    nw::kernel::objects().destroy(area->handle());
+    write("shared/selected.caf.json", area_json.dump());
+
+    StartupChild child;
+    start(child);
+    ASSERT_TRUE(wait_ready(child)) << detail::read_workspace_file(project / "host.log", 1024 * 1024);
+
+    BrowserSession session;
+    BrowserConnection conn;
+    const fs::path editable_cache = project / "editable-fields-cache";
+    const auto cleanup = create_scope_exit([&] {
+        close_browser_connection(conn);
+        close_browser_session(session);
+        fs::remove_all(editable_cache);
+    });
+    const auto now = [] { return nw::server::detail::network_time_ms(); };
+    const auto await = [&](const auto& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            ASSERT_TRUE(pump_browser_connection(conn, session)) << session.diagnostic;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        ASSERT_TRUE(done()) << conn.authoring.diagnostic << "\n"
+                            << detail::read_workspace_file(project / "host.log", 1024 * 1024);
+    };
+    const auto view_phase_is = [&](uint64_t req, BrowserViewPhase expected_phase) {
+        const auto it = std::ranges::find(conn.views.rows, req, &BrowserView::request);
+        return it != conn.views.rows.end() && it->phase == expected_phase;
+    };
+
+    const auto port = Json::parse(detail::read_workspace_file(project / "ready.json", 1024)).at("port").get<uint16_t>();
+    ASSERT_TRUE(start_browser_session(session, editable_cache, error)) << error;
+    ASSERT_TRUE(connect_browser(conn, session, port, {}, error)) << error;
+    await([&] { return session.phase == BrowserPhase::finalize; });
+    ASSERT_FALSE(HasFatalFailure());
+    session.phase = BrowserPhase::ready;
+    ASSERT_TRUE(enable_browser_views(session, conn.views, now(), error)) << error;
+    await([&] { return conn.views.discovered; });
+    ASSERT_FALSE(HasFatalFailure());
+
+    // Open manifest and authoring stream.
+    uint64_t manifest_req = 0;
+    ASSERT_TRUE(open_browser_information(session, conn.views, now(), manifest_req, error)) << error;
+    await([&] { return view_phase_is(manifest_req, BrowserViewPhase::ready); });
+    ASSERT_TRUE(install_browser_views(conn.views, {&manifest_req, 1}, now(), error)) << error;
+    await([&] { return view_phase_is(manifest_req, BrowserViewPhase::live); });
+    const auto* manifest = browser_information(conn.views, manifest_req);
+    ASSERT_NE(manifest, nullptr);
+    ASSERT_TRUE(begin_browser_authoring(conn.authoring, manifest->world, manifest->generation, now(), error)) << error;
+    await([&] { return conn.authoring.phase == BrowserAuthoringPhase::ready; });
+    ASSERT_FALSE(HasFatalFailure());
+
+    const auto schema_field = [&](std::string_view schema, std::string_view field) -> std::pair<uint32_t, uint32_t> {
+        for (size_t s = 0; s < manifest->schemas.size(); ++s) {
+            if (manifest->schemas[s].name != schema) { continue; }
+            for (size_t f = 0; f < manifest->schemas[s].fields.size(); ++f) {
+                if (manifest->schemas[s].fields[f].name == field) {
+                    return {uint32_t(s + 1), uint32_t(f + 1)};
+                }
+            }
+        }
+        ADD_FAILURE() << "Missing manifest field: " << schema << "." << field;
+        return {0, 0};
+    };
+    const auto find_cat = [&](std::string_view path) -> uint32_t {
+        const auto it = std::ranges::find(session.catalog, path, &CatalogResource::path);
+        EXPECT_NE(it, session.catalog.end()) << path;
+        return it == session.catalog.end() ? 0 : it->id;
+    };
+
+    // Open Module, Area, and standalone Creature blueprint sequentially.
+    uint64_t mod_req = 0, area_req = 0, bp_req = 0;
+    const auto open_all = [&] {
+        for (uint64_t* req : {&mod_req, &area_req, &bp_req}) {
+            if (*req) {
+                ASSERT_TRUE(close_browser_views(conn.views, {req, 1}, now(), error)) << error;
+                await([&] {
+                    const auto it = std::ranges::find(conn.views.rows, *req, &BrowserView::request);
+                    return it == conn.views.rows.end() || it->phase == BrowserViewPhase::empty;
+                });
+                ASSERT_FALSE(HasFatalFailure());
+                *req = 0;
+            }
+        }
+        ASSERT_TRUE(open_browser_module(session, conn.views, nw::LanguageID::english, now(), mod_req, error)) << error;
+        await([&] { return view_phase_is(mod_req, BrowserViewPhase::ready); });
+        ASSERT_TRUE(install_browser_views(conn.views, {&mod_req, 1}, now(), error)) << error;
+        await([&] { return view_phase_is(mod_req, BrowserViewPhase::live); });
+        ASSERT_FALSE(HasFatalFailure());
+
+        ASSERT_TRUE(open_browser_area(session, conn.views, find_cat("selected.caf.json"), true, now(), area_req, error)) << error;
+        await([&] { return view_phase_is(area_req, BrowserViewPhase::ready); });
+        ASSERT_TRUE(install_browser_views(conn.views, {&area_req, 1}, now(), error)) << error;
+        await([&] { return view_phase_is(area_req, BrowserViewPhase::live); });
+        ASSERT_FALSE(HasFatalFailure());
+
+        ASSERT_TRUE(open_browser_object(session, conn.views, find_cat("edit_bp_cr.utc.json"), now(), bp_req, error)) << error;
+        await([&] { return view_phase_is(bp_req, BrowserViewPhase::ready); });
+        ASSERT_TRUE(install_browser_views(conn.views, {&bp_req, 1}, now(), error)) << error;
+        await([&] { return view_phase_is(bp_req, BrowserViewPhase::live); });
+        ASSERT_FALSE(HasFatalFailure());
+    };
+    open_all();
+    ASSERT_FALSE(HasFatalFailure());
+
+    const auto mod_it = std::ranges::find(conn.views.rows, mod_req, &BrowserView::request);
+    const auto area_it = std::ranges::find(conn.views.rows, area_req, &BrowserView::request);
+    ASSERT_NE(mod_it, conn.views.rows.end());
+    ASSERT_NE(area_it, conn.views.rows.end());
+    const auto* bp_snap = browser_object(conn.views, bp_req);
+    ASSERT_NE(bp_snap, nullptr);
+    const auto mod_handle = mod_it->accepted.module;
+    const auto& area_snap = std::get<AreaViewSnapshot>(area_it->snapshot);
+    const auto area_handle = area_it->accepted.area;
+    const auto bp_handle = bp_snap->object;
+    nw::ObjectHandle door_handle{}, sound_handle{};
+    for (const auto& obj : area_snap.view.objects) {
+        if (obj.object.type == nw::ObjectType::door) { door_handle = obj.object; }
+        if (obj.object.type == nw::ObjectType::sound) { sound_handle = obj.object; }
+    }
+    ASSERT_NE(mod_handle, nw::ObjectHandle{});
+    ASSERT_NE(area_handle, nw::ObjectHandle{});
+    ASSERT_NE(bp_handle, nw::ObjectHandle{});
+    ASSERT_NE(door_handle, nw::ObjectHandle{});
+    ASSERT_NE(sound_handle, nw::ObjectHandle{});
+
+    const auto [area_s, area_f_int] = schema_field("core.area.AreaFields", "flag_interior");
+    const auto [area_s2, area_f_ug] = schema_field("core.area.AreaFields", "flag_underground");
+    const auto [area_s3, area_f_fog] = schema_field("core.area.AreaFields", "fog_clip_distance");
+    const auto [mod_s, mod_f_xp] = schema_field("core.module.ModuleFields", "xpscale");
+    const auto [mod_s2, mod_f_mph] = schema_field("core.module.ModuleFields", "minutes_per_hour");
+    const auto [mod_s3, mod_f_pos] = schema_field("core.module.ModuleFields", "entry_position");
+    const auto [cr_s, cr_f_cr] = schema_field("nwn1.propsets.CreatureStats", "cr");
+    const auto [cr_s2, cr_f_skills] = schema_field("nwn1.propsets.CreatureStats", "skills");
+    const auto [snd_s, snd_f_dmin] = schema_field("nwn1.propsets.SoundState", "distance_min");
+    const auto [snd_s2, snd_f_dmax] = schema_field("nwn1.propsets.SoundState", "distance_max");
+    ASSERT_EQ(area_s, area_s2);
+    ASSERT_EQ(area_s, area_s3);
+    ASSERT_EQ(mod_s, mod_s2);
+    ASSERT_EQ(mod_s, mod_s3);
+    ASSERT_EQ(cr_s, cr_s2);
+    ASSERT_EQ(snd_s, snd_s2);
+
+    // 1. Capture & commit batch across Area, placed Door/Sound, Module, and standalone Creature blueprint!
+    WorkspaceCaptureQuery q;
+    q.primitives = {
+        {{area_handle, area_s, area_f_int}, 0, 1},
+        {{area_handle, area_s, area_f_ug}, 0, 1},
+        {{area_handle, area_s, area_f_fog}, 0, 1},
+        {{mod_handle, mod_s, mod_f_xp}, 0, 1},
+        {{mod_handle, mod_s, mod_f_pos}, 0, 3},
+        {{bp_handle, cr_s, cr_f_cr}, 0, 1},
+        {{sound_handle, snd_s, snd_f_dmin}, 0, 1},
+        {{sound_handle, snd_s, snd_f_dmax}, 0, 1},
+    };
+    q.arrays = {{bp_handle, cr_s, cr_f_skills}};
+    q.texts = {
+        {area_handle, "area.on_enter", plain_text_selector},
+        {mod_handle, "object_tag", plain_text_selector},
+        {mod_handle, "module.min_game_version", plain_text_selector},
+        {mod_handle, "module.on_load", plain_text_selector},
+        {bp_handle, "nwn1.propsets.CreatureDescriptor.subrace", plain_text_selector},
+        {bp_handle, "nwn1.propsets.CreatureDescriptor.on_spawn", plain_text_selector},
+        {door_handle, "nwn1.propsets.DoorState.key_name", plain_text_selector},
+        {door_handle, "nwn1.propsets.DoorState.on_open", plain_text_selector},
+    };
+    ASSERT_TRUE(request_browser_capture(conn.authoring, q, now(), error)) << error;
+    await([&] { return conn.authoring.captured.has_value(); });
+    ASSERT_EQ(conn.authoring.captured->status, WorkspaceCaptureStatus::ready) << conn.authoring.diagnostic;
+    const auto initial = conn.authoring.captured->assignments;
+
+    WorkspaceIntent edit;
+    edit.assignments = initial;
+    edit.assignments.propsets.desired.integers[0] = 0;  // clear interior
+    edit.assignments.propsets.desired.integers[1] = 1;  // set underground
+    edit.assignments.propsets.desired.integers[2] = 65; // mod xpscale
+    edit.assignments.propsets.desired.reals[0] = 88.5f; // area fog_clip_distance
+    edit.assignments.propsets.desired.reals[2] = 9.5f;  // mod entry_position[1]
+    edit.assignments.propsets.desired.reals[4] = 7.25f; // bp creature cr
+    edit.assignments.propsets.desired.reals[5] = 4.5f;  // placed sound distance_min
+    edit.assignments.propsets.desired.reals[6] = 20.0f; // placed sound distance_max (>= distance_min)
+    ASSERT_GT(edit.assignments.arrays.expected.integers.size(), 0u);
+    edit.assignments.arrays.desired.integers = edit.assignments.arrays.expected.integers;
+    edit.assignments.arrays.desired.integers[0] = 19;
+    edit.assignments.arrays.fields[0].after_offset = edit.assignments.arrays.fields[0].before_offset;
+    edit.assignments.arrays.fields[0].after_count = edit.assignments.arrays.fields[0].before_count;
+    edit.assignments.strings[0].desired = "new_a_enter";
+    edit.assignments.strings[1].desired = "CONNECTED_MOD";
+    edit.assignments.strings[2].desired = "1.89";
+    edit.assignments.strings[3].desired = "connected_load";
+    edit.assignments.strings[4].desired = "Drow";
+    edit.assignments.strings[5].desired = "nw_c2_default9";
+    edit.assignments.strings[6].desired = "MASTER_KEY";
+    edit.assignments.strings[7].desired = "door_on_open";
+
+    ASSERT_TRUE(submit_browser_intent(conn.authoring, std::move(edit), now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    ASSERT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::committed) << conn.authoring.diagnostic;
+
+    // 2. Stale submission with pre-edit capture must reject!
+    WorkspaceIntent stale;
+    stale.assignments = initial;
+    stale.assignments.propsets.desired.integers[2] = 99;
+    ASSERT_TRUE(submit_browser_intent(conn.authoring, std::move(stale), now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    EXPECT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected);
+
+    // 3. Refresh views after commit and verify out-of-range rejection (Module minutes_per_hour = 0 and Sound distance_min > distance_max).
+    open_all();
+    ASSERT_FALSE(HasFatalFailure());
+    WorkspaceCaptureQuery bad_q;
+    bad_q.primitives = {
+        {{mod_handle, mod_s, mod_f_mph}, 0, 1},
+        {{sound_handle, snd_s, snd_f_dmin}, 0, 1},
+    };
+    ASSERT_TRUE(request_browser_capture(conn.authoring, bad_q, now(), error)) << error;
+    await([&] { return conn.authoring.captured.has_value(); });
+    ASSERT_EQ(conn.authoring.captured->status, WorkspaceCaptureStatus::ready);
+    const auto bad_base = conn.authoring.captured->assignments;
+    WorkspaceIntent bad_mph;
+    bad_mph.assignments = bad_base;
+    bad_mph.assignments.propsets.desired.integers[0] = 0;
+    ASSERT_TRUE(submit_browser_intent(conn.authoring, std::move(bad_mph), now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    EXPECT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected);
+
+    WorkspaceIntent bad_snd;
+    bad_snd.assignments = bad_base;
+    bad_snd.assignments.propsets.desired.reals[0] = 25.0f; // > distance_max (20.0)
+    ASSERT_TRUE(submit_browser_intent(conn.authoring, std::move(bad_snd), now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    EXPECT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected);
+
+    // 4. Personal undo restores ALL edited fields, then personal redo re-applies them!
+    ASSERT_TRUE(submit_browser_history(conn.authoring, false, now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    ASSERT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::committed) << conn.authoring.diagnostic;
+
+    open_all();
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(request_browser_capture(conn.authoring, q, now(), error)) << error;
+    await([&] { return conn.authoring.captured.has_value(); });
+    EXPECT_EQ(conn.authoring.captured->assignments.propsets.expected.integers[0], 1);
+    EXPECT_EQ(conn.authoring.captured->assignments.propsets.expected.integers[1], 0);
+    EXPECT_EQ(conn.authoring.captured->assignments.strings[0].expected, "old_a_enter");
+    EXPECT_EQ(conn.authoring.captured->assignments.strings[4].expected, initial.strings[4].expected);
+
+    ASSERT_TRUE(submit_browser_history(conn.authoring, true, now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    ASSERT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::committed) << conn.authoring.diagnostic;
+
+    // 5. Stop owned server cleanly (writes checkpoints) and verify exact persisted JSON on disk!
+    child.stop();
+    ASSERT_TRUE(WIFEXITED(child.status));
+    ASSERT_EQ(WEXITSTATUS(child.status), 0);
+
+    const auto saved_mod = Json::parse(detail::read_workspace_file(project / "shared/module.ifo.json", 1024 * 1024));
+    EXPECT_EQ(saved_mod.at("tag").get_ref<const std::string&>(), "CONNECTED_MOD");
+    EXPECT_EQ(saved_mod.at("min_game_version").get_ref<const std::string&>(), "1.89");
+    EXPECT_EQ(saved_mod.at("scripts").at("on_load").get_ref<const std::string&>(), "connected_load");
+    EXPECT_EQ(saved_mod.at("xpscale").get<int32_t>(), 65);
+    EXPECT_FLOAT_EQ(saved_mod.at("entry_position")[1].get<float>(), 9.5f);
+
+    const auto saved_area = Json::parse(detail::read_workspace_file(project / "shared/selected.caf.json", 1024 * 1024));
+    EXPECT_EQ(saved_area.at("flags").get<uint32_t>(), static_cast<uint32_t>(nw::AreaFlags::underground));
+    EXPECT_FLOAT_EQ(saved_area.at("weather").at("fog_clip_distance").get<float>(), 88.5f);
+    EXPECT_EQ(saved_area.at("scripts").at("on_enter").get_ref<const std::string&>(), "new_a_enter");
+    EXPECT_EQ(saved_area.at("doors")[0].at("nwn1.propsets.DoorState").at("key_name").get_ref<const std::string&>(), "MASTER_KEY");
+    EXPECT_EQ(saved_area.at("doors")[0].at("nwn1.propsets.DoorState").at("on_open").get_ref<const std::string&>(), "door_on_open");
+    EXPECT_FLOAT_EQ(saved_area.at("sounds")[0].at("nwn1.propsets.SoundState").at("distance_min").get<float>(), 4.5f);
+
+    const auto saved_bp = Json::parse(detail::read_workspace_file(project / "shared/edit_bp_cr.utc.json", 1024 * 1024));
+    EXPECT_EQ(saved_bp.at("nwn1.propsets.CreatureDescriptor").at("subrace").get_ref<const std::string&>(), "Drow");
+    EXPECT_EQ(saved_bp.at("nwn1.propsets.CreatureDescriptor").at("on_spawn").get_ref<const std::string&>(), "nw_c2_default9");
+    EXPECT_FLOAT_EQ(saved_bp.at("nwn1.propsets.CreatureStats").at("cr").get<float>(), 7.25f);
+    EXPECT_EQ(saved_bp.at("nwn1.propsets.CreatureStats").at("skills")[0].get<int32_t>(), 19);
+}
 #endif
 } // namespace
