@@ -33,6 +33,8 @@ type ObjectDetailsRow {
     edit_max: int;
     locstring_storage: int;
     edit_eligible: bool; // Static schema eligibility, not a peer grant.
+    edit_real: float;
+    choice_property: int;
 };
 
 const details_editor_read_only = 0;
@@ -44,7 +46,21 @@ const details_editor_sound_volume = 5;
 const details_editor_locstring = 6;
 const details_editor_area_weather_boolean = 7;
 const details_editor_plain_string = 8;
+const details_editor_integer_choice = 9;
 const details_editor_multiline_string = 10;
+const details_editor_float = 11;
+
+const choice_sound_placement = 1;
+const choice_creature_gender = 2;
+const choice_creature_race = 3;
+const choice_creature_walkrate = 4;
+const choice_trigger_type = 5;
+const choice_door_linked_to_flags = 6;
+const choice_trigger_linked_to_flags = 7;
+const choice_encounter_spawn_option = 8;
+const choice_area_pvp = 9;
+const choice_area_wind_power = 10;
+const choice_sound_times = 11;
 
 const details_locstring_none = 0;
 const details_locstring_object_name = 1;
@@ -240,6 +256,71 @@ fn _append_locstring_details_row(rows: array!(ObjectDetailsRow),
         group, label, value, storage, propset, field));
 }
 
+fn _append_float_details_row(rows: array!(ObjectDetailsRow),
+    group: string, label: string,
+    propset: string, field: string, value: float,
+    element: int = -1) {
+    var row = _details_row(group, label, f"{value}");
+    row.editor = details_editor_float;
+    row.propset = propset;
+    row.field = field;
+    row.element = element;
+    row.edit_real = value;
+    Array.push(rows, row);
+}
+
+fn _append_choice_details_row(rows: array!(ObjectDetailsRow),
+    group: string, label: string, value: string,
+    choice_property: int, current: int) {
+    var row = _details_row(group, label, value);
+    row.editor = details_editor_integer_choice;
+    row.edit_value = current;
+    row.choice_property = choice_property;
+    Array.push(rows, row);
+}
+
+fn _trigger_type_details_value(value: int): string {
+    if (value == 0) { return "Generic"; }
+    if (value == 1) { return "Area Transition"; }
+    if (value == 2) { return "Trap"; }
+    return f"Type {value}";
+}
+
+fn _linked_to_flags_details_value(value: int): string {
+    if (value == 0) { return "None"; }
+    if (value == 1) { return "Door"; }
+    if (value == 2) { return "Waypoint"; }
+    return f"Link {value}";
+}
+
+fn _encounter_spawn_option_details_value(value: int): string {
+    if (value == 0) { return "Continuous"; }
+    if (value == 1) { return "Single Shot"; }
+    return f"Mode {value}";
+}
+
+fn _area_pvp_details_value(value: int): string {
+    if (value == 0) { return "No PvP"; }
+    if (value == 1) { return "Party PvP"; }
+    if (value == 2) { return "Full PvP"; }
+    return f"PvP {value}";
+}
+
+fn _area_wind_power_details_value(value: int): string {
+    if (value == 0) { return "None"; }
+    if (value == 1) { return "Weak"; }
+    if (value == 2) { return "Strong"; }
+    return f"Wind {value}";
+}
+
+fn _sound_times_details_value(value: int): string {
+    if (value == 0) { return "Always"; }
+    if (value == 1) { return "Day"; }
+    if (value == 2) { return "Night"; }
+    if (value == 3) { return "Specific Hours"; }
+    return f"Times {value}";
+}
+
 fn _append_identity(rows: array!(ObjectDetailsRow), obj: object, language: int) {
     var storage = obj is Area
         ? details_locstring_area_name
@@ -260,6 +341,52 @@ fn _append_area_details(rows: array!(ObjectDetailsRow), obj: Area) {
         "Sun Shadows", "sun_shadows", AreaPolicy.get_sun_shadows(obj)));
     Array.push(rows, _area_weather_boolean_details_row(
         "Moon Shadows", "moon_shadows", AreaPolicy.get_moon_shadows(obj)));
+    _append_integer_details_row(rows, "Lighting", "Lighting Scheme",
+        "core.area.AreaFields", "lighting_scheme", AreaPolicy.get_lighting_scheme(obj));
+    _append_integer_details_row(rows, "Lighting", "Shadow Opacity",
+        "core.area.AreaFields", "shadow_opacity", AreaPolicy.get_shadow_opacity(obj));
+    _append_integer_details_row(rows, "Lighting", "Sun Fog Amount",
+        "core.area.AreaFields", "fog_sun_amount", AreaPolicy.get_fog_sun_amount(obj));
+    _append_integer_details_row(rows, "Lighting", "Moon Fog Amount",
+        "core.area.AreaFields", "fog_moon_amount", AreaPolicy.get_fog_moon_amount(obj));
+    _append_float_details_row(rows, "Lighting", "Fog Clip Distance",
+        "core.area.AreaFields", "fog_clip_distance", AreaPolicy.get_fog_clip_distance(obj));
+    _append_integer_details_row(rows, "Weather", "Rain Chance",
+        "core.area.AreaFields", "chance_rain", AreaPolicy.get_chance_rain(obj));
+    _append_integer_details_row(rows, "Weather", "Snow Chance",
+        "core.area.AreaFields", "chance_snow", AreaPolicy.get_chance_snow(obj));
+    _append_integer_details_row(rows, "Weather", "Lightning Chance",
+        "core.area.AreaFields", "chance_lightning", AreaPolicy.get_chance_lightning(obj));
+    _append_choice_details_row(rows, "Weather", "Wind Power",
+        _area_wind_power_details_value(AreaPolicy.get_wind_power(obj)),
+        choice_area_wind_power, AreaPolicy.get_wind_power(obj));
+    _append_boolean_details_row(rows, "Flags", "Interior",
+        "core.area.AreaFields", "flag_interior", AreaPolicy.get_flag_interior(obj));
+    _append_boolean_details_row(rows, "Flags", "Underground",
+        "core.area.AreaFields", "flag_underground", AreaPolicy.get_flag_underground(obj));
+    _append_boolean_details_row(rows, "Flags", "Natural",
+        "core.area.AreaFields", "flag_natural", AreaPolicy.get_flag_natural(obj));
+    _append_boolean_details_row(rows, "Rules", "No Rest",
+        "core.area.AreaFields", "no_rest", AreaPolicy.get_no_rest(obj));
+    _append_choice_details_row(rows, "Rules", "PvP",
+        _area_pvp_details_value(AreaPolicy.get_pvp(obj)),
+        choice_area_pvp, AreaPolicy.get_pvp(obj));
+    _append_integer_details_row(rows, "Rules", "Skybox",
+        "core.area.AreaFields", "skybox", AreaPolicy.get_skybox(obj));
+    _append_integer_details_row(rows, "Rules", "Loadscreen",
+        "core.area.AreaFields", "loadscreen", AreaPolicy.get_loadscreen(obj));
+    _append_integer_details_row(rows, "Rules", "Listen Check Mod",
+        "core.area.AreaFields", "listen_check_mod", AreaPolicy.get_listen_check_mod(obj));
+    _append_integer_details_row(rows, "Rules", "Spot Check Mod",
+        "core.area.AreaFields", "spot_check_mod", AreaPolicy.get_spot_check_mod(obj));
+    _append_plain_details_row(rows, "Scripts", "On Enter",
+        Types.resref_to_string(AreaPolicy.get_on_enter(obj)), "area.on_enter");
+    _append_plain_details_row(rows, "Scripts", "On Exit",
+        Types.resref_to_string(AreaPolicy.get_on_exit(obj)), "area.on_exit");
+    _append_plain_details_row(rows, "Scripts", "On Heartbeat",
+        Types.resref_to_string(AreaPolicy.get_on_heartbeat(obj)), "area.on_heartbeat");
+    _append_plain_details_row(rows, "Scripts", "On User Defined",
+        Types.resref_to_string(AreaPolicy.get_on_user_defined(obj)), "area.on_user_defined");
 }
 
 fn _bool_details_value(value: int): string {
@@ -375,46 +502,70 @@ fn get_creature_sheet_rows(obj: Creature, language: int = 0): array!(ObjectDetai
 }
 
 fn _append_module_details(rows: array!(ObjectDetailsRow), obj: Module, language: int) {
+    var entry_pos = ModulePolicy.get_entry_position(obj);
+    var entry_dir = ModulePolicy.get_entry_orientation(obj);
     _append_locstring_details_row(rows, "Identity", "Name",
         Object.get_authored_name(obj, language), details_locstring_module_name);
     _append_plain_details_row(rows, "Identity", "Tag", Object.get_tag(obj), "object_tag");
     _append_details_row(rows, "Basic", "Areas", f"{ModulePolicy.get_area_count(obj)}");
     _append_details_row(rows, "Basic", "Save Game", ModulePolicy.is_save_game(obj) ? "Yes" : "No");
-    _append_details_row(rows, "Basic", "Creator ID", f"{ModulePolicy.get_creator_id(obj)}");
+    _append_integer_details_row(rows, "Basic", "Creator ID",
+        "core.module.ModuleFields", "creator", ModulePolicy.get_creator_id(obj));
     _append_details_row(rows, "Basic", "Module Version", f"{ModulePolicy.get_version(obj)}");
-    _append_details_row(rows, "Rules", "Expansion Pack", f"{ModulePolicy.get_expansion_pack(obj)}");
-    _append_details_row(rows, "Rules", "Minimum Game Version", ModulePolicy.get_minimum_game_version(obj));
-    _append_details_row(rows, "Rules", "XP Scale", f"{ModulePolicy.get_xp_scale(obj)}");
-    _append_details_row(rows, "Resources", "Custom TLK", ModulePolicy.get_custom_tlk(obj));
-    _append_details_row(rows, "Entry", "Area", Types.resref_to_string(ModulePolicy.get_entry_area(obj)));
-    _append_details_row(rows, "Entry", "Position", _vec3_details_value(ModulePolicy.get_entry_position(obj)));
-    _append_details_row(rows, "Entry", "Orientation", _vec3_details_value(ModulePolicy.get_entry_orientation(obj)));
-    _append_details_row(rows, "Entry", "Start Movie", Types.resref_to_string(ModulePolicy.get_start_movie(obj)));
-    _append_details_row(rows, "Time", "Dawn Hour", f"{ModulePolicy.get_dawn_hour(obj)}");
-    _append_details_row(rows, "Time", "Dusk Hour", f"{ModulePolicy.get_dusk_hour(obj)}");
-    _append_details_row(rows, "Time", "Minutes Per Hour", f"{ModulePolicy.get_minutes_per_hour(obj)}");
-    _append_details_row(rows, "Time", "Start Year", f"{ModulePolicy.get_start_year(obj)}");
-    _append_details_row(rows, "Time", "Start Month", f"{ModulePolicy.get_start_month(obj)}");
-    _append_details_row(rows, "Time", "Start Day", f"{ModulePolicy.get_start_day(obj)}");
-    _append_details_row(rows, "Time", "Start Hour", f"{ModulePolicy.get_start_hour(obj)}");
-    _append_details_row(rows, "Scripts", "On Client Enter", Types.resref_to_string(ModulePolicy.get_on_client_enter(obj)));
-    _append_details_row(rows, "Scripts", "On Client Leave", Types.resref_to_string(ModulePolicy.get_on_client_leave(obj)));
-    _append_details_row(rows, "Scripts", "On Cutscene Abort", Types.resref_to_string(ModulePolicy.get_on_cutscene_abort(obj)));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(ModulePolicy.get_on_heartbeat(obj)));
-    _append_details_row(rows, "Scripts", "On Item Acquired", Types.resref_to_string(ModulePolicy.get_on_item_acquired(obj)));
-    _append_details_row(rows, "Scripts", "On Item Activated", Types.resref_to_string(ModulePolicy.get_on_item_activated(obj)));
-    _append_details_row(rows, "Scripts", "On Item Unacquired", Types.resref_to_string(ModulePolicy.get_on_item_unacquired(obj)));
-    _append_details_row(rows, "Scripts", "On Load", Types.resref_to_string(ModulePolicy.get_on_load(obj)));
-    _append_details_row(rows, "Scripts", "On Player Chat", Types.resref_to_string(ModulePolicy.get_on_player_chat(obj)));
-    _append_details_row(rows, "Scripts", "On Player Death", Types.resref_to_string(ModulePolicy.get_on_player_death(obj)));
-    _append_details_row(rows, "Scripts", "On Player Dying", Types.resref_to_string(ModulePolicy.get_on_player_dying(obj)));
-    _append_details_row(rows, "Scripts", "On Player Equip", Types.resref_to_string(ModulePolicy.get_on_player_equip(obj)));
-    _append_details_row(rows, "Scripts", "On Player Level Up", Types.resref_to_string(ModulePolicy.get_on_player_level_up(obj)));
-    _append_details_row(rows, "Scripts", "On Player Rest", Types.resref_to_string(ModulePolicy.get_on_player_rest(obj)));
-    _append_details_row(rows, "Scripts", "On Player Unequip", Types.resref_to_string(ModulePolicy.get_on_player_unequip(obj)));
-    _append_details_row(rows, "Scripts", "On Spawn Button Down", Types.resref_to_string(ModulePolicy.get_on_spawn_button_down(obj)));
-    _append_details_row(rows, "Scripts", "On Start", Types.resref_to_string(ModulePolicy.get_on_start(obj)));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(ModulePolicy.get_on_user_defined(obj)));
+    _append_integer_details_row(rows, "Rules", "Expansion Pack",
+        "core.module.ModuleFields", "expansion_pack", ModulePolicy.get_expansion_pack(obj));
+    _append_plain_details_row(rows, "Rules", "Minimum Game Version",
+        ModulePolicy.get_minimum_game_version(obj), "module.min_game_version");
+    _append_integer_details_row(rows, "Rules", "XP Scale",
+        "core.module.ModuleFields", "xpscale", ModulePolicy.get_xp_scale(obj));
+    _append_plain_details_row(rows, "Resources", "Custom TLK",
+        ModulePolicy.get_custom_tlk(obj), "module.tlk");
+    _append_plain_details_row(rows, "Entry", "Area",
+        Types.resref_to_string(ModulePolicy.get_entry_area(obj)), "module.entry_area");
+    _append_float_details_row(rows, "Entry", "Position X",
+        "core.module.ModuleFields", "entry_position", entry_pos.x, 0);
+    _append_float_details_row(rows, "Entry", "Position Y",
+        "core.module.ModuleFields", "entry_position", entry_pos.y, 1);
+    _append_float_details_row(rows, "Entry", "Position Z",
+        "core.module.ModuleFields", "entry_position", entry_pos.z, 2);
+    _append_float_details_row(rows, "Entry", "Orientation X",
+        "core.module.ModuleFields", "entry_orientation", entry_dir.x, 0);
+    _append_float_details_row(rows, "Entry", "Orientation Y",
+        "core.module.ModuleFields", "entry_orientation", entry_dir.y, 1);
+    _append_plain_details_row(rows, "Entry", "Start Movie",
+        Types.resref_to_string(ModulePolicy.get_start_movie(obj)), "module.start_movie");
+    _append_integer_details_row(rows, "Time", "Dawn Hour",
+        "core.module.ModuleFields", "dawn_hour", ModulePolicy.get_dawn_hour(obj));
+    _append_integer_details_row(rows, "Time", "Dusk Hour",
+        "core.module.ModuleFields", "dusk_hour", ModulePolicy.get_dusk_hour(obj));
+    _append_integer_details_row(rows, "Time", "Minutes Per Hour",
+        "core.module.ModuleFields", "minutes_per_hour", ModulePolicy.get_minutes_per_hour(obj));
+    _append_integer_details_row(rows, "Time", "Start Year",
+        "core.module.ModuleFields", "start_year", ModulePolicy.get_start_year(obj));
+    _append_integer_details_row(rows, "Time", "Start Month",
+        "core.module.ModuleFields", "start_month", ModulePolicy.get_start_month(obj));
+    _append_integer_details_row(rows, "Time", "Start Day",
+        "core.module.ModuleFields", "start_day", ModulePolicy.get_start_day(obj));
+    _append_integer_details_row(rows, "Time", "Start Hour",
+        "core.module.ModuleFields", "start_hour", ModulePolicy.get_start_hour(obj));
+    _append_plain_details_row(rows, "Scripts", "On Client Enter", Types.resref_to_string(ModulePolicy.get_on_client_enter(obj)), "module.on_client_enter");
+    _append_plain_details_row(rows, "Scripts", "On Client Leave", Types.resref_to_string(ModulePolicy.get_on_client_leave(obj)), "module.on_client_leave");
+    _append_plain_details_row(rows, "Scripts", "On Cutscene Abort", Types.resref_to_string(ModulePolicy.get_on_cutscene_abort(obj)), "module.on_cutsnabort");
+    _append_plain_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(ModulePolicy.get_on_heartbeat(obj)), "module.on_heartbeat");
+    _append_plain_details_row(rows, "Scripts", "On Item Acquired", Types.resref_to_string(ModulePolicy.get_on_item_acquired(obj)), "module.on_item_acquire");
+    _append_plain_details_row(rows, "Scripts", "On Item Activated", Types.resref_to_string(ModulePolicy.get_on_item_activated(obj)), "module.on_item_activate");
+    _append_plain_details_row(rows, "Scripts", "On Item Unacquired", Types.resref_to_string(ModulePolicy.get_on_item_unacquired(obj)), "module.on_item_unaquire");
+    _append_plain_details_row(rows, "Scripts", "On Load", Types.resref_to_string(ModulePolicy.get_on_load(obj)), "module.on_load");
+    _append_plain_details_row(rows, "Scripts", "On Player Chat", Types.resref_to_string(ModulePolicy.get_on_player_chat(obj)), "module.on_player_chat");
+    _append_plain_details_row(rows, "Scripts", "On Player Death", Types.resref_to_string(ModulePolicy.get_on_player_death(obj)), "module.on_player_death");
+    _append_plain_details_row(rows, "Scripts", "On Player Dying", Types.resref_to_string(ModulePolicy.get_on_player_dying(obj)), "module.on_player_dying");
+    _append_plain_details_row(rows, "Scripts", "On Player Equip", Types.resref_to_string(ModulePolicy.get_on_player_equip(obj)), "module.on_player_equip");
+    _append_plain_details_row(rows, "Scripts", "On Player Level Up", Types.resref_to_string(ModulePolicy.get_on_player_level_up(obj)), "module.on_player_level_up");
+    _append_plain_details_row(rows, "Scripts", "On Player Rest", Types.resref_to_string(ModulePolicy.get_on_player_rest(obj)), "module.on_player_rest");
+    _append_plain_details_row(rows, "Scripts", "On Player Unequip", Types.resref_to_string(ModulePolicy.get_on_player_unequip(obj)), "module.on_player_uneqiup");
+    _append_plain_details_row(rows, "Scripts", "On Spawn Button Down", Types.resref_to_string(ModulePolicy.get_on_spawn_button_down(obj)), "module.on_spawnbtndn");
+    _append_plain_details_row(rows, "Scripts", "On Start", Types.resref_to_string(ModulePolicy.get_on_start(obj)), "module.on_start");
+    _append_plain_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(ModulePolicy.get_on_user_defined(obj)), "module.on_user_defined");
     _append_locstring_details_row(rows, "Description", "Description",
         ModulePolicy.get_authored_description(obj, language), details_locstring_module_description);
     _append_multiline_details_row(rows, "Comments", "Comments", Object.get_comment(obj), "object_comment");
@@ -423,12 +574,25 @@ fn _append_module_details(rows: array!(ObjectDetailsRow), obj: Module, language:
 fn _append_door_details(rows: array!(ObjectDetailsRow), obj: Door, language: int) {
     var state = get_propset!(DoorState)(obj);
     _append_details_row(rows, "Basic", "Appearance", f"{state.appearance}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
+    _append_integer_details_row(rows, "Basic", "Faction",
+        "nwn1.propsets.DoorState", "faction", state.faction);
     Array.push(rows, _door_state_details_row(state.open_state));
     _append_boolean_details_row(rows, "Basic", "Plot",
         "nwn1.propsets.DoorState", "plot", state.plot);
-    _append_details_row(rows, "Basic", "Current Hit Points", f"{state.hp_current}");
-    _append_details_row(rows, "Basic", "Maximum Hit Points", f"{state.hp}");
+    _append_boolean_details_row(rows, "Basic", "Interruptable",
+        "nwn1.propsets.DoorState", "interruptable", state.interruptable);
+    _append_integer_details_row(rows, "Basic", "Current Hit Points",
+        "nwn1.propsets.DoorState", "hp_current", state.hp_current);
+    _append_integer_details_row(rows, "Basic", "Maximum Hit Points",
+        "nwn1.propsets.DoorState", "hp", state.hp);
+    _append_integer_details_row(rows, "Basic", "Hardness",
+        "nwn1.propsets.DoorState", "hardness", state.hardness);
+    _append_integer_details_row(rows, "Basic", "Bash DC",
+        "nwn1.propsets.DoorState", "bash_dc", state.bash_dc);
+    _append_integer_details_row(rows, "Basic", "Loadscreen",
+        "nwn1.propsets.DoorState", "loadscreen", state.loadscreen);
+    _append_integer_details_row(rows, "Basic", "Portrait ID",
+        "nwn1.propsets.DoorState", "portrait_id", state.portrait_id);
     _append_integer_details_row(rows, "Save Bonus", "Fortitude",
         "nwn1.propsets.DoorState", "save_fort", state.save_fort);
     _append_integer_details_row(rows, "Save Bonus", "Reflex",
@@ -439,34 +603,48 @@ fn _append_door_details(rows: array!(ObjectDetailsRow), obj: Door, language: int
         "nwn1.propsets.DoorState", "lockable", state.lockable);
     _append_boolean_details_row(rows, "Lock", "Locked",
         "nwn1.propsets.DoorState", "locked", state.locked);
-    _append_details_row(rows, "Lock", "Key Name", state.key_name);
+    _append_plain_details_row(rows, "Lock", "Key Name", state.key_name, "nwn1.propsets.DoorState.key_name");
     _append_boolean_details_row(rows, "Lock", "Key Required",
         "nwn1.propsets.DoorState", "key_required", state.key_required);
+    _append_boolean_details_row(rows, "Lock", "Remove Key",
+        "nwn1.propsets.DoorState", "remove_key", state.remove_key);
     _append_integer_details_row(rows, "Lock", "Lock DC",
         "nwn1.propsets.DoorState", "lock_dc", state.lock_dc);
     _append_integer_details_row(rows, "Lock", "Unlock DC",
         "nwn1.propsets.DoorState", "unlock_dc", state.unlock_dc);
     _append_boolean_details_row(rows, "Trap", "Trapped",
         "nwn1.propsets.DoorState", "is_trapped", state.is_trapped);
-    _append_details_row(rows, "Trap", "Trap Type", f"{state.trap_type}");
+    _append_integer_details_row(rows, "Trap", "Trap Type",
+        "nwn1.propsets.DoorState", "trap_type", state.trap_type);
+    _append_boolean_details_row(rows, "Trap", "Detectable",
+        "nwn1.propsets.DoorState", "trap_detectable", state.trap_detectable);
     _append_integer_details_row(rows, "Trap", "Detect DC",
         "nwn1.propsets.DoorState", "trap_detect_dc", state.trap_detect_dc);
+    _append_boolean_details_row(rows, "Trap", "Disarmable",
+        "nwn1.propsets.DoorState", "trap_disarmable", state.trap_disarmable);
     _append_integer_details_row(rows, "Trap", "Disarm DC",
         "nwn1.propsets.DoorState", "trap_disarm_dc", state.trap_disarm_dc);
-    _append_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click));
-    _append_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed));
-    _append_details_row(rows, "Scripts", "On Damaged", Types.resref_to_string(state.on_damaged));
-    _append_details_row(rows, "Scripts", "On Death", Types.resref_to_string(state.on_death));
-    _append_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On Lock", Types.resref_to_string(state.on_lock));
-    _append_details_row(rows, "Scripts", "On Melee Attacked", Types.resref_to_string(state.on_melee_attacked));
-    _append_details_row(rows, "Scripts", "On Open", Types.resref_to_string(state.on_open));
-    _append_details_row(rows, "Scripts", "On Open Failure", Types.resref_to_string(state.on_open_failure));
-    _append_details_row(rows, "Scripts", "On Spell Cast At", Types.resref_to_string(state.on_spell_cast_at));
-    _append_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered));
-    _append_details_row(rows, "Scripts", "On Unlock", Types.resref_to_string(state.on_unlock));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
+    _append_boolean_details_row(rows, "Trap", "One-Shot",
+        "nwn1.propsets.DoorState", "trap_one_shot", state.trap_one_shot);
+    _append_plain_details_row(rows, "Transition", "Linked To", state.linked_to, "nwn1.propsets.DoorState.linked_to");
+    _append_choice_details_row(rows, "Transition", "Linked To Flags",
+        _linked_to_flags_details_value(state.linked_to_flags),
+        choice_door_linked_to_flags, state.linked_to_flags);
+    _append_plain_details_row(rows, "Scripts", "Conversation", Types.resref_to_string(state.conversation), "nwn1.propsets.DoorState.conversation");
+    _append_plain_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click), "nwn1.propsets.DoorState.on_click");
+    _append_plain_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed), "nwn1.propsets.DoorState.on_closed");
+    _append_plain_details_row(rows, "Scripts", "On Damaged", Types.resref_to_string(state.on_damaged), "nwn1.propsets.DoorState.on_damaged");
+    _append_plain_details_row(rows, "Scripts", "On Death", Types.resref_to_string(state.on_death), "nwn1.propsets.DoorState.on_death");
+    _append_plain_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm), "nwn1.propsets.DoorState.on_disarm");
+    _append_plain_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat), "nwn1.propsets.DoorState.on_heartbeat");
+    _append_plain_details_row(rows, "Scripts", "On Lock", Types.resref_to_string(state.on_lock), "nwn1.propsets.DoorState.on_lock");
+    _append_plain_details_row(rows, "Scripts", "On Melee Attacked", Types.resref_to_string(state.on_melee_attacked), "nwn1.propsets.DoorState.on_melee_attacked");
+    _append_plain_details_row(rows, "Scripts", "On Open", Types.resref_to_string(state.on_open), "nwn1.propsets.DoorState.on_open");
+    _append_plain_details_row(rows, "Scripts", "On Open Failure", Types.resref_to_string(state.on_open_failure), "nwn1.propsets.DoorState.on_open_failure");
+    _append_plain_details_row(rows, "Scripts", "On Spell Cast At", Types.resref_to_string(state.on_spell_cast_at), "nwn1.propsets.DoorState.on_spell_cast_at");
+    _append_plain_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered), "nwn1.propsets.DoorState.on_trap_triggered");
+    _append_plain_details_row(rows, "Scripts", "On Unlock", Types.resref_to_string(state.on_unlock), "nwn1.propsets.DoorState.on_unlock");
+    _append_plain_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined), "nwn1.propsets.DoorState.on_user_defined");
     _append_locstring_details_row(rows, "Description", "Description",
         Types.resolve_authored_text(state.description, language), details_locstring_propset_text_ref,
         "nwn1.propsets.DoorState", "description");
@@ -499,6 +677,9 @@ fn _append_item_details(rows: array!(ObjectDetailsRow), obj: Item, language: int
     _append_locstring_details_row(rows, "Description", "Description",
         Types.resolve_authored_text(descriptor.description, language), details_locstring_propset_text_ref,
         "nwn1.propsets.ItemDescriptor", "description");
+    _append_locstring_details_row(rows, "Description", "Identified Description",
+        Types.resolve_authored_text(descriptor.description_id, language), details_locstring_propset_text_ref,
+        "nwn1.propsets.ItemDescriptor", "description_id");
     _append_multiline_details_row(rows, "Comments", "Comments", Object.get_comment(obj), "object_comment");
 }
 
@@ -506,10 +687,17 @@ fn _append_encounter_details(rows: array!(ObjectDetailsRow), obj: Encounter) {
     var state = get_propset!(EncounterState)(obj);
     _append_boolean_details_row(rows, "Basic", "Active",
         "nwn1.propsets.EncounterState", "active", state.active);
-    _append_details_row(rows, "Basic", "Difficulty", f"{state.difficulty}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
+    _append_integer_details_row(rows, "Basic", "Difficulty",
+        "nwn1.propsets.EncounterState", "difficulty", state.difficulty);
+    _append_integer_details_row(rows, "Basic", "Difficulty Index",
+        "nwn1.propsets.EncounterState", "difficulty_index", state.difficulty_index);
+    _append_integer_details_row(rows, "Basic", "Faction",
+        "nwn1.propsets.EncounterState", "faction", state.faction);
     _append_boolean_details_row(rows, "Basic", "Player Only",
         "nwn1.propsets.EncounterState", "player_only", state.player_only);
+    _append_choice_details_row(rows, "Basic", "Spawn Option",
+        _encounter_spawn_option_details_value(state.spawn_option),
+        choice_encounter_spawn_option, state.spawn_option);
     _append_details_row(rows, "Spawns", "Creature Types", f"{Array.len(state.creatures)}");
     _append_integer_details_row(rows, "Spawns", "Maximum Creatures",
         "nwn1.propsets.EncounterState", "creatures_max", state.creatures_max);
@@ -521,17 +709,18 @@ fn _append_encounter_details(rows: array!(ObjectDetailsRow), obj: Encounter) {
         "nwn1.propsets.EncounterState", "reset", state.reset);
     _append_integer_details_row(rows, "Spawns", "Reset Time",
         "nwn1.propsets.EncounterState", "reset_time", state.reset_time);
-    _append_details_row(rows, "Scripts", "On Entered", Types.resref_to_string(state.on_entered));
-    _append_details_row(rows, "Scripts", "On Exhausted", Types.resref_to_string(state.on_exhausted));
-    _append_details_row(rows, "Scripts", "On Exit", Types.resref_to_string(state.on_exit));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
+    _append_plain_details_row(rows, "Scripts", "On Entered", Types.resref_to_string(state.on_entered), "nwn1.propsets.EncounterState.on_entered");
+    _append_plain_details_row(rows, "Scripts", "On Exhausted", Types.resref_to_string(state.on_exhausted), "nwn1.propsets.EncounterState.on_exhausted");
+    _append_plain_details_row(rows, "Scripts", "On Exit", Types.resref_to_string(state.on_exit), "nwn1.propsets.EncounterState.on_exit");
+    _append_plain_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat), "nwn1.propsets.EncounterState.on_heartbeat");
+    _append_plain_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined), "nwn1.propsets.EncounterState.on_user_defined");
 }
 
 fn _append_placeable_details(rows: array!(ObjectDetailsRow), obj: Placeable, language: int) {
     var state = get_propset!(PlaceableState)(obj);
     _append_details_row(rows, "Basic", "Appearance", f"{state.appearance}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
+    _append_integer_details_row(rows, "Basic", "Faction",
+        "nwn1.propsets.PlaceableState", "faction", state.faction);
     _append_boolean_details_row(rows, "Basic", "Plot",
         "nwn1.propsets.PlaceableState", "plot", state.plot);
     _append_boolean_details_row(rows, "Basic", "Usable",
@@ -540,8 +729,20 @@ fn _append_placeable_details(rows: array!(ObjectDetailsRow), obj: Placeable, lan
         "nwn1.propsets.PlaceableState", "static", state.static);
     _append_boolean_details_row(rows, "Basic", "Has Inventory",
         "nwn1.propsets.PlaceableState", "has_inventory", state.has_inventory);
-    _append_details_row(rows, "Basic", "Current Hit Points", f"{state.hp_current}");
-    _append_details_row(rows, "Basic", "Maximum Hit Points", f"{state.hp}");
+    _append_boolean_details_row(rows, "Basic", "Interruptable",
+        "nwn1.propsets.PlaceableState", "interruptable", state.interruptable);
+    _append_integer_details_row(rows, "Basic", "Current Hit Points",
+        "nwn1.propsets.PlaceableState", "hp_current", state.hp_current);
+    _append_integer_details_row(rows, "Basic", "Maximum Hit Points",
+        "nwn1.propsets.PlaceableState", "hp", state.hp);
+    _append_integer_details_row(rows, "Basic", "Hardness",
+        "nwn1.propsets.PlaceableState", "hardness", state.hardness);
+    _append_integer_details_row(rows, "Basic", "Bodybag",
+        "nwn1.propsets.PlaceableState", "bodybag", state.bodybag);
+    _append_integer_details_row(rows, "Basic", "Animation State",
+        "nwn1.propsets.PlaceableState", "animation_state", state.animation_state);
+    _append_integer_details_row(rows, "Basic", "Portrait ID",
+        "nwn1.propsets.PlaceableState", "portrait_id", state.portrait_id);
     _append_integer_details_row(rows, "Save Bonus", "Fortitude",
         "nwn1.propsets.PlaceableState", "save_fort", state.save_fort);
     _append_integer_details_row(rows, "Save Bonus", "Reflex",
@@ -552,34 +753,45 @@ fn _append_placeable_details(rows: array!(ObjectDetailsRow), obj: Placeable, lan
         "nwn1.propsets.PlaceableState", "lockable", state.lockable);
     _append_boolean_details_row(rows, "Lock", "Locked",
         "nwn1.propsets.PlaceableState", "locked", state.locked);
+    _append_plain_details_row(rows, "Lock", "Key Name", state.key_name, "nwn1.propsets.PlaceableState.key_name");
     _append_boolean_details_row(rows, "Lock", "Key Required",
         "nwn1.propsets.PlaceableState", "key_required", state.key_required);
+    _append_boolean_details_row(rows, "Lock", "Remove Key",
+        "nwn1.propsets.PlaceableState", "remove_key", state.remove_key);
     _append_integer_details_row(rows, "Lock", "Lock DC",
         "nwn1.propsets.PlaceableState", "lock_dc", state.lock_dc);
     _append_integer_details_row(rows, "Lock", "Unlock DC",
         "nwn1.propsets.PlaceableState", "unlock_dc", state.unlock_dc);
     _append_boolean_details_row(rows, "Trap", "Trapped",
         "nwn1.propsets.PlaceableState", "is_trapped", state.is_trapped);
-    _append_details_row(rows, "Trap", "Trap Type", f"{state.trap_type}");
+    _append_integer_details_row(rows, "Trap", "Trap Type",
+        "nwn1.propsets.PlaceableState", "trap_type", state.trap_type);
+    _append_boolean_details_row(rows, "Trap", "Detectable",
+        "nwn1.propsets.PlaceableState", "trap_detectable", state.trap_detectable);
     _append_integer_details_row(rows, "Trap", "Detect DC",
         "nwn1.propsets.PlaceableState", "trap_detect_dc", state.trap_detect_dc);
+    _append_boolean_details_row(rows, "Trap", "Disarmable",
+        "nwn1.propsets.PlaceableState", "trap_disarmable", state.trap_disarmable);
     _append_integer_details_row(rows, "Trap", "Disarm DC",
         "nwn1.propsets.PlaceableState", "trap_disarm_dc", state.trap_disarm_dc);
-    _append_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click));
-    _append_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed));
-    _append_details_row(rows, "Scripts", "On Damaged", Types.resref_to_string(state.on_damaged));
-    _append_details_row(rows, "Scripts", "On Death", Types.resref_to_string(state.on_death));
-    _append_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On Inventory Disturbed", Types.resref_to_string(state.on_inventory_disturbed));
-    _append_details_row(rows, "Scripts", "On Lock", Types.resref_to_string(state.on_lock));
-    _append_details_row(rows, "Scripts", "On Melee Attacked", Types.resref_to_string(state.on_melee_attacked));
-    _append_details_row(rows, "Scripts", "On Open", Types.resref_to_string(state.on_open));
-    _append_details_row(rows, "Scripts", "On Spell Cast At", Types.resref_to_string(state.on_spell_cast_at));
-    _append_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered));
-    _append_details_row(rows, "Scripts", "On Unlock", Types.resref_to_string(state.on_unlock));
-    _append_details_row(rows, "Scripts", "On Used", Types.resref_to_string(state.on_used));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
+    _append_boolean_details_row(rows, "Trap", "One-Shot",
+        "nwn1.propsets.PlaceableState", "trap_one_shot", state.trap_one_shot);
+    _append_plain_details_row(rows, "Scripts", "Conversation", Types.resref_to_string(state.conversation), "nwn1.propsets.PlaceableState.conversation");
+    _append_plain_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click), "nwn1.propsets.PlaceableState.on_click");
+    _append_plain_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed), "nwn1.propsets.PlaceableState.on_closed");
+    _append_plain_details_row(rows, "Scripts", "On Damaged", Types.resref_to_string(state.on_damaged), "nwn1.propsets.PlaceableState.on_damaged");
+    _append_plain_details_row(rows, "Scripts", "On Death", Types.resref_to_string(state.on_death), "nwn1.propsets.PlaceableState.on_death");
+    _append_plain_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm), "nwn1.propsets.PlaceableState.on_disarm");
+    _append_plain_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat), "nwn1.propsets.PlaceableState.on_heartbeat");
+    _append_plain_details_row(rows, "Scripts", "On Inventory Disturbed", Types.resref_to_string(state.on_inventory_disturbed), "nwn1.propsets.PlaceableState.on_inventory_disturbed");
+    _append_plain_details_row(rows, "Scripts", "On Lock", Types.resref_to_string(state.on_lock), "nwn1.propsets.PlaceableState.on_lock");
+    _append_plain_details_row(rows, "Scripts", "On Melee Attacked", Types.resref_to_string(state.on_melee_attacked), "nwn1.propsets.PlaceableState.on_melee_attacked");
+    _append_plain_details_row(rows, "Scripts", "On Open", Types.resref_to_string(state.on_open), "nwn1.propsets.PlaceableState.on_open");
+    _append_plain_details_row(rows, "Scripts", "On Spell Cast At", Types.resref_to_string(state.on_spell_cast_at), "nwn1.propsets.PlaceableState.on_spell_cast_at");
+    _append_plain_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered), "nwn1.propsets.PlaceableState.on_trap_triggered");
+    _append_plain_details_row(rows, "Scripts", "On Unlock", Types.resref_to_string(state.on_unlock), "nwn1.propsets.PlaceableState.on_unlock");
+    _append_plain_details_row(rows, "Scripts", "On Used", Types.resref_to_string(state.on_used), "nwn1.propsets.PlaceableState.on_used");
+    _append_plain_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined), "nwn1.propsets.PlaceableState.on_user_defined");
     _append_locstring_details_row(rows, "Description", "Description",
         Types.resolve_authored_text(state.description, language), details_locstring_propset_text_ref,
         "nwn1.propsets.PlaceableState", "description");
@@ -591,6 +803,8 @@ fn _append_sound_details(rows: array!(ObjectDetailsRow), obj: Sound) {
         "nwn1.propsets.SoundState", "active", state.active);
     _append_details_row(rows, "Basic", "Sounds", f"{Array.len(state.sounds)}");
     Array.push(rows, _sound_volume_details_row(state.volume));
+    _append_integer_details_row(rows, "Playback", "Volume Variation",
+        "nwn1.propsets.SoundState", "volume_variation", state.volume_variation);
     _append_integer_details_row(rows, "Playback", "Priority",
         "nwn1.propsets.SoundState", "priority", state.priority);
     _append_boolean_details_row(rows, "Playback", "Continuous",
@@ -601,8 +815,22 @@ fn _append_sound_details(rows: array!(ObjectDetailsRow), obj: Sound) {
         state.positional, state.random_position));
     _append_boolean_details_row(rows, "Playback", "Random Playback",
         "nwn1.propsets.SoundState", "random", state.random);
-    _append_details_row(rows, "Range", "Minimum Distance", f"{state.distance_min}");
-    _append_details_row(rows, "Range", "Maximum Distance", f"{state.distance_max}");
+    _append_float_details_row(rows, "Playback", "Pitch Variation",
+        "nwn1.propsets.SoundState", "pitch_variation", state.pitch_variation);
+    _append_choice_details_row(rows, "Playback", "Times",
+        _sound_times_details_value(state.times), choice_sound_times, state.times);
+    _append_integer_details_row(rows, "Playback", "Hours",
+        "nwn1.propsets.SoundState", "hours", state.hours);
+    _append_float_details_row(rows, "Range", "Minimum Distance",
+        "nwn1.propsets.SoundState", "distance_min", state.distance_min);
+    _append_float_details_row(rows, "Range", "Maximum Distance",
+        "nwn1.propsets.SoundState", "distance_max", state.distance_max);
+    _append_float_details_row(rows, "Range", "Elevation",
+        "nwn1.propsets.SoundState", "elevation", state.elevation);
+    _append_float_details_row(rows, "Range", "Random X",
+        "nwn1.propsets.SoundState", "random_x", state.random_x);
+    _append_float_details_row(rows, "Range", "Random Y",
+        "nwn1.propsets.SoundState", "random_y", state.random_y);
     _append_integer_details_row(rows, "Timing", "Interval",
         "nwn1.propsets.SoundState", "interval", state.interval);
     _append_integer_details_row(rows, "Timing", "Interval Variation",
@@ -611,43 +839,69 @@ fn _append_sound_details(rows: array!(ObjectDetailsRow), obj: Sound) {
 
 fn _append_store_details(rows: array!(ObjectDetailsRow), obj: Store) {
     var state = get_propset!(StoreState)(obj);
-    _append_details_row(rows, "Basic", "Gold", f"{state.gold}");
-    _append_details_row(rows, "Pricing", "Markup", f"{state.markup}");
-    _append_details_row(rows, "Pricing", "Markdown", f"{state.markdown}");
-    _append_details_row(rows, "Pricing", "Maximum Price", f"{state.max_price}");
-    _append_details_row(rows, "Pricing", "Identify Price", f"{state.identify_price}");
+    _append_integer_details_row(rows, "Basic", "Gold",
+        "nwn1.propsets.StoreState", "gold", state.gold);
+    _append_integer_details_row(rows, "Pricing", "Markup",
+        "nwn1.propsets.StoreState", "markup", state.markup);
+    _append_integer_details_row(rows, "Pricing", "Markdown",
+        "nwn1.propsets.StoreState", "markdown", state.markdown);
+    _append_integer_details_row(rows, "Pricing", "Maximum Price",
+        "nwn1.propsets.StoreState", "max_price", state.max_price);
+    _append_integer_details_row(rows, "Pricing", "Identify Price",
+        "nwn1.propsets.StoreState", "identify_price", state.identify_price);
     _append_boolean_details_row(rows, "Black Market", "Enabled",
         "nwn1.propsets.StoreState", "blackmarket", state.blackmarket);
-    _append_details_row(rows, "Black Market", "Markdown", f"{state.blackmarket_markdown}");
-    _append_details_row(rows, "Scripts", "On Opened", Types.resref_to_string(state.on_opened));
-    _append_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed));
+    _append_integer_details_row(rows, "Black Market", "Markdown",
+        "nwn1.propsets.StoreState", "blackmarket_markdown", state.blackmarket_markdown);
+    _append_plain_details_row(rows, "Scripts", "On Opened", Types.resref_to_string(state.on_opened), "nwn1.propsets.StoreState.on_opened");
+    _append_plain_details_row(rows, "Scripts", "On Closed", Types.resref_to_string(state.on_closed), "nwn1.propsets.StoreState.on_closed");
 }
 
 fn _append_trigger_details(rows: array!(ObjectDetailsRow), obj: Trigger) {
     var state = get_propset!(TriggerState)(obj);
-    _append_details_row(rows, "Basic", "Type", f"{state.trigger_type}");
-    _append_details_row(rows, "Basic", "Faction", f"{state.faction}");
-    _append_details_row(rows, "Basic", "Highlight Height", f"{state.highlight_height}");
-    _append_details_row(rows, "Transition", "Linked To", state.linked_to);
+    _append_choice_details_row(rows, "Basic", "Type",
+        _trigger_type_details_value(state.trigger_type), choice_trigger_type, state.trigger_type);
+    _append_integer_details_row(rows, "Basic", "Faction",
+        "nwn1.propsets.TriggerState", "faction", state.faction);
+    _append_float_details_row(rows, "Basic", "Highlight Height",
+        "nwn1.propsets.TriggerState", "highlight_height", state.highlight_height);
+    _append_integer_details_row(rows, "Basic", "Loadscreen",
+        "nwn1.propsets.TriggerState", "loadscreen", state.loadscreen);
+    _append_integer_details_row(rows, "Basic", "Portrait",
+        "nwn1.propsets.TriggerState", "portrait", state.portrait);
+    _append_integer_details_row(rows, "Basic", "Cursor",
+        "nwn1.propsets.TriggerState", "cursor", state.cursor);
+    _append_plain_details_row(rows, "Transition", "Linked To", state.linked_to, "nwn1.propsets.TriggerState.linked_to");
+    _append_choice_details_row(rows, "Transition", "Linked To Flags",
+        _linked_to_flags_details_value(state.linked_to_flags),
+        choice_trigger_linked_to_flags, state.linked_to_flags);
     _append_boolean_details_row(rows, "Trap", "Trapped",
         "nwn1.propsets.TriggerState", "is_trapped", state.is_trapped);
-    _append_details_row(rows, "Trap", "Trap Type", f"{state.trap_type}");
+    _append_integer_details_row(rows, "Trap", "Trap Type",
+        "nwn1.propsets.TriggerState", "trap_type", state.trap_type);
+    _append_boolean_details_row(rows, "Trap", "Detectable",
+        "nwn1.propsets.TriggerState", "trap_detectable", state.trap_detectable);
     _append_integer_details_row(rows, "Trap", "Detect DC",
         "nwn1.propsets.TriggerState", "trap_detect_dc", state.trap_detect_dc);
+    _append_boolean_details_row(rows, "Trap", "Disarmable",
+        "nwn1.propsets.TriggerState", "trap_disarmable", state.trap_disarmable);
     _append_integer_details_row(rows, "Trap", "Disarm DC",
         "nwn1.propsets.TriggerState", "trap_disarm_dc", state.trap_disarm_dc);
-    _append_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click));
-    _append_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm));
-    _append_details_row(rows, "Scripts", "On Enter", Types.resref_to_string(state.on_enter));
-    _append_details_row(rows, "Scripts", "On Exit", Types.resref_to_string(state.on_exit));
-    _append_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat));
-    _append_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered));
-    _append_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined));
+    _append_boolean_details_row(rows, "Trap", "One-Shot",
+        "nwn1.propsets.TriggerState", "trap_one_shot", state.trap_one_shot);
+    _append_plain_details_row(rows, "Scripts", "On Click", Types.resref_to_string(state.on_click), "nwn1.propsets.TriggerState.on_click");
+    _append_plain_details_row(rows, "Scripts", "On Disarm", Types.resref_to_string(state.on_disarm), "nwn1.propsets.TriggerState.on_disarm");
+    _append_plain_details_row(rows, "Scripts", "On Enter", Types.resref_to_string(state.on_enter), "nwn1.propsets.TriggerState.on_enter");
+    _append_plain_details_row(rows, "Scripts", "On Exit", Types.resref_to_string(state.on_exit), "nwn1.propsets.TriggerState.on_exit");
+    _append_plain_details_row(rows, "Scripts", "On Heartbeat", Types.resref_to_string(state.on_heartbeat), "nwn1.propsets.TriggerState.on_heartbeat");
+    _append_plain_details_row(rows, "Scripts", "On Trap Triggered", Types.resref_to_string(state.on_trap_triggered), "nwn1.propsets.TriggerState.on_trap_triggered");
+    _append_plain_details_row(rows, "Scripts", "On User Defined", Types.resref_to_string(state.on_user_defined), "nwn1.propsets.TriggerState.on_user_defined");
 }
 
 fn _append_waypoint_details(rows: array!(ObjectDetailsRow), obj: Waypoint, language: int) {
     var state = get_propset!(WaypointState)(obj);
-    _append_details_row(rows, "Basic", "Appearance", f"{state.appearance}");
+    _append_integer_details_row(rows, "Basic", "Appearance",
+        "nwn1.propsets.WaypointState", "appearance", state.appearance);
     _append_boolean_details_row(rows, "Map Note", "Enabled",
         "nwn1.propsets.WaypointState", "map_note_enabled", state.map_note_enabled);
     _append_boolean_details_row(rows, "Map Note", "Has Map Note",
@@ -655,7 +909,7 @@ fn _append_waypoint_details(rows: array!(ObjectDetailsRow), obj: Waypoint, langu
     _append_locstring_details_row(rows, "Map Note", "Text",
         Types.resolve_authored_text(state.map_note, language), details_locstring_propset_text_ref,
         "nwn1.propsets.WaypointState", "map_note");
-    _append_details_row(rows, "Transition", "Linked To", state.linked_to);
+    _append_plain_details_row(rows, "Transition", "Linked To", state.linked_to, "nwn1.propsets.WaypointState.linked_to");
     _append_locstring_details_row(rows, "Description", "Description",
         Types.resolve_authored_text(state.description, language), details_locstring_propset_text_ref,
         "nwn1.propsets.WaypointState", "description");
@@ -683,6 +937,15 @@ fn _object_details_rows(obj: object, language: int): array!(ObjectDetailsRow) {
                     _append_locstring_details_row(rows, source.group, source.label,
                         source.value, details_locstring_propset_text_ref,
                         source.propset, source.field);
+                } elif (source.editor == CreaturePolicy.property_editor_kind_plain_string) {
+                    _append_plain_details_row(rows, source.group, source.label,
+                        source.value, source.field);
+                } elif (source.editor == CreaturePolicy.property_editor_kind_integer_choice) {
+                    _append_choice_details_row(rows, source.group, source.label,
+                        source.value, source.choice_property, source.edit_value);
+                } elif (source.editor == CreaturePolicy.property_editor_kind_float) {
+                    _append_float_details_row(rows, source.group, source.label,
+                        source.propset, source.field, source.edit_real);
                 } else {
                     _append_details_row(rows, source.group, source.label, source.value);
                 }
@@ -722,8 +985,7 @@ fn get_object_details_rows(obj: object, language: int = 0): array!(ObjectDetails
     var metadata = Object.describe_edit_fields(schemas, fields);
     for (var i = 0; i < Array.len(rows); i += 1) {
         var row = rows[i];
-        // Details scalar controls cannot assign a dynamic array element.
-        row.edit_eligible = metadata[i].editable && !metadata[i].whole_array;
+        row.edit_eligible = metadata[i].editable;
         if (row.edit_eligible && (row.editor == details_editor_boolean || row.editor == details_editor_integer
             || row.editor == details_editor_sound_volume || row.editor == details_editor_door_state)) {
             row.edit_min = metadata[i].minimum; row.edit_max = metadata[i].maximum;

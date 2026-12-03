@@ -1,10 +1,24 @@
 import core.array as A;
+import core.area as AreaPolicy;
 import core.object as O;
+import core.string as String;
 import core.types as T;
 import nwn1.inspection as I;
-from nwn1.propsets import { SoundState };
+import nwn1.races as Races;
+from nwn1.propsets import { CreatureLevels, CreatureStats, DoorState, EncounterState, SoundState, TriggerState };
 // Profile-local property selectors; consumers obtain these through Details.
 const sound_placement_property = 1;
+const creature_gender_property = 2;
+const creature_race_property = 3;
+const creature_walkrate_property = 4;
+const trigger_type_property = 5;
+const door_linked_to_flags_property = 6;
+const trigger_linked_to_flags_property = 7;
+const encounter_spawn_option_property = 8;
+const area_pvp_property = 9;
+const area_wind_power_property = 10;
+const sound_times_property = 11;
+
 [[value_type]]
 type Detail {
     group: string;
@@ -22,13 +36,13 @@ type Detail {
     choice_source: string;
     choice_property: int;
     choice_current: int;
+    scalar_real: float;
 };
 
 fn _batch(objects: array!(object), arguments: array!(array!(int)), count: int) {
     if (A.len(objects) > 16 || A.len(objects) != A.len(arguments)) { panic("Authored text requires matching 0..16 selections"); }
     for (var i = 0; i < A.len(objects); i += 1) {
         if (!O.is_valid(objects[i]) || A.len(arguments[i]) != count) { panic(f"Authored text selection {i}: invalid owner or arguments"); }
-
     }
 }
 
@@ -84,8 +98,13 @@ fn _details_sources(objects: array!(object)) {
     _require_sources(waypoints, {"nwn1.propsets.WaypointState"});
 }
 
-fn _assignment(row: I.ObjectDetailsRow, editable: bool): string {
-    if (row.editor == I.details_editor_plain_string || row.editor == I.details_editor_multiline_string) { return row.field; }
+fn _assignment(obj: object, row: I.ObjectDetailsRow, editable: bool): string {
+    if (row.editor == I.details_editor_multiline_string) {
+        // Module IFO JSON does not serialize a comment field; keep Comments read-only on Module.
+        if (obj is Module) { return ""; }
+        return row.field;
+    }
+    if (row.editor == I.details_editor_plain_string) { return row.field; }
     if (row.editor != I.details_editor_locstring) { return ""; }
     if (row.locstring_storage == I.details_locstring_object_name) { return "object_name"; }
     if (row.locstring_storage == I.details_locstring_area_name) { return "area_name"; }
@@ -124,20 +143,66 @@ fn details(objects: array!(object), arguments: array!(array!(int))): array!(arra
             if (row.group != group) { visible += 1; group = row.group; }
             if (visible > 128) { panic(f"Authored Details selection {i} exceeds 128 visible rows"); }
             var scalar = false;
+            var scalar_schema = "";
+            var scalar_field = "";
+            var scalar_value = 0;
             var minimum = 0;
             var maximum = 0;
-            if (row.editor == I.details_editor_boolean || row.editor == I.details_editor_integer
+            var scalar_element = -1;
+            var scalar_editor = 0;
+            var scalar_real = 0.0;
+            if (row.editor == I.details_editor_area_weather_boolean) {
+                scalar = true;
+                scalar_schema = "core.area.AreaFields";
+                scalar_field = row.field;
+                scalar_value = row.edit_value;
+                minimum = 0;
+                maximum = 1;
+                scalar_editor = I.details_editor_boolean;
+            } elif (row.editor == I.details_editor_float) {
+                if (row.edit_eligible) {
+                    scalar = true;
+                    scalar_schema = row.propset;
+                    scalar_field = row.field;
+                    scalar_element = row.element;
+                    scalar_editor = I.details_editor_float;
+                    scalar_real = row.edit_real;
+                }
+            } elif (row.editor == I.details_editor_boolean || row.editor == I.details_editor_integer
                 || row.editor == I.details_editor_sound_volume || row.editor == I.details_editor_door_state) {
-                scalar = row.edit_eligible;
-                if (scalar) { minimum = row.edit_min; maximum = row.edit_max; }
+                if (row.edit_eligible && row.edit_value >= row.edit_min && row.edit_value <= row.edit_max) {
+                    scalar = true;
+                    scalar_schema = row.propset;
+                    scalar_field = row.field;
+                    scalar_value = row.edit_value;
+                    minimum = row.edit_min;
+                    maximum = row.edit_max;
+                    scalar_element = row.element;
+                    scalar_editor = row.editor;
+                }
+            } elif (row.editor == I.details_editor_multiline_string) {
+                scalar_editor = I.details_editor_multiline_string;
             }
-            var choice = row.editor == I.details_editor_sound_position;
+            var choice = false;
+            var choice_property = 0;
+            var choice_current = 0;
+            if (row.editor == I.details_editor_sound_position) {
+                choice = true;
+                choice_property = sound_placement_property;
+                choice_current = row.edit_value;
+            } elif (row.editor == I.details_editor_integer_choice && row.choice_property > 0 && row.edit_value >= 0) {
+                choice = true;
+                choice_property = row.choice_property;
+                choice_current = row.edit_value;
+            }
             A.push(rows, Detail {group = row.group, label = row.label, value = row.value,
-                field = selectors[j], assignment = _assignment(row, row.edit_eligible),
-                scalar_schema = scalar ? row.propset : "", scalar_field = scalar ? row.field : "",
-                scalar_value = scalar ? row.edit_value : 0, scalar_minimum = minimum, scalar_maximum = maximum, scalar_element = scalar ? row.element : -1, scalar_editor = scalar ? row.editor : row.editor == I.details_editor_multiline_string ? row.editor : 0,
+                field = selectors[j], assignment = _assignment(objects[i], row, row.edit_eligible),
+                scalar_schema = scalar_schema, scalar_field = scalar_field,
+                scalar_value = scalar_value, scalar_minimum = minimum, scalar_maximum = maximum,
+                scalar_element = scalar_element, scalar_editor = scalar_editor,
                 choice_source = choice ? "authored_object_choices_v1" : "",
-                choice_property = choice ? sound_placement_property : 0, choice_current = choice ? row.edit_value : 0});
+                choice_property = choice_property, choice_current = choice_current,
+                scalar_real = scalar_real});
         }
         A.push(result, rows);
     }
@@ -179,30 +244,142 @@ type IntegerChoice {
     desired: int;
 };
 
+fn _localized_name(strref: int, fallback: string): string {
+    if (strref < 0) { return fallback; }
+    var text = T.resolve_strref(strref);
+    if (text == "" || String.starts_with(text, "Bad Strref")) { return fallback; }
+    return text;
+}
+
+fn _push_scalar_options(rows: array!(IntegerChoice), property: int, current: int,
+    schema: string, field: string, labels: array!(string), fallback_prefix: string) {
+    var count = A.len(labels);
+    var inserted = false;
+    for (var opt = 0; opt < count; opt += 1) {
+        if (opt == current) { inserted = true; }
+        A.push(rows, IntegerChoice {property = property, option = opt, current = current,
+            label = labels[opt], schema = schema, field = field, element = 0,
+            expected = current, desired = opt});
+    }
+    if (!inserted && current >= 0) {
+        A.push(rows, IntegerChoice {property = property, option = current, current = current,
+            label = f"{fallback_prefix} {current}", schema = schema, field = field, element = 0,
+            expected = current, desired = current});
+    }
+}
+
 fn choices(objects: array!(object), arguments: array!(array!(int))): array!(array!(IntegerChoice)) {
     _batch(objects, arguments, 1);
+    var creatures: array!(object) = {};
+    var doors: array!(object) = {};
+    var encounters: array!(object) = {};
+    var sounds: array!(object) = {};
+    var triggers: array!(object) = {};
     for (var i = 0; i < A.len(objects); i += 1) {
-        if (!(objects[i] is Sound) || arguments[i][0] != sound_placement_property) {
-            panic(f"Unsupported authored choice property {arguments[i][0]} at selection {i}");
+        var prop = arguments[i][0];
+        var obj = objects[i];
+        if ((prop == sound_placement_property || prop == sound_times_property) && (obj is Sound)) {
+            A.push(sounds, obj as object);
+        } elif ((prop == creature_gender_property || prop == creature_race_property || prop == creature_walkrate_property) && (obj is Creature)) {
+            A.push(creatures, obj as object);
+        } elif (prop == door_linked_to_flags_property && (obj is Door)) {
+            A.push(doors, obj as object);
+        } elif ((prop == trigger_type_property || prop == trigger_linked_to_flags_property) && (obj is Trigger)) {
+            A.push(triggers, obj as object);
+        } elif (prop == encounter_spawn_option_property && (obj is Encounter)) {
+            A.push(encounters, obj as object);
+        } elif ((prop == area_pvp_property || prop == area_wind_power_property) && (obj is Area)) {
+            // Area native fields require no propset lookup.
+        } else {
+            panic(f"Unsupported authored choice property {prop} at selection {i}");
         }
     }
-    _require_sources(objects, {"nwn1.propsets.SoundState"});
+    _require_sources(creatures, {"nwn1.propsets.CreatureStats", "nwn1.propsets.CreatureLevels"});
+    _require_sources(doors, {"nwn1.propsets.DoorState"});
+    _require_sources(encounters, {"nwn1.propsets.EncounterState"});
+    _require_sources(sounds, {"nwn1.propsets.SoundState"});
+    _require_sources(triggers, {"nwn1.propsets.TriggerState"});
     var result: array!(array!(IntegerChoice)) = {};
-    for (var obj in objects) {
-        var state = get_propset!(SoundState)(obj as Sound);
-        if (state.positional < 0 || state.positional > 1 || state.random_position < 0 || state.random_position > 1) {
-            panic("Sound placement fields require zero or one");
-        }
-        var current = state.positional == 0 ? 0 : (state.random_position == 0 ? 1 : 2);
+    for (var i = 0; i < A.len(objects); i += 1) {
+        var obj = objects[i];
+        var prop = arguments[i][0];
         var rows: array!(IntegerChoice) = {};
-        for (var option = 0; option < 3; option += 1) {
-            var label = option == 0 ? "Everywhere" : (option == 1 ? "Positional" : "Random Position");
-            A.push(rows, IntegerChoice {property = sound_placement_property, option = option, current = current,
-                label = label, schema = "nwn1.propsets.SoundState", field = "positional", element = 0,
-                expected = state.positional, desired = option == 0 ? 0 : 1});
-            A.push(rows, IntegerChoice {property = sound_placement_property, option = option, current = current,
-                label = label, schema = "nwn1.propsets.SoundState", field = "random_position", element = 0,
-                expected = state.random_position, desired = option == 2 ? 1 : 0});
+        if (prop == sound_placement_property) {
+            var state = get_propset!(SoundState)(obj as Sound);
+            if (state.positional < 0 || state.positional > 1 || state.random_position < 0 || state.random_position > 1) {
+                panic("Sound placement fields require zero or one");
+            }
+            var current = state.positional == 0 ? 0 : (state.random_position == 0 ? 1 : 2);
+            for (var option = 0; option < 3; option += 1) {
+                var label = option == 0 ? "Everywhere" : (option == 1 ? "Positional" : "Random Position");
+                A.push(rows, IntegerChoice {property = sound_placement_property, option = option, current = current,
+                    label = label, schema = "nwn1.propsets.SoundState", field = "positional", element = 0,
+                    expected = state.positional, desired = option == 0 ? 0 : 1});
+                A.push(rows, IntegerChoice {property = sound_placement_property, option = option, current = current,
+                    label = label, schema = "nwn1.propsets.SoundState", field = "random_position", element = 0,
+                    expected = state.random_position, desired = option == 2 ? 1 : 0});
+            }
+        } elif (prop == sound_times_property) {
+            var state = get_propset!(SoundState)(obj as Sound);
+            _push_scalar_options(rows, prop, state.times, "nwn1.propsets.SoundState", "times",
+                {"Always", "Day", "Night", "Specific Hours"}, "Times");
+        } elif (prop == creature_gender_property) {
+            var stats = get_propset!(CreatureStats)(obj as Creature);
+            _push_scalar_options(rows, prop, stats.gender, "nwn1.propsets.CreatureStats", "gender",
+                {"Male", "Female", "Both", "Other", "None"}, "Gender");
+        } elif (prop == creature_race_property) {
+            var stats = get_propset!(CreatureStats)(obj as Creature);
+            var current = stats.race;
+            var inserted = false;
+            var race_count = Races.count();
+            for (var r = 0; r < race_count; r += 1) {
+                if (!inserted && current >= 0 && r > current) {
+                    A.push(rows, IntegerChoice {property = prop, option = current, current = current,
+                        label = f"Race {current}", schema = "nwn1.propsets.CreatureStats", field = "race",
+                        element = 0, expected = current, desired = current});
+                    inserted = true;
+                }
+                if (Races.exists(r) || r == current) {
+                    if (r == current) { inserted = true; }
+                    A.push(rows, IntegerChoice {property = prop, option = r, current = current,
+                        label = _localized_name(Races.name_strref(r) as int, f"Race {r}"),
+                        schema = "nwn1.propsets.CreatureStats", field = "race",
+                        element = 0, expected = current, desired = r});
+                }
+            }
+            if (!inserted && current >= 0) {
+                A.push(rows, IntegerChoice {property = prop, option = current, current = current,
+                    label = f"Race {current}", schema = "nwn1.propsets.CreatureStats", field = "race",
+                    element = 0, expected = current, desired = current});
+            }
+        } elif (prop == creature_walkrate_property) {
+            var levels = get_propset!(CreatureLevels)(obj as Creature);
+            _push_scalar_options(rows, prop, levels.walkrate, "nwn1.propsets.CreatureLevels", "walkrate",
+                {"PC", "Immobile", "Very Slow", "Slow", "Normal", "Fast", "Very Fast", "Default", "DM Fast"}, "Rate");
+        } elif (prop == trigger_type_property) {
+            var state = get_propset!(TriggerState)(obj as Trigger);
+            _push_scalar_options(rows, prop, state.trigger_type, "nwn1.propsets.TriggerState", "trigger_type",
+                {"Generic", "Area Transition", "Trap"}, "Type");
+        } elif (prop == door_linked_to_flags_property) {
+            var state = get_propset!(DoorState)(obj as Door);
+            _push_scalar_options(rows, prop, state.linked_to_flags, "nwn1.propsets.DoorState", "linked_to_flags",
+                {"None", "Door", "Waypoint"}, "Link");
+        } elif (prop == trigger_linked_to_flags_property) {
+            var state = get_propset!(TriggerState)(obj as Trigger);
+            _push_scalar_options(rows, prop, state.linked_to_flags, "nwn1.propsets.TriggerState", "linked_to_flags",
+                {"None", "Door", "Waypoint"}, "Link");
+        } elif (prop == encounter_spawn_option_property) {
+            var state = get_propset!(EncounterState)(obj as Encounter);
+            _push_scalar_options(rows, prop, state.spawn_option, "nwn1.propsets.EncounterState", "spawn_option",
+                {"Continuous", "Single Shot"}, "Mode");
+        } elif (prop == area_pvp_property) {
+            var current = AreaPolicy.get_pvp(obj as Area);
+            _push_scalar_options(rows, prop, current, "core.area.AreaFields", "pvp",
+                {"No PvP", "Party PvP", "Full PvP"}, "PvP");
+        } elif (prop == area_wind_power_property) {
+            var current = AreaPolicy.get_wind_power(obj as Area);
+            _push_scalar_options(rows, prop, current, "core.area.AreaFields", "wind_power",
+                {"None", "Weak", "Strong"}, "Wind");
         }
         A.push(result, rows);
     }

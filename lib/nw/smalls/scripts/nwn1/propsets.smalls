@@ -62,27 +62,27 @@ type CombatEpochKeys {
 
 [[propset(Creature)]]
 type CreatureDescriptor {
-    on_attacked: ResRef;
-    on_blocked: ResRef;
-    on_conversation: ResRef;
-    on_damaged: ResRef;
-    on_death: ResRef;
-    on_disturbed: ResRef;
-    on_endround: ResRef;
-    on_heartbeat: ResRef;
-    on_perceived: ResRef;
-    on_rested: ResRef;
-    on_spawn: ResRef;
-    on_spell_cast_at: ResRef;
-    on_user_defined: ResRef;
-    conversation: ResRef;
+    [[edit]] on_attacked: ResRef;
+    [[edit]] on_blocked: ResRef;
+    [[edit]] on_conversation: ResRef;
+    [[edit]] on_damaged: ResRef;
+    [[edit]] on_death: ResRef;
+    [[edit]] on_disturbed: ResRef;
+    [[edit]] on_endround: ResRef;
+    [[edit]] on_heartbeat: ResRef;
+    [[edit]] on_perceived: ResRef;
+    [[edit]] on_rested: ResRef;
+    [[edit]] on_spawn: ResRef;
+    [[edit]] on_spell_cast_at: ResRef;
+    [[edit]] on_user_defined: ResRef;
+    [[edit]] conversation: ResRef;
     description: TextRef;
     name_first: TextRef;
     name_last: TextRef;
-    deity: string;
-    subrace: string;
-    soundset: int;
-    decay_time: int;
+    [[edit]] deity: string;
+    [[edit]] subrace: string;
+    [[edit(0, 65535)]] soundset: int;
+    [[edit(0, 2147483647)]] decay_time: int;
 };
 
 [[propset(Creature)]]
@@ -91,7 +91,7 @@ type CreatureAppearance {
     phenotype: int;
     tail: int;
     wings: int;
-    portrait: ResRef;
+    [[edit]] portrait: ResRef;
     portrait_id: int;
     color_hair: int;
     color_skin: int;
@@ -125,44 +125,44 @@ type CreatureStats {
     [[edit(-32768, 32767)]] save_fort: int;
     [[edit(-32768, 32767)]] save_reflex: int;
     [[edit(-32768, 32767)]] save_will: int;
-    skills: array!(int);
+    [[edit(0, 255)]] skills: array!(int);
     feats: array!(int);
-    race: int;
-    gender: int;
-    good_evil: int;
-    lawful_chaotic: int;
-    ac_natural_bonus: int;
+    [[edit(0, 255)]] race: int;
+    [[edit(0, 255)]] gender: int;
+    [[edit(0, 100)]] good_evil: int;
+    [[edit(0, 100)]] lawful_chaotic: int;
+    [[edit(-128, 127)]] ac_natural_bonus: int;
     cr: float;
-    cr_adjust: int;
-    perception_range: int;
+    [[edit(-100, 100)]] cr_adjust: int;
+    [[edit(0, 255)]] perception_range: int;
     [[edit(0, 1)]] disarmable: int;
     [[edit(0, 1)]] immortal: int;
-    interruptable: int;
+    [[edit(0, 1)]] interruptable: int;
     [[edit(0, 1)]] lootable: int;
     pc: int;
     [[edit(0, 1)]] plot: int;
     [[edit(0, 1)]] chunk_death: int;
-    bodybag: int;
+    [[edit(0, 255)]] bodybag: int;
     special_abilities: array!(SpecialAbility);
 };
 
 [[propset(Creature)]]
 type CreatureHealth {
-    hp: int;
+    [[edit(0, 32767)]] hp: int;
     hp_base_for_max: int;
-    hp_current: int;
+    [[edit(-32768, 32767)]] hp_current: int;
     hp_max: int;
     hp_temp: int;
-    faction_id: int;
-    starting_package: int;
+    [[edit(0, 65535)]] faction_id: int;
+    [[edit(0, 255)]] starting_package: int;
 };
 
 [[propset(Creature)]]
 type CreatureLevels {
     classes: int[8];
     class_levels: int[8];
-    xp: int;
-    walkrate: int;
+    [[edit(0, 2147483647)]] xp: int;
+    [[edit(0, 255)]] walkrate: int;
 };
 
 [[transient, propset(Creature)]]
@@ -290,53 +290,53 @@ type ItemStats {
 
 [[propset(Door)]]
 type DoorState {
-    on_click: ResRef;
-    on_closed: ResRef;
-    on_damaged: ResRef;
-    on_death: ResRef;
-    on_disarm: ResRef;
-    on_heartbeat: ResRef;
-    on_lock: ResRef;
-    on_melee_attacked: ResRef;
-    on_open: ResRef;
-    on_open_failure: ResRef;
-    on_spell_cast_at: ResRef;
-    on_trap_triggered: ResRef;
-    on_unlock: ResRef;
-    on_user_defined: ResRef;
-    key_name: string;
+    [[edit]] on_click: ResRef;
+    [[edit]] on_closed: ResRef;
+    [[edit]] on_damaged: ResRef;
+    [[edit]] on_death: ResRef;
+    [[edit]] on_disarm: ResRef;
+    [[edit]] on_heartbeat: ResRef;
+    [[edit]] on_lock: ResRef;
+    [[edit]] on_melee_attacked: ResRef;
+    [[edit]] on_open: ResRef;
+    [[edit]] on_open_failure: ResRef;
+    [[edit]] on_spell_cast_at: ResRef;
+    [[edit]] on_trap_triggered: ResRef;
+    [[edit]] on_unlock: ResRef;
+    [[edit]] on_user_defined: ResRef;
+    [[edit]] key_name: string;
     [[edit(0, 1)]] key_required: int;
     [[edit(0, 1)]] lockable: int;
     [[edit(0, 1)]] locked: int;
     [[edit(0, 250)]] lock_dc: int;
     [[edit(0, 250)]] unlock_dc: int;
-    remove_key: int;
-    trap_type: int;
+    [[edit(0, 1)]] remove_key: int;
+    [[edit(0, 255)]] trap_type: int;
     [[edit(0, 1)]] is_trapped: int;
-    trap_detectable: int;
+    [[edit(0, 1)]] trap_detectable: int;
     [[edit(0, 250)]] trap_detect_dc: int;
-    trap_disarmable: int;
+    [[edit(0, 1)]] trap_disarmable: int;
     [[edit(0, 250)]] trap_disarm_dc: int;
-    trap_one_shot: int;
-    conversation: ResRef;
+    [[edit(0, 1)]] trap_one_shot: int;
+    [[edit]] conversation: ResRef;
     description: TextRef;
-    linked_to: string;
-    hp: int;
-    hp_current: int;
+    [[edit]] linked_to: string;
+    [[edit(0, 32767)]] hp: int;
+    [[edit(-32768, 32767)]] hp_current: int;
     [[edit(0, 250)]] save_fort: int;
     [[edit(0, 250)]] save_reflex: int;
     [[edit(0, 250)]] save_will: int;
     appearance: int;
-    faction: int;
+    [[edit(0, 65535)]] faction: int;
     generic_type: int;
-    loadscreen: int;
-    portrait_id: int;
-    hardness: int;
-    bash_dc: int;
+    [[edit(0, 65535)]] loadscreen: int;
+    [[edit(0, 65535)]] portrait_id: int;
+    [[edit(0, 255)]] hardness: int;
+    [[edit(0, 255)]] bash_dc: int;
     [[edit(0, 2)]] open_state: int;
     [[edit(0, 1)]] plot: int;
-    interruptable: int;
-    linked_to_flags: int;
+    [[edit(0, 1)]] interruptable: int;
+    [[edit(0, 2)]] linked_to_flags: int;
 };
 
 // == Encounter ===============================================================
@@ -352,20 +352,20 @@ type EncounterSpawn {
 
 [[propset(Encounter)]]
 type EncounterState {
-    on_entered: ResRef;
-    on_exhausted: ResRef;
-    on_exit: ResRef;
-    on_heartbeat: ResRef;
-    on_user_defined: ResRef;
+    [[edit]] on_entered: ResRef;
+    [[edit]] on_exhausted: ResRef;
+    [[edit]] on_exit: ResRef;
+    [[edit]] on_heartbeat: ResRef;
+    [[edit]] on_user_defined: ResRef;
     creatures: array!(EncounterSpawn);
     [[edit(0, 2147483647)]] creatures_max: int;
     [[edit(0, 2147483647)]] creatures_recommended: int;
-    difficulty: int;
-    difficulty_index: int;
-    faction: int;
+    [[edit(0, 2147483647)]] difficulty: int;
+    [[edit(0, 255)]] difficulty_index: int;
+    [[edit(0, 65535)]] faction: int;
     [[edit(0, 2147483647)]] reset_time: int;
     [[edit(-1, 2147483647)]] respawns: int;
-    spawn_option: int;
+    [[edit(0, 1)]] spawn_option: int;
     [[edit(0, 1)]] active: int;
     [[edit(0, 1)]] player_only: int;
     [[edit(0, 1)]] reset: int;
@@ -376,50 +376,50 @@ type EncounterState {
 
 [[propset(Placeable)]]
 type PlaceableState {
-    on_click: ResRef;
-    on_closed: ResRef;
-    on_damaged: ResRef;
-    on_death: ResRef;
-    on_disarm: ResRef;
-    on_heartbeat: ResRef;
-    on_inventory_disturbed: ResRef;
-    on_lock: ResRef;
-    on_melee_attacked: ResRef;
-    on_open: ResRef;
-    on_spell_cast_at: ResRef;
-    on_trap_triggered: ResRef;
-    on_unlock: ResRef;
-    on_used: ResRef;
-    on_user_defined: ResRef;
-    key_name: string;
+    [[edit]] on_click: ResRef;
+    [[edit]] on_closed: ResRef;
+    [[edit]] on_damaged: ResRef;
+    [[edit]] on_death: ResRef;
+    [[edit]] on_disarm: ResRef;
+    [[edit]] on_heartbeat: ResRef;
+    [[edit]] on_inventory_disturbed: ResRef;
+    [[edit]] on_lock: ResRef;
+    [[edit]] on_melee_attacked: ResRef;
+    [[edit]] on_open: ResRef;
+    [[edit]] on_spell_cast_at: ResRef;
+    [[edit]] on_trap_triggered: ResRef;
+    [[edit]] on_unlock: ResRef;
+    [[edit]] on_used: ResRef;
+    [[edit]] on_user_defined: ResRef;
+    [[edit]] key_name: string;
     [[edit(0, 1)]] key_required: int;
     [[edit(0, 1)]] lockable: int;
     [[edit(0, 1)]] locked: int;
     [[edit(0, 250)]] lock_dc: int;
     [[edit(0, 250)]] unlock_dc: int;
-    remove_key: int;
-    trap_type: int;
+    [[edit(0, 1)]] remove_key: int;
+    [[edit(0, 255)]] trap_type: int;
     [[edit(0, 1)]] is_trapped: int;
-    trap_detectable: int;
+    [[edit(0, 1)]] trap_detectable: int;
     [[edit(0, 250)]] trap_detect_dc: int;
-    trap_disarmable: int;
+    [[edit(0, 1)]] trap_disarmable: int;
     [[edit(0, 250)]] trap_disarm_dc: int;
-    trap_one_shot: int;
-    conversation: ResRef;
+    [[edit(0, 1)]] trap_one_shot: int;
+    [[edit]] conversation: ResRef;
     description: TextRef;
-    hp: int;
-    hp_current: int;
+    [[edit(0, 32767)]] hp: int;
+    [[edit(-32768, 32767)]] hp_current: int;
     [[edit(0, 250)]] save_fort: int;
     [[edit(0, 250)]] save_reflex: int;
     [[edit(0, 250)]] save_will: int;
     appearance: int;
-    faction: int;
-    portrait_id: int;
+    [[edit(0, 65535)]] faction: int;
+    [[edit(0, 65535)]] portrait_id: int;
     legacy_type: int;
-    animation_state: int;
-    bodybag: int;
-    hardness: int;
-    interruptable: int;
+    [[edit(0, 255)]] animation_state: int;
+    [[edit(0, 255)]] bodybag: int;
+    [[edit(0, 255)]] hardness: int;
+    [[edit(0, 1)]] interruptable: int;
     [[edit(0, 1)]] plot: int;
     [[edit(0, 1)]] useable: int;
     [[edit(0, 1)]] has_inventory: int;
@@ -437,7 +437,7 @@ type SoundState {
     distance_max: float;
     elevation: float;
     generated_type: int;
-    hours: int;
+    [[edit(0, 16777215)]] hours: int;
     [[edit(0, 2147483647)]] interval: int;
     [[edit(0, 2147483647)]] interval_variation: int;
     pitch_variation: float;
@@ -450,21 +450,21 @@ type SoundState {
     [[edit(0, 255)]] priority: int;
     [[edit(0, 1)]] random: int;
     random_position: int;
-    times: int;
+    [[edit(0, 3)]] times: int;
     [[edit(0, 127)]] volume: int;
-    volume_variation: int;
+    [[edit(0, 127)]] volume_variation: int;
 };
 
 [[propset(Store)]]
 type StoreState {
-    on_closed: ResRef;
-    on_opened: ResRef;
-    blackmarket_markdown: int;
-    identify_price: int;
-    markdown: int;
-    markup: int;
-    max_price: int;
-    gold: int;
+    [[edit]] on_closed: ResRef;
+    [[edit]] on_opened: ResRef;
+    [[edit(0, 1000)]] blackmarket_markdown: int;
+    [[edit(-1, 2147483647)]] identify_price: int;
+    [[edit(0, 1000)]] markdown: int;
+    [[edit(0, 1000)]] markup: int;
+    [[edit(-1, 2147483647)]] max_price: int;
+    [[edit(-1, 2147483647)]] gold: int;
     [[edit(0, 1)]] blackmarket: int;
 };
 
@@ -473,28 +473,28 @@ type StoreState {
 
 [[propset(Trigger)]]
 type TriggerState {
-    on_click: ResRef;
-    on_disarm: ResRef;
-    on_enter: ResRef;
-    on_exit: ResRef;
-    on_heartbeat: ResRef;
-    on_trap_triggered: ResRef;
-    on_user_defined: ResRef;
-    linked_to: string;
-    trap_type: int;
+    [[edit]] on_click: ResRef;
+    [[edit]] on_disarm: ResRef;
+    [[edit]] on_enter: ResRef;
+    [[edit]] on_exit: ResRef;
+    [[edit]] on_heartbeat: ResRef;
+    [[edit]] on_trap_triggered: ResRef;
+    [[edit]] on_user_defined: ResRef;
+    [[edit]] linked_to: string;
+    [[edit(0, 255)]] trap_type: int;
     [[edit(0, 1)]] is_trapped: int;
-    trap_detectable: int;
+    [[edit(0, 1)]] trap_detectable: int;
     [[edit(0, 250)]] trap_detect_dc: int;
-    trap_disarmable: int;
+    [[edit(0, 1)]] trap_disarmable: int;
     [[edit(0, 250)]] trap_disarm_dc: int;
-    trap_one_shot: int;
-    faction: int;
+    [[edit(0, 1)]] trap_one_shot: int;
+    [[edit(0, 65535)]] faction: int;
     highlight_height: float;
-    trigger_type: int;
-    loadscreen: int;
-    portrait: int;
-    cursor: int;
-    linked_to_flags: int;
+    [[edit(0, 2)]] trigger_type: int;
+    [[edit(0, 65535)]] loadscreen: int;
+    [[edit(0, 65535)]] portrait: int;
+    [[edit(0, 255)]] cursor: int;
+    [[edit(0, 2)]] linked_to_flags: int;
 };
 
 // == Waypoint ================================================================
@@ -503,9 +503,9 @@ type TriggerState {
 [[propset(Waypoint)]]
 type WaypointState {
     description: TextRef;
-    linked_to: string;
+    [[edit]] linked_to: string;
     map_note: TextRef;
-    appearance: int;
+    [[edit(0, 255)]] appearance: int;
     [[edit(0, 1)]] has_map_note: int;
     [[edit(0, 1)]] map_note_enabled: int;
 };
