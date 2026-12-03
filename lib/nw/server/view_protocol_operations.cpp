@@ -141,19 +141,27 @@ void write(Writer& w, const WorkspaceObjectOperations& value)
             std::string_view{declaration.name}, uint32_t(declaration.storage), std::string_view{declaration.schema}, std::string_view{declaration.field});
         require_with_context(!declaration.name.empty() && uint32_t(field.object_type) <= uint32_t(ObjectType::player),
             "Invalid workspace text declaration/restriction");
-        const bool propset = declaration.storage == ObjectTextStorage::propset_text_ref;
-        require_with_context(declaration.storage >= ObjectTextStorage::object_name && declaration.storage <= ObjectTextStorage::object_comment,
+        const bool propset = is_propset_text_storage(declaration.storage);
+        const bool native_named = is_native_named_text_storage(declaration.storage);
+        require_with_context(declaration.storage >= ObjectTextStorage::object_name && declaration.storage <= ObjectTextStorage::module_script,
             "Invalid workspace text storage");
         require_with_context(propset ? !declaration.schema.empty() && !declaration.field.empty()
+                : native_named       ? declaration.schema.empty() && !declaration.field.empty()
                                      : declaration.schema.empty() && declaration.field.empty(),
             "Workspace text declaration has invalid schema/member names");
         const auto native_type = (declaration.storage == ObjectTextStorage::object_name || declaration.storage == ObjectTextStorage::object_tag
                                      || declaration.storage == ObjectTextStorage::object_comment)
             ? ObjectType::invalid
-            : declaration.storage == ObjectTextStorage::area_name ? ObjectType::area
-                                                                  : ObjectType::module;
+            : (declaration.storage == ObjectTextStorage::area_name || declaration.storage == ObjectTextStorage::area_script)
+            ? ObjectType::area
+            : ObjectType::module;
         require_with_context(propset || field.object_type == native_type,
             "Workspace native text declaration has invalid owner restriction");
+        if (native_named) {
+            uint32_t native_index = 0;
+            require_with_context(resolve_native_string_field(declaration.storage, declaration.field, native_index),
+                "Workspace native text declaration names an unknown field");
+        }
         for (size_t j = 0; j < i; ++j) {
             const auto& prior = value.text_fields[j];
             require_with_context(declaration.name != prior.declaration.name, "Repeated workspace text declaration");
@@ -243,7 +251,7 @@ void write(Writer& w, const WorkspaceObjectOperations& value)
         require_with_context(operation_owner_type(value.owners[owner].type, value.text_fields[field].object_type),
             "Workspace text owner differs from its declaration restriction");
         const auto storage = value.text_fields[field].declaration.storage;
-        require_with_context(plain == (storage == ObjectTextStorage::object_tag || storage == ObjectTextStorage::object_comment),
+        require_with_context(plain == is_plain_text_storage(storage),
             "Workspace text operation storage differs from its value partition");
         used_owners[owner] = true;
         used_texts[field] = true;

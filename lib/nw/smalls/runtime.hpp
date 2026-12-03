@@ -45,6 +45,7 @@
 
 namespace nw {
 class PreparedObjectFields;
+class PreparedObjectStrings;
 struct AreaTileFieldRow;
 struct ObjectSpatialState;
 }
@@ -1632,6 +1633,7 @@ private:
         std::span<const PropsetFieldSelection> input, std::span<RecordPage> output, std::string& error, bool complete);
     friend struct ModuleBuilder;
     friend class nw::PreparedObjectFields;
+    friend class nw::PreparedObjectStrings;
 
     // The mixed native publisher checks every participant before any store.
     bool can_publish_propset_arrays(const PreparedPropsetArrays& prepared) const noexcept;

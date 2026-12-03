@@ -25,11 +25,21 @@ struct Runtime;
 
 namespace nw {
 
-enum class ObjectStringSlot : uint8_t { tag,
-    comment };
+enum class ObjectStringSlot : uint8_t {
+    tag,
+    comment,
+    propset_string,
+    propset_resref,
+    area_script,
+    module_string,
+    module_resref,
+    module_script,
+};
 struct ObjectStringTarget {
     ObjectHandle owner{};
     ObjectStringSlot slot = ObjectStringSlot::comment;
+    smalls::TypeID propset_type{};
+    uint32_t field_index = UINT32_MAX;
     bool operator==(const ObjectStringTarget&) const = default;
 };
 struct ObjectStringAssignment {
@@ -60,11 +70,19 @@ private:
     friend class PreparedObjectFields;
     friend bool prepare_object_strings(std::span<const ObjectStringAssignment>, uint64_t, PreparedObjectStrings&, std::string&, FieldEditFailure*);
     friend bool publish_object_strings(PreparedObjectStrings&&) noexcept;
+    void publish_unchecked() noexcept;
     struct Destination {
+        ObjectStringSlot slot = ObjectStringSlot::comment;
         InternedString* tag = nullptr;
         String* comment = nullptr;
+        Resref* resref = nullptr;
+        smalls::PropsetHeader* propset_header = nullptr;
+        uint8_t* propset_bytes = nullptr;
+        uint32_t propset_field = 0;
         InternedString tag_value;
         String comment_value;
+        Resref resref_value;
+        smalls::HeapPtr heap_string{};
     };
     uint64_t generation_ = 0;
     std::vector<Destination> destinations_;
@@ -94,7 +112,41 @@ enum class ObjectTextStorage : uint8_t {
     propset_text_ref,
     object_tag,
     object_comment,
+    propset_string,
+    propset_resref,
+    area_script,
+    module_string,
+    module_resref,
+    module_script,
 };
+
+inline constexpr bool is_plain_text_storage(ObjectTextStorage storage) noexcept
+{
+    return storage >= ObjectTextStorage::object_tag && storage <= ObjectTextStorage::module_script;
+}
+
+inline constexpr bool is_propset_text_storage(ObjectTextStorage storage) noexcept
+{
+    return storage == ObjectTextStorage::propset_text_ref
+        || storage == ObjectTextStorage::propset_string
+        || storage == ObjectTextStorage::propset_resref;
+}
+
+inline constexpr bool is_native_named_text_storage(ObjectTextStorage storage) noexcept
+{
+    return storage >= ObjectTextStorage::area_script && storage <= ObjectTextStorage::module_script;
+}
+
+inline constexpr bool is_resref_text_storage(ObjectTextStorage storage) noexcept
+{
+    return storage == ObjectTextStorage::propset_resref
+        || storage == ObjectTextStorage::area_script
+        || storage == ObjectTextStorage::module_resref
+        || storage == ObjectTextStorage::module_script;
+}
+
+bool resolve_native_string_field(ObjectTextStorage storage, std::string_view field, uint32_t& index) noexcept;
+std::string_view native_string_field_name(ObjectTextStorage storage, uint32_t index) noexcept;
 struct ObjectLocStringTarget {
     ObjectHandle object{};
     ObjectTextStorage storage = ObjectTextStorage::none;

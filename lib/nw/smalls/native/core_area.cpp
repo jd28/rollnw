@@ -84,6 +84,94 @@ void register_core_area(Runtime& rt)
             auto* base = nw::kernel::objects().get_object_base(obj);
             auto* area = base ? base->as_area() : nullptr;
             return area ? area->weather.moon_shadows : 0; })
+        .function("get_chance_rain", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.chance_rain : 0; })
+        .function("get_chance_snow", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.chance_snow : 0; })
+        .function("get_chance_lightning", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.chance_lightning : 0; })
+        .function("get_wind_power", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.wind_power : 0; })
+        .function("get_fog_sun_amount", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.fog_sun_amount : 0; })
+        .function("get_fog_moon_amount", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.fog_moon_amount : 0; })
+        .function("get_fog_clip_distance", +[](nw::ObjectHandle obj) -> float {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.fog_clip_distance : 0.0f; })
+        .function("get_lighting_scheme", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->weather.lighting_scheme : 0; })
+        .function("get_no_rest", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->no_rest : 0; })
+        .function("get_pvp", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->pvp : 0; })
+        .function("get_shadow_opacity", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->shadow_opacity : 0; })
+        .function("get_skybox", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->skybox : 0; })
+        .function("get_loadscreen", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->loadscreen : 0; })
+        .function("get_listen_check_mod", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->listen_check_mod : 0; })
+        .function("get_spot_check_mod", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->spot_check_mod : 0; })
+        .function("get_flag_interior", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return (area && (area->flags & nw::AreaFlags::interior) != nw::AreaFlags::none) ? 1 : 0; })
+        .function("get_flag_underground", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return (area && (area->flags & nw::AreaFlags::underground) != nw::AreaFlags::none) ? 1 : 0; })
+        .function("get_flag_natural", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return (area && (area->flags & nw::AreaFlags::natural) != nw::AreaFlags::none) ? 1 : 0; })
+        .function("get_on_enter", +[](nw::ObjectHandle obj) -> nw::Resref {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->scripts.on_enter : nw::Resref{}; })
+        .function("get_on_exit", +[](nw::ObjectHandle obj) -> nw::Resref {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->scripts.on_exit : nw::Resref{}; })
+        .function("get_on_heartbeat", +[](nw::ObjectHandle obj) -> nw::Resref {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->scripts.on_heartbeat : nw::Resref{}; })
+        .function("get_on_user_defined", +[](nw::ObjectHandle obj) -> nw::Resref {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? area->scripts.on_user_defined : nw::Resref{}; })
         .function("creatures_within", +[](nw::ObjectHandle area_h, float x, float y, float z, float radius) -> Value {
             auto& runtime = nw::kernel::runtime();
             return query_area_handles(runtime, area_h, x, y, z, radius,

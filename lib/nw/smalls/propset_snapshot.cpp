@@ -62,6 +62,22 @@ bool resolve_native_propset_field(std::string_view schema, std::string_view fiel
         output = {invalid_type_id, 0, PropsetNativeStorage::item_properties};
         return true;
     }
+    if (schema == area_fields_schema_name) {
+        ObjectAreaField resolved{};
+        if (find_object_area_field(field, resolved)) {
+            output = {invalid_type_id, static_cast<uint32_t>(resolved), PropsetNativeStorage::area_fields};
+            return true;
+        }
+        return false;
+    }
+    if (schema == module_fields_schema_name) {
+        ObjectModuleField resolved{};
+        if (find_object_module_field(field, resolved)) {
+            output = {invalid_type_id, static_cast<uint32_t>(resolved), PropsetNativeStorage::module_fields};
+            return true;
+        }
+        return false;
+    }
     if (schema != item_visuals_schema_name) { return false; }
     if (field == "model_colors") {
         output = {invalid_type_id, static_cast<uint32_t>(ObjectItemVisualField::model_color), PropsetNativeStorage::item_visuals};
@@ -119,6 +135,30 @@ bool Runtime::describe_propset_fields(std::span<const PropsetFieldRequest> input
                     row.type_name = "int[114]";
                     row.extent = static_cast<uint32_t>(ObjectItemVisualState::part_color_count);
                 }
+                staged.fields_.push_back(std::move(row));
+                continue;
+            }
+            if (request.native_storage == PropsetNativeStorage::area_fields
+                || request.native_storage == PropsetNativeStorage::module_fields) {
+                const bool is_area = request.native_storage == PropsetNativeStorage::area_fields;
+                const auto kind = is_area ? ObjectNativeFieldKind::area : ObjectNativeFieldKind::module;
+                const auto* spec = object_native_field_spec(kind, request.field);
+                require_with_context(request.schema == invalid_type_id && spec != nullptr,
+                    "Invalid native Area/Module field binding");
+                PropsetFieldDescription row;
+                row.schema = invalid_type_id;
+                row.field = request.field;
+                row.native_storage = request.native_storage;
+                row.field_type = row.element_type = row.storage_type = spec->is_real ? float_type() : int_type();
+                row.schema_name = std::string{is_area ? area_fields_schema_name : module_fields_schema_name};
+                row.field_name = std::string{spec->name};
+                row.element_name = spec->is_real ? "float" : "int";
+                row.type_name = spec->extent > 1
+                    ? fmt::format("{}[{}]", row.element_name, spec->extent)
+                    : row.element_name;
+                row.primitive = spec->is_real ? PropsetPrimitive::real : PropsetPrimitive::integer;
+                row.shape = spec->extent > 1 ? PropsetFieldShape::fixed_array : PropsetFieldShape::scalar;
+                row.extent = spec->extent;
                 staged.fields_.push_back(std::move(row));
                 continue;
             }
@@ -237,6 +277,12 @@ bool Runtime::capture_propset_fields(const PropsetFieldBindings& bindings,
             if (binding.native_storage == PropsetNativeStorage::item_visuals) {
                 require_with_context(selection.owner.type == ObjectType::item,
                     "Native item visual binding requires an Item owner");
+            } else if (binding.native_storage == PropsetNativeStorage::area_fields) {
+                require_with_context(selection.owner.type == ObjectType::area,
+                    "Native Area field binding requires an Area owner");
+            } else if (binding.native_storage == PropsetNativeStorage::module_fields) {
+                require_with_context(selection.owner.type == ObjectType::module,
+                    "Native Module field binding requires a Module owner");
             } else {
                 def = get_struct_def(binding.schema);
                 require_with_context(def && def->is_propset && binding.field < def->field_count
@@ -290,6 +336,40 @@ bool Runtime::capture_propset_fields(const PropsetFieldBindings& bindings,
                         staged.integers.push_back(visuals->model_parts[slot]);
                     } else {
                         staged.integers.push_back(visuals->part_colors[slot]);
+                    }
+                }
+                staged.fields.push_back(row);
+                continue;
+            }
+            if (binding.native_storage == PropsetNativeStorage::area_fields
+                || binding.native_storage == PropsetNativeStorage::module_fields) {
+                const auto kind = binding.native_storage == PropsetNativeStorage::area_fields
+                    ? ObjectNativeFieldKind::area
+                    : ObjectNativeFieldKind::module;
+                row.present = true;
+                row.total = binding.extent;
+                row.count = std::min(selection.count, row.total - selection.first);
+                const size_t value_size = row.primitive == PropsetPrimitive::real ? sizeof(float) : sizeof(int32_t);
+                bytes += row.count * value_size;
+                require_with_context(bytes <= propset_snapshot_bytes_limit, "Propset snapshot exceeds 1 MiB");
+                std::array<ObjectAreaModuleTarget, 4> targets{};
+                std::array<ObjectAreaModuleAssignment, 4> captured{};
+                require_with_context(row.count <= targets.size(), "Native Area/Module extent exceeds limit");
+                for (uint32_t i = 0; i < row.count; ++i) {
+                    targets[i] = {selection.owner, kind, static_cast<uint8_t>(binding.field), static_cast<uint8_t>(row.first + i)};
+                }
+                const bool ok = capture_object_area_module_fields(
+                    std::span{targets}.first(row.count), std::span{captured}.first(row.count), error);
+                require_with_context(ok, error);
+                if (row.primitive == PropsetPrimitive::real) {
+                    row.offset = static_cast<uint32_t>(staged.reals.size());
+                    for (uint32_t i = 0; i < row.count; ++i) {
+                        staged.reals.push_back(captured[i].expected.real);
+                    }
+                } else {
+                    row.offset = static_cast<uint32_t>(staged.integers.size());
+                    for (uint32_t i = 0; i < row.count; ++i) {
+                        staged.integers.push_back(captured[i].expected.integer);
                     }
                 }
                 staged.fields.push_back(row);

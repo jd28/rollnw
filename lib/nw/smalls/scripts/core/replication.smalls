@@ -46,6 +46,12 @@ const text_module_description = 4;
 const text_propset = 5;
 const text_object_tag = 6;
 const text_object_comment = 7;
+const text_propset_string = 8;
+const text_propset_resref = 9;
+const text_area_script = 10;
+const text_module_string = 11;
+const text_module_resref = 12;
+const text_module_script = 13;
 
 [[value_type]]
 type TextAssignment {

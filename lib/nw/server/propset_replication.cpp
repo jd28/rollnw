@@ -43,7 +43,9 @@ PropsetManifest describe_manifest(smalls::Runtime& rt, const smalls::PropsetFiel
             const auto object_type = field.native_storage == smalls::PropsetNativeStorage::item_visuals
                     || field.native_storage == smalls::PropsetNativeStorage::item_properties
                 ? ObjectType::item
-                : rt.get_struct_def(field.schema)->propset_object_type;
+                : field.native_storage == smalls::PropsetNativeStorage::area_fields   ? ObjectType::area
+                : field.native_storage == smalls::PropsetNativeStorage::module_fields ? ObjectType::module
+                                                                                      : rt.get_struct_def(field.schema)->propset_object_type;
             manifest.schemas.push_back({field.schema_name, object_type, {}});
         }
         PropsetSchemaField row{field.field_name, field.primitive, field.shape, field.extent,
