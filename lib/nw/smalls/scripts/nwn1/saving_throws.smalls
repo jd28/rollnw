@@ -9,6 +9,7 @@ from nwn1.propsets import { PlaceableState };
 import nwn1.classes as Classes;
 import nwn1.constants as Const;
 import nwn1.creature as NCre;
+import nwn1.master_feats as mfeat;
 import nwn1.modifier as Mod;
 
 const stack_sum = 0;
@@ -98,6 +99,20 @@ fn get_saving_throw(obj: object, save_type: Const.Save, save_vs: Const.SaveVersu
     return Math.max(0, result);
 }
 
+// School-aware saving throw: adds Arcane Defense (+2 vs matching spell school)
+// on top of get_saving_throw(). Kept separate from base saves.
+fn get_saving_throw_for_school(obj: object, save_type: Const.Save, save_vs: Const.SaveVersus,
+    school: Const.SpellSchool, versus: object, base: bool): int {
+    var result = get_saving_throw(obj, save_type, save_vs, versus, base);
+    if (base) {
+        return result;
+    }
+    if (obj is Creature && (school as int) >= 0) {
+        result += mfeat.resolve(obj, Const.mfeat_arcane_defense, school);
+    }
+    return Math.max(0, result);
+}
+
 // Slippery Mind: "Characters failing their Will save versus mind-affecting
 // spells get an automatic reroll." One reroll, and only for that save and that
 // category -- a natural 1 still fails outright, as it does on the first roll.
@@ -131,6 +146,31 @@ fn resolve_saving_throw(obj: object, save_type: Const.Save, dc: int,
 
     if (_has_slippery_mind_reroll(obj, save_type, save_vs)) {
         return _roll_saving_throw(obj, save_type, dc, save_vs, versus);
+    }
+
+    return false;
+}
+
+fn _roll_saving_throw_for_school(obj: object, save_type: Const.Save, dc: int,
+    save_vs: Const.SaveVersus, school: Const.SpellSchool, versus: object): bool {
+    var roll = NativeCombat.roll_uniform_int(1, 20);
+    if (roll == 1) { return false; }
+    if (roll == 20) { return true; }
+
+    var save = get_saving_throw_for_school(obj, save_type, save_vs, school, versus, false);
+    return roll + save >= dc;
+}
+
+fn resolve_saving_throw_for_school(obj: object, save_type: Const.Save, dc: int,
+    save_vs: Const.SaveVersus, school: Const.SpellSchool, versus: object): bool {
+    dc = Math.clamp(dc, 1, 255);
+
+    if (_roll_saving_throw_for_school(obj, save_type, dc, save_vs, school, versus)) {
+        return true;
+    }
+
+    if (_has_slippery_mind_reroll(obj, save_type, save_vs)) {
+        return _roll_saving_throw_for_school(obj, save_type, dc, save_vs, school, versus);
     }
 
     return false;

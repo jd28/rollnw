@@ -262,6 +262,7 @@ type BaseItemRules {
     epic_weapon_devastating_critical_feat: int;
     weapon_of_choice_feat:                 int;
     max_range:                             int;
+    pref_attack_dist:                      float;
     ammunition_type:                       int;
     arcane_spell_failure:                  int;
 };
@@ -341,8 +342,12 @@ type CloakModelEntry {
 [[value_type]]
 type ArmorEntry {
     [[index]]
-    id:   int;
-    cost: float;
+    id:                   int;
+    ac_bonus:             int;
+    dex_bonus:            int;
+    ac_check:             int;
+    arcane_spell_failure: int;
+    cost:                 float;
 };
 
 [[value_type]]

@@ -3,6 +3,7 @@ import core.bit as bit;
 import core.combat as Native;
 import core.effects as effects;
 import nwn1.constants as Const;
+import nwn1.creature_state as Cre;
 from nwn1.propsets import { CreatureStats };
 
 const alignment_flag_none = 0;
@@ -47,14 +48,63 @@ type AttackData {
     special_attack: int;   // 0 = none; else SpecialAttack value that triggered on this hit
 };
 
-// A creature is helpless while paralyzed, stunned, or asleep. Helplessness is
-// what makes a target flat-footed: it loses its dodge AC and is open to Sneak
-// Attack. Presence of the effect is the state, so this probes rather than
-// caching -- no propset field, nothing to keep in sync.
+// A creature is helpless while paralyzed, held, stunned, or asleep. Helplessness
+// makes a target flat-footed regardless of Uncanny Dodge. Presence of the effect
+// is the state, so this probes rather than caching.
 fn is_helpless(obj: object): bool {
     return Native.object_find_first_effect_of(obj, Const.effect_type_paralyze as int, -1, 0) >= 0
+        || Native.object_find_first_effect_of(obj, Const.effect_type_hold as int, -1, 0) >= 0
         || Native.object_find_first_effect_of(obj, Const.effect_type_stunned as int, -1, 0) >= 0
         || Native.object_find_first_effect_of(obj, Const.effect_type_sleep as int, -1, 0) >= 0;
+}
+
+fn is_blind(obj: object): bool {
+    return Native.object_find_first_effect_of(obj, Const.effect_type_blindness as int, -1, 0) >= 0;
+}
+
+fn is_silenced(obj: object): bool {
+    return Native.object_find_first_effect_of(obj, Const.effect_type_silence as int, -1, 0) >= 0;
+}
+
+fn is_prone(obj: object): bool {
+    return Native.object_find_first_effect_of(obj, Const.effect_type_knockdown as int, -1, 0) >= 0;
+}
+
+fn has_uncanny_dodge(cre: Creature): bool {
+    return Cre.has_feat(cre, Const.feat_uncanny_dodge_1)
+        || Cre.has_feat(cre, Const.feat_uncanny_dodge_2)
+        || Cre.has_feat(cre, Const.feat_uncanny_dodge_3)
+        || Cre.has_feat(cre, Const.feat_uncanny_dodge_4)
+        || Cre.has_feat(cre, Const.feat_uncanny_dodge_5)
+        || Cre.has_feat(cre, Const.feat_uncanny_dodge_6);
+}
+
+// Per-combat "has not acted yet" flat-footed state. Uncanny Dodge and Uncanny
+// Reflex negate this sense, but Uncanny Dodge does NOT negate helplessness.
+fn is_not_yet_acted_flat_footed(cre: Creature): bool {
+    if (!Native.combat_in_combat(cre) || Native.combat_has_acted(cre)) {
+        return false;
+    }
+    if (Cre.has_feat(cre, Const.feat_uncanny_reflex) || has_uncanny_dodge(cre)) {
+        return false;
+    }
+    return true;
+}
+
+// Unified flat-footed check (both helpless and not-yet-acted senses).
+// Monster Uncanny Reflex ("cannot be caught flat footed for any reason") negates both;
+// Uncanny Dodge negates only not-yet-acted, preserving helplessness penalties.
+fn is_flat_footed(obj: object): bool {
+    if (obj is Creature) {
+        if (Cre.has_feat(obj, Const.feat_uncanny_reflex)) {
+            return false;
+        }
+        if (is_helpless(obj)) {
+            return true;
+        }
+        return is_not_yet_acted_flat_footed(obj);
+    }
+    return is_helpless(obj);
 }
 
 fn alignment_flags_from_values(good_evil: int, lawful_chaotic: int): int {

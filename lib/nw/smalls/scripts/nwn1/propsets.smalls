@@ -202,6 +202,14 @@ type CreatureCombat {
     def_mode_epoch: int;
     def_target: object;
     def_target_effect_epoch: int;
+    def_flat_footed: int;
+    aoo_round_id: int;
+    aoo_used: int;
+    aoo_extra_reactions: int;
+    aoo_making: int;
+    aoo_target: int;
+    cleave_round_id: int;
+    cleave_used: int;
     special_attack_request: int;
     special_attack_ab: int;
     defense_window_attacker: object;

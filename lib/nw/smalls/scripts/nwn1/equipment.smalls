@@ -1,10 +1,45 @@
+import core.array as Array;
 import core.item as ItemBase;
 import core.object as O;
 from nwn1.propsets import { CreatureCombat };
 
 import nwn1.baseitems as BaseItems;
 import nwn1.constants as Const;
+import nwn1.rules as Rules;
 from nwn1.propsets import { ItemStats };
+
+var _armor_loaded = false;
+var _armor_entries: array!(Rules.ArmorEntry);
+
+fn _ensure_armor_loaded() {
+    if (_armor_loaded) {
+        return;
+    }
+    _armor_entries = load_config!(Rules.ArmorEntry)("nwn1.data.armor");
+    _armor_loaded = true;
+}
+
+// Resets the cached armor table so synthetic fixture tests can reload cleanly.
+fn reset_armor_cache() {
+    _armor_loaded = false;
+}
+
+// Arcane spell failure percentage for an armor.2da row (0..8 in base NWN1).
+// Returns 0 for out-of-range or gap rows.
+fn armor_arcane_spell_failure(armor_id: int): int {
+    if (armor_id < 0) {
+        return 0;
+    }
+    _ensure_armor_loaded();
+    if (armor_id >= Array.len(_armor_entries)) {
+        return 0;
+    }
+    var entry = Array.get(_armor_entries, armor_id);
+    if (entry.id != armor_id || entry.arcane_spell_failure <= 0) {
+        return 0;
+    }
+    return entry.arcane_spell_failure;
+}
 
 fn is_shield(base_item: int): bool {
     return base_item != Const.base_item_armor as int
@@ -55,14 +90,10 @@ fn sync_equipment_armor_class(creature: Creature): bool {
     return true;
 }
 
-// Total arcane spell failure percentage from equipped gear, as sourced from
-// baseitems.2da ArcaneSpellFailure (small shield 5, large shield 15, tower
-// shield 50 -- matching NWN).
-//
-// Armour-derived spell failure is NOT included: in NWN it comes from armor.2da
-// keyed by the armour's AC tier, and that column is not in the ArmorEntry data
-// spec. Adding it needs armor.2da, which this repo's test data does not carry,
-// so it could not be verified here.
+// Total arcane spell failure percentage from equipped gear:
+// - Shields & base items via baseitems.2da ArcaneSpellFailure (small 5, large 15, tower 50)
+// - Chest armor via armor.2da ARCANEFAILURE% keyed by ItemStats.armor_id (0..45 in NWN1)
+// Clamped to [0, 100].
 fn arcane_spell_failure(creature: Creature): int {
     if (creature == O.invalid) {
         return 0;
@@ -79,9 +110,14 @@ fn arcane_spell_failure(creature: Creature): int {
     var chest = ItemBase.get_equipped_item(creature, Const.equip_index_chest);
     if (chest != O.invalid) {
         var stats = get_propset!(ItemStats)(chest);
-        total += BaseItems.arcane_spell_failure(ItemBase.BaseItemType(stats.base_item));
+        if (stats.base_item == Const.base_item_armor as int && stats.armor_id >= 0) {
+            total += armor_arcane_spell_failure(stats.armor_id);
+        } else {
+            total += BaseItems.arcane_spell_failure(ItemBase.BaseItemType(stats.base_item));
+        }
     }
 
+    if (total < 0) { total = 0; }
     if (total > 100) { total = 100; }
     return total;
 }

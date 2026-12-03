@@ -568,6 +568,12 @@ fn sync_def_context(attacker: Creature, target: Creature, _is_ranged: bool, atta
         combat.def_progression_epoch = keys.progression_epoch;
     }
 
+    var cur_ff = C.is_flat_footed(target as object) ? 1 : 0;
+    if (cur_ff != combat.def_flat_footed || combat.aoo_target != 0) {
+        combat.def_flat_footed = cur_ff;
+        slot_clear(combat, bit.shl(1, slot_def_ac_t_any));
+    }
+
     return combat;
 }
 
@@ -643,16 +649,19 @@ fn _compute_ac_creature(target: Creature, attacker: object): int {
         - _ac_max(target, Const.effect_type_ac_decrease, Const.ac_deflection, attacker),
         ac_min, ac_max);
 
-    // Dodge AC: sum effects + modifier registry. A flat-footed (helpless)
-    // target keeps none of it -- dodge bonuses require the freedom to move.
-    // This covers the Haste bonus seeded above as well as Dodge, Tumble, and
-    // combat-mode dodge from the registry.
-    if (C.is_helpless(target)) {
+    // Dodge AC: sum effects + modifier registry. A flat-footed target (helpless
+    // or not yet acted this combat without Uncanny Dodge/Reflex) keeps none of
+    // it -- dodge bonuses require the freedom to move.
+    // Mobility (+4 dodge AC) applies when defending against an AoO.
+    if (C.is_flat_footed(target as object)) {
         dodge = 0;
     } else {
         dodge += _ac_sum(target, Const.effect_type_ac_increase, Const.ac_dodge, attacker)
                - _ac_sum(target, Const.effect_type_ac_decrease, Const.ac_dodge, attacker);
         dodge += _ac_mod(target, Const.ac_dodge, attacker);
+        if (combat.aoo_target != 0 && Cre.has_feat(target, Const.feat_mobility)) {
+            dodge += 4;
+        }
         dodge = Math.clamp(dodge, ac_min, ac_max);
     }
 
@@ -798,7 +807,7 @@ fn explain_armor_class(target: object, attacker: object): ArmorClassTrace {
     // A flat-footed (helpless) target keeps no dodge AC. Suppressed here as
     // well as in _compute_ac_creature() because the attack path takes its
     // authoritative armor class from this trace's total.
-    const flat_footed = C.is_helpless(creature);
+    const flat_footed = C.is_flat_footed(creature as object);
     if (flat_footed) {
         arr.push(terms, ArmorClassTraceTerm {
             tag = "flat_footed_dodge_suppressed",
@@ -832,6 +841,9 @@ fn explain_armor_class(target: object, attacker: object): ArmorClassTrace {
     var dodge_mod = 0;
     if (!flat_footed) {
         dodge_mod = _ac_mod(creature, Const.ac_dodge, attacker);
+        if (combat.aoo_target != 0 && Cre.has_feat(creature, Const.feat_mobility)) {
+            dodge_mod += 4;
+        }
     }
     if (dodge_mod != 0) {
         arr.push(terms, ArmorClassTraceTerm {
@@ -1139,6 +1151,8 @@ fn _dispatched_modifier_types(): array!(int) {
     arr.push(result, Const.mod_type_initiative as int);
     arr.push(result, Const.mod_type_save as int);
     arr.push(result, Const.mod_type_skill as int);
+    arr.push(result, Const.mod_type_spell_immunity as int);
+    arr.push(result, Const.mod_type_spell_resistance as int);
     arr.push(result, Const.mod_type_damage as int);
     arr.push(result, Const.mod_type_damage_special_attack as int);
     return result;

@@ -88,6 +88,23 @@ fn register_effect_types() {
     _register_effect_type(Const.effect_type_wounding, Const.object_mask_creature, effect_event_tick);
     _register_effect_type(Const.effect_type_poison, Const.object_mask_creature, effect_event_tick);
     _register_effect_type(Const.effect_type_disease, Const.object_mask_creature, effect_event_tick);
+
+    // Condition effects probed by combat/casting rules.
+    _register_effect_type(Const.effect_type_hold, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_confusion, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_daze, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_doom, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_fear, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_silence, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_deafness, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_blindness, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_slow, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_knockdown, Const.object_mask_creature, effect_event_none);
+
+    // Spell defense effects consumed by nwn1.ability impact resolution.
+    _register_effect_type(Const.effect_type_spell_resistance, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_spell_immunity, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_spell_level_immunity, Const.object_mask_creature, effect_event_none);
 }
 
 fn _on_haste_effect(cre: Creature, is_apply: bool) {
@@ -231,6 +248,104 @@ fn stunned(seconds: float = 0.0): eff.Effect {
 fn sleep(seconds: float = 0.0): eff.Effect {
     var result = eff.create();
     eff.set_type(result, Const.effect_type_sleep as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn hold(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_hold as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn confusion(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_confusion as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn daze(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_daze as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn doom(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_doom as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn fear(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_fear as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn silence(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_silence as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn deafness(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_deafness as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn blindness(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_blindness as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn slow(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_slow as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn knockdown(seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_knockdown as int);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+fn spell_resistance(value: int, seconds: float = 0.0): eff.Effect {
+    if (value <= 0) { return eff.invalid(); }
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_spell_resistance as int);
+    eff.set_int(result, 0, value);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+// Grants immunity to a specific spell id (-1 = all spells).
+fn spell_immunity(spell_id: int, seconds: float = 0.0): eff.Effect {
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_spell_immunity as int);
+    eff.set_subtype(result, spell_id);
+    eff.set_duration(result, seconds);
+    return result;
+}
+
+// Grants immunity to all spells up to `max_spell_level` inclusive (e.g. Globe of Invulnerability).
+fn spell_level_immunity(max_spell_level: int, seconds: float = 0.0): eff.Effect {
+    if (max_spell_level < 0) { return eff.invalid(); }
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_spell_level_immunity as int);
+    eff.set_int(result, 0, max_spell_level);
     eff.set_duration(result, seconds);
     return result;
 }

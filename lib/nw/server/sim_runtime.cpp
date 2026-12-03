@@ -7,6 +7,7 @@
 #include "../objects/Creature.hpp"
 #include "../objects/ObjectComponentSystem.hpp"
 #include "../objects/ObjectManager.hpp"
+#include "../profiles/nwn1/scriptbridge.hpp"
 #include "../smalls/PropsetPool.hpp"
 #include "../smalls/runtime.hpp"
 
@@ -540,6 +541,13 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     auto& objects = nw::kernel::objects();
     auto& components = objects.components();
     std::vector<ObjectID> dirty_spatial_areas;
+    struct MovedActorSpan {
+        ObjectHandle area{};
+        ObjectHandle actor{};
+        glm::vec3 from{0.0f};
+        glm::vec3 to{0.0f};
+    };
+    std::vector<MovedActorSpan> moved_actors;
 
     for (size_t slot = 0; slot < area_slots; ++slot) {
         auto& area = runtime.world.areas[slot];
@@ -570,6 +578,12 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         const auto s3_start = now_if();
         std::vector<gameplay::ActionMovementStatus> move_status(actor_count, gameplay::ActionMovementStatus::arrived);
         if (nav.initialized) {
+            std::vector<glm::vec3> prev_positions;
+            prev_positions.reserve(actor_count);
+            for (size_t i = 0; i < actor_count; ++i) {
+                prev_positions.push_back(area.poses[i].position);
+            }
+
             AreaNavigationStepStats nav_stats{};
             step_area_navigation(area, nav, action_movements, per_area_direct[slot],
                 per_area_doors[slot], dt, move_status, nav_stats);
@@ -584,6 +598,20 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             out_stats.nav.door_crossings += nav_stats.door_crossings;
             out_stats.nav.rebuilt_tile_count += nav_stats.rebuilt_tile_count;
             out_stats.nav.invalidated_routes += nav_stats.invalidated_routes;
+
+            if (nav_stats.moved_actors > 0) {
+                for (size_t i = 0; i < actor_count; ++i) {
+                    const glm::vec3 delta = area.poses[i].position - prev_positions[i];
+                    if (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z > 1e-8f) {
+                        moved_actors.push_back(MovedActorSpan{
+                            .area = area.area_handle,
+                            .actor = area.actor_handles[i],
+                            .from = prev_positions[i],
+                            .to = area.poses[i].position,
+                        });
+                    }
+                }
+            }
 
             for (uint32_t d = 0; d < nav.doors.size(); ++d) {
                 if (nav.doors[d].transitioned_this_tick) {
@@ -623,6 +651,24 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     }
     if (out_timings) {
         out_timings->s4_spatial_reindex_ns = elapsed_ns(s4_start, SteadyClock::now());
+    }
+
+    // S4a: Movement AoO provocation for actors that moved this tick.
+    // Fast-path skipped completely when no actors moved.
+    if (!moved_actors.empty()) {
+        for (const auto& moved : moved_actors) {
+            Vector<smalls::Value> aoo_args;
+            aoo_args.reserve(8);
+            aoo_args.push_back(nwn1::bridge::make_object_arg(moved.area));
+            aoo_args.push_back(nwn1::bridge::make_object_arg(moved.actor));
+            aoo_args.push_back(smalls::Value::make_float(moved.from.x));
+            aoo_args.push_back(smalls::Value::make_float(moved.from.y));
+            aoo_args.push_back(smalls::Value::make_float(moved.from.z));
+            aoo_args.push_back(smalls::Value::make_float(moved.to.x));
+            aoo_args.push_back(smalls::Value::make_float(moved.to.y));
+            aoo_args.push_back(smalls::Value::make_float(moved.to.z));
+            nwn1::bridge::call_nwn1_module_int("nwn1.combat", "provoke_aoo_movement", aoo_args);
+        }
     }
 
     // S4b: Evaluate area trigger polygons against updated sorted-X spatial buckets.

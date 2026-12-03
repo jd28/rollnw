@@ -800,6 +800,16 @@ fn skill_modifier_move_silently(obj: Creature, _vs: object, subtype: int): int {
     return 0;
 }
 
+// == Spell Resistance Modifiers =============================================
+// Monk Diamond Soul: at Monk level 13+, grants Spell Resistance = 10 + monk level.
+fn sr_modifier_monk_diamond_soul(obj: Creature, _vs: object, _subtype: int): int {
+    const monk_lvl = Cre.get_level_by_class(obj, Const.class_type_monk);
+    if (monk_lvl >= 13) {
+        return 10 + monk_lvl;
+    }
+    return 0;
+}
+
 fn init_modifiers() {
     // == Slot system: slot_depends_on ========================================
     // Initialize from SLOT_DEPENDENCIES table (single source of truth)
@@ -924,6 +934,9 @@ fn init_modifiers() {
     modifier.register_modifier(Const.mod_type_skill, "lore_bonuses", skill_modifier_lore, Const.skill_lore as int);
     modifier.register_modifier(Const.mod_type_skill, "move_silently_bonuses", skill_modifier_move_silently, Const.skill_move_silently as int);
 
+    // == Spell Resistance ====================================================
+    modifier.register_modifier(Const.mod_type_spell_resistance, "monk_diamond_soul", sr_modifier_monk_diamond_soul, -1);
+
 }
 
 fn init_master_feats() {
@@ -1043,6 +1056,17 @@ fn init_master_feats() {
     mfeat.add(Const.mfeat_spell_focus_epic, Const.spell_school_illusion, Const.feat_epic_spell_focus_illusion);
     mfeat.add(Const.mfeat_spell_focus_epic, Const.spell_school_necromancy, Const.feat_epic_spell_focus_necromancy);
     mfeat.add(Const.mfeat_spell_focus_epic, Const.spell_school_transmutation, Const.feat_epic_spell_focus_transmutation);
+
+    // Arcane Defense by spell school (+2 to saving throws vs chosen school).
+    mfeat.set_bonus(Const.mfeat_arcane_defense, 2);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_abjuration, Const.feat_arcane_defense_abjuration);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_conjuration, Const.feat_arcane_defense_conjuration);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_divination, Const.feat_arcane_defense_divination);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_enchantment, Const.feat_arcane_defense_enchantment);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_evocation, Const.feat_arcane_defense_evocation);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_illusion, Const.feat_arcane_defense_illusion);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_necromancy, Const.feat_arcane_defense_necromancy);
+    mfeat.add(Const.mfeat_arcane_defense, Const.spell_school_transmutation, Const.feat_arcane_defense_transmutation);
 
     // Base-tier Resist Energy by damage type, consumed by
     // resistance_modifier_energy(). The epic tier is deliberately not here:

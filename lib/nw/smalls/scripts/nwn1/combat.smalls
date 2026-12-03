@@ -22,6 +22,7 @@ import nwn1.modifier as modifier;
 import nwn1.on_hit as on_hit;
 import nwn1.player as PlayerRules;
 import nwn1.saving_throws as saving_throws;
+import nwn1.spatial_combat as SpatialCombat;
 import nwn1.init as nwn1init;
 import nwn1.creature_size as CreatureSize;
 import nwn1.effects as effects_nwn1;
@@ -704,12 +705,7 @@ fn has_attack_weapon(obj: Creature, attack_type: Const.AttackType): bool {
 }
 
 fn is_flanked(target: Creature, attacker: Creature, distance_sq: float): bool {
-    var target_combat = get_propset!(CreatureCombat)(target);
-
-    if (target_combat.off_target == attacker) { return false; }
-    if (distance_sq > 10.0 * 10.0) { return false; }
-    if (Cre.has_feat(target, Const.feat_prestige_defensive_awareness_2)) { return false; }
-    return true;
+    return SpatialCombat.is_flanked_spatial(target, attacker, distance_sq);
 }
 
 fn resolve_effective_attack_type(obj: Creature, attack_type: Const.AttackType): Const.AttackType {
@@ -1714,23 +1710,28 @@ fn resolve_target_distance_sq(attacker: Creature, target: object): float {
 
 fn resolve_target_state(attacker: Creature, target: object, distance_sq: float): int {
     const target_state_none = 0;
+    const target_state_blind = 1;
+    const target_state_prone = 16;
     const target_state_flanked = 64;
     const target_state_flatfooted = 128;
 
+    var state = target_state_none;
     if (target is Creature) {
-        // Flat-footed was checked in two places (Deflect Arrows, Sneak Attack)
-        // but never set by anything, so both checks were dead. A helpless
-        // target -- paralyzed, stunned, or asleep -- is flat-footed.
-        if (C.is_helpless(target)) {
-            return bit.or(target_state_flatfooted,
-                is_flanked(target, attacker, distance_sq) ? target_state_flanked : target_state_none);
+        if (C.is_flat_footed(target)) {
+            state = bit.or(state, target_state_flatfooted);
         }
         if (is_flanked(target, attacker, distance_sq)) {
-            return target_state_flanked;
+            state = bit.or(state, target_state_flanked);
+        }
+        if (C.is_blind(target)) {
+            state = bit.or(state, target_state_blind);
+        }
+        if (C.is_prone(target)) {
+            state = bit.or(state, target_state_prone);
         }
     }
 
-    return target_state_none;
+    return state;
 }
 
 fn sync_target_context(combat: CreatureCombat, attacker: Creature, target: object): CreatureCombat {
@@ -2373,6 +2374,16 @@ fn explain_attack(attacker: Creature, target: object): AttackExplain {
                     subtype = target_state_prone,
                 });
             }
+            if (target is Creature && !Cre.has_feat(attacker, Const.feat_point_blank_shot)
+                && SpatialCombat.is_firing_into_melee(attacker, target as Creature)) {
+                attack_bonus -= 4;
+                arr.push(terms, AttackExplainTerm {
+                    tag = "firing_into_melee",
+                    value = -4,
+                    group = explain_group_target_state,
+                    subtype = 0,
+                });
+            }
         } else {
             if (bit.and(combat.target_state, target_state_prone) != 0) {
                 attack_bonus += 4;
@@ -2383,6 +2394,15 @@ fn explain_attack(attacker: Creature, target: object): AttackExplain {
                     subtype = target_state_prone,
                 });
             }
+        }
+        if (combat.aoo_making != 0 && Cre.has_feat(attacker, Const.feat_opportunist)) {
+            attack_bonus += 4;
+            arr.push(terms, AttackExplainTerm {
+                tag = "opportunist_aoo",
+                value = 4,
+                group = explain_group_target_state,
+                subtype = 0,
+            });
         }
     }
 
@@ -2588,8 +2608,15 @@ fn resolve_attack(attacker: Creature, target: object): AttackData {
         if (is_ranged) {
             if (bit.and(combat.target_state, target_state_moving) != 0) { attack_bonus -= 2; }
             if (bit.and(combat.target_state, target_state_prone)  != 0) { attack_bonus -= 4; }
+            if (target is Creature && !Cre.has_feat(attacker, Const.feat_point_blank_shot)
+                && SpatialCombat.is_firing_into_melee(attacker, target as Creature)) {
+                attack_bonus -= 4;
+            }
         } else {
             if (bit.and(combat.target_state, target_state_prone)  != 0) { attack_bonus += 4; }
+        }
+        if (combat.aoo_making != 0 && Cre.has_feat(attacker, Const.feat_opportunist)) {
+            attack_bonus += 4;
         }
     }
 
@@ -2827,6 +2854,11 @@ fn resolve_attack(attacker: Creature, target: object): AttackData {
                     arr.push(effects_to_apply, on_hit_effect);
                 }
             }
+            for (var remove_effect in on_hit_result.effects_to_remove) {
+                if (effects.is_valid(remove_effect)) {
+                    arr.push(effects_to_remove, remove_effect);
+                }
+            }
             if (on_hit_result.negate_hit) {
                 attack_result = attack_result_miss_by_roll;
                 critical_multiplier = 0;
@@ -2992,4 +3024,103 @@ fn resolve_attack(attacker: Creature, target: object): AttackData {
 fn resolve_attack_outcome(attacker: Creature, target: object): int {
     var data = resolve_attack(attacker, target);
     return data.attack_result;
+}
+
+// Resolves a single Attack of Opportunity:
+// - Marks attacker.aoo_making = 1 (Opportunist +4 AB)
+// - Marks target.aoo_target = 1 (Mobility +4 dodge AC when not flat-footed)
+// - Preserves attacker's normal round attack_current counter (AoO is a reaction, not a main-round swing).
+fn resolve_aoo_attack(attacker: Creature, target: object): AttackData {
+    var atk_combat = get_propset!(CreatureCombat)(attacker);
+    var saved_attack_current = atk_combat.attack_current;
+    atk_combat.attack_current = 0;
+    atk_combat.aoo_making = 1;
+
+    if (target is Creature) {
+        var tgt_combat = get_propset!(CreatureCombat)(target);
+        tgt_combat.aoo_target = 1;
+        modifier.slot_clear(tgt_combat, bit.shl(1, slot_def_ac_t_any));
+    }
+
+    var data = resolve_attack(attacker, target);
+
+    atk_combat.aoo_making = 0;
+    atk_combat.attack_current = saved_attack_current;
+    if (target is Creature) {
+        var tgt_combat = get_propset!(CreatureCombat)(target);
+        tgt_combat.aoo_target = 0;
+        modifier.slot_clear(tgt_combat, bit.shl(1, slot_def_ac_t_any));
+    }
+    return data;
+}
+
+fn _execute_aoo_batch(reactors: array!(Creature), subject: Creature, round_id: int): int {
+    var executed = 0;
+    for (var reactor in reactors) {
+        if (!SpatialCombat.is_creature_alive(subject)) {
+            break;
+        }
+        if (!SpatialCombat.consume_aoo_reaction(reactor, round_id)) {
+            continue;
+        }
+        var data = resolve_aoo_attack(reactor, subject as object);
+        if (data.damage_total > 0) {
+            commit_attack_damage(subject as object, data.damage_total);
+        }
+        for (var e in data.effects_to_apply) {
+            if (effects.is_valid(e)) {
+                Obj.apply_effect(subject as object, e);
+            }
+        }
+        for (var rem in data.effects_to_remove) {
+            if (effects.is_valid(rem)) {
+                Obj.remove_effect(subject as object, rem);
+            }
+        }
+        executed += 1;
+    }
+    return executed;
+}
+
+// Movement AoO provocation: called when `mover` transitions from `from` to `to`.
+// Returns the number of AoOs executed.
+fn provoke_aoo_movement(area: Area, mover: Creature,
+    from_x: float, from_y: float, from_z: float,
+    to_x: float, to_y: float, to_z: float): int {
+    nwn1init.init();
+    var reactors = SpatialCombat.collect_movement_aoo_reactors(area, mover,
+        from_x, from_y, from_z, to_x, to_y, to_z);
+    if (arr.len(reactors) == 0) {
+        return 0;
+    }
+    return _execute_aoo_batch(reactors, mover, SpatialCombat.current_round());
+}
+
+// Non-defensive casting AoO provocation. Skipped if caster holds Improved Combat Casting (696).
+fn provoke_aoo_casting(area: Area, caster: Creature): int {
+    nwn1init.init();
+    if (Cre.has_feat(caster, Const.feat_epic_improved_combat_casting)) {
+        return 0;
+    }
+    var reactors = SpatialCombat.collect_stationary_aoo_reactors(area, caster);
+    if (arr.len(reactors) == 0) {
+        return 0;
+    }
+    return _execute_aoo_batch(reactors, caster, SpatialCombat.current_round());
+}
+
+// Ranged attack while threatened AoO provocation.
+fn provoke_aoo_ranged(area: Area, shooter: Creature): int {
+    nwn1init.init();
+    var reactors = SpatialCombat.collect_stationary_aoo_reactors(area, shooter);
+    if (arr.len(reactors) == 0) {
+        return 0;
+    }
+    return _execute_aoo_batch(reactors, shooter, SpatialCombat.current_round());
+}
+
+// Optional combat-scheduler policy hook: selects a Cleave / Great Cleave
+// follow-up target within melee weapon reach after a killing blow.
+fn resolve_cleave_target(attacker: Creature, slain_target: object): object {
+    return SpatialCombat.select_cleave_target(attacker, slain_target, SpatialCombat.current_round());
 }

@@ -292,6 +292,16 @@ fn max_range(base_item: BaseItemType): int {
     return Array.get(_rules, index).max_range;
 }
 
+// Preferred melee/ranged attack distance in metres (baseitems.2da PrefAttackDist),
+// or 0.0 when unset or invalid. Melee threat reach uses this with an explicit fallback.
+fn pref_attack_dist(base_item: BaseItemType): float {
+    var index = base_item as int;
+    if (!_is_valid_index(index)) {
+        return 0.0;
+    }
+    return Array.get(_rules, index).pref_attack_dist;
+}
+
 // Ammunition type a ranged weapon consumes (baseitems.2da AmmunitionType),
 // or -1 for weapons that need none -- slings, darts, thrown weapons.
 fn ammunition_type(base_item: BaseItemType): int {

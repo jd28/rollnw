@@ -408,6 +408,35 @@ const feat_crippling_strike = Feat(222);
 const feat_skill_mastery = Feat(225);
 const feat_slippery_mind = Feat(259);
 
+// Spatial combat, AoO, casting-in-combat, spell penetration, and acted-yet feats.
+// Verified against feat.2da and dialog.tlk.
+const feat_cleave = Feat(6);
+const feat_great_cleave = Feat(391);
+const feat_mobility = Feat(26);
+const feat_point_blank_shot = Feat(27);
+const feat_spell_penetration = Feat(36);
+const feat_greater_spell_penetration = Feat(401);
+const feat_epic_spell_penetration = Feat(618);
+const feat_epic_improved_combat_casting = Feat(696);
+const feat_opportunist = Feat(224);
+const feat_uncanny_dodge_1 = Feat(195);
+const feat_uncanny_dodge_2 = Feat(251);
+const feat_uncanny_dodge_3 = Feat(252);
+const feat_uncanny_dodge_4 = Feat(253);
+const feat_uncanny_dodge_5 = Feat(254);
+const feat_uncanny_dodge_6 = Feat(255);
+const feat_uncanny_reflex = Feat(226);
+
+// Arcane Defense feats (masterfeat 7 = mfeat_arcane_defense), +2 save vs school.
+const feat_arcane_defense_abjuration = Feat(415);
+const feat_arcane_defense_conjuration = Feat(416);
+const feat_arcane_defense_divination = Feat(417);
+const feat_arcane_defense_enchantment = Feat(418);
+const feat_arcane_defense_evocation = Feat(419);
+const feat_arcane_defense_illusion = Feat(420);
+const feat_arcane_defense_necromancy = Feat(421);
+const feat_arcane_defense_transmutation = Feat(422);
+
 // Initiative feats. Improved Initiative's SUCCESSOR in feat.2da is Superior
 // Initiative, so the two do not stack -- the later one replaces it. Blooded is
 // its own chain (SUCCESSOR is unset) and stacks with whichever of the pair
@@ -597,6 +626,26 @@ const effect_type_sleep = EffectType(903);
 const effect_type_wounding = EffectType(904);
 const effect_type_poison = EffectType(905);
 const effect_type_disease = EffectType(906);
+const effect_type_hold = EffectType(907);
+const effect_type_confusion = EffectType(908);
+const effect_type_daze = EffectType(909);
+const effect_type_doom = EffectType(910);
+const effect_type_fear = EffectType(911);
+const effect_type_silence = EffectType(912);
+const effect_type_deafness = EffectType(913);
+const effect_type_blindness = EffectType(914);
+const effect_type_slow = EffectType(915);
+const effect_type_knockdown = EffectType(916);
+const effect_type_spell_resistance = EffectType(917);
+const effect_type_spell_immunity = EffectType(918);
+const effect_type_spell_level_immunity = EffectType(919);
+
+// EffectCategory enum values (mirrors nw::EffectCategory in rules/effects.hpp).
+const effect_category_magical = 0;
+const effect_category_extraordinary = 1;
+const effect_category_supernatural = 2;
+const effect_category_item = 3;
+const effect_category_innate = 4;
 
 // Effect aggregation policies (used with C.aggregate_effect_int)
 const effect_agg_sum = 0;
