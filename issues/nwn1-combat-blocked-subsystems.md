@@ -1,6 +1,40 @@
 # NWN1 combat: subsystems blocking the remaining rules
 
-Status (2026-11-21): open. Split out of
+Status (2026-12-03): **mostly resolved** on branch `nwn1-combat-subsystems`; remaining explicit open limits are listed at the top and under each section below. Split out of [the combat rules completion plan](closed/nwn1-combat-rules-completion.md) when that closed.
+
+## Summary of resolution (2026-12-03)
+
+Unblocked by `AreaSpatialIndex`, repeating `EventType::tick_effect`, deterministic `DiceRng`, and `nwn1.ability`:
+
+- **Item 1 (On-hit weapon properties) — DONE except `LevelDrain`**: All 24 remaining label-keyed handlers are implemented in `lib/nw/smalls/scripts/nwn1/on_hit.smalls` (`Hold`, `Confusion`, `Daze`, `Doom`, `Fear`, `Silence`, `Deafness`, `Blindness`, `Slow`, `Knock`, recurring per-round DoTs `Wounding`/`ItemPoison`/`Disease`, `AbilityDrain`, `SlayRG`, `SlayAG`, `SlayAlignment`, and `LesserDispel`/`DispelMagic`/`GreaterDispel`/`MordsDisjunction` stripping magical effects while preserving supernatural effects). `on_hit.unimplemented_labels()` now reports only `LevelDrain`. Verified by `Nwn1CombatSubsystems.OnHitAllConditionsRecurringDoTsSlayAndDispel` and `SmallsEngineIntegration.Nwn1OnHitPropertiesResolveByLabelFromTable`.
+- **Item 2 (Spatial combat, reach, AoO, flanking, firing-into-melee, Cleave) — DONE**:
+  - Data-driven melee reach (`baseitems.2da` `PrefAttackDist` + explicit `2.0m` fallback when unset/unarmed; ranged weapons do not threaten melee AoOs) in `lib/nw/smalls/scripts/nwn1/spatial_combat.smalls`.
+  - Real spatial `is_flanked()` via `AreaSpatialIndex` (`core.area.creatures_within`) replacing the `CreatureCombat.off_target` proxy.
+  - Firing-into-melee `-4` attack penalty when target is engaged in melee with an ally, negated by `Point Blank Shot` (feat 27, NWN1's Precise Shot equivalent).
+  - Attacks of Opportunity: per-round reaction budget (`1 + CreatureCombat.aoo_extra_reactions`), Mobility (+4 dodge AC vs AoO when not flat-footed), Opportunist (+4 AB on AoO), trained-only Tumble DC 15 to avoid movement AoO, Improved Combat Casting (feat 696) to avoid casting AoO, movement AoO provocation wired into `SimRuntime` S4a, casting AoO into `actions.cpp`, and ranged-in-melee AoO into `nwn1.combat.provoke_aoo_ranged`.
+  - Cleave (feat 6, 1/round) and Great Cleave (feat 391, unbounded per-round, bounded at 16/tick in `combat_scheduler.cpp`) via optional policy hook `resolve_cleave_target`.
+  - Verified by `Nwn1CombatSubsystems.SpatialFlankingAndFiringIntoMelee`, `Nwn1CombatSubsystems.ThreatRangeAndAttacksOfOpportunity`, `Nwn1CombatSubsystems.CleaveAndGreatCleaveFollowUpAttacks`, and `SimCombat.MovementLeavingThreatZoneProvokesAoOInLiveSim`.
+- **Item 3 (Casting-in-combat, school-aware saves, armor ASF) — DONE**:
+  - Cast-time snapshot (`snapshot_ability_use`) separated from impact-time AoE/SR/immunity resolution (`execute_ability_impact`) in `lib/nw/gameplay/actions.{hpp,cpp}` and `lib/nw/smalls/scripts/nwn1/ability.smalls`.
+  - Mid-cast damage Concentration checks (`DC = 10 + dmg + spell_level`), defensive casting (`action_ability_flag_defensive`, `-4` within `4.0m` of an enemy cancelled by Combat Casting feat 7), Silence check (bypassed by Silent Spell), and arcane spell failure (bypassed by Still Spell).
+  - School-aware saving throws (`get_saving_throw_for_school`, `resolve_saving_throw_for_school`) wiring `mfeat_arcane_defense` (+2 vs school) and `mod_type_save` dispatch.
+  - `armor.2da` (`ACBONUS`, `DEXBONUS`, `ACCHECK`, `ARCANEFAILURE%`) added to `data_specs/armor.json`, `ArmorEntry`, and `equipment.arcane_spell_failure()`.
+  - Verified by `Nwn1CombatSubsystems.AbilityPipelineSnapshotImpactSrImmunityAndCastingInCombat`, `Nwn1CombatSubsystems.SchoolAwareSavingThrowsAndArmorArcaneSpellFailure`, and `Nwn1CombatSubsystems.SyntheticArmor2daArcaneSpellFailureAndStillSpellBypass`.
+- **Item 4 (Acted-yet flat-footed & Uncanny Dodge/Reflex) — DONE**:
+  - Per-combat `has_acted` state tracked on `combat_scheduler` (`query_combatants_acted`, `mark_combatants_acted`, `in_combat`, `has_acted_in_combat`, `mark_acted_in_combat`, hashed in `compute_sim_world_hash`).
+  - `combat_primitives.is_flat_footed()` now covers both helplessness and not-yet-acted in combat; `Uncanny Dodge 1-6` (195, 251-255) negates only not-yet-acted flat-footedness (not helplessness); `Uncanny Reflex` (226) negates all flat-footedness.
+  - Verified by `Nwn1CombatSubsystems.ActedYetFlatFootedAndUncannyDodge`.
+
+### Explicit remaining open limits
+- **`LevelDrain` on-hit property**: requires negative-level engine/rule machinery (effective level penalty, spell slot loss, death at 0 HD); deliberately left in `on_hit.unimplemented_labels()`.
+- **Called Shot (feat 5)** and **Defensive Roll (feat 223)**: Called Shot is unbuilt (movement-rate & arm/leg penalties); Defensive Roll needs a once-per-day rest reset substrate.
+- **Turn-based combat scheduler mode**: pacing is policy-driven (`resolve_attack_cooldown_ticks`), but a turn-based turn-grant mode has no consumer yet.
+- **`baseitems.2da` `MaxRange` unit**: undocumented non-metre scale; ranged distance gating remains separate from melee `PrefAttackDist`.
+- **`itempropdef.2da` in synthetic test fixtures**: `ip_definition_*` natives remain unexercised against synthetic fixtures.
+
+---
+
+Status (2026-11-21 — historical record below): Split out of
 [the combat rules completion plan](closed/nwn1-combat-rules-completion.md) when
 that closed, as the items blocked on a missing subsystem or missing game data
 rather than on rules work. Each blocker is shared rather than per-feat. Ordered

@@ -346,6 +346,7 @@ add_executable(rollnw_test
     smalls_const_eval.cpp
     smalls_corpus.cpp
     nwn1_ability_pipeline.cpp
+    nwn1_combat_subsystems.cpp
     smalls_engine_integration.cpp
     smalls_lsp_bootstrap.cpp
     smalls_modules.cpp

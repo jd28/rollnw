@@ -3376,7 +3376,9 @@ TEST_F(SmallsEngineIntegration, Nwn1CombatUsesPropsetCombatRoundState)
                 if (combat.target_distance_sq != 25.0) {
                     return 0;
                 }
-                if (combat.target_state != 64) {
+                // Without a flanking ally in an area, real spatial flanking is false
+                // and stale target_state=1 is cleared back to 0.
+                if (combat.target_state != 0) {
                     return 0;
                 }
 
