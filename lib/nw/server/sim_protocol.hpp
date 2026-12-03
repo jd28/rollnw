@@ -39,9 +39,9 @@ enum class SimCommandKind : uint8_t {
     equip_item = 6,     // target = item, param0 = equip slot
     unequip_item = 7,   // target = item, param0 = equip slot, param1 = packed inventory cell (-1 auto)
     move_inventory = 8, // target = item, param1 = packed inventory cell
-    attack_target = 9,  // target = creature/door/placeable
+    attack_target = 9,  // target = creature/door/placeable (reach resolved strictly server-side)
     stop_attack = 10,
-    use_ability = 11,   // param0 = domain, param1 = ability_id, param2 = source_class, point = AoE origin, flags bit 0/1, target = target
+    use_ability = 11,   // param0 = domain, param1 = ability_id, param2 = source_class, point = AoE origin, flags bit 0/1, target = target (range/AoE/cast_ticks resolved strictly server-side)
     interact_door = 12, // param0 = door_index, param1 = target_state (-1 = toggle), param2 = side (0/1)
     interact_placeable = 13,
 };
@@ -109,6 +109,8 @@ enum class SimEventKind : uint8_t {
     vitals_changed = 7,
     propset_dirty = 8,
     resync_required = 9,
+    actor_entered = 10,
+    actor_left = 11,
 };
 
 struct SimEventRow {

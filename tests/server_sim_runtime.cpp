@@ -1,21 +1,32 @@
+#include "test_kernel_restore.hpp"
+
 #include <gtest/gtest.h>
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaSpatialIndex.hpp>
 #include <nw/objects/Creature.hpp>
+#include <nw/objects/Item.hpp>
+#include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/rules/combat_scheduler.hpp>
 #include <nw/server/sim_protocol.hpp>
 #include <nw/server/sim_runtime.hpp>
 #include <nw/smalls/PropsetPool.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -582,6 +593,964 @@ TEST(SimAdmission, CoalescesMoveAxisToLatestWithoutBacklog)
     EXPECT_TRUE(rt.sessions[0].has_coalesced_move_axis);
     EXPECT_FLOAT_EQ(rt.sessions[0].coalesced_move_axis.point.y, 1.0f);
     EXPECT_EQ(rt.sessions[0].coalesced_move_axis.sequence, 10u);
+}
+
+TEST(SimBootstrap, PopulatesModuleAreasNavActorsAndBindsReleasesSessions)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(mod, nullptr);
+
+    // Also append a synthetic area with zero tiles to verify explicit graceful no-nav handling.
+    auto* empty_area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(empty_area, nullptr);
+    empty_area->width = 0;
+    empty_area->height = 0;
+    ASSERT_TRUE(mod->instantiate());
+    ASSERT_TRUE(mod->areas.is<nw::Vector<nw::Area*>>());
+    mod->areas.as<nw::Vector<nw::Area*>>().push_back(empty_area);
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 901, 4));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x3333ULL, 0));
+
+    std::string diagnostic;
+    SimModuleBootstrapStats stats{};
+    ASSERT_TRUE(populate_sim_runtime_from_module(rt, *mod, diagnostic, &stats)) << diagnostic;
+    EXPECT_GE(stats.areas_registered, 2u);
+    EXPECT_GE(stats.areas_with_nav, 1u);
+    EXPECT_LT(stats.areas_with_nav, stats.areas_registered);
+    EXPECT_NE(rt.entry_area.slot, sim_invalid_slot);
+
+    // Verify the zero-tile area registered cleanly without navmesh initialization.
+    uint32_t empty_area_slot = sim_invalid_slot;
+    for (uint32_t slot = 0; slot < rt.world.areas.size(); ++slot) {
+        if (rt.world.areas[slot].occupied && rt.world.areas[slot].area_handle == empty_area->handle()) {
+            empty_area_slot = slot;
+            break;
+        }
+    }
+    ASSERT_NE(empty_area_slot, sim_invalid_slot);
+    EXPECT_FALSE(rt.area_nav[empty_area_slot].initialized);
+
+    auto* entry_sim_area = find_sim_area(rt.world, rt.entry_area);
+    ASSERT_NE(entry_sim_area, nullptr);
+    const size_t authored_count = entry_sim_area->actor_handles.size();
+
+    // Join binds session 0 to a freshly spawned player-controllable actor in entry_area.
+    nw::ObjectHandle bound_actor{};
+    AreaInstanceId bound_area{};
+    ASSERT_TRUE(bind_sim_session_on_join(rt, 0, bound_actor, bound_area, diagnostic)) << diagnostic;
+    EXPECT_NE(bound_actor.id, nw::object_invalid);
+    EXPECT_EQ(bound_area, rt.entry_area);
+    EXPECT_TRUE(rt.sessions[0].owns_spawned_actor);
+    EXPECT_TRUE(rt.sessions[0].needs_pose_baseline);
+    EXPECT_EQ(entry_sim_area->actor_handles.size(), authored_count + 1u);
+
+    // Admitting a gameplay command from the joined session succeeds (no longer unbound-rejected).
+    SimCommand move_cmd{
+        .sequence = 1,
+        .actor = bound_actor,
+        .point = {0.0f, 1.0f, 0.0f},
+        .kind = SimCommandKind::move_axis,
+    };
+    Status cmd_status{};
+    SimCommandAdmissionStats admit_stats{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&move_cmd, 1}, {&cmd_status, 1}, &admit_stats));
+    EXPECT_EQ(cmd_status, Status::ok);
+    EXPECT_EQ(admit_stats.admitted, 1u);
+
+    ++rt.world.clock.current_tick;
+    SimTickStats tick_stats{};
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+
+    // Disconnect cleanly despawns & destroys the session-owned actor while preserving authored actors.
+    release_sim_session_on_disconnect(rt, 0);
+    EXPECT_FALSE(rt.sessions[0].owns_spawned_actor);
+    EXPECT_EQ(rt.world.session_controls[0].actor.id, nw::object_invalid);
+    EXPECT_EQ(entry_sim_area->actor_handles.size(), authored_count);
+    EXPECT_FALSE(nw::kernel::objects().valid(bound_actor));
+}
+
+TEST(SimReplication, ForceBaselineForcesBaselineFlagAndFullActorSet)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 902, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x4444ULL, 0));
+
+    const SimAreaRegistration area_reg{.area_handle = make_handle(1, nw::ObjectType::area)};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    const std::array<SimActorSpawn, 4> spawns{
+        SimActorSpawn{.area = area_id, .actor = make_handle(100, nw::ObjectType::creature), .position = {1.0f, 1.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = make_handle(101, nw::ObjectType::creature), .position = {2.0f, 1.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = make_handle(102, nw::ObjectType::creature), .position = {3.0f, 1.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = make_handle(103, nw::ObjectType::creature), .position = {4.0f, 1.0f, 0.0f}},
+    };
+    std::array<uint32_t, 4> indices{};
+    std::array<Status, 4> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = spawns[0].actor};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    const std::array<uint32_t, 1> sessions{0};
+    std::array<SimPoseFrame, 1> frames{};
+    std::array<uint8_t, 1> has_frame{};
+
+    // Tick 1: initial baseline delivered.
+    rt.world.clock.current_tick = 1;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+    ASSERT_EQ(has_frame[0], 1u);
+    EXPECT_NE(frames[0].flags & sim_pose_frame_flag_baseline, 0u);
+    EXPECT_EQ(frames[0].actors.size(), 4u);
+    EXPECT_FALSE(rt.sessions[0].needs_pose_baseline);
+
+    // Tick 2 (non-cadence): force_all=false emits nothing; force_all=true MUST force baseline flag + full actor set.
+    rt.world.clock.current_tick = 2;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+    EXPECT_EQ(has_frame[0], 0u);
+
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, true));
+    ASSERT_EQ(has_frame[0], 1u);
+    EXPECT_NE(frames[0].flags & sim_pose_frame_flag_baseline, 0u);
+    EXPECT_EQ(frames[0].actors.size(), 4u);
+}
+
+TEST(SimReplication, DroppedFinalMovementPoseConvergesViaBoundedKeyframeRefresh)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 903, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x5555ULL, 0));
+
+    const SimAreaRegistration area_reg{.area_handle = make_handle(1, nw::ObjectType::area)};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    constexpr size_t actor_count = 12; // > pose_keyframe_slice (8) to exercise round-robin wraparound
+    std::vector<SimActorSpawn> spawns(actor_count);
+    std::vector<uint32_t> indices(actor_count);
+    std::vector<Status> statuses(actor_count);
+    for (size_t i = 0; i < actor_count; ++i) {
+        spawns[i] = SimActorSpawn{
+            .area = area_id,
+            .actor = make_handle(static_cast<uint32_t>(200 + i), nw::ObjectType::creature),
+            .position = {static_cast<float>(i), 1.0f, 0.0f},
+        };
+    }
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = spawns[0].actor};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    auto* sim_area = find_sim_area(rt.world, area_id);
+    ASSERT_NE(sim_area, nullptr);
+
+    std::unordered_map<uint64_t, glm::vec3> client_positions;
+    auto apply_frame = [&](const SimPoseFrame& f) {
+        for (const auto& row : f.actors) {
+            client_positions[row.actor.to_ull()] = row.position;
+        }
+    };
+
+    const std::array<uint32_t, 1> sessions{0};
+    std::array<SimPoseFrame, 1> frames{};
+    std::array<uint8_t, 1> has_frame{};
+
+    // Deliver initial baseline.
+    rt.world.clock.current_tick = 1;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+    ASSERT_EQ(has_frame[0], 1u);
+    apply_frame(frames[0]);
+
+    // Move actor 9 to its final resting position, mark dirty, and adversarially DROP that RNSP packet.
+    const uint32_t target_idx = 9;
+    const nw::ObjectHandle target_actor = spawns[target_idx].actor;
+    const glm::vec3 final_pos{9.75f, 4.25f, 0.0f};
+    sim_area->poses[target_idx].position = final_pos;
+    mark_sim_actor_pose_dirty(*sim_area, target_idx);
+
+    rt.world.clock.current_tick = rt.pose_publish_stride;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+    ASSERT_EQ(has_frame[0], 1u);
+    // Intentionally DROP frames[0]! dirty_poses is now cleared on the server.
+    EXPECT_FLOAT_EQ(client_positions[target_actor.to_ull()].x, 9.0f);
+    EXPECT_FLOAT_EQ(client_positions[target_actor.to_ull()].y, 1.0f);
+
+    // Actor 9 never moves again. Bounded round-robin keyframe refresh must converge client within
+    // ceil(actor_count / pose_keyframe_slice) * pose_publish_stride ticks.
+    const uint32_t slice = std::max<uint32_t>(1u, rt.pose_keyframe_slice);
+    const uint64_t max_window_ticks = ((actor_count + slice - 1u) / slice) * rt.pose_publish_stride;
+    bool converged = false;
+    for (uint64_t dt = 1; dt <= max_window_ticks; ++dt) {
+        rt.world.clock.current_tick = rt.pose_publish_stride + dt;
+        ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, frames, has_frame, false));
+        if (has_frame[0]) {
+            apply_frame(frames[0]);
+        }
+        const auto pos = client_positions[target_actor.to_ull()];
+        if (std::abs(pos.x - final_pos.x) < 1e-4f && std::abs(pos.y - final_pos.y) < 1e-4f) {
+            converged = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(converged) << "Client failed to converge to final stationary pose within " << max_window_ticks << " ticks";
+}
+
+TEST(SimReplication, DroppedActorRemovalPosePacketStillConvergesReliablyOnLaneB)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 904, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x6666ULL, 0));
+
+    const SimAreaRegistration area_reg{.area_handle = make_handle(1, nw::ObjectType::area)};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    const std::array<SimActorSpawn, 2> initial_spawns{
+        SimActorSpawn{.area = area_id, .actor = make_handle(300, nw::ObjectType::creature), .position = {2.0f, 2.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = make_handle(301, nw::ObjectType::creature), .position = {4.0f, 2.0f, 0.0f}},
+    };
+    std::array<uint32_t, 2> indices{};
+    std::array<Status, 2> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, initial_spawns, indices, statuses));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = initial_spawns[0].actor};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    const std::array<uint32_t, 1> sessions{0};
+    std::array<SimPoseFrame, 1> pose_frames{};
+    std::array<uint8_t, 1> has_pose{};
+    std::array<SimEventBatch, 1> ev_batches{};
+    std::array<uint8_t, 1> has_batch{};
+
+    // Tick 1: baseline establishes initial AOI {300, 301}.
+    rt.world.clock.current_tick = 1;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, pose_frames, has_pose, false));
+    clear_sim_tick_events(rt);
+
+    // Spawn actor 302 into AOI, drop Lane A RNSP frame, verify reliable Lane B delivers actor_entered.
+    const SimActorSpawn late_spawn{.area = area_id, .actor = make_handle(302, nw::ObjectType::creature), .position = {5.0f, 2.0f, 0.0f}};
+    uint32_t late_idx{};
+    Status late_status{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, {&late_spawn, 1}, {&late_idx, 1}, {&late_status, 1}));
+
+    rt.world.clock.current_tick = rt.pose_publish_stride;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, pose_frames, has_pose, false));
+    // Adversarially drop pose_frames!
+    ASSERT_TRUE(collect_sim_event_batches(rt, sessions, ev_batches, has_batch));
+    ASSERT_EQ(has_batch[0], 1u);
+    bool saw_entered = false;
+    for (const auto& ev : ev_batches[0].events) {
+        if (ev.kind == SimEventKind::actor_entered && ev.source == late_spawn.actor) {
+            saw_entered = true;
+        }
+    }
+    EXPECT_TRUE(saw_entered);
+    clear_sim_tick_events(rt);
+
+    // Despawn actor 301, drop Lane A RNSP frame containing removed=[301], verify reliable Lane B delivers actor_left.
+    const SimActorDespawn despawn{.area = area_id, .actor = initial_spawns[1].actor};
+    Status despawn_status{};
+    ASSERT_TRUE(despawn_sim_actors(rt.world, {&despawn, 1}, {&despawn_status, 1}));
+    ASSERT_EQ(despawn_status, Status::ok);
+
+    rt.world.clock.current_tick = rt.pose_publish_stride * 2u;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, sessions, pose_frames, has_pose, false));
+    ASSERT_EQ(has_pose[0], 1u);
+    ASSERT_FALSE(pose_frames[0].removed.empty());
+    // Adversarially drop pose_frames!
+    ASSERT_TRUE(collect_sim_event_batches(rt, sessions, ev_batches, has_batch));
+    ASSERT_EQ(has_batch[0], 1u);
+    bool saw_left = false;
+    for (const auto& ev : ev_batches[0].events) {
+        if (ev.kind == SimEventKind::actor_left && ev.source == initial_spawns[1].actor) {
+            saw_left = true;
+        }
+    }
+    EXPECT_TRUE(saw_left);
+}
+
+TEST(SimPolicy, ForgedClientAttackRangeParam0CannotWidenReach)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(mod, nullptr);
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 905, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x7777ULL, 0));
+
+    auto* live_area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(live_area, nullptr);
+    live_area->width = 4;
+    live_area->height = 4;
+
+    const SimAreaRegistration area_reg{.area_handle = live_area->handle()};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    auto* attacker = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/pl_agent_001.utc");
+    auto* target = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/nw_chicken.utc");
+    ASSERT_NE(attacker, nullptr);
+    ASSERT_NE(target, nullptr);
+    ASSERT_TRUE(attacker->instantiate());
+    ASSERT_TRUE(target->instantiate());
+    // Unarmed / melee reach (~2.0-2.5m).
+    attacker->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)] = {};
+
+    auto& comps = nw::kernel::objects().components();
+    live_area->creatures.push_back(attacker);
+    live_area->creatures.push_back(target);
+    ASSERT_TRUE(comps.set_area(attacker->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_area(target->handle(), live_area->handle().id));
+
+    auto& smalls_rt = nw::kernel::runtime();
+    ASSERT_NE(smalls_rt.load_module_from_source("test.sim_policy_hp", R"(
+import core.creature as CCre;
+import nwn1.propsets as Props;
+fn set_hp(c: Creature, hp: int): bool {
+    var h = get_propset!(Props.CreatureHealth)(c);
+    h.hp_max = hp;
+    h.hp_current = hp;
+    h.hp_temp = 0;
+    return CCre.set_vitals(c, hp, hp);
+}
+)"),
+        nullptr);
+    auto set_hp = [&](nw::Creature* c, int32_t hp) {
+        nw::Vector<nw::smalls::Value> args{nw::smalls::Value::make_object(c->handle()), nw::smalls::Value::make_int(hp)};
+        auto r = smalls_rt.execute_script("test.sim_policy_hp", "set_hp", args);
+        ASSERT_TRUE(r.ok()) << r.error_message;
+    };
+    set_hp(attacker, 100);
+    set_hp(target, 500);
+
+    // Place target 10.0m away (well outside melee reach; no navmesh so attacker cannot auto-close).
+    const std::array<SimActorSpawn, 2> spawns{
+        SimActorSpawn{.area = area_id, .actor = attacker->handle(), .position = {2.0f, 2.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = target->handle(), .position = {12.0f, 2.0f, 0.0f}},
+    };
+    std::array<uint32_t, 2> indices{};
+    std::array<Status, 2> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+    for (const auto& sp : spawns) {
+        ASSERT_TRUE(comps.set_position(sp.actor, sp.position));
+    }
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = attacker->handle()};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    // Client forges param0 = 50000 (pretending 50.0m reach!).
+    SimCommand forged_attack{
+        .sequence = 1,
+        .actor = attacker->handle(),
+        .target = target->handle(),
+        .param0 = 50000,
+        .kind = SimCommandKind::attack_target,
+    };
+    Status res{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&forged_attack, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    bool saw_attack_resolved = false;
+    for (int t = 0; t < 120; ++t) {
+        ++rt.world.clock.current_tick;
+        SimTickStats stats{};
+        ASSERT_TRUE(step_sim_world(rt, stats));
+        for (const auto& ev : rt.area_events[area_id.slot]) {
+            if (ev.kind == SimEventKind::attack_resolved) { saw_attack_resolved = true; }
+        }
+        clear_sim_tick_events(rt);
+    }
+
+    EXPECT_FALSE(saw_attack_resolved);
+    ASSERT_NE(comps.find_vitals(target->handle()), nullptr);
+    EXPECT_EQ(comps.find_vitals(target->handle())->hp_current, 500);
+
+    // Move target within genuine melee reach (1.2m) and verify server-resolved reach hits cleanly.
+    auto* sim_area = find_sim_area(rt.world, area_id);
+    ASSERT_NE(sim_area, nullptr);
+    sim_area->poses[1].position = {3.2f, 2.0f, 0.0f};
+    ASSERT_TRUE(comps.set_position(target->handle(), sim_area->poses[1].position));
+
+    SimCommand valid_attack{
+        .sequence = 2,
+        .actor = attacker->handle(),
+        .target = target->handle(),
+        .param0 = 0,
+        .kind = SimCommandKind::attack_target,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&valid_attack, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    for (int t = 0; t < 120; ++t) {
+        ++rt.world.clock.current_tick;
+        SimTickStats stats{};
+        ASSERT_TRUE(step_sim_world(rt, stats));
+        for (const auto& ev : rt.area_events[area_id.slot]) {
+            if (ev.kind == SimEventKind::attack_resolved) { saw_attack_resolved = true; }
+        }
+        clear_sim_tick_events(rt);
+    }
+    EXPECT_TRUE(saw_attack_resolved);
+    EXPECT_LT(comps.find_vitals(target->handle())->hp_current, 500);
+}
+
+TEST(SimPolicy, ForgedClientAbilityParam2CannotEnlargeAoERadiusOrBypassRange)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+
+    auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(mod, nullptr);
+
+    auto& smalls_rt = nw::kernel::runtime();
+    ASSERT_NE(smalls_rt.load_module_from_source("test.sim_policy_abilities", R"(
+import core.creature as CCre;
+import nwn1.ability as Ability;
+import nwn1.hitpoints as HP;
+import nwn1.propsets as Props;
+from nwn1.ability import { AbilityUse, AbilityUseResult };
+
+fn set_hp(c: Creature, hp: int): bool {
+    var h = get_propset!(Props.CreatureHealth)(c);
+    h.hp_max = hp;
+    h.hp_current = hp;
+    h.hp_temp = 0;
+    return CCre.set_vitals(c, hp, hp);
+}
+
+fn _single_hit(use: AbilityUse): AbilityUseResult {
+    var r = Ability.empty_result();
+    r.handled = true;
+    r.consume_use = false;
+    for (var victim in use.affected) {
+        if (victim != (use.caster as object)) {
+            HP.apply_damage(victim, 10);
+        }
+    }
+    return r;
+}
+
+fn _aoe_hit(use: AbilityUse): AbilityUseResult {
+    var r = Ability.empty_result();
+    r.handled = true;
+    r.consume_use = false;
+    for (var victim in use.affected) {
+        if (victim != (use.caster as object)) {
+            HP.apply_damage(victim, 12);
+        }
+    }
+    return r;
+}
+
+fn register_policies(): bool {
+    Ability.clear_handlers();
+    Ability.clear_ability_policies();
+    Ability.register_handler("policy_single", Ability.domain_feat, 801, _single_hit);
+    Ability.register_ability_policy(Ability.domain_feat, 801, 6.0, 0.0, 0);
+    Ability.register_handler("policy_aoe", Ability.domain_feat, 802, _aoe_hit);
+    Ability.register_ability_policy(Ability.domain_feat, 802, 8.0, 3.0, 3);
+    return true;
+}
+)"),
+        nullptr);
+    ASSERT_TRUE(smalls_rt.execute_script("test.sim_policy_abilities", "register_policies").ok());
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 906, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x8888ULL, 0));
+
+    auto* live_area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(live_area, nullptr);
+    live_area->width = 4;
+    live_area->height = 4;
+
+    const SimAreaRegistration area_reg{.area_handle = live_area->handle()};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    auto make_creature = [&]() {
+        auto* c = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/nw_chicken.utc");
+        EXPECT_NE(c, nullptr);
+        if (c) {
+            EXPECT_TRUE(c->instantiate());
+            live_area->creatures.push_back(c);
+            EXPECT_TRUE(nw::kernel::objects().components().set_area(c->handle(), live_area->handle().id));
+            nw::Vector<nw::smalls::Value> args{nw::smalls::Value::make_object(c->handle()), nw::smalls::Value::make_int(100)};
+            EXPECT_TRUE(smalls_rt.execute_script("test.sim_policy_abilities", "set_hp", args).ok());
+        }
+        return c;
+    };
+
+    auto* caster = make_creature();
+    auto* target1 = make_creature();
+    auto* bystander_near = make_creature();
+    auto* bystander_far = make_creature();
+    auto* far_target = make_creature();
+    ASSERT_TRUE(caster && target1 && bystander_near && bystander_far && far_target);
+
+    const std::array<SimActorSpawn, 5> spawns{
+        SimActorSpawn{.area = area_id, .actor = caster->handle(), .position = {2.0f, 2.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = target1->handle(), .position = {6.0f, 2.0f, 0.0f}},        // 4.0m from caster
+        SimActorSpawn{.area = area_id, .actor = bystander_near->handle(), .position = {7.5f, 2.0f, 0.0f}}, // 1.5m from target1
+        SimActorSpawn{.area = area_id, .actor = bystander_far->handle(), .position = {11.0f, 2.0f, 0.0f}}, // 5.0m from target1
+        SimActorSpawn{.area = area_id, .actor = far_target->handle(), .position = {18.0f, 2.0f, 0.0f}},    // 16.0m from caster
+    };
+    std::array<uint32_t, 5> indices{};
+    std::array<Status, 5> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+    for (const auto& sp : spawns) {
+        ASSERT_TRUE(nw::kernel::objects().components().set_position(sp.actor, sp.position));
+    }
+    const nw::ObjectID live_area_id = live_area->handle().id;
+    nw::reindex_area_spatials(nw::kernel::objects().components(), std::span{&live_area_id, 1});
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = caster->handle()};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    auto hp_of = [&](nw::Creature* c) -> int32_t {
+        const auto* v = nw::kernel::objects().components().find_vitals(c->handle());
+        return v ? v->hp_current : -9999;
+    };
+    auto step_n = [&](int ticks) {
+        for (int t = 0; t < ticks; ++t) {
+            ++rt.world.clock.current_tick;
+            SimTickStats stats{};
+            ASSERT_TRUE(step_sim_world(rt, stats));
+            clear_sim_tick_events(rt);
+        }
+    };
+
+    // Case A: Single-target ability (server aoe=0, range=6m) with forged 20m AoE in param2 upper bits.
+    Status res{};
+    SimCommand forged_single{
+        .sequence = 1,
+        .actor = caster->handle(),
+        .target = target1->handle(),
+        .param0 = 1,           // domain_feat
+        .param1 = 801,         // policy_single (server aoe=0.0)
+        .param2 = 20000 << 16, // forged 20.0m AoE radius!
+        .kind = SimCommandKind::use_ability,
+        .flags = sim_command_flag_hostile,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&forged_single, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    step_n(6);
+    EXPECT_EQ(hp_of(target1), 90);
+    EXPECT_EQ(hp_of(bystander_near), 100);
+    EXPECT_EQ(hp_of(bystander_far), 100);
+
+    // Case B: Out-of-range target (16m > 6m) cannot be hit even with forged param2.
+    SimCommand forged_range{
+        .sequence = 2,
+        .actor = caster->handle(),
+        .target = far_target->handle(),
+        .param0 = 1,
+        .param1 = 801,
+        .param2 = 30000 << 16,
+        .kind = SimCommandKind::use_ability,
+        .flags = sim_command_flag_hostile,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&forged_range, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    step_n(10);
+    EXPECT_EQ(hp_of(far_target), 100);
+
+    // Case C: Bounded AoE ability (server range=8m, aoe=3m, cast_ticks=3) with forged 30m AoE.
+    // Must honor cast_ticks=3 and 3m radius (hits target1 + bystander_near, NOT bystander_far).
+    SimCommand forged_aoe{
+        .sequence = 3,
+        .actor = caster->handle(),
+        .target = target1->handle(),
+        .point = {6.0f, 2.0f, 0.0f},
+        .param0 = 1,
+        .param1 = 802,
+        .param2 = 30000 << 16, // forged 30.0m AoE radius (positive int32)!
+        .kind = SimCommandKind::use_ability,
+        .flags = sim_command_flag_has_point | sim_command_flag_hostile,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&forged_aoe, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    // After 1 tick (< cast_ticks = 3), impact must NOT have executed yet.
+    step_n(1);
+    EXPECT_EQ(hp_of(target1), 90);
+    EXPECT_EQ(hp_of(bystander_near), 100);
+
+    // After completing cast_ticks, target1 and bystander_near (1.5m <= 3m) are hit; bystander_far (5m > 3m) is untouched.
+    step_n(6);
+    EXPECT_EQ(hp_of(target1), 78);
+    EXPECT_EQ(hp_of(bystander_near), 88);
+    EXPECT_EQ(hp_of(bystander_far), 100);
+}
+
+TEST(SimProfileIsolation, AlternateProfileDrivesActionsHeartbeatsAndSimRuntimeWithoutNwn1)
+{
+    nw::test::defer_game_services_restore();
+    const auto original = nw::kernel::config().options();
+    const std::filesystem::path stdlib_root = nw::create_unique_tmp_path();
+    const std::filesystem::path package = stdlib_root / "sim_alt_test";
+
+    struct Cleanup {
+        std::filesystem::path root;
+        nw::ConfigOptions orig;
+        ~Cleanup()
+        {
+            nw::kernel::services().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(root, ec);
+            nw::kernel::config().initialize(orig);
+        }
+    } cleanup{stdlib_root, original};
+
+    nw::kernel::services().shutdown();
+    std::filesystem::copy("stdlib/core", stdlib_root / "core", std::filesystem::copy_options::recursive);
+    std::filesystem::create_directories(package / "data_specs");
+    std::ofstream{package / "resources.json"} << "[]";
+    std::ofstream{package / "package.json"} << R"({"name":"sim-alt-test","version":"1.0.0"})";
+    std::ofstream{package / "propsets.smalls"} << R"(
+from core.types import { ResRef };
+
+[[propset(Creature)]]
+type AltCreatureScripts {
+    on_heartbeat: ResRef;
+};
+
+[[propset(Trigger)]]
+type AltTriggerScripts {
+    on_enter: ResRef;
+    on_exit: ResRef;
+    on_heartbeat: ResRef;
+};
+
+[[propset(Creature)]]
+type AltCounters {
+    attack_count: int;
+    ability_count: int;
+    equip_count: int;
+    heartbeat_count: int;
+};
+)";
+    std::ofstream{package / "combat.smalls"} << R"(
+import core.effects as E;
+import sim_alt_test.propsets as Props;
+
+[[value_type]]
+type Attack {
+    attack_type: int;
+    attack_result: int;
+    attack_roll: int;
+    attack_bonus: int;
+    armor_class: int;
+    nth_attack: int;
+    damage_total: int;
+    critical_multiplier: int;
+    critical_threat: int;
+    concealment: int;
+    iteration_penalty: int;
+    is_ranged: bool;
+    target_is_creature: bool;
+    effects_to_apply: array!(E.Effect);
+    effects_to_remove: array!(E.Effect);
+};
+
+fn resolve_attack(attacker: Creature, _target: object): Attack {
+    var c = get_propset!(Props.AltCounters)(attacker);
+    c.attack_count = c.attack_count + 1;
+    var r: Attack;
+    r.attack_result = 1;
+    r.damage_total = 11;
+    r.target_is_creature = true;
+    return r;
+}
+
+fn resolve_attack_cooldown_ticks(_attacker: Creature, _ticks: int): int {
+    return 2;
+}
+
+fn resolve_attack_range(_attacker: Creature): float {
+    return 3.75;
+}
+)";
+    std::ofstream{package / "alt_hb.smalls"} << R"(
+import sim_alt_test.propsets as Props;
+
+fn main(self: object) {
+    var c = get_propset!(Props.AltCounters)(self as Creature);
+    c.heartbeat_count = c.heartbeat_count + 1;
+}
+)";
+    std::ofstream{package / "profile.smalls"} << R"(
+import core.combat as Combat;
+import core.item as CItem;
+import core.types as Types;
+import sim_alt_test.propsets as Props;
+from core.combat import { AbilityPolicy, AbilitySnapshot, AbilityImpactResult };
+
+fn init(): bool { return true; }
+fn object_instantiated(_obj: object) {}
+fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value: int): bool { return true; }
+
+fn creature_heartbeat_propset(): string {
+    return "sim_alt_test.propsets.AltCreatureScripts";
+}
+
+fn trigger_scripts_propset(): string {
+    return "sim_alt_test.propsets.AltTriggerScripts";
+}
+
+fn equip_item(creature: Creature, item: Item, slot: int): bool {
+    var c = get_propset!(Props.AltCounters)(creature);
+    c.equip_count = c.equip_count + 1;
+    return CItem.equip_item_in_slot(creature, item, CItem.EquipIndex(slot));
+}
+
+fn unequip_item(creature: Creature, slot: int): object {
+    return CItem.unequip_item_in_slot(creature, CItem.EquipIndex(slot)) as object;
+}
+
+fn publish_equipment_changes(_creature: Creature, _changes: array!(CItem.EquipmentChange), _authoring: bool) {}
+
+fn resolve_ability_policy(_caster: Creature, _domain: int, _id: int, _source: int, _modifier: int): AbilityPolicy {
+    return AbilityPolicy {
+        range = 9.0,
+        aoe_radius = 0.0,
+        cast_ticks = 1,
+        valid = true,
+    };
+}
+
+fn snapshot_ability_use(_caster: Creature, _domain: int, _id: int, _source: int, _modifier: int): AbilitySnapshot {
+    return AbilitySnapshot {
+        status = 1,
+        caster_level = 5,
+        effective_level = 2,
+        save_dc = 14,
+    };
+}
+
+fn check_defensive_casting(_area: Area, _caster: Creature, _effective_level: int): bool {
+    return true;
+}
+
+fn check_cast_interruption(_caster: Creature, _damage_taken: int, _effective_level: int): bool {
+    return true;
+}
+
+fn execute_ability_impact(
+    _area: Area,
+    caster: Creature,
+    _domain: int,
+    _id: int,
+    _source: int,
+    _modifier: int,
+    _target: object,
+    _has_point: bool,
+    _target_x: float,
+    _target_y: float,
+    _target_z: float,
+    _aoe_radius: float,
+    _hostile: bool,
+    _caster_level: int,
+    _effective_level: int,
+    _save_dc: int): AbilityImpactResult {
+    var c = get_propset!(Props.AltCounters)(caster);
+    c.ability_count = c.ability_count + 1;
+    return AbilityImpactResult {
+        status = 1,
+        applied_effects = 0,
+        affected_count = 1,
+    };
+}
+
+fn setup_actor_heartbeat(c: Creature) {
+    var s = get_propset!(Props.AltCreatureScripts)(c);
+    s.on_heartbeat = Types.resref("alt_hb");
+}
+
+fn read_counter(c: Creature, which: int): int {
+    var st = get_propset!(Props.AltCounters)(c);
+    if (which == 0) { return st.attack_count; }
+    if (which == 1) { return st.ability_count; }
+    if (which == 2) { return st.equip_count; }
+    return st.heartbeat_count;
+}
+)";
+
+    nw::ConfigOptions options;
+    options.profile = "sim_alt_test";
+    options.stdlib_path = stdlib_root;
+    options.include_install = false;
+    options.include_user = false;
+    nw::kernel::config().initialize(std::move(options));
+    nw::kernel::config().set_init_module("");
+    ASSERT_NO_THROW(nw::kernel::services().start());
+
+    auto& smalls_rt = nw::kernel::runtime();
+    EXPECT_EQ(smalls_rt.type_id("nwn1.propsets.CreatureDescriptor", false), nw::smalls::invalid_type_id);
+    EXPECT_EQ(smalls_rt.get_module("nwn1.ability"), nullptr);
+    EXPECT_TRUE(smalls_rt.profile_has_equipment_hooks());
+    EXPECT_TRUE(smalls_rt.profile_has_ability_policy_hook());
+
+    auto* live_area = nw::kernel::objects().make<nw::Area>();
+    auto* attacker = nw::kernel::objects().make<nw::Creature>();
+    auto* target = nw::kernel::objects().make<nw::Creature>();
+    auto* blade = nw::kernel::objects().make<nw::Item>();
+    ASSERT_TRUE(live_area && attacker && target && blade);
+    auto& comps = nw::kernel::objects().components();
+    live_area->width = 4;
+    live_area->height = 4;
+    ASSERT_TRUE(comps.set_item_layout(blade->handle(), 1, 1));
+    attacker->inventory() = nw::Inventory{6, 10, 6, attacker};
+    attacker->inventory().set_growable(true);
+    ASSERT_TRUE(attacker->inventory().add_item(blade));
+
+    live_area->creatures.push_back(attacker);
+    live_area->creatures.push_back(target);
+    ASSERT_TRUE(comps.set_area(attacker->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_area(target->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_vitals(attacker->handle(), 100, 100));
+    ASSERT_TRUE(comps.set_vitals(target->handle(), 100, 100));
+
+    // Verify alternate profile attack reach hook (3.75m, not default 2.5m).
+    EXPECT_FLOAT_EQ(nw::combat::resolve_attack_range(attacker), 3.75f);
+
+    // Load alt heartbeat script module (short <=16-char ResRef name) and assign via alt propset.
+    ASSERT_NE(smalls_rt.load_module_from_source("alt_hb", R"(
+import sim_alt_test.propsets as Props;
+
+fn main(self: object) {
+    var c = get_propset!(Props.AltCounters)(self as Creature);
+    c.heartbeat_count = c.heartbeat_count + 1;
+}
+)"),
+        nullptr);
+    ASSERT_TRUE(smalls_rt.execute_script("sim_alt_test.profile", "setup_actor_heartbeat",
+                             {nw::smalls::Value::make_object(attacker->handle())})
+            .ok());
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 907, 1));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0x9999ULL, 0));
+
+    const SimAreaRegistration area_reg{.area_handle = live_area->handle()};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    // Place target 3.2m away: OUTSIDE default 2.5m fallback, INSIDE alt profile's 3.75m reach!
+    const std::array<SimActorSpawn, 2> spawns{
+        SimActorSpawn{.area = area_id, .actor = attacker->handle(), .position = {2.0f, 2.0f, 0.0f}},
+        SimActorSpawn{.area = area_id, .actor = target->handle(), .position = {5.2f, 2.0f, 0.0f}},
+    };
+    std::array<uint32_t, 2> indices{};
+    std::array<Status, 2> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+    for (const auto& sp : spawns) {
+        ASSERT_TRUE(comps.set_position(sp.actor, sp.position));
+    }
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = attacker->handle()};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    auto step_n = [&](int ticks) {
+        for (int t = 0; t < ticks; ++t) {
+            ++rt.world.clock.current_tick;
+            SimTickStats stats{};
+            ASSERT_TRUE(step_sim_world(rt, stats));
+            clear_sim_tick_events(rt);
+        }
+    };
+
+    // 1. Equip item via alt profile hook.
+    Status res{};
+    SimCommand equip_cmd{
+        .sequence = 1,
+        .actor = attacker->handle(),
+        .target = blade->handle(),
+        .param0 = static_cast<int32_t>(nw::EquipIndex::righthand),
+        .param1 = -1,
+        .kind = SimCommandKind::equip_item,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&equip_cmd, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    step_n(20);
+    const auto rh = attacker->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)];
+    ASSERT_TRUE(rh.is<nw::ObjectHandle>());
+    EXPECT_EQ(rh.as<nw::ObjectHandle>(), blade->handle());
+
+    // 2. Attack at 3.2m using alt profile's 3.75m reach and combat.resolve_attack.
+    SimCommand atk_cmd{
+        .sequence = 2,
+        .actor = attacker->handle(),
+        .target = target->handle(),
+        .kind = SimCommandKind::attack_target,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&atk_cmd, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    step_n(10);
+
+    // 3. Cast ability through alt profile's ability policy/snapshot/impact hooks.
+    SimCommand ab_cmd{
+        .sequence = 3,
+        .actor = attacker->handle(),
+        .target = target->handle(),
+        .param0 = 1,
+        .param1 = 42,
+        .kind = SimCommandKind::use_ability,
+        .flags = sim_command_flag_hostile,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&ab_cmd, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    // Advance past a full heartbeat interval (360 ticks) so alt_hb runs too.
+    rt.world.clock.current_tick = 359;
+    step_n(6);
+
+    auto read_counter = [&](int32_t which) -> int32_t {
+        auto r = smalls_rt.execute_script("sim_alt_test.profile", "read_counter",
+            {nw::smalls::Value::make_object(attacker->handle()), nw::smalls::Value::make_int(which)});
+        EXPECT_TRUE(r.ok()) << r.error_message;
+        return r.ok() ? r.value.data.ival : -1;
+    };
+    EXPECT_GE(read_counter(0), 1) << "Alt profile attack_count";
+    EXPECT_GE(read_counter(1), 1) << "Alt profile ability_count";
+    EXPECT_GE(read_counter(2), 1) << "Alt profile equip_count";
+    EXPECT_GE(read_counter(3), 1) << "Alt profile heartbeat_count";
 }
 
 } // namespace

@@ -144,3 +144,40 @@ These are **measured** bottlenecks ordered by impact; none block shipping the se
    - Bounded cleanly for 1 door toggle per tick; add a per-tick door rebuild FIFO budget (e.g., `<= 2` door toggles/tick) if burst door toggling in crowded areas becomes common.
 3. **Chunked `MinorPhase::mark_roots` in Smalls GC (`3.09 ms` GC-step p99 in 36k-tick soak):**
    - Split module-global and handle-root scanning across incremental steps honoring `minor_step_time_budget_us` if strict `< 2 ms` worst-case GC steps are needed under dedicated-server RT scheduling.
+
+---
+
+## Server-Sim Hardening Replication & Policy Baselines (`server-sim-hardening`)
+
+Recorded 2026-12-03 on branch `server-sim-hardening` (branched from `nwn1-combat-subsystems` `2bd6cc96c`) with the same Release GCC 16.2.1 build, `NWN_ROOT` data, and sweep command (`--mode=sweep --warmup=360 --ticks=600`).
+
+### What Changed Between `2bd6cc96c` (Before) and `server-sim-hardening` (After)
+
+1. **Eventual convergence under Lane A packet loss and Lane B congestion:**
+   - Bounded round-robin stationary pose keyframe refresh (`pose_keyframe_slice = 8` visible actors per 20 Hz cadence tick) so a dropped final movement `RNSP` packet converges within `ceil(visible_actors / 8) * 3` ticks.
+   - Reliable Lane B `SimEventKind::actor_entered` / `SimEventKind::actor_left` transitions emitted on AOI visibility changes so a dropped `RNSP` removal never leaves a ghost actor.
+   - Explicit `resync_required` recovery consumer in `publish_sim_views` (skip incremental Lane B while congested, send reliable chunked `RNSE` recovery snapshot + force Lane A baseline once capacity returns, clear `resync_required` only after reliable send succeeds).
+2. **Server-authoritative attack/ability policy & profile-isolated S4a movement AoO:**
+   - Replaced per-actor unconditional `nwn1::bridge::call_nwn1_module_int` movement-AoO dispatch in `S4a` (which previously also dirtied propsets via unconditional Tumble lookup on every moving actor in `nwn1.spatial_combat`, causing `p256_a1_n256_hotspot` to regress to `23.52 ms` p99 / `166.76 KiB/s/peer` Lane B on `2bd6cc96c`) with an `AreaSpatialIndex` departure broadphase + compiled `nw::combat` hook + faction-first filtering before Tumble checks.
+
+### Before (`2bd6cc96c`) vs After (`server-sim-hardening`) — 10-Scenario Sweep
+
+| Scenario | Before p50 (ms) | After p50 (ms) | Before p99 (ms) | After p99 (ms) | Before Lane A (KiB/s/peer) | After Lane A (KiB/s/peer) | Before Lane B (KiB/s/peer) | After Lane B (KiB/s/peer) | Before Gate | After Gate |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|
+| `p1_a1_n0_solo` | 0.023 | 0.019 | 0.053 | 0.038 | 1.64 | 1.64 | 4.70 | 0.02 | PASS | **PASS** |
+| `p8_a1_n32_coop` | 0.049 | 0.021 | 0.172 | 0.082 | 5.38 | 12.26 | 13.21 | 0.50 | PASS | **PASS** |
+| `p64_a8_n256_spread` | 0.428 | 0.127 | 0.661 | 0.238 | 5.23 | 12.18 | 11.99 | 0.45 | PASS | **PASS** |
+| `p64_a1_n256_hotspot` | 1.432 | 0.267 | 2.308 | 0.670 | 37.51 | 43.93 | 90.53 | 3.62 | PASS | **PASS** |
+| `p128_a32_n1024_spread` | 0.669 | 0.258 | 1.008 | 0.796 | 3.05 | 10.01 | 6.90 | 0.37 | PASS | **PASS** |
+| `p256_a64_n2048_idle` | 0.093 | 0.079 | 0.337 | 0.346 | 0.00 | 7.66 | 0.00 | 0.00 | PASS | **PASS** |
+| `p256_a64_n2048_patrol` | 2.173 | 0.679 | 3.777 | 1.568 | 4.46 | 11.34 | 13.11 | 0.00 | PASS | **PASS** |
+| `p256_a64_n2048_melee` | 0.231 | 0.180 | 0.551 | 0.508 | 1.54 | 8.61 | 0.30 | 0.30 | PASS | **PASS** |
+| `p256_a64_n2048_mixed` | 1.170 | 0.504 | 2.515 | 0.909 | 3.03 | 10.00 | 6.79 | 0.30 | PASS | **PASS** |
+| `p256_a1_n256_hotspot` | 13.950 | 2.685 | 23.520 | 9.617 | 141.78 | 146.58 | 166.76 | 7.16 | **FAIL** | **PASS** |
+
+### Measured Cost & Verdict
+
+- **Bounded keyframe refresh cost (Lane A):** `+6.8–7.7 KiB/s/peer` in spread/idle worlds (`0.00 -> 7.66 KiB/s/peer` idle; `3.03 -> 10.00 KiB/s/peer` max-spread mixed) and `+4.80 KiB/s/peer` (+3.4%) in the 512-actor hotspot (`141.78 -> 146.58 KiB/s/peer`).
+- **Reliable visibility transition cost (Lane B):** `0.00 KiB/s/peer` overhead in steady-state AOI (`idle`/`patrol` remain `0.00 KiB/s/peer`; `melee`/`mixed` remain `0.30 KiB/s/peer`); events only transmit on actual actor enter/leave transitions or explicit resync recovery.
+- **All 10 scenarios pass** the `p99 <= 12.000 ms` serial 60 Hz capacity gate (`p256_a64_n2048_mixed`: `0.909 ms` p99; `p256_a1_n256_hotspot`: `9.617 ms` p99, recovering from `23.520 ms` FAIL on `2bd6cc96c`).
+- Note: On this desktop `PREEMPT_DYNAMIC` kernel, single-tick OS preemption spikes (`max = 36.97–55.91 ms`, 1 tick each in 3 of 10 scenarios) remained well outside p99. Live-socket 256-peer GNS resync burst bandwidth under real WAN loss remains unmeasured here (2-peer loopback congestion + recovery is verified in `SimLoopback.LaneBCongestionResyncRecoversAndConvergesAfterDrain`).

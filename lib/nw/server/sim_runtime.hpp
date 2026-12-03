@@ -15,11 +15,16 @@
 #include <string>
 #include <vector>
 
+namespace nw {
+struct Module;
+}
+
 namespace nw::server {
 
 constexpr size_t sim_peer_command_queue_limit = 16;
 constexpr size_t sim_tick_command_batch_limit = 2048;
 constexpr uint32_t sim_pose_replication_stride = 3; // 60 Hz / 3 = 20 Hz Lane A pose cadence
+constexpr uint32_t sim_default_pose_keyframe_slice = 8;
 constexpr float sim_default_aoi_radius = 60.0f;
 constexpr float sim_default_pickup_reach = 1.5f;
 
@@ -30,7 +35,21 @@ struct SimSessionInputState {
     bool has_coalesced_move_axis = false;
     bool needs_pose_baseline = true;
     bool resync_required = false;
+    bool owns_spawned_actor = false;
+    uint32_t pose_keyframe_cursor = 0;
     absl::flat_hash_set<uint64_t> visible_actors;
+    std::deque<SimEventRow> pending_visibility_events;
+};
+
+struct SimModuleBootstrapStats {
+    size_t areas_registered = 0;
+    size_t areas_with_nav = 0;
+    size_t areas_without_nav = 0;
+    size_t doors_registered = 0;
+    size_t triggers_synced = 0;
+    size_t actors_spawned = 0;
+    size_t nav_actors_registered = 0;
+    size_t spatial_areas_reindexed = 0;
 };
 
 struct SimCommandAdmissionStats {
@@ -107,6 +126,10 @@ struct SimRuntime {
     float aoi_radius = sim_default_aoi_radius;
     float pickup_reach = sim_default_pickup_reach;
     uint32_t pose_publish_stride = sim_pose_replication_stride;
+    uint32_t pose_keyframe_slice = sim_default_pose_keyframe_slice;
+    AreaInstanceId entry_area{};
+    glm::vec3 entry_position{0.0f};
+    float entry_yaw = 0.0f;
     bool initialized = false;
 };
 
@@ -115,6 +138,26 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
     uint64_t seed, uint64_t initial_wall_ns,
     uint32_t area_capacity = 64,
     uint32_t max_catchup_ticks = sim_default_max_catchup_ticks);
+
+// Explicit batch bootstrap transform from a loaded Module into an initialized
+// SimRuntime. Instantiates module areas if needed, registers all areas into
+// SimWorld in deterministic order, initializes spatial indices, builds Detour
+// navigation + door states when area tiles/walkmeshes are available (gracefully
+// marking areas without tiles as nav-uninitialized), syncs trigger polygons,
+// spawns authored area creatures, and records the module entry location.
+bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
+    std::string& diagnostic, SimModuleBootstrapStats* out_stats = nullptr);
+
+// Binds an admitted session to a playable actor when completing dependencies_ready
+// in live/preview mode. Preserves an existing pre-bound actor if already bound;
+// otherwise spawns and binds a player-controllable actor at runtime.entry_area /
+// runtime.entry_position and marks needs_pose_baseline = true.
+bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
+    ObjectHandle& out_actor, AreaInstanceId& out_area, std::string& diagnostic);
+
+// Cleanly releases a disconnected session: despawns/destroys its join-spawned
+// actor (if owned by the session), releases its nav agent, and resets session state.
+void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_index) noexcept;
 
 // Enqueues wire-decoded commands for one authenticated session into its bounded
 // queue (<=16 non-coalescible commands + 1 latest-wins coalesced move_axis slot).
@@ -151,13 +194,23 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
     bool force_all = false);
 
 // Collects staged Lane B reliable gameplay event batches per requested session
-// (combining targeted command rejections + area events for the session's bound area).
+// (combining targeted command rejections + reliable visibility transitions + area events).
+// Skips sessions currently marked resync_required.
 bool collect_sim_event_batches(const SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::span<SimEventBatch> out_batches,
     std::span<uint8_t> out_has_batch);
 
-// Clears staged per-tick events and peer rejections after publication.
+// Builds an authoritative reliable RNSE v1 recovery snapshot for a resync_required
+// session: begins with SimEventKind::resync_required followed by actor_entered rows
+// for all actors currently in AOI and current area door states. Caller must clear
+// resync_required and commit out_visible_actors only after every chunk sends reliably.
+bool build_sim_resync_event_batches(const SimRuntime& runtime,
+    uint32_t session_index,
+    std::vector<SimEventBatch>& out_batches,
+    absl::flat_hash_set<uint64_t>& out_visible_actors);
+
+// Clears staged per-tick events, peer rejections, and drained visibility events.
 void clear_sim_tick_events(SimRuntime& runtime) noexcept;
 
 // Batch trigger polygon sync for one or more registered live area instances.

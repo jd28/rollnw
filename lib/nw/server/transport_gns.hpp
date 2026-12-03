@@ -178,6 +178,7 @@ struct SimPublishStats {
     size_t lane_a_bytes_sent = 0;
     size_t lane_b_batches_sent = 0;
     size_t lane_b_resync_marked = 0;
+    size_t lane_b_resync_sent = 0;
     size_t lane_b_bytes_sent = 0;
 };
 

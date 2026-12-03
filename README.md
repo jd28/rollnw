@@ -48,10 +48,12 @@ with crash recovery, per-client undo/redo, and atomic native JSON checkpoints.
 Opening a local project in `rollnw-client` starts and owns a local server
 automatically, or you can run `rollnw-server` standalone for shared remote
 editing. Headless 60 Hz gameplay simulation (`--mode live` and `--mode preview`,
-up to 256 players, deterministic PRNG/combat, spatial queries and Detour
-navigation, Lane A/B wire replication, and gas-bounded Smalls scripts, triggers,
-and repeating effects) is implemented in `rollnw-server`; full client gameplay
-integration is in active development.
+up to 256 players, module bootstrap and session actor binding, deterministic
+PRNG and server-authoritative combat/ability policy, spatial queries and Detour
+navigation, Lane A/B wire replication with bounded keyframe refresh and resync
+recovery, and gas-bounded Smalls scripts, triggers, and repeating effects) is
+implemented in `rollnw-server`; full client gameplay integration is in active
+development.
 
 **Watch the demo:** [Collaborative Editing](https://youtu.be/RPTEqQSBILA)
 

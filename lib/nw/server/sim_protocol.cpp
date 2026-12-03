@@ -30,7 +30,7 @@ bool valid_command_kind(uint8_t raw) noexcept
 bool valid_event_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
-        && raw <= static_cast<uint8_t>(SimEventKind::resync_required);
+        && raw <= static_cast<uint8_t>(SimEventKind::actor_left);
 }
 
 void write_u8(std::string& out, uint8_t value)

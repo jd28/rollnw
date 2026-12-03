@@ -446,12 +446,23 @@ int main(int argc, char** argv)
                 if (!seed_set && !detail::fill_random_bytes({reinterpret_cast<uint8_t*>(&sim_seed), sizeof(sim_seed)})) {
                     throw std::runtime_error("Cannot generate simulation seed");
                 }
-                if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns())
+                const size_t module_areas = module->areas.is<nw::Vector<nw::Resref>>()
+                    ? module->areas.as<nw::Vector<nw::Resref>>().size()
+                    : module->area_count();
+                const uint32_t area_capacity = std::clamp<uint32_t>(
+                    static_cast<uint32_t>(std::min<size_t>(module_areas, sim_max_areas)),
+                    64u, sim_max_areas);
+                SimModuleBootstrapStats bootstrap_stats{};
+                if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns(), area_capacity)
+                    || !populate_sim_runtime_from_module(sim_runtime, *module, diagnostic, &bootstrap_stats)
                     || !attach_sim_runtime(transport, sim_runtime, diagnostic)) {
                     throw std::runtime_error("Cannot initialize server simulation runtime: " + diagnostic);
                 }
-                fmt::print("Simulation host ({}); seed {}; {} Hz; up to {} clients\n",
-                    run_mode_name(run_mode), sim_runtime.world.seed, sim_runtime.world.clock.ticks_per_second, transport.connection_capacity);
+                fmt::print("Simulation host ({}); seed {}; {} Hz; {} areas ({} nav, {} doors, {} triggers); {} actors; up to {} clients\n",
+                    run_mode_name(run_mode), sim_runtime.world.seed, sim_runtime.world.clock.ticks_per_second,
+                    bootstrap_stats.areas_registered, bootstrap_stats.areas_with_nav,
+                    bootstrap_stats.doors_registered, bootstrap_stats.triggers_synced,
+                    bootstrap_stats.actors_spawned, transport.connection_capacity);
             } else {
                 if (workspace.ready()) {
                     const auto schema = detail::workspace_digest("rollnw.workspace/1;operations=0");
