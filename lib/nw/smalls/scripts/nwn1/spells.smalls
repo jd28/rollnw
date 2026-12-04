@@ -149,3 +149,23 @@ fn cast_time_ticks(spell: Spell): int {
     // Round up ms -> 60 Hz ticks: ceil(total_ms * 60 / 1000).
     return (total_ms * 60 + 999) / 1000;
 }
+
+// Returns true if the spell carries a verbal component according to spells.2da VS.
+// Unknown/synthetic spells absent from spells.2da default conservatively to true.
+fn has_verbal_component(spell: Spell): bool {
+    if (!exists(spell)) {
+        return true;
+    }
+    var vs = String.to_lower(Array.get(_spells, spell as int).vs_components);
+    return vs == "v" || vs == "vs" || vs == "sv";
+}
+
+// Returns true if the spell carries a somatic component according to spells.2da VS.
+// Unknown/synthetic spells absent from spells.2da default conservatively to true.
+fn has_somatic_component(spell: Spell): bool {
+    if (!exists(spell)) {
+        return true;
+    }
+    var vs = String.to_lower(Array.get(_spells, spell as int).vs_components);
+    return vs == "s" || vs == "vs" || vs == "sv";
+}

@@ -26,6 +26,8 @@ import core.effects as effects;
 [[native]] fn combat_has_acted(actor: Creature): bool;
 // Marks an active combatant as having acted (e.g. after resolving an ability).
 [[native]] fn mark_combat_acted(actor: Creature): bool;
+// Executes one AoO swing through the engine's unified attack commit & bookkeeping path.
+[[native]] fn execute_aoo_attack(reactor: Creature, subject: object): bool;
 // Current combat round index derived from EventSystem::current_tick() / round_ticks.
 [[native]] fn current_combat_round(round_ticks: int): int;
 

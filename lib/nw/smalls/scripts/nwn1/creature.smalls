@@ -1510,22 +1510,15 @@ fn _movement_rate_row(obj: Creature, raw_walkrate: int): int {
 }
 
 fn get_base_moverate(creature: Creature): float {
-    var levels = get_propset!(CreatureLevels)(creature);
-    var row = _movement_rate_row(creature, levels.walkrate);
-    if (row == 1) {
-        return 0.0;
-    }
+    return CreatureSpeeds.creature_base_moverate(creature);
+}
 
-    var result = CreatureSpeeds.get_base_moverate(row);
-    if (result > 0.0) {
-        return result;
-    }
-    return CreatureSpeeds.get_base_moverate(0);
+fn get_movement_rate(creature: Creature): float {
+    return CreatureSpeeds.creature_movement_rate(creature);
 }
 
 fn update_movement_rate(creature: Creature): bool {
-    return NativeCreature.set_movement_rate(
-        creature, get_base_moverate(creature));
+    return CreatureSpeeds.update_creature_movement_rate(creature);
 }
 
 fn update_visual(creature: Creature): bool {
@@ -3023,9 +3016,11 @@ fn get_skill_rank_full(obj: Creature, skill: Const.Skill, versus: object): int {
     rank += mfeat.resolve(obj, Const.mfeat_skill_focus_epic, skill);
     rank += Mod.sum_modifiers(obj, Const.mod_type_skill, skill as int, versus);
 
-    // Effects
+    // Effects + condition penalties (Doom -2, Fear -2).
     const eff_inc = Comb.aggregate_effect_int(obj, Const.effect_type_skill_increase, skill as int, versus, 0, 0);
-    const eff_dec = Comb.aggregate_effect_int(obj, Const.effect_type_skill_decrease, skill as int, versus, 0, 0);
+    var eff_dec = Comb.aggregate_effect_int(obj, Const.effect_type_skill_decrease, skill as int, versus, 0, 0);
+    if (Comb.is_doomed(obj as object)) { eff_dec += 2; }
+    if (Comb.is_frightened(obj as object)) { eff_dec += 2; }
 
     return rank + Math.clamp(eff_inc - eff_dec, -20, 20);
 }
@@ -3045,6 +3040,10 @@ fn _takes_twenty(obj: Creature, skill: Const.Skill): bool {
 }
 
 fn resolve_skill_check(obj: Creature, skill: Const.Skill, dc: int, versus: object): bool {
+    // NWN1/3E Deafness: deafened creatures automatically fail Listen checks.
+    if (skill == Const.skill_listen && Comb.is_deaf(obj as object)) {
+        return false;
+    }
     var rank = get_skill_rank_full(obj, skill, versus);
     if (rank + 20 < dc) { return false; }
     if (_takes_twenty(obj, skill)) { return true; }

@@ -250,11 +250,13 @@ int32_t object_find_first_effect_of(nw::ObjectHandle obj, int32_t effect_type, i
         : 0;
     if (start >= effects.size()) { return -1; }
 
+    const auto wanted_type = EffectType::make(effect_type);
     auto begin = std::begin(effects);
     auto end = std::end(effects);
-    auto it = find_first_effect_of(begin + start, end,
-        EffectType::make(effect_type), subtype);
-    if (it == end) { return -1; }
+    auto it = find_first_effect_of(begin + start, end, wanted_type, subtype);
+    if (it == end || it->type != wanted_type || (subtype >= 0 && it->subtype != subtype)) {
+        return -1;
+    }
 
     const auto index = std::distance(begin, it);
     return index <= std::numeric_limits<int32_t>::max()
@@ -420,6 +422,16 @@ bool mark_combat_acted(nw::ObjectHandle actor)
     return cre && nw::combat::mark_acted_in_combat(cre);
 }
 
+bool execute_aoo_attack(nw::ObjectHandle reactor, nw::ObjectHandle subject)
+{
+    auto* cre = as_creature(reactor);
+    auto* tgt = nw::kernel::objects().get_object_base(subject);
+    if (!cre || !tgt) {
+        return false;
+    }
+    return nw::combat::execute_aoo_attack(cre, tgt);
+}
+
 int32_t current_combat_round(int32_t round_ticks)
 {
     if (round_ticks <= 0) {
@@ -467,6 +479,7 @@ void register_core_combat(Runtime& rt)
         .function("combat_in_combat", +[](nw::ObjectHandle actor) -> bool { return combat_in_combat(actor); })
         .function("combat_has_acted", +[](nw::ObjectHandle actor) -> bool { return combat_has_acted(actor); })
         .function("mark_combat_acted", +[](nw::ObjectHandle actor) -> bool { return mark_combat_acted(actor); })
+        .function("execute_aoo_attack", +[](nw::ObjectHandle reactor, nw::ObjectHandle subject) -> bool { return execute_aoo_attack(reactor, subject); })
         .function("current_combat_round", +[](int32_t round_ticks) -> int32_t { return current_combat_round(round_ticks); })
         .function("creature_equip_version", +[](nw::ObjectHandle obj) -> int32_t { return creature_equip_version(obj); })
         .finalize();

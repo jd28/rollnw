@@ -11,6 +11,7 @@
       { "target": "school", "value": { "kind": "constant", "type": "int", "value": -1 } },
       { "target": "school_letter", "value": { "kind": "column", "column": "School", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "range_code", "value": { "kind": "column", "column": "Range", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "vs_components", "value": { "kind": "column", "column": "VS", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "conj_time_ms", "value": { "kind": "column", "column": "ConjTime", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "cast_time_ms", "value": { "kind": "column", "column": "CastTime", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "user_type", "value": { "kind": "column", "column": "UserType", "type": "int", "on_missing": "default", "default": 0 } },

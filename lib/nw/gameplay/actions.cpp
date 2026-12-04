@@ -442,6 +442,33 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 const auto* v = kernel::objects().components().find_vitals(h);
                 return v && v->hp_max > 0;
             };
+            // Revalidates selected-profile casting eligibility (incapacitation / silence / death)
+            // without altering the cast-time snapshot or consuming a spell slot.
+            // Returns 1 if eligible, 0 if interrupted, -1 on profile failure.
+            auto check_casting_eligible = [&]() -> int {
+                if (has_actor_vitals(state.actor) && read_actor_hp(state.actor) <= 0) {
+                    result.ability_status = -2;
+                    finish(state, result, ActionStatus::rejected);
+                    return 0;
+                }
+                auto& rt_check = kernel::runtime();
+                if (!rt_check.profile_has_can_continue_casting_hook()) {
+                    return 1;
+                }
+                const auto ok = rt_check.profile_can_continue_casting(
+                    state.actor, state.ability_domain, state.ability_id,
+                    state.ability_source, state.ability_modifier);
+                if (kernel::services().generation() != generation || !ok.has_value()) {
+                    finish(state, result, ActionStatus::profile_failed);
+                    return -1;
+                }
+                if (!*ok) {
+                    result.ability_status = -2;
+                    finish(state, result, ActionStatus::rejected);
+                    return 0;
+                }
+                return 1;
+            };
 
             if (state.phase != ActionPhase::casting) {
                 const auto* actor_sp = kernel::objects().components().find_spatial(state.actor);
@@ -518,6 +545,10 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                             }
                         }
                     }
+                    // Even if casting AoO dealt 0 damage, on-hit incapacitation/silence must interrupt.
+                    if (aoo_count > 0 && check_casting_eligible() != 1) {
+                        continue;
+                    }
                 }
 
                 if (state.cast_ticks > 0) {
@@ -526,14 +557,12 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                     continue;
                 }
             } else {
-                // Mid-cast damage / interruption check while ActionPhase::casting is active.
+                // Mid-cast eligibility + damage interruption check on every active casting tick.
+                if (check_casting_eligible() != 1) {
+                    continue;
+                }
                 if (has_actor_vitals(state.actor)) {
                     const int32_t hp_now = read_actor_hp(state.actor);
-                    if (hp_now <= 0) {
-                        result.ability_status = -2;
-                        finish(state, result, ActionStatus::rejected);
-                        continue;
-                    }
                     if (hp_now < state.cast_last_hp) {
                         const int32_t dmg = state.cast_last_hp - hp_now;
                         state.cast_last_hp = hp_now;
@@ -555,6 +584,11 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
 
                 if (state.elapsed_ticks < state.cast_ticks) { ++state.elapsed_ticks; }
                 if (state.elapsed_ticks < state.cast_ticks) { continue; }
+            }
+
+            // Final eligibility gate right before impact (preserves cast-time snapshot).
+            if (check_casting_eligible() != 1) {
+                continue;
             }
 
             smalls::ProfileAbilityImpactResult impact{};

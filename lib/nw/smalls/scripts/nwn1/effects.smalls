@@ -1,9 +1,16 @@
 import core.array as arr;
+import core.combat as NativeCombat;
 import core.effects as eff;
 import core.creature as NativeCreature;
 import core.object as O;
+import core.string as String;
+import nwn1.classes as Classes;
+import nwn1.combat_primitives as Comb;
+import nwn1.creature_speeds as CreatureSpeeds;
 import nwn1.creature_state as Cre;
-from nwn1.propsets import { CreatureCombat, CreatureHealth };
+import nwn1.diseases as Diseases;
+import nwn1.races as Races;
+from nwn1.propsets import { CreatureCombat, CreatureHealth, CreatureStats };
 from nwn1.propsets import { CreatureCombatCache };
 
 from core.math import { abs, clamp, max };
@@ -98,7 +105,7 @@ fn register_effect_types() {
     _register_effect_type(Const.effect_type_silence, Const.object_mask_creature, effect_event_none);
     _register_effect_type(Const.effect_type_deafness, Const.object_mask_creature, effect_event_none);
     _register_effect_type(Const.effect_type_blindness, Const.object_mask_creature, effect_event_none);
-    _register_effect_type(Const.effect_type_slow, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_slow, Const.object_mask_creature, effect_event_apply_remove);
     _register_effect_type(Const.effect_type_knockdown, Const.object_mask_creature, effect_event_none);
 
     // Spell defense effects consumed by nwn1.ability impact resolution.
@@ -172,6 +179,8 @@ fn on_effects(obj: object, effects_batch: array!(eff.Effect), is_apply: bool) {
                     // Resistance effects don't cache values - just invalidate if we were caching
                     // Currently resistance values are queried fresh during combat
                     modifier.refresh_defense_cache(cre);
+                } elif (effect_type == Const.effect_type_slow as int) {
+                    CreatureSpeeds.update_creature_movement_rate(cre);
                 } elif (effect_type == Const.effect_type_damage_reduction as int) {
                     // DR effects don't cache values - queried fresh during combat
                     modifier.refresh_defense_cache(cre);
@@ -193,14 +202,68 @@ fn _apply_tick_hp_damage(cre: Creature, amount: int) {
     NativeCreature.set_vitals(cre, health.hp_current, health.hp_max);
 }
 
+fn _fort_save_vs_disease(cre: Creature): int {
+    var stats = get_propset!(CreatureStats)(cre);
+    var con = stats.abilities[Const.ability_constitution as int];
+    con += Races.ability_modifier(stats.race, Const.ability_constitution as int);
+    con += modifier.sum_modifiers(cre, Const.mod_type_ability, Const.ability_constitution as int, O.invalid);
+    var con_inc = Comb.aggregate_effect_int(cre as object, Const.effect_type_ability_increase,
+        Const.ability_constitution as int, O.invalid, 0, 0);
+    var con_dec = Comb.aggregate_effect_int(cre as object, Const.effect_type_ability_decrease,
+        Const.ability_constitution as int, O.invalid, 0, 0);
+    con += clamp(con_inc - con_dec, -12, 12);
+    var con_mod = con >= 10 ? (con - 10) / 2 : (con - 11) / 2;
+
+    var total = stats.save_fort + con_mod;
+    var class_count = Cre.get_class_count(cre);
+    for (var i = 0; i < class_count; i += 1) {
+        total += Classes.save_bonus(Cre.get_class_at(cre, i),
+            Cre.get_class_levels_at(cre, i), Const.saving_throw_fort);
+    }
+    total += modifier.sum_modifiers(cre, Const.mod_type_save, Const.saving_throw_fort as int, O.invalid);
+
+    const vs_disease = Const.saving_throw_vs_disease as int;
+    const fort_sub = Const.saving_throw_fort as int;
+    const all_sub = Const.saving_throw_all as int;
+    var inc = Comb.aggregate_effect_int_filtered(cre as object, Const.effect_type_saving_throw_increase,
+        fort_sub, O.invalid, 1, vs_disease, 0, 0)
+        + Comb.aggregate_effect_int_filtered(cre as object, Const.effect_type_saving_throw_increase,
+            all_sub, O.invalid, 1, vs_disease, 0, 0);
+    var dec = Comb.aggregate_effect_int_filtered(cre as object, Const.effect_type_saving_throw_decrease,
+        fort_sub, O.invalid, 1, vs_disease, 0, 0)
+        + Comb.aggregate_effect_int_filtered(cre as object, Const.effect_type_saving_throw_decrease,
+            all_sub, O.invalid, 1, vs_disease, 0, 0);
+    if (Comb.is_doomed(cre as object)) { dec += 2; }
+    if (Comb.is_frightened(cre as object)) { dec += 2; }
+    total += clamp(inc - dec, -20, 20);
+    return max(0, total);
+}
+
+fn _resolve_disease_tick_save(cre: Creature, dc: int): bool {
+    var clamped_dc = clamp(dc, 1, 255);
+    var roll = NativeCombat.roll_uniform_int(1, 20);
+    if (roll == 1) { return false; }
+    if (roll == 20) { return true; }
+    return roll + _fort_save_vs_disease(cre) >= clamped_dc;
+}
+
+fn _apply_disease_channel(cre: Creature, dam: int, dice: int, ability_id: int) {
+    if (ability_id < 0 || ability_id > 5 || dam <= 0 || dice <= 0) { return; }
+    var rolled = NativeCombat.roll_dice(dam, dice, 0, 1);
+    if (rolled <= 0) { return; }
+    var penalty = ability_modifier(Const.Ability(ability_id), -rolled);
+    if (eff.is_valid(penalty)) {
+        O.apply_effect(cre, penalty);
+    }
+}
+
 fn on_effect_tick(obj: object, effect: eff.Effect) {
     switch (obj) {
         case Creature(cre): {
             var effect_type = eff.get_type(effect);
             if (effect_type == Const.effect_type_wounding as int) {
                 _apply_tick_hp_damage(cre, eff.get_int(effect, 0));
-            } elif (effect_type == Const.effect_type_poison as int
-                || effect_type == Const.effect_type_disease as int) {
+            } elif (effect_type == Const.effect_type_poison as int) {
                 var hp_dmg = eff.get_int(effect, 0);
                 if (hp_dmg > 0) {
                     _apply_tick_hp_damage(cre, hp_dmg);
@@ -211,6 +274,35 @@ fn on_effect_tick(obj: object, effect: eff.Effect) {
                     var penalty = ability_modifier(ability, -ability_dmg);
                     if (eff.is_valid(penalty)) {
                         O.apply_effect(cre, penalty);
+                    }
+                }
+            } elif (effect_type == Const.effect_type_disease as int) {
+                var disease_id = eff.get_int(effect, 2);
+                if (disease_id >= 0) {
+                    if (Diseases.is_valid(disease_id)) {
+                        var d = Diseases.entry(disease_id);
+                        var resisted = false;
+                        if (d.subs_save > 0) {
+                            resisted = _resolve_disease_tick_save(cre, d.subs_save);
+                        }
+                        if (!resisted) {
+                            _apply_disease_channel(cre, d.dam_1, d.dice_1, d.type_1);
+                            _apply_disease_channel(cre, d.dam_2, d.dice_2, d.type_2);
+                            _apply_disease_channel(cre, d.dam_3, d.dice_3, d.type_3);
+                        }
+                    }
+                } else {
+                    var hp_dmg = eff.get_int(effect, 0);
+                    if (hp_dmg > 0) {
+                        _apply_tick_hp_damage(cre, hp_dmg);
+                    }
+                    var ability_dmg = eff.get_int(effect, 1);
+                    if (ability_dmg > 0) {
+                        var ability = Const.Ability(eff.get_subtype(effect));
+                        var penalty = ability_modifier(ability, -ability_dmg);
+                        if (eff.is_valid(penalty)) {
+                            O.apply_effect(cre, penalty);
+                        }
                     }
                 }
             }
@@ -378,8 +470,8 @@ fn poison(ability: Const.Ability, ability_damage_per_tick: int, hp_damage_per_ti
     return result;
 }
 
-// Repeating disease: applies HP damage (`hp_damage_per_tick`) and/or ability penalty
-// (`ability_damage_per_tick` against `ability`) every `interval` seconds.
+// Repeating disease: explicit direct-parameter constructor (int(2) == -1 distinguishes
+// it from disease.2da-backed effects created by disease_from_row()).
 fn disease(ability: Const.Ability, ability_damage_per_tick: int, hp_damage_per_tick: int,
     duration: float, interval: float = 6.0): eff.Effect {
     if ((ability_damage_per_tick <= 0 && hp_damage_per_tick <= 0) || interval <= 0.0) {
@@ -390,6 +482,33 @@ fn disease(ability: Const.Ability, ability_damage_per_tick: int, hp_damage_per_t
     eff.set_subtype(result, ability as int);
     eff.set_int(result, 0, hp_damage_per_tick);
     eff.set_int(result, 1, ability_damage_per_tick);
+    eff.set_int(result, 2, -1);
+    eff.set_duration(result, duration);
+    eff.set_tick_interval(result, interval);
+    return result;
+}
+
+// Data-driven disease effect backed by disease.2da. Strictly rejects negative,
+// out-of-range, or blank/gap rows by returning an invalid effect handle.
+fn disease_from_row(disease_id: int, duration: float, interval: float = 6.0): eff.Effect {
+    if (interval <= 0.0 || !Diseases.is_valid(disease_id)) {
+        return eff.invalid();
+    }
+    var d = Diseases.entry(disease_id);
+    var result = eff.create();
+    eff.set_type(result, Const.effect_type_disease as int);
+    eff.set_subtype(result, disease_id);
+    eff.set_int(result, 0, 0);
+    eff.set_int(result, 1, 0);
+    eff.set_int(result, 2, disease_id);
+    eff.set_int(result, 3, d.first_save);
+    eff.set_int(result, 4, d.subs_save);
+    eff.set_int(result, 5, d.incu_hours);
+    if (String.to_upper(d.disease_type) == "SUPER") {
+        eff.set_category(result, Const.effect_category_supernatural);
+    } else {
+        eff.set_category(result, Const.effect_category_extraordinary);
+    }
     eff.set_duration(result, duration);
     eff.set_tick_interval(result, interval);
     return result;
@@ -564,6 +683,7 @@ fn skill_modifier(skill: Const.Skill, modifier: int): eff.Effect {
 fn _handled_effect_types(): array!(int) {
     var result: array!(int) = {};
     arr.push(result, Const.effect_type_haste as int);
+    arr.push(result, Const.effect_type_slow as int);
     arr.push(result, Const.effect_type_death as int);
     arr.push(result, Const.effect_type_temporary_hitpoints as int);
     arr.push(result, Const.effect_type_damage_immunity_increase as int);

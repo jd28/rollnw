@@ -620,6 +620,10 @@ fn check_cast_interruption(caster: Creature, damage_taken: int, effective_level:
     return Ability.check_cast_interruption(caster, damage_taken, effective_level);
 }
 
+fn can_continue_casting(caster: Creature, domain: int, ability: int, source: int, modifier: int): bool {
+    return Ability.can_continue_casting(caster, domain, ability, source, modifier);
+}
+
 fn execute_ability_impact(
     area: Area,
     caster: Creature,

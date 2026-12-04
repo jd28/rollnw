@@ -699,6 +699,9 @@ struct Runtime : public nw::kernel::Service {
         int32_t effective_level);
     std::optional<bool> profile_check_cast_interruption(ObjectHandle caster, int32_t damage_taken,
         int32_t effective_level);
+    bool profile_has_can_continue_casting_hook() const noexcept;
+    std::optional<bool> profile_can_continue_casting(ObjectHandle caster, int32_t domain,
+        int32_t ability, int32_t source, int32_t modifier);
     bool profile_execute_ability_impact(ObjectHandle area, ObjectHandle caster,
         int32_t domain, int32_t ability, int32_t source, int32_t modifier,
         ObjectHandle target, bool has_point, glm::vec3 point, float aoe_radius,
@@ -1857,6 +1860,7 @@ private:
     const CompiledFunction* profile_snapshot_ability_use_hook_ = nullptr;
     const CompiledFunction* profile_check_defensive_casting_hook_ = nullptr;
     const CompiledFunction* profile_check_cast_interruption_hook_ = nullptr;
+    const CompiledFunction* profile_can_continue_casting_hook_ = nullptr;
     const CompiledFunction* profile_execute_ability_impact_hook_ = nullptr;
     TypeID profile_creature_heartbeat_propset_type_ = invalid_type_id;
     uint32_t profile_creature_heartbeat_offset_ = UINT32_MAX;

@@ -6,6 +6,7 @@
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/TwoDACache.hpp>
+#include <nw/nav/NavTileBuild.hpp>
 #include <nw/nav/NavWorld.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/AreaSpatialIndex.hpp>
@@ -19,6 +20,8 @@
 #include <nw/rules/combat.hpp>
 #include <nw/rules/combat_scheduler.hpp>
 #include <nw/rules/effects.hpp>
+#include <nw/server/sim_navigation.hpp>
+#include <nw/server/sim_world.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/platform.hpp>
 
@@ -83,6 +86,22 @@ void place_in_area(ObjectHandle obj, ObjectID area_id, glm::vec3 pos)
     ASSERT_TRUE(kernel::objects().components().set_location(obj, loc));
     reindex_area_spatials(kernel::objects().components(), std::span{&area_id, 1});
 }
+
+struct ScopedSeededRng {
+    DiceRng rng;
+    DiceRng* prev = nullptr;
+
+    explicit ScopedSeededRng(uint64_t seed)
+        : rng(DiceRng::from_seed(seed))
+        , prev(bind_active_dice_rng(&rng))
+    {
+    }
+
+    ~ScopedSeededRng()
+    {
+        bind_active_dice_rng(prev);
+    }
+};
 
 void set_vitals(ObjectHandle obj, int32_t hp_cur, int32_t hp_max)
 {
@@ -614,6 +633,7 @@ TEST(Nwn1CombatSubsystems, AbilityPipelineSnapshotImpactSrImmunityAndCastingInCo
     ASSERT_NE(rt.load_module_from_source("test.ability_combat", R"(
 import core.array as arr;
 import core.object as Obj;
+from core.types import { Spell };
 import nwn1.ability as Ability;
 import nwn1.constants as Const;
 import nwn1.creature as NCre;
@@ -671,9 +691,10 @@ fn setup_caster(cre: Creature, int_score: int, wiz_levels: int, spell_id: int, m
     h.hp_current = 100;
     var book = get_propset!(CreatureSpellbook)(cre);
     arr.clear(book.entries);
+    const eff_level = NCre.effective_spell_level(Const.class_type_wizard, Spell(spell_id), meta);
     arr.push(book.entries, SpellEntry {
         class_id = Const.class_type_wizard as int,
-        spell_level = 1,
+        spell_level = eff_level >= 0 ? eff_level : 1,
         slot = 0,
         spell_id = spell_id,
         metamagic = meta,
@@ -1118,6 +1139,7 @@ fn unimplemented_count(): int {
 )"),
         nullptr);
 
+    ScopedSeededRng rng_scope(0x0417D15EULL);
     ScopedCombatObjects scope;
     auto* attacker = scope.make_creature();
     auto* target = scope.make_creature();
@@ -1290,6 +1312,1450 @@ fn cast_with_synth_armor(area: Area, caster: Creature, chest: Item, still: bool)
                 nwn1::bridge::make_object_arg(chest->handle()), smalls::Value::make_bool(true)});
         ASSERT_TRUE(r2.ok()) << r2.error_message;
         EXPECT_EQ(r2.value.data.ival, 1) << "Still Spell must bypass arcane spell failure";
+    }
+
+    kernel::services().shutdown();
+    std::filesystem::remove_all(tmp_dir);
+    kernel::services().start();
+}
+
+TEST(Nwn1CombatSubsystems, MidCastIncapacitationAndSilenceInterruptActiveCast)
+{
+    auto& rt = kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.midcast_interrupt", R"(
+import core.array as arr;
+import core.object as Obj;
+from core.types import { Spell };
+import nwn1.ability as Ability;
+import nwn1.constants as Const;
+import nwn1.creature as NCre;
+import nwn1.effects as nwn1eff;
+import nwn1.init as Init;
+import nwn1.metamagic as Meta;
+from nwn1.ability import { AbilityUse, AbilityUseResult };
+from nwn1.propsets import { CreatureHealth, CreatureLevels, CreatureSpellbook, CreatureStats, SpellEntry };
+
+var fired_count: int = 0;
+var last_cl: int = 0;
+var last_dc: int = 0;
+
+fn _probe(use: AbilityUse): AbilityUseResult {
+    fired_count += 1;
+    last_cl = use.caster_level;
+    last_dc = use.save_dc;
+    var r = Ability.empty_result();
+    r.handled = true;
+    r.consume_use = true;
+    return r;
+}
+
+fn setup_caster(caster: Creature, spell_id: int, meta: int) {
+    Init.init();
+    fired_count = 0;
+    last_cl = 0;
+    last_dc = 0;
+    Ability.clear_handlers();
+    Ability.register_handler("midcast_probe", Ability.domain_spell, spell_id, _probe);
+
+    var st = get_propset!(CreatureStats)(caster);
+    st.abilities[Const.ability_intelligence as int] = 18; // +4 mod
+    var lv = get_propset!(CreatureLevels)(caster);
+    lv.classes[0] = Const.class_type_wizard as int;
+    lv.class_levels[0] = 7;
+    var h = get_propset!(CreatureHealth)(caster);
+    h.hp_max = 100;
+    h.hp_current = 100;
+
+    var book = get_propset!(CreatureSpellbook)(caster);
+    arr.clear(book.entries);
+    const eff_level = NCre.effective_spell_level(Const.class_type_wizard, Spell(spell_id), meta);
+    arr.push(book.entries, SpellEntry {
+        class_id = Const.class_type_wizard as int,
+        spell_level = eff_level >= 0 ? eff_level : 1,
+        slot = 0,
+        spell_id = spell_id,
+        metamagic = meta,
+        flags = 0,
+    });
+}
+
+fn apply_condition(cre: Creature, kind: int) {
+    if (kind == 0) { Obj.apply_effect(cre as object, nwn1eff.hold(60.0)); }
+    elif (kind == 1) { Obj.apply_effect(cre as object, nwn1eff.silence(60.0)); }
+    elif (kind == 2) { Obj.apply_effect(cre as object, nwn1eff.stunned(60.0)); }
+    elif (kind == 3) { Obj.apply_effect(cre as object, nwn1eff.sleep(60.0)); }
+    elif (kind == 4) { Obj.apply_effect(cre as object, nwn1eff.daze(60.0)); }
+    elif (kind == 5) { Obj.apply_effect(cre as object, nwn1eff.confusion(60.0)); }
+    elif (kind == 6) { Obj.apply_effect(cre as object, nwn1eff.fear(60.0)); }
+    elif (kind == 7) { Obj.apply_effect(cre as object, nwn1eff.knockdown(60.0)); }
+}
+
+fn slot_remaining(caster: Creature, spell_id: int, meta: int): int {
+    return Ability.can_use_spell(caster, Const.class_type_wizard, Spell(spell_id), meta) ? 1 : 0;
+}
+
+fn get_fired_count(): int { return fired_count; }
+fn get_last_cl(): int { return last_cl; }
+fn get_last_dc(): int { return last_dc; }
+)"),
+        nullptr);
+
+    const auto call_int = [&](const char* fn, Vector<smalls::Value> args) -> int32_t {
+        auto r = rt.execute_script("test.midcast_interrupt", fn, args);
+        EXPECT_TRUE(r.ok()) << fn << ": " << r.error_message;
+        return r.value.data.ival;
+    };
+
+    // Magic Missile (107) has VS = "vs" (verbal + somatic).
+    constexpr int32_t spell_magic_missile = 107;
+    constexpr int32_t meta_none = 0;
+    constexpr int32_t meta_silent = 16; // Metamagic.metamagic_silent
+
+    auto run_midcast_case = [&](int32_t condition_kind, int32_t meta, bool expect_complete) {
+        ScopedCombatObjects scope;
+        auto* area = scope.make_area();
+        auto* caster = scope.make_creature();
+        auto* target = scope.make_creature();
+        ASSERT_NE(area, nullptr);
+        ASSERT_NE(caster, nullptr);
+        ASSERT_NE(target, nullptr);
+
+        place_in_area(caster->handle(), area->handle().id, {0.0f, 0.0f, 0.0f});
+        place_in_area(target->handle(), area->handle().id, {4.0f, 0.0f, 0.0f});
+        set_vitals(caster->handle(), 100, 100);
+        set_vitals(target->handle(), 100, 100);
+
+        auto sr = rt.execute_script("test.midcast_interrupt", "setup_caster",
+            {nwn1::bridge::make_object_arg(caster->handle()),
+                smalls::Value::make_int(spell_magic_missile),
+                smalls::Value::make_int(meta)});
+        ASSERT_TRUE(sr.ok()) << sr.error_message;
+
+        nav::NavWorldState nav_world;
+        gameplay::ActorActionState state{};
+        state.actor = caster->handle();
+        gameplay::ActorActionRequest req{};
+        req.actor_index = 0;
+        req.kind = gameplay::ActionKind::use_ability;
+        req.target = target->handle();
+        req.ability_domain = 0; // domain_spell
+        req.ability_id = spell_magic_missile;
+        req.ability_source = 10; // Wizard
+        req.ability_modifier = meta;
+        req.ability_range = 20.0f;
+        req.cast_ticks = 4;
+
+        gameplay::ActorActionResult submit_res{};
+        ASSERT_TRUE(gameplay::submit_actor_actions(
+            std::span{&state, 1}, std::span{&req, 1}, std::span{&submit_res, 1}));
+        ASSERT_EQ(submit_res.status, gameplay::ActionStatus::accepted);
+
+        // Tick 1: snapshots cast and enters ActionPhase::casting.
+        gameplay::ActionMovement move{};
+        gameplay::ActorActionResult prep_res{};
+        gameplay::ActorActionResult step_res{};
+        gameplay::ActionMovementStatus arrived = gameplay::ActionMovementStatus::arrived;
+        ASSERT_TRUE(gameplay::prepare_actor_actions(area->handle(), std::span{&state, 1},
+            std::span{&move, 1}, std::span{&prep_res, 1}));
+        ASSERT_TRUE(gameplay::complete_actor_actions(area->handle(), nav_world, 1.5f,
+            std::span{&state, 1}, std::span{&arrived, 1}, std::span{&step_res, 1}));
+        ASSERT_EQ(state.phase, gameplay::ActionPhase::casting);
+
+        // Apply condition mid-cast with ZERO HP damage!
+        auto ar = rt.execute_script("test.midcast_interrupt", "apply_condition",
+            {nwn1::bridge::make_object_arg(caster->handle()),
+                smalls::Value::make_int(condition_kind)});
+        ASSERT_TRUE(ar.ok()) << ar.error_message;
+
+        // Tick 2+: must interrupt immediately on next tick when blocked, or complete for Silent Spell + Silence.
+        for (int tick = 0; tick < 6; ++tick) {
+            ASSERT_TRUE(gameplay::prepare_actor_actions(area->handle(), std::span{&state, 1},
+                std::span{&move, 1}, std::span{&prep_res, 1}));
+            ASSERT_TRUE(gameplay::complete_actor_actions(area->handle(), nav_world, 1.5f,
+                std::span{&state, 1}, std::span{&arrived, 1}, std::span{&step_res, 1}));
+            if (step_res.status == gameplay::ActionStatus::applied
+                || step_res.status == gameplay::ActionStatus::rejected
+                || step_res.status == gameplay::ActionStatus::profile_failed) {
+                break;
+            }
+        }
+
+        if (expect_complete) {
+            EXPECT_EQ(step_res.status, gameplay::ActionStatus::applied)
+                << "condition_kind=" << condition_kind << " meta=" << meta;
+            EXPECT_EQ(step_res.ability_status, 1);
+            EXPECT_EQ(call_int("get_fired_count", {}), 1);
+            EXPECT_EQ(call_int("get_last_cl", {}), 7);
+            EXPECT_EQ(call_int("get_last_dc", {}), 15);
+            EXPECT_EQ(call_int("slot_remaining", {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(spell_magic_missile), smalls::Value::make_int(meta)}), 0);
+        } else {
+            EXPECT_EQ(step_res.status, gameplay::ActionStatus::rejected)
+                << "condition_kind=" << condition_kind << " meta=" << meta;
+            EXPECT_EQ(step_res.ability_status, -2)
+                << "expected interrupted status (-2) for condition_kind=" << condition_kind;
+            EXPECT_EQ(call_int("get_fired_count", {}), 0)
+                << "interrupted spell must NOT fire for condition_kind=" << condition_kind;
+            EXPECT_EQ(call_int("slot_remaining", {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(spell_magic_missile), smalls::Value::make_int(meta)}), 1)
+                << "interrupted spell must NOT consume slot for condition_kind=" << condition_kind;
+        }
+    };
+
+    // Hold (0), Silence non-Silent (1), Stun (2), Sleep (3), Daze (4), Confusion (5), Fear (6), Knockdown (7) -> ALL interrupt!
+    for (int32_t kind = 0; kind <= 7; ++kind) {
+        run_midcast_case(kind, meta_none, false);
+    }
+    // Silence mid-cast WITH Silent Spell metamagic -> completes and preserves snapshot!
+    run_midcast_case(1, meta_silent, true);
+}
+
+TEST(Nwn1CombatSubsystems, ConditionBehaviorsDoomSlowDeafnessDazeFearConfusion)
+{
+    auto& rt = kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.six_conditions", R"(
+import core.array as arr;
+import core.effects as eff;
+import core.item as CoreItem;
+import core.object as Obj;
+from core.types import { Spell };
+import nwn1.ability as Ability;
+import nwn1.combat as NC;
+import nwn1.combat_primitives as C;
+import nwn1.constants as Const;
+import nwn1.creature as NCre;
+import nwn1.creature_speeds as Speeds;
+import nwn1.creature_state as Cre;
+import nwn1.effects as nwn1eff;
+import nwn1.init as Init;
+import nwn1.metamagic as Meta;
+import nwn1.modifier as Mod;
+import nwn1.saving_throws as Saves;
+import nwn1.spatial_combat as Spatial;
+from nwn1.ability import { AbilityUse, AbilityUseResult };
+from nwn1.propsets import { CreatureCombat, CreatureHealth, CreatureLevels, CreatureSpellbook, CreatureStats, ItemStats, SpellEntry };
+
+fn _cast_ok(_use: AbilityUse): AbilityUseResult {
+    var r = Ability.empty_result();
+    r.handled = true;
+    r.consume_use = false;
+    return r;
+}
+
+fn setup_fighter(cre: Creature, weapon: Item, offhand: Item) {
+    Init.init();
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_strength as int] = 16;     // +3
+    st.abilities[Const.ability_dexterity as int] = 16;    // +3
+    st.abilities[Const.ability_constitution as int] = 14; // +2
+    st.abilities[Const.ability_intelligence as int] = 16; // +3
+    st.abilities[Const.ability_wisdom as int] = 14;       // +2
+    st.abilities[Const.ability_charisma as int] = 12;     // +1
+    st.save_fort = 5;
+    st.save_reflex = 5;
+    st.save_will = 5;
+    // Give 30 ranks in Listen and Spot so Listen auto-fail under Deafness is unmistakable.
+    for (var s = 0; s < 28; s += 1) {
+        if (s >= arr.len(st.skills)) { arr.push(st.skills, 10); }
+        else { st.skills[s] = 10; }
+    }
+    st.skills[Const.skill_listen as int] = 30;
+
+    var lv = get_propset!(CreatureLevels)(cre);
+    lv.classes[0] = Const.class_type_fighter as int;
+    lv.class_levels[0] = 16; // BAB 16 -> 4 onhand attacks
+    lv.walkrate = 0;         // PC walkrate = 2.0 m/s
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = 1;
+    h.hp_max = 200;
+    h.hp_current = 200;
+
+    var ws = get_propset!(ItemStats)(weapon);
+    ws.base_item = Const.base_item_longsword as int;
+    CoreItem.equip_item_in_slot(cre, weapon, Const.equip_index_righthand);
+
+    if ((offhand as object) != Obj.invalid) {
+        var os = get_propset!(ItemStats)(offhand);
+        os.base_item = Const.base_item_shortsword as int;
+        CoreItem.equip_item_in_slot(cre, offhand, Const.equip_index_lefthand);
+    }
+
+    NC.refresh_combat_weapon_cache(cre);
+    NCre.update_movement_rate(cre);
+}
+
+fn setup_caster(cre: Creature, spell_id: int, meta: int) {
+    Init.init();
+    Ability.clear_handlers();
+    Ability.register_handler("cond_cast", Ability.domain_spell, spell_id, _cast_ok);
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_intelligence as int] = 18;
+    var lv = get_propset!(CreatureLevels)(cre);
+    lv.classes[0] = Const.class_type_wizard as int;
+    lv.class_levels[0] = 7;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.hp_max = 100;
+    h.hp_current = 100;
+    var book = get_propset!(CreatureSpellbook)(cre);
+    arr.clear(book.entries);
+    const eff_level = NCre.effective_spell_level(Const.class_type_wizard, Spell(spell_id), meta);
+    arr.push(book.entries, SpellEntry {
+        class_id = Const.class_type_wizard as int,
+        spell_level = eff_level >= 0 ? eff_level : 1,
+        slot = 0,
+        spell_id = spell_id,
+        metamagic = meta,
+        flags = 0,
+    });
+}
+
+fn apply_cond(cre: Creature, kind: int): eff.Effect {
+    var e = eff.invalid();
+    if (kind == 0) { e = nwn1eff.doom(60.0); }
+    elif (kind == 1) { e = nwn1eff.slow(60.0); }
+    elif (kind == 2) { e = nwn1eff.deafness(60.0); }
+    elif (kind == 3) { e = nwn1eff.daze(60.0); }
+    elif (kind == 4) { e = nwn1eff.fear(60.0); }
+    elif (kind == 5) { e = nwn1eff.confusion(60.0); }
+    Obj.apply_effect(cre as object, e);
+    return e;
+}
+
+fn remove_cond(cre: Creature, e: eff.Effect) {
+    Obj.remove_effect(cre as object, e);
+}
+
+fn get_ab(cre: Creature, tgt: Creature): int {
+    return NC.resolve_attack_bonus(cre, Const.attack_type_onhand, tgt as object);
+}
+fn get_ac(cre: Creature, atk: Creature): int {
+    return Mod.compute_armor_class(cre as object, atk as object);
+}
+fn get_base_dmg(cre: Creature, tgt: Creature): int {
+    return NC.resolve_attack_base_damage_result(cre, tgt as object, Const.attack_type_onhand, 1).unblocked;
+}
+fn get_save(cre: Creature, save_type: int): int {
+    return Saves.get_saving_throw(cre as object, Const.Save(save_type), Const.saving_throw_vs_invalid, Obj.invalid, false);
+}
+fn get_skill_full(cre: Creature, skill_id: int): int {
+    return NCre.get_skill_rank_full(cre, Const.Skill(skill_id), Obj.invalid);
+}
+fn check_listen(cre: Creature, dc: int): int {
+    return NCre.resolve_skill_check(cre, Const.skill_listen, dc, Obj.invalid) ? 1 : 0;
+}
+fn get_attacks_onhand(cre: Creature): int { return NC.resolve_number_of_attacks_onhand(cre); }
+fn get_attacks_offhand(cre: Creature): int { return NC.resolve_number_of_attacks_offhand(cre); }
+fn get_cooldown(cre: Creature): int { return NC.resolve_attack_cooldown_ticks(cre, 0); }
+fn get_init(cre: Creature): int { return NC.resolve_initiative(cre); }
+fn get_move_rate(cre: Creature): float { return Speeds.creature_movement_rate(cre); }
+fn is_helpless_int(cre: Creature): int { return C.is_helpless(cre as object) ? 1 : 0; }
+fn is_flat_footed_int(cre: Creature): int { return C.is_flat_footed(cre as object) ? 1 : 0; }
+fn attack_roll_of(cre: Creature, tgt: Creature): int { return NC.resolve_attack(cre, tgt as object).attack_roll; }
+fn attack_dmg_of(cre: Creature, tgt: Creature): int { return NC.resolve_attack(cre, tgt as object).damage_total; }
+fn can_cast_int(cre: Creature, spell_id: int, meta: int): int {
+    return Ability.can_continue_casting(cre, Ability.domain_spell, spell_id, Const.class_type_wizard as int, meta) ? 1 : 0;
+}
+fn threatens_int(cre: Creature, tgt: Creature): int {
+    var pos = Obj.get_position(tgt as object);
+    return Spatial.threatens_point(cre, tgt, pos.x, pos.y, pos.z) ? 1 : 0;
+}
+fn cast_trials_failures(area: Area, caster: Creature, spell_id: int, meta: int, trials: int): int {
+    var fails = 0;
+    const eff_level = NCre.effective_spell_level(Const.class_type_wizard, Spell(spell_id), meta);
+    const slot_level = eff_level >= 0 ? eff_level : 1;
+    var book = get_propset!(CreatureSpellbook)(caster);
+    for (var i = 0; i < trials; i += 1) {
+        arr.clear(book.entries);
+        arr.push(book.entries, SpellEntry {
+            class_id = Const.class_type_wizard as int,
+            spell_level = slot_level,
+            slot = 0,
+            spell_id = spell_id,
+            metamagic = meta,
+            flags = 0,
+        });
+        var st = Ability.execute_ability_impact(area, caster, Ability.domain_spell, spell_id,
+            Const.class_type_wizard as int, meta, Obj.invalid, false, 0.0, 0.0, 0.0, 0.0, false, 7, slot_level, 15);
+        if (st == -3) {
+            fails += 1;
+        } elif (st != 1) {
+            return -1000 + st;
+        }
+    }
+    return fails;
+}
+)"),
+        nullptr);
+
+    ScopedCombatObjects scope;
+    auto* area = scope.make_area();
+    auto* f = scope.make_creature();
+    auto* dummy = scope.make_creature();
+    auto* rh = scope.make_item();
+    auto* lh = scope.make_item();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(f, nullptr);
+    ASSERT_NE(dummy, nullptr);
+    ASSERT_NE(rh, nullptr);
+    ASSERT_NE(lh, nullptr);
+
+    place_in_area(f->handle(), area->handle().id, {5.0f, 5.0f, 0.0f});
+    place_in_area(dummy->handle(), area->handle().id, {6.0f, 5.0f, 0.0f});
+    set_vitals(f->handle(), 200, 200);
+    set_vitals(dummy->handle(), 200, 200);
+
+    auto call_int = [&](const char* fn, Vector<smalls::Value> args) -> int32_t {
+        auto r = rt.execute_script("test.six_conditions", fn, args);
+        EXPECT_TRUE(r.ok()) << fn << ": " << r.error_message;
+        return r.value.data.ival;
+    };
+    auto apply_cond = [&](Creature* c, int32_t kind) -> smalls::Value {
+        auto r = rt.execute_script("test.six_conditions", "apply_cond",
+            {nwn1::bridge::make_object_arg(c->handle()), smalls::Value::make_int(kind)});
+        EXPECT_TRUE(r.ok()) << r.error_message;
+        return r.value;
+    };
+    auto remove_cond = [&](Creature* c, smalls::Value eff_val) {
+        auto r = rt.execute_script("test.six_conditions", "remove_cond",
+            {nwn1::bridge::make_object_arg(c->handle()), eff_val});
+        EXPECT_TRUE(r.ok()) << r.error_message;
+    };
+
+    ASSERT_TRUE(rt.execute_script("test.six_conditions", "setup_fighter",
+                      {nwn1::bridge::make_object_arg(f->handle()),
+                          nwn1::bridge::make_object_arg(rh->handle()),
+                          nwn1::bridge::make_object_arg(lh->handle())})
+            .ok());
+
+    const int base_ab = call_int("get_ab", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())});
+    const int base_ac = call_int("get_ac", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())});
+    const int base_fort = call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)});
+    const int base_ref = call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(2)});
+    const int base_will = call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(3)});
+    const int base_skill = call_int("get_skill_full", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}); // Concentration
+
+    int base_dmg = 0;
+    {
+        ScopedSeededRng rng(0xD00D0001ULL);
+        base_dmg = call_int("get_base_dmg", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())});
+    }
+    int base_init = 0;
+    {
+        ScopedSeededRng rng(0x14170001ULL);
+        base_init = call_int("get_init", {nwn1::bridge::make_object_arg(f->handle())});
+    }
+
+    // 1. DOOM: -2 AB, -2 weapon damage, -2 Fort/Ref/Will saves, -2 skill checks.
+    {
+        auto e = apply_cond(f, 0);
+        EXPECT_EQ(call_int("get_ab", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), base_ab - 2);
+        {
+            ScopedSeededRng rng(0xD00D0001ULL);
+            EXPECT_EQ(call_int("get_base_dmg", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), base_dmg - 2);
+        }
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), base_fort - 2);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(2)}), base_ref - 2);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(3)}), base_will - 2);
+        EXPECT_EQ(call_int("get_skill_full", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), base_skill - 2);
+        remove_cond(f, e);
+    }
+
+    // 2. SLOW: -1 AB, -1 AC, -1 Reflex (Fort/Will unchanged), 1 attack/round cap, -50% nav movement speed.
+    {
+        EXPECT_EQ(call_int("get_attacks_onhand", {nwn1::bridge::make_object_arg(f->handle())}), 4);
+        EXPECT_EQ(call_int("get_attacks_offhand", {nwn1::bridge::make_object_arg(f->handle())}), 1);
+        EXPECT_EQ(call_int("get_cooldown", {nwn1::bridge::make_object_arg(f->handle())}), 72); // 360 / 5
+
+        // Build real single-tile navmesh and measure 10-tick walking distance normal vs Slowed!
+        nw::nav::NavAreaBuildSource src;
+        src.surface_walkable = {0u, 1u, 0u};
+        src.width = 2;
+        src.height = 1;
+        for (uint32_t x = 0; x < 2; ++x) {
+            const uint32_t v = static_cast<uint32_t>(src.surface_vertices.size());
+            const float mx = static_cast<float>(x) * 10.0f;
+            src.surface_vertices.insert(src.surface_vertices.end(),
+                {{mx, 0.0f, 0.0f}, {mx + 10.0f, 0.0f, 0.0f}, {mx, 10.0f, 0.0f}, {mx + 10.0f, 10.0f, 0.0f}});
+            src.surface_indices.insert(src.surface_indices.end(), {v, v + 2, v + 1, v + 1, v + 2, v + 3});
+            src.surface_ids.insert(src.surface_ids.end(), {1u, 1u});
+        }
+        server::AreaSimState sim_area{};
+        sim_area.occupied = true;
+        sim_area.area_handle = area->handle();
+        const uint32_t aidx = 0;
+        sim_area.actor_handles.push_back(f->handle());
+        sim_area.actor_index_by_handle.emplace(f->handle().to_ull(), aidx);
+        sim_area.poses.push_back(server::AreaActorPose{.position = {2.0f, 5.0f, 0.0f}, .yaw = 0.0f});
+        sim_area.routes.push_back(server::AreaRouteState{});
+        sim_area.actions.push_back(gameplay::ActorActionState{.actor = f->handle()});
+        sim_area.dirty_pose_bits.push_back(0u);
+
+        server::AreaNavigationState nav;
+        nw::nav::NavTileBuildConfig cfg{};
+        cfg.erosion_cells = 1;
+        ASSERT_TRUE(server::initialize_area_navigation(nav, std::move(src), Vector<uint8_t>{}, cfg, {}, 0.25f));
+        nw::nav::NavStatus nst{};
+        ASSERT_TRUE(server::register_area_nav_actors(sim_area, nav, std::span{&aidx, 1}, std::span{&nst, 1}));
+
+        auto step_walk_distance = [&](int ticks) -> float {
+            const float start_x = sim_area.poses[aidx].position.x;
+            server::AreaDirectMoveInput inp{.actor_index = aidx, .move_axis = {0.0f, 1.0f}, .turn_axis = 0.0f, .walk_rate = -1.0f};
+            gameplay::ActionMovementStatus ms{};
+            server::AreaNavigationStepStats stats{};
+            for (int t = 0; t < ticks; ++t) {
+                EXPECT_TRUE(server::step_area_navigation(sim_area, nav, {}, std::span{&inp, 1}, {}, 1.0f / 60.0f,
+                    std::span{&ms, 1}, stats));
+            }
+            return sim_area.poses[aidx].position.x - start_x;
+        };
+
+        const float dist_normal = step_walk_distance(30);
+        EXPECT_NEAR(dist_normal, 1.0f, 0.05f); // 2.0 m/s * 0.5s = 1.0m
+
+        auto e = apply_cond(f, 1);
+        EXPECT_EQ(call_int("get_ab", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), base_ab - 1);
+        EXPECT_EQ(call_int("get_ac", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), base_ac - 1);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(2)}), base_ref - 1);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), base_fort);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(3)}), base_will);
+        EXPECT_EQ(call_int("get_attacks_onhand", {nwn1::bridge::make_object_arg(f->handle())}), 1);
+        EXPECT_EQ(call_int("get_attacks_offhand", {nwn1::bridge::make_object_arg(f->handle())}), 0);
+        EXPECT_EQ(call_int("get_cooldown", {nwn1::bridge::make_object_arg(f->handle())}), 360);
+
+        const auto* live_sp = kernel::objects().components().find_spatial(f->handle());
+        ASSERT_NE(live_sp, nullptr);
+        EXPECT_FLOAT_EQ(live_sp->movement_rate, 1.0f);
+
+        const float dist_slowed = step_walk_distance(30);
+        EXPECT_NEAR(dist_slowed, dist_normal * 0.5f, 0.05f) << "Slow must halve real navigation walk distance";
+
+        remove_cond(f, e);
+        EXPECT_FLOAT_EQ(kernel::objects().components().find_spatial(f->handle())->movement_rate, 2.0f);
+        const float dist_restored = step_walk_distance(30);
+        EXPECT_NEAR(dist_restored, dist_normal, 0.05f) << "Removing Slow must restore full navigation speed";
+    }
+
+    // 3. DEAFNESS: -4 initiative, Listen auto-fail, 20% verbal spell failure (bypassed by Silent Spell & non-verbal spells).
+    {
+        EXPECT_EQ(call_int("check_listen", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), 1);
+        auto e = apply_cond(f, 2);
+        {
+            ScopedSeededRng rng(0x14170001ULL);
+            EXPECT_EQ(call_int("get_init", {nwn1::bridge::make_object_arg(f->handle())}), base_init - 4);
+        }
+        EXPECT_EQ(call_int("check_listen", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), 0)
+            << "Deafness must automatically fail Listen checks even at DC 1 with 30 ranks";
+
+        auto* caster = scope.make_creature();
+        ASSERT_NE(caster, nullptr);
+        place_in_area(caster->handle(), area->handle().id, {5.0f, 5.0f, 0.0f});
+        auto deaf_caster = apply_cond(caster, 2);
+
+        // Verbal spell (Magic Missile 107, VS="vs") without Silent Spell -> ~20% failure over 200 trials.
+        ASSERT_TRUE(rt.execute_script("test.six_conditions", "setup_caster",
+                          {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(107), smalls::Value::make_int(0)})
+                .ok());
+        int verbal_fails = 0;
+        {
+            ScopedSeededRng rng(0xDEAF0001ULL);
+            verbal_fails = call_int("cast_trials_failures",
+                {nwn1::bridge::make_object_arg(area->handle()), nwn1::bridge::make_object_arg(caster->handle()),
+                    smalls::Value::make_int(107), smalls::Value::make_int(0), smalls::Value::make_int(200)});
+        }
+        EXPECT_GT(verbal_fails, 20) << "Deafness must cause ~20% verbal spell failure";
+        EXPECT_LT(verbal_fails, 65) << "Deafness verbal failure rate should be near 20%";
+
+        // Same verbal spell WITH Silent Spell (16) -> 0 failures!
+        ASSERT_TRUE(rt.execute_script("test.six_conditions", "setup_caster",
+                          {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(107), smalls::Value::make_int(16)})
+                .ok());
+        {
+            ScopedSeededRng rng(0xDEAF0001ULL);
+            EXPECT_EQ(call_int("cast_trials_failures",
+                          {nwn1::bridge::make_object_arg(area->handle()), nwn1::bridge::make_object_arg(caster->handle()),
+                              smalls::Value::make_int(107), smalls::Value::make_int(16), smalls::Value::make_int(200)}),
+                0)
+                << "Silent Spell must bypass Deafness verbal spell failure";
+        }
+
+        // Somatic-only spell (Clarity 21, VS="s") -> 0 failures!
+        ASSERT_TRUE(rt.execute_script("test.six_conditions", "setup_caster",
+                          {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(21), smalls::Value::make_int(0)})
+                .ok());
+        {
+            ScopedSeededRng rng(0xDEAF0001ULL);
+            EXPECT_EQ(call_int("cast_trials_failures",
+                          {nwn1::bridge::make_object_arg(area->handle()), nwn1::bridge::make_object_arg(caster->handle()),
+                              smalls::Value::make_int(21), smalls::Value::make_int(0), smalls::Value::make_int(200)}),
+                0)
+                << "Non-verbal spell (VS='s') must not suffer Deafness verbal spell failure";
+        }
+
+        remove_cond(caster, deaf_caster);
+        remove_cond(f, e);
+    }
+
+    // 4. DAZE: blocks offensive attacks and casting, but does NOT make creature helpless or lose Dex/AC.
+    {
+        auto e = apply_cond(f, 3);
+        EXPECT_EQ(call_int("is_helpless_int", {nwn1::bridge::make_object_arg(f->handle())}), 0);
+        EXPECT_EQ(call_int("is_flat_footed_int", {nwn1::bridge::make_object_arg(f->handle())}), 0);
+        EXPECT_EQ(call_int("get_ac", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), base_ac);
+        EXPECT_EQ(call_int("attack_roll_of", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), -1);
+        EXPECT_EQ(call_int("attack_dmg_of", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), 0);
+        EXPECT_EQ(call_int("can_cast_int", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(107), smalls::Value::make_int(0)}), 0);
+        remove_cond(f, e);
+    }
+
+    // 5. FEAR: -2 AB, -2 Fort/Ref/Will saves, -2 skills, AND blocks offensive attacks and casting.
+    {
+        auto e = apply_cond(f, 4);
+        EXPECT_EQ(call_int("get_ab", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), base_ab - 2);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), base_fort - 2);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(2)}), base_ref - 2);
+        EXPECT_EQ(call_int("get_save", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(3)}), base_will - 2);
+        EXPECT_EQ(call_int("get_skill_full", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(1)}), base_skill - 2);
+        EXPECT_EQ(call_int("attack_roll_of", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), -1);
+        EXPECT_EQ(call_int("can_cast_int", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(107), smalls::Value::make_int(0)}), 0);
+        remove_cond(f, e);
+    }
+
+    // 6. CONFUSION: blocks controlled attacks, threat/AoOs, and casting.
+    {
+        auto e = apply_cond(f, 5);
+        EXPECT_EQ(call_int("attack_roll_of", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), -1);
+        EXPECT_EQ(call_int("attack_dmg_of", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), 0);
+        EXPECT_EQ(call_int("threatens_int", {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(dummy->handle())}), 0);
+        EXPECT_EQ(call_int("can_cast_int", {nwn1::bridge::make_object_arg(f->handle()), smalls::Value::make_int(107), smalls::Value::make_int(0)}), 0);
+        remove_cond(f, e);
+    }
+}
+
+TEST(Nwn1CombatSubsystems, CleaveChainLimitIsPerAttackerNotGlobal)
+{
+    auto& rt = kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.cleave_per_attacker", R"(
+import core.item as CoreItem;
+import nwn1.combat as NC;
+import nwn1.constants as Const;
+import nwn1.creature_state as Cre;
+import nwn1.init as Init;
+from nwn1.propsets import { CreatureHealth, CreatureLevels, CreatureStats, ItemStats };
+
+fn setup_cleaver(cre: Creature, weapon: Item, faction: int, great: bool) {
+    Init.init();
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_strength as int] = 40;
+    var lv = get_propset!(CreatureLevels)(cre);
+    lv.classes[0] = Const.class_type_fighter as int;
+    lv.class_levels[0] = 20;
+    Cre.add_feat(cre, Const.feat_cleave);
+    if (great) { Cre.add_feat(cre, Const.feat_great_cleave); }
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = faction;
+    h.hp_max = 500;
+    h.hp_current = 500;
+    var ws = get_propset!(ItemStats)(weapon);
+    ws.base_item = Const.base_item_longsword as int;
+    CoreItem.equip_item_in_slot(cre, weapon, Const.equip_index_righthand);
+    NC.refresh_combat_weapon_cache(cre);
+}
+
+fn setup_minion(cre: Creature, faction: int) {
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_dexterity as int] = 1;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = faction;
+    h.hp_max = 1;
+    h.hp_current = 1;
+}
+
+fn get_hp(cre: Creature): int {
+    return get_propset!(CreatureHealth)(cre).hp_current;
+}
+)"),
+        nullptr);
+
+    ScopedSeededRng rng(0xC1EA0017ULL);
+    auto& events = kernel::events();
+    events.process_until(events.current_tick() + 100000);
+
+    // Part A: 17 independent fighters on the EXACT same tick must ALL receive their Cleave!
+    {
+        ScopedCombatObjects scope;
+        auto* area = scope.make_area();
+        ASSERT_NE(area, nullptr);
+
+        constexpr int fighter_count = 20;
+        std::vector<Creature*> fighters;
+        std::vector<Creature*> targets_a;
+        std::vector<Creature*> targets_b;
+
+        for (int i = 0; i < fighter_count; ++i) {
+            auto* f = scope.make_creature();
+            auto* w = scope.make_item();
+            auto* t1 = scope.make_creature();
+            auto* t2 = scope.make_creature();
+            ASSERT_NE(f, nullptr);
+            ASSERT_NE(w, nullptr);
+            ASSERT_NE(t1, nullptr);
+            ASSERT_NE(t2, nullptr);
+
+            const float base_x = static_cast<float>(i) * 20.0f;
+            place_in_area(f->handle(), area->handle().id, {base_x, 0.0f, 0.0f});
+            place_in_area(t1->handle(), area->handle().id, {base_x + 1.0f, 0.0f, 0.0f});
+            place_in_area(t2->handle(), area->handle().id, {base_x - 1.0f, 0.0f, 0.0f});
+            set_vitals(f->handle(), 500, 500);
+            set_vitals(t1->handle(), 1, 1);
+            set_vitals(t2->handle(), 1, 1);
+
+            ASSERT_TRUE(rt.execute_script("test.cleave_per_attacker", "setup_cleaver",
+                              {nwn1::bridge::make_object_arg(f->handle()), nwn1::bridge::make_object_arg(w->handle()),
+                                  smalls::Value::make_int(1), smalls::Value::make_bool(false)})
+                    .ok());
+            ASSERT_TRUE(rt.execute_script("test.cleave_per_attacker", "setup_minion",
+                              {nwn1::bridge::make_object_arg(t1->handle()), smalls::Value::make_int(2)})
+                    .ok());
+            ASSERT_TRUE(rt.execute_script("test.cleave_per_attacker", "setup_minion",
+                              {nwn1::bridge::make_object_arg(t2->handle()), smalls::Value::make_int(2)})
+                    .ok());
+
+            fighters.push_back(f);
+            targets_a.push_back(t1);
+            targets_b.push_back(t2);
+        }
+
+        auto& sched = combat::active_scheduler_state();
+        sched.recent_attacks.clear();
+
+        // Schedule all 17 primary swings on the exact same tick (delay = 1).
+        for (int i = 0; i < fighter_count; ++i) {
+            ASSERT_TRUE(combat::schedule_attack(fighters[i], targets_a[i], 1));
+        }
+        events.process_until(events.current_tick() + 1);
+
+        // Every fighter whose primary swing did not roll natural 1 must kill target_a
+        // and receive a Cleave follow-up against target_b on the same tick.
+        // Run with 20 fighters so even if 1-2 roll natural 1, strictly > 16 distinct
+        // attackers trigger Cleave on the SAME tick (impossible under the old global 16/tick cap!).
+        int primary_kills = 0;
+        int cleave_followups = 0;
+        for (int i = 0; i < fighter_count; ++i) {
+            auto r1 = rt.execute_script("test.cleave_per_attacker", "get_hp",
+                {nwn1::bridge::make_object_arg(targets_a[i]->handle())});
+            ASSERT_TRUE(r1.ok());
+            if (r1.value.data.ival == 0) {
+                ++primary_kills;
+                const bool cleaved = std::any_of(sched.recent_attacks.begin(), sched.recent_attacks.end(),
+                    [&](const combat::AttackEventRecord& rec) {
+                        return rec.attacker == fighters[i]->handle() && rec.target == targets_b[i]->handle();
+                    });
+                if (cleaved) {
+                    ++cleave_followups;
+                }
+            }
+        }
+        EXPECT_GT(primary_kills, 16) << "Expected >16 primary kills to exceed old global 16/tick cap";
+        EXPECT_EQ(cleave_followups, primary_kills)
+            << "Every fighter that killed its primary target on the same tick must receive its Cleave";
+    }
+
+    // Part B: A single Great Cleave fighter surrounded by 20 foes still caps at 16 Cleaves/tick!
+    {
+        events.process_until(events.current_tick() + 10);
+        ScopedCombatObjects scope;
+        auto* area = scope.make_area();
+        auto* hero = scope.make_creature();
+        auto* w = scope.make_item();
+        ASSERT_NE(area, nullptr);
+        ASSERT_NE(hero, nullptr);
+        ASSERT_NE(w, nullptr);
+
+        place_in_area(hero->handle(), area->handle().id, {10.0f, 10.0f, 0.0f});
+        set_vitals(hero->handle(), 500, 500);
+        ASSERT_TRUE(rt.execute_script("test.cleave_per_attacker", "setup_cleaver",
+                          {nwn1::bridge::make_object_arg(hero->handle()), nwn1::bridge::make_object_arg(w->handle()),
+                              smalls::Value::make_int(1), smalls::Value::make_bool(true)})
+                .ok());
+
+        constexpr int foe_count = 20;
+        std::vector<Creature*> foes;
+        for (int i = 0; i < foe_count; ++i) {
+            auto* foe = scope.make_creature();
+            ASSERT_NE(foe, nullptr);
+            place_in_area(foe->handle(), area->handle().id, {10.5f, 10.0f, 0.0f});
+            set_vitals(foe->handle(), 1, 1);
+            ASSERT_TRUE(rt.execute_script("test.cleave_per_attacker", "setup_minion",
+                              {nwn1::bridge::make_object_arg(foe->handle()), smalls::Value::make_int(2)})
+                    .ok());
+            foes.push_back(foe);
+        }
+
+        // Seed so none of the 17 swings rolls a natural 1.
+        ScopedSeededRng chain_rng(0x6BEA7C1EULL);
+        ASSERT_TRUE(combat::schedule_attack(hero, foes[0], 1));
+        events.process_until(events.current_tick() + 1);
+
+        int dead_foes = 0;
+        for (auto* foe : foes) {
+            auto r = rt.execute_script("test.cleave_per_attacker", "get_hp",
+                {nwn1::bridge::make_object_arg(foe->handle())});
+            ASSERT_TRUE(r.ok());
+            if (r.value.data.ival == 0) {
+                ++dead_foes;
+            }
+        }
+        EXPECT_LE(dead_foes, 17) << "Single Great Cleave attacker must remain bounded at 16 Cleaves/tick (+1 initial)";
+        EXPECT_GT(dead_foes, 1) << "Great Cleave chain must fire multiple Cleaves";
+    }
+}
+
+TEST(Nwn1CombatSubsystems, AoOUsesUnifiedAttackCommitBookkeepingAndTriggersCleave)
+{
+    auto& rt = kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.aoo_unified", R"(
+import core.item as CoreItem;
+import nwn1.combat as NC;
+import nwn1.constants as Const;
+import nwn1.creature_state as Cre;
+import nwn1.init as Init;
+import nwn1.spatial_combat as Spatial;
+from nwn1.propsets import { CreatureHealth, CreatureLevels, CreatureStats, ItemStats };
+
+fn setup_reactor(cre: Creature, weapon: Item) {
+    Init.init();
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_strength as int] = 40;
+    var lv = get_propset!(CreatureLevels)(cre);
+    lv.classes[0] = Const.class_type_fighter as int;
+    lv.class_levels[0] = 20;
+    Cre.add_feat(cre, Const.feat_cleave);
+    Cre.add_feat(cre, Const.feat_opportunist);
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = 1;
+    h.hp_max = 300;
+    h.hp_current = 300;
+    var ws = get_propset!(ItemStats)(weapon);
+    ws.base_item = Const.base_item_longsword as int;
+    CoreItem.equip_item_in_slot(cre, weapon, Const.equip_index_righthand);
+    NC.refresh_combat_weapon_cache(cre);
+}
+
+fn setup_enemy(cre: Creature, hp: int, mobility: bool) {
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_dexterity as int] = 1;
+    if (mobility) { Cre.add_feat(cre, Const.feat_mobility); }
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = 2;
+    h.hp_max = hp;
+    h.hp_current = hp;
+}
+
+fn get_hp(cre: Creature): int { return get_propset!(CreatureHealth)(cre).hp_current; }
+fn get_aoo_rem(cre: Creature): int { return Spatial.aoo_remaining(cre, Spatial.current_round()); }
+)"),
+        nullptr);
+
+    ScopedSeededRng rng(0xA00C1EA7ULL);
+    auto& events = kernel::events();
+    events.process_until(events.current_tick() + 100000);
+
+    ScopedCombatObjects scope;
+    auto* area = scope.make_area();
+    auto* reactor = scope.make_creature();
+    auto* weapon = scope.make_item();
+    auto* mover = scope.make_creature();
+    auto* bystander = scope.make_creature();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(reactor, nullptr);
+    ASSERT_NE(weapon, nullptr);
+    ASSERT_NE(mover, nullptr);
+    ASSERT_NE(bystander, nullptr);
+
+    place_in_area(reactor->handle(), area->handle().id, {10.0f, 10.0f, 0.0f});
+    place_in_area(mover->handle(), area->handle().id, {11.0f, 10.0f, 0.0f});
+    place_in_area(bystander->handle(), area->handle().id, {9.0f, 10.0f, 0.0f});
+    set_vitals(reactor->handle(), 300, 300);
+    set_vitals(mover->handle(), 1, 1);
+    set_vitals(bystander->handle(), 50, 50);
+
+    ASSERT_TRUE(rt.execute_script("test.aoo_unified", "setup_reactor",
+                      {nwn1::bridge::make_object_arg(reactor->handle()), nwn1::bridge::make_object_arg(weapon->handle())})
+            .ok());
+    ASSERT_TRUE(rt.execute_script("test.aoo_unified", "setup_enemy",
+                      {nwn1::bridge::make_object_arg(mover->handle()), smalls::Value::make_int(1), smalls::Value::make_bool(true)})
+            .ok());
+    ASSERT_TRUE(rt.execute_script("test.aoo_unified", "setup_enemy",
+                      {nwn1::bridge::make_object_arg(bystander->handle()), smalls::Value::make_int(50), smalls::Value::make_bool(false)})
+            .ok());
+
+    // Enter combat with a future delay so reactor has NOT acted yet.
+    ASSERT_TRUE(combat::start_auto_attack(reactor, bystander, 100, 0));
+    ASSERT_FALSE(combat::has_acted_in_combat(reactor));
+
+    auto& sched = combat::active_scheduler_state();
+    sched.recent_attacks.clear();
+
+    // Mover exits reactor's melee reach -> provokes movement AoO!
+    const int32_t aoo_count = combat::provoke_aoo_movement(
+        area->handle(), mover->handle(), {11.0f, 10.0f, 0.0f}, {15.0f, 10.0f, 0.0f});
+    EXPECT_EQ(aoo_count, 1);
+
+    // 1. Unified bookkeeping updated has_acted, recorded recent_attacks, spent AoO budget, killed mover!
+    EXPECT_TRUE(combat::has_acted_in_combat(reactor))
+        << "AoO swing must mark reactor as having acted in combat";
+    auto rem_r = rt.execute_script("test.aoo_unified", "get_aoo_rem",
+        {nwn1::bridge::make_object_arg(reactor->handle())});
+    ASSERT_TRUE(rem_r.ok());
+    EXPECT_EQ(rem_r.value.data.ival, 0) << "AoO must consume per-round reaction budget";
+
+    ASSERT_EQ(sched.recent_attacks.size(), 1u);
+    EXPECT_EQ(sched.recent_attacks[0].attacker, reactor->handle());
+    EXPECT_EQ(sched.recent_attacks[0].target, mover->handle());
+    EXPECT_TRUE(sched.recent_attacks[0].killing_blow);
+    EXPECT_GT(sched.recent_attacks[0].damage_applied, 0);
+
+    // 2. Killing blow on AoO scheduled a tick-0 Cleave against bystander!
+    events.process_until(events.current_tick());
+    auto bhp = rt.execute_script("test.aoo_unified", "get_hp",
+        {nwn1::bridge::make_object_arg(bystander->handle())});
+    ASSERT_TRUE(bhp.ok());
+    EXPECT_LT(bhp.value.data.ival, 50) << "Killing blow from AoO must trigger Cleave against adjacent bystander";
+    EXPECT_EQ(sched.recent_attacks.size(), 2u);
+    EXPECT_EQ(sched.recent_attacks[1].target, bystander->handle());
+
+    combat::stop_auto_attack(reactor);
+}
+
+TEST(Nwn1CombatSubsystems, RangedAttackWhileThreatenedProvokesAoOAndAbortsOnKillOrIncapacitation)
+{
+    auto& rt = kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.ranged_aoo", R"(
+import core.array as arr;
+import core.item as CoreItem;
+import core.object as Obj;
+import nwn1.combat as NC;
+import nwn1.combat_primitives as C;
+import nwn1.constants as Const;
+import nwn1.init as Init;
+import nwn1.onhit_tables as tables;
+from nwn1.propsets import { CreatureHealth, CreatureLevels, CreatureStats, ItemStats };
+
+fn setup_archer(cre: Creature, bow: Item, arrows: Item, hp: int) {
+    Init.init();
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_dexterity as int] = 30;
+    st.abilities[Const.ability_strength as int] = 20;
+    var lv = get_propset!(CreatureLevels)(cre);
+    lv.classes[0] = Const.class_type_fighter as int;
+    lv.class_levels[0] = 20;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = 1;
+    h.hp_max = hp;
+    h.hp_current = hp;
+
+    var bs = get_propset!(ItemStats)(bow);
+    bs.base_item = Const.base_item_longbow as int;
+    CoreItem.equip_item_in_slot(cre, bow, Const.equip_index_righthand);
+
+    var as_ = get_propset!(ItemStats)(arrows);
+    as_.base_item = Const.base_item_arrow as int;
+    as_.stack_size = 10;
+    CoreItem.equip_item_in_slot(cre, arrows, Const.equip_index_arrows);
+
+    NC.refresh_combat_weapon_cache(cre);
+}
+
+fn setup_guard(cre: Creature, weapon: Item, lethal: bool, hold_on_hit: bool) {
+    Init.init();
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_strength as int] = lethal ? 40 : 10;
+    var lv = get_propset!(CreatureLevels)(cre);
+    lv.classes[0] = Const.class_type_fighter as int;
+    lv.class_levels[0] = 20;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = 2;
+    h.hp_max = 200;
+    h.hp_current = 200;
+
+    var ws = get_propset!(ItemStats)(weapon);
+    ws.base_item = Const.base_item_longsword as int;
+    if (hold_on_hit) {
+        var row = tables.row_for_label("Hold");
+        var ip: CoreItem.ItemProperty = {
+            prop_type = Const.ip_on_hit_properties as int,
+            subtype = row,
+            cost_table = 24,
+            cost_value = 0, // Always (100%, 2 rounds)
+            param_table = 255,
+            param_value = 0,
+            tag = "",
+        };
+        var props: array!(CoreItem.ItemProperty) = {ip};
+        CoreItem.set_item_properties(weapon, props);
+    }
+    CoreItem.equip_item_in_slot(cre, weapon, Const.equip_index_righthand);
+    NC.refresh_combat_weapon_cache(cre);
+}
+
+fn setup_distant_target(cre: Creature, hp: int) {
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[Const.ability_dexterity as int] = 1;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = 2;
+    h.hp_max = hp;
+    h.hp_current = hp;
+}
+
+fn get_hp(cre: Creature): int { return get_propset!(CreatureHealth)(cre).hp_current; }
+fn get_arrows(arrows: Item): int { return get_propset!(ItemStats)(arrows).stack_size; }
+fn is_helpless_int(cre: Creature): int { return C.is_helpless(cre as object) ? 1 : 0; }
+)"),
+        nullptr);
+
+    auto call_int = [&](const char* fn, Vector<smalls::Value> args) -> int32_t {
+        auto r = rt.execute_script("test.ranged_aoo", fn, args);
+        EXPECT_TRUE(r.ok()) << fn << ": " << r.error_message;
+        return r.value.data.ival;
+    };
+
+    auto& events = kernel::events();
+    events.process_until(events.current_tick() + 100000);
+
+    // Case A: Lethal reaction AoO kills shooter -> ranged shot is aborted (0 target dmg, 0 arrows spent).
+    {
+        ScopedSeededRng rng(0xB0B00001ULL);
+        ScopedCombatObjects scope;
+        auto* area = scope.make_area();
+        auto* shooter = scope.make_creature();
+        auto* bow = scope.make_item();
+        auto* arrows = scope.make_item();
+        auto* guard = scope.make_creature();
+        auto* sword = scope.make_item();
+        auto* distant = scope.make_creature();
+        ASSERT_NE(area, nullptr);
+        ASSERT_NE(shooter, nullptr);
+        ASSERT_NE(guard, nullptr);
+        ASSERT_NE(distant, nullptr);
+
+        place_in_area(shooter->handle(), area->handle().id, {5.0f, 5.0f, 0.0f});
+        place_in_area(guard->handle(), area->handle().id, {6.0f, 5.0f, 0.0f});
+        place_in_area(distant->handle(), area->handle().id, {15.0f, 5.0f, 0.0f});
+        set_vitals(shooter->handle(), 1, 1);
+        set_vitals(guard->handle(), 200, 200);
+        set_vitals(distant->handle(), 100, 100);
+
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_archer",
+                          {nwn1::bridge::make_object_arg(shooter->handle()), nwn1::bridge::make_object_arg(bow->handle()),
+                              nwn1::bridge::make_object_arg(arrows->handle()), smalls::Value::make_int(1)})
+                .ok());
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_guard",
+                          {nwn1::bridge::make_object_arg(guard->handle()), nwn1::bridge::make_object_arg(sword->handle()),
+                              smalls::Value::make_bool(true), smalls::Value::make_bool(false)})
+                .ok());
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_distant_target",
+                          {nwn1::bridge::make_object_arg(distant->handle()), smalls::Value::make_int(100)})
+                .ok());
+
+        auto& sched = combat::active_scheduler_state();
+        sched.recent_attacks.clear();
+
+        ASSERT_TRUE(combat::schedule_attack(shooter, distant, 1));
+        events.process_until(events.current_tick() + 1);
+
+        EXPECT_EQ(call_int("get_hp", {nwn1::bridge::make_object_arg(shooter->handle())}), 0)
+            << "Threatening melee guard must provoke AoO and kill fragile shooter";
+        EXPECT_EQ(call_int("get_hp", {nwn1::bridge::make_object_arg(distant->handle())}), 100)
+            << "Shot from shooter killed by reaction AoO must NOT damage distant target";
+        EXPECT_EQ(call_int("get_arrows", {nwn1::bridge::make_object_arg(arrows->handle())}), 10)
+            << "Aborted ranged shot must NOT consume ammunition";
+        ASSERT_EQ(sched.recent_attacks.size(), 1u);
+        EXPECT_EQ(sched.recent_attacks[0].attacker, guard->handle());
+        EXPECT_EQ(sched.recent_attacks[0].target, shooter->handle());
+    }
+
+    // Case B: Non-lethal Hold reaction AoO incapacitates shooter -> ranged shot is aborted!
+    {
+        events.process_until(events.current_tick() + 400);
+        ScopedSeededRng rng(0xB0B00002ULL);
+        ScopedCombatObjects scope;
+        auto* area = scope.make_area();
+        auto* shooter = scope.make_creature();
+        auto* bow = scope.make_item();
+        auto* arrows = scope.make_item();
+        auto* guard = scope.make_creature();
+        auto* sword = scope.make_item();
+        auto* distant = scope.make_creature();
+        ASSERT_NE(area, nullptr);
+        ASSERT_NE(shooter, nullptr);
+        ASSERT_NE(guard, nullptr);
+        ASSERT_NE(distant, nullptr);
+
+        place_in_area(shooter->handle(), area->handle().id, {5.0f, 5.0f, 0.0f});
+        place_in_area(guard->handle(), area->handle().id, {6.0f, 5.0f, 0.0f});
+        place_in_area(distant->handle(), area->handle().id, {15.0f, 5.0f, 0.0f});
+        set_vitals(shooter->handle(), 100, 100);
+        set_vitals(guard->handle(), 200, 200);
+        set_vitals(distant->handle(), 100, 100);
+
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_archer",
+                          {nwn1::bridge::make_object_arg(shooter->handle()), nwn1::bridge::make_object_arg(bow->handle()),
+                              nwn1::bridge::make_object_arg(arrows->handle()), smalls::Value::make_int(100)})
+                .ok());
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_guard",
+                          {nwn1::bridge::make_object_arg(guard->handle()), nwn1::bridge::make_object_arg(sword->handle()),
+                              smalls::Value::make_bool(false), smalls::Value::make_bool(true)})
+                .ok());
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_distant_target",
+                          {nwn1::bridge::make_object_arg(distant->handle()), smalls::Value::make_int(100)})
+                .ok());
+
+        ASSERT_TRUE(combat::schedule_attack(shooter, distant, 1));
+        events.process_until(events.current_tick() + 1);
+
+        EXPECT_GT(call_int("get_hp", {nwn1::bridge::make_object_arg(shooter->handle())}), 0);
+        EXPECT_EQ(call_int("is_helpless_int", {nwn1::bridge::make_object_arg(shooter->handle())}), 1)
+            << "Guard's OnHit Hold AoO must incapacitate shooter";
+        EXPECT_EQ(call_int("get_hp", {nwn1::bridge::make_object_arg(distant->handle())}), 100)
+            << "Incapacitated shooter must NOT fire ranged shot";
+        EXPECT_EQ(call_int("get_arrows", {nwn1::bridge::make_object_arg(arrows->handle())}), 10);
+    }
+
+    // Case C: Unthreatened archer fires and hits distant target normally.
+    {
+        events.process_until(events.current_tick() + 400);
+        ScopedSeededRng rng(0xB0B00003ULL);
+        ScopedCombatObjects scope;
+        auto* area = scope.make_area();
+        auto* shooter = scope.make_creature();
+        auto* bow = scope.make_item();
+        auto* arrows = scope.make_item();
+        auto* distant = scope.make_creature();
+        ASSERT_NE(area, nullptr);
+        ASSERT_NE(shooter, nullptr);
+        ASSERT_NE(distant, nullptr);
+
+        place_in_area(shooter->handle(), area->handle().id, {5.0f, 5.0f, 0.0f});
+        place_in_area(distant->handle(), area->handle().id, {15.0f, 5.0f, 0.0f});
+        set_vitals(shooter->handle(), 100, 100);
+        set_vitals(distant->handle(), 100, 100);
+
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_archer",
+                          {nwn1::bridge::make_object_arg(shooter->handle()), nwn1::bridge::make_object_arg(bow->handle()),
+                              nwn1::bridge::make_object_arg(arrows->handle()), smalls::Value::make_int(100)})
+                .ok());
+        ASSERT_TRUE(rt.execute_script("test.ranged_aoo", "setup_distant_target",
+                          {nwn1::bridge::make_object_arg(distant->handle()), smalls::Value::make_int(100)})
+                .ok());
+
+        ASSERT_TRUE(combat::schedule_attack(shooter, distant, 1));
+        events.process_until(events.current_tick() + 1);
+
+        EXPECT_LT(call_int("get_hp", {nwn1::bridge::make_object_arg(distant->handle())}), 100);
+        EXPECT_EQ(call_int("get_arrows", {nwn1::bridge::make_object_arg(arrows->handle())}), 9);
+    }
+}
+
+TEST(Nwn1CombatSubsystems, DiseaseOnHitUsesRealAndSyntheticDisease2da)
+{
+    // Part A: Real disease.2da from $NWN_ROOT.
+    {
+        auto& rt = kernel::runtime();
+        ASSERT_NE(rt.load_module_from_source("test.disease_real", R"(
+import core.array as arr;
+import core.effects as eff;
+import core.item as CoreItem;
+import core.object as Obj;
+import nwn1.constants as Const;
+import nwn1.creature as NCre;
+import nwn1.diseases as Diseases;
+import nwn1.effects as nwn1eff;
+import nwn1.init as Init;
+import nwn1.on_hit as on_hit;
+import nwn1.onhit_tables as tables;
+import nwn1.saving_throws as Saves;
+from nwn1.propsets import { CreatureHealth, CreatureStats };
+
+fn check_real_table(): int {
+    Init.init();
+    Diseases.reset_cache();
+    if (Diseases.count() < 17) { return -1; }
+    if (Diseases.is_valid(-1)) { return -2; }
+    if (Diseases.is_valid(999)) { return -3; }
+
+    var bs = Diseases.row_for_label("Blinding_Sickness");
+    if (bs < 0) { return -4; }
+    var d_bs = Diseases.entry(bs);
+    if (d_bs.first_save != 16 || d_bs.subs_save != 16 || d_bs.dice_1 != 4 || d_bs.dam_1 != 1 || d_bs.type_1 != 0) {
+        return -5;
+    }
+
+    var mr = Diseases.row_for_label("Mummy_Rot");
+    if (mr < 0) { return -6; }
+    var d_mr = Diseases.entry(mr);
+    if (d_mr.first_save != 20 || d_mr.dice_1 != 6 || d_mr.dam_1 != 1 || d_mr.type_1 != 2 || d_mr.disease_type != "SUPER") {
+        return -7;
+    }
+
+    var rse = Diseases.row_for_label("Red_Slaad_Eggs");
+    if (rse < 0) { return -8; }
+    var d_rse = Diseases.entry(rse);
+    if (d_rse.dam_1 != 2 || d_rse.dice_1 != 6 || d_rse.type_1 != 1
+        || d_rse.dam_2 != 2 || d_rse.dice_2 != 6 || d_rse.type_2 != 0
+        || d_rse.dam_3 != 2 || d_rse.dice_3 != 6 || d_rse.type_3 != 2) {
+        return -9;
+    }
+    return 1;
+}
+
+fn setup_victim(cre: Creature, fort: int) {
+    var st = get_propset!(CreatureStats)(cre);
+    st.race = Const.racial_type_human as int;
+    for (var i = 0; i < 6; i += 1) { st.abilities[i] = 10; }
+    st.save_fort = fort;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.hp_max = 100;
+    h.hp_current = 100;
+}
+
+fn trigger_disease_on_hit(attacker: Creature, target: Creature, weapon: Item, disease_row: int, apply: bool): int {
+    Init.init();
+    var row = tables.row_for_label("Disease");
+    if (row < 0) { return -1; }
+    var ip: CoreItem.ItemProperty = {
+        prop_type = Const.ip_on_hit_properties as int,
+        subtype = row,
+        cost_table = 24,
+        cost_value = 0, // Always (100%, 2 rounds)
+        param_table = 255,
+        param_value = disease_row,
+        tag = "",
+    };
+    var props: array!(CoreItem.ItemProperty) = {ip};
+    CoreItem.set_item_properties(weapon, props);
+    var res = on_hit.resolve_weapon_on_hit(attacker, target as object, weapon,
+        Const.attack_type_onhand, 2, 1, false);
+    if (arr.len(res.effects) == 0) { return 0; }
+    var e = arr.get(res.effects, 0);
+    if (apply) {
+        Obj.apply_effect(target as object, e);
+    }
+    return eff.get_category(e) == Const.effect_category_supernatural ? 2 : 1;
+}
+
+fn get_ability(cre: Creature, ab: int): int {
+    return NCre.get_ability_score(cre, Const.Ability(ab), false);
+}
+)"),
+            nullptr);
+
+        auto call_int = [&](const char* fn, Vector<smalls::Value> args) -> int32_t {
+            auto r = rt.execute_script("test.disease_real", fn, args);
+            EXPECT_TRUE(r.ok()) << fn << ": " << r.error_message;
+            return r.value.data.ival;
+        };
+
+        EXPECT_EQ(call_int("check_real_table", {}), 1);
+
+        ScopedSeededRng rng(0xD15EA5E1ULL);
+        auto& events = kernel::events();
+        events.process_until(events.current_tick() + 100000);
+
+        ScopedCombatObjects scope;
+        auto* attacker = scope.make_creature();
+        auto* weak = scope.make_creature();
+        auto* hardy = scope.make_creature();
+        auto* weapon = scope.make_item();
+        ASSERT_NE(attacker, nullptr);
+        ASSERT_NE(weak, nullptr);
+        ASSERT_NE(hardy, nullptr);
+        ASSERT_NE(weapon, nullptr);
+
+        ASSERT_TRUE(rt.execute_script("test.disease_real", "setup_victim",
+                          {nwn1::bridge::make_object_arg(weak->handle()), smalls::Value::make_int(0)})
+                .ok());
+        ASSERT_TRUE(rt.execute_script("test.disease_real", "setup_victim",
+                          {nwn1::bridge::make_object_arg(hardy->handle()), smalls::Value::make_int(40)})
+                .ok());
+
+        // Negative and out-of-range rows rejected strictly.
+        EXPECT_EQ(call_int("trigger_disease_on_hit",
+                      {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(weak->handle()),
+                          nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(-1), smalls::Value::make_bool(false)}),
+            0);
+        EXPECT_EQ(call_int("trigger_disease_on_hit",
+                      {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(weak->handle()),
+                          nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(999), smalls::Value::make_bool(false)}),
+            0);
+
+        // High-Fort creature resists Filth Fever (row 4, First_Save = 12).
+        EXPECT_EQ(call_int("trigger_disease_on_hit",
+                      {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(hardy->handle()),
+                          nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(4), smalls::Value::make_bool(false)}),
+            0);
+
+        // Weak creature contracts Mummy Rot (row 6: Supernatural, First_Save=20, 1d6 CON (2); note 6%6==0 STR, NOT CON!).
+        const int contracted = call_int("trigger_disease_on_hit",
+            {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(weak->handle()),
+                nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(6), smalls::Value::make_bool(true)});
+        EXPECT_EQ(contracted, 2) << "Mummy Rot must contract as Supernatural disease";
+
+        // Advance 1 round (360 ticks): Mummy Rot drains 1d6 CON (ability 2), leaving STR (ability 0) untouched!
+        events.process_until(events.current_tick() + 360);
+        const int str_after = call_int("get_ability", {nwn1::bridge::make_object_arg(weak->handle()), smalls::Value::make_int(0)});
+        const int con_after = call_int("get_ability", {nwn1::bridge::make_object_arg(weak->handle()), smalls::Value::make_int(2)});
+        EXPECT_EQ(str_after, 10) << "Mummy Rot must NOT drain STR (old 6%6==0 bug)";
+        EXPECT_LT(con_after, 10) << "Mummy Rot must drain 1d6 CON from real disease.2da";
+        EXPECT_GE(con_after, 4);
+    }
+
+    // Part B: Synthetic scrambled disease.2da override (blank row 0 + custom row 1 damaging CHA & WIS, zero hardcoded row IDs).
+    nw::test::defer_game_services_restore();
+    const std::filesystem::path tmp_dir = nw::create_unique_tmp_path();
+    const std::filesystem::path ovr_dir = tmp_dir / "ovr";
+    std::filesystem::create_directories(ovr_dir);
+    {
+        std::ofstream f{ovr_dir / "disease.2da", std::ios::binary};
+        ASSERT_TRUE(f.good());
+        f << "2DA V2.0\n\n"
+          << "   Label          Name  First_Save Subs_Save Incu_Hours Dice_1 Dam_1 Type_1 Dice_2 Dam_2 Type_2 Dice_3 Dam_3 Type_3 Type  End_Incu_Script 24_Hour_Script\n"
+          << "0  ****           ****  ****       ****      ****       ****   ****  ****   ****   ****  ****   ****   ****  ****   ****  ****            ****\n"
+          << "1  Custom_Plague  1000  25         25        1          4      2     5      6      1     4      ****   ****  ****   SUPER ****            ****\n";
+    }
+
+    kernel::services().shutdown();
+    kernel::services().start();
+    auto& resman = kernel::resman();
+    resman.unfreeze();
+    ASSERT_TRUE(resman.add_override_container(tmp_dir, "ovr"));
+    resman.build_registry();
+    kernel::twodas().clear();
+
+    auto& rt = kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.disease_synth", R"(
+import core.array as arr;
+import core.effects as eff;
+import core.item as CoreItem;
+import core.object as Obj;
+import nwn1.constants as Const;
+import nwn1.creature as NCre;
+import nwn1.diseases as Diseases;
+import nwn1.effects as nwn1eff;
+import nwn1.init as Init;
+import nwn1.on_hit as on_hit;
+import nwn1.onhit_tables as tables;
+import nwn1.saving_throws as Saves;
+from nwn1.propsets import { CreatureHealth, CreatureStats };
+
+fn check_synth_table(): int {
+    Init.init();
+    Diseases.reset_cache();
+    if (Diseases.is_valid(0)) { return -1; } // blank row 0 must be rejected!
+    if (!Diseases.is_valid(1)) { return -2; }
+    if (Diseases.is_valid(2)) { return -3; }
+    if (Diseases.row_for_label("Custom_Plague") != 1) { return -4; }
+    var d = Diseases.entry(1);
+    if (d.first_save != 25 || d.subs_save != 25) { return -5; }
+    if (d.dice_1 != 4 || d.dam_1 != 2 || d.type_1 != 5) { return -6; }
+    if (d.dice_2 != 6 || d.dam_2 != 1 || d.type_2 != 4) { return -7; }
+    if (d.disease_type != "SUPER") { return -8; }
+    if (tables.effect_chance(0) != 100) { return -9; }
+    var probs = on_hit.validate();
+    if (arr.len(probs) != 0) { return -10; }
+    return 1;
+}
+
+fn setup_victim(cre: Creature) {
+    var st = get_propset!(CreatureStats)(cre);
+    st.race = Const.racial_type_human as int;
+    for (var i = 0; i < 6; i += 1) { st.abilities[i] = 16; }
+    st.save_fort = 0;
+    var h = get_propset!(CreatureHealth)(cre);
+    h.hp_max = 100;
+    h.hp_current = 100;
+}
+
+fn trigger_on_hit(attacker: Creature, target: Creature, weapon: Item, disease_row: int, apply: bool): int {
+    Init.init();
+    Diseases.reset_cache();
+    var row = tables.row_for_label("Disease");
+    if (row < 0) { return -10; }
+    var ip: CoreItem.ItemProperty = {
+        prop_type = Const.ip_on_hit_properties as int,
+        subtype = row,
+        cost_table = 24,
+        cost_value = 0,
+        param_table = 255,
+        param_value = disease_row,
+        tag = "",
+    };
+    var props: array!(CoreItem.ItemProperty) = {ip};
+    CoreItem.set_item_properties(weapon, props);
+    var res = on_hit.resolve_weapon_on_hit(attacker, target as object, weapon,
+        Const.attack_type_onhand, 2, 1, false);
+    if (arr.len(res.effects) == 0) { return 0; }
+    if (apply) {
+        Obj.apply_effect(target as object, arr.get(res.effects, 0));
+    }
+    return 1;
+}
+
+fn get_ability(cre: Creature, ab: int): int {
+    return NCre.get_ability_score(cre, Const.Ability(ab), false);
+}
+)"),
+        nullptr);
+
+    {
+        ScopedSeededRng rng(0xD15EA5E7ULL);
+        ScopedCombatObjects scope;
+        auto* attacker = scope.make_creature();
+        auto* victim = scope.make_creature();
+        auto* weapon = scope.make_item();
+        ASSERT_NE(attacker, nullptr);
+        ASSERT_NE(victim, nullptr);
+        ASSERT_NE(weapon, nullptr);
+
+        auto call_int = [&](const char* fn, Vector<smalls::Value> args) -> int32_t {
+            auto r = rt.execute_script("test.disease_synth", fn, args);
+            EXPECT_TRUE(r.ok()) << fn << ": " << r.error_message;
+            return r.value.data.ival;
+        };
+
+        EXPECT_EQ(call_int("check_synth_table", {}), 1);
+        ASSERT_TRUE(rt.execute_script("test.disease_synth", "setup_victim",
+                          {nwn1::bridge::make_object_arg(victim->handle())})
+                .ok());
+
+        // Blank row 0 and out-of-range row 2 must be strictly rejected!
+        EXPECT_EQ(call_int("trigger_on_hit",
+                      {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(victim->handle()),
+                          nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(0), smalls::Value::make_bool(false)}),
+            0);
+        EXPECT_EQ(call_int("trigger_on_hit",
+                      {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(victim->handle()),
+                          nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(2), smalls::Value::make_bool(false)}),
+            0);
+
+        // Synthetic row 1 (Custom_Plague: 2d4 CHA (5) + 1d6 WIS (4), NOT 1%6==1 DEX!)
+        // Retry once if the deterministic save roll happens to land on a natural 20 (5% auto-save).
+        int synth_contracted = 0;
+        for (int attempt = 0; attempt < 4 && synth_contracted == 0; ++attempt) {
+            synth_contracted = call_int("trigger_on_hit",
+                {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(victim->handle()),
+                    nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(1), smalls::Value::make_bool(true)});
+        }
+        EXPECT_EQ(synth_contracted, 1);
+
+        auto& events = kernel::events();
+        events.process_until(events.current_tick() + 360);
+
+        const int dex_after = call_int("get_ability", {nwn1::bridge::make_object_arg(victim->handle()), smalls::Value::make_int(1)});
+        const int wis_after = call_int("get_ability", {nwn1::bridge::make_object_arg(victim->handle()), smalls::Value::make_int(4)});
+        const int cha_after = call_int("get_ability", {nwn1::bridge::make_object_arg(victim->handle()), smalls::Value::make_int(5)});
+        EXPECT_EQ(dex_after, 16) << "Synthetic row 1 must NOT drain DEX (old 1%6==1 bug)";
+        EXPECT_LE(wis_after, 15) << "Custom_Plague must drain 1d6 WIS";
+        EXPECT_GE(wis_after, 10);
+        EXPECT_LE(cha_after, 14) << "Custom_Plague must drain 2d4 CHA";
+        EXPECT_GE(cha_after, 8);
     }
 
     kernel::services().shutdown();

@@ -72,6 +72,11 @@ fn _effect_delta(obj: object, save_type: Const.Save, save_vs: Const.SaveVersus, 
     dec += Comb.aggregate_effect_int_filtered(obj, Const.effect_type_saving_throw_decrease,
         save_all_sub, versus, 1, save_filter, 0, stack_sum);
 
+    // Condition penalties: Doom (-2 all saves), Fear (-2 all saves), Slow (-1 Reflex).
+    if (Comb.is_doomed(obj)) { dec += 2; }
+    if (Comb.is_frightened(obj)) { dec += 2; }
+    if (save_type == Const.saving_throw_reflex && Comb.is_slowed(obj)) { dec += 1; }
+
     return Math.clamp(inc - dec, -20, 20);
 }
 

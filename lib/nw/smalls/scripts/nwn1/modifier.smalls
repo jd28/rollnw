@@ -665,7 +665,9 @@ fn _compute_ac_creature(target: Creature, attacker: object): int {
         dodge = Math.clamp(dodge, ac_min, ac_max);
     }
 
-    return result + natural + armor + deflect + dodge + shield;
+    var slow_penalty = C.is_slowed(target as object) ? -1 : 0;
+
+    return result + natural + armor + deflect + dodge + shield + slow_penalty;
 }
 
 // Compute armor class of target versus attacker (non-touch attack path).
@@ -861,6 +863,14 @@ fn explain_armor_class(target: object, attacker: object): ArmorClassTrace {
             tag = "dodge_clamp_adjustment",
             value = dodge_clamp_adjustment,
             subtype = Const.ac_dodge as int,
+        });
+    }
+
+    if (C.is_slowed(creature as object)) {
+        arr.push(terms, ArmorClassTraceTerm {
+            tag = "slow_armor_class",
+            value = -1,
+            subtype = -1,
         });
     }
 

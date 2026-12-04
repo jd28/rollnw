@@ -513,6 +513,7 @@ void Runtime::load_profile_gameplay_hooks()
     profile_snapshot_ability_use_hook_ = nullptr;
     profile_check_defensive_casting_hook_ = nullptr;
     profile_check_cast_interruption_hook_ = nullptr;
+    profile_can_continue_casting_hook_ = nullptr;
     profile_execute_ability_impact_hook_ = nullptr;
     profile_creature_heartbeat_propset_type_ = invalid_type_id;
     profile_creature_heartbeat_offset_ = UINT32_MAX;
@@ -589,6 +590,14 @@ void Runtime::load_profile_gameplay_hooks()
         throw std::runtime_error("runtime: invalid selected-profile check_cast_interruption hook");
     }
     profile_check_cast_interruption_hook_ = interrupt_hook;
+
+    const auto* continue_cast_hook = profile_hook_module_->get_function("can_continue_casting");
+    const std::array continue_cast_params{creature_type, int_type(), int_type(), int_type(), int_type()};
+    if (continue_cast_hook
+        && !function_has_signature(*this, continue_cast_hook, continue_cast_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile can_continue_casting hook");
+    }
+    profile_can_continue_casting_hook_ = continue_cast_hook;
 
     const auto* impact_hook = profile_hook_module_->get_function("execute_ability_impact");
     if (impact_hook) {
@@ -1055,6 +1064,30 @@ std::optional<bool> Runtime::profile_check_cast_interruption(ObjectHandle caster
         {caster_val, Value::make_int(damage_taken), Value::make_int(effective_level)});
     if (!result.ok() || result.value.type_id != bool_type()) {
         LOG_F(WARNING, "runtime: selected-profile check_cast_interruption hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return std::nullopt;
+    }
+    return result.value.data.bval;
+}
+
+bool Runtime::profile_has_can_continue_casting_hook() const noexcept
+{
+    return profile_hook_module_ && profile_can_continue_casting_hook_;
+}
+
+std::optional<bool> Runtime::profile_can_continue_casting(ObjectHandle caster, int32_t domain,
+    int32_t ability, int32_t source, int32_t modifier)
+{
+    if (!profile_hook_module_ || !profile_can_continue_casting_hook_) {
+        return std::nullopt;
+    }
+    Value caster_val = Value::make_object(caster);
+    caster_val.type_id = object_subtype_for_tag(caster.type);
+    auto result = execute_compiled(profile_hook_module_, profile_can_continue_casting_hook_,
+        {caster_val, Value::make_int(domain), Value::make_int(ability),
+            Value::make_int(source), Value::make_int(modifier)});
+    if (!result.ok() || result.value.type_id != bool_type()) {
+        LOG_F(WARNING, "runtime: selected-profile can_continue_casting hook failed: {}",
             result.ok() ? "invalid return type" : result.error_message);
         return std::nullopt;
     }

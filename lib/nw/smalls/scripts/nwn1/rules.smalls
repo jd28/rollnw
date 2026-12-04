@@ -135,6 +135,7 @@ type SpellEntry {
     school:        int;      // SpellSchool int, -1=none
     school_letter: string;   // active spells.2da source value
     range_code:    string;   // active spells.2da Range (P/T/S/M/L)
+    vs_components: string;   // active spells.2da VS (v/s/vs/-)
     conj_time_ms:  int;      // active spells.2da ConjTime (ms)
     cast_time_ms:  int;      // active spells.2da CastTime (ms)
     user_type:     int;
@@ -299,6 +300,30 @@ type OnHitDurationEntry {
     label:           string;
     effect_chance:   int;
     duration_rounds: int;
+};
+
+// disease.2da: data-driven disease rows referenced by OnHit Disease and disease effects.
+// Each disease defines initial/subsequent Fortitude save DCs, incubation hours,
+// up to three (die sides, dice count, ability index 0..5) drain channels, and category type.
+[[value_type]]
+type DiseaseEntry {
+    [[index]]
+    id:           int;
+    label:        string;
+    name_strref:  int;
+    first_save:   int;
+    subs_save:    int;
+    incu_hours:   int;
+    dice_1:       int;
+    dam_1:        int;
+    type_1:       int;
+    dice_2:       int;
+    dam_2:        int;
+    type_2:       int;
+    dice_3:       int;
+    dam_3:        int;
+    type_3:       int;
+    disease_type: string;
 };
 
 [[value_type]]

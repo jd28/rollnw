@@ -121,7 +121,7 @@ fn threatens_point(threatener: Creature, subject: Creature, px: float, py: float
     if ((threatener as object) == (subject as object)) {
         return false;
     }
-    if (!is_creature_alive(threatener) || C.is_helpless(threatener as object)) {
+    if (!is_creature_alive(threatener) || C.is_incapacitated_for_attack(threatener as object)) {
         return false;
     }
     if (!is_enemy(threatener, subject)) {
@@ -172,7 +172,7 @@ fn is_flanked_spatial(target: Creature, attacker: Creature, distance_sq: float):
         if ((cand as object) == (target as object) || (cand as object) == (attacker as object)) {
             continue;
         }
-        if (!is_creature_alive(cand) || C.is_helpless(cand as object)) {
+        if (!is_creature_alive(cand) || C.is_incapacitated_for_attack(cand as object)) {
             continue;
         }
         if (!is_ally(attacker, cand)) {
@@ -213,7 +213,7 @@ fn is_firing_into_melee(attacker: Creature, target: Creature): bool {
         if ((cand as object) == (target as object) || (cand as object) == (attacker as object)) {
             continue;
         }
-        if (!is_creature_alive(cand) || C.is_helpless(cand as object)) {
+        if (!is_creature_alive(cand) || C.is_incapacitated_for_attack(cand as object)) {
             continue;
         }
         if (!is_ally(attacker, cand)) {
@@ -242,7 +242,7 @@ fn has_enemy_within(area: Area, subject: Creature, radius: float): bool {
         if ((cand as object) == (subject as object)) {
             continue;
         }
-        if (!is_creature_alive(cand) || C.is_helpless(cand as object)) {
+        if (!is_creature_alive(cand) || C.is_incapacitated_for_attack(cand as object)) {
             continue;
         }
         if (is_enemy(subject, cand)) {
@@ -316,7 +316,7 @@ fn collect_movement_aoo_reactors(area: Area, mover: Creature,
         if (cand_health.hp_max > 0 && cand_health.hp_current <= 0) {
             continue;
         }
-        if (C.is_helpless(cand as object)) {
+        if (C.is_incapacitated_for_attack(cand as object)) {
             continue;
         }
         var reach = weapon_threat_range(cand);
@@ -369,7 +369,8 @@ fn collect_stationary_aoo_reactors(area: Area, subject: Creature): array!(Creatu
 // Selects another live enemy within melee weapon reach after a killing blow.
 // Cleave grants 1 follow-up attack per round; Great Cleave grants unlimited per round.
 fn select_cleave_target(attacker: Creature, slain_target: object, round_id: int): object {
-    if (!Obj.is_valid(attacker as object) || !is_creature_alive(attacker)) {
+    if (!Obj.is_valid(attacker as object) || !is_creature_alive(attacker)
+        || C.is_incapacitated_for_attack(attacker as object)) {
         return Obj.invalid;
     }
     const has_great = Cre.has_feat(attacker, Const.feat_great_cleave);

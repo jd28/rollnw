@@ -9,8 +9,10 @@ from core.types import { DamageRoll };
 import nwn1.combat_primitives as C;
 import nwn1.constants as Const;
 import nwn1.creature_state as Cre;
+import nwn1.diseases as Diseases;
 import nwn1.effects as nwn1effects;
 import nwn1.onhit_tables as onhit_tables;
+import nwn1.saving_throws as Saves;
 from nwn1.propsets import { CreatureStats };
 
 [[value_type]]
@@ -344,16 +346,24 @@ fn _handler_item_poison(
     return out;
 }
 
-// Disease: param_value selects a disease row (>= 0); negative values are rejected.
+// Disease: param_value selects a valid row in disease.2da.
+// Negative, out-of-range, or blank/gap rows are rejected strictly (no effect).
+// When First_Save > 0, the target rolls a Fortitude save vs. disease to resist.
 fn _handler_disease(
-    _attacker: Creature, target: object, _weapon: Item,
+    attacker: Creature, target: object, _weapon: Item,
     _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
     _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
     var out = _result(false, 0);
     if (!(target is Creature) || !_triggers(ip)) { return out; }
-    if (ip.param_value < 0) { return out; }
-    var eff = nwn1effects.disease(Const.Ability(ip.param_value % 6), 1, 0,
+    if (!Diseases.is_valid(ip.param_value)) { return out; }
+    var d = Diseases.entry(ip.param_value);
+    if (d.first_save > 0
+        && Saves.resolve_saving_throw(target, Const.saving_throw_fort,
+            d.first_save, Const.saving_throw_vs_disease, attacker as object)) {
+        return out;
+    }
+    var eff = nwn1effects.disease_from_row(ip.param_value,
         _duration_seconds_min_one_round(ip), Const.seconds_per_round);
     if (effects.is_valid(eff)) {
         arr.push(out.effects, eff);

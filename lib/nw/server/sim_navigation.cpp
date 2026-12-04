@@ -70,6 +70,29 @@ void sync_live_object_position(ObjectHandle actor, glm::vec3 position, float yaw
     components.set_velocity(actor, velocity);
 }
 
+// Resolves authoritative actor walk speed (m/s): explicit positive direct-input
+// override takes precedence; otherwise live ObjectSpatialState::movement_rate
+// (pushed by the selected profile on spawn and condition changes such as Slow)
+// when finite >= 0.0f; otherwise falls back to nav.actor_walk_rates[idx].
+float resolve_actor_walk_rate(const AreaSimState& area, const AreaNavigationState& nav,
+    uint32_t idx, float override_rate) noexcept
+{
+    if (override_rate > 0.0f) {
+        return override_rate;
+    }
+    if (kernel::services().mode() == kernel::ServiceMode::game && kernel::services().generation()) {
+        const auto& objects = kernel::objects();
+        const ObjectHandle actor = area.actor_handles[idx];
+        if (objects.valid(actor)) {
+            if (const auto* sp = objects.components().find_spatial(actor);
+                sp && std::isfinite(sp->movement_rate) && sp->movement_rate >= 0.0f) {
+                return sp->movement_rate;
+            }
+        }
+    }
+    return nav.actor_walk_rates[idx];
+}
+
 void ensure_nav_actor_tables(const AreaSimState& area, AreaNavigationState& nav)
 {
     const size_t count = area.actor_handles.size();
@@ -726,7 +749,7 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
                 sync_live_object_position(area.actor_handles[idx], pose.position, pose.yaw, glm::vec3{0.0f});
             }
             pose.locomotion = direct_locomotion_kind(direct_axes[idx], direct_turns[idx]);
-            const float rate = direct_rates[idx] > 0.0f ? direct_rates[idx] : nav.actor_walk_rates[idx];
+            const float rate = resolve_actor_walk_rate(area, nav, idx, direct_rates[idx]);
             if ((std::abs(direct_axes[idx].x) > movement_axis_epsilon
                     || std::abs(direct_axes[idx].y) > movement_axis_epsilon)
                 && rate > 0.0f && route.nav_agent != sim_invalid_slot) {
@@ -756,7 +779,7 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
                 ++route.active_corner;
             }
             if (route.active_corner < route.corner_count && route.nav_agent != sim_invalid_slot) {
-                const float rate = nav.actor_walk_rates[idx];
+                const float rate = resolve_actor_walk_rate(area, nav, idx, -1.0f);
                 if (rate > 0.0f) {
                     const glm::vec3 corner = nav.retained_corners[route.corner_offset + route.active_corner];
                     const float eps = corner_reach_epsilon(route.active_corner, route.corner_count);

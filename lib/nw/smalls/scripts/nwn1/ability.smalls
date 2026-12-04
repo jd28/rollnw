@@ -354,11 +354,39 @@ fn is_spell_immune(target: object, spell_id: int, spell_level: int, caster: obje
 
 // == Casting-in-Combat: Defensive Casting & Interruption =====================
 
+// Revalidates whether `caster` can initiate or continue casting:
+// - Must be valid, alive, and not incapacitated (Hold, Paralyze, Stun, Sleep,
+//   Daze, Confusion, Fear, Knockdown).
+// - For spells with a verbal component, must not be Silenced unless Silent Spell is set.
+fn can_continue_casting(
+    caster: Creature,
+    domain: int,
+    ability: int,
+    _source: int,
+    meta: int,
+): bool {
+    if (!Obj.is_valid(caster as object)
+        || !SpatialCombat.is_creature_alive(caster)
+        || C.is_incapacitated_for_casting(caster as object)) {
+        return false;
+    }
+    if (domain == domain_spell) {
+        const is_silent = meta >= 0 && bit.and(meta, Metamagic.metamagic_silent) != 0;
+        if (C.is_silenced(caster as object) && !is_silent
+            && Spells.has_verbal_component(Spell(ability))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Defensive casting Concentration check: DC = 15 + spell_level, with the NWN1
 // -4 Concentration penalty (+4 DC) when an enemy is within 4m, cancelled by
 // Combat Casting (feat 7).
 fn check_defensive_casting(area: Area, caster: Creature, effective_level: int): bool {
-    if (!Obj.is_valid(caster as object) || !SpatialCombat.is_creature_alive(caster) || C.is_helpless(caster as object)) {
+    if (!Obj.is_valid(caster as object)
+        || !SpatialCombat.is_creature_alive(caster)
+        || C.is_incapacitated_for_casting(caster as object)) {
         return false;
     }
     var level = effective_level > 0 ? effective_level : 0;
@@ -373,7 +401,9 @@ fn check_defensive_casting(area: Area, caster: Creature, effective_level: int): 
 // Concentration check on taking damage during ActionPhase::casting:
 // DC = 10 + damage_taken + spell_level. Returns true if concentration holds.
 fn check_cast_interruption(caster: Creature, damage_taken: int, effective_level: int): bool {
-    if (!Obj.is_valid(caster as object) || !SpatialCombat.is_creature_alive(caster) || C.is_helpless(caster as object)) {
+    if (!Obj.is_valid(caster as object)
+        || !SpatialCombat.is_creature_alive(caster)
+        || C.is_incapacitated_for_casting(caster as object)) {
         return false;
     }
     if (damage_taken <= 0) {
@@ -484,7 +514,9 @@ fn snapshot_ability_use(
     last_snapshot_effective_level = 0;
     last_snapshot_save_dc = 0;
 
-    if (!Obj.is_valid(caster as object) || !SpatialCombat.is_creature_alive(caster) || C.is_helpless(caster as object)) {
+    if (!Obj.is_valid(caster as object)
+        || !SpatialCombat.is_creature_alive(caster)
+        || C.is_incapacitated_for_casting(caster as object)) {
         return use_status_interrupted;
     }
 
@@ -492,9 +524,8 @@ fn snapshot_ability_use(
         if (!can_use_spell(caster, Class(source), Spell(ability), meta)) {
             return use_status_unavailable;
         }
-        // Silenced casters cannot cast spells without Silent Spell metamagic.
-        const is_silent = meta >= 0 && bit.and(meta, Metamagic.metamagic_silent) != 0;
-        if (C.is_silenced(caster as object) && !is_silent) {
+        // Silenced casters cannot cast verbal spells without Silent Spell metamagic.
+        if (!can_continue_casting(caster, domain, ability, source, meta)) {
             return use_status_interrupted;
         }
         var c = Class(source);
@@ -534,6 +565,12 @@ fn execute_ability_impact(
     last_resisted_count = 0;
     last_immune_count = 0;
 
+    // Revalidate casting eligibility before impact (without consuming the slot
+    // or discarding the snapshotted caster_level / effective_level / save_dc).
+    if (!can_continue_casting(caster, domain, ability, source, meta)) {
+        return use_status_interrupted;
+    }
+
     if (domain == domain_spell) {
         if (!can_use_spell(caster, Class(source), Spell(ability), meta)) {
             return use_status_unavailable;
@@ -544,6 +581,17 @@ fn execute_ability_impact(
         if (Classes.arcane(Class(source)) && !is_still) {
             const asf = Equipment.arcane_spell_failure(caster);
             if (asf > 0 && NativeCombat.roll_uniform_int(1, 100) <= asf) {
+                NCre.remove_memorized_spell(caster, Class(source), Spell(ability), meta);
+                NativeCombat.mark_combat_acted(caster);
+                return use_status_spell_failure;
+            }
+        }
+
+        // Deafness: 20% spell failure chance on verbal spells, bypassed by Silent Spell.
+        const is_silent = meta >= 0 && bit.and(meta, Metamagic.metamagic_silent) != 0;
+        if (C.is_deaf(caster as object) && !is_silent
+            && Spells.has_verbal_component(Spell(ability))) {
+            if (NativeCombat.roll_uniform_int(1, 100) <= 20) {
                 NCre.remove_memorized_spell(caster, Class(source), Spell(ability), meta);
                 NativeCombat.mark_combat_acted(caster);
                 return use_status_spell_failure;

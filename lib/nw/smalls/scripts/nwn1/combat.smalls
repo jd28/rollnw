@@ -1093,6 +1093,9 @@ fn sync_combat_round_state_from_native(obj: Creature): CreatureCombat {
     }
 
     var total_attacks = combat.attacks_onhand + combat.attacks_offhand + combat.attacks_extra;
+    if (C.is_slowed(obj as object) && total_attacks > 1) {
+        total_attacks = 1;
+    }
     if (combat.attack_current >= total_attacks) {
         combat.attack_current = 0;
     }
@@ -1165,6 +1168,10 @@ fn _resolve_number_of_attacks_onhand_from_handle(combat: CreatureCombat, obj: Cr
         onhand += _combat_mode_extra_attacks(combat, obj);
     }
 
+    if (C.is_slowed(obj as object) && onhand > 1) {
+        onhand = 1;
+    }
+
     return onhand;
 }
 
@@ -1174,6 +1181,9 @@ fn resolve_number_of_attacks_onhand(obj: Creature): int {
 }
 
 fn resolve_number_of_attacks_offhand(obj: Creature): int {
+    if (C.is_slowed(obj as object)) {
+        return 0;
+    }
     var offhand = 0;
     if (dual_wield_has_pair(obj)) {
         offhand = 1;
@@ -1192,6 +1202,9 @@ fn prepare_attack_round(attacker: Creature) {
     combat.attacks_offhand = resolve_number_of_attacks_offhand(attacker);
 
     var total_attacks = combat.attacks_onhand + combat.attacks_offhand + combat.attacks_extra;
+    if (C.is_slowed(attacker as object) && total_attacks > 1) {
+        total_attacks = 1;
+    }
     if (combat.attack_current >= total_attacks) {
         combat.attack_current = 0;
         combat.epic_dodge_used = 0;
@@ -1751,6 +1764,9 @@ fn resolve_attack_cooldown_ticks(attacker: Creature, pacing_ticks: int): int {
     var attacks_per_round = resolve_number_of_attacks_onhand(attacker)
         + resolve_number_of_attacks_offhand(attacker)
         + _combat_attacks_extra(attacker);
+    if (C.is_slowed(attacker as object) && attacks_per_round > 1) {
+        attacks_per_round = 1;
+    }
     if (attacks_per_round <= 0) {
         attacks_per_round = 1;
     }
@@ -1768,15 +1784,15 @@ fn resolve_attack_cooldown_ticks(attacker: Creature, pacing_ticks: int): int {
 }
 
 // Initiative for one creature: d20 + Dex modifier + whatever is registered
-// against mod_type_initiative. The engine calls this once per combat, on the
-// transition into combat, and orders same-tick attack events by the result;
-// it does not interpret the number otherwise, so a profile is free to make
-// initiative mean something else entirely (a fixed speed stat, a card draw)
-// without the scheduler caring.
+// against mod_type_initiative - 4 if deafened. The engine calls this once per
+// combat, on the transition into combat, and orders same-tick attack events by
+// the result.
 fn resolve_initiative(attacker: Creature): int {
+    var penalty = C.is_deaf(attacker as object) ? -4 : 0;
     return roll_uniform_int(1, 20)
         + NCre.get_ability_modifier(attacker, Const.ability_dexterity)
-        + modifier.sum_modifiers(attacker, Const.mod_type_initiative, -1, Obj.invalid);
+        + modifier.sum_modifiers(attacker, Const.mod_type_initiative, -1, Obj.invalid)
+        + penalty;
 }
 
 fn resolve_dual_wield_penalty_onhand(obj: Creature): int {
@@ -2050,13 +2066,15 @@ fn _resolve_base_damage_impl(attacker_combat: CreatureCombat, attacker: Creature
         }
     }
 
+    var doom_penalty = C.is_doomed(attacker as object) ? -2 : 0;
     var base_amount = roll_dice(w.base_dice, w.base_sides, w.base_bonus, multiplier)
         + w.dmg_ability * multiplier
         + (multiplier > 1 ? resolve_massive_critical_damage_bonus(weapon, multiplier) : 0)
         + mode_bonus
         + fe_bonus
         + oc_bonus
-        + special_attack_bonus;
+        + special_attack_bonus
+        + doom_penalty;
     if (base_amount <= 0) {
         return result;
     }
@@ -2435,6 +2453,48 @@ fn explain_attack(attacker: Creature, target: object): AttackExplain {
     };
 }
 
+// Sentinel AttackData for an attack prevented before rolling (attacker dead,
+// incapacitated by Daze/Fear/Confusion/Hold/Stun/Sleep/Paralyze/Knockdown, or
+// killed/incapacitated by a reaction AoO before a ranged shot can fire).
+// attack_roll == -1 signals combat_scheduler not to mark has_acted or commit/record.
+fn _aborted_attack_data(attack_type: Const.AttackType, is_ranged: bool, target_is_creature: bool): AttackData {
+    var empty_base: DamageResult = {
+        damage_type = Const.damage_type_invalid,
+        amount = 0,
+        unblocked = 0,
+        immunity = 0,
+        reduction = 0,
+        reduction_remaining = 0,
+        resist = 0,
+        resist_remaining = 0,
+    };
+    var empty_damages: array!(DamageResult) = {};
+    var empty_rolls: array!(DamageRoll) = {};
+    var empty_apply: array!(effects.Effect) = {};
+    var empty_remove: array!(effects.Effect) = {};
+    return AttackData {
+        attack_type = attack_type as int,
+        attack_result = 3, // attack_result_miss_by_auto_fail
+        attack_roll = -1,
+        attack_bonus = 0,
+        armor_class = 0,
+        nth_attack = 0,
+        damage_total = 0,
+        critical_multiplier = 0,
+        critical_threat = 0,
+        concealment = 0,
+        iteration_penalty = 0,
+        is_ranged = is_ranged,
+        target_is_creature = target_is_creature,
+        base_damage = empty_base,
+        damages = empty_damages,
+        rolls = empty_rolls,
+        effects_to_apply = empty_apply,
+        effects_to_remove = empty_remove,
+        special_attack = 0,
+    };
+}
+
 fn resolve_attack(attacker: Creature, target: object): AttackData {
     const attack_result_hit_by_critical = 1;
     const attack_result_hit_by_roll = 2;
@@ -2494,6 +2554,26 @@ fn resolve_attack(attacker: Creature, target: object): AttackData {
     // Sync def context first (single get_propset! on target). Extract target's effect epoch
     // for sync_off_context_with_tgt_epoch, eliminating a redundant second propset on target.
     var target_is_creature = target is Creature;
+
+    // Dead or incapacitated attackers (helpless, dazed, confused, frightened, prone)
+    // cannot execute controlled attacks. Aborts before ammo consumption or rolling.
+    if (!SpatialCombat.is_creature_alive(attacker) || C.is_incapacitated_for_attack(attacker as object)) {
+        return _aborted_attack_data(attack_type, is_ranged, target_is_creature);
+    }
+
+    // Ranged attack while threatened provokes melee AoOs BEFORE ammo consumption
+    // or rolling. If any reaction AoO kills or incapacitates the shooter, abort.
+    if (is_ranged && combat.aoo_making == 0) {
+        var shooter_area = Obj.get_area(attacker as object);
+        if (Obj.is_valid(shooter_area as object)) {
+            var aoo_triggered = provoke_aoo_ranged(shooter_area, attacker);
+            if (aoo_triggered > 0
+                && (!SpatialCombat.is_creature_alive(attacker)
+                    || C.is_incapacitated_for_attack(attacker as object))) {
+                return _aborted_attack_data(attack_type, is_ranged, target_is_creature);
+            }
+        }
+    }
     var target_combat_mode = 0;  // target's combat_mode, cached to avoid extra native call for parry
     var cur_tgt_eff = 0;
     var armor_class = 0;
@@ -3012,6 +3092,9 @@ fn resolve_attack(attacker: Creature, target: object): AttackData {
     var prev_attack_current = combat.attack_current;
     combat.attack_current = combat.attack_current + 1;
     var total_attacks = combat.attacks_onhand + combat.attacks_offhand + combat.attacks_extra;
+    if (C.is_slowed(attacker as object) && total_attacks > 1) {
+        total_attacks = 1;
+    }
     if (combat.attack_current >= total_attacks) {
         combat.attack_current = 0;
         if (prev_attack_current != 0) {
@@ -3063,21 +3146,11 @@ fn _execute_aoo_batch(reactors: array!(Creature), subject: Creature, round_id: i
         if (!SpatialCombat.consume_aoo_reaction(reactor, round_id)) {
             continue;
         }
-        var data = resolve_aoo_attack(reactor, subject as object);
-        if (data.damage_total > 0) {
-            commit_attack_damage(subject as object, data.damage_total);
+        // Route AoO resolution + commit through the scheduler's unified attack
+        // bookkeeping path (has_acted, damage/effects commit, recent_attacks, Cleave).
+        if (NativeCombat.execute_aoo_attack(reactor, subject as object)) {
+            executed += 1;
         }
-        for (var e in data.effects_to_apply) {
-            if (effects.is_valid(e)) {
-                Obj.apply_effect(subject as object, e);
-            }
-        }
-        for (var rem in data.effects_to_remove) {
-            if (effects.is_valid(rem)) {
-                Obj.remove_effect(subject as object, rem);
-            }
-        }
-        executed += 1;
     }
     return executed;
 }

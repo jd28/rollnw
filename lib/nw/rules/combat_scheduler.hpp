@@ -57,6 +57,9 @@ struct CombatSchedulerState {
     std::vector<AutoAttackRow> rows;
     absl::flat_hash_map<uint64_t, uint32_t> attacker_index;
     std::vector<AttackEventRecord> recent_attacks;
+    // Per-attacker Cleave chain cap state for the current tick (reset when tick changes).
+    uint64_t cleave_chain_tick = UINT64_MAX;
+    absl::flat_hash_map<uint64_t, uint32_t> cleave_chain_counts;
 
     void clear() noexcept;
     void sync_service_generation(uint64_t generation) noexcept;
@@ -155,6 +158,16 @@ int32_t provoke_aoo_movement(ObjectHandle area, ObjectHandle mover,
 /// Provokes casting AoOs via the policy's optional `provoke_aoo_casting` hook.
 /// Returns 0 when the hook is absent or invalid.
 int32_t provoke_aoo_casting(ObjectHandle area, ObjectHandle caster);
+
+/// Provokes ranged-in-melee AoOs via the policy's optional `provoke_aoo_ranged` hook.
+/// Returns 0 when the hook is absent or invalid.
+int32_t provoke_aoo_ranged(ObjectHandle area, ObjectHandle shooter);
+
+/// Resolves and commits one Attack of Opportunity through the unified attack
+/// bookkeeping path (has_acted, damage/effects commit, recent_attacks, Cleave).
+/// Uses the policy's optional `resolve_aoo_attack` hook (falling back to
+/// `resolve_attack` if absent). Returns true when an AoO swing executed.
+bool execute_aoo_attack(Creature* reactor, ObjectBase* subject, AttackData* out = nullptr);
 
 /// Batch auto-attack start/stop against an explicit CombatSchedulerState.
 /// Mismatched input/result sizes return false without mutating state.
