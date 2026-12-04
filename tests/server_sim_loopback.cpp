@@ -694,6 +694,7 @@ TEST_F(SimLoopback, SlowConsumerDropsLaneAAndMarksLaneBResyncWithoutStallingHeal
         transport.sockets->SendMessageToConnection(peer1_conn, filler.data(),
             static_cast<uint32_t>(filler.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
     }
+    std::string unreliable_filler(4096, 'U');
 
     for (int t = 0; t < 30; ++t) {
         // Mark all actors dirty and emit a reliable gameplay event every tick.
@@ -711,6 +712,14 @@ TEST_F(SimLoopback, SlowConsumerDropsLaneAAndMarksLaneBResyncWithoutStallingHeal
         sim_rt.world.clock.current_tick = static_cast<uint64_t>(t + 1);
         TransportStats tstats{};
         ASSERT_TRUE(pump_transport(transport, tstats));
+        // Keep Peer 1's unreliable send queue above sim_lane_a_pending_limit on
+        // cadence ticks so fast loopback (e.g. macOS) still exercises Lane A drop.
+        if (sim_rt.world.clock.current_tick % sim_rt.pose_publish_stride == 0 && total_lane_a_dropped == 0) {
+            for (int u = 0; u < 4; ++u) {
+                transport.sockets->SendMessageToConnection(peer1_conn, unreliable_filler.data(),
+                    static_cast<uint32_t>(unreliable_filler.size()), k_nSteamNetworkingSend_Unreliable, nullptr);
+            }
+        }
         SimPublishStats pub{};
         ASSERT_TRUE(publish_sim_views(transport, sim_rt, pub));
         total_lane_a_sent += pub.lane_a_frames_sent;
