@@ -1,6 +1,6 @@
 # Server Simulation Serial Capacity Baselines (Milestone 4)
 
-Recorded 2026-12-01 on branch `server-simulation`. Tier 2 capacity gate for [server-simulation-plan.md](server-simulation-plan.md).
+Recorded 2026-12-01 on branch `server-simulation`. Tier 2 capacity gate for [server-simulation-plan.md](closed/server-simulation-plan.md).
 
 ## Verdict: **GO** (Serial 60 Hz Capacity Gate Passed)
 
@@ -129,7 +129,7 @@ Activity over 600 ticks: `321` NWN1 attacks, `6,704` Detour pathfinds, `77,171` 
 - **Replication bandwidth:** Lane A `5.17 KiB/s/peer`, Lane B `0.43 KiB/s/peer`.
 - **Two honest tail observations from the 36,000-tick run:**
   1. **Host OS preemption noise:** On this desktop `PREEMPT_DYNAMIC` kernel, unrelated stages (`S0`, `S1`, `S4`, `S4b`, `S5`, `S7`) each saw rare `~4.0 ms` max spikes on single ticks despite `p99 <= 0.025 ms`, consistent with OS scheduler quantum preemption during the 15.2 s unpinned CPU run.
-  2. **Incremental GC `mark_roots` step tail:** Per-tick `S8 gc_step` stayed tiny (**`p50 = 0.1 µs`, `p95 = 85.8 µs`, `p99 = 136.4 µs`**), because GC ran on only `~14.5%` of steady-state ticks once startup objects promoted to old-gen (`2,835 KiB`). However, within the **GC-step-only ring buffer** (last 4,096 executed GC steps), `p50 = 81.49 µs` while **`p99 = 3.087 ms`** (`max = 8.79 ms`), exceeding the `2 ms` GC-step falsification target from [server-simulation-plan.md](server-simulation-plan.md). Inspection of `GarbageCollector::collect_minor_step` (`lib/nw/smalls/GarbageCollector.cpp:150`) confirms `MinorPhase::mark_roots` executes `mark_roots(true)` atomically without yielding to `minor_step_time_budget_us`.
+  2. **Incremental GC `mark_roots` step tail:** Per-tick `S8 gc_step` stayed tiny (**`p50 = 0.1 µs`, `p95 = 85.8 µs`, `p99 = 136.4 µs`**), because GC ran on only `~14.5%` of steady-state ticks once startup objects promoted to old-gen (`2,835 KiB`). However, within the **GC-step-only ring buffer** (last 4,096 executed GC steps), `p50 = 81.49 µs` while **`p99 = 3.087 ms`** (`max = 8.79 ms`), exceeding the `2 ms` GC-step falsification target from [server-simulation-plan.md](closed/server-simulation-plan.md). Inspection of `GarbageCollector::collect_minor_step` (`lib/nw/smalls/GarbageCollector.cpp:150`) confirms `MinorPhase::mark_roots` executes `mark_roots(true)` atomically without yielding to `minor_step_time_budget_us`.
 
 ---
 

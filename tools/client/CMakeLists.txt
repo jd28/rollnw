@@ -170,6 +170,7 @@ add_executable(rollnw-client
     workspace_view.cpp
     main.cpp
     object_workbench_view.cpp
+    object_workbench_view_interactions.cpp
     play_preview_view.cpp
     play_preview_runtime.cpp
     play_preview_inventory.cpp

@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
 #include "nw/util/memory.hpp"
+#include <nw/util/BatchWorkerPool.hpp>
 #include <nw/util/ByteArray.hpp>
 #include <nw/util/ChunkVector.hpp>
 #include <nw/util/FixedVector.hpp>
 
+#include <atomic>
 #include <limits>
+#include <vector>
 
 using namespace std::literals;
 
@@ -84,4 +87,49 @@ TEST(ByteArray, ReadAtAllowsEndBoundary)
     EXPECT_TRUE(bytes.read_at(3, &value, 0));
     EXPECT_FALSE(bytes.read_at(3, &value, 1));
     EXPECT_FALSE(bytes.read_at(std::numeric_limits<size_t>::max(), &value, 1));
+}
+
+TEST(BatchWorkerPool, RunsEveryBatchExactlyOnceAcrossEpochs)
+{
+    nw::BatchWorkerPool clamped_low{0};
+    EXPECT_EQ(clamped_low.thread_count(), 1u);
+
+    nw::BatchWorkerPool clamped_high{nw::BatchWorkerPool::max_threads + 8};
+    EXPECT_EQ(clamped_high.thread_count(), nw::BatchWorkerPool::max_threads);
+
+    nw::BatchWorkerPool pool{4, "testpool"};
+    EXPECT_EQ(pool.thread_count(), 4u);
+
+    struct State {
+        std::vector<std::atomic<uint32_t>> hits;
+        explicit State(size_t n)
+            : hits(n)
+        {
+            for (auto& h : hits) {
+                h.store(0, std::memory_order_relaxed);
+            }
+        }
+    };
+
+    State state{257};
+    auto fn = [](void* ctx, size_t batch) noexcept {
+        auto& s = *static_cast<State*>(ctx);
+        s.hits[batch].fetch_add(1, std::memory_order_relaxed);
+    };
+
+    // Empty and null dispatches are safe no-ops.
+    pool.run_batches(0, fn, &state);
+    pool.run_batches(16, nullptr, &state);
+
+    for (uint32_t epoch = 1; epoch <= 4; ++epoch) {
+        pool.run_batches(state.hits.size(), fn, &state);
+        for (size_t i = 0; i < state.hits.size(); ++i) {
+            EXPECT_EQ(state.hits[i].load(std::memory_order_relaxed), epoch);
+        }
+    }
+
+    // Single-batch fast path runs cleanly too.
+    pool.run_batches(1, fn, &state);
+    EXPECT_EQ(state.hits[0].load(std::memory_order_relaxed), 5u);
+    EXPECT_EQ(state.hits[1].load(std::memory_order_relaxed), 4u);
 }

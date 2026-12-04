@@ -192,6 +192,9 @@ add_library(nw STATIC
     smalls/profile_preparation.cpp
     smalls/script_sources.cpp
     smalls/runtime.cpp
+    smalls/runtime_config.cpp
+    smalls/runtime_types.cpp
+    smalls/runtime_values.cpp
     smalls/ScriptHeap.cpp
     smalls/Smalls.cpp
     smalls/TypeResolver.cpp
@@ -201,6 +204,7 @@ add_library(nw STATIC
 
     util/Allocator.cpp
     util/base64.cpp
+    util/BatchWorkerPool.cpp
     util/ByteArray.cpp
     util/compression.cpp
     util/content_receipt.cpp

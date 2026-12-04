@@ -510,6 +510,10 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/client_rml_runtime.cpp
         ../tools/client/client_rml_file_interface.cpp
         rollnw_client_browser_workspace.cpp
+        rollnw_client_object_workbench.cpp
+        rollnw_client_inventory_appearance.cpp
+        rollnw_client_external_workbench.cpp
+        rollnw_client_received_text_panel.cpp
         rollnw_client_runtime_input.cpp
         ../tools/client/runtime_input.cpp
         ../tools/client/loading_view.cpp
@@ -583,6 +587,7 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/workspace_view.cpp
         ../tools/client/dialog_view.cpp
         ../tools/client/object_workbench_view.cpp
+        ../tools/client/object_workbench_view_interactions.cpp
         ../tools/ui/rml_smalls_data_model.cpp
         ../tools/ui/rml_smalls_expression_binding.cpp
         ../tools/ui/rml_smalls_language_binding.cpp

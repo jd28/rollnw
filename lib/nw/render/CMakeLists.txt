@@ -164,6 +164,8 @@ add_library(nw-render-viewer STATIC
     viewer/preview_load_report.cpp
     viewer/preview_nwn_creature.cpp
     viewer/preview_scene.cpp
+    viewer/preview_scene_loaders.cpp
+    viewer/preview_scene_visuals.cpp
     viewer/preview_render_resources.cpp
     viewer/scene_debug.cpp
     viewer/scene_lights.cpp
@@ -172,8 +174,6 @@ add_library(nw-render-viewer STATIC
     viewer/session.cpp
     viewer/tile_light.cpp)
 target_include_directories(nw-render-viewer PUBLIC ${CMAKE_SOURCE_DIR}/lib)
-target_include_directories(nw-render-viewer SYSTEM PRIVATE
-    ${CMAKE_SOURCE_DIR}/external/taskflow-4.1.0)
 target_include_directories(nw-render-viewer SYSTEM PUBLIC
     ${CMAKE_SOURCE_DIR}/external
     ${CMAKE_SOURCE_DIR}/external/glm)
