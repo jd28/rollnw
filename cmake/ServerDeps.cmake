@@ -120,12 +120,17 @@ ExternalProject_Add(rollnw-absl-build
 # against that isolated Abseil.
 set(server_deps_protobuf_source "${PROJECT_SOURCE_DIR}/external/protobuf-${ROLLNW_PROTOBUF_VERSION}")
 set(server_deps_protobuf_config "${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/protobuf/protobuf-config.cmake")
+set(server_deps_protobuf_extra_args)
+if(NOT MSVC)
+    list(APPEND server_deps_protobuf_extra_args "-DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations")
+endif()
 ExternalProject_Add(rollnw-protobuf-build
     DEPENDS rollnw-absl-build
     SOURCE_DIR "${server_deps_protobuf_source}"
     BINARY_DIR "${PROJECT_BINARY_DIR}/server-deps-build/protobuf-${ROLLNW_PROTOBUF_VERSION}-vendored"
     CMAKE_ARGS
         ${server_deps_common_cmake_args}
+        ${server_deps_protobuf_extra_args}
         "-DCMAKE_PREFIX_PATH=${ROLLNW_SERVER_DEPS_PREFIX}"
         "-Dabsl_DIR=${ROLLNW_SERVER_DEPS_PREFIX}/lib/cmake/absl"
         -Dprotobuf_BUILD_TESTS=OFF
@@ -178,8 +183,17 @@ if(NOT WIN32)
         if(CMAKE_OSX_DEPLOYMENT_TARGET)
             list(APPEND openssl_unix_flags "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
         endif()
-        if(CMAKE_OSX_SYSROOT)
-            list(APPEND openssl_env "SDKROOT=${CMAKE_OSX_SYSROOT}")
+        set(openssl_osx_sysroot "${CMAKE_OSX_SYSROOT}")
+        if(NOT openssl_osx_sysroot OR NOT IS_DIRECTORY "${openssl_osx_sysroot}")
+            execute_process(
+                COMMAND xcrun --sdk macosx --show-sdk-path
+                OUTPUT_VARIABLE openssl_osx_sysroot
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET)
+        endif()
+        if(openssl_osx_sysroot AND IS_DIRECTORY "${openssl_osx_sysroot}")
+            list(APPEND openssl_env "SDKROOT=${openssl_osx_sysroot}")
+            list(APPEND openssl_unix_flags "-isysroot${openssl_osx_sysroot}")
         endif()
     endif()
     set(openssl_configure_cmd
@@ -188,8 +202,12 @@ if(NOT WIN32)
         ${openssl_target}
         ${server_deps_openssl_common_flags}
         ${openssl_unix_flags})
-    set(openssl_build_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" -j${server_deps_build_jobs} build_libs)
-    set(openssl_install_cmd "${ROLLNW_OPENSSL_BUILD_TOOL}" install_dev)
+    set(openssl_build_cmd
+        ${CMAKE_COMMAND} -E env ${openssl_env}
+        "${ROLLNW_OPENSSL_BUILD_TOOL}" -j${server_deps_build_jobs} build_libs)
+    set(openssl_install_cmd
+        ${CMAKE_COMMAND} -E env ${openssl_env}
+        "${ROLLNW_OPENSSL_BUILD_TOOL}" install_dev)
 
     set(server_deps_openssl_archive "${PROJECT_BINARY_DIR}/rollnw-openssl-build-prefix/src/openssl-${ROLLNW_OPENSSL_VERSION}.tar.gz")
     ExternalProject_Add(rollnw-openssl-build
