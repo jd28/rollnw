@@ -23,11 +23,17 @@ if(CMAKE_CXX_COMPILER_LAUNCHER)
     list(APPEND gns_extra_args "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
 endif()
 if(APPLE)
+    list(APPEND gns_extra_args
+        -DCMAKE_MACOSX_RPATH=ON
+        -DCMAKE_INSTALL_NAME_DIR=@rpath)
     if(CMAKE_OSX_DEPLOYMENT_TARGET)
         list(APPEND gns_extra_args "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
     if(CMAKE_OSX_ARCHITECTURES)
         list(APPEND gns_extra_args "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+    endif()
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND gns_extra_args "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}")
     endif()
 endif()
 
@@ -69,6 +75,14 @@ else()
         # libGameNetworkingSockets.so so they cannot collide with rollnw's own
         # vendored Abseil or OpenSSL symbols.
         list(APPEND gns_extra_args "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL")
+    elseif(APPLE)
+        # Keep static OpenSSL (including arm64 assembly), Protobuf, and Abseil
+        # symbols private inside libGameNetworkingSockets.dylib so only GNS's C
+        # API is exported across the Mach-O dylib boundary.
+        set(gns_exports_file "${PROJECT_BINARY_DIR}/gns-exports.txt")
+        file(WRITE "${gns_exports_file}" "_GameNetworkingSockets*\n_Steam*\n")
+        list(APPEND gns_extra_args
+            "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-exported_symbols_list,${gns_exports_file}")
     endif()
 endif()
 
@@ -108,6 +122,8 @@ set_target_properties(rollnw-gns PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${gns_source}/include")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TARGET rollnw-gns PROPERTY INTERFACE_COMPILE_DEFINITIONS LINUX)
+elseif(APPLE)
+    set_property(TARGET rollnw-gns PROPERTY INTERFACE_COMPILE_DEFINITIONS OSX)
 endif()
 if(ENABLE_SANITIZER_UNDEFINED_BEHAVIOR AND NOT MSVC)
     # libGameNetworkingSockets is built with -fno-rtti -fvisibility=hidden, so

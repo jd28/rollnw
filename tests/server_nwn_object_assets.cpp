@@ -206,7 +206,8 @@ TEST_F(NwnObjectAcquisition, ExpandedModelRowsCoalesceAndKeepSharedHelperBoundsA
 {
     write(root / "base/zz_full_rig.mdl", model("zz_full_rig"));
     write(root / "base/zz_full_part.mdl", model("zz_full_part"));
-    input.objects[0].visual.models.assign(16384, input.objects[0].visual.models[0]);
+    const auto first_model = input.objects[0].visual.models[0];
+    input.objects[0].visual.models.assign(16384, first_model);
     mount();
     ASSERT_TRUE(begin()) << error;
     ASSERT_NO_FATAL_FAILURE(finish());

@@ -34,11 +34,14 @@ add_custom_command(
 add_custom_target(rollnw-server-copy-stdlib DEPENDS "${ROLLNW_SERVER_STDLIB_STAMP}")
 add_dependencies(rollnw-server rollnw-server-copy-stdlib)
 if(APPLE)
-    set_target_properties(rollnw-server PROPERTIES INSTALL_RPATH "@loader_path")
+    set_target_properties(rollnw-server PROPERTIES
+        INSTALL_RPATH "@loader_path"
+        BUILD_RPATH "@loader_path"
+    )
 elseif(UNIX)
     set_target_properties(rollnw-server PROPERTIES INSTALL_RPATH "$ORIGIN")
 endif()
-if(WIN32)
+if(WIN32 OR APPLE)
     add_custom_command(TARGET rollnw-server POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:rollnw-gns> $<TARGET_FILE_DIR:rollnw-server>)

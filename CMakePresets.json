@@ -191,8 +191,7 @@
                 "lhs": "${hostSystemName}",
                 "rhs": "Linux"
             },
-            "binaryDir": "${sourceDir}/build-ci-linux-clang-fuzz"
-            ,
+            "binaryDir": "${sourceDir}/build-ci-linux-clang-fuzz",
             "cacheVariables": {
                 "ROLLNW_BUILD_FUZZERS": {
                     "type": "BOOL",
@@ -525,7 +524,7 @@
                 "macos-dev"
             ],
             "displayName": "macOS Renderer Dev",
-            "description": "macOS Apple Silicon development build with SDL3 + Metal renderer tools",
+            "description": "macOS Apple Silicon development build with SDL3 + Metal renderer tools and local server",
             "binaryDir": "${sourceDir}/build-renderer-macos",
             "cacheVariables": {
                 "ROLLNW_BUILD_RENDERER": {
@@ -541,7 +540,7 @@
                 "macos-renderer-dev"
             ],
             "displayName": "macOS Renderer Dev Debug",
-            "description": "Debug macOS Apple Silicon development build with SDL3 + Metal renderer tools",
+            "description": "Debug macOS Apple Silicon development build with SDL3 + Metal renderer tools and local server",
             "binaryDir": "${sourceDir}/build-renderer-macos-debug"
         },
         {
@@ -585,7 +584,7 @@
             "name": "ci-macos-tools-package",
             "inherits": "macos",
             "displayName": "macOS Apple Silicon tools package build",
-            "description": "macOS Apple Silicon tools package build with rollnw-client, mudl, and CLI tools",
+            "description": "macOS Apple Silicon tools package build with rollnw-client, rollnw-server, mudl, and CLI tools",
             "binaryDir": "${sourceDir}/build-ci-macos-tools-package",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",

@@ -45,8 +45,8 @@ function(rollnw_silence_target_warnings)
   foreach(target IN LISTS ARGN)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE
-        $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:GNU,Clang>:-w>>
-        $<$<COMPILE_LANGUAGE:CXX>:$<$<CXX_COMPILER_ID:GNU,Clang>:-w>>
+        $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-w>>
+        $<$<COMPILE_LANGUAGE:CXX>:$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-w>>
         $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:MSVC>:/w>>
         $<$<COMPILE_LANGUAGE:CXX>:$<$<CXX_COMPILER_ID:MSVC>:/w>>
       )
@@ -215,7 +215,7 @@ add_subdirectory(lib/nw)
 
 # The desktop opens projects through an owned server, so its normal build must
 # provide both the transport and the sibling executable.
-if(ROLLNW_BUILD_RENDERER AND PROJECT_IS_TOP_LEVEL AND (WIN32 OR (UNIX AND NOT APPLE)))
+if(ROLLNW_BUILD_RENDERER AND PROJECT_IS_TOP_LEVEL AND (WIN32 OR UNIX))
   set(ROLLNW_BUILD_SERVER ON)
 endif()
 if(ROLLNW_BUILD_SERVER)

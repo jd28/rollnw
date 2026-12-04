@@ -608,9 +608,10 @@ fs::path resolve_target_directory(const fs::path& project, const fs::path& root,
         return {};
     }
     // Accept either project-relative ("shared/areas") or module-root-relative ("areas").
-    const auto root_rel = root.lexically_relative(project).generic_string();
+    const auto canonical_project = fs::canonical(project);
+    const auto root_rel = root.lexically_relative(canonical_project).generic_string();
     fs::path full = (!root_rel.empty() && (dir_text == root_rel || dir_text.starts_with(root_rel + "/")))
-        ? (project / candidate)
+        ? (canonical_project / candidate)
         : (root / candidate);
     if (!fs::exists(full)) {
         // Allow creating standard subdirectories inside root (e.g., blueprints/items).
