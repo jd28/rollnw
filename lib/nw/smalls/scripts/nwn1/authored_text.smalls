@@ -322,7 +322,7 @@ fn choices(objects: array!(object), arguments: array!(array!(int))): array!(arra
         } elif (prop == sound_times_property) {
             var state = get_propset!(SoundState)(obj as Sound);
             _push_scalar_options(rows, prop, state.times, "nwn1.propsets.SoundState", "times",
-                {"Always", "Day", "Night", "Specific Hours"}, "Times");
+                {"Specific Hours", "Day", "Night", "Always"}, "Times");
         } elif (prop == creature_gender_property) {
             var stats = get_propset!(CreatureStats)(obj as Creature);
             _push_scalar_options(rows, prop, stats.gender, "nwn1.propsets.CreatureStats", "gender",

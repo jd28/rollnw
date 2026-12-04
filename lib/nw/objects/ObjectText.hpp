@@ -60,6 +60,7 @@ bool capture_object_strings(std::span<const ObjectStringTarget> targets,
 class PreparedObjectStrings {
 public:
     PreparedObjectStrings() = default;
+    ~PreparedObjectStrings() noexcept;
     PreparedObjectStrings(const PreparedObjectStrings&) = delete;
     PreparedObjectStrings& operator=(const PreparedObjectStrings&) = delete;
     PreparedObjectStrings(PreparedObjectStrings&& other) noexcept;
@@ -71,6 +72,7 @@ private:
     friend bool prepare_object_strings(std::span<const ObjectStringAssignment>, uint64_t, PreparedObjectStrings&, std::string&, FieldEditFailure*);
     friend bool publish_object_strings(PreparedObjectStrings&&) noexcept;
     void publish_unchecked() noexcept;
+    void release_roots() noexcept;
     struct Destination {
         ObjectStringSlot slot = ObjectStringSlot::comment;
         InternedString* tag = nullptr;
@@ -83,6 +85,7 @@ private:
         String comment_value;
         Resref resref_value;
         smalls::HeapPtr heap_string{};
+        uint32_t gc_root_slot = 0;
     };
     uint64_t generation_ = 0;
     std::vector<Destination> destinations_;

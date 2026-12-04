@@ -329,6 +329,25 @@ bool capture_object_strings(std::span<const ObjectStringTarget> targets,
     }
 }
 
+PreparedObjectStrings::~PreparedObjectStrings() noexcept
+{
+    release_roots();
+}
+
+void PreparedObjectStrings::release_roots() noexcept
+{
+    if (generation_ != 0 && generation_ == kernel::services().generation()) {
+        if (auto* rt = kernel::services().get_mut<smalls::Runtime>()) {
+            for (auto& row : destinations_) {
+                if (row.gc_root_slot != 0) {
+                    rt->unpin_root(row.gc_root_slot);
+                    row.gc_root_slot = 0;
+                }
+            }
+        }
+    }
+}
+
 PreparedObjectStrings::PreparedObjectStrings(PreparedObjectStrings&& other) noexcept
 {
     *this = std::move(other);
@@ -337,9 +356,12 @@ PreparedObjectStrings::PreparedObjectStrings(PreparedObjectStrings&& other) noex
 PreparedObjectStrings& PreparedObjectStrings::operator=(PreparedObjectStrings&& other) noexcept
 {
     if (this != &other) {
+        release_roots();
         generation_ = std::exchange(other.generation_, 0);
         destinations_ = std::move(other.destinations_);
+        other.destinations_.clear();
         tags_.swap(other.tags_);
+        other.tags_.clear();
         changed_tags_ = std::exchange(other.changed_tags_, false);
     }
     return *this;
@@ -376,10 +398,10 @@ bool prepare_object_strings(std::span<const ObjectStringAssignment> input,
             changed_tags |= row.target.slot == ObjectStringSlot::tag && row.expected != row.desired;
         }
         PreparedObjectStrings staged;
+        staged.generation_ = service_generation;
         staged.destinations_.reserve(input.size());
         if (changed_tags) { staged.tags_ = kernel::objects().object_tag_map_; }
         auto& runtime = kernel::runtime();
-        smalls::Runtime::ScopedRoots roots{runtime, input.size()};
         for (const auto& row : input) {
             if (row.expected == row.desired) { continue; }
             auto* object = kernel::objects().get_object_base(row.target.owner);
@@ -414,7 +436,7 @@ bool prepare_object_strings(std::span<const ObjectStringAssignment> input,
                 destination.propset_field = resolved.field_index;
                 destination.heap_string = runtime.alloc_string(row.desired);
                 require_with_context(destination.heap_string.value != 0, "Failed to allocate propset string");
-                roots.add(smalls::Value::make_string(destination.heap_string));
+                destination.gc_root_slot = runtime.pin_root(destination.heap_string);
                 break;
             }
             case ObjectStringSlot::propset_resref: {
@@ -479,7 +501,6 @@ bool prepare_object_strings(std::span<const ObjectStringAssignment> input,
 
 void PreparedObjectStrings::publish_unchecked() noexcept
 {
-    generation_ = 0;
     for (auto& row : destinations_) {
         switch (row.slot) {
         case ObjectStringSlot::comment:
@@ -508,6 +529,8 @@ void PreparedObjectStrings::publish_unchecked() noexcept
         }
     }
     if (changed_tags_) { kernel::objects().object_tag_map_.swap(tags_); }
+    release_roots();
+    generation_ = 0;
 }
 
 bool publish_object_strings(PreparedObjectStrings&& prepared) noexcept

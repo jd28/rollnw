@@ -116,6 +116,30 @@ void register_core_area(Runtime& rt)
             auto* base = nw::kernel::objects().get_object_base(obj);
             auto* area = base ? base->as_area() : nullptr;
             return area ? area->weather.lighting_scheme : 0; })
+        .function("get_color_sun_ambient", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? static_cast<int32_t>(area->weather.color_sun_ambient & 0xFFFFFFu) : 0; })
+        .function("get_color_sun_diffuse", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? static_cast<int32_t>(area->weather.color_sun_diffuse & 0xFFFFFFu) : 0; })
+        .function("get_color_sun_fog", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? static_cast<int32_t>(area->weather.color_sun_fog & 0xFFFFFFu) : 0; })
+        .function("get_color_moon_ambient", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? static_cast<int32_t>(area->weather.color_moon_ambient & 0xFFFFFFu) : 0; })
+        .function("get_color_moon_diffuse", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? static_cast<int32_t>(area->weather.color_moon_diffuse & 0xFFFFFFu) : 0; })
+        .function("get_color_moon_fog", +[](nw::ObjectHandle obj) -> int32_t {
+            auto* base = nw::kernel::objects().get_object_base(obj);
+            auto* area = base ? base->as_area() : nullptr;
+            return area ? static_cast<int32_t>(area->weather.color_moon_fog & 0xFFFFFFu) : 0; })
         .function("get_no_rest", +[](nw::ObjectHandle obj) -> int32_t {
             auto* base = nw::kernel::objects().get_object_base(obj);
             auto* area = base ? base->as_area() : nullptr;

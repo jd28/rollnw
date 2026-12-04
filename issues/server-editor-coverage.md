@@ -529,8 +529,8 @@ wire ops, or new protocol versions were added.
 - Full build: standalone `cmake --build --preset default` — **PASS**, zero compiler warnings in modified/added files.
 - Formatting & static checks: `git clang-format --diff` clean; `./scripts/ci/preflight.sh --static-only` **PASS**; `python3 issues/server-editor-audit.py --check-ledger` **130/130 PASS**.
 - Test suites (all 4 run sequentially with `NWN_ROOT`):
-  - `rollnw_workspace_targets_test`: **1,046 passed**, 2 skipped, 0 failed (includes new `tests/server_editable_fields.cpp` covering Area/Module native fields, plain strings/ResRefs, all 11 choice properties, checkpoint JSON roundtrip, and out-of-range/non-canonical rejection)
+  - `rollnw_workspace_targets_test`: **1,049 passed**, 2 skipped, 0 failed (includes `tests/server_editable_fields.cpp` covering Area/Module native fields, plain strings/ResRefs, GC root pinning across full minor/major GC and discard, all 11 choice properties including UTS Sound `Times` `0=Specific Hours..3=Always`, all 6 Area RGB color Details rows, checkpoint JSON roundtrip, and out-of-range/non-canonical rejection)
   - `rollnw_browser_test`: **478 passed**, 1 skipped, 0 failed (includes `DetailsV3ParsesFloatDynamicArrayAndReadOnlyModuleComment`)
-  - `rollnw_workspace_transport_test`: **325 passed**, 1 skipped, 0 failed (includes `ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpointAcrossObjects` across Module, Area, standalone Creature blueprint, placed Door, and placed Sound)
-  - `rollnw_test`: **3,649 passed**, 10 skipped, 0 failed
+  - `rollnw_workspace_transport_test`: **325 passed**, 1 skipped, 0 failed (includes `ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpointAcrossObjects` verifying connected Details delivery of all 6 Area RGB color rows, commit/undo/redo/reject/checkpoint across Module, Area, standalone Creature blueprint, placed Door, and placed Sound)
+  - `rollnw_test`: **3,649 passed**, 10 skipped, 0 failed (full suite); **1,906 passed**, 3 skipped, 0 failed (`ObjectsText.*:Client*:Server*:Smalls*` after review fixes)
 - Explicitly unverified: interactive GPU/Wayland graphical shell and Windows runtime checks remain separate.

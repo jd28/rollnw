@@ -6036,6 +6036,12 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     area->flags = nw::AreaFlags::interior;
     area->weather.chance_rain = 15;
     area->weather.fog_clip_distance = 50.0f;
+    area->weather.color_sun_ambient = 0x102030u;
+    area->weather.color_sun_diffuse = 0x203040u;
+    area->weather.color_sun_fog = 0x304050u;
+    area->weather.color_moon_ambient = 0x405060u;
+    area->weather.color_moon_diffuse = 0x506070u;
+    area->weather.color_moon_fog = 0x607080u;
     area->scripts.on_enter = nw::Resref{"old_a_enter"};
     area->uuid = *uuids::uuid::from_string("b2222222-1234-4234-8234-123456789abc");
 
@@ -6096,12 +6102,16 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     await([&] { return conn.views.discovered; });
     ASSERT_FALSE(HasFatalFailure());
 
-    // Open manifest and authoring stream.
-    uint64_t manifest_req = 0;
+    // Open information manifest, rules manifest, and authoring stream.
+    uint64_t manifest_req = 0, rules_req = 0;
     ASSERT_TRUE(open_browser_information(session, conn.views, now(), manifest_req, error)) << error;
     await([&] { return view_phase_is(manifest_req, BrowserViewPhase::ready); });
     ASSERT_TRUE(install_browser_views(conn.views, {&manifest_req, 1}, now(), error)) << error;
     await([&] { return view_phase_is(manifest_req, BrowserViewPhase::live); });
+    ASSERT_TRUE(open_browser_rule_catalogues(session, conn.views, now(), rules_req, error)) << error;
+    await([&] { return view_phase_is(rules_req, BrowserViewPhase::ready); });
+    ASSERT_TRUE(install_browser_views(conn.views, {&rules_req, 1}, now(), error)) << error;
+    await([&] { return view_phase_is(rules_req, BrowserViewPhase::live); });
     const auto* manifest = browser_information(conn.views, manifest_req);
     ASSERT_NE(manifest, nullptr);
     ASSERT_TRUE(begin_browser_authoring(conn.authoring, manifest->world, manifest->generation, now(), error)) << error;
@@ -6185,6 +6195,12 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     const auto [area_s, area_f_int] = schema_field("core.area.AreaFields", "flag_interior");
     const auto [area_s2, area_f_ug] = schema_field("core.area.AreaFields", "flag_underground");
     const auto [area_s3, area_f_fog] = schema_field("core.area.AreaFields", "fog_clip_distance");
+    const auto [area_sc1, area_f_csa] = schema_field("core.area.AreaFields", "color_sun_ambient");
+    const auto [area_sc2, area_f_csd] = schema_field("core.area.AreaFields", "color_sun_diffuse");
+    const auto [area_sc3, area_f_csf] = schema_field("core.area.AreaFields", "color_sun_fog");
+    const auto [area_sc4, area_f_cma] = schema_field("core.area.AreaFields", "color_moon_ambient");
+    const auto [area_sc5, area_f_cmd] = schema_field("core.area.AreaFields", "color_moon_diffuse");
+    const auto [area_sc6, area_f_cmf] = schema_field("core.area.AreaFields", "color_moon_fog");
     const auto [mod_s, mod_f_xp] = schema_field("core.module.ModuleFields", "xpscale");
     const auto [mod_s2, mod_f_mph] = schema_field("core.module.ModuleFields", "minutes_per_hour");
     const auto [mod_s3, mod_f_pos] = schema_field("core.module.ModuleFields", "entry_position");
@@ -6192,24 +6208,73 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     const auto [cr_s2, cr_f_skills] = schema_field("nwn1.propsets.CreatureStats", "skills");
     const auto [snd_s, snd_f_dmin] = schema_field("nwn1.propsets.SoundState", "distance_min");
     const auto [snd_s2, snd_f_dmax] = schema_field("nwn1.propsets.SoundState", "distance_max");
+    const auto [snd_s3, snd_f_times] = schema_field("nwn1.propsets.SoundState", "times");
     ASSERT_EQ(area_s, area_s2);
     ASSERT_EQ(area_s, area_s3);
+    ASSERT_EQ(area_s, area_sc1);
+    ASSERT_EQ(area_s, area_sc2);
+    ASSERT_EQ(area_s, area_sc3);
+    ASSERT_EQ(area_s, area_sc4);
+    ASSERT_EQ(area_s, area_sc5);
+    ASSERT_EQ(area_s, area_sc6);
     ASSERT_EQ(mod_s, mod_s2);
     ASSERT_EQ(mod_s, mod_s3);
     ASSERT_EQ(cr_s, cr_s2);
     ASSERT_EQ(snd_s, snd_s2);
+    ASSERT_EQ(snd_s, snd_s3);
 
-    // 1. Capture & commit batch across Area, placed Door/Sound, Module, and standalone Creature blueprint!
+    // 0. Verify all 6 Area RGB color fields arrive in connected authored_object_details_v3.
+    {
+        const auto details_it = std::ranges::find(manifest->views, "authored_object_details_v3", &PropsetInformationView::name);
+        ASSERT_NE(details_it, manifest->views.end());
+        const uint32_t details_view = static_cast<uint32_t>(details_it - manifest->views.begin() + 1);
+        const InformationRecordSelection area_sel{area_handle, details_view, uint8_t(nw::smalls::PropsetClient::toolset), {0}};
+        uint64_t rec_req = 0;
+        ASSERT_TRUE(open_browser_records(session, conn.views, area_req, manifest_req, rules_req, {&area_sel, 1}, now(), rec_req, error)) << error;
+        await([&] { return view_phase_is(rec_req, BrowserViewPhase::ready); });
+        ASSERT_FALSE(HasFatalFailure());
+        InformationRecordsView received_details;
+        ASSERT_TRUE(build_browser_record_values(conn.views, rec_req, received_details, error)) << error;
+        ASSERT_EQ(received_details.results.size(), 1u);
+        const uint32_t row_count = received_details.results[0].total;
+        ASSERT_EQ(received_details.results[0].pages.size(), 1u);
+        const auto& dpage = received_details.results[0].pages[0];
+        for (const std::string_view expected_field : {"color_sun_ambient", "color_sun_diffuse", "color_sun_fog",
+                 "color_moon_ambient", "color_moon_diffuse", "color_moon_fog"}) {
+            bool found = false;
+            for (uint32_t r = 0; r < row_count; ++r) {
+                if (dpage.strings[4 * row_count + r] == "core.area.AreaFields"
+                    && dpage.strings[5 * row_count + r] == expected_field) {
+                    found = true;
+                }
+            }
+            EXPECT_TRUE(found) << "Missing connected Details row for " << expected_field;
+        }
+        ASSERT_TRUE(close_browser_views(conn.views, {&rec_req, 1}, now(), error)) << error;
+        await([&] {
+            const auto it = std::ranges::find(conn.views.rows, rec_req, &BrowserView::request);
+            return it == conn.views.rows.end() || it->phase == BrowserViewPhase::empty;
+        });
+    }
+
+    // 1. Capture & commit batch across Area (flags, fog, all 6 RGB colors), placed Door/Sound (incl. times 0->3), Module, and standalone Creature blueprint!
     WorkspaceCaptureQuery q;
     q.primitives = {
         {{area_handle, area_s, area_f_int}, 0, 1},
         {{area_handle, area_s, area_f_ug}, 0, 1},
         {{area_handle, area_s, area_f_fog}, 0, 1},
+        {{area_handle, area_s, area_f_csa}, 0, 1},
+        {{area_handle, area_s, area_f_csd}, 0, 1},
+        {{area_handle, area_s, area_f_csf}, 0, 1},
+        {{area_handle, area_s, area_f_cma}, 0, 1},
+        {{area_handle, area_s, area_f_cmd}, 0, 1},
+        {{area_handle, area_s, area_f_cmf}, 0, 1},
         {{mod_handle, mod_s, mod_f_xp}, 0, 1},
         {{mod_handle, mod_s, mod_f_pos}, 0, 3},
         {{bp_handle, cr_s, cr_f_cr}, 0, 1},
         {{sound_handle, snd_s, snd_f_dmin}, 0, 1},
         {{sound_handle, snd_s, snd_f_dmax}, 0, 1},
+        {{sound_handle, snd_s, snd_f_times}, 0, 1},
     };
     q.arrays = {{bp_handle, cr_s, cr_f_skills}};
     q.texts = {
@@ -6229,14 +6294,21 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
 
     WorkspaceIntent edit;
     edit.assignments = initial;
-    edit.assignments.propsets.desired.integers[0] = 0;  // clear interior
-    edit.assignments.propsets.desired.integers[1] = 1;  // set underground
-    edit.assignments.propsets.desired.integers[2] = 65; // mod xpscale
-    edit.assignments.propsets.desired.reals[0] = 88.5f; // area fog_clip_distance
-    edit.assignments.propsets.desired.reals[2] = 9.5f;  // mod entry_position[1]
-    edit.assignments.propsets.desired.reals[4] = 7.25f; // bp creature cr
-    edit.assignments.propsets.desired.reals[5] = 4.5f;  // placed sound distance_min
-    edit.assignments.propsets.desired.reals[6] = 20.0f; // placed sound distance_max (>= distance_min)
+    edit.assignments.propsets.desired.integers[0] = 0;        // clear interior
+    edit.assignments.propsets.desired.integers[1] = 1;        // set underground
+    edit.assignments.propsets.desired.integers[2] = 0x112233; // color_sun_ambient
+    edit.assignments.propsets.desired.integers[3] = 0x223344; // color_sun_diffuse
+    edit.assignments.propsets.desired.integers[4] = 0x334455; // color_sun_fog
+    edit.assignments.propsets.desired.integers[5] = 0x445566; // color_moon_ambient
+    edit.assignments.propsets.desired.integers[6] = 0x556677; // color_moon_diffuse
+    edit.assignments.propsets.desired.integers[7] = 0x667788; // color_moon_fog
+    edit.assignments.propsets.desired.integers[8] = 65;       // mod xpscale
+    edit.assignments.propsets.desired.integers[9] = 3;        // sound times: Specific Hours (0) -> Always (3)
+    edit.assignments.propsets.desired.reals[0] = 88.5f;       // area fog_clip_distance
+    edit.assignments.propsets.desired.reals[2] = 9.5f;        // mod entry_position[1]
+    edit.assignments.propsets.desired.reals[4] = 7.25f;       // bp creature cr
+    edit.assignments.propsets.desired.reals[5] = 4.5f;        // placed sound distance_min
+    edit.assignments.propsets.desired.reals[6] = 20.0f;       // placed sound distance_max (>= distance_min)
     ASSERT_GT(edit.assignments.arrays.expected.integers.size(), 0u);
     edit.assignments.arrays.desired.integers = edit.assignments.arrays.expected.integers;
     edit.assignments.arrays.desired.integers[0] = 19;
@@ -6263,12 +6335,13 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
     EXPECT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected);
 
-    // 3. Refresh views after commit and verify out-of-range rejection (Module minutes_per_hour = 0 and Sound distance_min > distance_max).
+    // 3. Refresh views after commit and verify out-of-range rejection (Module minutes_per_hour = 0, Sound distance_min > distance_max, Area color > 0xFFFFFF).
     open_all();
     ASSERT_FALSE(HasFatalFailure());
     WorkspaceCaptureQuery bad_q;
     bad_q.primitives = {
         {{mod_handle, mod_s, mod_f_mph}, 0, 1},
+        {{area_handle, area_s, area_f_csa}, 0, 1},
         {{sound_handle, snd_s, snd_f_dmin}, 0, 1},
     };
     ASSERT_TRUE(request_browser_capture(conn.authoring, bad_q, now(), error)) << error;
@@ -6279,6 +6352,13 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     bad_mph.assignments = bad_base;
     bad_mph.assignments.propsets.desired.integers[0] = 0;
     ASSERT_TRUE(submit_browser_intent(conn.authoring, std::move(bad_mph), now(), error)) << error;
+    await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
+    EXPECT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected);
+
+    WorkspaceIntent bad_color;
+    bad_color.assignments = bad_base;
+    bad_color.assignments.propsets.desired.integers[1] = 0x1000000;
+    ASSERT_TRUE(submit_browser_intent(conn.authoring, std::move(bad_color), now(), error)) << error;
     await([&] { return conn.authoring.outcome && !conn.authoring.acknowledgment; });
     EXPECT_EQ(conn.authoring.outcome->outcome.status, WorkspaceOutcomeStatus::rejected);
 
@@ -6300,6 +6380,8 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     await([&] { return conn.authoring.captured.has_value(); });
     EXPECT_EQ(conn.authoring.captured->assignments.propsets.expected.integers[0], 1);
     EXPECT_EQ(conn.authoring.captured->assignments.propsets.expected.integers[1], 0);
+    EXPECT_EQ(conn.authoring.captured->assignments.propsets.expected.integers[2], 0x102030);
+    EXPECT_EQ(conn.authoring.captured->assignments.propsets.expected.integers[9], 0);
     EXPECT_EQ(conn.authoring.captured->assignments.strings[0].expected, "old_a_enter");
     EXPECT_EQ(conn.authoring.captured->assignments.strings[4].expected, initial.strings[4].expected);
 
@@ -6322,10 +6404,17 @@ TEST_F(WorkspaceStartup, ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpoin
     const auto saved_area = Json::parse(detail::read_workspace_file(project / "shared/selected.caf.json", 1024 * 1024));
     EXPECT_EQ(saved_area.at("flags").get<uint32_t>(), static_cast<uint32_t>(nw::AreaFlags::underground));
     EXPECT_FLOAT_EQ(saved_area.at("weather").at("fog_clip_distance").get<float>(), 88.5f);
+    EXPECT_EQ(saved_area.at("weather").at("color_sun_ambient").get<uint32_t>(), 0x112233u);
+    EXPECT_EQ(saved_area.at("weather").at("color_sun_diffuse").get<uint32_t>(), 0x223344u);
+    EXPECT_EQ(saved_area.at("weather").at("color_sun_fog").get<uint32_t>(), 0x334455u);
+    EXPECT_EQ(saved_area.at("weather").at("color_moon_ambient").get<uint32_t>(), 0x445566u);
+    EXPECT_EQ(saved_area.at("weather").at("color_moon_diffuse").get<uint32_t>(), 0x556677u);
+    EXPECT_EQ(saved_area.at("weather").at("color_moon_fog").get<uint32_t>(), 0x667788u);
     EXPECT_EQ(saved_area.at("scripts").at("on_enter").get_ref<const std::string&>(), "new_a_enter");
     EXPECT_EQ(saved_area.at("doors")[0].at("nwn1.propsets.DoorState").at("key_name").get_ref<const std::string&>(), "MASTER_KEY");
     EXPECT_EQ(saved_area.at("doors")[0].at("nwn1.propsets.DoorState").at("on_open").get_ref<const std::string&>(), "door_on_open");
     EXPECT_FLOAT_EQ(saved_area.at("sounds")[0].at("nwn1.propsets.SoundState").at("distance_min").get<float>(), 4.5f);
+    EXPECT_EQ(saved_area.at("sounds")[0].at("nwn1.propsets.SoundState").at("times").get<int32_t>(), 3);
 
     const auto saved_bp = Json::parse(detail::read_workspace_file(project / "shared/edit_bp_cr.utc.json", 1024 * 1024));
     EXPECT_EQ(saved_bp.at("nwn1.propsets.CreatureDescriptor").at("subrace").get_ref<const std::string&>(), "Drow");

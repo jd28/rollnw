@@ -19,10 +19,10 @@ open decisions and evidence. Historical results do not prove later UI acceptance
   - `git clang-format --diff`: clean
   - `./scripts/ci/preflight.sh --static-only`: **PASS**
   - `python3 issues/server-editor-audit.py --check-ledger`: **130/130 PASS**
-  - `rollnw_workspace_targets_test`: **1,046 passed**, 2 skipped, 0 failed
+  - `rollnw_workspace_targets_test`: **1,049 passed**, 2 skipped, 0 failed
   - `rollnw_browser_test`: **478 passed**, 1 skipped, 0 failed
   - `rollnw_workspace_transport_test`: **325 passed**, 1 skipped, 0 failed
-  - `rollnw_test`: **3,649 passed**, 10 skipped, 0 failed
+  - `rollnw_test`: **3,649 passed**, 10 skipped, 0 failed (full); **1,906 passed**, 3 skipped, 0 failed (`ObjectsText.*:Client*:Server*:Smalls*` post-review)
 
 ## Previous verification (2026-11-28, post-rebase on `main` `98b5f666d`)
 

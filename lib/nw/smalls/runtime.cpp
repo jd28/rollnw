@@ -1770,6 +1770,38 @@ void Runtime::enumerate_module_globals(GCRootVisitor& visitor)
             visitor.visit_root(&root);
         }
     }
+
+    for (auto& root : pinned_roots_) {
+        if (root.value != 0) {
+            visitor.visit_root(&root);
+        }
+    }
+}
+
+uint32_t Runtime::pin_root(HeapPtr ptr)
+{
+    if (ptr.value == 0) { return 0; }
+    if (!pinned_roots_free_.empty()) {
+        const uint32_t idx = pinned_roots_free_.back();
+        pinned_roots_free_.pop_back();
+        pinned_roots_[idx] = ptr;
+        return idx + 1;
+    }
+    const uint32_t idx = static_cast<uint32_t>(pinned_roots_.size());
+    // Reserve matching free-list capacity up front so unpin_root() is noexcept
+    // and never allocates during publication or destruction.
+    pinned_roots_free_.reserve(static_cast<size_t>(idx) + 1);
+    pinned_roots_.push_back(ptr);
+    return idx + 1;
+}
+
+void Runtime::unpin_root(uint32_t slot) noexcept
+{
+    if (slot == 0 || slot > pinned_roots_.size()) { return; }
+    const uint32_t idx = slot - 1;
+    if (pinned_roots_[idx].value == 0) { return; }
+    pinned_roots_[idx] = HeapPtr{0};
+    pinned_roots_free_.push_back(idx);
 }
 
 // -- Module System -----------------------------------------------------------

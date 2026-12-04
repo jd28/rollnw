@@ -20,6 +20,7 @@
 #include <nw/server/text_assignments.hpp>
 #include <nw/server/workspace_checkpoints.hpp>
 #include <nw/server/workspace_operations.hpp>
+#include <nw/smalls/GarbageCollector.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/scope_exit.hpp>
 
@@ -565,6 +566,261 @@ TEST(WorkspaceCheckpointsAreaModuleAndStrings, CommitCheckpointReloadUndoRedoAnd
     EXPECT_FALSE(prepare_object_assignments(runtime, kernel::strings(), pbindings, tbindings,
         fog_grant, {}, pversions, tversions, bad_batch, bad_prepared, error, &failure));
     EXPECT_FLOAT_EQ(area->weather.fog_clip_distance, 95.5f);
+}
+
+TEST(ObjectTextPlainAndResref, PreparedPropsetStringSurvivesFullGCAndDiscardLeaksZeroRoots)
+{
+    auto& runtime = kernel::runtime();
+    auto* creature = kernel::objects().load<Creature>("wizard_pm");
+    ASSERT_NE(creature, nullptr);
+    scope_exit cleanup([&] { kernel::objects().destroy(creature->handle()); });
+
+    const auto desc_type = runtime.type_id("nwn1.propsets.CreatureDescriptor", false);
+    const auto* desc_def = runtime.get_struct_def(desc_type);
+    ASSERT_NE(desc_def, nullptr);
+    const uint32_t subrace_field = desc_def->field_index("subrace");
+    ASSERT_NE(subrace_field, UINT32_MAX);
+
+    const ObjectStringTarget target{creature->handle(), ObjectStringSlot::propset_string, desc_type, subrace_field};
+    ObjectStringAssignment captured{};
+    std::string error;
+    ASSERT_TRUE(capture_object_strings({&target, 1}, {&captured, 1}, error)) << error;
+
+    const size_t baseline_roots = runtime.pinned_root_count();
+    const std::string expected_payload = "GC_Protected_Subrace_Payload_0123456789";
+
+    // 1. Prepare, force minor + major GC + heap pressure, move-construct, GC again, then publish.
+    {
+        auto edit = captured;
+        edit.desired = expected_payload;
+        PreparedObjectStrings prepared;
+        FieldEditFailure failure = FieldEditFailure::none;
+        ASSERT_TRUE(prepare_object_strings({&edit, 1}, kernel::services().generation(), prepared, error, &failure)) << error;
+        EXPECT_EQ(runtime.pinned_root_count(), baseline_roots + 1);
+
+        runtime.gc()->collect_minor();
+        runtime.gc()->collect_major();
+        for (int i = 0; i < 64; ++i) {
+            (void)runtime.alloc_string("Overwrite_Freed_Heap_Slot_Garbage_Payload_" + std::to_string(i));
+        }
+        runtime.gc()->collect_minor();
+        runtime.gc()->collect_major();
+
+        PreparedObjectStrings moved{std::move(prepared)};
+        EXPECT_FALSE(prepared.ready());
+        EXPECT_TRUE(moved.ready());
+        EXPECT_EQ(runtime.pinned_root_count(), baseline_roots + 1);
+        runtime.gc()->collect_major();
+
+        ASSERT_TRUE(publish_object_strings(std::move(moved)));
+        EXPECT_EQ(runtime.pinned_root_count(), baseline_roots);
+    }
+
+    ObjectStringAssignment after_publish{};
+    ASSERT_TRUE(capture_object_strings({&target, 1}, {&after_publish, 1}, error)) << error;
+    EXPECT_EQ(after_publish.expected, expected_payload);
+
+    // 2. Discard without publishing leaks zero roots.
+    {
+        auto discard_edit = after_publish;
+        discard_edit.desired = "Discarded_Never_Published_Subrace";
+        PreparedObjectStrings discarded;
+        ASSERT_TRUE(prepare_object_strings({&discard_edit, 1}, kernel::services().generation(), discarded, error)) << error;
+        EXPECT_EQ(runtime.pinned_root_count(), baseline_roots + 1);
+    }
+    EXPECT_EQ(runtime.pinned_root_count(), baseline_roots);
+
+    // 3. Move-assigning over an existing prepared token releases the prior root cleanly.
+    {
+        auto edit_a = after_publish;
+        edit_a.desired = "Subrace_A";
+        auto edit_b = after_publish;
+        edit_b.desired = "Subrace_B";
+        PreparedObjectStrings token_a, token_b;
+        ASSERT_TRUE(prepare_object_strings({&edit_a, 1}, kernel::services().generation(), token_a, error)) << error;
+        ASSERT_TRUE(prepare_object_strings({&edit_b, 1}, kernel::services().generation(), token_b, error)) << error;
+        EXPECT_EQ(runtime.pinned_root_count(), baseline_roots + 2);
+        token_a = std::move(token_b);
+        EXPECT_EQ(runtime.pinned_root_count(), baseline_roots + 1);
+    }
+    EXPECT_EQ(runtime.pinned_root_count(), baseline_roots);
+}
+
+TEST(AuthoredObjectChoices, SoundTimesChoicesAndDetailsMatchUtsSpecification)
+{
+    auto& runtime = kernel::runtime();
+    auto* area = kernel::objects().make<Area>();
+    auto* sound = kernel::objects().make<Sound>();
+    ASSERT_TRUE(area && sound);
+    scope_exit cleanup([&] {
+        kernel::objects().destroy(sound->handle());
+        kernel::objects().destroy(area->handle());
+    });
+    runtime.init_object_propsets(sound->handle());
+
+    const auto sound_type = runtime.type_id("nwn1.propsets.SoundState", false);
+    const auto* sound_def = runtime.get_struct_def(sound_type);
+    ASSERT_NE(sound_def, nullptr);
+    const uint32_t times_field = sound_def->field_index("times");
+    ASSERT_NE(times_field, UINT32_MAX);
+
+    std::vector<smalls::PropsetAssignmentDefinition> scalar_decls;
+    std::vector<smalls::PropsetViewDefinition> view_decls;
+    std::vector<smalls::ProfileRecordView> record_decls;
+    std::string error;
+    ASSERT_TRUE(runtime.profile_propset_assignments(scalar_decls, error)) << error;
+    ASSERT_TRUE(runtime.profile_replication_views(view_decls, error)) << error;
+    ASSERT_TRUE(runtime.profile_record_views(record_decls, error)) << error;
+    PropsetViewBindings views;
+    ASSERT_TRUE(declare_propset_views(runtime, 19, 1, view_decls, views, error, record_decls, scalar_decls)) << error;
+    const auto& manifest = views.fields().manifest();
+
+    const auto choice_it = std::ranges::find(manifest.views, "authored_object_choices_v1", &PropsetInformationView::name);
+    const auto details_it = std::ranges::find(manifest.views, "authored_object_details_v3", &PropsetInformationView::name);
+    ASSERT_NE(choice_it, manifest.views.end());
+    ASSERT_NE(details_it, manifest.views.end());
+    const uint32_t choice_view = static_cast<uint32_t>(choice_it - manifest.views.begin() + 1);
+    const uint32_t details_view = static_cast<uint32_t>(details_it - manifest.views.begin() + 1);
+
+    const std::array<std::string_view, 4> expected_labels{"Specific Hours", "Day", "Night", "Always"};
+    for (int32_t value = 0; value < 4; ++value) {
+        ASSERT_TRUE(runtime.write_struct_value_field(
+            runtime.find_propset_ref(sound_type, sound->handle()), sound_def, times_field, smalls::Value::make_int(value)));
+
+        // Verify authored_object_choices_v1 option labels and current value.
+        ViewInterestMessage choice_req;
+        choice_req.op = ViewInterestOp::open;
+        choice_req.key = {ViewKind::information_records, {manifest.world, 0, 0}};
+        choice_req.area = area->handle();
+        choice_req.request = 1;
+        choice_req.source_sequence = 1;
+        choice_req.manifest_subscription = 1;
+        choice_req.catalogue_generation = 1;
+        choice_req.propset_generation = manifest.generation;
+        choice_req.records = {{sound->handle(), choice_view, uint8_t(smalls::PropsetClient::toolset), {11}}};
+        InformationRecordsView choice_out;
+        ASSERT_TRUE(capture_workspace_information_records(manifest, choice_req, ViewContext{manifest.world, 2, 1}, choice_out, error)) << error;
+        ASSERT_EQ(choice_out.results.size(), 1u);
+        ASSERT_EQ(choice_out.results[0].total, 4u);
+        const auto& cpage = choice_out.results[0].pages[0];
+        for (uint32_t opt = 0; opt < 4; ++opt) {
+            EXPECT_EQ(cpage.integers[1 * 4 + opt], static_cast<int32_t>(opt));
+            EXPECT_EQ(cpage.integers[2 * 4 + opt], value);
+            EXPECT_EQ(cpage.strings[opt], expected_labels[opt]);
+        }
+
+        // Verify authored_object_details_v3 displays exact UTS label and choice_current.
+        ViewInterestMessage details_req = choice_req;
+        details_req.records = {{sound->handle(), details_view, uint8_t(smalls::PropsetClient::toolset), {0}}};
+        InformationRecordsView details_out;
+        ASSERT_TRUE(capture_workspace_information_records(manifest, details_req, ViewContext{manifest.world, 2, 1}, details_out, error)) << error;
+        ASSERT_EQ(details_out.results.size(), 1u);
+        const uint32_t count = details_out.results[0].total;
+        ASSERT_EQ(details_out.results[0].pages.size(), 1u);
+        const auto& dpage = details_out.results[0].pages[0];
+        bool found_times = false;
+        for (uint32_t r = 0; r < count; ++r) {
+            if (dpage.strings[1 * count + r] == "Times") {
+                found_times = true;
+                EXPECT_EQ(dpage.strings[2 * count + r], expected_labels[static_cast<size_t>(value)]);
+                // choice_property is integer col 6 (after field, scalar_value, scalar_min, scalar_max, scalar_element, scalar_editor)
+                EXPECT_EQ(dpage.integers[6 * count + r], 11);
+                EXPECT_EQ(dpage.integers[7 * count + r], value);
+            }
+        }
+        EXPECT_TRUE(found_times);
+    }
+}
+
+TEST(AreaColorDetails, ExposeAllSixRgbFieldsWithBoundsAndRejectOutOfRange)
+{
+    auto& runtime = kernel::runtime();
+    auto* area = kernel::objects().make<Area>();
+    ASSERT_NE(area, nullptr);
+    scope_exit cleanup([&] { kernel::objects().destroy(area->handle()); });
+
+    area->weather.color_sun_ambient = 0x112233u;
+    area->weather.color_sun_diffuse = 0x445566u;
+    area->weather.color_sun_fog = 0x778899u;
+    area->weather.color_moon_ambient = 0x223344u;
+    area->weather.color_moon_diffuse = 0x556677u;
+    area->weather.color_moon_fog = 0x8899AAu;
+
+    std::vector<smalls::PropsetAssignmentDefinition> scalar_decls;
+    std::vector<smalls::PropsetViewDefinition> view_decls;
+    std::vector<smalls::ProfileRecordView> record_decls;
+    std::string error;
+    ASSERT_TRUE(runtime.profile_propset_assignments(scalar_decls, error)) << error;
+    ASSERT_TRUE(runtime.profile_replication_views(view_decls, error)) << error;
+    ASSERT_TRUE(runtime.profile_record_views(record_decls, error)) << error;
+    PropsetViewBindings views;
+    ASSERT_TRUE(declare_propset_views(runtime, 23, 1, view_decls, views, error, record_decls, scalar_decls)) << error;
+    const auto& manifest = views.fields().manifest();
+
+    const auto details_it = std::ranges::find(manifest.views, "authored_object_details_v3", &PropsetInformationView::name);
+    ASSERT_NE(details_it, manifest.views.end());
+    const uint32_t details_view = static_cast<uint32_t>(details_it - manifest.views.begin() + 1);
+
+    ViewInterestMessage req;
+    req.op = ViewInterestOp::open;
+    req.key = {ViewKind::information_records, {manifest.world, 0, 0}};
+    req.area = area->handle();
+    req.request = 1;
+    req.source_sequence = 1;
+    req.manifest_subscription = 1;
+    req.catalogue_generation = 1;
+    req.propset_generation = manifest.generation;
+    req.records = {{area->handle(), details_view, uint8_t(smalls::PropsetClient::toolset), {0}}};
+
+    InformationRecordsView out;
+    ASSERT_TRUE(capture_workspace_information_records(manifest, req, ViewContext{manifest.world, 2, 1}, out, error)) << error;
+    ASSERT_EQ(out.results.size(), 1u);
+    const uint32_t count = out.results[0].total;
+    ASSERT_EQ(out.results[0].pages.size(), 1u);
+    const auto& page = out.results[0].pages[0];
+
+    struct ExpectedColorRow {
+        std::string_view label;
+        std::string_view field;
+        int32_t value;
+    };
+    const std::array<ExpectedColorRow, 6> expected{{
+        {"Sun Ambient Color", "color_sun_ambient", 0x112233},
+        {"Sun Diffuse Color", "color_sun_diffuse", 0x445566},
+        {"Sun Fog Color", "color_sun_fog", 0x778899},
+        {"Moon Ambient Color", "color_moon_ambient", 0x223344},
+        {"Moon Diffuse Color", "color_moon_diffuse", 0x556677},
+        {"Moon Fog Color", "color_moon_fog", 0x8899AA},
+    }};
+    for (const auto& exp : expected) {
+        bool found = false;
+        for (uint32_t r = 0; r < count; ++r) {
+            if (page.strings[1 * count + r] == exp.label) {
+                found = true;
+                EXPECT_EQ(page.strings[0 * count + r], "Lighting");
+                EXPECT_EQ(page.strings[4 * count + r], "core.area.AreaFields");
+                EXPECT_EQ(page.strings[5 * count + r], exp.field);
+                EXPECT_EQ(page.integers[1 * count + r], exp.value);
+                EXPECT_EQ(page.integers[2 * count + r], 0);
+                EXPECT_EQ(page.integers[3 * count + r], 0xFFFFFF);
+                EXPECT_EQ(page.integers[5 * count + r], 2); // details_editor_integer
+            }
+        }
+        EXPECT_TRUE(found) << "Missing Area color Details row: " << exp.label;
+    }
+
+    // Out-of-range values (> 0xFFFFFF or < 0) must be rejected cleanly.
+    const ObjectAreaModuleTarget color_target{area->handle(), ObjectNativeFieldKind::area,
+        static_cast<uint8_t>(ObjectAreaField::color_sun_ambient), 0};
+    ObjectAreaModuleAssignment cap{};
+    ASSERT_TRUE(capture_object_area_module_fields({&color_target, 1}, {&cap, 1}, error)) << error;
+    PreparedObjectAreaModuleFields rejected;
+    FieldEditFailure failure = FieldEditFailure::none;
+    cap.desired.integer = 0x1000000;
+    EXPECT_FALSE(prepare_object_area_module_fields({&cap, 1}, kernel::services().generation(), rejected, error, &failure));
+    cap.desired.integer = -1;
+    EXPECT_FALSE(prepare_object_area_module_fields({&cap, 1}, kernel::services().generation(), rejected, error, &failure));
+    EXPECT_EQ(area->weather.color_sun_ambient, 0x112233u);
 }
 
 } // namespace

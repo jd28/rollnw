@@ -314,10 +314,10 @@ fn _area_wind_power_details_value(value: int): string {
 }
 
 fn _sound_times_details_value(value: int): string {
-    if (value == 0) { return "Always"; }
+    if (value == 0) { return "Specific Hours"; }
     if (value == 1) { return "Day"; }
     if (value == 2) { return "Night"; }
-    if (value == 3) { return "Specific Hours"; }
+    if (value == 3) { return "Always"; }
     return f"Times {value}";
 }
 
@@ -351,6 +351,18 @@ fn _append_area_details(rows: array!(ObjectDetailsRow), obj: Area) {
         "core.area.AreaFields", "fog_moon_amount", AreaPolicy.get_fog_moon_amount(obj));
     _append_float_details_row(rows, "Lighting", "Fog Clip Distance",
         "core.area.AreaFields", "fog_clip_distance", AreaPolicy.get_fog_clip_distance(obj));
+    _append_integer_details_row(rows, "Lighting", "Sun Ambient Color",
+        "core.area.AreaFields", "color_sun_ambient", AreaPolicy.get_color_sun_ambient(obj));
+    _append_integer_details_row(rows, "Lighting", "Sun Diffuse Color",
+        "core.area.AreaFields", "color_sun_diffuse", AreaPolicy.get_color_sun_diffuse(obj));
+    _append_integer_details_row(rows, "Lighting", "Sun Fog Color",
+        "core.area.AreaFields", "color_sun_fog", AreaPolicy.get_color_sun_fog(obj));
+    _append_integer_details_row(rows, "Lighting", "Moon Ambient Color",
+        "core.area.AreaFields", "color_moon_ambient", AreaPolicy.get_color_moon_ambient(obj));
+    _append_integer_details_row(rows, "Lighting", "Moon Diffuse Color",
+        "core.area.AreaFields", "color_moon_diffuse", AreaPolicy.get_color_moon_diffuse(obj));
+    _append_integer_details_row(rows, "Lighting", "Moon Fog Color",
+        "core.area.AreaFields", "color_moon_fog", AreaPolicy.get_color_moon_fog(obj));
     _append_integer_details_row(rows, "Weather", "Rain Chance",
         "core.area.AreaFields", "chance_rain", AreaPolicy.get_chance_rain(obj));
     _append_integer_details_row(rows, "Weather", "Snow Chance",
