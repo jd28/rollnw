@@ -868,7 +868,8 @@ TEST(ViewProtocol, LargeSnapshotsUseExistingBoundedCompressionAndRejectAggregate
     auto source = area();
     source.view.width = 256;
     source.view.height = 256;
-    source.view.tiles.assign(view_cells_limit, source.view.tiles[0]);
+    const auto tile = source.view.tiles[0];
+    source.view.tiles.assign(view_cells_limit, tile);
     auto model = source.view.models[0];
     model.model.assign(1024, 'a');
     source.view.models.assign(4096, model);

@@ -2793,9 +2793,11 @@ TEST_F(PropsetSubscriptionsTest, TrustedFieldGrantsRejectMalformedAndUnscopedRow
         case 5:
             bad.propset_fields.at(0).owner = areas[1];
             break;
-        case 6:
-            bad.propset_fields.assign(propset_grants_limit + 1, bad.propset_fields[0]);
+        case 6: {
+            const auto field = bad.propset_fields[0];
+            bad.propset_fields.assign(propset_grants_limit + 1, field);
             break;
+        }
         }
         EXPECT_FALSE(validate_view_grant(authority, bad, error)) << mode;
         EXPECT_FALSE(error.empty());
