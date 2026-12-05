@@ -6930,7 +6930,6 @@ TEST_F(SmallsEngineIntegration, Nwn1CombatModesRequireTheirFeat)
     EXPECT_EQ(harness.call("parry_open", 0), 1) << "Parry is not feat-gated";
 }
 
-
 // Alertness, Combat Casting and the racial skill affinities were absent from
 // the rules entirely, and races.smalls has no skill handling, so none of them
 // had any path to a skill rank.
@@ -6995,7 +6994,12 @@ TEST_F(SmallsEngineIntegration, Nwn1PassiveSkillBonusFeatsReachSkillRanks)
 
     COMBAT_RULE_HARNESS(harness, "test.nwn1_skill_bonus_feats", source);
 
-    enum Skill { kListen = 0, kSpot, kSearch, kConcentration, kLore, kMoveSilently };
+    enum Skill { kListen = 0,
+        kSpot,
+        kSearch,
+        kConcentration,
+        kLore,
+        kMoveSilently };
 
     int base[6];
     for (int skill = 0; skill < 6; ++skill) {

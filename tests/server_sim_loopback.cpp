@@ -35,6 +35,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -1110,9 +1113,21 @@ struct ScopedServerChild {
         for (size_t i = 0; i < args.size(); ++i) {
             if (i != 0) { cmd.push_back(L' '); }
             cmd.push_back(L'"');
+            size_t backslashes = 0;
             for (char c : args[i]) {
-                cmd.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+                if (c == '\\') {
+                    ++backslashes;
+                } else if (c == '"') {
+                    cmd.append(backslashes * 2 + 1, L'\\');
+                    cmd.push_back(L'"');
+                    backslashes = 0;
+                } else {
+                    cmd.append(backslashes, L'\\');
+                    cmd.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+                    backslashes = 0;
+                }
             }
+            cmd.append(backslashes * 2, L'\\');
             cmd.push_back(L'"');
         }
         STARTUPINFOW si{};
@@ -1179,7 +1194,7 @@ struct ScopedServerChild {
 
 TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
 {
-    const std::filesystem::path root = nw::create_unique_tmp_path();
+    const std::filesystem::path root = std::filesystem::canonical(nw::create_unique_tmp_path());
     struct DirCleanup {
         std::filesystem::path path;
         ~DirCleanup()
