@@ -5510,11 +5510,26 @@ void WorkspaceStartup::check_inventory_recovery(bool wait_for_checkpoint)
             if (wait_for_checkpoint) {
                 auto expected = native;
                 expected["items"][0]["components"]["inventory"][0]["position"][0] = 2;
+                std::string observation_error;
+                const auto wait_checkpoint_json = [&](const Json& expected_json) {
+                    observation_error.clear();
+                    await([&] {
+                        std::string bytes;
+                        try {
+                            // The host atomically replaces this file while we observe it.
+                            // A stable-read rejection during replacement is retryable here.
+                            bytes = detail::read_workspace_file(project / "shared/selected.caf.json", 1024 * 1024);
+                        } catch (const std::runtime_error& ex) {
+                            observation_error = ex.what();
+                            return false;
+                        }
+                        observation_error.clear();
+                        return Json::parse(bytes) == expected_json;
+                    });
+                };
                 const auto began = std::chrono::steady_clock::now();
-                await([&] {
-                    return Json::parse(detail::read_workspace_file(project / "shared/selected.caf.json", 1024 * 1024)) == expected;
-                });
-                ASSERT_FALSE(HasFatalFailure());
+                wait_checkpoint_json(expected);
+                ASSERT_FALSE(HasFatalFailure()) << observation_error;
                 ASSERT_TRUE(child.running());
                 RecordProperty("live_checkpoint_wait_ms", std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
                 RecordProperty("checkpoint_file_bytes", std::to_string(fs::file_size(project / "shared/selected.caf.json")));
@@ -5559,12 +5574,11 @@ void WorkspaceStartup::check_inventory_recovery(bool wait_for_checkpoint)
                 ASSERT_FALSE(HasFatalFailure());
                 ASSERT_EQ(authoring.outcome->outcome.status, WorkspaceOutcomeStatus::committed) << authoring.diagnostic;
                 expected["items"][0]["components"]["inventory"][0]["position"][0] = 3;
-                await([&] {
-                    return Json::parse(detail::read_workspace_file(project / "shared/selected.caf.json", 1024 * 1024)) == expected;
-                });
-                ASSERT_FALSE(HasFatalFailure());
+                wait_checkpoint_json(expected);
+                ASSERT_FALSE(HasFatalFailure()) << observation_error;
                 ASSERT_TRUE(child.running());
-                const auto log = detail::read_workspace_file(project / "host.log", 1024 * 1024);
+                std::ifstream log_stream{project / "host.log", std::ios::binary};
+                const std::string log{std::istreambuf_iterator<char>{log_stream}, {}};
                 std::string timings;
                 constexpr std::string_view marker = "[server/authoring] checkpoint cut=";
                 size_t offset = 0;
