@@ -57,9 +57,11 @@ struct CombatSchedulerState {
     std::vector<AutoAttackRow> rows;
     absl::flat_hash_map<uint64_t, uint32_t> attacker_index;
     std::vector<AttackEventRecord> recent_attacks;
-    // Per-attacker Cleave chain cap state for the current tick (reset when tick changes).
-    uint64_t cleave_chain_tick = UINT64_MAX;
-    absl::flat_hash_map<uint64_t, uint32_t> cleave_chain_counts;
+    // Per-attacker immediate follow-up attack cap state for the current tick
+    // (reset when tick changes) to prevent unbounded same-tick attack chains.
+    uint64_t immediate_chain_tick = UINT64_MAX;
+    absl::flat_hash_map<uint64_t, uint32_t> immediate_chain_counts;
+    uint32_t commit_notification_depth = 0;
 
     void clear() noexcept;
     void sync_service_generation(uint64_t generation) noexcept;
@@ -132,11 +134,6 @@ bool in_combat(const Creature* actor);
 bool has_acted_in_combat(const Creature* actor);
 bool mark_acted_in_combat(const Creature* actor);
 
-/// Resolves an optional Cleave / Great Cleave follow-up target via the policy's
-/// `resolve_cleave_target` hook after a killing blow. Returns invalid handle if
-/// the policy has no hook or grants no follow-up target.
-ObjectHandle resolve_cleave_target(Creature* attacker, ObjectBase* slain_target);
-
 /// Batch authoritative attack reach resolution via the policy's optional
 /// `resolve_attack_range` hook. Invalid attackers, missing hooks, or non-finite/
 /// non-positive hook results fall back explicitly to `fallback` (must be finite > 0).
@@ -147,27 +144,20 @@ bool resolve_attack_ranges(std::span<const Creature* const> attackers,
 /// Singular thin wrapper over resolve_attack_ranges (count = 1).
 float resolve_attack_range(const Creature* attacker, float fallback = 2.5f);
 
-/// Returns true when the active combat policy provides a movement AoO hook.
-bool has_movement_aoo_policy() noexcept;
+/// Returns true when the active combat policy provides a movement reaction hook.
+bool has_movement_reaction_policy() noexcept;
 
-/// Provokes movement AoOs via the policy's optional `provoke_aoo_movement` hook.
-/// Returns 0 when the hook is absent or invalid.
-int32_t provoke_aoo_movement(ObjectHandle area, ObjectHandle mover,
+/// Notifies the combat policy's optional `on_actor_moved` hook when an actor
+/// moves from `from` to `to`. Returns the policy's reaction count (or 0 when
+/// the hook is absent or inputs are invalid).
+int32_t on_actor_moved(ObjectHandle area, ObjectHandle mover,
     glm::vec3 from, glm::vec3 to);
 
-/// Provokes casting AoOs via the policy's optional `provoke_aoo_casting` hook.
-/// Returns 0 when the hook is absent or invalid.
-int32_t provoke_aoo_casting(ObjectHandle area, ObjectHandle caster);
-
-/// Provokes ranged-in-melee AoOs via the policy's optional `provoke_aoo_ranged` hook.
-/// Returns 0 when the hook is absent or invalid.
-int32_t provoke_aoo_ranged(ObjectHandle area, ObjectHandle shooter);
-
-/// Resolves and commits one Attack of Opportunity through the unified attack
-/// bookkeeping path (has_acted, damage/effects commit, recent_attacks, Cleave).
-/// Uses the policy's optional `resolve_aoo_attack` hook (falling back to
-/// `resolve_attack` if absent). Returns true when an AoO swing executed.
-bool execute_aoo_attack(Creature* reactor, ObjectBase* subject, AttackData* out = nullptr);
+/// Resolves and commits one immediate reaction attack through the unified attack
+/// bookkeeping path (has_acted, damage/effects commit, recent_attacks, post-commit
+/// hook). Uses the policy's optional `resolve_reaction_attack` hook (falling back
+/// to `resolve_attack` if absent). Returns true when the reaction attack executed.
+bool execute_reaction_attack(Creature* reactor, ObjectBase* subject, AttackData* out = nullptr);
 
 /// Batch auto-attack start/stop against an explicit CombatSchedulerState.
 /// Mismatched input/result sizes return false without mutating state.

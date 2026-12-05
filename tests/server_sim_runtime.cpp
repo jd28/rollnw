@@ -1656,7 +1656,7 @@ import core.combat as Combat;
 import core.item as CItem;
 import core.types as Types;
 import sim_alt_test.propsets as Props;
-from core.combat import { AbilityPolicy, AbilitySnapshot, AbilityImpactResult };
+from core.combat import { AbilityPolicy, AbilityBeginResult, AbilityImpactResult };
 
 fn init(): bool { return true; }
 fn object_instantiated(_obj: object) {}
@@ -1691,26 +1691,26 @@ fn resolve_ability_policy(_caster: Creature, _domain: int, _id: int, _source: in
     };
 }
 
-fn snapshot_ability_use(_caster: Creature, _domain: int, _id: int, _source: int, _modifier: int): AbilitySnapshot {
-    return AbilitySnapshot {
+fn begin_ability(
+    _area: Area,
+    _actor: Creature,
+    _domain: int,
+    _id: int,
+    _source: int,
+    _modifier: int,
+    _flags: int): AbilityBeginResult {
+    return AbilityBeginResult {
         status = 1,
-        caster_level = 5,
-        effective_level = 2,
-        save_dc = 14,
+        context0 = 0,
+        context1 = 0,
+        context2 = 0,
+        context3 = 0,
     };
 }
 
-fn check_defensive_casting(_area: Area, _caster: Creature, _effective_level: int): bool {
-    return true;
-}
-
-fn check_cast_interruption(_caster: Creature, _damage_taken: int, _effective_level: int): bool {
-    return true;
-}
-
-fn execute_ability_impact(
+fn complete_ability(
     _area: Area,
-    caster: Creature,
+    actor: Creature,
     _domain: int,
     _id: int,
     _source: int,
@@ -1721,11 +1721,12 @@ fn execute_ability_impact(
     _target_y: float,
     _target_z: float,
     _aoe_radius: float,
-    _hostile: bool,
-    _caster_level: int,
-    _effective_level: int,
-    _save_dc: int): AbilityImpactResult {
-    var c = get_propset!(Props.AltCounters)(caster);
+    _flags: int,
+    _ctx0: int,
+    _ctx1: int,
+    _ctx2: int,
+    _ctx3: int): AbilityImpactResult {
+    var c = get_propset!(Props.AltCounters)(actor);
     c.ability_count = c.ability_count + 1;
     return AbilityImpactResult {
         status = 1,

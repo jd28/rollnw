@@ -149,11 +149,8 @@ bool submit_actor_actions(std::span<ActorActionState> states,
         state.ability_range = request.ability_range;
         state.ability_aoe_radius = request.ability_aoe_radius;
         state.cast_ticks = request.cast_ticks;
-        state.cast_caster_level = 0;
-        state.cast_effective_level = 0;
-        state.cast_save_dc = 0;
+        state.ability_context.fill(0);
         state.cast_last_hp = 0;
-        state.cast_snapshotted = 0;
         state.ability_flags = request.ability_flags;
         state.elapsed_ticks = 0;
         state.kind = request.kind;
@@ -420,7 +417,6 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 continue;
             }
             const bool has_point = (state.ability_flags & action_ability_flag_has_point) != 0;
-            const bool is_defensive = (state.ability_flags & action_ability_flag_defensive) != 0;
             glm::vec3 target_pos = state.destination;
             if (!has_point) {
                 const auto* target_sp = kernel::objects().valid(state.target)
@@ -442,33 +438,6 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 const auto* v = kernel::objects().components().find_vitals(h);
                 return v && v->hp_max > 0;
             };
-            // Revalidates selected-profile casting eligibility (incapacitation / silence / death)
-            // without altering the cast-time snapshot or consuming a spell slot.
-            // Returns 1 if eligible, 0 if interrupted, -1 on profile failure.
-            auto check_casting_eligible = [&]() -> int {
-                if (has_actor_vitals(state.actor) && read_actor_hp(state.actor) <= 0) {
-                    result.ability_status = -2;
-                    finish(state, result, ActionStatus::rejected);
-                    return 0;
-                }
-                auto& rt_check = kernel::runtime();
-                if (!rt_check.profile_has_can_continue_casting_hook()) {
-                    return 1;
-                }
-                const auto ok = rt_check.profile_can_continue_casting(
-                    state.actor, state.ability_domain, state.ability_id,
-                    state.ability_source, state.ability_modifier);
-                if (kernel::services().generation() != generation || !ok.has_value()) {
-                    finish(state, result, ActionStatus::profile_failed);
-                    return -1;
-                }
-                if (!*ok) {
-                    result.ability_status = -2;
-                    finish(state, result, ActionStatus::rejected);
-                    return 0;
-                }
-                return 1;
-            };
 
             if (state.phase != ActionPhase::casting) {
                 const auto* actor_sp = kernel::objects().components().find_spatial(state.actor);
@@ -480,76 +449,26 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                     continue;
                 }
 
-                // Cast-time snapshot: capture caster_level, effective_level, save_dc
-                // at the start of casting through the selected profile's validated hook.
+                // Begin-phase lifecycle hook: the selected profile validates availability,
+                // captures any cast-time state into opaque context[0..3], and resolves
+                // profile-defined start-of-cast reactions/checks.
                 auto& rt = kernel::runtime();
-                smalls::ProfileAbilitySnapshot snapshot{};
-                const bool snap_ok = rt.profile_snapshot_ability_use(
-                    state.actor, state.ability_domain, state.ability_id,
-                    state.ability_source, state.ability_modifier, snapshot);
-                if (kernel::services().generation() != generation || !snap_ok) {
+                smalls::ProfileAbilityBeginResult begin_result{};
+                const bool begin_ok = rt.profile_begin_ability(
+                    area, state.actor, state.ability_domain, state.ability_id,
+                    state.ability_source, state.ability_modifier, state.ability_flags,
+                    begin_result);
+                if (kernel::services().generation() != generation || !begin_ok) {
                     finish(state, result, ActionStatus::profile_failed);
                     continue;
                 }
-                if (snapshot.status != 1) {
-                    result.ability_status = snapshot.status;
+                if (begin_result.status != 1) {
+                    result.ability_status = begin_result.status;
                     finish(state, result, ActionStatus::rejected);
                     continue;
                 }
-                state.cast_caster_level = snapshot.caster_level;
-                state.cast_effective_level = snapshot.effective_level;
-                state.cast_save_dc = snapshot.save_dc;
+                state.ability_context = begin_result.context;
                 state.cast_last_hp = read_actor_hp(state.actor);
-                state.cast_snapshotted = 1;
-
-                // Casting in combat: defensive cast checks Concentration via selected profile;
-                // non-defensive provokes casting AoO via combat policy.
-                if (is_defensive) {
-                    const auto passed = rt.profile_check_defensive_casting(
-                        area, state.actor, state.cast_effective_level);
-                    if (kernel::services().generation() != generation || !passed.has_value()) {
-                        finish(state, result, ActionStatus::profile_failed);
-                        continue;
-                    }
-                    if (!*passed) {
-                        result.ability_status = -2; // interrupted
-                        finish(state, result, ActionStatus::rejected);
-                        continue;
-                    }
-                } else {
-                    const int32_t aoo_count = combat::provoke_aoo_casting(area, state.actor);
-                    if (kernel::services().generation() != generation) {
-                        finish(state, result, ActionStatus::profile_failed);
-                        continue;
-                    }
-                    if (aoo_count > 0 && has_actor_vitals(state.actor)) {
-                        const int32_t hp_now = read_actor_hp(state.actor);
-                        const int32_t dmg = state.cast_last_hp - hp_now;
-                        state.cast_last_hp = hp_now;
-                        if (hp_now <= 0) {
-                            result.ability_status = -2;
-                            finish(state, result, ActionStatus::rejected);
-                            continue;
-                        }
-                        if (dmg > 0) {
-                            const auto held = rt.profile_check_cast_interruption(
-                                state.actor, dmg, state.cast_effective_level);
-                            if (kernel::services().generation() != generation || !held.has_value()) {
-                                finish(state, result, ActionStatus::profile_failed);
-                                continue;
-                            }
-                            if (!*held) {
-                                result.ability_status = -2;
-                                finish(state, result, ActionStatus::rejected);
-                                continue;
-                            }
-                        }
-                    }
-                    // Even if casting AoO dealt 0 damage, on-hit incapacitation/silence must interrupt.
-                    if (aoo_count > 0 && check_casting_eligible() != 1) {
-                        continue;
-                    }
-                }
 
                 if (state.cast_ticks > 0) {
                     state.phase = ActionPhase::casting;
@@ -557,28 +476,34 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                     continue;
                 }
             } else {
-                // Mid-cast eligibility + damage interruption check on every active casting tick.
-                if (check_casting_eligible() != 1) {
-                    continue;
-                }
+                int32_t damage_taken = 0;
                 if (has_actor_vitals(state.actor)) {
                     const int32_t hp_now = read_actor_hp(state.actor);
+                    if (hp_now <= 0) {
+                        result.ability_status = -2;
+                        finish(state, result, ActionStatus::rejected);
+                        continue;
+                    }
                     if (hp_now < state.cast_last_hp) {
-                        const int32_t dmg = state.cast_last_hp - hp_now;
-                        state.cast_last_hp = hp_now;
-                        const auto held = kernel::runtime().profile_check_cast_interruption(
-                            state.actor, dmg, state.cast_effective_level);
-                        if (kernel::services().generation() != generation || !held.has_value()) {
-                            finish(state, result, ActionStatus::profile_failed);
-                            continue;
-                        }
-                        if (!*held) {
-                            result.ability_status = -2;
-                            finish(state, result, ActionStatus::rejected);
-                            continue;
-                        }
-                    } else if (hp_now > state.cast_last_hp) {
-                        state.cast_last_hp = hp_now;
+                        damage_taken = state.cast_last_hp - hp_now;
+                    }
+                    state.cast_last_hp = hp_now;
+                }
+
+                auto& rt = kernel::runtime();
+                if (rt.profile_has_continue_ability_hook()) {
+                    const auto keep_going = rt.profile_continue_ability(
+                        area, state.actor, state.ability_domain, state.ability_id,
+                        state.ability_source, state.ability_modifier, state.ability_flags,
+                        damage_taken, state.ability_context);
+                    if (kernel::services().generation() != generation || !keep_going.has_value()) {
+                        finish(state, result, ActionStatus::profile_failed);
+                        continue;
+                    }
+                    if (!*keep_going) {
+                        result.ability_status = -2;
+                        finish(state, result, ActionStatus::rejected);
+                        continue;
                     }
                 }
 
@@ -586,19 +511,12 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 if (state.elapsed_ticks < state.cast_ticks) { continue; }
             }
 
-            // Final eligibility gate right before impact (preserves cast-time snapshot).
-            if (check_casting_eligible() != 1) {
-                continue;
-            }
-
             smalls::ProfileAbilityImpactResult impact{};
-            const bool exec_ok = kernel::runtime().profile_execute_ability_impact(
+            const bool exec_ok = kernel::runtime().profile_complete_ability(
                 area, state.actor, state.ability_domain, state.ability_id,
                 state.ability_source, state.ability_modifier, state.target,
-                has_point, target_pos, state.ability_aoe_radius,
-                (state.ability_flags & action_ability_flag_hostile) != 0,
-                state.cast_caster_level, state.cast_effective_level, state.cast_save_dc,
-                impact);
+                has_point, target_pos, state.ability_aoe_radius, state.ability_flags,
+                state.ability_context, impact);
             if (kernel::services().generation() != generation || !exec_ok) {
                 finish(state, result, ActionStatus::profile_failed);
                 continue;

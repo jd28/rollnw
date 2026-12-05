@@ -255,7 +255,7 @@ fn has_enemy_within(area: Area, subject: Creature, radius: float): bool {
 // == AoO Reaction Budget =====================================================
 
 fn current_round(): int {
-    return NativeCombat.current_combat_round(Const.combat_round_ticks);
+    return NativeCombat.current_tick() / Const.combat_round_ticks;
 }
 
 // Base reaction budget is 1 per round, plus any extra reactions granted via

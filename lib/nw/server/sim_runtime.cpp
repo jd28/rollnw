@@ -117,7 +117,7 @@ bool append_owned_script_call(std::vector<OwnedScriptCall>& out, StringView spec
 
 constexpr float default_server_melee_attack_range = 2.5f;
 constexpr float default_server_ability_range = 12.0f;
-constexpr float movement_aoo_broadphase_radius = 4.0f;
+constexpr float movement_reaction_broadphase_radius = 4.0f;
 
 bool has_departing_creature_within(const nw::AreaSpatialIndex& spatial, ObjectID area_id,
     ObjectHandle exclude_actor, glm::vec3 from, glm::vec3 to, float radius) noexcept
@@ -1197,17 +1197,17 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         out_timings->s4_spatial_reindex_ns = elapsed_ns(s4_start, SteadyClock::now());
     }
 
-    // S4a: Movement AoO provocation via selected combat policy.
+    // S4a: Movement reaction notifications via selected combat policy.
     // Fast-path skips VM crossings completely when no other creature is within
-    // melee threat broadphase of the mover's departure point.
-    if (!moved_actors.empty() && nw::combat::has_movement_aoo_policy()) {
+    // broadphase distance of the mover's departure point.
+    if (!moved_actors.empty() && nw::combat::has_movement_reaction_policy()) {
         const auto& spatial = components.spatial_index();
         for (const auto& moved : moved_actors) {
             if (!has_departing_creature_within(spatial, moved.area.id, moved.actor,
-                    moved.from, moved.to, movement_aoo_broadphase_radius)) {
+                    moved.from, moved.to, movement_reaction_broadphase_radius)) {
                 continue;
             }
-            nw::combat::provoke_aoo_movement(moved.area, moved.actor, moved.from, moved.to);
+            nw::combat::on_actor_moved(moved.area, moved.actor, moved.from, moved.to);
         }
     }
 

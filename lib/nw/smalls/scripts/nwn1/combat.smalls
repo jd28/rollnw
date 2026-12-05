@@ -3147,8 +3147,8 @@ fn _execute_aoo_batch(reactors: array!(Creature), subject: Creature, round_id: i
             continue;
         }
         // Route AoO resolution + commit through the scheduler's unified attack
-        // bookkeeping path (has_acted, damage/effects commit, recent_attacks, Cleave).
-        if (NativeCombat.execute_aoo_attack(reactor, subject as object)) {
+        // bookkeeping path (has_acted, damage/effects commit, recent_attacks, post-commit).
+        if (NativeCombat.execute_reaction_attack(reactor, subject as object)) {
             executed += 1;
         }
     }
@@ -3192,8 +3192,32 @@ fn provoke_aoo_ranged(area: Area, shooter: Creature): int {
     return _execute_aoo_batch(reactors, shooter, SpatialCombat.current_round());
 }
 
-// Optional combat-scheduler policy hook: selects a Cleave / Great Cleave
-// follow-up target within melee weapon reach after a killing blow.
+// Engine combat-scheduler generic policy hooks:
+// - resolve_reaction_attack: routes reaction swings to NWN1 AoO resolution
+// - on_actor_moved: routes actor movement to NWN1 movement AoO provocation
+// - on_attack_committed: schedules NWN1 Cleave / Great Cleave follow-ups on kill
+// - resolve_attack_range: authoritative attack reach from equipped weapon
+fn resolve_reaction_attack(attacker: Creature, target: object): AttackData {
+    return resolve_aoo_attack(attacker, target);
+}
+
+fn on_actor_moved(area: Area, mover: Creature,
+    from_x: float, from_y: float, from_z: float,
+    to_x: float, to_y: float, to_z: float): int {
+    return provoke_aoo_movement(area, mover, from_x, from_y, from_z, to_x, to_y, to_z);
+}
+
+fn on_attack_committed(attacker: Creature, target: object, is_killing_blow: bool) {
+    if (!is_killing_blow) {
+        return;
+    }
+    var next_target = SpatialCombat.select_cleave_target(attacker, target, SpatialCombat.current_round());
+    if (Obj.is_valid(next_target)) {
+        NativeCombat.schedule_attack(attacker, next_target, 0);
+    }
+}
+
+// Optional NWN1 helper kept for direct script/test callers.
 fn resolve_cleave_target(attacker: Creature, slain_target: object): object {
     return SpatialCombat.select_cleave_target(attacker, slain_target, SpatialCombat.current_round());
 }

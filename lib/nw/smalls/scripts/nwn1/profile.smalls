@@ -608,23 +608,38 @@ fn resolve_ability_policy(caster: Creature, domain: int, ability: int, source: i
     return Ability.resolve_ability_policy(caster, domain, ability, source, modifier);
 }
 
-fn snapshot_ability_use(caster: Creature, domain: int, ability: int, source: int, modifier: int): CoreCombat.AbilitySnapshot {
-    return Ability.snapshot_ability_use_struct(caster, domain, ability, source, modifier);
+fn begin_ability(
+    area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    modifier: int,
+    flags: int,
+): CoreCombat.AbilityBeginResult {
+    return Ability.begin_ability(area, caster, domain, ability, source, modifier, flags);
 }
 
-fn check_defensive_casting(area: Area, caster: Creature, effective_level: int): bool {
-    return Ability.check_defensive_casting(area, caster, effective_level);
+fn continue_ability(
+    area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    modifier: int,
+    flags: int,
+    damage_taken: int,
+    ctx0: int,
+    ctx1: int,
+    ctx2: int,
+    ctx3: int,
+): bool {
+    return Ability.continue_ability(
+        area, caster, domain, ability, source, modifier, flags,
+        damage_taken, ctx0, ctx1, ctx2, ctx3);
 }
 
-fn check_cast_interruption(caster: Creature, damage_taken: int, effective_level: int): bool {
-    return Ability.check_cast_interruption(caster, damage_taken, effective_level);
-}
-
-fn can_continue_casting(caster: Creature, domain: int, ability: int, source: int, modifier: int): bool {
-    return Ability.can_continue_casting(caster, domain, ability, source, modifier);
-}
-
-fn execute_ability_impact(
+fn complete_ability(
     area: Area,
     caster: Creature,
     domain: int,
@@ -637,13 +652,14 @@ fn execute_ability_impact(
     py: float,
     pz: float,
     aoe_radius: float,
-    is_hostile: bool,
-    caster_level: int,
-    effective_level: int,
-    save_dc: int,
+    flags: int,
+    ctx0: int,
+    ctx1: int,
+    ctx2: int,
+    ctx3: int,
 ): CoreCombat.AbilityImpactResult {
-    return Ability.execute_ability_impact_struct(
+    return Ability.complete_ability(
         area, caster, domain, ability, source, modifier, target,
-        has_point, px, py, pz, aoe_radius, is_hostile,
-        caster_level, effective_level, save_dc);
+        has_point, px, py, pz, aoe_radius, flags,
+        ctx0, ctx1, ctx2, ctx3);
 }

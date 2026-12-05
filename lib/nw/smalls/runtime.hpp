@@ -91,11 +91,9 @@ struct ProfileAbilityPolicy {
     bool valid = false;
 };
 
-struct ProfileAbilitySnapshot {
+struct ProfileAbilityBeginResult {
     int32_t status = 0;
-    int32_t caster_level = 0;
-    int32_t effective_level = 0;
-    int32_t save_dc = 0;
+    std::array<int32_t, 4> context{};
 };
 
 struct ProfileAbilityImpactResult {
@@ -691,21 +689,19 @@ struct Runtime : public nw::kernel::Service {
         std::span<const EquipmentChange> changes, bool reverse = false);
 
     bool profile_has_ability_policy_hook() const noexcept;
-    bool profile_resolve_ability_policy(ObjectHandle caster, int32_t domain, int32_t ability,
+    bool profile_resolve_ability_policy(ObjectHandle actor, int32_t domain, int32_t ability,
         int32_t source, int32_t modifier, ProfileAbilityPolicy& out_policy);
-    bool profile_snapshot_ability_use(ObjectHandle caster, int32_t domain, int32_t ability,
-        int32_t source, int32_t modifier, ProfileAbilitySnapshot& out_snapshot);
-    std::optional<bool> profile_check_defensive_casting(ObjectHandle area, ObjectHandle caster,
-        int32_t effective_level);
-    std::optional<bool> profile_check_cast_interruption(ObjectHandle caster, int32_t damage_taken,
-        int32_t effective_level);
-    bool profile_has_can_continue_casting_hook() const noexcept;
-    std::optional<bool> profile_can_continue_casting(ObjectHandle caster, int32_t domain,
-        int32_t ability, int32_t source, int32_t modifier);
-    bool profile_execute_ability_impact(ObjectHandle area, ObjectHandle caster,
+    bool profile_begin_ability(ObjectHandle area, ObjectHandle actor, int32_t domain,
+        int32_t ability, int32_t source, int32_t modifier, uint8_t flags,
+        ProfileAbilityBeginResult& out_begin);
+    bool profile_has_continue_ability_hook() const noexcept;
+    std::optional<bool> profile_continue_ability(ObjectHandle area, ObjectHandle actor,
+        int32_t domain, int32_t ability, int32_t source, int32_t modifier, uint8_t flags,
+        int32_t damage_taken, std::span<const int32_t, 4> context);
+    bool profile_complete_ability(ObjectHandle area, ObjectHandle actor,
         int32_t domain, int32_t ability, int32_t source, int32_t modifier,
         ObjectHandle target, bool has_point, glm::vec3 point, float aoe_radius,
-        bool is_hostile, int32_t caster_level, int32_t effective_level, int32_t save_dc,
+        uint8_t flags, std::span<const int32_t, 4> context,
         ProfileAbilityImpactResult& out_result);
 
     // Batch propset script discovery using startup-validated profile descriptor metadata.
@@ -1857,11 +1853,9 @@ private:
     const CompiledFunction* profile_unequip_item_hook_ = nullptr;
     const CompiledFunction* profile_publish_equipment_changes_hook_ = nullptr;
     const CompiledFunction* profile_resolve_ability_policy_hook_ = nullptr;
-    const CompiledFunction* profile_snapshot_ability_use_hook_ = nullptr;
-    const CompiledFunction* profile_check_defensive_casting_hook_ = nullptr;
-    const CompiledFunction* profile_check_cast_interruption_hook_ = nullptr;
-    const CompiledFunction* profile_can_continue_casting_hook_ = nullptr;
-    const CompiledFunction* profile_execute_ability_impact_hook_ = nullptr;
+    const CompiledFunction* profile_begin_ability_hook_ = nullptr;
+    const CompiledFunction* profile_continue_ability_hook_ = nullptr;
+    const CompiledFunction* profile_complete_ability_hook_ = nullptr;
     TypeID profile_creature_heartbeat_propset_type_ = invalid_type_id;
     uint32_t profile_creature_heartbeat_offset_ = UINT32_MAX;
     TypeID profile_trigger_scripts_propset_type_ = invalid_type_id;

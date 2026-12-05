@@ -842,8 +842,8 @@ fn get_last_immune(): int { return Ability.get_last_immune_count(); }
     ASSERT_TRUE(gameplay::prepare_actor_actions(area->handle(), states, motion, prep_res));
     ASSERT_TRUE(gameplay::complete_actor_actions(area->handle(), nav_world, 1.5f, states, move_status, comp_res));
     EXPECT_EQ(states[0].phase, gameplay::ActionPhase::casting);
-    EXPECT_EQ(states[0].cast_save_dc, 17);
-    EXPECT_EQ(states[0].cast_caster_level, 5);
+    EXPECT_EQ(states[0].ability_context[2], 17);
+    EXPECT_EQ(states[0].ability_context[0], 5);
 
     // Mid-cast: drain caster INT to 10 AND move foe_normal INTO the AoE!
     call_void("set_int_score", {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(10)});
@@ -897,7 +897,7 @@ fn get_last_immune(): int { return Ability.get_last_immune_count(); }
     call_void("setup_caster", {nwn1::bridge::make_object_arg(caster->handle()), smalls::Value::make_int(20), smalls::Value::make_int(5), smalls::Value::make_int(spell_magic_missile), smalls::Value::make_int(0)});
     set_vitals(caster->handle(), 100, 100);
     reqs[0].cast_ticks = 0;
-    reqs[0].ability_flags = static_cast<uint8_t>(gameplay::action_ability_flag_has_point | gameplay::action_ability_flag_hostile | gameplay::action_ability_flag_defensive);
+    reqs[0].ability_flags = static_cast<uint8_t>(gameplay::action_ability_flag_has_point | gameplay::action_ability_flag_hostile | gameplay::action_ability_flag_profile0);
     ASSERT_TRUE(gameplay::submit_actor_actions(states, reqs, submit_res));
     ASSERT_TRUE(gameplay::prepare_actor_actions(area->handle(), states, motion, prep_res));
     ASSERT_TRUE(gameplay::complete_actor_actions(area->handle(), nav_world, 1.5f, states, move_status, comp_res));
@@ -2194,8 +2194,8 @@ fn get_aoo_rem(cre: Creature): int { return Spatial.aoo_remaining(cre, Spatial.c
     auto& sched = combat::active_scheduler_state();
     sched.recent_attacks.clear();
 
-    // Mover exits reactor's melee reach -> provokes movement AoO!
-    const int32_t aoo_count = combat::provoke_aoo_movement(
+    // Mover exits reactor's melee reach -> provokes movement reaction (NWN1 AoO)!
+    const int32_t aoo_count = combat::on_actor_moved(
         area->handle(), mover->handle(), {11.0f, 10.0f, 0.0f}, {15.0f, 10.0f, 0.0f});
     EXPECT_EQ(aoo_count, 1);
 

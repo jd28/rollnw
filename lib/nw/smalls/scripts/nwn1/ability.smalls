@@ -11,12 +11,13 @@ import core.area as Area;
 import core.array as arr;
 import core.bit as bit;
 import core.combat as NativeCombat;
-from core.combat import { AbilityPolicy, AbilitySnapshot, AbilityImpactResult };
+from core.combat import { AbilityPolicy, AbilityBeginResult, AbilityImpactResult };
 import core.effects as eff;
 import core.object as Obj;
 from core.types import { Class, Spell };
 
 import nwn1.classes as Classes;
+import nwn1.combat as Combat;
 import nwn1.combat_primitives as C;
 import nwn1.constants as Const;
 import nwn1.creature as NCre;
@@ -25,6 +26,7 @@ import nwn1.equipment as Equipment;
 import nwn1.feats as Feats;
 import nwn1.metamagic as Metamagic;
 import nwn1.modifier as Mod;
+from nwn1.propsets import { CreatureHealth };
 import nwn1.spatial_combat as SpatialCombat;
 import nwn1.spells as Spells;
 
@@ -34,6 +36,11 @@ const domain_spell = 0;
 const domain_feat = 1;
 const domain_special_ability = 2;
 const domain_item_property = 3;
+
+// NWN1 ability flag bit assignments (matching core action_ability_flag_*):
+// bit 1 = hostile, bit 2 = profile0 (NWN1 defensive casting).
+const ability_flag_hostile = 2;
+const ability_flag_defensive = 4;
 
 // One effect and the object it lands on. The pipeline applies these; a handler
 // never calls apply_effect itself.
@@ -717,25 +724,117 @@ fn execute_ability_use(
         last_snapshot_caster_level, last_snapshot_effective_level, last_snapshot_save_dc);
 }
 
-// Selected-profile hook wrappers returning structured core.combat rows so C++
-// consumers execute a single VM crossing without extra getter calls.
-fn snapshot_ability_use_struct(
+// Selected-profile lifecycle hooks returning core.combat rows so C++ core
+// stays profile-agnostic and executes a single VM crossing per phase.
+fn begin_ability(
+    area: Area,
     caster: Creature,
     domain: int,
     ability: int,
     source: int,
     meta: int,
-): AbilitySnapshot {
+    flags: int,
+): AbilityBeginResult {
     var status = snapshot_ability_use(caster, domain, ability, source, meta);
-    return AbilitySnapshot {
-        status = status,
-        caster_level = last_snapshot_caster_level,
-        effective_level = last_snapshot_effective_level,
-        save_dc = last_snapshot_save_dc,
+    if (status != use_status_handled) {
+        return AbilityBeginResult {
+            status = status,
+            context0 = 0,
+            context1 = 0,
+            context2 = 0,
+            context3 = 0,
+        };
+    }
+
+    var cl = last_snapshot_caster_level;
+    var eff_level = last_snapshot_effective_level;
+    var dc = last_snapshot_save_dc;
+    var is_defensive = bit.and(flags, ability_flag_defensive) != 0;
+
+    if (is_defensive) {
+        if (!check_defensive_casting(area, caster, eff_level)) {
+            return AbilityBeginResult {
+                status = use_status_interrupted,
+                context0 = 0,
+                context1 = 0,
+                context2 = 0,
+                context3 = 0,
+            };
+        }
+    } else {
+        var health = get_propset!(CreatureHealth)(caster);
+        var has_vitals = health.hp_max > 0;
+        var hp_before = health.hp_current;
+        var aoo_count = Combat.provoke_aoo_casting(area, caster);
+        if (aoo_count > 0) {
+            if (has_vitals) {
+                var health_after = get_propset!(CreatureHealth)(caster);
+                var hp_after = health_after.hp_current;
+                if (hp_after <= 0) {
+                    return AbilityBeginResult {
+                        status = use_status_interrupted,
+                        context0 = 0,
+                        context1 = 0,
+                        context2 = 0,
+                        context3 = 0,
+                    };
+                }
+                var dmg = hp_before - hp_after;
+                if (dmg > 0 && !check_cast_interruption(caster, dmg, eff_level)) {
+                    return AbilityBeginResult {
+                        status = use_status_interrupted,
+                        context0 = 0,
+                        context1 = 0,
+                        context2 = 0,
+                        context3 = 0,
+                    };
+                }
+            }
+            if (!can_continue_casting(caster, domain, ability, source, meta)) {
+                return AbilityBeginResult {
+                    status = use_status_interrupted,
+                    context0 = 0,
+                    context1 = 0,
+                    context2 = 0,
+                    context3 = 0,
+                };
+            }
+        }
+    }
+
+    return AbilityBeginResult {
+        status = use_status_handled,
+        context0 = cl,
+        context1 = eff_level,
+        context2 = dc,
+        context3 = 0,
     };
 }
 
-fn execute_ability_impact_struct(
+fn continue_ability(
+    _area: Area,
+    caster: Creature,
+    domain: int,
+    ability: int,
+    source: int,
+    meta: int,
+    _flags: int,
+    damage_taken: int,
+    _ctx0: int,
+    ctx1: int,
+    _ctx2: int,
+    _ctx3: int,
+): bool {
+    if (!can_continue_casting(caster, domain, ability, source, meta)) {
+        return false;
+    }
+    if (damage_taken > 0) {
+        return check_cast_interruption(caster, damage_taken, ctx1);
+    }
+    return true;
+}
+
+fn complete_ability(
     area: Area,
     caster: Creature,
     domain: int,
@@ -748,15 +847,17 @@ fn execute_ability_impact_struct(
     py: float,
     pz: float,
     aoe_radius: float,
-    is_hostile: bool,
-    caster_level: int,
-    effective_level: int,
-    save_dc: int,
+    flags: int,
+    ctx0: int,
+    ctx1: int,
+    ctx2: int,
+    _ctx3: int,
 ): AbilityImpactResult {
+    var is_hostile = bit.and(flags, ability_flag_hostile) != 0;
     var status = execute_ability_impact(
         area, caster, domain, ability, source, meta, target,
         has_point, px, py, pz, aoe_radius, is_hostile,
-        caster_level, effective_level, save_dc);
+        ctx0, ctx1, ctx2);
     return AbilityImpactResult {
         status = status,
         applied_effects = last_applied_effects,

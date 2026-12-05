@@ -26,17 +26,18 @@ import core.effects as effects;
 [[native]] fn combat_has_acted(actor: Creature): bool;
 // Marks an active combatant as having acted (e.g. after resolving an ability).
 [[native]] fn mark_combat_acted(actor: Creature): bool;
-// Executes one AoO swing through the engine's unified attack commit & bookkeeping path.
-[[native]] fn execute_aoo_attack(reactor: Creature, subject: object): bool;
-// Current combat round index derived from EventSystem::current_tick() / round_ticks.
-[[native]] fn current_combat_round(round_ticks: int): int;
+// Executes one immediate reaction attack through the engine's unified attack commit & bookkeeping path.
+[[native]] fn execute_reaction_attack(reactor: Creature, subject: object): bool;
+// Current simulation tick from EventSystem::current_tick().
+[[native]] fn current_tick(): int;
 
 [[native]] fn creature_effect_version(obj: Creature): int;
 [[native]] fn creature_equip_version(obj: Creature): int;
 
-// Profile-neutral ability policy, cast-time snapshot, and impact result rows.
+// Profile-neutral ability policy, begin-state payload, and completion result rows.
 // Selected profiles implement hooks returning these types so core/server code
-// never trusts client range/AoE/timing parameters or names profile modules.
+// never trusts client range/AoE/timing parameters or encodes profile-specific
+// casting rules or snapshot fields.
 [[value_type]]
 type AbilityPolicy {
     range: float;
@@ -46,11 +47,12 @@ type AbilityPolicy {
 };
 
 [[value_type]]
-type AbilitySnapshot {
+type AbilityBeginResult {
     status: int;
-    caster_level: int;
-    effective_level: int;
-    save_dc: int;
+    context0: int;
+    context1: int;
+    context2: int;
+    context3: int;
 };
 
 [[value_type]]
