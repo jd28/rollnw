@@ -745,12 +745,21 @@ TEST_F(SimLoopback, SlowConsumerDropsLaneAAndMarksLaneBResyncWithoutStallingHeal
         sim_rt.world.clock.current_tick = static_cast<uint64_t>(t + 1);
         TransportStats tstats{};
         ASSERT_TRUE(pump_transport(transport, tstats));
-        // Keep Peer 1's unreliable send queue above sim_lane_a_pending_limit on
-        // cadence ticks so fast loopback (e.g. macOS) still exercises Lane A drop.
-        if (sim_rt.world.clock.current_tick % sim_rt.pose_publish_stride == 0 && total_lane_a_dropped == 0) {
-            for (int u = 0; u < 4; ++u) {
-                transport.sockets->SendMessageToConnection(peer1_conn, unreliable_filler.data(),
-                    static_cast<uint32_t>(unreliable_filler.size()), k_nSteamNetworkingSend_Unreliable, nullptr);
+        // Keep Peer 1's send queues above the Lane A / Lane B backpressure limits
+        // while it remains unpolled so fast loopback (e.g. macOS) cannot drain the
+        // pre-filled burst and auto-recover resync_required before the loop ends.
+        SteamNetConnectionRealTimeStatus_t peer1_status{};
+        if (transport.sockets->GetConnectionRealTimeStatus(peer1_conn, &peer1_status, 0, nullptr) == k_EResultOK) {
+            if (static_cast<uint32_t>(peer1_status.m_cbPendingReliable) <= transport.sim_lane_b_pending_limit) {
+                transport.sockets->SendMessageToConnection(peer1_conn, filler.data(),
+                    static_cast<uint32_t>(filler.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
+            }
+            if (sim_rt.world.clock.current_tick % sim_rt.pose_publish_stride == 0 && total_lane_a_dropped == 0
+                && static_cast<uint32_t>(peer1_status.m_cbPendingUnreliable) <= transport.sim_lane_a_pending_limit) {
+                for (int u = 0; u < 4; ++u) {
+                    transport.sockets->SendMessageToConnection(peer1_conn, unreliable_filler.data(),
+                        static_cast<uint32_t>(unreliable_filler.size()), k_nSteamNetworkingSend_Unreliable, nullptr);
+                }
             }
         }
         SimPublishStats pub{};
@@ -1210,8 +1219,8 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
 
     const std::filesystem::path server_exe{ROLLNW_TEST_SERVER_EXECUTABLE};
     const std::filesystem::path stdlib_dir = std::filesystem::canonical("stdlib");
-    const std::string install_dir = nw::kernel::config().install_path();
-    const std::string user_dir = nw::kernel::config().user_path();
+    const std::string install_dir = nw::path_to_string(nw::kernel::config().install_path());
+    const std::string user_dir = nw::path_to_string(nw::kernel::config().user_path());
 
     std::string net_diag;
     ISteamNetworkingSockets* sockets = nw::server::detail::acquire_network(net_diag);
@@ -1225,20 +1234,20 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
         const std::filesystem::path ready_file = root / (std::string{"ready_"} + mode + ".json");
         const std::filesystem::path log_file = root / (std::string{"server_"} + mode + ".log");
         std::vector<std::string> args{
-            server_exe.string(),
+            nw::path_to_string(server_exe),
             "--module",
-            project_dir.string(),
+            nw::path_to_string(project_dir),
             "--mode",
             mode,
             "--port",
             "auto",
             "--ready-file",
-            ready_file.string(),
+            nw::path_to_string(ready_file),
             "--bypass-authentication",
             "--seed",
             "42",
             "--stdlib",
-            stdlib_dir.string(),
+            nw::path_to_string(stdlib_dir),
         };
         if (!install_dir.empty()) {
             args.push_back("--install");
