@@ -921,6 +921,15 @@ TEST_F(SimLoopback, LaneBCongestionResyncRecoversAndConvergesAfterDrain)
         sim_rt.world.clock.current_tick = ++tick;
         TransportStats tstats{};
         ASSERT_TRUE(pump_transport(transport, tstats));
+        // Keep Peer 1's reliable send queue above sim_lane_b_pending_limit while
+        // congested so fast loopback (e.g. macOS) cannot drain the pre-filled
+        // burst and auto-recover resync_required before the drain phase begins.
+        SteamNetConnectionRealTimeStatus_t peer1_status{};
+        if (transport.sockets->GetConnectionRealTimeStatus(peer1_conn, &peer1_status, 0, nullptr) == k_EResultOK
+            && static_cast<uint32_t>(peer1_status.m_cbPendingReliable) <= transport.sim_lane_b_pending_limit) {
+            transport.sockets->SendMessageToConnection(peer1_conn, filler.data(),
+                static_cast<uint32_t>(filler.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
+        }
         SimPublishStats pub{};
         ASSERT_TRUE(publish_sim_views(transport, sim_rt, pub));
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
