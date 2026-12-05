@@ -395,13 +395,20 @@ bool validate_text_assignments(std::span<const TextAssignmentDefinition> input, 
             const auto& row = input[i];
             ERRARE("[profile/text-assignments] declaration {} name '{}' storage {} schema '{}' field '{}'",
                 i, std::string_view{row.name}, int(row.storage), std::string_view{row.schema}, std::string_view{row.field});
-            require_with_context(row.storage >= ObjectTextStorage::object_name && row.storage <= ObjectTextStorage::object_comment,
+            require_with_context(row.storage >= ObjectTextStorage::object_name && row.storage <= ObjectTextStorage::module_script,
                 "Unknown text assignment storage");
-            const bool propset = row.storage == ObjectTextStorage::propset_text_ref;
+            const bool propset = is_propset_text_storage(row.storage);
+            const bool native_named = is_native_named_text_storage(row.storage);
             text(row.name, true);
             text(row.schema, propset);
-            text(row.field, propset);
-            require_with_context(propset || (row.schema.empty() && row.field.empty()), "Direct text storage forbids schema and field names");
+            text(row.field, propset || native_named);
+            require_with_context(propset || row.schema.empty(), "Non-propset text storage forbids schema names");
+            require_with_context(propset || native_named || row.field.empty(), "Direct text storage forbids schema and field names");
+            if (native_named) {
+                uint32_t native_index = 0;
+                require_with_context(resolve_native_string_field(row.storage, row.field, native_index),
+                    "Unknown native string/ResRef assignment field");
+            }
             names.push_back(row.name);
             destinations.emplace_back(row.storage, row.schema, row.field);
         }
@@ -1039,13 +1046,18 @@ bool Runtime::profile_propset_assignments(std::vector<PropsetAssignmentDefinitio
         };
         const auto first_reflected = staged.size();
         const auto text_type = type_id("core.types.TextRef", false);
+        const auto resref_type = type_id("core.types.ResRef", false);
+        const auto is_text_reflected = [&](const FieldDef& member) {
+            return member.type_id == text_type || member.type_id == string_type()
+                || (resref_type != invalid_type_id && member.type_id == resref_type);
+        };
         size_t reflected = 0;
         visit_profile_fields(*this, [&](StringView schema, const FieldDef& member) {
-            if (member.is_editable && member.type_id != text_type && !overridden(schema, member)) { ++reflected; }
+            if (member.is_editable && !is_text_reflected(member) && !overridden(schema, member)) { ++reflected; }
         });
         reserve_reflected_assignments(staged, reflected, bytes);
         visit_profile_fields(*this, [&](StringView schema, const FieldDef& member) {
-            if (!member.is_editable || member.type_id == text_type || overridden(schema, member)) { return; }
+            if (!member.is_editable || is_text_reflected(member) || overridden(schema, member)) { return; }
             require_with_context(staged.size() < propset_bindings_fields_limit, "Propset assignments exceed 4096 fields");
             staged.push_back({copy_assignment_identifier(schema, bytes), copy_assignment_identifier(member.name.view(), bytes), member.edit_min, member.edit_max});
         });
@@ -1164,7 +1176,7 @@ bool Runtime::profile_text_assignments(std::vector<TextAssignmentDefinition>& ou
                 auto& output_row = staged[i];
                 output_row.name = text(row, "name");
                 const auto storage = field(*this, row, "storage", int_type());
-                require_with_context(storage.storage == ValueStorage::immediate && storage.data.ival >= 1 && storage.data.ival <= int32_t(ObjectTextStorage::object_comment),
+                require_with_context(storage.storage == ValueStorage::immediate && storage.data.ival >= 1 && storage.data.ival <= int32_t(ObjectTextStorage::module_script),
                     "Unknown text assignment storage");
                 output_row.storage = static_cast<ObjectTextStorage>(storage.data.ival);
                 output_row.schema = text(row, "schema");
@@ -1185,13 +1197,21 @@ bool Runtime::profile_text_assignments(std::vector<TextAssignmentDefinition>& ou
         };
         const auto first_reflected = staged.size();
         const auto text_type = type_id("core.types.TextRef", false);
+        const auto resref_type = type_id("core.types.ResRef", false);
+        const auto reflected_storage = [&](const FieldDef& member) -> ObjectTextStorage {
+            if (member.type_id == text_type) { return ObjectTextStorage::propset_text_ref; }
+            if (member.type_id == string_type()) { return ObjectTextStorage::propset_string; }
+            if (resref_type != invalid_type_id && member.type_id == resref_type) { return ObjectTextStorage::propset_resref; }
+            return ObjectTextStorage::none;
+        };
         size_t reflected = 0;
         visit_profile_fields(*this, [&](StringView schema, const FieldDef& member) {
-            if (member.is_editable && member.type_id == text_type && !overridden(schema, member)) { ++reflected; }
+            if (member.is_editable && reflected_storage(member) != ObjectTextStorage::none && !overridden(schema, member)) { ++reflected; }
         });
         reserve_reflected_assignments(staged, reflected, bytes);
         visit_profile_fields(*this, [&](StringView schema, const FieldDef& member) {
-            if (!member.is_editable || member.type_id != text_type || overridden(schema, member)) { return; }
+            const auto storage_kind = reflected_storage(member);
+            if (!member.is_editable || storage_kind == ObjectTextStorage::none || overridden(schema, member)) { return; }
             require_with_context(staged.size() < propset_bindings_fields_limit, "Text assignments exceed 4096 fields");
             const auto field_name = member.name.view();
             require_with_context(schema.size() < 256 && field_name.size() < 256 - schema.size(),
@@ -1199,7 +1219,7 @@ bool Runtime::profile_text_assignments(std::vector<TextAssignmentDefinition>& ou
             auto name = std::string{schema} + "." + std::string{field_name};
             require_with_context(name.capacity() < propset_views_bytes_limit - bytes, "Assignment metadata exceeds 1 MiB");
             bytes += name.capacity() + 1;
-            staged.push_back({std::move(name), ObjectTextStorage::propset_text_ref,
+            staged.push_back({std::move(name), storage_kind,
                 copy_assignment_identifier(schema, bytes), copy_assignment_identifier(field_name, bytes)});
         });
         std::sort(staged.begin() + first_reflected, staged.end(), [](const auto& left, const auto& right) {

@@ -1,7 +1,7 @@
 import nwn1.creature as CreaturePolicy;
 import nwn1.appearance_authoring as AppearanceAuthoring;
 import nwn1.item as ItemPolicy;
-from nwn1.propsets import { CreatureLevels, CreatureSpellbook, SpellEntry };
+from nwn1.propsets import { CreatureLevels, CreatureSpellbook, SoundState, SpellEntry };
 from core.replication import { DerivedRecords };
 import nwn1.spellbook as Spellbooks;
 import core.array as A;
@@ -60,6 +60,23 @@ fn validate_array_assignments(owners: array!(object), schemas: array!(string), f
             }
             continue;
         }
+        if (schemas[row] == "nwn1.propsets.CreatureStats" && fields[row] == "skills" && kinds[row] == 0) {
+            if (!(owners[row] is Creature)) {
+                return R.validation(R.validation_rejected, "Creature skills require a creature owner");
+            }
+            var offset = cuts[row * 4 + 2];
+            var count = cuts[row * 4 + 3];
+            if (count > 256) {
+                return R.validation(R.validation_rejected, "Creature skills exceed 256 entries");
+            }
+            for (var index = 0; index < count; index += 1) {
+                var rank = after_i[offset + index];
+                if (rank < 0 || rank > 255) {
+                    return R.validation(R.validation_rejected, "Creature skill rank must be between 0 and 255");
+                }
+            }
+            continue;
+        }
         if (schemas[row] != "nwn1.propsets.CreatureStats" || fields[row] != "feats" || kinds[row] != 0) {
             return R.validation(R.validation_rejected, "Collection authoring policy is not available for this field");
         }
@@ -93,7 +110,40 @@ fn validate_primitive_assignments(owners: array!(object), schemas: array!(string
     var changes: array!(int) = {};
     var guards: array!(int) = {};
     var creatures: array!(object) = {};
+    var sounds: array!(object) = {};
     for (var row = 0; row < A.len(owners); row += 1) {
+        if (!reads[row] && kinds[row] == 0 && schemas[row] == "core.module.ModuleFields") {
+            var desired_idx = cuts[row * 2 + 1];
+            var desired_val = after_i[desired_idx];
+            if ((fields[row] == "minutes_per_hour" || fields[row] == "start_month" || fields[row] == "start_day")
+                && desired_val < 1) {
+                return R.validation(R.validation_rejected, "Module calendar/time field must be at least 1");
+            }
+        }
+        if (!reads[row] && kinds[row] == 1) {
+            var desired_idx = cuts[row * 2 + 1];
+            var desired_val = after_f[desired_idx];
+            var nonneg = (schemas[row] == "nwn1.propsets.SoundState"
+                    && (fields[row] == "distance_min" || fields[row] == "distance_max"
+                        || fields[row] == "pitch_variation" || fields[row] == "random_x" || fields[row] == "random_y"))
+                || (schemas[row] == "nwn1.propsets.TriggerState" && fields[row] == "highlight_height")
+                || (schemas[row] == "nwn1.propsets.CreatureStats" && fields[row] == "cr")
+                || (schemas[row] == "core.area.AreaFields" && fields[row] == "fog_clip_distance");
+            if (nonneg && desired_val < 0.0) {
+                return R.validation(R.validation_rejected, "Authored float field cannot be negative");
+            }
+            if (schemas[row] == "nwn1.propsets.SoundState"
+                && (fields[row] == "distance_min" || fields[row] == "distance_max")) {
+                if (!(owners[row] is Sound)) {
+                    return R.validation(R.validation_rejected, "Sound distance fields require a sound owner");
+                }
+                var seen_sound = false;
+                for (var s = 0; s < A.len(sounds); s += 1) {
+                    if (sounds[s] == owners[row]) { seen_sound = true; }
+                }
+                if (!seen_sound) { A.push(sounds, owners[row]); }
+            }
+        }
         if (schemas[row] != "nwn1.propsets.CreatureLevels") { continue; }
         if (fields[row] == "classes") {
             if (reads[row]) { A.push(guards, row); }
@@ -107,6 +157,22 @@ fn validate_primitive_assignments(owners: array!(object), schemas: array!(string
                 if (creatures[i] == owners[row]) { seen = true; }
             }
             if (!seen) { A.push(creatures, owners[row]); }
+        }
+    }
+    for (var s = 0; s < A.len(sounds); s += 1) {
+        var sound = sounds[s] as Sound;
+        var state = get_propset!(SoundState)(sound);
+        var next_min = state.distance_min;
+        var next_max = state.distance_max;
+        for (var row = 0; row < A.len(owners); row += 1) {
+            if (owners[row] != sounds[s] || reads[row] || kinds[row] != 1
+                || schemas[row] != "nwn1.propsets.SoundState") { continue; }
+            var desired_idx = cuts[row * 2 + 1];
+            if (fields[row] == "distance_min") { next_min = after_f[desired_idx]; }
+            elif (fields[row] == "distance_max") { next_max = after_f[desired_idx]; }
+        }
+        if (next_min < 0.0 || next_max < next_min) {
+            return R.validation(R.validation_rejected, "Sound maximum distance cannot be less than minimum distance");
         }
     }
     // At most 16 creatures with eight class slots; unrelated candidate rows are

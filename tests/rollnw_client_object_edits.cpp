@@ -3693,7 +3693,7 @@ TEST(ClientObjectEdits, ExistingLocStringRowsExposeExplicitStorageTargets)
     };
     const std::array expected{
         ExpectedStorageCounts{creature->handle(), {0, 0, 0, 0, 0, 3}},
-        ExpectedStorageCounts{item->handle(), {0, 1, 0, 0, 0, 1}},
+        ExpectedStorageCounts{item->handle(), {0, 1, 0, 0, 0, 2}},
         ExpectedStorageCounts{door->handle(), {0, 1, 0, 0, 0, 1}},
         ExpectedStorageCounts{placeable->handle(), {0, 1, 0, 0, 0, 1}},
         ExpectedStorageCounts{waypoint->handle(), {0, 1, 0, 0, 0, 2}},
@@ -3731,7 +3731,7 @@ TEST(ClientObjectEdits, ExistingLocStringRowsExposeExplicitStorageTargets)
         EXPECT_EQ(actual, object.counts);
         total += std::accumulate(actual.begin(), actual.end(), size_t{0});
     }
-    EXPECT_EQ(total, 19u);
+    EXPECT_EQ(total, 20u);
 
     for (const auto object : created) {
         nwk::objects().destroy(object);

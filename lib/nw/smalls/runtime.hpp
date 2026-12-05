@@ -45,6 +45,7 @@
 
 namespace nw {
 class PreparedObjectFields;
+class PreparedObjectStrings;
 struct AreaTileFieldRow;
 struct ObjectSpatialState;
 }
@@ -430,6 +431,13 @@ struct Runtime : public nw::kernel::Service {
         Runtime* runtime_ = nullptr;
         size_t marker_ = 0;
     };
+
+    /// Non-LIFO indexed GC root pinning for movable prepared tokens that
+    /// outlive a stack scope. Returns a 1-based slot (0 if ptr is null).
+    /// unpin_root() is O(1), noexcept, and never allocates.
+    uint32_t pin_root(HeapPtr ptr);
+    void unpin_root(uint32_t slot) noexcept;
+    size_t pinned_root_count() const noexcept { return pinned_roots_.size() - pinned_roots_free_.size(); }
 
     explicit Runtime(MemoryResource* scope);
     ~Runtime(); // Needed for unique_ptr dtor
@@ -1632,6 +1640,7 @@ private:
         std::span<const PropsetFieldSelection> input, std::span<RecordPage> output, std::string& error, bool complete);
     friend struct ModuleBuilder;
     friend class nw::PreparedObjectFields;
+    friend class nw::PreparedObjectStrings;
 
     // The mixed native publisher checks every participant before any store.
     bool can_publish_propset_arrays(const PreparedPropsetArrays& prepared) const noexcept;
@@ -1862,6 +1871,8 @@ private:
     Script* user_prelude_ = nullptr;
 
     Vector<HeapPtr> config_roots_;
+    Vector<HeapPtr> pinned_roots_;
+    Vector<uint32_t> pinned_roots_free_;
     absl::flat_hash_map<std::pair<String, TypeID>, HeapPtr> config_array_cache_;
     // Cold provenance is separate so repeated config lookups stay HeapPtr-only.
     struct CachedConfigSource {

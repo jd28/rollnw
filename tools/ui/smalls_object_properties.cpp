@@ -291,98 +291,118 @@ void build_details_snapshot(smalls::Runtime& runtime,
             || editor == static_cast<int32_t>(ObjectDetailsEditorKind::integer)
             || editor == static_cast<int32_t>(ObjectDetailsEditorKind::door_state)
             || sound_position_editor || sound_volume_editor) {
-            propset_type = runtime.type_id(propset_name, false);
-            const auto* definition = runtime.get_struct_def(propset_type);
-            field_index = definition ? definition->field_index(field_name) : UINT32_MAX;
-            const auto propset = runtime.find_propset_ref(propset_type, active_object);
-            smalls::Value scalar;
-            int32_t current = 0;
-            if (definition && field_index != UINT32_MAX && element_index == -1) {
-                const auto& field = definition->fields[field_index];
-                if (!field.is_object_component_array && field.type_id == runtime.int_type()) {
-                    scalar = runtime.read_value_field_at_offset(
-                        propset, field.offset, runtime.int_type());
-                    if (scalar.type_id == runtime.int_type()) {
-                        current = scalar.data.ival;
-                    }
-                }
-            }
-            bool valid_target = element_index == -1
-                ? scalar.type_id == runtime.int_type()
-                : runtime.read_propset_int_element(
-                      propset, field_index, element_index, current);
-            if (sound_position_editor) {
-                const auto sound_state_type = runtime.type_id(
-                    "nwn1.propsets.SoundState", false);
-                const uint32_t positional_field = definition
-                    ? definition->field_index("positional")
-                    : UINT32_MAX;
-                const uint32_t random_position_field = definition
-                    ? definition->field_index("random_position")
-                    : UINT32_MAX;
-                smalls::Value random_position;
-                if (definition
-                    && random_position_field != UINT32_MAX) {
-                    const auto& field
-                        = definition->fields[random_position_field];
-                    if (!field.is_object_component_array
-                        && field.type_id == runtime.int_type()) {
-                        random_position = runtime.read_value_field_at_offset(
+            smalls::PropsetFieldRequest native_field_request;
+            if (smalls::resolve_native_propset_field(propset_name, field_name, native_field_request)
+                && (native_field_request.native_storage == smalls::PropsetNativeStorage::area_fields
+                    || native_field_request.native_storage == smalls::PropsetNativeStorage::module_fields)) {
+                // Server-authored native Area/Module fields have no local native mutation route.
+                editor_kind = ObjectDetailsEditorKind::read_only;
+                element_index = -1;
+                edit_value = 0;
+                edit_min = 0;
+                edit_max = 0;
+            } else {
+                propset_type = runtime.type_id(propset_name, false);
+                const auto* definition = runtime.get_struct_def(propset_type);
+                field_index = definition ? definition->field_index(field_name) : UINT32_MAX;
+                const auto propset = runtime.find_propset_ref(propset_type, active_object);
+                smalls::Value scalar;
+                int32_t current = 0;
+                if (definition && field_index != UINT32_MAX && element_index == -1) {
+                    const auto& field = definition->fields[field_index];
+                    if (!field.is_object_component_array && field.type_id == runtime.int_type()) {
+                        scalar = runtime.read_value_field_at_offset(
                             propset, field.offset, runtime.int_type());
+                        if (scalar.type_id == runtime.int_type()) {
+                            current = scalar.data.ival;
+                        }
                     }
                 }
-                valid_target = valid_target
-                    && active_object.type == ObjectType::sound
-                    && propset_type == sound_state_type
-                    && field_index == positional_field
-                    && element_index == -1
-                    && (current == 0 || current == 1)
-                    && random_position.type_id == runtime.int_type()
-                    && (random_position.data.ival == 0
-                        || random_position.data.ival == 1);
-                if (valid_target) {
-                    current = current == 0
-                        ? 0
-                        : random_position.data.ival == 0 ? 1
-                                                         : 2;
+                bool valid_target = element_index == -1
+                    ? scalar.type_id == runtime.int_type()
+                    : runtime.read_propset_int_element(
+                          propset, field_index, element_index, current);
+                if (sound_position_editor) {
+                    const auto sound_state_type = runtime.type_id(
+                        "nwn1.propsets.SoundState", false);
+                    const uint32_t positional_field = definition
+                        ? definition->field_index("positional")
+                        : UINT32_MAX;
+                    const uint32_t random_position_field = definition
+                        ? definition->field_index("random_position")
+                        : UINT32_MAX;
+                    smalls::Value random_position;
+                    if (definition
+                        && random_position_field != UINT32_MAX) {
+                        const auto& field
+                            = definition->fields[random_position_field];
+                        if (!field.is_object_component_array
+                            && field.type_id == runtime.int_type()) {
+                            random_position = runtime.read_value_field_at_offset(
+                                propset, field.offset, runtime.int_type());
+                        }
+                    }
+                    valid_target = valid_target
+                        && active_object.type == ObjectType::sound
+                        && propset_type == sound_state_type
+                        && field_index == positional_field
+                        && element_index == -1
+                        && (current == 0 || current == 1)
+                        && random_position.type_id == runtime.int_type()
+                        && (random_position.data.ival == 0
+                            || random_position.data.ival == 1);
+                    if (valid_target) {
+                        current = current == 0
+                            ? 0
+                            : random_position.data.ival == 0 ? 1
+                                                             : 2;
+                    }
                 }
+                if (!definition || !definition->is_propset || field_index == UINT32_MAX
+                    || propset.type_id == smalls::invalid_type_id
+                    || locstring_storage_value != 0
+                    || element_index < -1
+                    || !valid_target
+                    || edit_min > edit_max
+                    || edit_value < edit_min || edit_value > edit_max
+                    || (editor == static_cast<int32_t>(ObjectDetailsEditorKind::boolean)
+                        && (element_index != -1 || edit_min != 0 || edit_max != 1))
+                    || (editor == static_cast<int32_t>(ObjectDetailsEditorKind::door_state)
+                        && (active_object.type != ObjectType::door
+                            || element_index != -1 || edit_min != 0
+                            || edit_max != 2))
+                    || (sound_position_editor
+                        && (element_index != -1 || edit_min != 0
+                            || edit_max != 2))
+                    || (sound_volume_editor
+                        && (active_object.type != ObjectType::sound
+                            || propset_type != runtime.type_id("nwn1.propsets.SoundState", false)
+                            || field_index != definition->field_index("volume")
+                            || element_index != -1 || edit_min != 0
+                            || edit_max != 127))) {
+                    invalidate_details_snapshot(
+                        active_object, presentation,
+                        fmt::format(" integer editor is invalid: object={} row={} field={}.{} element={} value={} bounds=[{},{}] target_valid={}",
+                            active_object.to_ull(), index, propset_name, field_name, element_index,
+                            edit_value, edit_min, edit_max, valid_target),
+                        output);
+                    return;
+                }
+                if (current != edit_value) {
+                    invalidate_details_snapshot(active_object, presentation,
+                        " integer value is stale or unavailable", output);
+                    return;
+                }
+                editor_kind = static_cast<ObjectDetailsEditorKind>(editor);
             }
-            if (!definition || !definition->is_propset || field_index == UINT32_MAX
-                || propset.type_id == smalls::invalid_type_id
-                || locstring_storage_value != 0
-                || element_index < -1
-                || !valid_target
-                || edit_min > edit_max
-                || edit_value < edit_min || edit_value > edit_max
-                || (editor == static_cast<int32_t>(ObjectDetailsEditorKind::boolean)
-                    && (element_index != -1 || edit_min != 0 || edit_max != 1))
-                || (editor == static_cast<int32_t>(ObjectDetailsEditorKind::door_state)
-                    && (active_object.type != ObjectType::door
-                        || element_index != -1 || edit_min != 0
-                        || edit_max != 2))
-                || (sound_position_editor
-                    && (element_index != -1 || edit_min != 0
-                        || edit_max != 2))
-                || (sound_volume_editor
-                    && (active_object.type != ObjectType::sound
-                        || propset_type != runtime.type_id("nwn1.propsets.SoundState", false)
-                        || field_index != definition->field_index("volume")
-                        || element_index != -1 || edit_min != 0
-                        || edit_max != 127))) {
-                invalidate_details_snapshot(
-                    active_object, presentation,
-                    fmt::format(" integer editor is invalid: object={} row={} field={}.{} element={} value={} bounds=[{},{}] target_valid={}",
-                        active_object.to_ull(), index, propset_name, field_name, element_index,
-                        edit_value, edit_min, edit_max, valid_target),
-                    output);
-                return;
-            }
-            if (current != edit_value) {
-                invalidate_details_snapshot(active_object, presentation,
-                    " integer value is stale or unavailable", output);
-                return;
-            }
-            editor_kind = static_cast<ObjectDetailsEditorKind>(editor);
+        } else if (editor == static_cast<int32_t>(ObjectDetailsEditorKind::floating)
+            || editor == static_cast<int32_t>(ObjectDetailsEditorKind::integer_choice)) {
+            // Native inspection has no local mutation route for floating/choice editors.
+            editor_kind = ObjectDetailsEditorKind::read_only;
+            element_index = -1;
+            edit_value = 0;
+            edit_min = 0;
+            edit_max = 0;
         } else if (locstring_editor) {
             if (locstring_storage_value
                     <= static_cast<int32_t>(ObjectTextStorage::none)

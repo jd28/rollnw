@@ -1,10 +1,30 @@
 # Server-owned client workspace — current plan
 
-Updated 2026-11-28. Tier 2. **Server-authoritative workspace, browsing, editing (Families 2–4), v1 protocol consolidation, and rebase onto `main` complete on CPU/headless verification; graphical GPU and Windows runtime checks remain open.**
+Updated 2026-12-03. Tier 2. **Server-authoritative workspace, browsing, editing (Families 2–4), v1 protocol consolidation, and complete Details editable-field coverage across all 11 object types complete on CPU/headless verification; graphical GPU and Windows runtime checks remain open.**
 This index owns current status and priorities. Topic documents retain contracts,
 open decisions and evidence. Historical results do not prove later UI acceptance.
 
-## Latest verification (2026-11-28, post-rebase on `main` `98b5f666d`)
+## Latest verification (2026-12-03, `toolset-editable-fields`)
+
+- **Complete Details editable-field coverage across all 11 object types**: wired
+  all remaining authored strings, ResRefs, scripts, booleans, bounded integers,
+  floats, choices (`authored_object_choices_v1` properties `1..11`), dynamic-array
+  integer elements (`CreatureStats.skills`), and native Area (`core.area.AreaFields`,
+  28 fields) and Module (`core.module.ModuleFields`, 12 fields) fields end-to-end
+  through the existing generic single-v1 server assignment/capture/CAS/undo/redo/checkpoint
+  pipeline. Profile inventory: `326` scalar/record assignments, `108` text assignments,
+  `356` compiled editable propset fields, `20` manifest schemas. See full inventory
+  and explicit read-only list in [coverage ledger](server-editor-coverage.md#details-editable-field-coverage-2026-12).
+- **CPU/headless verification (standalone `cmake --build --preset default`, zero warnings in modified/added files)**:
+  - `git clang-format --diff`: clean
+  - `./scripts/ci/preflight.sh --static-only`: **PASS**
+  - `python3 issues/server-editor-audit.py --check-ledger`: **130/130 PASS**
+  - `rollnw_workspace_targets_test`: **1,049 passed**, 2 skipped, 0 failed
+  - `rollnw_browser_test`: **478 passed**, 1 skipped, 0 failed
+  - `rollnw_workspace_transport_test`: **325 passed**, 1 skipped, 0 failed
+  - `rollnw_test`: **3,649 passed**, 10 skipped, 0 failed (full); **1,906 passed**, 3 skipped, 0 failed (`ObjectsText.*:Client*:Server*:Smalls*` post-review)
+
+## Previous verification (2026-11-28, post-rebase on `main` `98b5f666d`)
 
 - **Protocol consolidation (single v1)**: all unshipped wire/journal protocol versions
   collapsed to single v1 (`RNPB`, `RNPS`, `RNVI`, `RNOP`, `RNHS`/`RNHI`, `RNWI`,

@@ -164,6 +164,8 @@ PreparedPropsetFields& PreparedPropsetFields::operator=(PreparedPropsetFields&& 
         elements_ = std::move(other.elements_);
         item_visuals_ = std::move(other.item_visuals_);
         has_item_visuals_ = std::exchange(other.has_item_visuals_, false);
+        area_module_ = std::move(other.area_module_);
+        has_area_module_ = std::exchange(other.has_area_module_, false);
     }
     return *this;
 }
@@ -231,6 +233,8 @@ bool Runtime::prepare_propset_fields(const PropsetFieldBindings& bindings,
         std::array<PropsetPoolManager::FieldStorage, propset_snapshot_fields_limit> destinations{};
         std::array<ObjectItemVisualAssignment, object_item_visual_slots_limit> visual_rows{};
         size_t visual_count = 0;
+        std::array<ObjectAreaModuleAssignment, object_area_module_slots_limit> area_module_rows{};
+        size_t area_module_count = 0;
         size_t visual_element_offset = 0;
         for (size_t i = 0; i < expected.fields.size(); ++i) {
             const auto& row = expected.fields[i];
@@ -258,6 +262,37 @@ bool Runtime::prepare_propset_fields(const PropsetFieldBindings& bindings,
                 visual_element_offset += row.count;
                 continue;
             }
+            if (binding.native_storage == PropsetNativeStorage::area_fields
+                || binding.native_storage == PropsetNativeStorage::module_fields) {
+                const auto kind = binding.native_storage == PropsetNativeStorage::area_fields
+                    ? ObjectNativeFieldKind::area
+                    : ObjectNativeFieldKind::module;
+                require_with_context(row.total == binding.extent, "Native Area/Module edit shape mismatch");
+                for (uint32_t j = 0; j < row.count; ++j) {
+                    const uint32_t slot = elements.empty() ? (row.first + j) : elements[visual_element_offset + j];
+                    require_with_context(slot < binding.extent, "Native Area/Module slot is out of range");
+                    require_with_context(area_module_count < area_module_rows.size(),
+                        "Native Area/Module edits exceed 128 slots");
+                    ObjectNativeScalarValue before_val{};
+                    ObjectNativeScalarValue after_val{};
+                    if (row.primitive == PropsetPrimitive::real) {
+                        before_val.is_real = true;
+                        before_val.real = expected.reals[row.offset + j];
+                        after_val.is_real = true;
+                        after_val.real = desired.reals[row.offset + j];
+                    } else {
+                        require_with_context(row.primitive == PropsetPrimitive::integer,
+                            "Native Area/Module edit primitive mismatch");
+                        before_val.integer = expected.integers[row.offset + j];
+                        after_val.integer = desired.integers[row.offset + j];
+                    }
+                    area_module_rows[area_module_count++] = {
+                        {row.owner, kind, static_cast<uint8_t>(binding.field), static_cast<uint8_t>(slot)},
+                        before_val, after_val};
+                }
+                visual_element_offset += row.count;
+                continue;
+            }
             visual_element_offset += row.count;
             auto storage = row;
             if (!elements.empty()) { storage.count = storage.total; }
@@ -281,7 +316,7 @@ bool Runtime::prepare_propset_fields(const PropsetFieldBindings& bindings,
             size_t first = 0;
             for (size_t i = 0; i < expected.fields.size(); ++i) {
                 const auto& row = expected.fields[i];
-                if (bindings.fields()[row.binding].native_storage == PropsetNativeStorage::item_visuals) {
+                if (bindings.fields()[row.binding].native_storage != PropsetNativeStorage::propset) {
                     first += row.count;
                     continue;
                 }
@@ -310,6 +345,13 @@ bool Runtime::prepare_propset_fields(const PropsetFieldBindings& bindings,
             require_with_context(visuals_ready, error);
             staged.has_item_visuals_ = true;
         }
+        if (area_module_count > 0) {
+            const bool native_ready = prepare_object_area_module_fields(
+                std::span{area_module_rows}.first(area_module_count), kernel::services().generation(),
+                staged.area_module_, error, &reason);
+            require_with_context(native_ready, error);
+            staged.has_area_module_ = true;
+        }
         staged.integers_ = desired.integers;
         staged.reals_ = desired.reals;
         staged.booleans_ = desired.booleans;
@@ -326,7 +368,7 @@ bool Runtime::prepare_propset_fields(const PropsetFieldBindings& bindings,
         size_t first = 0;
         for (size_t i = 0; i < expected.fields.size(); ++i) {
             const auto& row = expected.fields[i];
-            if (bindings.fields()[row.binding].native_storage == PropsetNativeStorage::item_visuals) {
+            if (bindings.fields()[row.binding].native_storage != PropsetNativeStorage::propset) {
                 first += row.count;
                 continue;
             }
@@ -366,7 +408,8 @@ bool Runtime::can_publish_propset_fields(const PreparedPropsetFields& prepared) 
     // any borrowed destination. Pool generation also rejects reused addresses.
     return prepared.ready_ && prepared.runtime_ == this && propsets_
         && prepared.generation_ == propsets_->generation()
-        && (!prepared.has_item_visuals_ || prepared.item_visuals_.can_publish());
+        && (!prepared.has_item_visuals_ || prepared.item_visuals_.can_publish())
+        && (!prepared.has_area_module_ || prepared.area_module_.can_publish());
 }
 
 void Runtime::publish_propset_fields_unchecked(PreparedPropsetFields&& prepared) noexcept
@@ -375,6 +418,10 @@ void Runtime::publish_propset_fields_unchecked(PreparedPropsetFields&& prepared)
     if (prepared.has_item_visuals_) {
         prepared.item_visuals_.publish_unchecked();
         prepared.has_item_visuals_ = false;
+    }
+    if (prepared.has_area_module_) {
+        prepared.area_module_.publish_unchecked();
+        prepared.has_area_module_ = false;
     }
     for (size_t i = 0; i < prepared.count_; ++i) {
         const auto& row = prepared.destinations_[i];

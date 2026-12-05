@@ -83,7 +83,7 @@ struct Module : public ObjectBase {
     String tlk;
 
     int32_t creator = 0;
-    uint32_t start_year;
+    uint32_t start_year = 0;
     uint32_t version = 3;
 
     uint16_t expansion_pack = 0;

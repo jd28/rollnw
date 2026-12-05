@@ -67,6 +67,7 @@ add_library(nw STATIC
     objects/AreaTileFields.cpp
     objects/ObjectSpatialEdits.cpp
     objects/ObjectItemVisualEdits.cpp
+    objects/ObjectAreaModuleEdits.cpp
     objects/ObjectItemPropertyEdits.cpp
     objects/ObjectText.cpp
     objects/ScalarVariables.cpp

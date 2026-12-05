@@ -49,7 +49,7 @@ void validate_selection(const TextBindings& bindings, const TextFieldSelection& 
 {
     require_with_context(valid_text_field_target(bindings, {selection.owner, selection.field}), "Invalid text assignment field or owner");
     const auto storage = bindings.fields()[selection.field - 1].storage;
-    const bool plain = storage == ObjectTextStorage::object_tag || storage == ObjectTextStorage::object_comment;
+    const bool plain = is_plain_text_storage(storage);
     require_with_context(plain == (selection.translation == plain_text_selector), "Text selector kind differs from declared storage");
     if (plain || selection.translation == UINT32_MAX) { return; }
     const auto [language, feminine] = Language::to_base_id(selection.translation);
@@ -356,7 +356,7 @@ void validate_seed_rows(smalls::Runtime& runtime, const TextBindings& bindings, 
         auto selected = std::span{targets}.first(count);
         const auto split = std::partition(selected.begin(), selected.end(), [&](const auto& target) {
             const auto storage = bindings.fields()[target.field - 1].storage;
-            return storage == ObjectTextStorage::object_tag || storage == ObjectTextStorage::object_comment;
+            return is_plain_text_storage(storage);
         });
         const size_t plain_count = split - selected.begin();
         std::array<ObjectStringTarget, object_locstring_batch_limit> plain{};

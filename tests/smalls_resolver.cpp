@@ -2468,7 +2468,8 @@ TEST_F(SmallsResolver, EditAnnotationsRejectInvalidDeclarations)
         "[[propset]] type Data { [[edit(0.0, 1.0)]] value: int; };",
         "[[propset]] type Data { [[edit(min=0, max=1)]] value: int; };",
         "[[propset]] type Data { [[edit, edit]] value: int; };",
-        "[[propset]] type Data { [[edit]] value: string; };",
+        "[[propset]] type Data { [[edit(0, 1)]] value: string; };",
+        "[[propset]] type Data { [[edit]] value: array!(string); };",
         "[[propset]] type Data { [[edit]] value: array!(array!(int)); };",
     };
     for (const auto source : sources) {

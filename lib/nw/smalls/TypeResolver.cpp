@@ -2235,8 +2235,11 @@ void TypeResolver::visit(StructDecl* decl)
             const bool primitive = integer || (value && value->type_kind == TK_primitive && (value->primitive_kind == PK_bool || value->primitive_kind == PK_float));
             const bool text = field.type_id_ == runtime.type_id("core.types.TextRef", false)
                 && field.type_id_ != invalid_type_id;
-            if (!primitive && !text) {
-                ctx.error(annotation.range_, "[[edit]] requires a primitive scalar/array or scalar TextRef");
+            const bool scalar_string = field.type_id_ == runtime.string_type();
+            const bool scalar_resref = field.type_id_ == runtime.type_id("core.types.ResRef", false)
+                && field.type_id_ != invalid_type_id;
+            if (!primitive && !text && !scalar_string && !scalar_resref) {
+                ctx.error(annotation.range_, "[[edit]] requires a primitive scalar/array, scalar TextRef, scalar string, or scalar ResRef");
             }
             if (annotation.args.empty()) { continue; }
             if (annotation.args.size() != 2) {

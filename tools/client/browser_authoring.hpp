@@ -24,6 +24,8 @@ struct BrowserIntegerAssignment {
     server::PropsetGrantedField target;
     int32_t expected = 0, desired = 0;
     uint32_t element = 0;
+    bool is_real = false;
+    float expected_real = 0.0f, desired_real = 0.0f;
 };
 struct BrowserIntegerChoiceLease {
     uint32_t source = 0;
@@ -51,11 +53,18 @@ struct BrowserIntegerEdit {
     std::optional<BrowserRecordCandidate> candidate;
 };
 
+struct BrowserArrayElementEdit {
+    server::PropsetGrantedField target;
+    uint32_t element = 0;
+    int32_t expected = 0, desired = 0;
+};
+
 struct BrowserArrayEdit {
     server::PropsetArrayAssignmentBatch values;
     uint64_t publication = 0, request = 0;
     // Nonzero for received list gestures; zero retains the creature-array owner.
     uint64_t list_generation = 0;
+    std::optional<BrowserArrayElementEdit> element_edit;
 };
 
 // Owned complete record collections from the displayed publication. Revision

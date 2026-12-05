@@ -44,8 +44,8 @@
         </div>
       </div>
     </div>
-    <div id="object_details_combobox_popup"
-         class="combobox_options combobox_popup object_details_combobox_popup"></div>
   </div>
+  <div id="object_details_combobox_popup"
+       class="combobox_options combobox_popup object_details_combobox_popup"></div>
 </body>
 </template>

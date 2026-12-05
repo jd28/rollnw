@@ -1,8 +1,10 @@
+#include "../propset_snapshot.hpp"
 #include "../stdlib.hpp"
 #include "core_text_values.hpp"
 
 #include "../../kernel/Kernel.hpp"
 #include "../../kernel/Strings.hpp"
+#include "../../objects/ObjectAreaModuleEdits.hpp"
 #include "../../objects/ObjectBase.hpp"
 #include "../../objects/ObjectManager.hpp"
 #include "../../rules/effects.hpp"
@@ -70,16 +72,38 @@ Value describe_edit_fields(IArray* schemas, IArray* fields)
         const auto schema_name = runtime.get_string_view(schema.data.hptr);
         const auto field_name = runtime.get_string_view(name.data.hptr);
         if (schema_name.size() > 256 || field_name.size() > 256) { return {}; }
-        const auto* source = runtime.get_struct_def(runtime.type_id(schema_name, false));
-        const FieldDef* member = nullptr;
-        if (source && source->is_propset) {
-            const auto index = source->field_index(field_name);
-            if (index < source->field_count) { member = &source->fields[index]; }
+        bool editable = false;
+        bool whole_array = false;
+        int32_t minimum = 0;
+        int32_t maximum = 0;
+        if (schema_name == area_fields_schema_name) {
+            ObjectAreaField field{};
+            if (find_object_area_field(field_name, field)) {
+                const auto* spec = object_native_field_spec(ObjectNativeFieldKind::area, static_cast<uint32_t>(field));
+                editable = true;
+                minimum = spec->min_value;
+                maximum = spec->max_value;
+            }
+        } else if (schema_name == module_fields_schema_name) {
+            ObjectModuleField field{};
+            if (find_object_module_field(field_name, field)) {
+                const auto* spec = object_native_field_spec(ObjectNativeFieldKind::module, static_cast<uint32_t>(field));
+                editable = true;
+                minimum = spec->min_value;
+                maximum = spec->max_value;
+            }
+        } else {
+            const auto* source = runtime.get_struct_def(runtime.type_id(schema_name, false));
+            const FieldDef* member = nullptr;
+            if (source && source->is_propset) {
+                const auto index = source->field_index(field_name);
+                if (index < source->field_count) { member = &source->fields[index]; }
+            }
+            editable = member && member->is_editable;
+            whole_array = member && member->is_object_component_array;
+            minimum = editable ? member->edit_min : 0;
+            maximum = editable ? member->edit_max : 0;
         }
-        const bool editable = member && member->is_editable;
-        const bool whole_array = member && member->is_object_component_array;
-        const int32_t minimum = editable ? member->edit_min : 0;
-        const int32_t maximum = editable ? member->edit_max : 0;
         auto* destination = output->buffer.data() + i * output->elem_size;
         std::memcpy(destination + definition->fields[0].offset, &editable, sizeof(editable));
         std::memcpy(destination + definition->fields[1].offset, &minimum, sizeof(minimum));

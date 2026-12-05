@@ -99,6 +99,16 @@ void present(smalls::Runtime& runtime, const smalls::PropsetFieldBindings& bindi
             "Assignment item property owner must be an Item");
         return;
     }
+    if (description.native_storage == smalls::PropsetNativeStorage::area_fields) {
+        require_with_context(selection.owner.type == ObjectType::area,
+            "Assignment Area field owner must be an Area");
+        return;
+    }
+    if (description.native_storage == smalls::PropsetNativeStorage::module_fields) {
+        require_with_context(selection.owner.type == ObjectType::module,
+            "Assignment Module field owner must be a Module");
+        return;
+    }
     const auto value = runtime.find_propset_ref(description.schema, selection.owner);
     require_with_context(value.type_id == description.schema && value.storage == smalls::ValueStorage::propset
             && value.data.propset_ptr,

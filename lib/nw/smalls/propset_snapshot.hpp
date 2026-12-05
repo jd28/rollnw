@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../objects/ObjectAreaModuleEdits.hpp"
 #include "../objects/ObjectItemPropertyEdits.hpp"
 #include "../objects/ObjectItemVisualEdits.hpp"
 #include "ScriptHeap.hpp"
@@ -33,12 +34,16 @@ enum class PropsetNativeStorage : uint8_t {
     propset = 0,
     item_visuals = 1,
     item_properties = 2,
+    area_fields = 3,
+    module_fields = 4,
 };
 
 inline constexpr std::string_view item_visuals_schema_name = "core.item.ItemVisuals";
 inline constexpr std::string_view item_properties_schema_name = "core.item.ItemProperties";
 inline constexpr std::string_view item_properties_field_name = "entries";
 inline constexpr std::string_view item_properties_record_schema_name = "core.item.ItemProperty";
+inline constexpr std::string_view area_fields_schema_name = "core.area.AreaFields";
+inline constexpr std::string_view module_fields_schema_name = "core.module.ModuleFields";
 
 struct PropsetFieldRequest {
     TypeID schema = invalid_type_id;
@@ -147,6 +152,8 @@ private:
     std::vector<uint32_t> elements_;
     PreparedObjectItemVisualFields item_visuals_;
     bool has_item_visuals_ = false;
+    PreparedObjectAreaModuleFields area_module_;
+    bool has_area_module_ = false;
 };
 
 // Whole flat-array replacements under the same exclusive interval as

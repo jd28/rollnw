@@ -126,7 +126,7 @@ TEST_F(AuthoredTextRecords, DeclaredFieldsCaptureTheSameAuthoredValuesAsReadReco
     auto& runtime = kernel::runtime();
     std::vector<smalls::TextAssignmentDefinition> declarations;
     ASSERT_TRUE(runtime.profile_text_assignments(declarations, error)) << error;
-    ASSERT_EQ(declarations.size(), 15u);
+    ASSERT_EQ(declarations.size(), 108u);
     TextBindings bindings;
     ASSERT_TRUE(declare_text_assignments(runtime, 7, 9, declarations, bindings, error)) << error;
     auto field = [&](std::string_view name) -> uint32_t {
@@ -207,11 +207,13 @@ TEST_F(AuthoredTextRecords, EveryDetailsOwnerPreservesExistingRowsAndExposesOnly
         {text_key("nwn1.propsets.CreatureDescriptor", "name_first"), text_key("nwn1.propsets.CreatureDescriptor", "name_last"), text_key("nwn1.propsets.CreatureDescriptor", "description")},
         {object_name, text_key("nwn1.propsets.DoorState", "description")},
         {object_name},
-        {object_name, text_key("nwn1.propsets.ItemDescriptor", "description")},
+        {object_name, text_key("nwn1.propsets.ItemDescriptor", "description"), text_key("nwn1.propsets.ItemDescriptor", "description_id")},
         {text_key(ObjectTextStorage::module_name), text_key(ObjectTextStorage::module_description)},
         {object_name, text_key("nwn1.propsets.PlaceableState", "description")},
         {object_name}, {object_name}, {object_name},
         {object_name, text_key("nwn1.propsets.WaypointState", "map_note"), text_key("nwn1.propsets.WaypointState", "description")}}};
+    std::vector<smalls::TextAssignmentDefinition> declared_texts;
+    ASSERT_TRUE(kernel::runtime().profile_text_assignments(declared_texts, error)) << error;
     for (size_t i = 0; i < owners.size(); ++i) {
         scope(selected, owners[i]);
         selected.records = {{owners[i], view("authored_object_details_v2"), 2, {1}}};
@@ -276,10 +278,13 @@ TEST_F(AuthoredTextRecords, EveryDetailsOwnerPreservesExistingRowsAndExposesOnly
                 if (!field.empty()) {
                     ++lock_fields;
                     EXPECT_EQ(page.strings[4 * rows.total + j], owners[i].type == ObjectType::door ? "nwn1.propsets.DoorState" : "nwn1.propsets.PlaceableState");
-                    EXPECT_TRUE(field == "lockable" || field == "locked" || field == "key_required" || field == "lock_dc"
-                        || field == "unlock_dc" || field == "is_trapped" || field == "trap_detect_dc" || field == "trap_disarm_dc");
+                    EXPECT_TRUE(field == "lockable" || field == "locked" || field == "key_required" || field == "remove_key"
+                        || field == "lock_dc" || field == "unlock_dc" || field == "is_trapped" || field == "trap_type"
+                        || field == "trap_detectable" || field == "trap_detect_dc" || field == "trap_disarmable"
+                        || field == "trap_disarm_dc" || field == "trap_one_shot");
                     EXPECT_EQ(page.integers[2 * rows.total + j], 0);
-                    EXPECT_EQ(page.integers[3 * rows.total + j], field.ends_with("_dc") ? 250 : 1);
+                    EXPECT_EQ(page.integers[3 * rows.total + j], field.ends_with("_dc") ? 250 : field == "trap_type" ? 255
+                                                                                                                     : 1);
                 }
             }
             if (owners[i].type == ObjectType::creature && baseline[i].rows[j].group == "Abilities") {
@@ -333,13 +338,22 @@ TEST_F(AuthoredTextRecords, EveryDetailsOwnerPreservesExistingRowsAndExposesOnly
                     assignment = source.schema + "." + source.field;
                 }
             }
-            if (!key && baseline[i].rows[j].label == "Tag") { assignment = "object_tag"; }
-            if (!key && baseline[i].rows[j].label == "Comments") { assignment = "object_comment"; }
-            EXPECT_EQ(page.strings[3 * rows.total + j], assignment);
+            const auto& actual_assignment = page.strings[3 * rows.total + j];
+            if (!key && baseline[i].rows[j].label == "Tag") {
+                EXPECT_EQ(actual_assignment, "object_tag");
+            } else if (!key && baseline[i].rows[j].label == "Comments") {
+                EXPECT_EQ(actual_assignment, owners[i].type == ObjectType::module ? "" : "object_comment");
+            } else if (!key && !actual_assignment.empty()) {
+                const auto found = std::ranges::find(declared_texts, actual_assignment, &smalls::TextAssignmentDefinition::name);
+                ASSERT_NE(found, declared_texts.end()) << "Undeclared plain text assignment: " << actual_assignment;
+                EXPECT_TRUE(is_plain_text_storage(found->storage));
+            } else {
+                EXPECT_EQ(actual_assignment, assignment);
+            }
             if (key) { keys.push_back(key); }
         }
         EXPECT_EQ(new_controls, new_fields.size());
-        EXPECT_EQ(lock_fields, owners[i].type == ObjectType::door || owners[i].type == ObjectType::placeable ? 8u : 0u);
+        EXPECT_EQ(lock_fields, owners[i].type == ObjectType::door || owners[i].type == ObjectType::placeable ? 13u : 0u);
         EXPECT_EQ(keys, expected[i]);
         auto values = selected;
         values.records.clear();

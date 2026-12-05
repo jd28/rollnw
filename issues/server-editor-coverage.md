@@ -470,3 +470,67 @@ input behavior and missing protocol quotas are distinguished; single-owner
 lifetimes remain; measured and unmeasured results are separate. The next action
 is the agreed two-client graphical checkpoint, followed by the saved-project
 vertical slice, not a broad rewrite of handlers.
+
+<a id="details-editable-field-coverage-2026-12"></a>
+
+## Complete Details editable-field coverage across all 11 object types (2026-12)
+
+All remaining authored Details/workbench fields across all 11 object types
+(`Creature`, `Item`, `Door`, `Placeable`, `Sound`, `Store`, `Trigger`,
+`Waypoint`, `Encounter`, `Area`, `Module`) are now wired end-to-end through the
+existing server-authoritative assignment, capture, CAS, personal undo/redo,
+validation, and exact native JSON checkpoint pathways (`propset_assignments`,
+`text_assignments`, `authored_object_choices_v1`, `authored_object_details_v3`,
+and single-v1 `RNOP`/`RNWI`/`RNPS`). No local-only bypasses, ad-hoc per-field
+wire ops, or new protocol versions were added.
+
+### Infrastructure added within existing generic protocols
+
+- **Plain string & ResRef storage (`ObjectTextStorage`)**: added
+  `propset_string`, `propset_resref`, `area_script`, `module_string`,
+  `module_resref`, and `module_script`; enabled zero-arg `[[edit]]` on scalar
+  `string` and `ResRef` propset fields (reflecting into `profile_text_assignments`
+  with canonical lowercase `<= 16`-byte ResRef validation and GC-safe propset
+  string writes). `object_comment` is explicitly rejected on `Module` (IFO JSON
+  has no comment field); `object_tag` on `Module` patches root `"tag"`.
+- **Native Area & Module fields (`PropsetNativeStorage::{area_fields, module_fields}`)**:
+  table-driven `core.area.AreaFields` (28 fields: 3 independent Area flags, 18
+  weather/lighting/fog fields including `fog_clip_distance` float and 6 RGB color
+  ints, 7 rules fields) and `core.module.ModuleFields` (12 fields including
+  `entry_position[3]` and `entry_orientation[2]` fixed float arrays).
+- **Float, choice, and dynamic-array Details rows**: added
+  `ObjectDetailsEditorKind::floating = 11` (`scalar_real` 16th column of
+  `authored_object_details_v3`), 11 profile choice properties (`1..11`) in
+  `authored_object_choices_v1` with strictly ordered options and fallback current
+  entry, and single-element dynamic-array integer commits (e.g. `CreatureStats.skills`)
+  through `BrowserArrayEdit`.
+- **Profile counts (`nwn1.profile`)**: `profile_propset_assignments` = `326`
+  (was `286`), `profile_text_assignments` = `108` (was `15`), compiled editable
+  propset fields = `356` (was `289`), `manifest.schemas` = `20` (was `18`).
+
+### Editable-field inventory by object type
+
+| Object type | Newly wired editable fields | Explicitly kept read-only (and why) |
+| --- | --- | --- |
+| **Creature** | `Subrace`, `Deity`, `Portrait`, `Conversation`, 13 script ResRefs (`on_blocked`..`on_user_defined`), `Gender`/`Race`/`Movement Rate` choices, `Faction`, `Default Package`, `Corpse Decay Time`, `Immortal`, `Bodybag`, `Perception Range`, `Soundset`, `Good / Evil`, `Lawful / Chaotic`, `Natural AC`, `Challenge Rating` (float >= 0), `CR Adjust`, `Base Hit Points`, `Current Hit Points`, `Experience`, and per-skill ranks (`CreatureStats.skills` dynamic array, `[0, 255]`) | Derived totals/combat summaries; `ResRef` identity (file op); `Palette ID` (palette classification); `Classes` / `Feats` / `Spells` / `Appearance` / `Inventory` (edited via dedicated workbench tabs) |
+| **Item** | `Unidentified Description` (`ItemState.description` LocString), `Palette ID` stays read-only while `Base Item` / `Model` / `Colors` / `Properties` use dedicated tabs | `Base Item` (dedicated appearance/item flow), computed cost/weight totals, `ResRef` identity |
+| **Door** | `Faction`, `Current HP`, `Max HP`, `Hardness`, `Bash DC`, `Loadscreen`, `Portrait ID`, `Interruptable`, `Locked`, `Lockable`, `Auto Remove Key`, `Key Required`, `Key Tag`, `Conversation`, `Linked To`, `Linked To Flags` (choice), `Trap Type`, 13 script ResRefs (`on_click`..`on_user_defined`) | `ResRef` identity; `Appearance` / `Generic Type` (dedicated Door appearance control) |
+| **Placeable** | `Faction`, `Current HP`, `Max HP`, `Hardness`, `Bodybag`, `Animation State`, `Portrait ID`, `Static`, `Interruptable`, `Locked`, `Lockable`, `Auto Remove Key`, `Key Required`, `Key Tag`, `Conversation`, `Trap Type`, 13 script ResRefs (`on_click`..`on_user_defined`) | `ResRef` identity; `Appearance` (dedicated Placeable appearance control); `Inventory` (dedicated tab) |
+| **Sound** | `Volume Variation`, `Priority`, `Hours` (bitmask `[0, 16777215]`), `Times` (choice), `Pitch Variation` (float >= 0), `Minimum Distance` / `Maximum Distance` (floats with `0 <= distance_min <= distance_max`), `Elevation` (float), `Random Range X/Y` (floats >= 0) | `ResRef` identity; `Sounds` resource list (dedicated Audio list editor) |
+| **Store** | `Gold`, `Markup`, `Markdown`, `Maximum Price`, `Identify Price`, `Black Market Markdown`, 2 script ResRefs (`on_open`, `on_closed`) | `ResRef` identity; `Store Inventory` / `Will Buy` / `Will Not Buy` (dedicated Store tabs) |
+| **Trigger** | `Faction`, `Trigger Type` (choice), `Loadscreen`, `Portrait`, `Cursor`, `Key Tag`, `Linked To`, `Linked To Flags` (choice), `Highlight Height` (float >= 0), `Trap Flag`, `Detectable`, `Disarmable`, `One Shot`, `Trap Type`, 7 script ResRefs (`on_click`..`on_user_defined`) | `ResRef` identity; polygon geometry (viewport region editor) |
+| **Waypoint** | `Appearance` (`[0, 255]`), `Linked To` | `ResRef` identity |
+| **Encounter** | `Difficulty`, `Difficulty Index`, `Faction`, `Spawn Option` (choice), 5 script ResRefs (`on_entered`..`on_user_defined`) | `ResRef` identity; `Creatures` spawn list & spawn points (dedicated list/viewport editors) |
+| **Area** | 3 flags (`Interior`, `Underground`, `Natural`), `Lighting Scheme`, `Shadow Opacity`, `Sun Fog Amount`, `Moon Fog Amount`, `Fog Clip Distance` (float >= 0), 6 RGB lighting/fog color ints, `Rain/Snow/Lightning Chance`, `Wind Power` (choice), `Day/Night Cycle`, `Always Night`, `Sun Shadows`, `Moon Shadows`, `No Rest`, `PvP` (choice), `Skybox`, `Loadscreen`, `Listen Check Mod`, `Spot Check Mod`, 4 script ResRefs (`on_enter`, `on_exit`, `on_heartbeat`, `on_user_defined`) | `ResRef`, `Tileset`, `Width`/`Height` (immutable area geometry); `Tile` lighting/tiles (terrain editor) |
+| **Module** | `Tag` (root `"tag"`), `Creator ID`, `Min Game Version`, `Expansion Pack`, `XP Scale`, `Custom TLK`, `Entry Area`, `Entry Position X/Y/Z` (floats), `Entry Direction X/Y` (floats), `Start Movie`, `Dawn Hour`, `Dusk Hour`, `Minutes Per Hour` (`>= 1` on write), `Start Year`, `Start Month` (`>= 1` on write), `Start Day` (`>= 1` on write), `Start Hour`, 18 script ResRefs (`on_acquire_item`..`on_user_defined`) | `Comments` (read-only: IFO JSON has no comment field); `Areas` / `HAKs` (separate project/module membership lists); `UUID` / `Version` / `Save Game` |
+
+### Verification evidence (2026-12, CPU/headless)
+
+- Full build: standalone `cmake --build --preset default` — **PASS**, zero compiler warnings in modified/added files.
+- Formatting & static checks: `git clang-format --diff` clean; `./scripts/ci/preflight.sh --static-only` **PASS**; `python3 issues/server-editor-audit.py --check-ledger` **130/130 PASS**.
+- Test suites (all 4 run sequentially with `NWN_ROOT`):
+  - `rollnw_workspace_targets_test`: **1,049 passed**, 2 skipped, 0 failed (includes `tests/server_editable_fields.cpp` covering Area/Module native fields, plain strings/ResRefs, GC root pinning across full minor/major GC and discard, all 11 choice properties including UTS Sound `Times` `0=Specific Hours..3=Always`, all 6 Area RGB color Details rows, checkpoint JSON roundtrip, and out-of-range/non-canonical rejection)
+  - `rollnw_browser_test`: **478 passed**, 1 skipped, 0 failed (includes `DetailsV3ParsesFloatDynamicArrayAndReadOnlyModuleComment`)
+  - `rollnw_workspace_transport_test`: **325 passed**, 1 skipped, 0 failed (includes `ConnectedEditableFieldsCommitUndoRedoRejectAndCheckpointAcrossObjects` verifying connected Details delivery of all 6 Area RGB color rows, commit/undo/redo/reject/checkpoint across Module, Area, standalone Creature blueprint, placed Door, and placed Sound)
+  - `rollnw_test`: **3,649 passed**, 10 skipped, 0 failed (full suite); **1,906 passed**, 3 skipped, 0 failed (`ObjectsText.*:Client*:Server*:Smalls*` after review fixes)
+- Explicitly unverified: interactive GPU/Wayland graphical shell and Windows runtime checks remain separate.

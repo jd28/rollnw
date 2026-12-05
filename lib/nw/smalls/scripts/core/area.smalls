@@ -1,3 +1,5 @@
+from core.types import { ResRef };
+
 [[native]] fn get_width(obj: Area): int;
 [[native]] fn get_height(obj: Area): int;
 [[native]] fn get_tile_count(obj: Area): int;
@@ -5,6 +7,34 @@
 [[native]] fn get_is_night(obj: Area): int;
 [[native]] fn get_sun_shadows(obj: Area): int;
 [[native]] fn get_moon_shadows(obj: Area): int;
+[[native]] fn get_chance_rain(obj: Area): int;
+[[native]] fn get_chance_snow(obj: Area): int;
+[[native]] fn get_chance_lightning(obj: Area): int;
+[[native]] fn get_wind_power(obj: Area): int;
+[[native]] fn get_fog_sun_amount(obj: Area): int;
+[[native]] fn get_fog_moon_amount(obj: Area): int;
+[[native]] fn get_fog_clip_distance(obj: Area): float;
+[[native]] fn get_lighting_scheme(obj: Area): int;
+[[native]] fn get_color_sun_ambient(obj: Area): int;
+[[native]] fn get_color_sun_diffuse(obj: Area): int;
+[[native]] fn get_color_sun_fog(obj: Area): int;
+[[native]] fn get_color_moon_ambient(obj: Area): int;
+[[native]] fn get_color_moon_diffuse(obj: Area): int;
+[[native]] fn get_color_moon_fog(obj: Area): int;
+[[native]] fn get_no_rest(obj: Area): int;
+[[native]] fn get_pvp(obj: Area): int;
+[[native]] fn get_shadow_opacity(obj: Area): int;
+[[native]] fn get_skybox(obj: Area): int;
+[[native]] fn get_loadscreen(obj: Area): int;
+[[native]] fn get_listen_check_mod(obj: Area): int;
+[[native]] fn get_spot_check_mod(obj: Area): int;
+[[native]] fn get_flag_interior(obj: Area): int;
+[[native]] fn get_flag_underground(obj: Area): int;
+[[native]] fn get_flag_natural(obj: Area): int;
+[[native]] fn get_on_enter(obj: Area): ResRef;
+[[native]] fn get_on_exit(obj: Area): ResRef;
+[[native]] fn get_on_heartbeat(obj: Area): ResRef;
+[[native]] fn get_on_user_defined(obj: Area): ResRef;
 
 // Read-only spatial neighbor queries over the area's sorted-X spatial index.
 // Never creates spatial rows or mutates index state. Returns an empty array on

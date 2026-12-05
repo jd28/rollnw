@@ -327,8 +327,7 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
         }
         content_markup += "</span></div><div id=\"property_tree_rows\" class=\"property_tree_rows\"></div>";
     }
-    if (object_type == nw::ObjectType::sound
-        && state.object_workbench_surface != ObjectWorkbenchSurface::locstring) {
+    if (state.object_workbench_surface != ObjectWorkbenchSurface::locstring) {
         content_markup += "<div id=\"object_details_combobox_popup\" "
                           "class=\"combobox_options combobox_popup "
                           "object_details_combobox_popup\"></div>";
@@ -1392,11 +1391,12 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     const bool remote_input = state.locstring_authoring.editable
         && (find_ancestor_with_class(focused, "object_locstring_text_input") || find_ancestor_with_class(focused, "object_locstring_strref_input"))
         && current_text_control(focused, state);
+    const bool remote_float = current_float_control(focused, state);
     const bool remote_choice = current_choice_control(find_ancestor_with_class(focused, "object_details_sound_position_field"), state);
     if (state.object_details.external
         && (!workspace.read_only || !active_object_details_matches_tab(state, workspace)
             || command.workspace != &workspace || command.active_tab_id != workspace.active_tab_id()
-            || (!remote_input && !remote_integer && !remote_plain && !remote_comment && !remote_variable && !remote_choice && !current_text_control(find_ancestor_with_class(focused, "object_locstring_source_field"), state)))) {
+            || (!remote_input && !remote_integer && !remote_plain && !remote_float && !remote_comment && !remote_variable && !remote_choice && !current_text_control(find_ancestor_with_class(focused, "object_locstring_source_field"), state)))) {
         return ObjectWorkbenchFieldKeyEffect::none;
     }
     const auto blur_focus = [&] { if (auto* focus = context->GetFocusElement()) { focus->Blur(); } };
@@ -1410,6 +1410,18 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     if (remote_plain && !key.repeat && (key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER)
         && (key.mod & SDL_KMOD_CTRL) && !(key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) {
         (void)queue_received_string_edit(focused, state, workspace, backend);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
+    if (remote_float && !key.repeat && key.key == SDLK_ESCAPE) {
+        state.suppress_blur_commit = true;
+        blur_focus();
+        state.suppress_blur_commit = false;
+        sync_object_details_window(doc, state, workspace, true);
+        return ObjectWorkbenchFieldKeyEffect::handled;
+    }
+    if (remote_float && !key.repeat && (key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER)
+        && (key.mod & SDL_KMOD_CTRL) && !(key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        (void)queue_received_float_edit(focused, state, workspace, backend);
         return ObjectWorkbenchFieldKeyEffect::handled;
     }
     if (remote_comment && !key.repeat && key.key == SDLK_ESCAPE) {
@@ -1468,7 +1480,7 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     if (!key.repeat && key.key == SDLK_S
         && (key.mod & SDL_KMOD_CTRL)
         && !(key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))
-        && (focused_panel_text || focused_panel_strref || remote_plain || remote_comment)) {
+        && (focused_panel_text || focused_panel_strref || remote_plain || remote_float || remote_comment)) {
         blur_focus();
         return ObjectWorkbenchFieldKeyEffect::none;
     }

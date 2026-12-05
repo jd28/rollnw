@@ -51,6 +51,18 @@ struct SerializerFields {
                 "Durable item property operation requires an Item owner");
             return;
         }
+        if (native_storage == smalls::PropsetNativeStorage::area_fields) {
+            ERRARE("[server/operations] serializer owner={} schema='{}'", owner.to_ull(), smalls::area_fields_schema_name);
+            require_with_context(owner.type == ObjectType::area,
+                "Durable Area field operation requires an Area owner");
+            return;
+        }
+        if (native_storage == smalls::PropsetNativeStorage::module_fields) {
+            ERRARE("[server/operations] serializer owner={} schema='{}'", owner.to_ull(), smalls::module_fields_schema_name);
+            require_with_context(owner.type == ObjectType::module,
+                "Durable Module field operation requires a Module owner");
+            return;
+        }
         ERRARE("[server/operations] serializer owner={} schema='{}'", owner.to_ull(), runtime.type_name(type));
         require_with_context(owner.type > ObjectType::invalid && owner.type <= ObjectType::player
                 && owner.type != ObjectType::area && owner.type != ObjectType::module,
@@ -94,7 +106,11 @@ std::vector<PrimitiveBinding> bind_primitives(smalls::Runtime& runtime, const Pr
         require_with_context(bindings.assignment_allowed(schema_id, field_id), "Workspace primitive is no longer assignable");
         smalls::PropsetFieldRequest native_request;
         if (smalls::resolve_native_propset_field(row.schema, row.field.name, native_request)) {
-            require_with_context(row.object_type == ObjectType::item, "Workspace native item visual schema requires Item type");
+            const auto expected_type = native_request.native_storage == smalls::PropsetNativeStorage::area_fields
+                ? ObjectType::area
+                : native_request.native_storage == smalls::PropsetNativeStorage::module_fields ? ObjectType::module
+                                                                                               : ObjectType::item;
+            require_with_context(row.object_type == expected_type, "Workspace native primitive schema owner type mismatch");
             result.push_back({schema_id, field_id, smalls::invalid_type_id, native_request.native_storage});
             requests.push_back(native_request);
             continue;
@@ -388,9 +404,25 @@ bool capture_workspace_operations(smalls::Runtime& runtime, const PropsetBinding
         std::vector<ObjectStringTarget> plain_native(plain_targets.size());
         const bool plain_resolved = resolve_string_targets(runtime, texts, plain_targets, plain_native, error);
         require_with_context(plain_resolved, error);
-        for (auto& row : packed.strings) {
+        for (size_t i = 0; i < packed.strings.size(); ++i) {
+            auto& row = packed.strings[i];
             const auto& field = texts.fields()[row.target.field - 1];
             WorkspaceTextDescriptor descriptor{{field.name, field.storage, {}, {}}, field.object_type};
+            if (field.storage == ObjectTextStorage::propset_string || field.storage == ObjectTextStorage::propset_resref) {
+                serializers.check(runtime, row.target.owner, plain_native[i].propset_type);
+                const auto* definition = runtime.get_struct_def(plain_native[i].propset_type);
+                require_with_context(definition && plain_native[i].field_index < definition->field_count,
+                    "Workspace plain-string propset destination is missing");
+                descriptor.declaration.schema = runtime.type_name(plain_native[i].propset_type);
+                descriptor.declaration.field = definition->fields[plain_native[i].field_index].name.view();
+            } else if (is_native_named_text_storage(field.storage)) {
+                const auto member = native_string_field_name(field.storage, plain_native[i].field_index);
+                require_with_context(!member.empty(), "Workspace native string destination is missing");
+                descriptor.declaration.field = std::string{member};
+            } else if (field.storage == ObjectTextStorage::object_comment) {
+                require_with_context(row.target.owner.type != ObjectType::module,
+                    "Module IFO does not serialize object comments");
+            }
             const auto found = std::ranges::find(staged.text_fields, descriptor);
             const auto index = static_cast<uint32_t>(found - staged.text_fields.begin());
             if (found == staged.text_fields.end()) { staged.text_fields.push_back(std::move(descriptor)); }
@@ -652,7 +684,7 @@ bool prepare_workspace_operations(smalls::Runtime& runtime, kernel::Strings& str
             auto found = std::ranges::lower_bound(fields, name, {}, &TextFieldDescription::name);
             std::string canonical;
             if ((found == fields.end() || found->name != name)
-                && row.declaration.storage == ObjectTextStorage::propset_text_ref) {
+                && is_propset_text_storage(row.declaration.storage)) {
                 // Durable descriptors retain the native destination. Only recovery
                 // may rebind a retired alias to its currently declared canonical name.
                 canonical = row.declaration.schema + "." + row.declaration.field;
@@ -696,7 +728,33 @@ bool prepare_workspace_operations(smalls::Runtime& runtime, kernel::Strings& str
             text_grants.push_back(target);
             staged.strrefs.push_back({{target.owner, target.field}, text_version(text_versions, target), row.expected, row.desired});
         }
+        std::vector<TextFieldTarget> plain_replay_targets;
+        plain_replay_targets.reserve(input.strings.size());
         for (const auto& row : input.strings) {
+            plain_replay_targets.push_back({owners[row.owner], text_ids[row.field]});
+        }
+        std::vector<ObjectStringTarget> plain_replay_native(plain_replay_targets.size());
+        const bool plain_replay_ok = resolve_string_targets(runtime, texts, plain_replay_targets, plain_replay_native, error);
+        require_with_context(plain_replay_ok, error);
+        for (size_t i = 0; i < input.strings.size(); ++i) {
+            const auto& row = input.strings[i];
+            const auto& recorded = input.text_fields[row.field];
+            const auto& field = texts.fields()[text_ids[row.field] - 1];
+            WorkspaceTextDescriptor actual{{recorded.declaration.name, field.storage, {}, {}}, field.object_type};
+            if (field.storage == ObjectTextStorage::propset_string || field.storage == ObjectTextStorage::propset_resref) {
+                serializers.check(runtime, owners[row.owner], plain_replay_native[i].propset_type);
+                const auto* definition = runtime.get_struct_def(plain_replay_native[i].propset_type);
+                require_with_context(definition && plain_replay_native[i].field_index < definition->field_count,
+                    "Workspace plain-string propset destination is missing");
+                actual.declaration.schema = runtime.type_name(plain_replay_native[i].propset_type);
+                actual.declaration.field = definition->fields[plain_replay_native[i].field_index].name.view();
+            } else if (is_native_named_text_storage(field.storage)) {
+                actual.declaration.field = std::string{native_string_field_name(field.storage, plain_replay_native[i].field_index)};
+            } else if (field.storage == ObjectTextStorage::object_comment) {
+                require_with_context(owners[row.owner].type != ObjectType::module,
+                    "Module IFO does not serialize object comments");
+            }
+            require_with_context(actual == recorded, "Workspace plain-string declaration now selects a different destination");
             const TextFieldSelection target{owners[row.owner], text_ids[row.field], plain_text_selector};
             text_grants.push_back(target);
             staged.strings.push_back({{target.owner, target.field}, text_version(text_versions, target), row.expected, row.desired});

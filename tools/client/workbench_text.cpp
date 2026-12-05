@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace nw::toolset {
 namespace {
@@ -46,7 +47,7 @@ void validate(std::span<const WorkbenchTextBinding> input)
             std::string_view{binding.source}, binding.columns.size(), binding.parameters.size());
         require_with_context(role < roles.size() && !seen[role], "Invalid or repeated text role");
         seen[role] = true;
-        require_with_context((binding.columns.size() == 4 || (role == 0 && (binding.columns.size() == 5 || binding.columns.size() == 8 || binding.columns.size() == 10 || binding.columns.size() == 11 || binding.columns.size() == 12 || binding.columns.size() == 15))) && binding.parameters.size() == role + 1,
+        require_with_context((binding.columns.size() == 4 || (role == 0 && (binding.columns.size() == 5 || binding.columns.size() == 8 || binding.columns.size() == 10 || binding.columns.size() == 11 || binding.columns.size() == 12 || binding.columns.size() == 15 || binding.columns.size() == 16))) && binding.parameters.size() == role + 1,
             "Text role requires four columns, optional Details assignment, and its declared parameters");
         identifier(binding.source);
         names(binding.columns);
@@ -56,6 +57,7 @@ void validate(std::span<const WorkbenchTextBinding> input)
 struct Source {
     uint32_t view = 0;
     uint32_t assignment = UINT32_MAX;
+    uint32_t scalar_real = UINT32_MAX;
     std::array<uint32_t, 3> choice{UINT32_MAX, UINT32_MAX, UINT32_MAX};
     std::array<uint32_t, 7> scalar{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
     std::array<uint32_t, 4> columns{};
@@ -107,10 +109,13 @@ std::array<Source, 2> sources(std::span<const WorkbenchTextBinding> bindings, co
                 output.scalar[i] = column(found->records.columns, binding.columns[5 + i], i >= 2 ? DataValueType::integer : DataValueType::string);
             }
         }
-        if (binding.columns.size() == 15) {
+        if (binding.columns.size() >= 15) {
             for (size_t i = 0; i < output.choice.size(); ++i) {
                 output.choice[i] = column(found->records.columns, binding.columns[12 + i], i == 0 ? DataValueType::string : DataValueType::integer);
             }
+        }
+        if (binding.columns.size() == 16) {
+            output.scalar_real = column(found->records.columns, binding.columns[15], DataValueType::floating);
         }
     }
     return result;
@@ -175,7 +180,7 @@ bool load_workbench_text_bindings(smalls::Runtime& runtime, std::string_view mod
                 const auto value = field(name);
                 require_with_context(value.storage == smalls::ValueStorage::heap && value.data.hptr.value, "Text binding names must be arrays");
                 const auto* list = runtime.get_array_typed(value.data.hptr);
-                const size_t limit = std::string_view{name} == "parameters" ? 2 : binding.role == WorkbenchTextRole::details ? 15
+                const size_t limit = std::string_view{name} == "parameters" ? 2 : binding.role == WorkbenchTextRole::details ? 16
                                                                                                                              : 4;
                 require_with_context(list && list->size() <= limit && list->element_type() == runtime.string_type(), "Invalid Text binding name array");
                 auto& names = std::string_view{name} == "columns" ? binding.columns : binding.parameters;
@@ -267,11 +272,22 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
             std::string_view value;
             std::string_view assignment;
         };
+        struct ScalarMeta {
+            uint32_t schema = 0;
+            uint32_t field = 0;
+            int32_t value = 0;
+            int32_t minimum = 0;
+            int32_t maximum = 0;
+            int32_t element = -1;
+            int32_t editor = 0;
+            float real = 0.0f;
+            bool dynamic_array = false;
+        };
         std::vector<ObjectInspection> inspections;
         std::vector<CommentRow> comments;
         std::vector<std::vector<int32_t>> keys;
         std::vector<std::vector<std::string_view>> assignment_names;
-        std::vector<std::vector<std::array<int64_t, 7>>> scalar_fields;
+        std::vector<std::vector<ScalarMeta>> scalar_fields;
         std::vector<std::vector<std::array<int64_t, 3>>> choice_fields;
         inspections.reserve(input.results.size());
         comments.reserve(input.results.size());
@@ -307,7 +323,7 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                     if (!assignment.empty()) {
                         identifier(assignment);
                     }
-                    std::array<int64_t, 7> scalar{};
+                    ScalarMeta scalar{};
                     bool multiline_string = false;
                     if (source.scalar[0] != UINT32_MAX) {
                         const auto& schema_name = page.strings[source.scalar[0] * count + i];
@@ -319,29 +335,53 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                         const auto editor = source.scalar[6] == UINT32_MAX
                             ? static_cast<int64_t>(minimum == 0 && maximum == 1 ? ObjectDetailsEditorKind::boolean : ObjectDetailsEditorKind::integer)
                             : page.integers[source.scalar[6] * count + i];
+                        const float real_val = source.scalar_real == UINT32_MAX ? 0.0f : page.reals[source.scalar_real * count + i];
                         if (!schema_name.empty() || !field_name.empty()) {
                             ERRARE("[client/text-details] scalar {}.{} element {} editor {}", std::string_view{schema_name}, std::string_view{field_name}, element, editor);
+                            const bool is_float_editor = editor == int64_t(ObjectDetailsEditorKind::floating);
                             require_with_context(editor == int64_t(ObjectDetailsEditorKind::integer)
                                     || (editor == int64_t(ObjectDetailsEditorKind::door_state) && minimum == 0 && maximum == 2)
                                     || (editor == int64_t(ObjectDetailsEditorKind::boolean) && minimum == 0 && maximum == 1)
-                                    || (editor == int64_t(ObjectDetailsEditorKind::sound_volume) && minimum == 0 && maximum == 127),
-                                "Integer control has an unsupported editor or incompatible bounds");
-                            require_with_context(!key && assignment.empty() && minimum <= maximum && value >= minimum && value <= maximum, "Invalid scalar integer metadata");
+                                    || (editor == int64_t(ObjectDetailsEditorKind::sound_volume) && minimum == 0 && maximum == 127)
+                                    || (is_float_editor && source.scalar_real != UINT32_MAX && std::isfinite(real_val)),
+                                "Scalar control has an unsupported editor or incompatible bounds");
+                            require_with_context(!key && assignment.empty()
+                                    && (is_float_editor || (minimum <= maximum && value >= minimum && value <= maximum)),
+                                "Invalid scalar control metadata");
                             const auto schema = std::ranges::find(manifest.schemas, schema_name, &PropsetSchema::name);
                             require_with_context(schema != manifest.schemas.end(), "Scalar schema is not in the manifest");
                             const auto field = std::ranges::find(schema->fields, field_name, &PropsetSchemaField::name);
-                            require_with_context(field != schema->fields.end()
+                            const bool valid_primitive = is_float_editor
+                                ? field != schema->fields.end() && field->primitive == smalls::PropsetPrimitive::real
+                                : field != schema->fields.end()
                                     && (field->primitive == smalls::PropsetPrimitive::integer
                                         || (field->primitive == smalls::PropsetPrimitive::boolean
-                                            && editor == int64_t(ObjectDetailsEditorKind::boolean) && minimum == 0 && maximum == 1))
+                                            && editor == int64_t(ObjectDetailsEditorKind::boolean) && minimum == 0 && maximum == 1));
+                            const bool valid_dynamic_array = !is_float_editor
+                                && editor == int64_t(ObjectDetailsEditorKind::integer)
+                                && field != schema->fields.end()
+                                && field->shape == smalls::PropsetFieldShape::dynamic_array
+                                && element >= 0 && static_cast<uint32_t>(element) < field->total_limit;
+                            require_with_context(valid_primitive
                                     && ((field->shape == smalls::PropsetFieldShape::scalar && field->extent == 1 && element == -1)
-                                        || (field->shape == smalls::PropsetFieldShape::fixed_array && element >= 0 && static_cast<uint32_t>(element) < field->extent)),
-                                "Control requires a compatible scalar or valid fixed-array element");
-                            scalar = {uint32_t(schema - manifest.schemas.begin() + 1), uint32_t(field - schema->fields.begin() + 1), value, minimum, maximum, element, editor};
+                                        || (field->shape == smalls::PropsetFieldShape::fixed_array && element >= 0 && static_cast<uint32_t>(element) < field->extent)
+                                        || valid_dynamic_array),
+                                "Control requires a compatible scalar, fixed-array, or dynamic-array element");
+                            scalar = {
+                                uint32_t(schema - manifest.schemas.begin() + 1),
+                                uint32_t(field - schema->fields.begin() + 1),
+                                static_cast<int32_t>(value),
+                                static_cast<int32_t>(minimum),
+                                static_cast<int32_t>(maximum),
+                                static_cast<int32_t>(element),
+                                static_cast<int32_t>(editor),
+                                is_float_editor ? real_val : 0.0f,
+                                valid_dynamic_array,
+                            };
                         } else {
                             multiline_string = source.scalar[6] != UINT32_MAX
                                 && editor == int64_t(ObjectDetailsEditorKind::multiline_string)
-                                && !key && !assignment.empty();
+                                && !key;
                             require_with_context((source.scalar[6] == UINT32_MAX || editor == 0 || multiline_string) && element == -1 && value == 0 && (source.scalar[3] == UINT32_MAX || (minimum == 0 && maximum == 0)), "Unbound scalar field has values");
                         }
                     }
@@ -354,7 +394,7 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                             require_with_context(property == 0 && current == 0, "Unbound choice has values");
                         } else {
                             ERRARE("[client/text-details] choice provider='{}' property={}", std::string_view{name}, property);
-                            require_with_context(!key && assignment.empty() && !scalar[0] && property > 0 && current >= 0,
+                            require_with_context(!key && assignment.empty() && !scalar.schema && property > 0 && current >= 0,
                                 "Choice binding conflicts with another editor or has invalid values");
                             const auto found = std::ranges::find(manifest.views, name, &PropsetInformationView::name);
                             require_with_context(found != manifest.views.end(), "Choice provider is absent from the manifest");
@@ -390,7 +430,7 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
             if (comments[i].present) {
                 staged[i].comment = {
                     .present = true,
-                    .editable = true,
+                    .editable = !comments[i].assignment.empty(),
                     .label = append_slice(staged[i].text, comments[i].label),
                     .value = append_slice(staged[i].text, comments[i].value),
                     .authored_assignment = append_slice(staged[i].text, comments[i].assignment),
@@ -403,14 +443,16 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                 const auto scalar = scalar_fields[i][value];
                 const auto choice = choice_fields[i][value];
                 const auto assignment = assignment_names[i][value++];
-                if (scalar[0]) {
-                    row.authored_schema = static_cast<uint32_t>(scalar[0]);
-                    row.authored_member = static_cast<uint32_t>(scalar[1]);
-                    row.editor = static_cast<ObjectDetailsEditorKind>(scalar[6]);
-                    row.edit_min = static_cast<int32_t>(scalar[3]);
-                    row.edit_max = static_cast<int32_t>(scalar[4]);
-                    row.edit_value = static_cast<int32_t>(scalar[2]);
-                    row.element_index = static_cast<int32_t>(scalar[5]);
+                if (scalar.schema) {
+                    row.authored_schema = scalar.schema;
+                    row.authored_member = scalar.field;
+                    row.editor = static_cast<ObjectDetailsEditorKind>(scalar.editor);
+                    row.edit_min = scalar.minimum;
+                    row.edit_max = scalar.maximum;
+                    row.edit_value = scalar.value;
+                    row.element_index = scalar.element;
+                    row.edit_real = scalar.real;
+                    row.authored_dynamic_array = scalar.dynamic_array;
                 }
                 if (!assignment.empty()) {
                     require_with_context(staged[i].text.size() <= UINT32_MAX - assignment.size(), "Details assignment text exceeds offset range");

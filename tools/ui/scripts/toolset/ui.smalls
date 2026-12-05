@@ -35,7 +35,7 @@ type WorkbenchTextBinding {
 fn __toolset_text_bindings_v1(): array!(WorkbenchTextBinding) {
     return {
         WorkbenchTextBinding {role = "details", source = "authored_object_details_v3",
-            columns = {"group", "label", "value", "field", "assignment", "scalar_schema", "scalar_field", "scalar_value", "scalar_minimum", "scalar_maximum", "scalar_element", "scalar_editor", "choice_source", "choice_property", "choice_current"}, parameters = {"language"}},
+            columns = {"group", "label", "value", "field", "assignment", "scalar_schema", "scalar_field", "scalar_value", "scalar_minimum", "scalar_maximum", "scalar_element", "scalar_editor", "choice_source", "choice_property", "choice_current", "scalar_real"}, parameters = {"language"}},
         WorkbenchTextBinding {role = "values", source = "authored_text_values_v2",
             columns = {"reference", "text", "resolved", "present"}, parameters = {"field", "translation"}},
     };

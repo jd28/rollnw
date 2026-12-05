@@ -200,7 +200,22 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationStat
             bool current = state.workspace.read_only && widget.creature_feat_baseline
                 && widget.creature_feat_generation == edit.publication
                 && active_creature_feats_match_tab(widget, object_workbench_target(state.workbench, state.workspace));
-            if (edit.list_generation) {
+            if (edit.element_edit) {
+                const auto& details = state.workbench;
+                const auto& elem = *edit.element_edit;
+                current = state.workspace.read_only && details.object_details.external
+                    && details.object_details_publication == edit.publication
+                    && active_object_details_matches_tab(details, state.workspace)
+                    && details.object_details.object == elem.target.owner
+                    && std::ranges::any_of(details.object_details.rows, [&](const auto& row) {
+                           return row.authored_dynamic_array
+                               && row.authored_schema == elem.target.schema
+                               && row.authored_member == elem.target.field
+                               && row.element_index >= 0
+                               && static_cast<uint32_t>(row.element_index) == elem.element
+                               && row.edit_value == elem.expected;
+                       });
+            } else if (edit.list_generation) {
                 const auto* views = state.backend.server_views();
                 current = views && edit.list_generation == state.browser_workbench.lists.host_generation
                     && current_browser_list_edits(state.backend.server_session(), *views, ui_v1_host(), state.workbench,

@@ -44,6 +44,8 @@ private:
     friend bool current_text_bindings(smalls::Runtime&, const TextBindings&, std::string&);
     friend bool resolve_text_targets(smalls::Runtime&, const TextBindings&,
         std::span<const TextFieldTarget>, std::span<ObjectLocStringTarget>, std::string&, AdmissionFailure*);
+    friend bool resolve_string_targets(smalls::Runtime&, const TextBindings&,
+        std::span<const TextFieldTarget>, std::span<ObjectStringTarget>, std::string&, AdmissionFailure*);
     struct Local {
         std::string schema_name, field_name;
         smalls::TypeID schema{}, type{};

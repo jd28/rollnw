@@ -19,18 +19,216 @@
 
 namespace nw {
 namespace {
+
+constexpr std::array<std::string_view, 4> kAreaScriptNames{
+    "on_enter", "on_exit", "on_heartbeat", "on_user_defined"};
+
+constexpr std::array<std::string_view, 2> kModuleStringNames{
+    "min_game_version", "tlk"};
+
+constexpr std::array<std::string_view, 2> kModuleResrefNames{
+    "entry_area", "start_movie"};
+
+constexpr std::array<std::string_view, 18> kModuleScriptNames{
+    "on_client_enter", "on_client_leave", "on_cutsnabort", "on_heartbeat",
+    "on_item_acquire", "on_item_activate", "on_item_unaquire", "on_load",
+    "on_player_chat", "on_player_death", "on_player_dying", "on_player_equip",
+    "on_player_level_up", "on_player_rest", "on_player_uneqiup", "on_spawnbtndn",
+    "on_start", "on_user_defined"};
+
+Resref* resolve_area_script_ptr(Area& area, uint32_t field_index) noexcept
+{
+    switch (field_index) {
+    case 0:
+        return &area.scripts.on_enter;
+    case 1:
+        return &area.scripts.on_exit;
+    case 2:
+        return &area.scripts.on_heartbeat;
+    case 3:
+        return &area.scripts.on_user_defined;
+    default:
+        return nullptr;
+    }
+}
+
+String* resolve_module_string_ptr(Module& mod, uint32_t field_index) noexcept
+{
+    switch (field_index) {
+    case 0:
+        return &mod.min_game_version;
+    case 1:
+        return &mod.tlk;
+    default:
+        return nullptr;
+    }
+}
+
+Resref* resolve_module_resref_ptr(Module& mod, uint32_t field_index) noexcept
+{
+    switch (field_index) {
+    case 0:
+        return &mod.entry_area;
+    case 1:
+        return &mod.start_movie;
+    default:
+        return nullptr;
+    }
+}
+
+Resref* resolve_module_script_ptr(Module& mod, uint32_t field_index) noexcept
+{
+    switch (field_index) {
+    case 0:
+        return &mod.scripts.on_client_enter;
+    case 1:
+        return &mod.scripts.on_client_leave;
+    case 2:
+        return &mod.scripts.on_cutsnabort;
+    case 3:
+        return &mod.scripts.on_heartbeat;
+    case 4:
+        return &mod.scripts.on_item_acquire;
+    case 5:
+        return &mod.scripts.on_item_activate;
+    case 6:
+        return &mod.scripts.on_item_unaquire;
+    case 7:
+        return &mod.scripts.on_load;
+    case 8:
+        return &mod.scripts.on_player_chat;
+    case 9:
+        return &mod.scripts.on_player_death;
+    case 10:
+        return &mod.scripts.on_player_dying;
+    case 11:
+        return &mod.scripts.on_player_equip;
+    case 12:
+        return &mod.scripts.on_player_level_up;
+    case 13:
+        return &mod.scripts.on_player_rest;
+    case 14:
+        return &mod.scripts.on_player_uneqiup;
+    case 15:
+        return &mod.scripts.on_spawnbtndn;
+    case 16:
+        return &mod.scripts.on_start;
+    case 17:
+        return &mod.scripts.on_user_defined;
+    default:
+        return nullptr;
+    }
+}
+
+struct ResolvedPropsetStringField {
+    smalls::PropsetHeader* header = nullptr;
+    uint8_t* bytes = nullptr;
+    uint32_t field_index = 0;
+};
+
+ResolvedPropsetStringField resolve_propset_string_field(const ObjectStringTarget& target)
+{
+    auto& runtime = kernel::runtime();
+    const auto* definition = runtime.get_struct_def(target.propset_type);
+    require_with_context(definition && definition->is_propset && definition->fields
+            && target.field_index < definition->field_count,
+        "Invalid propset string/ResRef field metadata");
+    const auto& member = definition->fields[target.field_index];
+    require_with_context(!member.is_object_component_array, "Propset string/ResRef field cannot be an array");
+    if (target.slot == ObjectStringSlot::propset_string) {
+        require_with_context(member.type_id == runtime.string_type()
+                && member.offset % alignof(smalls::HeapPtr) == 0
+                && uint64_t{member.offset} + sizeof(smalls::HeapPtr) <= definition->size,
+            "Propset string field layout is incompatible");
+    } else {
+        const auto resref_type = runtime.type_id("core.types.ResRef", false);
+        const auto* value = runtime.get_type(resref_type);
+        require_with_context(member.type_id == resref_type && value
+                && runtime.is_native_value_type(resref_type)
+                && value->size == sizeof(Resref) && value->alignment == alignof(Resref)
+                && member.offset % alignof(Resref) == 0
+                && uint64_t{member.offset} + sizeof(Resref) <= definition->size,
+            "Propset ResRef field layout is incompatible");
+    }
+    const auto propset = runtime.find_propset_ref(target.propset_type, target.owner);
+    require_with_context(propset.storage == smalls::ValueStorage::propset && propset.data.propset_ptr != nullptr,
+        "Propset string/ResRef component is absent");
+    auto* header = reinterpret_cast<smalls::PropsetHeader*>(propset.data.propset_ptr);
+    auto* bytes = propset.data.propset_ptr + sizeof(smalls::PropsetHeader) + member.offset;
+    return {header, bytes, target.field_index};
+}
+
 StringView intrinsic_string(const ObjectStringTarget& target)
 {
-    const auto* object = kernel::objects().get_object_base(target.owner);
+    auto* object = kernel::objects().get_object_base(target.owner);
     require_with_context(object && object->handle() == target.owner, "Invalid intrinsic string owner");
     switch (target.slot) {
     case ObjectStringSlot::tag:
         return object->tag.view();
     case ObjectStringSlot::comment:
+        require_with_context(target.owner.type != ObjectType::module, "Module has no authored comment field");
         return object->comment;
+    case ObjectStringSlot::propset_string: {
+        const auto resolved = resolve_propset_string_field(target);
+        smalls::HeapPtr ptr{};
+        std::memcpy(&ptr, resolved.bytes, sizeof(ptr));
+        return ptr.value ? kernel::runtime().get_string_view(ptr) : StringView{};
+    }
+    case ObjectStringSlot::propset_resref: {
+        const auto resolved = resolve_propset_string_field(target);
+        const auto* resref = reinterpret_cast<const Resref*>(resolved.bytes);
+        return resref->view();
+    }
+    case ObjectStringSlot::area_script: {
+        auto* area = object->as_area();
+        require_with_context(area != nullptr, "Area script target requires an Area owner");
+        const auto* ptr = resolve_area_script_ptr(*area, target.field_index);
+        require_with_context(ptr != nullptr, "Invalid Area script field index");
+        return ptr->view();
+    }
+    case ObjectStringSlot::module_string: {
+        auto* mod = object->as_module();
+        require_with_context(mod != nullptr, "Module string target requires a Module owner");
+        const auto* ptr = resolve_module_string_ptr(*mod, target.field_index);
+        if (!ptr) {
+            require_with_context(false, "Invalid Module string field index");
+            return {};
+        }
+        return *ptr;
+    }
+    case ObjectStringSlot::module_resref: {
+        auto* mod = object->as_module();
+        require_with_context(mod != nullptr, "Module ResRef target requires a Module owner");
+        const auto* ptr = resolve_module_resref_ptr(*mod, target.field_index);
+        require_with_context(ptr != nullptr, "Invalid Module ResRef field index");
+        return ptr->view();
+    }
+    case ObjectStringSlot::module_script: {
+        auto* mod = object->as_module();
+        require_with_context(mod != nullptr, "Module script target requires a Module owner");
+        const auto* ptr = resolve_module_script_ptr(*mod, target.field_index);
+        require_with_context(ptr != nullptr, "Invalid Module script field index");
+        return ptr->view();
+    }
     }
     require_with_context(false, "Invalid intrinsic string slot");
     return {};
+}
+
+bool is_resref_slot(ObjectStringSlot slot) noexcept
+{
+    return slot == ObjectStringSlot::propset_resref
+        || slot == ObjectStringSlot::area_script
+        || slot == ObjectStringSlot::module_resref
+        || slot == ObjectStringSlot::module_script;
+}
+
+void check_resref_value(std::string_view text)
+{
+    constexpr size_t authored_resref_limit = 16;
+    require_with_context(text.size() <= authored_resref_limit, "Resource reference exceeds 16 bytes");
+    const Resref value{text};
+    require_with_context(value.view() == text, "Resource reference must be canonical lowercase (max 16 chars)");
 }
 
 void check_intrinsic_string(std::string_view text, size_t& bytes)
@@ -61,6 +259,47 @@ void check_intrinsic_targets(std::span<const ObjectStringTarget> targets)
 }
 } // namespace
 
+bool resolve_native_string_field(ObjectTextStorage storage, std::string_view field, uint32_t& index) noexcept
+{
+    const auto lookup = [&](std::span<const std::string_view> names) {
+        const auto found = std::ranges::find(names, field);
+        if (found == names.end()) { return false; }
+        index = static_cast<uint32_t>(found - names.begin());
+        return true;
+    };
+    switch (storage) {
+    case ObjectTextStorage::area_script:
+        return lookup(kAreaScriptNames);
+    case ObjectTextStorage::module_string:
+        return lookup(kModuleStringNames);
+    case ObjectTextStorage::module_resref:
+        return lookup(kModuleResrefNames);
+    case ObjectTextStorage::module_script:
+        return lookup(kModuleScriptNames);
+    default:
+        return false;
+    }
+}
+
+std::string_view native_string_field_name(ObjectTextStorage storage, uint32_t index) noexcept
+{
+    const auto lookup = [&](std::span<const std::string_view> names) -> std::string_view {
+        return index < names.size() ? names[index] : std::string_view{};
+    };
+    switch (storage) {
+    case ObjectTextStorage::area_script:
+        return lookup(kAreaScriptNames);
+    case ObjectTextStorage::module_string:
+        return lookup(kModuleStringNames);
+    case ObjectTextStorage::module_resref:
+        return lookup(kModuleResrefNames);
+    case ObjectTextStorage::module_script:
+        return lookup(kModuleScriptNames);
+    default:
+        return {};
+    }
+}
+
 bool capture_object_strings(std::span<const ObjectStringTarget> targets,
     std::span<ObjectStringAssignment> output, std::string& error)
 {
@@ -90,6 +329,25 @@ bool capture_object_strings(std::span<const ObjectStringTarget> targets,
     }
 }
 
+PreparedObjectStrings::~PreparedObjectStrings() noexcept
+{
+    release_roots();
+}
+
+void PreparedObjectStrings::release_roots() noexcept
+{
+    if (generation_ != 0 && generation_ == kernel::services().generation()) {
+        if (auto* rt = kernel::services().get_mut<smalls::Runtime>()) {
+            for (auto& row : destinations_) {
+                if (row.gc_root_slot != 0) {
+                    rt->unpin_root(row.gc_root_slot);
+                    row.gc_root_slot = 0;
+                }
+            }
+        }
+    }
+}
+
 PreparedObjectStrings::PreparedObjectStrings(PreparedObjectStrings&& other) noexcept
 {
     *this = std::move(other);
@@ -98,9 +356,12 @@ PreparedObjectStrings::PreparedObjectStrings(PreparedObjectStrings&& other) noex
 PreparedObjectStrings& PreparedObjectStrings::operator=(PreparedObjectStrings&& other) noexcept
 {
     if (this != &other) {
+        release_roots();
         generation_ = std::exchange(other.generation_, 0);
         destinations_ = std::move(other.destinations_);
+        other.destinations_.clear();
         tags_.swap(other.tags_);
+        other.tags_.clear();
         changed_tags_ = std::exchange(other.changed_tags_, false);
     }
     return *this;
@@ -127,22 +388,31 @@ bool prepare_object_strings(std::span<const ObjectStringAssignment> input,
             ERRARE("[objects/strings] owner={} slot={}", row.target.owner.to_ull(), int(row.target.slot));
             check_intrinsic_string(row.expected, bytes);
             check_intrinsic_string(row.desired, bytes);
+            if (is_resref_slot(row.target.slot)) {
+                check_resref_value(row.expected);
+                check_resref_value(row.desired);
+            }
             reason = FieldEditFailure::value_changed;
             require_with_context(intrinsic_string(row.target) == row.expected, "Intrinsic string expected value changed");
             reason = FieldEditFailure::unavailable;
             changed_tags |= row.target.slot == ObjectStringSlot::tag && row.expected != row.desired;
         }
         PreparedObjectStrings staged;
+        staged.generation_ = service_generation;
         staged.destinations_.reserve(input.size());
         if (changed_tags) { staged.tags_ = kernel::objects().object_tag_map_; }
+        auto& runtime = kernel::runtime();
         for (const auto& row : input) {
             if (row.expected == row.desired) { continue; }
             auto* object = kernel::objects().get_object_base(row.target.owner);
             PreparedObjectStrings::Destination destination;
-            if (row.target.slot == ObjectStringSlot::comment) {
+            destination.slot = row.target.slot;
+            switch (row.target.slot) {
+            case ObjectStringSlot::comment:
                 destination.comment = &object->comment;
                 destination.comment_value.assign(row.desired);
-            } else {
+                break;
+            case ObjectStringSlot::tag: {
                 destination.tag = &object->tag;
                 destination.tag_value = row.desired.empty() ? InternedString{} : kernel::strings().intern(row.desired);
                 const auto range = staged.tags_.equal_range(object->tag);
@@ -157,6 +427,58 @@ bool prepare_object_strings(std::span<const ObjectStringAssignment> input,
                     }
                 }
                 if (destination.tag_value) { staged.tags_.insert({destination.tag_value, row.target.owner}); }
+                break;
+            }
+            case ObjectStringSlot::propset_string: {
+                const auto resolved = resolve_propset_string_field(row.target);
+                destination.propset_header = resolved.header;
+                destination.propset_bytes = resolved.bytes;
+                destination.propset_field = resolved.field_index;
+                destination.heap_string = runtime.alloc_string(row.desired);
+                require_with_context(destination.heap_string.value != 0, "Failed to allocate propset string");
+                destination.gc_root_slot = runtime.pin_root(destination.heap_string);
+                break;
+            }
+            case ObjectStringSlot::propset_resref: {
+                const auto resolved = resolve_propset_string_field(row.target);
+                destination.propset_header = resolved.header;
+                destination.propset_bytes = resolved.bytes;
+                destination.propset_field = resolved.field_index;
+                destination.resref_value = Resref{row.desired};
+                break;
+            }
+            case ObjectStringSlot::area_script: {
+                auto* area = object->as_area();
+                require_with_context(area != nullptr, "Area script destination requires Area owner");
+                destination.resref = resolve_area_script_ptr(*area, row.target.field_index);
+                require_with_context(destination.resref != nullptr, "Invalid Area script field");
+                destination.resref_value = Resref{row.desired};
+                break;
+            }
+            case ObjectStringSlot::module_string: {
+                auto* mod = object->as_module();
+                require_with_context(mod != nullptr, "Module string destination requires Module owner");
+                destination.comment = resolve_module_string_ptr(*mod, row.target.field_index);
+                require_with_context(destination.comment != nullptr, "Invalid Module string field");
+                destination.comment_value.assign(row.desired);
+                break;
+            }
+            case ObjectStringSlot::module_resref: {
+                auto* mod = object->as_module();
+                require_with_context(mod != nullptr, "Module ResRef destination requires Module owner");
+                destination.resref = resolve_module_resref_ptr(*mod, row.target.field_index);
+                require_with_context(destination.resref != nullptr, "Invalid Module ResRef field");
+                destination.resref_value = Resref{row.desired};
+                break;
+            }
+            case ObjectStringSlot::module_script: {
+                auto* mod = object->as_module();
+                require_with_context(mod != nullptr, "Module script destination requires Module owner");
+                destination.resref = resolve_module_script_ptr(*mod, row.target.field_index);
+                require_with_context(destination.resref != nullptr, "Invalid Module script field");
+                destination.resref_value = Resref{row.desired};
+                break;
+            }
             }
             staged.destinations_.push_back(std::move(destination));
         }
@@ -177,18 +499,44 @@ bool prepare_object_strings(std::span<const ObjectStringAssignment> input,
     }
 }
 
+void PreparedObjectStrings::publish_unchecked() noexcept
+{
+    for (auto& row : destinations_) {
+        switch (row.slot) {
+        case ObjectStringSlot::comment:
+        case ObjectStringSlot::module_string:
+            row.comment->swap(row.comment_value);
+            break;
+        case ObjectStringSlot::tag:
+            *row.tag = row.tag_value;
+            break;
+        case ObjectStringSlot::propset_string:
+            std::memcpy(row.propset_bytes, &row.heap_string, sizeof(row.heap_string));
+            if (row.heap_string.value != 0) {
+                row.propset_header->flags |= smalls::PropsetHeader::HDR_HAS_LIVE_HEAP_REFS;
+            }
+            kernel::runtime().propsets_->mark_entry_dirty(row.propset_header, row.propset_field, true);
+            break;
+        case ObjectStringSlot::propset_resref:
+            std::memcpy(row.propset_bytes, &row.resref_value, sizeof(row.resref_value));
+            kernel::runtime().propsets_->mark_entry_dirty(row.propset_header, row.propset_field, false);
+            break;
+        case ObjectStringSlot::area_script:
+        case ObjectStringSlot::module_resref:
+        case ObjectStringSlot::module_script:
+            *row.resref = row.resref_value;
+            break;
+        }
+    }
+    if (changed_tags_) { kernel::objects().object_tag_map_.swap(tags_); }
+    release_roots();
+    generation_ = 0;
+}
+
 bool publish_object_strings(PreparedObjectStrings&& prepared) noexcept
 {
     if (!prepared.ready() || prepared.generation_ != kernel::services().generation()) { return false; }
-    prepared.generation_ = 0;
-    for (auto& row : prepared.destinations_) {
-        if (row.comment) {
-            row.comment->swap(row.comment_value);
-        } else {
-            *row.tag = row.tag_value;
-        }
-    }
-    if (prepared.changed_tags_) { kernel::objects().object_tag_map_.swap(prepared.tags_); }
+    prepared.publish_unchecked();
     return true;
 }
 
@@ -314,6 +662,12 @@ std::optional<LocString> read_text(smalls::Runtime& runtime,
     }
     case ObjectTextStorage::object_tag:
     case ObjectTextStorage::object_comment:
+    case ObjectTextStorage::propset_string:
+    case ObjectTextStorage::propset_resref:
+    case ObjectTextStorage::area_script:
+    case ObjectTextStorage::module_string:
+    case ObjectTextStorage::module_resref:
+    case ObjectTextStorage::module_script:
     case ObjectTextStorage::none:
         break;
     }
@@ -380,6 +734,12 @@ bool write_text(smalls::Runtime& runtime,
     }
     case ObjectTextStorage::object_tag:
     case ObjectTextStorage::object_comment:
+    case ObjectTextStorage::propset_string:
+    case ObjectTextStorage::propset_resref:
+    case ObjectTextStorage::area_script:
+    case ObjectTextStorage::module_string:
+    case ObjectTextStorage::module_resref:
+    case ObjectTextStorage::module_script:
     case ObjectTextStorage::none:
         break;
     }

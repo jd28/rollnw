@@ -66,6 +66,8 @@ struct ObjectDetailsRow {
     uint32_t authored_schema = 0, authored_member = 0; // Received manifest IDs, never native offsets.
     uint32_t authored_choice_source = 0;
     int32_t authored_choice_property = 0;
+    float edit_real = 0.0f;
+    bool authored_dynamic_array = false;
 };
 
 struct CreatureClassPresentationRow {

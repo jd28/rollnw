@@ -668,6 +668,39 @@ bool advance_browser_array_edits(BrowserAuthoring& state, bool current, uint64_t
     if (state.phase != BrowserAuthoringPhase::ready || state.pending || !state.outgoing.empty()) { return true; }
     auto& edit = *state.array_edit;
     try {
+        if (edit.element_edit) {
+            const auto& elem = *edit.element_edit;
+            if (!edit.request) {
+                WorkspaceCaptureQuery query;
+                query.arrays.push_back(elem.target);
+                if (!request_browser_capture(state, std::move(query), now, error)) {
+                    state.array_edit.reset();
+                    return false;
+                }
+                edit.request = state.capture->request;
+                return true;
+            }
+            require_with_context(state.captured && state.captured->request == edit.request
+                    && state.captured->status == WorkspaceCaptureStatus::ready,
+                "This collection is not available for editing");
+            const auto& baseline = state.captured->assignments.arrays;
+            require_with_context(baseline.fields.size() == 1, "Array element capture count differs");
+            const auto& captured = baseline.fields.front();
+            require_with_context(captured.target == elem.target
+                    && captured.primitive == smalls::PropsetPrimitive::integer
+                    && elem.element < captured.before_count
+                    && captured.before_offset + elem.element < baseline.expected.integers.size()
+                    && baseline.expected.integers[captured.before_offset + elem.element] == elem.expected,
+                "Collection changed on the server; inspect its current values before editing");
+            WorkspaceIntent intent;
+            intent.assignments = state.captured->assignments;
+            intent.assignments.arrays.fields.front().after_offset = captured.before_offset;
+            intent.assignments.arrays.fields.front().after_count = captured.before_count;
+            intent.assignments.arrays.desired.integers = baseline.expected.integers;
+            intent.assignments.arrays.desired.integers[captured.before_offset + elem.element] = elem.desired;
+            state.array_edit.reset();
+            return submit_browser_intent(state, std::move(intent), now, error);
+        }
         require_with_context(!edit.values.fields.empty() && edit.values.fields.size() <= smalls::propset_snapshot_fields_limit,
             "Array gesture requires 1..128 fields");
         if (!edit.request) {
@@ -768,22 +801,29 @@ bool advance_browser_integer_edits(BrowserAuthoring& state, bool current, uint64
                     && batch.dependencies.expected.integers[i] == expected.expected,
                 "Property dependencies changed on the server; inspect before editing");
         }
-        size_t integers = 0, booleans = 0;
+        size_t integers = 0, booleans = 0, reals = 0;
         for (size_t i = 0; i < edit.rows.size(); ++i) {
             const auto& row = edit.rows[i];
             const auto& field = batch.propsets.fields[i];
             require_with_context(field.target == row.target && field.first == row.element
                     && field.count == 1 && field.present,
                 "Property changed on the server; inspect its current value before editing");
-            if (field.primitive == smalls::PropsetPrimitive::boolean) {
-                require_with_context(field.offset == booleans && booleans < batch.propsets.expected.booleans.size()
+            if (field.primitive == smalls::PropsetPrimitive::real) {
+                require_with_context(row.is_real && std::isfinite(row.desired_real)
+                        && field.offset == reals && reals < batch.propsets.expected.reals.size()
+                        && reals < batch.propsets.desired.reals.size()
+                        && std::bit_cast<uint32_t>(batch.propsets.expected.reals[reals]) == std::bit_cast<uint32_t>(row.expected_real),
+                    "Property changed on the server; inspect its current value before editing");
+                intent.assignments.propsets.desired.reals[reals++] = row.desired_real;
+            } else if (field.primitive == smalls::PropsetPrimitive::boolean) {
+                require_with_context(!row.is_real && field.offset == booleans && booleans < batch.propsets.expected.booleans.size()
                         && booleans < batch.propsets.desired.booleans.size()
                         && batch.propsets.expected.booleans[booleans] == row.expected,
                     "Property changed on the server; inspect its current value before editing");
                 require_with_context(row.desired == 0 || row.desired == 1, "Boolean property requires false or true");
                 intent.assignments.propsets.desired.booleans[booleans++] = static_cast<uint8_t>(row.desired);
             } else {
-                require_with_context(field.primitive == smalls::PropsetPrimitive::integer
+                require_with_context(!row.is_real && field.primitive == smalls::PropsetPrimitive::integer
                         && field.offset == integers && integers < batch.propsets.expected.integers.size()
                         && integers < batch.propsets.desired.integers.size()
                         && batch.propsets.expected.integers[integers] == row.expected,
@@ -793,7 +833,7 @@ bool advance_browser_integer_edits(BrowserAuthoring& state, bool current, uint64
         }
         require_with_context(batch.propsets.expected.integers.size() == integers && batch.propsets.desired.integers.size() == integers
                 && batch.propsets.expected.booleans.size() == booleans && batch.propsets.desired.booleans.size() == booleans
-                && batch.propsets.expected.reals.empty() && batch.propsets.desired.reals.empty(),
+                && batch.propsets.expected.reals.size() == reals && batch.propsets.desired.reals.size() == reals,
             "Property capture contains unexpected values");
         state.integer_edit.reset();
         return submit_browser_intent(state, std::move(intent), now, error);

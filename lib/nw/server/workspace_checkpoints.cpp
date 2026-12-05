@@ -144,7 +144,11 @@ PrimitiveField primitive_field(smalls::Runtime& runtime, const WorkspacePrimitiv
 {
     smalls::PropsetFieldRequest native_request;
     if (smalls::resolve_native_propset_field(descriptor.schema, descriptor.field.name, native_request)) {
-        require_with_context(descriptor.object_type == ObjectType::item, "Workspace checkpoint item visual schema requires Item type");
+        const auto expected_type = native_request.native_storage == smalls::PropsetNativeStorage::area_fields
+            ? ObjectType::area
+            : native_request.native_storage == smalls::PropsetNativeStorage::module_fields ? ObjectType::module
+                                                                                           : ObjectType::item;
+        require_with_context(descriptor.object_type == expected_type, "Workspace checkpoint native schema owner type mismatch");
         smalls::PropsetFieldBindings bindings;
         std::string error;
         const bool described = runtime.describe_propset_fields({&native_request, 1}, bindings, error);
@@ -152,7 +156,7 @@ PrimitiveField primitive_field(smalls::Runtime& runtime, const WorkspacePrimitiv
         const auto& actual = bindings.fields().front();
         require_with_context(actual.primitive == descriptor.field.primitive && actual.shape == descriptor.field.shape
                 && actual.extent == descriptor.field.extent,
-            "Workspace checkpoint item visual layout changed");
+            "Workspace checkpoint native layout changed");
         return {smalls::invalid_type_id, actual.element_type, nullptr, 0, 0, native_request.native_storage, native_request.field};
     }
     const auto schema = runtime.type_id(descriptor.schema, false);
@@ -179,20 +183,31 @@ PrimitiveField primitive_field(smalls::Runtime& runtime, const WorkspacePrimitiv
     return {schema, actual.element_type, definition, offset, storage->size};
 }
 
-Json item_visual_value(ObjectHandle owner, const PrimitiveField& field, uint32_t index)
+Json native_primitive_value(ObjectHandle owner, const PrimitiveField& field, uint32_t index)
 {
-    const auto* visuals = kernel::objects().components().find_item_visuals(owner);
-    require_with_context(visuals != nullptr, "Workspace checkpoint item visual component is absent");
-    if (field.native_field == static_cast<uint32_t>(ObjectItemVisualField::model_color)) {
-        require_with_context(index < ObjectItemVisualState::model_color_count, "Workspace checkpoint model color index out of range");
-        return static_cast<int32_t>(visuals->model_colors[index]);
+    if (field.native_storage == smalls::PropsetNativeStorage::item_visuals) {
+        const auto* visuals = kernel::objects().components().find_item_visuals(owner);
+        require_with_context(visuals != nullptr, "Workspace checkpoint item visual component is absent");
+        if (field.native_field == static_cast<uint32_t>(ObjectItemVisualField::model_color)) {
+            require_with_context(index < ObjectItemVisualState::model_color_count, "Workspace checkpoint model color index out of range");
+            return static_cast<int32_t>(visuals->model_colors[index]);
+        }
+        if (field.native_field == static_cast<uint32_t>(ObjectItemVisualField::model_part)) {
+            require_with_context(index < ObjectItemVisualState::model_part_count, "Workspace checkpoint model part index out of range");
+            return static_cast<int32_t>(visuals->model_parts[index]);
+        }
+        require_with_context(index < ObjectItemVisualState::part_color_count, "Workspace checkpoint part color index out of range");
+        return static_cast<int32_t>(visuals->part_colors[index]);
     }
-    if (field.native_field == static_cast<uint32_t>(ObjectItemVisualField::model_part)) {
-        require_with_context(index < ObjectItemVisualState::model_part_count, "Workspace checkpoint model part index out of range");
-        return static_cast<int32_t>(visuals->model_parts[index]);
-    }
-    require_with_context(index < ObjectItemVisualState::part_color_count, "Workspace checkpoint part color index out of range");
-    return static_cast<int32_t>(visuals->part_colors[index]);
+    const auto kind = field.native_storage == smalls::PropsetNativeStorage::area_fields
+        ? ObjectNativeFieldKind::area
+        : ObjectNativeFieldKind::module;
+    const ObjectAreaModuleTarget target{owner, kind, static_cast<uint8_t>(field.native_field), static_cast<uint8_t>(index)};
+    ObjectAreaModuleAssignment captured{};
+    std::string error;
+    const bool ok = capture_object_area_module_fields({&target, 1}, {&captured, 1}, error);
+    require_with_context(ok, error);
+    return captured.expected.is_real ? Json(captured.expected.real) : Json(captured.expected.integer);
 }
 
 Json primitive_value(smalls::Runtime& runtime, smalls::JsonSerializer& serializer,
@@ -277,14 +292,61 @@ struct TextDestination {
     uint32_t depth = 0;
 };
 
-TextDestination text_destination(Json& object, uint32_t depth, const WorkspaceTextDescriptor& field)
+ObjectStringTarget plain_string_target(smalls::Runtime& runtime, ObjectHandle owner, const WorkspaceTextDescriptor& descriptor)
+{
+    ObjectStringTarget result{owner, ObjectStringSlot::comment};
+    switch (descriptor.declaration.storage) {
+    case ObjectTextStorage::object_tag:
+        result.slot = ObjectStringSlot::tag;
+        break;
+    case ObjectTextStorage::object_comment:
+        result.slot = ObjectStringSlot::comment;
+        break;
+    case ObjectTextStorage::propset_string:
+    case ObjectTextStorage::propset_resref: {
+        result.slot = descriptor.declaration.storage == ObjectTextStorage::propset_string
+            ? ObjectStringSlot::propset_string
+            : ObjectStringSlot::propset_resref;
+        result.propset_type = runtime.type_id(descriptor.declaration.schema, false);
+        const auto* definition = runtime.get_struct_def(result.propset_type);
+        require_with_context(definition && definition->is_propset && !definition->is_transient
+                && definition->propset_object_type == descriptor.object_type,
+            "Workspace checkpoint plain text schema changed");
+        result.field_index = definition->field_index(descriptor.declaration.field);
+        require_with_context(result.field_index < definition->field_count, "Workspace checkpoint plain text field is missing");
+        break;
+    }
+    case ObjectTextStorage::area_script:
+    case ObjectTextStorage::module_string:
+    case ObjectTextStorage::module_resref:
+    case ObjectTextStorage::module_script: {
+        result.slot = descriptor.declaration.storage == ObjectTextStorage::area_script
+            ? ObjectStringSlot::area_script
+            : descriptor.declaration.storage == ObjectTextStorage::module_string ? ObjectStringSlot::module_string
+            : descriptor.declaration.storage == ObjectTextStorage::module_resref ? ObjectStringSlot::module_resref
+                                                                                 : ObjectStringSlot::module_script;
+        require_with_context(resolve_native_string_field(descriptor.declaration.storage, descriptor.declaration.field, result.field_index),
+            "Workspace checkpoint native plain text field is unknown");
+        break;
+    }
+    default:
+        require_with_context(false, "Unsupported workspace checkpoint plain text storage");
+    }
+    return result;
+}
+
+TextDestination text_destination(Json& object, uint32_t depth, ObjectType owner_type, const WorkspaceTextDescriptor& field)
 {
     switch (field.declaration.storage) {
     case ObjectTextStorage::object_name:
         return {&object.at("object"), "name", depth + 2};
     case ObjectTextStorage::object_tag:
+        if (owner_type == ObjectType::module) {
+            return {&object, "tag", depth + 1};
+        }
         return {&object.at("object"), "tag", depth + 2};
     case ObjectTextStorage::object_comment:
+        require_with_context(owner_type != ObjectType::module, "Module checkpoints do not store an authored comment");
         return {&object.at("object"), "comment", depth + 2};
     case ObjectTextStorage::area_name:
     case ObjectTextStorage::module_name:
@@ -292,7 +354,15 @@ TextDestination text_destination(Json& object, uint32_t depth, const WorkspaceTe
     case ObjectTextStorage::module_description:
         return {&object, "description", depth + 1};
     case ObjectTextStorage::propset_text_ref:
+    case ObjectTextStorage::propset_string:
+    case ObjectTextStorage::propset_resref:
         return {&object.at(field.declaration.schema), field.declaration.field, depth + 2};
+    case ObjectTextStorage::area_script:
+    case ObjectTextStorage::module_script:
+        return {&object.at("scripts"), field.declaration.field, depth + 2};
+    case ObjectTextStorage::module_string:
+    case ObjectTextStorage::module_resref:
+        return {&object, field.declaration.field, depth + 1};
     default:
         require_with_context(false, "Unsupported workspace checkpoint text destination");
     }
@@ -1116,14 +1186,14 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
             const auto& field = fields[group.field];
             ERRARE("[server/checkpoints] dependency path='{}' schema='{}' field='{}'",
                 std::string_view{input.owners[group.owner].path}, std::string_view{descriptor.schema}, std::string_view{descriptor.field.name});
-            const bool native_visual = field.native_storage == smalls::PropsetNativeStorage::item_visuals;
-            const auto ref = native_visual ? smalls::Value{} : runtime.find_propset_ref(field.schema, owners[group.owner]);
-            require_with_context(native_visual || ref.type_id != smalls::invalid_type_id, "Workspace dependency component is absent");
+            const bool native_storage = field.native_storage != smalls::PropsetNativeStorage::propset;
+            const auto ref = native_storage ? smalls::Value{} : runtime.find_propset_ref(field.schema, owners[group.owner]);
+            require_with_context(native_storage || ref.type_id != smalls::invalid_type_id, "Workspace dependency component is absent");
             auto& offset = dependency_offsets[static_cast<size_t>(descriptor.field.primitive)];
             for (size_t n = 0; n < group.count; ++n) {
                 const auto index = input.dependencies.elements[dependency_element++];
-                const auto current = native_visual
-                    ? item_visual_value(owners[group.owner], field, index)
+                const auto current = native_storage
+                    ? native_primitive_value(owners[group.owner], field, index)
                     : primitive_value(runtime, serializer, ref, field, index);
                 check_value(current, descriptor.field.primitive, input.dependencies.expected, offset++);
             }
@@ -1133,26 +1203,48 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
         for (const auto& group : input.primitives) {
             const auto& descriptor = input.primitive_fields[group.field];
             const auto& field = fields[group.field];
-            const bool native_visual = field.native_storage == smalls::PropsetNativeStorage::item_visuals;
-            const auto ref = native_visual ? smalls::Value{} : runtime.find_propset_ref(field.schema, owners[group.owner]);
-            require_with_context(native_visual || ref.type_id != smalls::invalid_type_id, "Workspace checkpoint primitive component is absent");
+            const bool native_storage = field.native_storage != smalls::PropsetNativeStorage::propset;
+            const auto ref = native_storage ? smalls::Value{} : runtime.find_propset_ref(field.schema, owners[group.owner]);
+            require_with_context(native_storage || ref.type_id != smalls::invalid_type_id, "Workspace checkpoint primitive component is absent");
             const auto& object = objects[group.owner];
             Json* parent = nullptr;
+            std::string_view json_field_name = descriptor.field.name;
             uint32_t parent_depth = object.depth + 2u;
-            if (native_visual) {
+            uint32_t area_flag_mask = 0;
+            if (field.native_storage == smalls::PropsetNativeStorage::item_visuals) {
                 auto& components = object.value->at("components");
                 auto& visuals = components.at("item_visuals");
                 require_with_context(components.is_object() && visuals.is_object(), "Workspace item visual source has no item_visuals component");
                 parent = &visuals;
                 parent_depth = object.depth + 3u;
+            } else if (field.native_storage == smalls::PropsetNativeStorage::area_fields) {
+                const auto* spec = object_native_field_spec(ObjectNativeFieldKind::area, field.native_field);
+                require_with_context(spec != nullptr, "Workspace checkpoint Area field spec is missing");
+                if (spec->in_weather_object) {
+                    auto& weather = object.value->at("weather");
+                    require_with_context(weather.is_object(), "Workspace Area source has no weather object");
+                    parent = &weather;
+                    parent_depth = object.depth + 2u;
+                } else if (spec->area_flag_mask != 0) {
+                    parent = object.value;
+                    json_field_name = "flags";
+                    parent_depth = object.depth + 1u;
+                    area_flag_mask = spec->area_flag_mask;
+                } else {
+                    parent = object.value;
+                    parent_depth = object.depth + 1u;
+                }
+            } else if (field.native_storage == smalls::PropsetNativeStorage::module_fields) {
+                parent = object.value;
+                parent_depth = object.depth + 1u;
             } else {
                 parent = &object.value->at(descriptor.schema);
             }
-            auto& destination = state.field(*parent, descriptor.field.name, object.document, parent_depth);
+            auto& destination = state.field(*parent, json_field_name, object.document, parent_depth);
             if (descriptor.field.shape == smalls::PropsetFieldShape::fixed_array) {
-                if (native_visual) {
+                if (native_storage) {
                     require_with_context(destination.is_array() && destination.size() == descriptor.field.extent,
-                        "Workspace checkpoint item visual array shape differs from source");
+                        "Workspace checkpoint native array shape differs from source");
                 } else {
                     if (destination.is_null()) { replace(destination, Json::array(), state.events); }
                     require_with_context(destination.is_array() && destination.size() <= descriptor.field.extent,
@@ -1162,12 +1254,22 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
             auto& offset = offsets[static_cast<size_t>(descriptor.field.primitive)];
             for (size_t n = 0; n < group.count; ++n) {
                 const auto index = input.elements[element++];
-                const auto current = native_visual
-                    ? item_visual_value(owners[group.owner], field, index)
+                const auto current = native_storage
+                    ? native_primitive_value(owners[group.owner], field, index)
                     : primitive_value(runtime, serializer, ref, field, index);
                 check_value(current, descriptor.field.primitive, published ? input.after : input.before, offset);
                 auto value = desired_value(descriptor.field.primitive, input.after, offset++);
-                if (descriptor.field.shape == smalls::PropsetFieldShape::scalar) {
+                if (area_flag_mask != 0) {
+                    require_with_context(destination.is_number_unsigned() || destination.is_number_integer(),
+                        "Workspace checkpoint Area flags field is not an integer");
+                    uint32_t bits = destination.get<uint32_t>();
+                    if (value.get<int32_t>() != 0) {
+                        bits |= area_flag_mask;
+                    } else {
+                        bits &= ~area_flag_mask;
+                    }
+                    replace(destination, Json(bits), state.events);
+                } else if (descriptor.field.shape == smalls::PropsetFieldShape::scalar) {
                     replace(destination, std::move(value), state.events);
                 } else {
                     const auto missing = index < destination.size() ? 0 : index + 1 - destination.size();
@@ -1353,7 +1455,7 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
                     && current.expected == (published ? row.desired : row.expected),
                 "Workspace checkpoint localized value differs from operation expectation");
             const auto& object = objects[row.owner];
-            const auto target = text_destination(*object.value, object.depth, input.text_fields[row.field]);
+            const auto target = text_destination(*object.value, object.depth, owners[row.owner].type, input.text_fields[row.field]);
             auto& destination = state.field(*target.parent, target.name, object.document, target.depth);
             ensure_text(runtime, current.target, destination, state.events);
             auto& translations = destination.at("strings");
@@ -1383,15 +1485,15 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
             const auto& row = input.strrefs[i];
             require_with_context(strrefs[i].expected == (published ? row.desired : row.expected), "Workspace checkpoint StrRef differs from operation expectation");
             const auto& object = objects[row.owner];
-            const auto target = text_destination(*object.value, object.depth, input.text_fields[row.field]);
+            const auto target = text_destination(*object.value, object.depth, owners[row.owner].type, input.text_fields[row.field]);
             auto& destination = state.field(*target.parent, target.name, object.document, target.depth);
             ensure_text(runtime, strrefs[i].target, destination, state.events);
             replace(destination.at("strref"), row.desired, state.events);
         }
         std::vector<ObjectStringTarget> plain_targets;
+        plain_targets.reserve(input.strings.size());
         for (const auto& row : input.strings) {
-            const auto storage = input.text_fields[row.field].declaration.storage;
-            plain_targets.push_back({owners[row.owner], storage == ObjectTextStorage::object_tag ? ObjectStringSlot::tag : ObjectStringSlot::comment});
+            plain_targets.push_back(plain_string_target(runtime, owners[row.owner], input.text_fields[row.field]));
         }
         std::vector<ObjectStringAssignment> plain(plain_targets.size());
         const bool plain_captured = capture_object_strings(plain_targets, plain, error);
@@ -1402,7 +1504,7 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
             require_with_context(plain[i].expected == (published ? row.desired : row.expected),
                 "Workspace checkpoint plain string differs from operation expectation");
             const auto& object = objects[row.owner];
-            const auto target = text_destination(*object.value, object.depth, input.text_fields[row.field]);
+            const auto target = text_destination(*object.value, object.depth, owners[row.owner].type, input.text_fields[row.field]);
             auto& destination = state.field(*target.parent, target.name, object.document, target.depth);
             replace(destination, row.desired, state.events);
         }

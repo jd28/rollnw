@@ -18,6 +18,7 @@
 
 namespace nw {
 class PreparedObjectFields;
+class PreparedObjectStrings;
 }
 
 namespace nw::smalls {
@@ -114,6 +115,7 @@ public:
 private:
     friend struct Runtime;
     friend class nw::PreparedObjectFields;
+    friend class nw::PreparedObjectStrings;
 
     // Synchronous field publication only: borrows expire on any object,
     // schema or array mutation. Preparation validates the complete live layout.

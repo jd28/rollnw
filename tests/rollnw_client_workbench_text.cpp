@@ -37,7 +37,7 @@ TEST(WorkbenchTextDeclarations, InstalledAlternateAndEmptyBindingsOwnTheirNames)
     std::vector<WorkbenchTextBinding> output;
     std::string error;
     ASSERT_TRUE(load_workbench_text_bindings(runtime, "toolset.ui", output, error)) << error;
-    EXPECT_EQ(output, (std::vector<WorkbenchTextBinding>{{WorkbenchTextRole::details, "authored_object_details_v3", {"group", "label", "value", "field", "assignment", "scalar_schema", "scalar_field", "scalar_value", "scalar_minimum", "scalar_maximum", "scalar_element", "scalar_editor", "choice_source", "choice_property", "choice_current"}, {"language"}}, {WorkbenchTextRole::values, "authored_text_values_v2", {"reference", "text", "resolved", "present"}, {"field", "translation"}}}));
+    EXPECT_EQ(output, (std::vector<WorkbenchTextBinding>{{WorkbenchTextRole::details, "authored_object_details_v3", {"group", "label", "value", "field", "assignment", "scalar_schema", "scalar_field", "scalar_value", "scalar_minimum", "scalar_maximum", "scalar_element", "scalar_editor", "choice_source", "choice_property", "choice_current", "scalar_real"}, {"language"}}, {WorkbenchTextRole::values, "authored_text_values_v2", {"reference", "text", "resolved", "present"}, {"field", "translation"}}}));
     ASSERT_NE(runtime.load_module_from_source("test.text_bindings", declaration + alternate + "}; }"), nullptr);
     ASSERT_TRUE(load_workbench_text_bindings(runtime, "test.text_bindings", output, error)) << error;
     const auto retained = output;
@@ -643,4 +643,103 @@ TEST_F(WorkbenchText, MultilineAssignmentsExtractToCommentSnapshotOutsideRows)
     EXPECT_TRUE(result.comment.editable);
     EXPECT_EQ(result.text_view(result.comment.authored_assignment), "object_comment");
     EXPECT_EQ(result.text_view(result.comment.value), "Description value");
+}
+
+TEST_F(WorkbenchText, DetailsV3ParsesFloatDynamicArrayAndReadOnlyModuleComment)
+{
+    ASSERT_NO_FATAL_FAILURE(details());
+    bindings[0].columns.insert(bindings[0].columns.end(), {"destination", "scalar_schema", "scalar_field", "scalar_value", "scalar_min", "scalar_max", "scalar_element", "scalar_editor", "choice_source", "choice_property", "choice_current", "scalar_real"});
+    manifest.schemas = {
+        {"nwn1.propsets.CreatureStats", ObjectType::creature, {
+                                                                  {"skills", smalls::PropsetPrimitive::integer, smalls::PropsetFieldShape::dynamic_array, 0, 256, {{PropsetTypeKind::primitive, "int"}}},
+                                                              }},
+        {"nwn1.propsets.SoundState", ObjectType::sound, {
+                                                            {"distance_min", smalls::PropsetPrimitive::real, smalls::PropsetFieldShape::scalar, 1, 1, {{PropsetTypeKind::primitive, "float"}}},
+                                                        }},
+    };
+    manifest.views[0].records.columns.insert(manifest.views[0].records.columns.end(), {
+                                                                                          {"destination", "string", "string", DataValueType::string},
+                                                                                          {"scalar_schema", "string", "string", DataValueType::string},
+                                                                                          {"scalar_field", "string", "string", DataValueType::string},
+                                                                                          {"scalar_value", "int32", "int", DataValueType::integer},
+                                                                                          {"scalar_min", "int32", "int", DataValueType::integer},
+                                                                                          {"scalar_max", "int32", "int", DataValueType::integer},
+                                                                                          {"scalar_element", "int32", "int", DataValueType::integer},
+                                                                                          {"scalar_editor", "int32", "int", DataValueType::integer},
+                                                                                          {"choice_source", "string", "string", DataValueType::string},
+                                                                                          {"choice_property", "int32", "int", DataValueType::integer},
+                                                                                          {"choice_current", "int32", "int", DataValueType::integer},
+                                                                                          {"scalar_real", "float32", "float", DataValueType::floating},
+                                                                                      });
+    auto& page = input.results[0].pages[0];
+    page.integers[6] = 0; // key[0]
+    page.integers[7] = 0; // key[1]
+    page.integers[8] = 0; // key[2]
+    page.strings.insert(page.strings.end(), {
+                                                // destination
+                                                "",
+                                                "",
+                                                "",
+                                                // scalar_schema
+                                                "nwn1.propsets.SoundState",
+                                                "nwn1.propsets.CreatureStats",
+                                                "",
+                                                // scalar_field
+                                                "distance_min",
+                                                "skills",
+                                                "",
+                                                // choice_source
+                                                "",
+                                                "",
+                                                "",
+                                            });
+    page.integers.insert(page.integers.end(), {
+                                                  // scalar_value
+                                                  0,
+                                                  7,
+                                                  0,
+                                                  // scalar_min
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  // scalar_max
+                                                  0,
+                                                  255,
+                                                  0,
+                                                  // scalar_element
+                                                  -1,
+                                                  3,
+                                                  -1,
+                                                  // scalar_editor
+                                                  int32_t(ObjectDetailsEditorKind::floating),
+                                                  int32_t(ObjectDetailsEditorKind::integer),
+                                                  int32_t(ObjectDetailsEditorKind::multiline_string),
+                                                  // choice_property
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  // choice_current
+                                                  0,
+                                                  0,
+                                                  0,
+                                              });
+    page.reals = {12.5f, 0.0f, 0.0f};
+    ObjectDetailsSnapshot result;
+    ASSERT_TRUE(build_workbench_text_details(bindings, manifest, request, input, {&result, 1}, error)) << error;
+    ASSERT_EQ(result.rows.size(), 3u); // 1 section header ("Identity") + 2 value rows (comment stripped)
+    EXPECT_EQ(result.rows[1].editor, ObjectDetailsEditorKind::floating);
+    EXPECT_FLOAT_EQ(result.rows[1].edit_real, 12.5f);
+    EXPECT_FALSE(result.rows[1].authored_dynamic_array);
+    EXPECT_EQ(result.rows[2].editor, ObjectDetailsEditorKind::integer);
+    EXPECT_EQ(result.rows[2].element_index, 3);
+    EXPECT_EQ(result.rows[2].edit_value, 7);
+    EXPECT_TRUE(result.rows[2].authored_dynamic_array);
+    EXPECT_TRUE(result.comment.present);
+    EXPECT_FALSE(result.comment.editable);
+    EXPECT_EQ(result.text_view(result.comment.value), "Description value");
+
+    // Non-finite float must be rejected cleanly.
+    page.reals[0] = std::numeric_limits<float>::infinity();
+    ObjectDetailsSnapshot bad_result;
+    EXPECT_FALSE(build_workbench_text_details(bindings, manifest, request, input, {&bad_result, 1}, error));
 }
