@@ -26,6 +26,11 @@ on:
       - "tools/docs/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
+    inputs:
+      sign_macos:
+        description: Test macOS signing and notarization of smalls-lsp-darwin-arm64 on main or release tags
+        type: boolean
+        default: false
 
 env:
   ROLLNW_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/vscode-smalls/') && github.ref_name || '' }}
@@ -150,8 +155,115 @@ jobs:
             smalls-lsp-darwin-arm64
             smalls-lsp-darwin-arm64.json
 
-  package:
+  sign-macos-binary:
     needs: build-binaries
+    if: >-
+      needs.build-binaries.result == 'success' &&
+      ((github.event_name == 'push' &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/vscode-smalls/')) &&
+        vars.MACOS_SIGNING_ENABLED == 'true') ||
+       (github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/vscode-smalls/')) &&
+        inputs.sign_macos))
+    runs-on: macos-15
+    timeout-minutes: 30
+    name: Sign macOS VS Code Binary
+    environment: macos-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Download macOS arm64 Binary
+        uses: actions/download-artifact@v8
+        with:
+          name: smalls-lsp-darwin-arm64
+          path: tmp/macos-signing
+
+      - name: Sign, verify, and notarize smalls-lsp-darwin-arm64
+        env:
+          APPLE_DEVELOPER_ID_CERT_B64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_B64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_B64: ${{ secrets.APPLE_NOTARY_KEY_B64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+
+          BIN="tmp/macos-signing/smalls-lsp-darwin-arm64"
+          test -f "$BIN"
+          chmod +x "$BIN"
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/rollnw-vscode-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          NOTARY_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          NOTARY_ZIP="$RUNNER_TEMP/smalls-lsp-darwin-arm64-notarize.zip"
+
+          printf '%s' "$APPLE_DEVELOPER_ID_CERT_B64" | base64 --decode > "$CERT_PATH"
+          chmod 600 "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security import "$CERT_PATH" \
+            -P "$APPLE_DEVELOPER_ID_CERT_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASS" \
+            "$KEYCHAIN_PATH"
+
+          SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | awk '/Developer ID Application:/ { print $2; exit }')"
+          if [ -z "$SIGN_IDENTITY" ]; then
+            echo "No Developer ID Application signing identity found in imported certificate" >&2
+            exit 1
+          fi
+
+          codesign --force --options runtime --timestamp \
+            --keychain "$KEYCHAIN_PATH" \
+            --sign "$SIGN_IDENTITY" \
+            "$BIN"
+
+          codesign --verify --strict --verbose=2 "$BIN"
+          info="$(codesign -dv --verbose=4 "$BIN" 2>&1)"
+          grep -q "Authority=Developer ID Application:" <<< "$info"
+          grep -q "Timestamp=" <<< "$info"
+
+          # Smoke-check execution under Hardened Runtime.
+          "$BIN" --version
+
+          printf '%s' "$APPLE_NOTARY_KEY_B64" | base64 --decode > "$NOTARY_KEY_PATH"
+          chmod 600 "$NOTARY_KEY_PATH"
+          ditto -c -k --keepParent "$BIN" "$NOTARY_ZIP"
+          xcrun notarytool submit "$NOTARY_ZIP" \
+            --key "$NOTARY_KEY_PATH" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+
+      - name: Clean up signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/rollnw-vscode-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/smalls-lsp-darwin-arm64-notarize.zip"
+
+      - name: Upload signed macOS arm64 Binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: smalls-lsp-darwin-arm64-signed
+          if-no-files-found: error
+          path: |
+            tmp/macos-signing/smalls-lsp-darwin-arm64
+            tmp/macos-signing/smalls-lsp-darwin-arm64.json
+
+  package:
+    needs: [build-binaries, sign-macos-binary]
+    if: >-
+      !cancelled() &&
+      needs.build-binaries.result == 'success' &&
+      (needs.sign-macos-binary.result == 'success' || needs.sign-macos-binary.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: Linux Node VSIX Package
@@ -173,11 +285,23 @@ jobs:
             exit 1
           fi
 
-      - name: Download all artifacts
+      - name: Download Linux Binary
         uses: actions/download-artifact@v8
         with:
+          name: smalls-lsp-linux-x64
           path: tools/vscode-smalls/bin
-          merge-multiple: true
+
+      - name: Download Windows Binary
+        uses: actions/download-artifact@v8
+        with:
+          name: smalls-lsp-win32-x64.exe
+          path: tools/vscode-smalls/bin
+
+      - name: Download macOS arm64 Binary
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.sign-macos-binary.result == 'success' && 'smalls-lsp-darwin-arm64-signed' || 'smalls-lsp-darwin-arm64' }}
+          path: tools/vscode-smalls/bin
 
       - name: Set execute permissions on linux/macos binaries
         run: chmod +x tools/vscode-smalls/bin/smalls-lsp-*

@@ -5,10 +5,11 @@ Status: **Phase 1 complete on macOS Apple Silicon** (native Metal 3 backend in
 `mudl` with `imgui_impl_metal.mm`, and `rollnw-client` with native RmlUi MSL
 shaders — verified under `MTL_DEBUG_LAYER=1` via `RenderGfx*`, `Render*:ClientGfx*`,
 `mudl`, and live module rendering in `rollnw-client` on Apple M5).
-**Phase 2 (macOS client/server/CI/packaging/signing parity) implemented on
-`macos-parity` (verified locally on Linux GCC/Clang; pending `macos-15` CI and
-Apple Silicon hardware verification, plus Apple Developer Program activation
-for notarization in [macos-signing-and-notarization.md](macos-signing-and-notarization.md)).**
+**Phase 2 (macOS client/server/CI/packaging/signing parity) landed on `main`
+(PR #132) and verified on `macos-15` CI — including green `macos-tools-sign`
+Hardened Runtime signing and Apple notarization (closed in
+[macos-signing-and-notarization.md](closed/macos-signing-and-notarization.md));
+live Apple Silicon local-server hardware smoke check remains open.**
 **Amended 2026-11-25: Phase 0 (MoltenVK bring-up) has been skipped and removed.**
 Because the Slang shader toolchain migration has already landed on `main`
 (providing pinned `macos-aarch64` prebuilts and native MSL output), the port
@@ -250,9 +251,9 @@ Implemented (verified locally on Linux GCC/Clang; pending `macos-15` CI and Appl
 
 Remaining external / hardware verification gates for Phase 2:
 
-- Green `macos-15` CI runs covering `build` (`ci-macos -DROLLNW_BUILD_SERVER=ON`), `macos-renderer-tools`, and `macos-tools-package` (including `otool -L` and `validate_tool_packages.cmake` for `rollnw-server`).
-- Live Apple Silicon verification of `rollnw-client` local-server launch (`local_server.cpp` -> `rollnw-server`) and Metal headless test suite.
-- Apple Developer Program activation and dry-run of `macos-tools-sign` notarization (tracked in [macos-signing-and-notarization.md](macos-signing-and-notarization.md)).
+- ~~Green `macos-15` CI runs covering `build` (`ci-macos -DROLLNW_BUILD_SERVER=ON`), `macos-renderer-tools`, and `macos-tools-package` (including `otool -L` and `validate_tool_packages.cmake` for `rollnw-server`).~~ **Done** (PR #132 merged 2026-12-04).
+- ~~Apple Developer Program activation and dry-run of `macos-tools-sign` notarization~~ **Done** (2026-12-05; archived in [macos-signing-and-notarization.md](closed/macos-signing-and-notarization.md)).
+- Live Apple Silicon verification of `rollnw-client` local-server launch (`local_server.cpp` -> `rollnw-server`), Gatekeeper smoke check on a quarantined signed package, and Metal headless test suite.
 
 ### Phase 3 — iPadOS client, full toolset, touch-adapted
 
