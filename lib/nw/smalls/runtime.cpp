@@ -3,6 +3,7 @@
 #include "../kernel/Kernel.hpp"
 #include "../kernel/Strings.hpp"
 #include "../log.hpp"
+#include "../objects/equipment_changes.hpp"
 #include "../profiles/nwn1/spellbook_migration.hpp"
 #include "../profiles/nwn1/terrain_native.hpp"
 #include "../resources/StaticDirectory.hpp"
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -329,6 +331,7 @@ void Runtime::load_profile_hooks()
     profile_initialize_blueprints_hook_ = initialize_blueprints;
     profile_match_qualifier_hook_ = match_qualifier;
     load_profile_display_hooks();
+    load_profile_gameplay_hooks();
 }
 
 void Runtime::load_profile_display_hooks()
@@ -499,6 +502,163 @@ void Runtime::load_profile_display_hooks()
     }
     profile_information_hook_ = information;
     compile_profile_resource_preparations();
+}
+
+void Runtime::load_profile_gameplay_hooks()
+{
+    profile_equip_item_hook_ = nullptr;
+    profile_unequip_item_hook_ = nullptr;
+    profile_publish_equipment_changes_hook_ = nullptr;
+    profile_resolve_ability_policy_hook_ = nullptr;
+    profile_begin_ability_hook_ = nullptr;
+    profile_continue_ability_hook_ = nullptr;
+    profile_complete_ability_hook_ = nullptr;
+    profile_creature_heartbeat_propset_type_ = invalid_type_id;
+    profile_creature_heartbeat_offset_ = UINT32_MAX;
+    profile_trigger_scripts_propset_type_ = invalid_type_id;
+    profile_trigger_enter_offset_ = UINT32_MAX;
+    profile_trigger_exit_offset_ = UINT32_MAX;
+    profile_trigger_heartbeat_offset_ = UINT32_MAX;
+
+    if (!profile_hook_module_) {
+        return;
+    }
+
+    const TypeID creature_type = object_subtype_for_tag(ObjectType::creature);
+    const TypeID item_type = object_subtype_for_tag(ObjectType::item);
+    const TypeID area_type = object_subtype_for_tag(ObjectType::area);
+
+    const auto* equip_hook = profile_hook_module_->get_function("equip_item");
+    const std::array equip_params{creature_type, item_type, int_type()};
+    if (equip_hook && !function_has_signature(*this, equip_hook, equip_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile equip_item hook");
+    }
+    profile_equip_item_hook_ = equip_hook;
+
+    const auto* unequip_hook = profile_hook_module_->get_function("unequip_item");
+    const std::array unequip_params{creature_type, int_type()};
+    if (unequip_hook && !function_has_signature(*this, unequip_hook, unequip_params, object_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile unequip_item hook");
+    }
+    profile_unequip_item_hook_ = unequip_hook;
+
+    const auto* publish_equip = profile_hook_module_->get_function("publish_equipment_changes");
+    if (publish_equip) {
+        const TypeID changes_array_type = type_id("array!(core.item.EquipmentChange)", false);
+        const std::array publish_params{creature_type, changes_array_type, bool_type()};
+        if (changes_array_type == invalid_type_id
+            || !function_has_signature(*this, publish_equip, publish_params, void_type())) {
+            throw std::runtime_error("runtime: invalid selected-profile publish_equipment_changes hook");
+        }
+        profile_publish_equipment_changes_hook_ = publish_equip;
+    }
+
+    const auto* ability_policy = profile_hook_module_->get_function("resolve_ability_policy");
+    if (ability_policy) {
+        const TypeID policy_type = type_id("core.combat.AbilityPolicy", false);
+        const std::array policy_params{creature_type, int_type(), int_type(), int_type(), int_type()};
+        if (policy_type == invalid_type_id
+            || !function_has_signature(*this, ability_policy, policy_params, policy_type)) {
+            throw std::runtime_error("runtime: invalid selected-profile resolve_ability_policy hook");
+        }
+        profile_resolve_ability_policy_hook_ = ability_policy;
+    }
+
+    const auto* begin_hook = profile_hook_module_->get_function("begin_ability");
+    if (begin_hook) {
+        const TypeID begin_type = type_id("core.combat.AbilityBeginResult", false);
+        const std::array begin_params{
+            area_type, creature_type, int_type(), int_type(), int_type(), int_type(), int_type()};
+        if (begin_type == invalid_type_id
+            || !function_has_signature(*this, begin_hook, begin_params, begin_type)) {
+            throw std::runtime_error("runtime: invalid selected-profile begin_ability hook");
+        }
+        profile_begin_ability_hook_ = begin_hook;
+    }
+
+    const auto* continue_hook = profile_hook_module_->get_function("continue_ability");
+    const std::array continue_params{
+        area_type, creature_type, int_type(), int_type(), int_type(), int_type(),
+        int_type(), int_type(), int_type(), int_type(), int_type(), int_type()};
+    if (continue_hook
+        && !function_has_signature(*this, continue_hook, continue_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile continue_ability hook");
+    }
+    profile_continue_ability_hook_ = continue_hook;
+
+    const auto* complete_hook = profile_hook_module_->get_function("complete_ability");
+    if (complete_hook) {
+        const TypeID impact_type = type_id("core.combat.AbilityImpactResult", false);
+        const std::array complete_params{
+            area_type, creature_type, int_type(), int_type(), int_type(), int_type(),
+            object_type(), bool_type(), float_type(), float_type(), float_type(),
+            float_type(), int_type(), int_type(), int_type(), int_type(), int_type()};
+        if (impact_type == invalid_type_id
+            || !function_has_signature(*this, complete_hook, complete_params, impact_type)) {
+            throw std::runtime_error("runtime: invalid selected-profile complete_ability hook");
+        }
+        profile_complete_ability_hook_ = complete_hook;
+    }
+
+    const TypeID resref_type = type_id("core.types.ResRef", false);
+    const auto resolve_descriptor_propset = [&](StringView hook_name) -> TypeID {
+        const auto* hook = profile_hook_module_->get_function(hook_name);
+        if (!hook) {
+            return invalid_type_id;
+        }
+        if (!function_has_signature(*this, hook, {}, string_type())) {
+            throw std::runtime_error(fmt::format("runtime: invalid selected-profile {} hook", hook_name));
+        }
+        auto result = execute_compiled(profile_hook_module_, hook, {});
+        if (!result.ok() || result.value.type_id != string_type() || result.value.storage != ValueStorage::heap) {
+            throw std::runtime_error(fmt::format("runtime: selected-profile {} hook failed", hook_name));
+        }
+        const StringView schema_name = get_string_view(result.value.data.hptr);
+        if (schema_name.empty()) {
+            return invalid_type_id;
+        }
+        return type_id(schema_name, false);
+    };
+
+    if (resref_type != invalid_type_id) {
+        const TypeID hb_type = resolve_descriptor_propset("creature_heartbeat_propset");
+        if (hb_type != invalid_type_id) {
+            if (const auto* def = get_struct_def(hb_type)) {
+                for (uint32_t i = 0; i < def->field_count; ++i) {
+                    const auto& f = def->fields[i];
+                    if (f.name.view() == "on_heartbeat"
+                        && f.type_id == resref_type
+                        && static_cast<size_t>(f.offset) + sizeof(Resref) <= def->size) {
+                        profile_creature_heartbeat_propset_type_ = hb_type;
+                        profile_creature_heartbeat_offset_ = f.offset;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const TypeID trig_type = resolve_descriptor_propset("trigger_scripts_propset");
+        if (trig_type != invalid_type_id) {
+            if (const auto* def = get_struct_def(trig_type)) {
+                profile_trigger_scripts_propset_type_ = trig_type;
+                for (uint32_t i = 0; i < def->field_count; ++i) {
+                    const auto& f = def->fields[i];
+                    if (f.type_id != resref_type
+                        || static_cast<size_t>(f.offset) + sizeof(Resref) > def->size) {
+                        continue;
+                    }
+                    const StringView name = f.name.view();
+                    if (name == "on_enter") {
+                        profile_trigger_enter_offset_ = f.offset;
+                    } else if (name == "on_exit") {
+                        profile_trigger_exit_offset_ = f.offset;
+                    } else if (name == "on_heartbeat") {
+                        profile_trigger_heartbeat_offset_ = f.offset;
+                    }
+                }
+            }
+        }
+    }
 }
 
 bool Runtime::profile_displays_available() const noexcept
@@ -702,6 +862,322 @@ bool Runtime::profile_match_qualifier(ObjectHandle object, int32_t type,
         return false;
     }
     return result.value.data.bval;
+}
+
+bool Runtime::profile_has_equipment_hooks() const noexcept
+{
+    return profile_hook_module_ != nullptr
+        && profile_equip_item_hook_ != nullptr
+        && profile_unequip_item_hook_ != nullptr;
+}
+
+bool Runtime::profile_equip_item(ObjectHandle creature, ObjectHandle item, int32_t slot, bool& out_applied)
+{
+    out_applied = false;
+    if (!profile_hook_module_ || !profile_equip_item_hook_) {
+        return false;
+    }
+    Value cre_val = Value::make_object(creature);
+    cre_val.type_id = object_subtype_for_tag(creature.type);
+    Value item_val = Value::make_object(item);
+    item_val.type_id = object_subtype_for_tag(item.type);
+    auto result = execute_compiled(profile_hook_module_, profile_equip_item_hook_,
+        {cre_val, item_val, Value::make_int(slot)});
+    if (!result.ok() || result.value.type_id != bool_type()) {
+        LOG_F(WARNING, "runtime: selected-profile equip_item hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return false;
+    }
+    out_applied = result.value.data.bval;
+    return true;
+}
+
+bool Runtime::profile_unequip_item(ObjectHandle creature, int32_t slot, ObjectHandle& out_removed)
+{
+    out_removed = ObjectHandle{};
+    if (!profile_hook_module_ || !profile_unequip_item_hook_) {
+        return false;
+    }
+    Value cre_val = Value::make_object(creature);
+    cre_val.type_id = object_subtype_for_tag(creature.type);
+    auto result = execute_compiled(profile_hook_module_, profile_unequip_item_hook_,
+        {cre_val, Value::make_int(slot)});
+    if (!result.ok() || !is_object_like_type(result.value.type_id)) {
+        LOG_F(WARNING, "runtime: selected-profile unequip_item hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return false;
+    }
+    out_removed = result.value.data.oval;
+    return true;
+}
+
+bool Runtime::profile_publish_equipment_changes(ObjectHandle creature,
+    std::span<const EquipmentChange> changes, bool reverse)
+{
+    if (changes.empty()) {
+        return true;
+    }
+    if (!profile_hook_module_ || !profile_publish_equipment_changes_hook_) {
+        return true;
+    }
+    const TypeID type = type_id("core.item.EquipmentChange", false);
+    if (type == invalid_type_id) {
+        return false;
+    }
+    const HeapPtr array_ptr = create_array_typed(type, changes.size());
+    auto* array = get_array_typed(array_ptr);
+    if (!array) {
+        return false;
+    }
+    const Value value = Value::make_heap(array_ptr, heap_.get_header(array_ptr)->type_id);
+    ScopedRoots roots{*this, 1};
+    roots.add(value);
+    for (auto change : changes) {
+        if (reverse) {
+            std::swap(change.before, change.after);
+        }
+        array->append_value(detail::make_value(this, change), *this);
+    }
+    Value cre_val = Value::make_object(creature);
+    cre_val.type_id = object_subtype_for_tag(creature.type);
+    auto result = execute_compiled(profile_hook_module_, profile_publish_equipment_changes_hook_,
+        {cre_val, value, Value::make_bool(true)});
+    if (!result.ok()) {
+        LOG_F(WARNING, "runtime: selected-profile publish_equipment_changes hook failed: {}",
+            result.error_message);
+        return false;
+    }
+    return true;
+}
+
+bool Runtime::profile_has_ability_policy_hook() const noexcept
+{
+    return profile_hook_module_ != nullptr && profile_resolve_ability_policy_hook_ != nullptr;
+}
+
+bool Runtime::profile_resolve_ability_policy(ObjectHandle caster, int32_t domain, int32_t ability,
+    int32_t source, int32_t modifier, ProfileAbilityPolicy& out_policy)
+{
+    out_policy = {};
+    if (!profile_hook_module_ || !profile_resolve_ability_policy_hook_) {
+        return false;
+    }
+    Value caster_val = Value::make_object(caster);
+    caster_val.type_id = object_subtype_for_tag(caster.type);
+    auto result = execute_compiled(profile_hook_module_, profile_resolve_ability_policy_hook_,
+        {caster_val, Value::make_int(domain), Value::make_int(ability),
+            Value::make_int(source), Value::make_int(modifier)});
+    if (!result.ok() || result.value.type_id != profile_resolve_ability_policy_hook_->return_type) {
+        LOG_F(WARNING, "runtime: selected-profile resolve_ability_policy hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return false;
+    }
+    const auto* def = get_struct_def(result.value.type_id);
+    if (!def || def->field_count < 4) {
+        return false;
+    }
+    const float range = read_struct_value_field(result.value, def, 0).data.fval;
+    const float aoe_radius = read_struct_value_field(result.value, def, 1).data.fval;
+    const int32_t cast_ticks = read_struct_value_field(result.value, def, 2).data.ival;
+    const bool valid = read_struct_value_field(result.value, def, 3).data.bval;
+    if (!std::isfinite(range) || range < 0.0f || !std::isfinite(aoe_radius) || aoe_radius < 0.0f
+        || cast_ticks < 0) {
+        return false;
+    }
+    out_policy.range = range;
+    out_policy.aoe_radius = aoe_radius;
+    out_policy.cast_ticks = static_cast<uint32_t>(cast_ticks);
+    out_policy.valid = valid;
+    return true;
+}
+
+bool Runtime::profile_begin_ability(ObjectHandle area, ObjectHandle actor, int32_t domain,
+    int32_t ability, int32_t source, int32_t modifier, uint8_t flags,
+    ProfileAbilityBeginResult& out_begin)
+{
+    out_begin = {};
+    if (!profile_hook_module_ || !profile_begin_ability_hook_) {
+        return false;
+    }
+    Value area_val = Value::make_object(area);
+    area_val.type_id = object_subtype_for_tag(area.type);
+    Value actor_val = Value::make_object(actor);
+    actor_val.type_id = object_subtype_for_tag(actor.type);
+    auto result = execute_compiled(profile_hook_module_, profile_begin_ability_hook_,
+        {area_val, actor_val, Value::make_int(domain), Value::make_int(ability),
+            Value::make_int(source), Value::make_int(modifier),
+            Value::make_int(static_cast<int32_t>(flags))});
+    if (!result.ok() || result.value.type_id != profile_begin_ability_hook_->return_type) {
+        LOG_F(WARNING, "runtime: selected-profile begin_ability hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return false;
+    }
+    const auto* def = get_struct_def(result.value.type_id);
+    if (!def || def->field_count < 5) {
+        return false;
+    }
+    out_begin.status = read_struct_value_field(result.value, def, 0).data.ival;
+    out_begin.context[0] = read_struct_value_field(result.value, def, 1).data.ival;
+    out_begin.context[1] = read_struct_value_field(result.value, def, 2).data.ival;
+    out_begin.context[2] = read_struct_value_field(result.value, def, 3).data.ival;
+    out_begin.context[3] = read_struct_value_field(result.value, def, 4).data.ival;
+    return true;
+}
+
+bool Runtime::profile_has_continue_ability_hook() const noexcept
+{
+    return profile_hook_module_ && profile_continue_ability_hook_;
+}
+
+std::optional<bool> Runtime::profile_continue_ability(ObjectHandle area, ObjectHandle actor,
+    int32_t domain, int32_t ability, int32_t source, int32_t modifier, uint8_t flags,
+    int32_t damage_taken, std::span<const int32_t, 4> context)
+{
+    if (!profile_hook_module_ || !profile_continue_ability_hook_) {
+        return std::nullopt;
+    }
+    Value area_val = Value::make_object(area);
+    area_val.type_id = object_subtype_for_tag(area.type);
+    Value actor_val = Value::make_object(actor);
+    actor_val.type_id = object_subtype_for_tag(actor.type);
+    Vector<Value> args;
+    args.reserve(12);
+    args.push_back(area_val);
+    args.push_back(actor_val);
+    args.push_back(Value::make_int(domain));
+    args.push_back(Value::make_int(ability));
+    args.push_back(Value::make_int(source));
+    args.push_back(Value::make_int(modifier));
+    args.push_back(Value::make_int(static_cast<int32_t>(flags)));
+    args.push_back(Value::make_int(damage_taken));
+    args.push_back(Value::make_int(context[0]));
+    args.push_back(Value::make_int(context[1]));
+    args.push_back(Value::make_int(context[2]));
+    args.push_back(Value::make_int(context[3]));
+    auto result = execute_compiled(profile_hook_module_, profile_continue_ability_hook_, args);
+    if (!result.ok() || result.value.type_id != bool_type()) {
+        LOG_F(WARNING, "runtime: selected-profile continue_ability hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return std::nullopt;
+    }
+    return result.value.data.bval;
+}
+
+bool Runtime::profile_complete_ability(ObjectHandle area, ObjectHandle actor,
+    int32_t domain, int32_t ability, int32_t source, int32_t modifier,
+    ObjectHandle target, bool has_point, glm::vec3 point, float aoe_radius,
+    uint8_t flags, std::span<const int32_t, 4> context,
+    ProfileAbilityImpactResult& out_result)
+{
+    out_result = {};
+    if (!profile_hook_module_ || !profile_complete_ability_hook_) {
+        return false;
+    }
+    Value area_val = Value::make_object(area);
+    area_val.type_id = object_subtype_for_tag(area.type);
+    Value actor_val = Value::make_object(actor);
+    actor_val.type_id = object_subtype_for_tag(actor.type);
+    Vector<Value> args;
+    args.reserve(17);
+    args.push_back(area_val);
+    args.push_back(actor_val);
+    args.push_back(Value::make_int(domain));
+    args.push_back(Value::make_int(ability));
+    args.push_back(Value::make_int(source));
+    args.push_back(Value::make_int(modifier));
+    args.push_back(Value::make_object(target));
+    args.push_back(Value::make_bool(has_point));
+    args.push_back(Value::make_float(point.x));
+    args.push_back(Value::make_float(point.y));
+    args.push_back(Value::make_float(point.z));
+    args.push_back(Value::make_float(aoe_radius));
+    args.push_back(Value::make_int(static_cast<int32_t>(flags)));
+    args.push_back(Value::make_int(context[0]));
+    args.push_back(Value::make_int(context[1]));
+    args.push_back(Value::make_int(context[2]));
+    args.push_back(Value::make_int(context[3]));
+
+    auto result = execute_compiled(profile_hook_module_, profile_complete_ability_hook_, args);
+    if (!result.ok() || result.value.type_id != profile_complete_ability_hook_->return_type) {
+        LOG_F(WARNING, "runtime: selected-profile complete_ability hook failed: {}",
+            result.ok() ? "invalid return type" : result.error_message);
+        return false;
+    }
+    const auto* def = get_struct_def(result.value.type_id);
+    if (!def || def->field_count < 3) {
+        return false;
+    }
+    out_result.status = read_struct_value_field(result.value, def, 0).data.ival;
+    const int32_t applied = read_struct_value_field(result.value, def, 1).data.ival;
+    const int32_t affected = read_struct_value_field(result.value, def, 2).data.ival;
+    out_result.applied_effects = applied > 0 ? static_cast<uint32_t>(applied) : 0u;
+    out_result.affected_count = affected > 0 ? static_cast<uint32_t>(affected) : 0u;
+    return true;
+}
+
+bool Runtime::profile_creature_heartbeats(std::span<const ObjectHandle> actors,
+    std::span<Resref> out_scripts)
+{
+    if (actors.size() != out_scripts.size()) {
+        return false;
+    }
+    std::fill(out_scripts.begin(), out_scripts.end(), Resref{});
+    if (profile_creature_heartbeat_propset_type_ == invalid_type_id
+        || profile_creature_heartbeat_offset_ == UINT32_MAX) {
+        return true;
+    }
+    for (size_t i = 0; i < actors.size(); ++i) {
+        const auto ref = find_propset_ref(profile_creature_heartbeat_propset_type_, actors[i]);
+        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr) {
+            continue;
+        }
+        const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
+        if (!hdr->alive()) {
+            continue;
+        }
+        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+        std::memcpy(&out_scripts[i], base + profile_creature_heartbeat_offset_, sizeof(Resref));
+    }
+    return true;
+}
+
+bool Runtime::profile_trigger_scripts(std::span<const ObjectHandle> triggers,
+    std::span<Resref> out_on_enter,
+    std::span<Resref> out_on_exit,
+    std::span<Resref> out_on_heartbeat)
+{
+    if (triggers.size() != out_on_enter.size()
+        || triggers.size() != out_on_exit.size()
+        || triggers.size() != out_on_heartbeat.size()) {
+        return false;
+    }
+    std::fill(out_on_enter.begin(), out_on_enter.end(), Resref{});
+    std::fill(out_on_exit.begin(), out_on_exit.end(), Resref{});
+    std::fill(out_on_heartbeat.begin(), out_on_heartbeat.end(), Resref{});
+    if (profile_trigger_scripts_propset_type_ == invalid_type_id) {
+        return true;
+    }
+    for (size_t i = 0; i < triggers.size(); ++i) {
+        const auto ref = find_propset_ref(profile_trigger_scripts_propset_type_, triggers[i]);
+        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr) {
+            continue;
+        }
+        const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
+        if (!hdr->alive()) {
+            continue;
+        }
+        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+        if (profile_trigger_enter_offset_ != UINT32_MAX) {
+            std::memcpy(&out_on_enter[i], base + profile_trigger_enter_offset_, sizeof(Resref));
+        }
+        if (profile_trigger_exit_offset_ != UINT32_MAX) {
+            std::memcpy(&out_on_exit[i], base + profile_trigger_exit_offset_, sizeof(Resref));
+        }
+        if (profile_trigger_heartbeat_offset_ != UINT32_MAX) {
+            std::memcpy(&out_on_heartbeat[i], base + profile_trigger_heartbeat_offset_, sizeof(Resref));
+        }
+    }
+    return true;
 }
 
 void Runtime::register_internal_types()

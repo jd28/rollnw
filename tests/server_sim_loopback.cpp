@@ -1,27 +1,50 @@
 #include <gtest/gtest.h>
 
+#include "project.hpp"
+
 #include <nlohmann/json.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/nav/NavTileBuild.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/server/network_gns.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_protocol.hpp>
 #include <nw/server/sim_runtime.hpp>
 #include <nw/server/transport_gns.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace {
 using namespace nw::server;
@@ -229,17 +252,24 @@ protected:
         return {};
     }
 
-    void connect_peer(size_t client)
+    Json connect_peer_ready(size_t client)
     {
         SteamNetworkingIPAddr address;
         address.SetIPv4(0x7f000001, transport.port);
         clients[client] = transport.sockets->ConnectByIPAddress(address, 0, nullptr);
-        ASSERT_NE(clients[client], k_HSteamNetConnection_Invalid);
+        EXPECT_NE(clients[client], k_HSteamNetConnection_Invalid);
         send_json(client, {{"version", protocol_version}, {"kind", "hello"}, {"token", std::string(64, client == 0 ? '1' : '2')}});
         const auto deps = receive_json(client);
-        ASSERT_EQ(deps["kind"], "module_dependencies");
+        EXPECT_EQ(deps["kind"], "module_dependencies");
         send_json(client, {{"version", protocol_version}, {"kind", "dependencies_ready"}, {"world", deps["world"]}});
         const auto ready = receive_json(client);
+        EXPECT_EQ(ready["kind"], "session_ready");
+        return ready;
+    }
+
+    void connect_peer(size_t client)
+    {
+        const auto ready = connect_peer_ready(client);
         ASSERT_EQ(ready["kind"], "session_ready");
     }
 
@@ -356,8 +386,11 @@ fn _aoe_burst(use: AbilityUse): AbilityUseResult {
 
 fn register_test_abilities(): bool {
     Ability.clear_handlers();
+    Ability.clear_ability_policies();
     Ability.register_handler("loopback_single", Ability.domain_feat, 701, _single_target_strike);
+    Ability.register_ability_policy(Ability.domain_feat, 701, 12.0, 0.0, 0);
     Ability.register_handler("loopback_aoe", Ability.domain_feat, 702, _aoe_burst);
+    Ability.register_ability_policy(Ability.domain_feat, 702, 12.0, 5.0, 0);
     return true;
 }
 )"),
@@ -578,7 +611,7 @@ fn register_test_abilities(): bool {
     step_and_publish(30, rx);
     EXPECT_EQ(current_hp(npc), npc_hp_after_attack - 7);
 
-    // 6. Peer 1 casts AoE ability (domain_feat=1, id=702, aoe_radius=5.0m = 500 cm) centered on NPC.
+    // 6. Peer 1 casts AoE ability (domain_feat=1, id=702; server policy owns 5.0m radius) centered on NPC.
     // Both p0 (near x~6.5) and npc (x=7.0) are within 5m, while p1 (x~13) is outside.
     const int32_t p0_hp_before_aoe = current_hp(p0);
     const int32_t npc_hp_before_aoe = current_hp(npc);
@@ -586,9 +619,9 @@ fn register_test_abilities(): bool {
                             .actor = p1->handle(),
                             .target = npc->handle(),
                             .point = sim_area->poses[2].position,
-                            .param0 = 1,         // domain_feat
-                            .param1 = 702,       // _aoe_burst
-                            .param2 = 500 << 16, // source=0, aoe_cm=500 (5.0m)
+                            .param0 = 1,   // domain_feat
+                            .param1 = 702, // _aoe_burst (server policy radius = 5.0m)
+                            .param2 = 0,   // source=0; client supplies no AoE radius
                             .kind = SimCommandKind::use_ability,
                             .flags = sim_command_flag_has_point | sim_command_flag_hostile,
                         });
@@ -712,12 +745,21 @@ TEST_F(SimLoopback, SlowConsumerDropsLaneAAndMarksLaneBResyncWithoutStallingHeal
         sim_rt.world.clock.current_tick = static_cast<uint64_t>(t + 1);
         TransportStats tstats{};
         ASSERT_TRUE(pump_transport(transport, tstats));
-        // Keep Peer 1's unreliable send queue above sim_lane_a_pending_limit on
-        // cadence ticks so fast loopback (e.g. macOS) still exercises Lane A drop.
-        if (sim_rt.world.clock.current_tick % sim_rt.pose_publish_stride == 0 && total_lane_a_dropped == 0) {
-            for (int u = 0; u < 4; ++u) {
-                transport.sockets->SendMessageToConnection(peer1_conn, unreliable_filler.data(),
-                    static_cast<uint32_t>(unreliable_filler.size()), k_nSteamNetworkingSend_Unreliable, nullptr);
+        // Keep Peer 1's send queues above the Lane A / Lane B backpressure limits
+        // while it remains unpolled so fast loopback (e.g. macOS) cannot drain the
+        // pre-filled burst and auto-recover resync_required before the loop ends.
+        SteamNetConnectionRealTimeStatus_t peer1_status{};
+        if (transport.sockets->GetConnectionRealTimeStatus(peer1_conn, &peer1_status, 0, nullptr) == k_EResultOK) {
+            if (static_cast<uint32_t>(peer1_status.m_cbPendingReliable) <= transport.sim_lane_b_pending_limit) {
+                transport.sockets->SendMessageToConnection(peer1_conn, filler.data(),
+                    static_cast<uint32_t>(filler.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
+            }
+            if (sim_rt.world.clock.current_tick % sim_rt.pose_publish_stride == 0 && total_lane_a_dropped == 0
+                && static_cast<uint32_t>(peer1_status.m_cbPendingUnreliable) <= transport.sim_lane_a_pending_limit) {
+                for (int u = 0; u < 4; ++u) {
+                    transport.sockets->SendMessageToConnection(peer1_conn, unreliable_filler.data(),
+                        static_cast<uint32_t>(unreliable_filler.size()), k_nSteamNetworkingSend_Unreliable, nullptr);
+                }
             }
         }
         SimPublishStats pub{};
@@ -745,5 +787,615 @@ TEST_F(SimLoopback, SlowConsumerDropsLaneAAndMarksLaneBResyncWithoutStallingHeal
     EXPECT_GE(rx[0].poses.size(), 5u);
     EXPECT_GE(rx[0].events.size(), 10u);
 }
+
+TEST_F(SimLoopback, ModuleBootstrapJoinBindCommandAdmissionAndDisconnectCleanup)
+{
+    auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(mod, nullptr);
+    start_host();
+
+    std::string diagnostic;
+    SimModuleBootstrapStats bootstrap{};
+    ASSERT_TRUE(populate_sim_runtime_from_module(sim_rt, *mod, diagnostic, &bootstrap)) << diagnostic;
+    ASSERT_GE(bootstrap.areas_registered, 1u);
+    ASSERT_NE(sim_rt.entry_area.slot, sim_invalid_slot);
+
+    auto* entry_area = find_sim_area(sim_rt.world, sim_rt.entry_area);
+    ASSERT_NE(entry_area, nullptr);
+    const size_t authored_actors = entry_area->actor_handles.size();
+
+    // Connect Peer 0 WITHOUT manually binding sessions: dependencies_ready must bind a playable actor!
+    const auto ready = connect_peer_ready(0);
+    ASSERT_TRUE(ready.contains("actor")) << ready.dump();
+    ASSERT_TRUE(ready.contains("area")) << ready.dump();
+    const uint64_t actor_ull = std::stoull(ready["actor"].get_ref<const std::string&>());
+    const uint64_t area_ull = std::stoull(ready["area"].get_ref<const std::string&>());
+    const auto bound_actor = nw::ObjectHandle::from_ull(actor_ull);
+    EXPECT_EQ(bound_actor, sim_rt.world.session_controls[0].actor);
+    EXPECT_EQ(area_ull, entry_area->area_handle.to_ull());
+    EXPECT_TRUE(sim_rt.sessions[0].owns_spawned_actor);
+    EXPECT_EQ(entry_area->actor_handles.size(), authored_actors + 1u);
+
+    // Send a gameplay command for the server-assigned actor and verify admission + RNSP baseline!
+    std::array<ReceivedPackets, 2> rx{};
+    send_sim_command(0, SimCommand{
+                            .actor = bound_actor,
+                            .point = {0.0f, 1.0f, 0.0f},
+                            .kind = SimCommandKind::move_axis,
+                        });
+    step_and_publish(12, rx, false);
+
+    ASSERT_FALSE(rx[0].poses.empty());
+    bool saw_baseline_with_bound_actor = false;
+    for (const auto& frame : rx[0].poses) {
+        if ((frame.flags & sim_pose_frame_flag_baseline) != 0) {
+            for (const auto& row : frame.actors) {
+                if (row.actor == bound_actor) { saw_baseline_with_bound_actor = true; }
+            }
+        }
+    }
+    EXPECT_TRUE(saw_baseline_with_bound_actor);
+    for (const auto& batch : rx[0].events) {
+        for (const auto& ev : batch.events) {
+            EXPECT_NE(ev.kind, SimEventKind::command_rejected);
+        }
+    }
+
+    // Disconnect Peer 0 and verify session-owned actor is cleaned up while authored actors remain.
+    transport.sockets->CloseConnection(clients[0], 0, "Client disconnect", false);
+    clients[0] = k_HSteamNetConnection_Invalid;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (sim_rt.sessions[0].owns_spawned_actor && std::chrono::steady_clock::now() < deadline) {
+        pump();
+    }
+    EXPECT_FALSE(sim_rt.sessions[0].owns_spawned_actor);
+    EXPECT_EQ(sim_rt.world.session_controls[0].actor.id, nw::object_invalid);
+    EXPECT_EQ(entry_area->actor_handles.size(), authored_actors);
+    EXPECT_FALSE(nw::kernel::objects().valid(bound_actor));
+}
+
+TEST_F(SimLoopback, LaneBCongestionResyncRecoversAndConvergesAfterDrain)
+{
+    start_host();
+    const SimAreaRegistration area_reg{.area_handle = make_handle(2, nw::ObjectType::area)};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(sim_rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    constexpr size_t actor_count = 48;
+    std::vector<SimActorSpawn> spawns(actor_count);
+    std::vector<uint32_t> indices(actor_count);
+    std::vector<Status> statuses(actor_count);
+    for (size_t i = 0; i < actor_count; ++i) {
+        spawns[i] = SimActorSpawn{
+            .area = area_id,
+            .actor = make_handle(static_cast<uint32_t>(700 + i), nw::ObjectType::creature),
+            .position = {static_cast<float>(i % 8) * 1.5f, static_cast<float>(i / 8) * 1.5f, 0.0f},
+        };
+    }
+    ASSERT_TRUE(spawn_sim_actors(sim_rt.world, spawns, indices, statuses));
+
+    const std::array<SimSessionControlRequest, 2> binds{
+        SimSessionControlRequest{.session_index = 0, .area = area_id, .actor = spawns[0].actor},
+        SimSessionControlRequest{.session_index = 1, .area = area_id, .actor = spawns[1].actor},
+    };
+    std::array<Status, 2> bind_statuses{};
+    ASSERT_TRUE(bind_sim_sessions(sim_rt.world, binds, bind_statuses));
+
+    auto* sim_area = find_sim_area(sim_rt.world, area_id);
+    ASSERT_NE(sim_area, nullptr);
+
+    connect_peer(0);
+    connect_peer(1);
+
+    transport.sim_lane_a_pending_limit = 8192;
+    transport.sim_lane_b_pending_limit = 8192;
+
+    // Pre-fill Peer 1's outbound queue while NOT polling Peer 1 so Lane B congestion marks resync_required.
+    std::string filler(16384, 'R');
+    HSteamNetConnection peer1_conn = k_HSteamNetConnection_Invalid;
+    for (const auto& c : transport.connections) {
+        if (c.session_index == 1) {
+            peer1_conn = c.handle;
+            break;
+        }
+    }
+    ASSERT_NE(peer1_conn, k_HSteamNetConnection_Invalid);
+    for (int i = 0; i < 8; ++i) {
+        transport.sockets->SendMessageToConnection(peer1_conn, filler.data(),
+            static_cast<uint32_t>(filler.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
+    }
+
+    std::array<ReceivedPackets, 2> rx{};
+    uint64_t tick = 0;
+    for (int t = 0; t < 15; ++t) {
+        for (uint32_t i = 0; i < actor_count; ++i) {
+            sim_area->poses[i].position.x += 0.01f;
+            mark_sim_actor_pose_dirty(*sim_area, i);
+        }
+        sim_rt.area_events[area_id.slot].push_back(SimEventRow{
+            .source = spawns[0].actor,
+            .value0 = t,
+            .kind = SimEventKind::door_state_changed,
+        });
+        sim_rt.world.clock.current_tick = ++tick;
+        TransportStats tstats{};
+        ASSERT_TRUE(pump_transport(transport, tstats));
+        // Keep Peer 1's reliable send queue above sim_lane_b_pending_limit while
+        // congested so fast loopback (e.g. macOS) cannot drain the pre-filled
+        // burst and auto-recover resync_required before the drain phase begins.
+        SteamNetConnectionRealTimeStatus_t peer1_status{};
+        if (transport.sockets->GetConnectionRealTimeStatus(peer1_conn, &peer1_status, 0, nullptr) == k_EResultOK
+            && static_cast<uint32_t>(peer1_status.m_cbPendingReliable) <= transport.sim_lane_b_pending_limit) {
+            transport.sockets->SendMessageToConnection(peer1_conn, filler.data(),
+                static_cast<uint32_t>(filler.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
+        }
+        SimPublishStats pub{};
+        ASSERT_TRUE(publish_sim_views(transport, sim_rt, pub));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        drain_client_packets(0, rx[0]);
+    }
+    ASSERT_TRUE(sim_rt.sessions[1].resync_required);
+
+    // Mutate actor 5 to an authoritative post-congestion position and keep it stationary.
+    const glm::vec3 target_pos{14.25f, 7.75f, 0.0f};
+    sim_area->poses[5].position = target_pos;
+    mark_sim_actor_pose_dirty(*sim_area, 5);
+
+    // Drain Peer 1 so congestion clears, then continue stepping/publishing until resync completes.
+    ReceivedPackets peer1_recovery{};
+    size_t total_resync_sent = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((sim_rt.sessions[1].resync_required || total_resync_sent == 0u || peer1_recovery.poses.empty())
+        && std::chrono::steady_clock::now() < deadline) {
+        drain_client_packets(1, peer1_recovery);
+        drain_client_packets(0, rx[0]);
+        sim_rt.world.clock.current_tick = ++tick;
+        TransportStats tstats{};
+        ASSERT_TRUE(pump_transport(transport, tstats));
+        SimPublishStats pub{};
+        ASSERT_TRUE(publish_sim_views(transport, sim_rt, pub));
+        total_resync_sent += pub.lane_b_resync_sent;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        drain_client_packets(1, peer1_recovery);
+    }
+
+    EXPECT_GE(total_resync_sent, 1u);
+    EXPECT_FALSE(sim_rt.sessions[1].resync_required);
+
+    // Verify Peer 1 received explicit resync_required begin marker + actor_entered snapshot for all 48 actors.
+    bool saw_resync_marker = false;
+    std::unordered_set<uint64_t> entered_actors;
+    for (const auto& batch : peer1_recovery.events) {
+        for (const auto& ev : batch.events) {
+            if (ev.kind == SimEventKind::resync_required) {
+                saw_resync_marker = true;
+            } else if (saw_resync_marker && ev.kind == SimEventKind::actor_entered) {
+                entered_actors.insert(ev.source.to_ull());
+            }
+        }
+    }
+    EXPECT_TRUE(saw_resync_marker);
+    EXPECT_EQ(entered_actors.size(), actor_count);
+
+    // Verify Peer 1 received a fresh RNSP baseline frame converging actor 5 to target_pos.
+    bool converged_pose = false;
+    for (const auto& frame : peer1_recovery.poses) {
+        if ((frame.flags & sim_pose_frame_flag_baseline) == 0) { continue; }
+        for (const auto& row : frame.actors) {
+            if (row.actor == spawns[5].actor
+                && std::abs(row.position.x - target_pos.x) < 1e-3f
+                && std::abs(row.position.y - target_pos.y) < 1e-3f) {
+                converged_pose = true;
+            }
+        }
+    }
+    EXPECT_TRUE(converged_pose);
+}
+
+TEST_F(SimLoopback, EventBurstOver64AndOverflowResyncRecoverOverGNS)
+{
+    start_host();
+    auto* live_area = nw::kernel::objects().make<nw::Area>();
+    auto* hero = nw::kernel::objects().make<nw::Creature>();
+    auto* inv_item = nw::kernel::objects().make<nw::Item>();
+    auto* eq_item = nw::kernel::objects().make<nw::Item>();
+    auto* ground_item = nw::kernel::objects().make<nw::Item>();
+    ASSERT_TRUE(live_area && hero && inv_item && eq_item && ground_item);
+
+    auto& comps = nw::kernel::objects().components();
+    ASSERT_TRUE(comps.set_area(hero->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_area(ground_item->handle(), live_area->handle().id));
+    ASSERT_TRUE(comps.set_position(ground_item->handle(), {3.0f, 3.0f, 0.0f}));
+    ASSERT_TRUE(comps.set_item_layout(inv_item->handle(), 1, 1));
+    ASSERT_TRUE(comps.set_item_layout(eq_item->handle(), 1, 1));
+    hero->inventory() = nw::Inventory{6, 10, 6, hero};
+    ASSERT_TRUE(hero->inventory().add_item(inv_item));
+    hero->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)] = eq_item->handle();
+    live_area->items.push_back(ground_item);
+
+    const SimAreaRegistration area_reg{.area_handle = live_area->handle()};
+    AreaInstanceId area_id{};
+    Status area_status{};
+    ASSERT_TRUE(register_sim_areas(sim_rt.world, {&area_reg, 1}, {&area_id, 1}, {&area_status, 1}));
+
+    const SimActorSpawn spawn{.area = area_id, .actor = hero->handle(), .position = {2.0f, 2.0f, 0.0f}};
+    uint32_t idx{};
+    Status sp_status{};
+    ASSERT_TRUE(spawn_sim_actors(sim_rt.world, {&spawn, 1}, {&idx, 1}, {&sp_status, 1}));
+
+    const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = hero->handle()};
+    Status bind_status{};
+    ASSERT_TRUE(bind_sim_sessions(sim_rt.world, {&bind_req, 1}, {&bind_status, 1}));
+
+    connect_peer(0);
+
+    // 1. Burst 64 peer rejections + 1 item_transferred area event in one tick over GNS:
+    // multi-chunk publish_sim_views MUST deliver all 65 events across 2 RNSE chunks without resync.
+    for (int i = 0; i < 64; ++i) {
+        sim_rt.peer_events[0].push_back(SimEventRow{
+            .source = hero->handle(),
+            .value0 = i,
+            .kind = SimEventKind::command_rejected,
+        });
+    }
+    sim_rt.area_events[area_id.slot].push_back(SimEventRow{
+        .source = hero->handle(),
+        .target = inv_item->handle(),
+        .kind = SimEventKind::item_transferred,
+        .status = static_cast<uint8_t>(Status::ok),
+    });
+
+    sim_rt.world.clock.current_tick = 1;
+    SimPublishStats pub{};
+    ASSERT_TRUE(publish_sim_views(transport, sim_rt, pub));
+    EXPECT_EQ(pub.lane_b_batches_sent, 2u);
+    EXPECT_EQ(pub.lane_b_resync_marked, 0u);
+    EXPECT_FALSE(sim_rt.sessions[0].resync_required);
+
+    ReceivedPackets burst_rx{};
+    const auto burst_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    bool saw_burst_transfer = false;
+    while (!saw_burst_transfer && std::chrono::steady_clock::now() < burst_deadline) {
+        pump();
+        drain_client_packets(0, burst_rx);
+        for (const auto& b : burst_rx.events) {
+            for (const auto& ev : b.events) {
+                if (ev.kind == SimEventKind::item_transferred && ev.target == inv_item->handle()) {
+                    saw_burst_transfer = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(saw_burst_transfer);
+
+    // 2. Deliberately overflow Peer 0's reliable queue (>512 events in one tick):
+    // publish_sim_views MUST mark resync_required (never drop silently), and the next publish
+    // MUST send the full recovery snapshot restoring actor + inventory + ground + equipment state!
+    for (size_t k = 0; k < sim_peer_reliable_event_queue_limit + 5u; ++k) {
+        sim_rt.area_events[area_id.slot].push_back(SimEventRow{
+            .source = hero->handle(),
+            .value0 = static_cast<int32_t>(k),
+            .kind = SimEventKind::propset_dirty,
+        });
+    }
+    sim_rt.world.clock.current_tick = 2;
+    SimPublishStats overflow_pub{};
+    ASSERT_TRUE(publish_sim_views(transport, sim_rt, overflow_pub));
+    EXPECT_GE(overflow_pub.lane_b_resync_marked, 1u);
+    EXPECT_TRUE(sim_rt.sessions[0].resync_required);
+
+    // Next tick recovers via Phase 1 reliable snapshot.
+    sim_rt.world.clock.current_tick = 3;
+    SimPublishStats recover_pub{};
+    ASSERT_TRUE(publish_sim_views(transport, sim_rt, recover_pub));
+    EXPECT_EQ(recover_pub.lane_b_resync_sent, 1u);
+    EXPECT_FALSE(sim_rt.sessions[0].resync_required);
+
+    ReceivedPackets rec_rx{};
+    bool saw_resync = false;
+    bool saw_inv = false;
+    bool saw_ground = false;
+    bool saw_eq = false;
+    const auto rec_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while ((!saw_resync || !saw_inv || !saw_ground || !saw_eq) && std::chrono::steady_clock::now() < rec_deadline) {
+        pump();
+        drain_client_packets(0, rec_rx);
+        for (const auto& b : rec_rx.events) {
+            for (const auto& ev : b.events) {
+                if (ev.kind == SimEventKind::resync_required) { saw_resync = true; }
+                if (saw_resync && ev.kind == SimEventKind::item_transferred && ev.target == inv_item->handle()) { saw_inv = true; }
+                if (saw_resync && ev.kind == SimEventKind::item_transferred && ev.target == ground_item->handle()) { saw_ground = true; }
+                if (saw_resync && ev.kind == SimEventKind::equipment_changed && ev.target == eq_item->handle()) { saw_eq = true; }
+            }
+        }
+    }
+    EXPECT_TRUE(saw_resync);
+    EXPECT_TRUE(saw_inv);
+    EXPECT_TRUE(saw_ground);
+    EXPECT_TRUE(saw_eq);
+}
+
+#ifdef ROLLNW_TEST_SERVER_EXECUTABLE
+struct ScopedServerChild {
+#ifdef _WIN32
+    PROCESS_INFORMATION pi{};
+    bool active = false;
+    bool start(const std::vector<std::string>& args, const std::filesystem::path& log_path)
+    {
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        HANDLE log_file = CreateFileW(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (log_file == INVALID_HANDLE_VALUE) { return false; }
+        std::wstring cmd;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i != 0) { cmd.push_back(L' '); }
+            cmd.push_back(L'"');
+            size_t backslashes = 0;
+            for (char c : args[i]) {
+                if (c == '\\') {
+                    ++backslashes;
+                } else if (c == '"') {
+                    cmd.append(backslashes * 2 + 1, L'\\');
+                    cmd.push_back(L'"');
+                    backslashes = 0;
+                } else {
+                    cmd.append(backslashes, L'\\');
+                    cmd.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+                    backslashes = 0;
+                }
+            }
+            cmd.append(backslashes * 2, L'\\');
+            cmd.push_back(L'"');
+        }
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = log_file;
+        si.hStdError = log_file;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+        CloseHandle(log_file);
+        active = (ok != 0);
+        return active;
+    }
+    void stop()
+    {
+        if (!active) { return; }
+        TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        active = false;
+    }
+#else
+    pid_t pid = -1;
+    bool start(const std::vector<std::string>& args, const std::filesystem::path& log_path)
+    {
+        const int fd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) { return false; }
+        pid = ::fork();
+        if (pid == 0) {
+            ::dup2(fd, STDOUT_FILENO);
+            ::dup2(fd, STDERR_FILENO);
+            ::close(fd);
+            std::vector<char*> argv;
+            argv.reserve(args.size() + 1);
+            for (const auto& s : args) {
+                argv.push_back(const_cast<char*>(s.c_str()));
+            }
+            argv.push_back(nullptr);
+            ::execv(argv[0], argv.data());
+            ::_exit(127);
+        }
+        ::close(fd);
+        return pid > 0;
+    }
+    void stop()
+    {
+        if (pid <= 0) { return; }
+        ::kill(pid, SIGTERM);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        int status = 0;
+        while (::waitpid(pid, &status, WNOHANG) == 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (::waitpid(pid, &status, WNOHANG) == 0) {
+            ::kill(pid, SIGKILL);
+            ::waitpid(pid, &status, 0);
+        }
+        pid = -1;
+    }
+#endif
+    ~ScopedServerChild() { stop(); }
+};
+
+TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
+{
+    const std::filesystem::path root = std::filesystem::canonical(nw::create_unique_tmp_path());
+    struct DirCleanup {
+        std::filesystem::path path;
+        ~DirCleanup()
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+
+    const std::filesystem::path project_dir = root / "demo_project";
+    const auto imported = nw::toolset::import_module_project("test_data/user/modules/DockerDemo.mod", project_dir);
+    ASSERT_TRUE(imported.ok) << imported.message;
+
+    const std::filesystem::path server_exe{ROLLNW_TEST_SERVER_EXECUTABLE};
+    const std::filesystem::path stdlib_dir = std::filesystem::canonical("stdlib");
+    const std::string install_dir = nw::path_to_string(nw::kernel::config().install_path());
+    const std::string user_dir = nw::path_to_string(nw::kernel::config().user_path());
+
+    std::string net_diag;
+    ISteamNetworkingSockets* sockets = nw::server::detail::acquire_network(net_diag);
+    ASSERT_NE(sockets, nullptr) << net_diag;
+    struct NetGuard {
+        ~NetGuard() { nw::server::detail::release_network(); }
+    } net_guard;
+
+    for (const char* mode : {"live", "preview"}) {
+        SCOPED_TRACE(mode);
+        const std::filesystem::path ready_file = root / (std::string{"ready_"} + mode + ".json");
+        const std::filesystem::path log_file = root / (std::string{"server_"} + mode + ".log");
+        std::vector<std::string> args{
+            nw::path_to_string(server_exe),
+            "--module",
+            nw::path_to_string(project_dir),
+            "--mode",
+            mode,
+            "--port",
+            "auto",
+            "--ready-file",
+            nw::path_to_string(ready_file),
+            "--bypass-authentication",
+            "--seed",
+            "42",
+            "--stdlib",
+            nw::path_to_string(stdlib_dir),
+        };
+        if (!install_dir.empty()) {
+            args.push_back("--install");
+            args.push_back(install_dir);
+        }
+        if (!user_dir.empty()) {
+            args.push_back("--user");
+            args.push_back(user_dir);
+        }
+
+        ScopedServerChild child;
+        ASSERT_TRUE(child.start(args, log_file));
+
+        const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!std::filesystem::exists(ready_file) && std::chrono::steady_clock::now() < ready_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        ASSERT_TRUE(std::filesystem::exists(ready_file)) << "Server failed to become ready in mode=" << mode;
+        const auto ready_json = Json::parse(std::ifstream{ready_file}, nullptr, false);
+        ASSERT_FALSE(ready_json.is_discarded());
+        const uint16_t port = ready_json["port"].get<uint16_t>();
+        ASSERT_NE(port, 0u);
+
+        SteamNetworkingIPAddr address;
+        address.SetIPv4(0x7f000001, port);
+        HSteamNetConnection conn = sockets->ConnectByIPAddress(address, 0, nullptr);
+        ASSERT_NE(conn, k_HSteamNetConnection_Invalid);
+
+        auto read_server_log = [&]() {
+            std::ifstream log_in{log_file};
+            std::string out((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
+            SteamNetConnectionInfo_t info{};
+            if (sockets->GetConnectionInfo(conn, &info)) {
+                out += "\n[conn_state=" + std::to_string(static_cast<int>(info.m_eState))
+                    + " end_reason=" + std::to_string(info.m_eEndReason)
+                    + " debug=" + std::string(info.m_szEndDebug) + "]";
+            }
+#ifndef _WIN32
+            if (child.pid > 0) {
+                int st = 0;
+                const pid_t r = ::waitpid(child.pid, &st, WNOHANG);
+                if (r == child.pid) {
+                    out += "\n[child_exited status=" + std::to_string(st)
+                        + " signaled=" + std::to_string(WIFSIGNALED(st) ? WTERMSIG(st) : 0)
+                        + " exit=" + std::to_string(WIFEXITED(st) ? WEXITSTATUS(st) : -1) + "]";
+                    child.pid = -1;
+                }
+            }
+#endif
+            return out;
+        };
+        auto send_text = [&](const Json& msg) {
+            const auto dump = msg.dump();
+            ASSERT_EQ(sockets->SendMessageToConnection(conn, dump.data(),
+                          static_cast<uint32_t>(dump.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr),
+                k_EResultOK)
+                << read_server_log();
+        };
+        auto recv_json = [&]() -> Json {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (std::chrono::steady_clock::now() < deadline) {
+                sockets->RunCallbacks();
+                SteamNetworkingMessage_t* msg = nullptr;
+                while (sockets->ReceiveMessagesOnConnection(conn, &msg, 1) == 1) {
+                    const std::string text(static_cast<const char*>(msg->m_pData), static_cast<size_t>(msg->m_cbSize));
+                    msg->Release();
+                    if (text.size() >= 4 && (text.compare(0, 4, "RNSP") == 0 || text.compare(0, 4, "RNSE") == 0)) {
+                        continue;
+                    }
+                    auto parsed = Json::parse(text, nullptr, false);
+                    if (parsed.is_object()) { return parsed; }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            return {};
+        };
+
+        send_text({{"version", protocol_version}, {"kind", "hello"}, {"token", std::string(64, 'a')}});
+        const auto deps = recv_json();
+        ASSERT_TRUE(deps.is_object()) << "Timed out waiting for module_dependencies:\n"
+                                      << read_server_log();
+        ASSERT_EQ(deps["kind"], "module_dependencies") << deps.dump();
+        const uint64_t world_id = std::stoull(deps["world"].get_ref<const std::string&>());
+
+        send_text({{"version", protocol_version}, {"kind", "dependencies_ready"}, {"world", deps["world"]}});
+        const auto ready = recv_json();
+        ASSERT_TRUE(ready.is_object()) << "Timed out waiting for session_ready:\n"
+                                       << read_server_log();
+        ASSERT_EQ(ready["kind"], "session_ready") << ready.dump();
+        ASSERT_TRUE(ready.contains("actor")) << ready.dump();
+        ASSERT_TRUE(ready.contains("area")) << ready.dump();
+        const auto actor = nw::ObjectHandle::from_ull(std::stoull(ready["actor"].get_ref<const std::string&>()));
+        EXPECT_NE(actor.id, nw::object_invalid);
+
+        // Send a valid RNSC gameplay command and verify we receive an RNSP baseline pose frame containing our actor!
+        SimCommandPacket pkt;
+        pkt.world = world_id;
+        pkt.commands = {SimCommand{
+            .sequence = 1,
+            .actor = actor,
+            .point = {0.0f, 1.0f, 0.0f},
+            .kind = SimCommandKind::move_axis,
+        }};
+        std::string wire, err;
+        ASSERT_TRUE(encode_sim_commands({&pkt, 1}, {&wire, 1}, err)) << err;
+        ASSERT_EQ(sockets->SendMessageToConnection(conn, wire.data(),
+                      static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr),
+            k_EResultOK)
+            << read_server_log();
+
+        bool saw_pose_baseline = false;
+        const auto pose_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!saw_pose_baseline && std::chrono::steady_clock::now() < pose_deadline) {
+            sockets->RunCallbacks();
+            SteamNetworkingMessage_t* msg = nullptr;
+            while (sockets->ReceiveMessagesOnConnection(conn, &msg, 1) == 1) {
+                const std::string_view payload(static_cast<const char*>(msg->m_pData), static_cast<size_t>(msg->m_cbSize));
+                if (payload.size() >= 4 && payload.substr(0, 4) == "RNSP") {
+                    SimPoseFrame frame;
+                    if (decode_sim_pose_frames({&payload, 1}, {&frame, 1}, err)) {
+                        for (const auto& row : frame.actors) {
+                            if (row.actor == actor) { saw_pose_baseline = true; }
+                        }
+                    }
+                }
+                msg->Release();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EXPECT_TRUE(saw_pose_baseline) << "Never received RNSP pose containing bound actor in mode=" << mode;
+
+        sockets->CloseConnection(conn, 0, "Test done", false);
+        child.stop();
+
+        std::ifstream log_in{log_file};
+        const std::string log_text((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
+        EXPECT_NE(log_text.find(std::string{"Simulation host ("} + mode + ")"), std::string::npos) << log_text;
+    }
+}
+#endif
 
 } // namespace

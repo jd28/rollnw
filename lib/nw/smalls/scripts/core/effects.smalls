@@ -20,4 +20,10 @@
 [[native]] fn set_type(effect: Effect, effect_type: int): void;
 [[native]] fn get_subtype(effect: Effect): int;
 [[native]] fn set_subtype(effect: Effect, subtype: int): void;
+[[native]] fn get_category(effect: Effect): int;
+[[native]] fn set_category(effect: Effect, category: int): void;
+[[native]] fn get_spell_id(effect: Effect): int;
+[[native]] fn set_spell_id(effect: Effect, spell_id: int): void;
+[[native]] fn get_creator(effect: Effect): object;
+[[native]] fn set_creator(effect: Effect, creator: object): void;
 [[native]] fn register_type_metadata(effect_type: int, object_mask: int, event_mask: int, has_versus_component: bool): void;

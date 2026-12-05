@@ -1,5 +1,25 @@
 # Ability use pipeline: spells, feats, and truthful telegraphs
 
+Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolution)** on branch `nwn1-combat-subsystems`; renderer ground-decal telegraphs and walkmesh/LOS wall clipping remain open renderer/nav tasks.
+
+## Completion evidence (2026-12-03)
+
+- **Step 1 (Pipeline, self/single-target, pure handlers)**: Implemented in `lib/nw/gameplay/actions.{hpp,cpp}` (`ActionKind::use_ability`, `ActionPhase::casting`) and `lib/nw/smalls/scripts/nwn1/ability.smalls` (`AbilityUse`, `AbilityUseResult`, `register_handler`, `resolve_use`). Handlers remain pure (explicit context struct, no ambient globals; pipeline commits effects and spends slots).
+- **Step 2 (Spell Resistance & Spell Immunity inside pipeline)**:
+  - `mod_type_spell_resistance` and `mod_type_spell_immunity` are now dispatched in `ability.smalls` (`get_spell_resistance`, `resolve_spell_resistance`, `is_spell_immune`) and registered in `modifier._dispatched_modifier_types()`.
+  - Sources wired: `effect_type_spell_resistance` (917), `effect_type_spell_immunity` (918), `effect_type_spell_level_immunity` (919), Monk Diamond Soul (`10 + monk_level` at Monk >= 13 via `mod_type_spell_resistance`), and `Spell Penetration` (+2, feat 36) / `Greater` (+4, feat 401) / `Epic` (+6, feat 618) superseding progression.
+- **Step 3 & Step 4 (Two-phase cast snapshot + impact-time spatial AoE + casting-in-combat)**:
+  - Cast start (`snapshot_ability_use`) gates availability and Silence (bypassed by Silent Spell), triggers either defensive casting (`action_ability_flag_defensive`, DC `15 + spell_level`, `-4` within `4.0m` of enemy cancelled by Combat Casting feat 7) or non-defensive casting AoO (`provoke_aoo_casting`, skipped by Improved Combat Casting feat 696), and snapshots `caster_level`, `effective_level`, and `save_dc` onto `ActorActionState`.
+  - During `ActionPhase::casting`, mid-cast HP loss triggers a Concentration check (`DC = 10 + dmg + spell_level`) and interrupts on failure without consuming a slot.
+  - Impact (`execute_ability_impact`) checks `armor.2da` + shield arcane spell failure (bypassed by Still Spell), populates `AbilityUse.affected` at impact via `AreaSpatialIndex` (`core.area.creatures_within`), filters hostile spell targets through immunity and SR before invoking pure handlers, stamps `creator`/`spell_id` on applied effects, and marks combat acted-yet state.
+- **Verified tests**: `Nwn1AbilityPipeline.*`, `Nwn1CombatSubsystems.AbilityPipelineSnapshotImpactSrImmunityAndCastingInCombat`, `Nwn1CombatSubsystems.SchoolAwareSavingThrowsAndArmorArcaneSpellFailure`, `Nwn1CombatSubsystems.SyntheticArmor2daArcaneSpellFailureAndStillSpellBypass`, and `SimLoopback.TwoPeersMovePickupEquipDoorAttackAndCastAbilities`.
+
+### Explicit remaining open limits
+- **LOS / walkmesh wall clipping for AoE target collection**: `AreaSpatialIndex` provides broadphase radius/point discovery; wall-occluded AoE clipping remains nav/geometry work.
+- **Renderer telegraphs / ground-projected decals**: client preview rendering and affected-creature highlighting sharing the profile shape definition remain renderer/UI work.
+
+---
+
 Tier 1. Implementation design, 2026-11-23. Covers the runtime path for *using*
 an ability. Spellbook storage, slot authoring and legacy conversion are already
 owned by [spellbook storage cutover](server-spellbook-storage-cutover.md); this

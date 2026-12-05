@@ -25,6 +25,9 @@ const invalid: object = make_invalid();
 [[native]] fn has_effect_applied(obj: object, effect: Eff.Effect): bool;
 [[native]] fn remove_effect(obj: object, effect: Eff.Effect): bool;
 [[native]] fn is_creature(obj: object): bool;
+// Read-only area lookup from the object's spatial row without creating one.
+// Returns invalid handle when the object has no spatial row or area.
+[[native]] fn get_area(obj: object): Area;
 // Spatial reads never create components. Missing rows use zero vectors and
 // unit scale; setters materialize the component when needed.
 [[native]] fn get_position(obj: object): vec3;

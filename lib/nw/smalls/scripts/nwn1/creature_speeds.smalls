@@ -1,3 +1,9 @@
+import core.creature as NativeCreature;
+import nwn1.appearances as Appearances;
+import nwn1.combat_primitives as Comb;
+import nwn1.creature_state as Cre;
+from nwn1.propsets import { CreatureLevels };
+
 fn get_base_moverate(row: int): float {
     if (row == 0) { return 2.0; }
     if (row == 1) { return 0.0; }
@@ -9,4 +15,47 @@ fn get_base_moverate(row: int): float {
     if (row == 7) { return 0.0; }
     if (row == 8) { return 5.5; }
     return 0.0;
+}
+
+fn _movement_rate_row(obj: Creature, raw_walkrate: int): int {
+    if (raw_walkrate != 7) {
+        return raw_walkrate;
+    }
+
+    var appearance = Cre.get_appearance(obj);
+    if (appearance >= 0 && appearance < Appearances.count()) {
+        return Appearances.get_rules(appearance).movement_rate;
+    }
+    return raw_walkrate;
+}
+
+fn creature_base_moverate(creature: Creature): float {
+    var levels = get_propset!(CreatureLevels)(creature);
+    var row = _movement_rate_row(creature, levels.walkrate);
+    if (row == 1) {
+        return 0.0;
+    }
+
+    var result = get_base_moverate(row);
+    if (result > 0.0) {
+        return result;
+    }
+    return get_base_moverate(0);
+}
+
+// Authoritative effective movement speed (m/s), applying Slow (-50% movement speed).
+fn creature_movement_rate(creature: Creature): float {
+    var rate = creature_base_moverate(creature);
+    if (rate <= 0.0) {
+        return 0.0;
+    }
+    if (Comb.is_slowed(creature as object)) {
+        rate = rate * 0.5;
+    }
+    return rate;
+}
+
+fn update_creature_movement_rate(creature: Creature): bool {
+    return NativeCreature.set_movement_rate(
+        creature, creature_movement_rate(creature));
 }

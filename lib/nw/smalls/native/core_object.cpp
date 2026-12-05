@@ -248,6 +248,13 @@ void register_core_object(Runtime& rt)
         .function("is_creature", +[](nw::ObjectHandle obj) -> bool {
             auto* base = nw::kernel::objects().get_object_base(obj);
             return base && base->as_creature(); })
+        .function("get_area", +[](nw::ObjectHandle obj) -> nw::ObjectHandle {
+            auto& objects = nw::kernel::objects();
+            const auto* row = objects.components().find_spatial(obj);
+            if (!row || row->area == nw::object_invalid) {
+                return nw::ObjectHandle{};
+            }
+            return objects.find_handle(row->area, nw::ObjectType::area); })
         .function("get_position", +[](nw::ObjectHandle obj) -> glm::vec3 {
             const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->position : glm::vec3{0.0f}; })

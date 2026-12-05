@@ -3376,7 +3376,9 @@ TEST_F(SmallsEngineIntegration, Nwn1CombatUsesPropsetCombatRoundState)
                 if (combat.target_distance_sq != 25.0) {
                     return 0;
                 }
-                if (combat.target_state != 64) {
+                // Without a flanking ally in an area, real spatial flanking is false
+                // and stale target_state=1 is cleared back to 0.
+                if (combat.target_state != 0) {
                     return 0;
                 }
 
@@ -6928,7 +6930,6 @@ TEST_F(SmallsEngineIntegration, Nwn1CombatModesRequireTheirFeat)
     EXPECT_EQ(harness.call("parry_open", 0), 1) << "Parry is not feat-gated";
 }
 
-
 // Alertness, Combat Casting and the racial skill affinities were absent from
 // the rules entirely, and races.smalls has no skill handling, so none of them
 // had any path to a skill rank.
@@ -6993,7 +6994,12 @@ TEST_F(SmallsEngineIntegration, Nwn1PassiveSkillBonusFeatsReachSkillRanks)
 
     COMBAT_RULE_HARNESS(harness, "test.nwn1_skill_bonus_feats", source);
 
-    enum Skill { kListen = 0, kSpot, kSearch, kConcentration, kLore, kMoveSilently };
+    enum Skill { kListen = 0,
+        kSpot,
+        kSearch,
+        kConcentration,
+        kLore,
+        kMoveSilently };
 
     int base[6];
     for (int skill = 0; skill < 6; ++skill) {

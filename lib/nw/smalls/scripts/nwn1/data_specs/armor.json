@@ -5,6 +5,10 @@
     "entry_type": "nwn1.rules.ArmorEntry",
     "fields": [
       { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "ac_bonus", "value": { "kind": "column", "column": "ACBONUS", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "dex_bonus", "value": { "kind": "column", "column": "DEXBONUS", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "ac_check", "value": { "kind": "column", "column": "ACCHECK", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "arcane_spell_failure", "value": { "kind": "column", "column": "ARCANEFAILURE%", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "cost", "value": { "kind": "column", "column": "Cost", "type": "float", "on_missing": "default", "default": 0.0 } }
     ]
   }

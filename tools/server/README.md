@@ -79,12 +79,16 @@ See the [authoritative plan](../../issues/server-client-plan.md) for current
 status and verification limits.
 
 Headless 60 Hz gameplay simulation is also implemented behind `--mode live`
-(up to 256 sessions) and `--mode preview` (up to 8 sessions): fixed-step tick
-clock, deterministic `DiceRng` and combat scheduling, spatial index and batch
-Detour navigation with live door tile rebuilds, binary `RNSC`/`RNSP`/`RNSE`
-gameplay wire codecs (20 Hz unreliable spatial + reliable event lanes), and
-gas-bounded Smalls scripts, trigger polygons, repeating effects, and
-incremental GC. See the [simulation plan](../../issues/closed/server-simulation-plan.md)
+(up to 256 sessions) and `--mode preview` (up to 8 sessions): module bootstrap
+(`populate_sim_runtime_from_module` registering areas, navmeshes/doors/triggers,
+and authored creatures), automatic session-join actor binding and disconnect
+cleanup, fixed-step tick clock, deterministic `DiceRng` and server-authoritative
+combat/ability policy via selected-profile hooks, spatial index and batch Detour
+navigation with live door tile rebuilds, binary `RNSC`/`RNSP`/`RNSE` gameplay
+wire codecs (20 Hz unreliable spatial poses with bounded round-robin keyframe
+refresh + reliable event/visibility lanes with `resync_required` snapshot
+recovery), and gas-bounded Smalls scripts, trigger polygons, repeating effects,
+and incremental GC. See the [simulation plan](../../issues/closed/server-simulation-plan.md)
 and [serial capacity baselines](../../issues/server-simulation-baselines.md)
 for details and measured limits.
 

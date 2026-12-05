@@ -36,6 +36,7 @@
 #include <array>
 #include <cstring>
 #include <functional>
+#include <glm/vec3.hpp>
 #include <memory>
 #include <optional>
 #include <span>
@@ -47,6 +48,7 @@ namespace nw {
 class PreparedObjectFields;
 class PreparedObjectStrings;
 struct AreaTileFieldRow;
+struct EquipmentChange;
 struct ObjectSpatialState;
 }
 
@@ -80,6 +82,24 @@ struct ProfilePrimitiveValues {
     std::span<const int32_t> integers;
     std::span<const float> reals;
     std::span<const uint8_t> booleans;
+};
+
+struct ProfileAbilityPolicy {
+    float range = 0.0f;
+    float aoe_radius = 0.0f;
+    uint32_t cast_ticks = 0;
+    bool valid = false;
+};
+
+struct ProfileAbilityBeginResult {
+    int32_t status = 0;
+    std::array<int32_t, 4> context{};
+};
+
+struct ProfileAbilityImpactResult {
+    int32_t status = 0;
+    uint32_t applied_effects = 0;
+    uint32_t affected_count = 0;
 };
 
 // Forward declarations
@@ -660,6 +680,38 @@ struct Runtime : public nw::kernel::Service {
     /// Executes the selected package's validated qualifier matcher.
     bool profile_match_qualifier(ObjectHandle object, int32_t type,
         int32_t subtype, int32_t match, int32_t value);
+
+    // Selected-profile gameplay & simulation hooks (optional on minimal profiles).
+    bool profile_has_equipment_hooks() const noexcept;
+    bool profile_equip_item(ObjectHandle creature, ObjectHandle item, int32_t slot, bool& out_applied);
+    bool profile_unequip_item(ObjectHandle creature, int32_t slot, ObjectHandle& out_removed);
+    bool profile_publish_equipment_changes(ObjectHandle creature,
+        std::span<const EquipmentChange> changes, bool reverse = false);
+
+    bool profile_has_ability_policy_hook() const noexcept;
+    bool profile_resolve_ability_policy(ObjectHandle actor, int32_t domain, int32_t ability,
+        int32_t source, int32_t modifier, ProfileAbilityPolicy& out_policy);
+    bool profile_begin_ability(ObjectHandle area, ObjectHandle actor, int32_t domain,
+        int32_t ability, int32_t source, int32_t modifier, uint8_t flags,
+        ProfileAbilityBeginResult& out_begin);
+    bool profile_has_continue_ability_hook() const noexcept;
+    std::optional<bool> profile_continue_ability(ObjectHandle area, ObjectHandle actor,
+        int32_t domain, int32_t ability, int32_t source, int32_t modifier, uint8_t flags,
+        int32_t damage_taken, std::span<const int32_t, 4> context);
+    bool profile_complete_ability(ObjectHandle area, ObjectHandle actor,
+        int32_t domain, int32_t ability, int32_t source, int32_t modifier,
+        ObjectHandle target, bool has_point, glm::vec3 point, float aoe_radius,
+        uint8_t flags, std::span<const int32_t, 4> context,
+        ProfileAbilityImpactResult& out_result);
+
+    // Batch propset script discovery using startup-validated profile descriptor metadata.
+    // Zero per-tick schema lookups or VM calls; missing descriptor produces empty Resrefs.
+    bool profile_creature_heartbeats(std::span<const ObjectHandle> actors,
+        std::span<Resref> out_scripts);
+    bool profile_trigger_scripts(std::span<const ObjectHandle> triggers,
+        std::span<Resref> out_on_enter,
+        std::span<Resref> out_on_exit,
+        std::span<Resref> out_on_heartbeat);
 
     /// Resets VM error state for fresh execution
     void reset_error();
@@ -1797,7 +1849,21 @@ private:
     void compile_profile_resource_preparations();
     const CompiledFunction* profile_information_hook_ = nullptr;
     const CompiledFunction* profile_class_rules_hook_ = nullptr;
+    const CompiledFunction* profile_equip_item_hook_ = nullptr;
+    const CompiledFunction* profile_unequip_item_hook_ = nullptr;
+    const CompiledFunction* profile_publish_equipment_changes_hook_ = nullptr;
+    const CompiledFunction* profile_resolve_ability_policy_hook_ = nullptr;
+    const CompiledFunction* profile_begin_ability_hook_ = nullptr;
+    const CompiledFunction* profile_continue_ability_hook_ = nullptr;
+    const CompiledFunction* profile_complete_ability_hook_ = nullptr;
+    TypeID profile_creature_heartbeat_propset_type_ = invalid_type_id;
+    uint32_t profile_creature_heartbeat_offset_ = UINT32_MAX;
+    TypeID profile_trigger_scripts_propset_type_ = invalid_type_id;
+    uint32_t profile_trigger_enter_offset_ = UINT32_MAX;
+    uint32_t profile_trigger_exit_offset_ = UINT32_MAX;
+    uint32_t profile_trigger_heartbeat_offset_ = UINT32_MAX;
     void load_profile_display_hooks();
+    void load_profile_gameplay_hooks();
 
     // Memory and resource management for scripts
     MemoryArena arena_;

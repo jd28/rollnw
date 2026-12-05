@@ -1,22 +1,29 @@
 import core.array as arr;
+import core.bit as bit;
 import core.combat as NativeCombat;
 import core.effects as effects;
 import core.item as item;
+import core.object as Obj;
 from core.types import { DamageRoll };
 
+import nwn1.combat_primitives as C;
 import nwn1.constants as Const;
+import nwn1.creature_state as Cre;
+import nwn1.diseases as Diseases;
 import nwn1.effects as nwn1effects;
 import nwn1.onhit_tables as onhit_tables;
+import nwn1.saving_throws as Saves;
+from nwn1.propsets import { CreatureStats };
 
 [[value_type]]
 type OnHitResult {
     negate_hit: bool;
     base_damage_bonus: int;
     rolls: array!(DamageRoll);
-    // Effect intents the caller applies to the target. Conditions are the whole
-    // point of most on-hit properties, which the damage-only result could not
-    // express.
+    // Effect intents the caller applies to the target.
     effects: array!(effects.Effect);
+    // Effect handles the caller removes from the target (e.g. Dispel on-hit).
+    effects_to_remove: array!(effects.Effect);
 };
 
 type OnHitHandler {
@@ -31,11 +38,13 @@ var handlers: array!(OnHitHandler) = {};
 fn _result(negate_hit: bool, base_damage_bonus: int): OnHitResult {
     var rolls: array!(DamageRoll) = {};
     var effs: array!(effects.Effect) = {};
+    var rem: array!(effects.Effect) = {};
     var r = OnHitResult {
         negate_hit = false,
         base_damage_bonus = 0,
         rolls = rolls,
         effects = effs,
+        effects_to_remove = rem,
     };
     r.negate_hit = negate_hit;
     r.base_damage_bonus = base_damage_bonus;
@@ -110,6 +119,9 @@ fn resolve_weapon_on_hit(
             for (var e in partial.effects) {
                 arr.push(result.effects, e);
             }
+            for (var r in partial.effects_to_remove) {
+                arr.push(result.effects_to_remove, r);
+            }
         }
     }
 
@@ -120,9 +132,6 @@ fn resolve_weapon_on_hit(
 // the label through iprp_onhit.2da. Returns false when the table does not carry
 // that label, so a trimmed or reordered table leaves the handler unregistered
 // instead of bound to the wrong effect.
-// Labels whose registration was attempted and failed, i.e. the table does not
-// carry them. Recorded rather than returned-and-ignored: a typo'd or renamed
-// label otherwise registers nothing and the property silently does nothing.
 var _unresolved_labels: array!(string) = {};
 
 fn register_handler_for_label(
@@ -151,15 +160,18 @@ fn _duration_seconds(ip: item.ItemProperty): float {
     return (onhit_tables.duration_rounds(ip.cost_value) as float) * Const.seconds_per_round;
 }
 
+fn _duration_seconds_min_one_round(ip: item.ItemProperty): float {
+    const rounds = onhit_tables.duration_rounds(ip.cost_value);
+    const effective = rounds > 0 ? rounds : 1;
+    return (effective as float) * Const.seconds_per_round;
+}
+
+// == Instant & Condition Handlers ============================================
+
 fn _handler_vorpal(
-    _attacker: Creature,
-    target: object,
-    _weapon: Item,
-    _attack_type: Const.AttackType,
-    _attack_result: int,
-    _critical_multiplier: int,
-    _is_ranged: bool,
-    ip: item.ItemProperty,
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
     var out = _result(false, 0);
     if (!(target is Creature) || !_triggers(ip)) { return out; }
@@ -168,14 +180,9 @@ fn _handler_vorpal(
 }
 
 fn _handler_sleep(
-    _attacker: Creature,
-    target: object,
-    _weapon: Item,
-    _attack_type: Const.AttackType,
-    _attack_result: int,
-    _critical_multiplier: int,
-    _is_ranged: bool,
-    ip: item.ItemProperty,
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
     var out = _result(false, 0);
     if (!(target is Creature) || !_triggers(ip)) { return out; }
@@ -184,14 +191,9 @@ fn _handler_sleep(
 }
 
 fn _handler_stun(
-    _attacker: Creature,
-    target: object,
-    _weapon: Item,
-    _attack_type: Const.AttackType,
-    _attack_result: int,
-    _critical_multiplier: int,
-    _is_ranged: bool,
-    ip: item.ItemProperty,
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
     var out = _result(false, 0);
     if (!(target is Creature) || !_triggers(ip)) { return out; }
@@ -199,47 +201,344 @@ fn _handler_stun(
     return out;
 }
 
-fn _stub_on_hit_properties(
-    _attacker: Creature,
-    _target: object,
-    _weapon: Item,
-    _attack_type: Const.AttackType,
-    _attack_result: int,
-    _critical_multiplier: int,
-    _is_ranged: bool,
-    _ip: item.ItemProperty,
+fn _handler_hold(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
-    return _result(false, 0);
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.hold(_duration_seconds(ip)));
+    return out;
 }
 
-fn _stub_on_monster_hit(
-    _attacker: Creature,
-    _target: object,
-    _weapon: Item,
-    _attack_type: Const.AttackType,
-    _attack_result: int,
-    _critical_multiplier: int,
-    _is_ranged: bool,
-    _ip: item.ItemProperty,
+fn _handler_confusion(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
-    return _result(false, 0);
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.confusion(_duration_seconds(ip)));
+    return out;
 }
 
-fn _stub_on_hit_cast_spell(
-    _attacker: Creature,
-    _target: object,
-    _weapon: Item,
-    _attack_type: Const.AttackType,
-    _attack_result: int,
-    _critical_multiplier: int,
-    _is_ranged: bool,
-    _ip: item.ItemProperty,
+fn _handler_daze(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
 ): OnHitResult {
-    return _result(false, 0);
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.daze(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_doom(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.doom(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_fear(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.fear(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_silence(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.silence(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_deafness(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.deafness(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_blindness(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.blindness(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_slow(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.slow(_duration_seconds(ip)));
+    return out;
+}
+
+fn _handler_knock(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    arr.push(out.effects, nwn1effects.knockdown(_duration_seconds_min_one_round(ip)));
+    return out;
+}
+
+// == Recurring Per-Round DoT Handlers (EventType::tick_effect) ===============
+
+fn _handler_wounding(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    const dmg = ip.param_value > 0 ? ip.param_value : 1;
+    var eff = nwn1effects.wounding(dmg, _duration_seconds_min_one_round(ip), Const.seconds_per_round);
+    if (effects.is_valid(eff)) {
+        arr.push(out.effects, eff);
+    }
+    return out;
+}
+
+// ItemPoison: param_value indexes iprp_poison.2da (0=Str..5=Cha).
+// Out-of-range param values are rejected cleanly with no effect emitted.
+fn _handler_item_poison(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    if (ip.param_value < 0 || ip.param_value > 5) { return out; }
+    var eff = nwn1effects.poison(Const.Ability(ip.param_value), 1, 0,
+        _duration_seconds_min_one_round(ip), Const.seconds_per_round);
+    if (effects.is_valid(eff)) {
+        arr.push(out.effects, eff);
+    }
+    return out;
+}
+
+// Disease: param_value selects a valid row in disease.2da.
+// Negative, out-of-range, or blank/gap rows are rejected strictly (no effect).
+// When First_Save > 0, the target rolls a Fortitude save vs. disease to resist.
+fn _handler_disease(
+    attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    if (!Diseases.is_valid(ip.param_value)) { return out; }
+    var d = Diseases.entry(ip.param_value);
+    if (d.first_save > 0
+        && Saves.resolve_saving_throw(target, Const.saving_throw_fort,
+            d.first_save, Const.saving_throw_vs_disease, attacker as object)) {
+        return out;
+    }
+    var eff = nwn1effects.disease_from_row(ip.param_value,
+        _duration_seconds_min_one_round(ip), Const.seconds_per_round);
+    if (effects.is_valid(eff)) {
+        arr.push(out.effects, eff);
+    }
+    return out;
+}
+
+// == Parameterized AbilityDrain & Slay Handlers ==============================
+
+// AbilityDrain: param_value indexes iprp_abilities.2da (0=Str..5=Cha).
+fn _handler_ability_drain(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || !_triggers(ip)) { return out; }
+    if (ip.param_value < 0 || ip.param_value > 5) { return out; }
+    var eff = nwn1effects.ability_modifier(Const.Ability(ip.param_value), -1);
+    if (effects.is_valid(eff)) {
+        arr.push(out.effects, eff);
+    }
+    return out;
+}
+
+// SlayRG: param_value is a racialtypes.2da row id; slays matching target race.
+fn _handler_slay_racial_group(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || ip.param_value < 0 || !_triggers(ip)) { return out; }
+    var stats = get_propset!(CreatureStats)(target as Creature);
+    if (stats.race == ip.param_value) {
+        arr.push(out.effects, nwn1effects.death());
+    }
+    return out;
+}
+
+// SlayAG: param_value indexes iprp_aligngrp.2da:
+//   0=All, 1=Neutral, 2=Lawful, 3=Chaotic, 4=Good, 5=Evil.
+fn _matches_alignment_group(good_evil: int, lawful_chaotic: int, group: int): bool {
+    if (group == 0) { return true; }
+    const flags = C.alignment_flags_from_values(good_evil, lawful_chaotic);
+    if (group == 1) { return bit.and(flags, C.alignment_flag_neutral) != 0; }
+    if (group == 2) { return bit.and(flags, C.alignment_flag_lawful) != 0; }
+    if (group == 3) { return bit.and(flags, C.alignment_flag_chaotic) != 0; }
+    if (group == 4) { return bit.and(flags, C.alignment_flag_good) != 0; }
+    if (group == 5) { return bit.and(flags, C.alignment_flag_evil) != 0; }
+    return false;
+}
+
+fn _handler_slay_alignment_group(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || ip.param_value < 0 || ip.param_value > 5 || !_triggers(ip)) {
+        return out;
+    }
+    var stats = get_propset!(CreatureStats)(target as Creature);
+    if (_matches_alignment_group(stats.good_evil, stats.lawful_chaotic, ip.param_value)) {
+        arr.push(out.effects, nwn1effects.death());
+    }
+    return out;
+}
+
+// SlayAlignment: param_value indexes iprp_alignment.2da:
+//   0=LG, 1=LN, 2=LE, 3=NG, 4=TN, 5=NE, 6=CG, 7=CN, 8=CE.
+fn _matches_specific_alignment(good_evil: int, lawful_chaotic: int, align_id: int): bool {
+    if (align_id < 0 || align_id > 8) { return false; }
+    const lc_axis = align_id / 3; // 0=Lawful, 1=Neutral, 2=Chaotic
+    const ge_axis = align_id % 3; // 0=Good,   1=Neutral, 2=Evil
+
+    const lc_ok = (lc_axis == 0 && lawful_chaotic >= 70)
+        || (lc_axis == 1 && lawful_chaotic > 30 && lawful_chaotic < 70)
+        || (lc_axis == 2 && lawful_chaotic <= 30);
+    const ge_ok = (ge_axis == 0 && good_evil >= 70)
+        || (ge_axis == 1 && good_evil > 30 && good_evil < 70)
+        || (ge_axis == 2 && good_evil <= 30);
+    return lc_ok && ge_ok;
+}
+
+fn _handler_slay_alignment(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!(target is Creature) || ip.param_value < 0 || ip.param_value > 8 || !_triggers(ip)) {
+        return out;
+    }
+    var stats = get_propset!(CreatureStats)(target as Creature);
+    if (_matches_specific_alignment(stats.good_evil, stats.lawful_chaotic, ip.param_value)) {
+        arr.push(out.effects, nwn1effects.death());
+    }
+    return out;
+}
+
+// == Dispel On-Hit Handlers ==================================================
+
+fn _resolve_dispel(target: object, dispel_caster_level: int, max_removed: int): array!(effects.Effect) {
+    var removed: array!(effects.Effect) = {};
+    if (!Obj.is_valid(target) || max_removed <= 0) {
+        return removed;
+    }
+    const count = NativeCombat.object_effect_count(target);
+    for (var i = 0; i < count && arr.len(removed) < max_removed; i += 1) {
+        var e = NativeCombat.object_effect_at(target, i);
+        if (!effects.is_valid(e)) { continue; }
+        if (effects.get_category(e) != Const.effect_category_magical) {
+            continue;
+        }
+        var effect_cl = 1;
+        var creator = effects.get_creator(e);
+        if (Obj.is_valid(creator) && (creator is Creature)) {
+            var lv = Cre.get_total_levels(creator);
+            if (lv > 0) { effect_cl = lv; }
+        }
+        if (NativeCombat.roll_uniform_int(1, 20) + dispel_caster_level >= 11 + effect_cl) {
+            arr.push(removed, e);
+        }
+    }
+    return removed;
+}
+
+fn _handler_lesser_dispel(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!_triggers(ip)) { return out; }
+    out.effects_to_remove = _resolve_dispel(target, 5, 1);
+    return out;
+}
+
+fn _handler_dispel_magic(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!_triggers(ip)) { return out; }
+    out.effects_to_remove = _resolve_dispel(target, 10, 1);
+    return out;
+}
+
+fn _handler_greater_dispel(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!_triggers(ip)) { return out; }
+    out.effects_to_remove = _resolve_dispel(target, 15, 2);
+    return out;
+}
+
+fn _handler_mords_disjunction(
+    _attacker: Creature, target: object, _weapon: Item,
+    _attack_type: Const.AttackType, _attack_result: int, _critical_multiplier: int,
+    _is_ranged: bool, ip: item.ItemProperty,
+): OnHitResult {
+    var out = _result(false, 0);
+    if (!_triggers(ip)) { return out; }
+    out.effects_to_remove = _resolve_dispel(target, 40, 6);
+    return out;
 }
 
 // Labels this profile understands, paired with the handler that implements
-// them. Everything else in iprp_onhit.2da is deliberately absent rather than
+// them. Everything else in iprp_onhit.2da (currently LevelDrain, which requires
+// negative-level engine machinery) is deliberately absent rather than
 // registered as a no-op -- see unimplemented_labels().
 fn register_default_handlers() {
     clear_handlers();
@@ -247,25 +546,32 @@ fn register_default_handlers() {
     register_handler_for_label("Vorpal", _handler_vorpal);
     register_handler_for_label("Sleep", _handler_sleep);
     register_handler_for_label("Stun", _handler_stun);
+    register_handler_for_label("Hold", _handler_hold);
+    register_handler_for_label("Confusion", _handler_confusion);
+    register_handler_for_label("Daze", _handler_daze);
+    register_handler_for_label("Doom", _handler_doom);
+    register_handler_for_label("Fear", _handler_fear);
+    register_handler_for_label("Silence", _handler_silence);
+    register_handler_for_label("Deafness", _handler_deafness);
+    register_handler_for_label("Blindness", _handler_blindness);
+    register_handler_for_label("Slow", _handler_slow);
+    register_handler_for_label("Knock", _handler_knock);
+    register_handler_for_label("Wounding", _handler_wounding);
+    register_handler_for_label("ItemPoison", _handler_item_poison);
+    register_handler_for_label("Disease", _handler_disease);
+    register_handler_for_label("AbilityDrain", _handler_ability_drain);
+    register_handler_for_label("SlayRG", _handler_slay_racial_group);
+    register_handler_for_label("SlayAG", _handler_slay_alignment_group);
+    register_handler_for_label("SlayAlignment", _handler_slay_alignment);
+    register_handler_for_label("LesserDispel", _handler_lesser_dispel);
+    register_handler_for_label("DispelMagic", _handler_dispel_magic);
+    register_handler_for_label("GreaterDispel", _handler_greater_dispel);
+    register_handler_for_label("MordsDisjunction", _handler_mords_disjunction);
 }
 
-// Every on-hit label in the table that nothing handles yet, with the reason
-// grouped by what it needs. Exposed so the gap is inspectable and testable
-// rather than looking like silence.
-//
-//   needs new condition effect types:
-//     Hold, Confusion, Daze, Doom, Fear, Silence, Deafness, Blindness, Slow,
-//     Knock
-//   needs recurring per-round damage (a repeating event, not expiry):
-//     Wounding, ItemPoison, Disease
-//   needs the spell pipeline:
-//     LesserDispel, DispelMagic, GreaterDispel, MordsDisjunction
-//   needs race/alignment parameter tables wired:
-//     SlayRG, SlayAG, SlayAlignment
-//   needs level machinery:
+// Every on-hit label in the table that nothing handles yet:
+//   needs negative-level machinery:
 //     LevelDrain
-//   expressible, not yet done:
-//     AbilityDrain (ability_decrease exists; needs the ability param table)
 fn unimplemented_labels(): array!(string) {
     var result: array!(string) = {};
     for (var row = 0; row < onhit_tables.property_count(); row += 1) {
@@ -283,16 +589,6 @@ fn unimplemented_labels(): array!(string) {
 }
 
 // == Registry consistency guard ==============================================
-// Two silent failures this catches.
-//
-// A label register_default_handlers() asks for that the table does not carry
-// registers nothing, and the property it was meant to implement goes back to
-// doing nothing with no error -- the same shape as the weapon feats that were
-// keyed only to the unarmed sentinel.
-//
-// A handler bound to a subtype with no row in iprp_onhit.2da can never fire,
-// because resolve_weapon_on_hit() matches handlers against the subtypes real
-// item properties carry.
 fn validate(): array!(string) {
     _ensure_registered();
 

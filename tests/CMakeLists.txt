@@ -346,6 +346,7 @@ add_executable(rollnw_test
     smalls_const_eval.cpp
     smalls_corpus.cpp
     nwn1_ability_pipeline.cpp
+    nwn1_combat_subsystems.cpp
     smalls_engine_integration.cpp
     smalls_lsp_bootstrap.cpp
     smalls_modules.cpp
@@ -503,6 +504,9 @@ target_link_libraries(rollnw_test PRIVATE
 if(ROLLNW_BUILD_SERVER)
     target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
+    set_source_files_properties(server_sim_loopback.cpp PROPERTIES
+        COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
+    add_dependencies(rollnw_test rollnw-server)
 endif()
 
 if(TARGET RmlUi::RmlUi)

@@ -1,0 +1,33 @@
+{
+  "source": {
+    "kind": "twoda",
+    "resource": "disease",
+    "valid_when": {
+      "column": "Label",
+      "on_missing": "omit_row"
+    }
+  },
+  "output": {
+    "config_path": "nwn1.data.disease",
+    "entry_type": "nwn1.rules.DiseaseEntry",
+    "snapshot_filename": { "column": "Label" },
+    "fields": [
+      { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "label", "value": { "kind": "column", "column": "Label", "type": "string" } },
+      { "target": "name_strref", "value": { "kind": "column", "column": "Name", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "first_save", "value": { "kind": "column", "column": "First_Save", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "subs_save", "value": { "kind": "column", "column": "Subs_Save", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "incu_hours", "value": { "kind": "column", "column": "Incu_Hours", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "dice_1", "value": { "kind": "column", "column": "Dice_1", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "dam_1", "value": { "kind": "column", "column": "Dam_1", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "type_1", "value": { "kind": "column", "column": "Type_1", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "dice_2", "value": { "kind": "column", "column": "Dice_2", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "dam_2", "value": { "kind": "column", "column": "Dam_2", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "type_2", "value": { "kind": "column", "column": "Type_2", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "dice_3", "value": { "kind": "column", "column": "Dice_3", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "dam_3", "value": { "kind": "column", "column": "Dam_3", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "type_3", "value": { "kind": "column", "column": "Type_3", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "disease_type", "value": { "kind": "column", "column": "Type", "type": "string", "on_missing": "default", "default": "" } }
+    ]
+  }
+}

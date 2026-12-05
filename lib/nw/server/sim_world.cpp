@@ -556,6 +556,7 @@ uint64_t compute_sim_world_hash(const SimWorld& sim)
         hash_u32(h, row.pacing_ticks);
         hash_u32(h, static_cast<uint32_t>(row.initiative));
         hash_u32(h, row.active ? 1u : 0u);
+        hash_u32(h, row.has_acted ? 1u : 0u);
     }
 
     return h;

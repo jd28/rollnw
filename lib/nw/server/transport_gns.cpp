@@ -96,7 +96,7 @@ void remove_closed_connections(Transport& transport, TransportStats& stats)
             continue;
         }
         if (transport.sim_runtime && connection.session_index != UINT32_MAX) {
-            reset_sim_session_state(*transport.sim_runtime, connection.session_index);
+            release_sim_session_on_disconnect(*transport.sim_runtime, connection.session_index);
         }
         revoke_session(transport, connection.session_index);
         transport.connection_indices.erase(connection.handle);
@@ -875,7 +875,29 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
             return;
         }
         connection.dependencies_ready = true;
-        if (transport.browser) {
+        if (transport.sim_runtime) {
+            if (transport.browser) {
+                connection.browser_sent_revision = transport.browser->content_revision;
+                connection.browser_acked_revision = transport.browser->content_revision;
+            }
+            ObjectHandle bound_actor{};
+            AreaInstanceId bound_area{};
+            std::string join_error;
+            const bool bound = bind_sim_session_on_join(
+                *transport.sim_runtime, connection.session_index, bound_actor, bound_area, join_error);
+            nlohmann::json ready{
+                {"version", protocol_version},
+                {"kind", "session_ready"},
+                {"world", std::to_string(world.incarnation)},
+            };
+            if (bound) {
+                ready["actor"] = std::to_string(bound_actor.to_ull());
+                if (const auto* area = find_sim_area(transport.sim_runtime->world, bound_area)) {
+                    ready["area"] = std::to_string(area->area_handle.to_ull());
+                }
+            }
+            send(transport, connection, ready.dump());
+        } else if (transport.browser) {
             connection.browser_sent_revision = transport.browser->content_revision;
             connection.browser_acked_revision = transport.browser->content_revision;
             const std::array ready{BrowserMessage{.kind = BrowserMessageKind::ready,
@@ -885,13 +907,6 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                 .content_revision = transport.browser->content_revision}};
             std::array<std::string, 1> encoded;
             if (encode_browser_messages(ready, encoded)) { send(transport, connection, encoded[0]); }
-        } else if (transport.sim_runtime) {
-            const nlohmann::json ready{
-                {"version", protocol_version},
-                {"kind", "session_ready"},
-                {"world", std::to_string(world.incarnation)},
-            };
-            send(transport, connection, ready.dump());
         }
         return;
     }
@@ -1959,7 +1974,68 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         return true;
     }
 
-    // Lane A (20 Hz replaceable): AOI-filtered RNSP v1 over UnreliableNoNagle.
+    // Phase 1 (Lane B resync recovery): for any peer previously marked
+    // resync_required, skip incremental Lane B delivery until its send queue
+    // drains, then transmit an authoritative reliable RNSE resync-baseline
+    // snapshot and clear resync_required ONLY after every chunk sends.
+    std::vector<uint8_t> recovered_this_tick(session_indices.size(), 0);
+    for (size_t i = 0; i < session_indices.size(); ++i) {
+        const uint32_t s_idx = session_indices[i];
+        if (s_idx >= runtime.sessions.size() || !runtime.sessions[s_idx].resync_required) {
+            continue;
+        }
+        auto& session = runtime.sessions[s_idx];
+        const auto& peer = transport.connections[conn_indices[i]];
+        if (!detail::connection_has_reliable_capacity(
+                *transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)) {
+            continue;
+        }
+
+        std::vector<SimEventBatch> resync_batches;
+        absl::flat_hash_set<uint64_t> snapshot_visible;
+        if (!build_sim_resync_event_batches(runtime, s_idx, resync_batches, snapshot_visible)) {
+            session.resync_required = false;
+            session.pending_reliable_events.clear();
+            continue;
+        }
+
+        std::vector<std::string> wires(resync_batches.size());
+        std::string error;
+        if (!encode_sim_event_batches(resync_batches, wires, error)) {
+            continue;
+        }
+
+        bool all_sent = true;
+        size_t bytes_sent = 0;
+        for (const auto& wire : wires) {
+            if (!detail::connection_has_reliable_capacity(
+                    *transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                || transport.sockets->SendMessageToConnection(peer.handle, wire.data(),
+                       static_cast<uint32_t>(wire.size()),
+                       k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                    != k_EResultOK) {
+                all_sent = false;
+                break;
+            }
+            bytes_sent += wire.size();
+        }
+
+        if (all_sent) {
+            session.resync_required = false;
+            session.visible_actors = std::move(snapshot_visible);
+            session.pending_reliable_events.clear();
+            session.needs_pose_baseline = true;
+            recovered_this_tick[i] = 1;
+            ++out_stats.lane_b_resync_sent;
+            out_stats.lane_b_batches_sent += wires.size();
+            out_stats.lane_b_bytes_sent += bytes_sent;
+        } else {
+            session.resync_required = true;
+            session.needs_pose_baseline = true;
+        }
+    }
+
+    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1 over UnreliableNoNagle.
     // Congested peers drop the stale pose frame without stalling or closing any peer.
     {
         std::vector<SimPoseFrame> frames(session_indices.size());
@@ -1999,38 +2075,61 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
     }
 
-    // Lane B (reliable): RNSE v1 event batches over ReliableNoNagle.
-    // Congested peers are marked resync_required without stalling healthy peers.
+    // Phase 3 (Lane B reliable): multi-chunk RNSE v1 event batches over ReliableNoNagle.
+    // Drains all queued events per peer across <=64-row chunks so bursts never truncate
+    // silently; queue overflow or socket congestion marks resync_required explicitly.
     {
-        std::vector<SimEventBatch> batches(session_indices.size());
-        std::vector<uint8_t> has_batch(session_indices.size(), 0);
-        if (collect_sim_event_batches(runtime, session_indices, batches, has_batch)) {
-            std::vector<SimEventBatch> to_encode;
-            std::vector<size_t> peer_slots;
-            for (size_t i = 0; i < session_indices.size(); ++i) {
-                if (has_batch[i]) {
-                    to_encode.push_back(std::move(batches[i]));
-                    peer_slots.push_back(i);
+        std::vector<uint32_t> slot_for_session(runtime.sessions.size(), UINT32_MAX);
+        std::vector<uint8_t> was_resync(session_indices.size(), 0);
+        std::vector<uint32_t> phase3_sessions;
+        phase3_sessions.reserve(session_indices.size());
+        for (size_t i = 0; i < session_indices.size(); ++i) {
+            const uint32_t s_idx = session_indices[i];
+            if (s_idx < slot_for_session.size()) {
+                slot_for_session[s_idx] = static_cast<uint32_t>(i);
+                was_resync[i] = runtime.sessions[s_idx].resync_required ? 1u : 0u;
+                if (!recovered_this_tick[i]) {
+                    phase3_sessions.push_back(s_idx);
                 }
             }
-            if (!to_encode.empty()) {
-                std::vector<std::string> wires(to_encode.size());
+        }
+
+        std::vector<uint32_t> chunk_sessions;
+        std::vector<SimEventBatch> chunk_batches;
+        if (collect_sim_event_batch_chunks(runtime, phase3_sessions, chunk_sessions, chunk_batches)) {
+            for (size_t i = 0; i < session_indices.size(); ++i) {
+                const uint32_t s_idx = session_indices[i];
+                if (s_idx >= runtime.sessions.size()) { continue; }
+                if (recovered_this_tick[i]) {
+                    // Snapshot in Phase 1 already captured authoritative post-tick state.
+                    runtime.sessions[s_idx].pending_reliable_events.clear();
+                } else if (!was_resync[i] && runtime.sessions[s_idx].resync_required) {
+                    ++out_stats.lane_b_resync_marked;
+                }
+            }
+
+            if (!chunk_batches.empty()) {
+                std::vector<std::string> wires(chunk_batches.size());
                 std::string error;
-                if (encode_sim_event_batches(to_encode, wires, error)) {
+                if (encode_sim_event_batches(chunk_batches, wires, error)) {
+                    std::vector<uint8_t> peer_failed(session_indices.size(), 0);
                     for (size_t k = 0; k < wires.size(); ++k) {
-                        const size_t slot = peer_slots[k];
+                        const uint32_t s_idx = chunk_sessions[k];
+                        if (s_idx >= slot_for_session.size()) { continue; }
+                        const uint32_t slot = slot_for_session[s_idx];
+                        if (slot == UINT32_MAX || peer_failed[slot]) { continue; }
+
                         const auto& peer = transport.connections[conn_indices[slot]];
-                        const uint32_t s_idx = session_indices[slot];
                         if (!detail::connection_has_reliable_capacity(
                                 *transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
                             || transport.sockets->SendMessageToConnection(peer.handle, wires[k].data(),
                                    static_cast<uint32_t>(wires[k].size()),
                                    k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
                                 != k_EResultOK) {
-                            if (s_idx < runtime.sessions.size()) {
-                                runtime.sessions[s_idx].resync_required = true;
-                                runtime.sessions[s_idx].needs_pose_baseline = true;
-                            }
+                            peer_failed[slot] = 1;
+                            runtime.sessions[s_idx].resync_required = true;
+                            runtime.sessions[s_idx].needs_pose_baseline = true;
+                            runtime.sessions[s_idx].pending_reliable_events.clear();
                             ++out_stats.lane_b_resync_marked;
                             continue;
                         }
@@ -2623,7 +2722,7 @@ void close_transport(Transport& transport)
     for (auto& connection : transport.connections) {
         disconnect(transport, connection, "Server shutdown");
         if (transport.sim_runtime && connection.session_index != UINT32_MAX) {
-            reset_sim_session_state(*transport.sim_runtime, connection.session_index);
+            release_sim_session_on_disconnect(*transport.sim_runtime, connection.session_index);
         }
         revoke_session(transport, connection.session_index);
     }

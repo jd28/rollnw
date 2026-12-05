@@ -992,4 +992,124 @@ TEST(SimTimings, StageTimingsPopulateWithoutAlteringDeterministicWorldHash)
     EXPECT_LE(stage_sum, measured.total_step_ns + 50'000ULL);
 }
 
+TEST(SimCombat, MovementLeavingThreatZoneProvokesAoOInLiveSim)
+{
+    auto run_sim = [](uint64_t seed, int32_t& out_hp) -> uint64_t {
+        reset_kernel();
+        auto& smalls_rt = nw::kernel::runtime();
+        EXPECT_NE(smalls_rt.load_module_from_source("test.m3_aoo_move", R"(
+import nwn1.init as Init;
+from nwn1.propsets import { CreatureHealth, CreatureStats };
+
+fn setup_fighter(cre: Creature, faction: int, hp: int, str_score: int) {
+    Init.init();
+    var h = get_propset!(CreatureHealth)(cre);
+    h.faction_id = faction;
+    h.hp_max = hp;
+    h.hp_current = hp;
+    var st = get_propset!(CreatureStats)(cre);
+    st.abilities[0] = str_score;
+}
+
+fn get_hp(cre: Creature): int {
+    return get_propset!(CreatureHealth)(cre).hp_current;
+}
+)"),
+            nullptr);
+
+        auto& objects = nw::kernel::objects();
+        auto& components = objects.components();
+        auto* area = objects.make<nw::Area>();
+        auto* runner = objects.load_file<nw::Creature>("test_data/user/development/nw_chicken.utc");
+        auto* sentinel = objects.load_file<nw::Creature>("test_data/user/development/drorry.utc");
+        EXPECT_NE(area, nullptr);
+        EXPECT_NE(runner, nullptr);
+        EXPECT_NE(sentinel, nullptr);
+
+        auto make_cre_arg = [&](nw::Creature* c) {
+            auto v = nw::smalls::Value::make_object(c->handle());
+            v.type_id = smalls_rt.object_subtype_for_tag(nw::ObjectType::creature);
+            return v;
+        };
+        EXPECT_TRUE(smalls_rt.execute_script("test.m3_aoo_move", "setup_fighter",
+                                 {make_cre_arg(runner), nw::smalls::Value::make_int(0), nw::smalls::Value::make_int(200), nw::smalls::Value::make_int(10)})
+                .ok());
+        EXPECT_TRUE(smalls_rt.execute_script("test.m3_aoo_move", "setup_fighter",
+                                 {make_cre_arg(sentinel), nw::smalls::Value::make_int(1), nw::smalls::Value::make_int(200), nw::smalls::Value::make_int(30)})
+                .ok());
+        components.set_vitals(runner->handle(), 200, 200);
+        components.set_vitals(sentinel->handle(), 200, 200);
+
+        // Place runner at (5.0, 10.0) and sentinel at (5.0, 10.9) (0.9m apart: no body overlap, inside 2.0m reach).
+        components.set_area(runner->handle(), area->handle().id);
+        components.set_position(runner->handle(), {5.0f, 10.0f, 0.0f});
+        components.set_area(sentinel->handle(), area->handle().id);
+        components.set_position(sentinel->handle(), {5.0f, 10.9f, 0.0f});
+
+        World world_meta;
+        EXPECT_TRUE(initialize_world(world_meta, 707, 4));
+        SimRuntime sim;
+        EXPECT_TRUE(initialize_sim_runtime(sim, world_meta, RunMode::live_game, seed, 0));
+
+        const SimAreaRegistration area_reg{.area_handle = area->handle(), .template_resref = nw::Resref{"aoo_area"}};
+        AreaInstanceId area_id{};
+        Status reg_st{};
+        EXPECT_TRUE(register_sim_areas(sim.world, {&area_reg, 1}, {&area_id, 1}, {&reg_st, 1}));
+
+        auto source = make_two_room_source();
+        nw::Vector<uint8_t> active(source.obstacle_state_count, 0u); // open door so room is walkable
+        nw::nav::NavTileBuildConfig nav_cfg{};
+        EXPECT_TRUE(initialize_area_navigation(sim.area_nav[area_id.slot],
+            std::move(source), std::move(active), nav_cfg, {}, 0.4f));
+
+        const std::array<SimActorSpawn, 2> spawns = {{
+            SimActorSpawn{.area = area_id, .actor = runner->handle(), .position = {5.0f, 10.0f, 0.0f}},
+            SimActorSpawn{.area = area_id, .actor = sentinel->handle(), .position = {5.0f, 10.9f, 0.0f}},
+        }};
+        std::array<uint32_t, 2> actor_indices{};
+        std::array<Status, 2> sp_st{};
+        EXPECT_TRUE(spawn_sim_actors(sim.world, spawns, actor_indices, sp_st));
+
+        auto* sim_area = find_sim_area(sim.world, area_id);
+        EXPECT_NE(sim_area, nullptr);
+        std::array<nw::nav::NavStatus, 2> nav_reg{};
+        EXPECT_TRUE(register_area_nav_actors(*sim_area, sim.area_nav[area_id.slot], actor_indices, nav_reg));
+
+        const SimSessionControlRequest bind_req{.session_index = 0, .area = area_id, .actor = runner->handle()};
+        Status bind_st{};
+        EXPECT_TRUE(bind_sim_sessions(sim.world, {&bind_req, 1}, {&bind_st, 1}));
+
+        // Command runner to move far away (from x=5.0 to x=12.0, leaving sentinel's 2m threat zone).
+        const SimCommand move_cmd{
+            .sequence = 1,
+            .actor = runner->handle(),
+            .point = {12.0f, 10.0f, 0.0f},
+            .kind = SimCommandKind::move_to,
+        };
+        Status cmd_st{};
+        EXPECT_TRUE(enqueue_sim_commands(sim, 0, {&move_cmd, 1}, {&cmd_st, 1}));
+
+        for (int t = 0; t < 180; ++t) {
+            SimTickStats stats{};
+            advance_one_tick(sim, stats);
+        }
+
+        EXPECT_GT(sim.world.areas[area_id.slot].poses[0].position.x, 9.0f) << "Runner must have walked past sentinel's threat zone";
+
+        auto hp_res = smalls_rt.execute_script("test.m3_aoo_move", "get_hp", {make_cre_arg(runner)});
+        EXPECT_TRUE(hp_res.ok()) << hp_res.error_message;
+        out_hp = hp_res.value.data.ival;
+        return compute_sim_world_hash(sim.world);
+    };
+
+    int32_t hp_a = 200;
+    int32_t hp_b = 200;
+    const uint64_t hash_a = run_sim(0xA007777ULL, hp_a);
+    const uint64_t hash_b = run_sim(0xA007777ULL, hp_b);
+
+    EXPECT_LT(hp_a, 200) << "Leaving sentinel's melee threat zone in live SimRuntime must provoke AoO damage";
+    EXPECT_EQ(hp_a, hp_b) << "Movement AoO must be bit-identical across deterministic runs";
+    EXPECT_EQ(hash_a, hash_b);
+}
+
 } // namespace

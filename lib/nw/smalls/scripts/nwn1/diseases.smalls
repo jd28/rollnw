@@ -1,0 +1,80 @@
+// Disease definitions loaded dynamically from disease.2da (nwn1.data.disease).
+//
+// Row indices are data: modules may reorder, extend, or leave blank rows in
+// disease.2da. Validity is tracked via id == index (matching baseitems.smalls
+// and onhit_tables.smalls) so negative, out-of-range, and blank/gap rows are
+// rejected strictly rather than wrapped or defaulted.
+
+from nwn1.rules import { DiseaseEntry };
+
+import core.array as Array;
+
+var _loaded = false;
+var _diseases: array!(DiseaseEntry);
+var _valid: array!(bool);
+
+fn reset_cache() {
+    _loaded = false;
+    Array.clear(_valid);
+}
+
+fn _ensure_loaded(): bool {
+    if (_loaded) { return true; }
+    _loaded = true;
+    _diseases = load_config!(DiseaseEntry)("nwn1.data.disease");
+    Array.clear(_valid);
+    Array.reserve(_valid, Array.len(_diseases));
+    for (var i = 0; i < Array.len(_diseases); i += 1) {
+        Array.push(_valid, Array.get(_diseases, i).id == i);
+    }
+    return true;
+}
+
+fn count(): int {
+    _ensure_loaded();
+    return Array.len(_diseases);
+}
+
+fn is_valid(row: int): bool {
+    _ensure_loaded();
+    if (row < 0 || row >= Array.len(_valid)) { return false; }
+    return Array.get(_valid, row);
+}
+
+fn entry(row: int): DiseaseEntry {
+    if (!is_valid(row)) {
+        return DiseaseEntry {
+            id = -1,
+            label = "",
+            name_strref = -1,
+            first_save = -1,
+            subs_save = -1,
+            incu_hours = 0,
+            dice_1 = 0,
+            dam_1 = 0,
+            type_1 = -1,
+            dice_2 = 0,
+            dam_2 = 0,
+            type_2 = -1,
+            dice_3 = 0,
+            dam_3 = 0,
+            type_3 = -1,
+            disease_type = "",
+        };
+    }
+    return Array.get(_diseases, row);
+}
+
+fn row_for_label(label: string): int {
+    _ensure_loaded();
+    for (var i = 0; i < Array.len(_diseases); i += 1) {
+        if (!Array.get(_valid, i)) { continue; }
+        if (Array.get(_diseases, i).label == label) { return i; }
+    }
+    return -1;
+}
+
+fn label_for_row(row: int): string {
+    if (!is_valid(row)) { return ""; }
+    return Array.get(_diseases, row).label;
+}

@@ -1,0 +1,418 @@
+// Spatial combat rules built over read-only AreaSpatialIndex queries:
+//   - Data-driven melee weapon threat reach (baseitems.2da PrefAttackDist + fallback)
+//   - Real spatial flanking (replacing the CreatureCombat.off_target proxy)
+//   - Firing-into-melee detection
+//   - Attacks of Opportunity (AoO) reaction budget & threat checks
+//   - Cleave / Great Cleave nearby target selection
+//
+// Deliberately does NOT import nwn1.combat so the module graph stays acyclic.
+
+import core.area as Area;
+import core.array as arr;
+import core.combat as NativeCombat;
+import core.item as CoreItem;
+import core.object as Obj;
+import nwn1.baseitems as baseitems;
+import nwn1.combat_primitives as C;
+import nwn1.constants as Const;
+import nwn1.creature as NCre;
+import nwn1.creature_state as Cre;
+import nwn1.item as item;
+from nwn1.propsets import { CreatureCombat, CreatureHealth };
+
+// Explicit melee threat fallback when unarmed or baseitems.2da PrefAttackDist <= 0.
+const default_melee_threat_range = 2.0;
+// Explicit ranged attack reach fallback when baseitems.2da PrefAttackDist <= 0.
+const default_ranged_attack_range = 20.0;
+// Upper bound for AreaSpatialIndex broadphase scans looking for melee threateners.
+const max_melee_threat_range = 4.0;
+// NWN1 Combat Casting / defensive casting proximity threshold (4 meters).
+const defensive_cast_threat_radius = 4.0;
+// Tumble DC to move through/out of a threatened square without provoking AoO.
+const tumble_avoid_aoo_dc = 15;
+
+fn _dist_sq(ax: float, ay: float, az: float, bx: float, by: float, bz: float): float {
+    var dx = ax - bx;
+    var dy = ay - by;
+    var dz = az - bz;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+fn is_creature_alive(cre: Creature): bool {
+    if (!Obj.is_valid(cre as object)) {
+        return false;
+    }
+    var health = get_propset!(CreatureHealth)(cre);
+    // Freshly constructed test creatures that never ran hitpoints init have
+    // hp_max == 0 and hp_current == 0; treat hp_max > 0 && hp_current <= 0 as dead.
+    if (health.hp_max > 0 && health.hp_current <= 0) {
+        return false;
+    }
+    return true;
+}
+
+// Same faction_id means allies; different faction_id means enemies.
+fn is_ally(a: Creature, b: Creature): bool {
+    if ((a as object) == (b as object)) {
+        return false;
+    }
+    var ha = get_propset!(CreatureHealth)(a);
+    var hb = get_propset!(CreatureHealth)(b);
+    return ha.faction_id == hb.faction_id;
+}
+
+fn is_enemy(a: Creature, b: Creature): bool {
+    if ((a as object) == (b as object)) {
+        return false;
+    }
+    var ha = get_propset!(CreatureHealth)(a);
+    var hb = get_propset!(CreatureHealth)(b);
+    return ha.faction_id != hb.faction_id;
+}
+
+// Data-driven melee threat range in metres:
+// - Ranged weapons do NOT threaten melee AoOs (returns 0.0).
+// - Melee weapons read baseitems.2da PrefAttackDist when > 0.0.
+// - Unarmed or rows without PrefAttackDist fall back explicitly to default_melee_threat_range (2.0m).
+fn weapon_threat_range(cre: Creature): float {
+    if (!Obj.is_valid(cre as object)) {
+        return 0.0;
+    }
+    var rh = CoreItem.get_equipped_item(cre, Const.equip_index_righthand);
+    var base_item = item.get_baseitem_type(rh);
+    if (base_item == Const.base_item_invalid) {
+        return default_melee_threat_range;
+    }
+    if (baseitems.ranged(base_item)) {
+        return 0.0;
+    }
+    var pref = baseitems.pref_attack_dist(base_item);
+    if (pref > 0.0) {
+        return pref;
+    }
+    return default_melee_threat_range;
+}
+
+// Authoritative weapon attack reach in metres (both melee and ranged):
+// - Unarmed falls back to default_melee_threat_range (2.0m).
+// - Equipped weapons use baseitems.2da PrefAttackDist when > 0.0.
+// - Ranged weapons without PrefAttackDist fall back to default_ranged_attack_range (20.0m).
+fn weapon_attack_range(cre: Creature): float {
+    if (!Obj.is_valid(cre as object)) {
+        return default_melee_threat_range;
+    }
+    var rh = CoreItem.get_equipped_item(cre, Const.equip_index_righthand);
+    var base_item = item.get_baseitem_type(rh);
+    if (base_item == Const.base_item_invalid) {
+        return default_melee_threat_range;
+    }
+    var pref = baseitems.pref_attack_dist(base_item);
+    if (pref > 0.0) {
+        return pref;
+    }
+    if (baseitems.ranged(base_item)) {
+        return default_ranged_attack_range;
+    }
+    return default_melee_threat_range;
+}
+
+// Whether `threatener` actively threatens a point (px, py, pz) against `subject`.
+fn threatens_point(threatener: Creature, subject: Creature, px: float, py: float, pz: float): bool {
+    if ((threatener as object) == (subject as object)) {
+        return false;
+    }
+    if (!is_creature_alive(threatener) || C.is_incapacitated_for_attack(threatener as object)) {
+        return false;
+    }
+    if (!is_enemy(threatener, subject)) {
+        return false;
+    }
+    var reach = weapon_threat_range(threatener);
+    if (reach <= 0.0) {
+        return false;
+    }
+    var pos = Obj.get_position(threatener as object);
+    return _dist_sq(pos.x, pos.y, pos.z, px, py, pz) <= reach * reach;
+}
+
+// Real spatial flanking via AreaSpatialIndex:
+// A target is flanked by `attacker` when:
+//   - target does not hold Defensive Awareness II (950)
+//   - attacker is within 10m and using melee (reach > 0)
+//   - target resides in a valid area
+//   - at least one other live, non-helpless ally of `attacker` threatens `target`
+//     within its melee threat range on the opposite/flanking side
+//     (2D dot product of vectors from target to attacker and target to ally <= 0.0).
+fn is_flanked_spatial(target: Creature, attacker: Creature, distance_sq: float): bool {
+    if ((target as object) == (attacker as object)) {
+        return false;
+    }
+    if (distance_sq > 10.0 * 10.0) {
+        return false;
+    }
+    if (Cre.has_feat(target, Const.feat_prestige_defensive_awareness_2)) {
+        return false;
+    }
+    if (weapon_threat_range(attacker) <= 0.0) {
+        return false;
+    }
+
+    var area = Obj.get_area(target as object);
+    if (!Obj.is_valid(area as object)) {
+        return false;
+    }
+
+    var tpos = Obj.get_position(target as object);
+    var apos = Obj.get_position(attacker as object);
+    var adx = apos.x - tpos.x;
+    var ady = apos.y - tpos.y;
+
+    var nearby = Area.creatures_within(area, tpos.x, tpos.y, tpos.z, max_melee_threat_range);
+    for (var cand in nearby) {
+        if ((cand as object) == (target as object) || (cand as object) == (attacker as object)) {
+            continue;
+        }
+        if (!is_creature_alive(cand) || C.is_incapacitated_for_attack(cand as object)) {
+            continue;
+        }
+        if (!is_ally(attacker, cand)) {
+            continue;
+        }
+        var reach = weapon_threat_range(cand);
+        if (reach <= 0.0) {
+            continue;
+        }
+        var cpos = Obj.get_position(cand as object);
+        if (_dist_sq(cpos.x, cpos.y, cpos.z, tpos.x, tpos.y, tpos.z) > reach * reach) {
+            continue;
+        }
+        // Geometric opposite/flanking arc check in XY plane: dot <= 0 means angle >= 90 deg.
+        var cdx = cpos.x - tpos.x;
+        var cdy = cpos.y - tpos.y;
+        if (adx * cdx + ady * cdy <= 0.0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Firing into melee: true when a live, non-helpless ally of `attacker`
+// (distinct from `attacker` and `target`) is engaged in melee reach of `target`.
+fn is_firing_into_melee(attacker: Creature, target: Creature): bool {
+    if ((attacker as object) == (target as object)) {
+        return false;
+    }
+    var area = Obj.get_area(target as object);
+    if (!Obj.is_valid(area as object)) {
+        return false;
+    }
+    var tpos = Obj.get_position(target as object);
+    var nearby = Area.creatures_within(area, tpos.x, tpos.y, tpos.z, max_melee_threat_range);
+    for (var cand in nearby) {
+        if ((cand as object) == (target as object) || (cand as object) == (attacker as object)) {
+            continue;
+        }
+        if (!is_creature_alive(cand) || C.is_incapacitated_for_attack(cand as object)) {
+            continue;
+        }
+        if (!is_ally(attacker, cand)) {
+            continue;
+        }
+        var reach = weapon_threat_range(cand);
+        if (reach <= 0.0) {
+            reach = default_melee_threat_range;
+        }
+        var cpos = Obj.get_position(cand as object);
+        if (_dist_sq(cpos.x, cpos.y, cpos.z, tpos.x, tpos.y, tpos.z) <= reach * reach) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when at least one live, non-helpless enemy is within `radius` metres of `subject`.
+fn has_enemy_within(area: Area, subject: Creature, radius: float): bool {
+    if (!Obj.is_valid(area as object) || !Obj.is_valid(subject as object) || radius <= 0.0) {
+        return false;
+    }
+    var spos = Obj.get_position(subject as object);
+    var nearby = Area.creatures_within(area, spos.x, spos.y, spos.z, radius);
+    for (var cand in nearby) {
+        if ((cand as object) == (subject as object)) {
+            continue;
+        }
+        if (!is_creature_alive(cand) || C.is_incapacitated_for_attack(cand as object)) {
+            continue;
+        }
+        if (is_enemy(subject, cand)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// == AoO Reaction Budget =====================================================
+
+fn current_round(): int {
+    return NativeCombat.current_tick() / Const.combat_round_ticks;
+}
+
+// Base reaction budget is 1 per round, plus any extra reactions granted via
+// CreatureCombat.aoo_extra_reactions (e.g. Combat Reflexes Dex-bonus profiles).
+fn aoo_budget_per_round(reactor: Creature): int {
+    var combat = get_propset!(CreatureCombat)(reactor);
+    var extra = combat.aoo_extra_reactions;
+    if (extra < 0) { extra = 0; }
+    return 1 + extra;
+}
+
+fn aoo_remaining(reactor: Creature, round_id: int): int {
+    var combat = get_propset!(CreatureCombat)(reactor);
+    var budget = aoo_budget_per_round(reactor);
+    if (combat.aoo_round_id != round_id) {
+        return budget;
+    }
+    var rem = budget - combat.aoo_used;
+    return rem > 0 ? rem : 0;
+}
+
+fn consume_aoo_reaction(reactor: Creature, round_id: int): bool {
+    var combat = get_propset!(CreatureCombat)(reactor);
+    if (combat.aoo_round_id != round_id) {
+        combat.aoo_round_id = round_id;
+        combat.aoo_used = 0;
+    }
+    var budget = aoo_budget_per_round(reactor);
+    if (combat.aoo_used >= budget) {
+        return false;
+    }
+    combat.aoo_used += 1;
+    return true;
+}
+
+// Collects all enemies that threaten `mover`'s starting point and whose threat
+// zone `mover` exited when moving to (to_x, to_y, to_z).
+// If `mover` has trained Tumble ranks (> 0) and passes DC 15, returns empty.
+fn collect_movement_aoo_reactors(area: Area, mover: Creature,
+    from_x: float, from_y: float, from_z: float,
+    to_x: float, to_y: float, to_z: float): array!(Creature) {
+    var reactors: array!(Creature) = {};
+    if (!Obj.is_valid(area as object) || !Obj.is_valid(mover as object) || !is_creature_alive(mover)) {
+        return reactors;
+    }
+
+    var mover_health = get_propset!(CreatureHealth)(mover);
+    var mover_faction = mover_health.faction_id;
+    var nearby = Area.creatures_within(area, from_x, from_y, from_z, max_melee_threat_range);
+    for (var cand in nearby) {
+        if ((cand as object) == (mover as object)) {
+            continue;
+        }
+        var cand_health = get_propset!(CreatureHealth)(cand);
+        if (cand_health.faction_id == mover_faction) {
+            continue;
+        }
+        if (cand_health.hp_max > 0 && cand_health.hp_current <= 0) {
+            continue;
+        }
+        if (C.is_incapacitated_for_attack(cand as object)) {
+            continue;
+        }
+        var reach = weapon_threat_range(cand);
+        if (reach <= 0.0) {
+            continue;
+        }
+        var cpos = Obj.get_position(cand as object);
+        var reach_sq = reach * reach;
+        if (_dist_sq(cpos.x, cpos.y, cpos.z, from_x, from_y, from_z) > reach_sq) {
+            continue;
+        }
+        // Only provokes when leaving the threatener's melee reach.
+        if (_dist_sq(cpos.x, cpos.y, cpos.z, to_x, to_y, to_z) > reach_sq) {
+            arr.push(reactors, cand);
+        }
+    }
+    if (arr.len(reactors) == 0) {
+        return reactors;
+    }
+
+    // Tumble is trained-only in NWN1: ranks > 0 allows DC 15 check to avoid movement AoO.
+    // Checked only when at least one enemy actually threatens the departure so peaceful
+    // movement never touches or dirties CreatureSkills propsets.
+    if (NCre.get_skill_rank(mover, Const.skill_tumble) > 0) {
+        if (NCre.resolve_skill_check(mover, Const.skill_tumble, tumble_avoid_aoo_dc, Obj.invalid)) {
+            arr.clear(reactors);
+        }
+    }
+    return reactors;
+}
+
+// Collects all melee enemies currently threatening `subject` (for casting or ranged AoO).
+fn collect_stationary_aoo_reactors(area: Area, subject: Creature): array!(Creature) {
+    var reactors: array!(Creature) = {};
+    if (!Obj.is_valid(area as object) || !Obj.is_valid(subject as object) || !is_creature_alive(subject)) {
+        return reactors;
+    }
+    var spos = Obj.get_position(subject as object);
+    var nearby = Area.creatures_within(area, spos.x, spos.y, spos.z, max_melee_threat_range);
+    for (var cand in nearby) {
+        if (threatens_point(cand, subject, spos.x, spos.y, spos.z)) {
+            arr.push(reactors, cand);
+        }
+    }
+    return reactors;
+}
+
+// == Cleave / Great Cleave Target Selection ==================================
+
+// Selects another live enemy within melee weapon reach after a killing blow.
+// Cleave grants 1 follow-up attack per round; Great Cleave grants unlimited per round.
+fn select_cleave_target(attacker: Creature, slain_target: object, round_id: int): object {
+    if (!Obj.is_valid(attacker as object) || !is_creature_alive(attacker)
+        || C.is_incapacitated_for_attack(attacker as object)) {
+        return Obj.invalid;
+    }
+    const has_great = Cre.has_feat(attacker, Const.feat_great_cleave);
+    const has_cleave = has_great || Cre.has_feat(attacker, Const.feat_cleave);
+    if (!has_cleave) {
+        return Obj.invalid;
+    }
+
+    var reach = weapon_threat_range(attacker);
+    if (reach <= 0.0) {
+        return Obj.invalid; // Cleave is melee-only
+    }
+
+    var combat = get_propset!(CreatureCombat)(attacker);
+    if (combat.cleave_round_id != round_id) {
+        combat.cleave_round_id = round_id;
+        combat.cleave_used = 0;
+    }
+    if (!has_great && combat.cleave_used >= 1) {
+        return Obj.invalid;
+    }
+
+    var area = Obj.get_area(attacker as object);
+    if (!Obj.is_valid(area as object)) {
+        return Obj.invalid;
+    }
+    var apos = Obj.get_position(attacker as object);
+    var nearby = Area.creatures_within(area, apos.x, apos.y, apos.z, reach);
+    for (var cand in nearby) {
+        var cand_obj = cand as object;
+        if (cand_obj == (attacker as object) || cand_obj == slain_target) {
+            continue;
+        }
+        if (!is_creature_alive(cand)) {
+            continue;
+        }
+        if (!is_enemy(attacker, cand)) {
+            continue;
+        }
+        combat.cleave_used += 1;
+        return cand_obj;
+    }
+
+    return Obj.invalid;
+}

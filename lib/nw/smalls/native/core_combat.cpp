@@ -1,6 +1,7 @@
 #include "../runtime.hpp"
 
 #include "../../functions.hpp"
+#include "../../kernel/EventSystem.hpp"
 #include "../../objects/Creature.hpp"
 #include "../../objects/ObjectManager.hpp"
 #include "../../rules/Dice.hpp"
@@ -249,11 +250,13 @@ int32_t object_find_first_effect_of(nw::ObjectHandle obj, int32_t effect_type, i
         : 0;
     if (start >= effects.size()) { return -1; }
 
+    const auto wanted_type = EffectType::make(effect_type);
     auto begin = std::begin(effects);
     auto end = std::end(effects);
-    auto it = find_first_effect_of(begin + start, end,
-        EffectType::make(effect_type), subtype);
-    if (it == end) { return -1; }
+    auto it = find_first_effect_of(begin + start, end, wanted_type, subtype);
+    if (it == end || it->type != wanted_type || (subtype >= 0 && it->subtype != subtype)) {
+        return -1;
+    }
 
     const auto index = std::distance(begin, it);
     return index <= std::numeric_limits<int32_t>::max()
@@ -401,6 +404,46 @@ int32_t combat_initiative(nw::ObjectHandle attacker)
     return cre ? nw::combat::current_initiative(cre) : 0;
 }
 
+bool combat_in_combat(nw::ObjectHandle actor)
+{
+    auto* cre = as_creature(actor);
+    return cre && nw::combat::in_combat(cre);
+}
+
+bool combat_has_acted(nw::ObjectHandle actor)
+{
+    auto* cre = as_creature(actor);
+    return cre && nw::combat::has_acted_in_combat(cre);
+}
+
+bool mark_combat_acted(nw::ObjectHandle actor)
+{
+    auto* cre = as_creature(actor);
+    return cre && nw::combat::mark_acted_in_combat(cre);
+}
+
+bool execute_reaction_attack(nw::ObjectHandle reactor, nw::ObjectHandle subject)
+{
+    auto* cre = as_creature(reactor);
+    auto* tgt = nw::kernel::objects().get_object_base(subject);
+    if (!cre || !tgt) {
+        return false;
+    }
+    return nw::combat::execute_reaction_attack(cre, tgt);
+}
+
+int32_t current_tick()
+{
+    const auto* ev = nw::kernel::services().get<nw::kernel::EventSystem>();
+    if (!ev) {
+        return 0;
+    }
+    const uint64_t tick = ev->current_tick();
+    return tick <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max())
+        ? static_cast<int32_t>(tick)
+        : std::numeric_limits<int32_t>::max();
+}
+
 } // namespace
 
 void register_core_combat(Runtime& rt)
@@ -430,6 +473,11 @@ void register_core_combat(Runtime& rt)
         .function("start_auto_attack", +[](nw::ObjectHandle attacker, nw::ObjectHandle target, int32_t initial_delay_ticks, int32_t pacing_ticks) -> bool { return start_auto_attack(attacker, target, initial_delay_ticks, pacing_ticks); })
         .function("stop_auto_attack", +[](nw::ObjectHandle attacker) -> bool { return stop_auto_attack(attacker); })
         .function("combat_initiative", +[](nw::ObjectHandle attacker) -> int32_t { return combat_initiative(attacker); })
+        .function("combat_in_combat", +[](nw::ObjectHandle actor) -> bool { return combat_in_combat(actor); })
+        .function("combat_has_acted", +[](nw::ObjectHandle actor) -> bool { return combat_has_acted(actor); })
+        .function("mark_combat_acted", +[](nw::ObjectHandle actor) -> bool { return mark_combat_acted(actor); })
+        .function("execute_reaction_attack", +[](nw::ObjectHandle reactor, nw::ObjectHandle subject) -> bool { return execute_reaction_attack(reactor, subject); })
+        .function("current_tick", +[]() -> int32_t { return current_tick(); })
         .function("creature_equip_version", +[](nw::ObjectHandle obj) -> int32_t { return creature_equip_version(obj); })
         .finalize();
 }

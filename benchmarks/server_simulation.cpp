@@ -630,8 +630,8 @@ ScenarioReport run_scenario(const char* argv0, const ScenarioSpec& spec,
     // Reusable replication buffers (zero steady-state vector reallocation across ticks).
     std::vector<SimPoseFrame> pose_frames(spec.players);
     std::vector<uint8_t> has_pose_frame(spec.players, 0);
-    std::vector<SimEventBatch> event_batches(spec.players);
-    std::vector<uint8_t> has_event_batch(spec.players, 0);
+    std::vector<uint32_t> event_chunk_sessions;
+    std::vector<SimEventBatch> event_chunks;
     std::vector<std::string> encoded_poses;
     std::vector<std::string> encoded_events;
     std::string codec_error;
@@ -810,6 +810,26 @@ ScenarioReport run_scenario(const char* argv0, const ScenarioSpec& spec,
         uint64_t tick_lane_b_bytes = 0;
 
         if (spec.players > 0) {
+            // Phase 1: recover any resync_required session cleanly (mirrors publish_sim_views).
+            for (uint32_t p = 0; p < spec.players; ++p) {
+                auto& session = sim.sessions[p];
+                if (!session.resync_required) { continue; }
+                std::vector<SimEventBatch> resync_batches;
+                absl::flat_hash_set<uint64_t> snap_visible;
+                if (build_sim_resync_event_batches(sim, p, resync_batches, snap_visible)) {
+                    encoded_events.resize(resync_batches.size());
+                    if (encode_sim_event_batches(resync_batches, encoded_events, codec_error)) {
+                        for (const auto& s : encoded_events) {
+                            tick_lane_b_bytes += s.size();
+                        }
+                    }
+                    session.visible_actors = std::move(snap_visible);
+                }
+                session.resync_required = false;
+                session.pending_reliable_events.clear();
+                session.needs_pose_baseline = true;
+            }
+
             collect_sim_pose_frames(sim, player_sessions, pose_frames, has_pose_frame, false);
             std::vector<SimPoseFrame> non_empty_poses;
             non_empty_poses.reserve(spec.players);
@@ -827,17 +847,10 @@ ScenarioReport run_scenario(const char* argv0, const ScenarioSpec& spec,
                 }
             }
 
-            collect_sim_event_batches(sim, player_sessions, event_batches, has_event_batch);
-            std::vector<SimEventBatch> non_empty_events;
-            non_empty_events.reserve(spec.players);
-            for (uint32_t p = 0; p < spec.players; ++p) {
-                if (has_event_batch[p]) {
-                    non_empty_events.push_back(event_batches[p]);
-                }
-            }
-            if (!non_empty_events.empty()) {
-                encoded_events.resize(non_empty_events.size());
-                if (encode_sim_event_batches(non_empty_events, encoded_events, codec_error)) {
+            collect_sim_event_batch_chunks(sim, player_sessions, event_chunk_sessions, event_chunks);
+            if (!event_chunks.empty()) {
+                encoded_events.resize(event_chunks.size());
+                if (encode_sim_event_batches(event_chunks, encoded_events, codec_error)) {
                     for (const auto& s : encoded_events) {
                         tick_lane_b_bytes += s.size();
                     }

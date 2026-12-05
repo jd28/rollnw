@@ -39,8 +39,12 @@ or terrain systems. This determines the migration boundary.
   `nwn1::materialize_item_native_components` directly.
 - `objects/*.cpp`: NWN GFF interpretation, compatibility fields, name previews,
   inventory conversion, and player history are embedded in native object code.
-- `gameplay/actions.cpp`: action commits call NWN equipment policy and bridge
-  notifications.
+- `gameplay/actions.cpp`: action commits migrated on 2026-12-03 to validated
+  selected-profile hooks (`profile_equip_item`, `profile_unequip_item`,
+  `profile_publish_equipment_changes`, `profile_snapshot_ability_use`,
+  `profile_check_defensive_casting`, `profile_check_cast_interruption`,
+  `profile_execute_ability_impact`) and `combat::provoke_aoo_casting`; see the
+  milestone 3 partial evidence below.
 - `nav/NavGeometry.cpp`: door obstacle state is read from the named
   `nwn1.propsets.DoorState` schema.
 - Server display capture and shared sound rows were migrated on 2026-10-29;
@@ -228,6 +232,36 @@ records the contracts, cost, measurements and evidence artifacts.
   boundary guard. Two default-run optional corpus checks are skipped; the view
   corpus check passes separately against The Awakening's installed dependencies.
 
-Remaining: native lifecycle, actions/navigation, compatibility extraction,
+Remaining: native lifecycle, navigation (`NavGeometry.cpp`), compatibility extraction,
 legacy preview callers, semantic catalog audit and separate build targets.
 No full engine isolation, GPU/graphical parity or Windows runtime claim is made.
+
+## Milestone 3 partial evidence (actions & server simulation runtime) — 2026-12-03
+
+Implemented on `server-sim-hardening`, based on `nwn1-combat-subsystems` (`2bd6cc96c`):
+
+- `lib/nw/gameplay/actions.cpp`, `lib/nw/server/sim_runtime.cpp`, and
+  `lib/nw/server/sim_triggers.cpp` no longer include `nw/profiles/nwn1/*` or
+  hardcode `"nwn1.ability"`, `"nwn1.combat"`, `"nwn1.propsets.CreatureDescriptor"`,
+  or `"nwn1.propsets.TriggerState"`.
+- `nw::smalls::Runtime` validates optional selected-profile gameplay hooks once
+  at startup (`equip_item`, `unequip_item`, `publish_equipment_changes`,
+  `resolve_ability_policy`, `snapshot_ability_use`, `check_defensive_casting`,
+  `check_cast_interruption`, `execute_ability_impact`, `creature_heartbeat_propset`,
+  `trigger_scripts_propset`) and caches descriptor propset `TypeID` + `Resref`
+  field offsets for zero-string-lookup batch reads (`profile_creature_heartbeats`,
+  `profile_trigger_scripts`).
+- `nw::combat` exposes compiled selected-profile hooks (`resolve_attack_ranges` /
+  `resolve_attack_range`, `has_movement_aoo_policy`, `provoke_aoo_movement`,
+  `provoke_aoo_casting`) with explicit server fallback when hooks are absent.
+- `tests/profile_display_boundary.cmake` now guards `lib/nw/gameplay/actions.{hpp,cpp}`,
+  `lib/nw/server/sim_runtime.{hpp,cpp}`, and `lib/nw/server/sim_triggers.cpp`
+  against `nwn1` includes/references.
+- `SimProfileIsolation.AlternateProfileDrivesActionsHeartbeatsAndSimRuntimeWithoutNwn1`
+  boots a synthetic non-`nwn1` profile (`include_install = false`,
+  `include_user = false`) and exercises `equip_item`, `attack_target` (with
+  custom 3.75 m reach), `use_ability`, creature heartbeats, and `SimRuntime`
+  with `nwn1.propsets.CreatureDescriptor` and `nwn1.ability` absent.
+
+Remaining in Milestone 3: `lib/nw/nav/NavGeometry.cpp` still reads
+`nwn1.propsets.DoorState` directly.

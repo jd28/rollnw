@@ -35,6 +35,8 @@ enum class ActionPhase : uint8_t { idle,
     attacking };
 constexpr uint8_t action_ability_flag_has_point = 1u << 0;
 constexpr uint8_t action_ability_flag_hostile = 1u << 1;
+// Bits 2..7 are profile-defined ability option flags passed through unchanged.
+constexpr uint8_t action_ability_flag_profile0 = 1u << 2;
 enum class ActionStatus : uint8_t {
     none,
     accepted,
@@ -101,6 +103,9 @@ struct ActorActionState {
     float ability_range = 0.0f;
     float ability_aoe_radius = 0.0f;
     uint32_t cast_ticks = 0;
+    // Opaque profile-owned begin-state context preserved across cast ticks.
+    std::array<int32_t, 4> ability_context{};
+    int32_t cast_last_hp = 0;
     uint8_t ability_flags = 0;
     ActionKind kind = ActionKind::cancel;
     ActionPhase phase = ActionPhase::idle;

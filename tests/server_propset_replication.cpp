@@ -2127,7 +2127,7 @@ TEST(PropsetSnapshotNwnProfile, MetadataAllocationInventory)
         const bool scalar_ok = runtime.profile_propset_assignments(scalar, error);
         const auto scalar_count = scalar_scope.stop();
         ASSERT_TRUE(scalar_ok) << error;
-        ASSERT_EQ(scalar.size(), 326u);
+        ASSERT_EQ(scalar.size(), 334u);
         measurements["scalar_declarations"].push_back(scalar_count);
 
         std::vector<TextAssignmentDefinition> texts;
@@ -2225,7 +2225,7 @@ TEST(PropsetSnapshotNwnProfile, CompiledSchemaInventory)
     });
     EXPECT_EQ(explicit_assignments, 46);
     EXPECT_EQ(editable, scalars.size() - explicit_assignments + text_fields);
-    EXPECT_EQ(editable, 356u);
+    EXPECT_EQ(editable, 364u);
     size_t all_fields = 0;
     for (const auto* definition : runtime.type_table_.structs_) {
         if (definition) { all_fields += definition->field_count; }
@@ -2259,7 +2259,7 @@ TEST(PropsetSnapshotNwnProfile, DeclaresSharedHealthAndAuthoredToolsetFieldsOnce
     ASSERT_TRUE(rt.profile_replication_views(declarations, error)) << error;
     std::vector<PropsetAssignmentDefinition> assignments{{"old.State", "old_field"}};
     ASSERT_TRUE(rt.profile_propset_assignments(assignments, error)) << error;
-    ASSERT_EQ(assignments.size(), 326u);
+    ASSERT_EQ(assignments.size(), 334u);
     const std::array constrained{
         PropsetAssignmentDefinition{"nwn1.propsets.CreatureStats", "save_fort", -32768, 32767},
         PropsetAssignmentDefinition{"nwn1.propsets.CreatureStats", "abilities", 0, 255},

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -134,9 +135,13 @@ struct CombatPolicyCache {
     String module;
     smalls::BytecodeModule* bytecode_module = nullptr;
     const smalls::CompiledFunction* resolve_attack = nullptr;
+    const smalls::CompiledFunction* resolve_reaction_attack = nullptr;
     const smalls::CompiledFunction* resolve_attack_cooldown_ticks = nullptr;
     const smalls::CompiledFunction* commit_attack_damage = nullptr;
     const smalls::CompiledFunction* resolve_initiative = nullptr;
+    const smalls::CompiledFunction* on_attack_committed = nullptr;
+    const smalls::CompiledFunction* resolve_attack_range = nullptr;
+    const smalls::CompiledFunction* on_actor_moved = nullptr;
     AttackDataOffsetCache offsets;
 };
 
@@ -278,20 +283,74 @@ void record_attack_event(CombatSchedulerState& scheduler, ObjectHandle attacker,
     });
 }
 
+constexpr uint32_t max_immediate_attack_chain_per_tick = 16;
+
+void notify_attack_committed(CombatSchedulerState& scheduler, Creature* attacker,
+    ObjectBase* target, const AttackData& data)
+{
+    if (!attacker || !target || !combat_policy_is_current() || !combat_policy.on_attack_committed) {
+        return;
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.reserve(3);
+    args.push_back(make_object_arg(runtime, attacker->handle()));
+    args.push_back(make_object_arg(runtime, target->handle()));
+    args.push_back(smalls::Value::make_bool(data.is_killing_blow));
+
+    ++scheduler.commit_notification_depth;
+    const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+        combat_policy.on_attack_committed, args);
+    --scheduler.commit_notification_depth;
+    if (!result.ok()) {
+        LOG_F(WARNING, "[combat] {}.on_attack_committed failed: {}",
+            combat_policy.module, result.error_message);
+    }
+}
+
+// Unified commit & bookkeeping path shared by scheduled attacks, auto-attacks,
+// and reaction attacks. Aborted/blocked attacks (attack_roll < 0) are skipped
+// cleanly without marking has_acted, committing damage/effects, recording an
+// attack event, or firing post-commit hooks.
+bool commit_and_bookkeep_attack(CombatSchedulerState& scheduler, Creature* attacker,
+    ObjectBase* target, AttackData& data)
+{
+    if (!attacker || !target || data.attack_roll < 0) {
+        return false;
+    }
+
+    const ObjectHandle attacker_handle = attacker->handle();
+    const ObjectHandle target_handle = target->handle();
+    if (auto* row = scheduler.find(attacker_handle); row && row->active) {
+        row->has_acted = true;
+    }
+
+    const int applied = combat::commit_attack_damage(&data);
+    combat::commit_attack_effects(&data);
+    if (!data.is_killing_blow) {
+        if (auto* cre = target->as_creature(); cre && creature_is_dead(*cre)) {
+            data.is_killing_blow = true;
+        }
+    }
+    record_attack_event(scheduler, attacker_handle, target_handle, data, applied);
+    notify_attack_committed(scheduler, attacker, target, data);
+    return true;
+}
+
 void scheduled_attack_event_callback(const kernel::EventHandle& ev)
 {
     const ObjectHandle target_handle = ObjectHandle::from_ull(ev.user_value);
     auto* attacker = kernel::objects().get<Creature>(ev.object);
     auto* target = kernel::objects().get_object_base(target_handle);
-    if (!attacker || !target) {
+    if (!attacker || !target || creature_is_dead(*attacker)) {
         return;
     }
 
+    auto& scheduler = current_scheduler_state();
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        const int applied = combat::commit_attack_damage(&data);
-        combat::commit_attack_effects(&data);
-        record_attack_event(current_scheduler_state(), ev.object, target_handle, data, applied);
+        commit_and_bookkeep_attack(scheduler, attacker, target, data);
     }
 }
 
@@ -304,6 +363,11 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
     auto* attacker = kernel::objects().get<Creature>(attacker_handle);
     auto* state = scheduler.find(attacker_handle);
     if (!attacker || !state || !state->active || state->generation != event_generation) {
+        return;
+    }
+
+    if (creature_is_dead(*attacker)) {
+        scheduler.remove(attacker_handle);
         return;
     }
 
@@ -322,9 +386,12 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
     const uint32_t pacing_ticks = state->pacing_ticks;
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        const int applied = combat::commit_attack_damage(&data);
-        combat::commit_attack_effects(&data);
-        record_attack_event(scheduler, attacker_handle, target_handle, data, applied);
+        commit_and_bookkeep_attack(scheduler, attacker, target, data);
+    }
+
+    if (creature_is_dead(*attacker)) {
+        scheduler.remove(attacker_handle);
+        return;
     }
 
     // Re-resolve after script callbacks: target death, stop_auto_attack, or
@@ -346,6 +413,9 @@ void CombatSchedulerState::clear() noexcept
     rows.clear();
     attacker_index.clear();
     recent_attacks.clear();
+    immediate_chain_tick = UINT64_MAX;
+    immediate_chain_counts.clear();
+    commit_notification_depth = 0;
 }
 
 void CombatSchedulerState::sync_service_generation(uint64_t generation) noexcept
@@ -497,6 +567,60 @@ bool initialize_policy(smalls::Runtime& runtime)
         candidate.resolve_initiative = nullptr;
     }
 
+    // Optional post-commit attack notification hook (e.g., follow-up attacks on kill).
+    const std::array committed_parameters{creature_type, runtime.object_type(), runtime.bool_type()};
+    candidate.on_attack_committed = candidate.bytecode_module->get_function("on_attack_committed");
+    if (candidate.on_attack_committed
+        && !(function_has_parameters(runtime, candidate.on_attack_committed,
+                 committed_parameters)
+            && candidate.on_attack_committed->return_type == runtime.void_type())) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.on_attack_committed' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.on_attack_committed = nullptr;
+    }
+
+    // Optional authoritative attack reach hook.
+    const std::array attack_range_parameters{creature_type};
+    candidate.resolve_attack_range = candidate.bytecode_module->get_function("resolve_attack_range");
+    if (candidate.resolve_attack_range
+        && !(function_has_parameters(runtime, candidate.resolve_attack_range,
+                 attack_range_parameters)
+            && (candidate.resolve_attack_range->return_type == runtime.float_type()
+                || is_int_compatible_type(runtime, candidate.resolve_attack_range->return_type)))) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.resolve_attack_range' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.resolve_attack_range = nullptr;
+    }
+
+    // Optional movement reaction and reaction-attack resolution hooks.
+    const auto area_type = runtime.object_subtype_for_tag(ObjectType::area);
+    const std::array move_reaction_parameters{
+        area_type, creature_type,
+        runtime.float_type(), runtime.float_type(), runtime.float_type(),
+        runtime.float_type(), runtime.float_type(), runtime.float_type()};
+    candidate.on_actor_moved = candidate.bytecode_module->get_function("on_actor_moved");
+    if (candidate.on_actor_moved
+        && !(function_has_parameters(runtime, candidate.on_actor_moved,
+                 move_reaction_parameters)
+            && is_int_compatible_type(runtime, candidate.on_actor_moved->return_type))) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.on_actor_moved' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.on_actor_moved = nullptr;
+    }
+
+    candidate.resolve_reaction_attack = candidate.bytecode_module->get_function("resolve_reaction_attack");
+    if (candidate.resolve_reaction_attack
+        && !(function_has_parameters(runtime, candidate.resolve_reaction_attack, attack_parameters)
+            && candidate.resolve_reaction_attack->return_type == candidate.resolve_attack->return_type)) {
+        LOG_F(WARNING,
+            "[combat] package policy '{}.resolve_reaction_attack' has an unexpected signature; ignoring it",
+            candidate.module);
+        candidate.resolve_reaction_attack = nullptr;
+    }
+
     if (!resolve_attack_data_offsets(runtime,
             candidate.resolve_attack->return_type, candidate.offsets)) {
         LOG_F(ERROR,
@@ -510,9 +634,12 @@ bool initialize_policy(smalls::Runtime& runtime)
     return true;
 }
 
-bool resolve_attack(Creature* attacker, ObjectBase* target, AttackData* out)
+namespace {
+
+bool resolve_attack_with_fn(const smalls::CompiledFunction* fn, const char* fn_name,
+    Creature* attacker, ObjectBase* target, AttackData* out)
 {
-    if (!attacker || !target) { return false; }
+    if (!attacker || !target || !fn) { return false; }
 
     auto& rt = kernel::runtime();
     if (!combat_policy_is_current()) {
@@ -525,17 +652,16 @@ bool resolve_attack(Creature* attacker, ObjectBase* target, AttackData* out)
     args.push_back(make_object_arg(rt, attacker->handle()));
     args.push_back(make_object_arg(rt, target->handle()));
 
-    auto exec_result = rt.execute_compiled(combat_policy.bytecode_module,
-        combat_policy.resolve_attack, args);
+    auto exec_result = rt.execute_compiled(combat_policy.bytecode_module, fn, args);
 
     if (!exec_result.ok()) {
-        LOG_F(WARNING, "[combat] {}.resolve_attack failed: {}",
-            combat_policy.module, exec_result.error_message);
+        LOG_F(WARNING, "[combat] {}.{} failed: {}",
+            combat_policy.module, fn_name, exec_result.error_message);
         return false;
     }
     if (exec_result.value.type_id != combat_policy.resolve_attack->return_type) {
-        LOG_F(ERROR, "[combat] {}.resolve_attack returned an invalid result type",
-            combat_policy.module);
+        LOG_F(ERROR, "[combat] {}.{} returned an invalid result type",
+            combat_policy.module, fn_name);
         return false;
     }
 
@@ -573,6 +699,19 @@ bool resolve_attack(Creature* attacker, ObjectBase* target, AttackData* out)
         c.effects_to_remove.offset, c.effects_to_remove.type_id, data->effects_to_remove);
 
     return true;
+}
+
+} // namespace
+
+bool resolve_attack(Creature* attacker, ObjectBase* target, AttackData* out)
+{
+    if (!combat_policy_is_current()) {
+        LOG_F(ERROR,
+            "[combat] package combat policy is unavailable for the current service generation");
+        return false;
+    }
+    return resolve_attack_with_fn(combat_policy.resolve_attack, "resolve_attack",
+        attacker, target, out);
 }
 
 uint32_t resolve_attack_cooldown_ticks(const Creature* attacker, uint32_t pacing_ticks)
@@ -632,13 +771,197 @@ int current_initiative(const Creature* attacker)
     return current_initiative(current_scheduler_state(), attacker->handle());
 }
 
+bool query_combatants_acted(const CombatSchedulerState& state,
+    std::span<const ObjectHandle> actors,
+    std::span<uint8_t> out_in_combat,
+    std::span<uint8_t> out_has_acted) noexcept
+{
+    if (actors.size() != out_in_combat.size() || actors.size() != out_has_acted.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < actors.size(); ++i) {
+        const auto* row = state.find(actors[i]);
+        const bool active = row && row->active;
+        out_in_combat[i] = active ? 1u : 0u;
+        out_has_acted[i] = (active && row->has_acted) ? 1u : 0u;
+    }
+    return true;
+}
+
+bool mark_combatants_acted(CombatSchedulerState& state,
+    std::span<const ObjectHandle> actors,
+    std::span<bool> results) noexcept
+{
+    if (actors.size() != results.size()) {
+        return false;
+    }
+    state.sync_service_generation(kernel::services().generation());
+    for (size_t i = 0; i < actors.size(); ++i) {
+        auto* row = state.find(actors[i]);
+        if (row && row->active) {
+            row->has_acted = true;
+            results[i] = true;
+        } else {
+            results[i] = false;
+        }
+    }
+    return true;
+}
+
+bool in_combat(const Creature* actor)
+{
+    if (!actor) { return false; }
+    const ObjectHandle handle = actor->handle();
+    uint8_t active = 0;
+    uint8_t acted = 0;
+    return query_combatants_acted(current_scheduler_state(),
+               std::span{&handle, 1}, std::span{&active, 1}, std::span{&acted, 1})
+        && active != 0;
+}
+
+bool has_acted_in_combat(const Creature* actor)
+{
+    if (!actor) { return false; }
+    const ObjectHandle handle = actor->handle();
+    uint8_t active = 0;
+    uint8_t acted = 0;
+    return query_combatants_acted(current_scheduler_state(),
+               std::span{&handle, 1}, std::span{&active, 1}, std::span{&acted, 1})
+        && acted != 0;
+}
+
+bool mark_acted_in_combat(const Creature* actor)
+{
+    if (!actor) { return false; }
+    const ObjectHandle handle = actor->handle();
+    bool marked = false;
+    return mark_combatants_acted(current_scheduler_state(),
+               std::span{&handle, 1}, std::span{&marked, 1})
+        && marked;
+}
+
+bool resolve_attack_ranges(std::span<const Creature* const> attackers,
+    std::span<float> out_ranges, float fallback)
+{
+    if (attackers.size() != out_ranges.size() || !std::isfinite(fallback) || fallback <= 0.0f) {
+        return false;
+    }
+    std::fill(out_ranges.begin(), out_ranges.end(), fallback);
+    if (!combat_policy_is_current() || !combat_policy.resolve_attack_range) {
+        return true;
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.resize(1);
+    for (size_t i = 0; i < attackers.size(); ++i) {
+        const Creature* attacker = attackers[i];
+        if (!attacker) {
+            continue;
+        }
+        args[0] = make_object_arg(runtime, attacker->handle());
+        const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+            combat_policy.resolve_attack_range, args);
+        if (!result.ok()) {
+            LOG_F(WARNING, "[combat] {}.resolve_attack_range failed: {}",
+                combat_policy.module, result.error_message);
+            continue;
+        }
+        float resolved = 0.0f;
+        if (result.value.type_id == runtime.float_type()) {
+            resolved = result.value.data.fval;
+        } else if (is_int_compatible_type(runtime, result.value.type_id)) {
+            resolved = static_cast<float>(result.value.data.ival);
+        }
+        if (std::isfinite(resolved) && resolved > 0.0f) {
+            out_ranges[i] = resolved;
+        }
+    }
+    return true;
+}
+
+float resolve_attack_range(const Creature* attacker, float fallback)
+{
+    float range = (std::isfinite(fallback) && fallback > 0.0f) ? fallback : 2.5f;
+    resolve_attack_ranges(std::span{&attacker, 1}, std::span{&range, 1}, range);
+    return range;
+}
+
+bool has_movement_reaction_policy() noexcept
+{
+    return combat_policy_is_current() && combat_policy.on_actor_moved != nullptr;
+}
+
+int32_t on_actor_moved(ObjectHandle area, ObjectHandle mover,
+    glm::vec3 from, glm::vec3 to)
+{
+    if (!combat_policy_is_current() || !combat_policy.on_actor_moved
+        || area.type != ObjectType::area
+        || (mover.type != ObjectType::creature && mover.type != ObjectType::player)
+        || !std::isfinite(from.x) || !std::isfinite(from.y) || !std::isfinite(from.z)
+        || !std::isfinite(to.x) || !std::isfinite(to.y) || !std::isfinite(to.z)) {
+        return 0;
+    }
+
+    auto& runtime = kernel::runtime();
+    Vector<smalls::Value> args;
+    args.reserve(8);
+    args.push_back(make_object_arg(runtime, area));
+    args.push_back(make_object_arg(runtime, mover));
+    args.push_back(smalls::Value::make_float(from.x));
+    args.push_back(smalls::Value::make_float(from.y));
+    args.push_back(smalls::Value::make_float(from.z));
+    args.push_back(smalls::Value::make_float(to.x));
+    args.push_back(smalls::Value::make_float(to.y));
+    args.push_back(smalls::Value::make_float(to.z));
+
+    const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+        combat_policy.on_actor_moved, args);
+    if (!result.ok()) {
+        LOG_F(WARNING, "[combat] {}.on_actor_moved failed: {}",
+            combat_policy.module, result.error_message);
+        return 0;
+    }
+    return result.value.data.ival > 0 ? result.value.data.ival : 0;
+}
+
+bool execute_reaction_attack(Creature* reactor, ObjectBase* subject, AttackData* out)
+{
+    if (!reactor || !subject || creature_is_dead(*reactor) || !combat_policy_is_current()) {
+        return false;
+    }
+    const auto* fn = combat_policy.resolve_reaction_attack
+        ? combat_policy.resolve_reaction_attack
+        : combat_policy.resolve_attack;
+    const char* fn_name = combat_policy.resolve_reaction_attack ? "resolve_reaction_attack" : "resolve_attack";
+
+    AttackData scratch;
+    AttackData* data = out ? out : &scratch;
+    if (!resolve_attack_with_fn(fn, fn_name, reactor, subject, data)) {
+        return false;
+    }
+    return commit_and_bookkeep_attack(current_scheduler_state(), reactor, subject, *data);
+}
+
 bool schedule_attack(Creature* attacker, ObjectBase* target, uint64_t delay_ticks)
 {
     if (!attacker || !target) {
         return false;
     }
 
-    const auto& scheduler = current_scheduler_state();
+    auto& scheduler = current_scheduler_state();
+    if (delay_ticks == 0 && scheduler.commit_notification_depth > 0) {
+        const uint64_t now_tick = kernel::events().current_tick();
+        if (scheduler.immediate_chain_tick != now_tick) {
+            scheduler.immediate_chain_tick = now_tick;
+            scheduler.immediate_chain_counts.clear();
+        }
+        uint32_t& attacker_count = scheduler.immediate_chain_counts[attacker->handle().to_ull()];
+        if (attacker_count >= max_immediate_attack_chain_per_tick) {
+            return false;
+        }
+        ++attacker_count;
+    }
     kernel::events().add_custom_value(attacker->handle(), &scheduled_attack_event_callback, delay_ticks,
         target->handle().to_ull(), combat_event_priority(scheduler, attacker->handle()));
     return true;
@@ -679,6 +1002,9 @@ bool start_auto_attacks(CombatSchedulerState& state,
         row->pacing_ticks = req.pacing_ticks;
         row->active = true;
         row->initiative = initiative;
+        if (entering_combat) {
+            row->has_acted = false;
+        }
         row->generation = ++state.next_generation;
 
         kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback,

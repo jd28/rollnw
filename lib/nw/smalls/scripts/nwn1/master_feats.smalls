@@ -164,8 +164,7 @@ fn _ensure_weapon_category_feats() {
 // Mirror-only masterfeats.2da rows: no bonus and no registrations, by design.
 // See the MasterFeat comment block in nwn1.constants.
 fn _is_documented_inert(mf: int): bool {
-    return mf == Const.mfeat_arcane_defense as int
-        || mf == Const.mfeat_epic_spell as int
+    return mf == Const.mfeat_epic_spell as int
         || mf == Const.mfeat_resist_energy_epic as int;
 }
 

@@ -95,6 +95,33 @@ void register_core_effects(Runtime& rt)
                 return;
             }
             e->handle().subtype = subtype; })
+        .function("get_category", +[](nw::TypedHandle eff) -> int32_t {
+            auto* e = nw::kernel::effects().get(eff);
+            return e ? static_cast<int32_t>(e->handle().category) : -1; })
+        .function("set_category", +[](nw::TypedHandle eff, int32_t category) {
+            auto* e = nw::kernel::effects().get(eff);
+            if (!e || category < 0 || category > static_cast<int32_t>(nw::EffectCategory::innate)) {
+                return;
+            }
+            e->handle().category = static_cast<nw::EffectCategory>(category); })
+        .function("get_spell_id", +[](nw::TypedHandle eff) -> int32_t {
+            auto* e = nw::kernel::effects().get(eff);
+            return e ? *e->handle().spell_id : -1; })
+        .function("set_spell_id", +[](nw::TypedHandle eff, int32_t spell_id) {
+            auto* e = nw::kernel::effects().get(eff);
+            if (!e) {
+                return;
+            }
+            e->handle().spell_id = spell_id >= 0 ? nw::Spell::make(spell_id) : nw::Spell::invalid(); })
+        .function("get_creator", +[](nw::TypedHandle eff) -> nw::ObjectHandle {
+            auto* e = nw::kernel::effects().get(eff);
+            return e ? e->handle().creator : nw::ObjectHandle{}; })
+        .function("set_creator", +[](nw::TypedHandle eff, nw::ObjectHandle creator) {
+            auto* e = nw::kernel::effects().get(eff);
+            if (!e) {
+                return;
+            }
+            e->handle().creator = creator; })
         .function("get_duration", +[](nw::TypedHandle eff) -> float {
             auto* e = nw::kernel::effects().get(eff);
             return e ? e->duration : 0.0f; })
