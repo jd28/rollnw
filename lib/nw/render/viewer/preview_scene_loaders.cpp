@@ -26,12 +26,12 @@
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/serialization/Gff.hpp>
@@ -75,7 +75,7 @@ constexpr std::string_view k_sound_random_position_marker_model = "gi_sound_rndm
 constexpr std::string_view k_store_toolset_marker_model = "gi_store";
 
 std::string_view sound_toolset_marker_model(
-    const nwn1::SoundToolsetVisualState& visual) noexcept
+    const nw::ObjectSoundDisplay& visual) noexcept
 {
     if (!visual.positional) {
         return k_sound_area_marker_model;
@@ -1725,10 +1725,10 @@ std::unique_ptr<PreviewScene> load_area_item_scene(
     return scene;
 }
 
-static nwn1::WaypointToolsetVisualState resolve_waypoint_model(const nw::Waypoint& waypoint)
+static nw::ObjectMarkerDisplay resolve_waypoint_model(const nw::Waypoint& waypoint)
 {
-    std::array<nwn1::WaypointToolsetVisualState, 1> states;
-    (void)nwn1::waypoint_toolset_visual_states(std::array{waypoint.handle()}, states);
+    std::array<nw::ObjectMarkerDisplay, 1> states;
+    (void)nw::read_marker_displays(std::array{waypoint.handle()}, states);
     return std::move(states[0]);
 }
 
@@ -1859,7 +1859,7 @@ std::unique_ptr<PreviewScene> load_live_waypoint_scene(
 {
     const auto model = resolve_waypoint_model(waypoint);
     auto scene = load_waypoint_visual_scene(resources,
-        {.owner = waypoint.handle(), .model = model.model.view(), .diagnostic = model.error, .appearance = model.appearance, .available = model.valid()},
+        {.owner = waypoint.handle(), .model = model.model, .diagnostic = model.error, .appearance = model.appearance, .available = model.valid()},
         path_to_string(path), include_authored_lights);
     scene->root_object = waypoint.handle();
     scene->active_object = scene->root_object;
@@ -1907,7 +1907,7 @@ std::unique_ptr<PreviewScene> load_marker_visual_scene(
 std::unique_ptr<PreviewScene> load_live_sound_scene(
     PreviewRenderResources& resources, const nw::Sound& sound, std::string_view origin)
 {
-    const auto visual = nwn1::sound_toolset_visual_state(sound.handle());
+    const auto visual = nw::read_sound_display(sound.handle());
     auto scene = load_marker_visual_scene(resources,
         {.owner = sound.handle(), .model = visual ? sound_toolset_marker_model(*visual) : std::string_view{}, .position = object_spatial_location(sound).position, .sound = visual.value_or(ObjectSoundDisplay{}), .available = bool(visual)},
         object_spatial_placement(sound), false, origin);
@@ -2754,7 +2754,7 @@ std::unique_ptr<PreviewScene> build_area_scene_impl(
             LOG_F(WARNING, "Area waypoint '{}': {}", origin, model_ref.error);
         } else {
             auto model = load_area_static_model(
-                static_model_cache, resources, model_ref.model.view(), origin);
+                static_model_cache, resources, model_ref.model, origin);
             const uint32_t model_index = add_placed_render_model(
                 *scene, std::move(model), object_spatial_placement(*waypoint));
             if (model_index != nw::render::kInvalidModelInstanceIndex) {
@@ -2781,11 +2781,11 @@ std::unique_ptr<PreviewScene> build_area_scene_impl(
     for (const auto* sound : loaded_area->sounds) {
         sound_handles.push_back(sound ? sound->handle() : nw::ObjectHandle{});
     }
-    nw::Vector<nwn1::SoundToolsetVisualState> sound_visuals(
+    nw::Vector<nw::ObjectSoundDisplay> sound_visuals(
         sound_handles.size());
     nw::Vector<uint8_t> sound_visual_valid(
         sound_handles.size(), uint8_t{0});
-    (void)nwn1::sound_toolset_visual_states(
+    (void)nw::read_sound_displays(
         sound_handles, sound_visuals, sound_visual_valid);
 
     for (size_t i = 0; i < loaded_area->sounds.size(); ++i) {

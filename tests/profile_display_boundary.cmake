@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 # Narrow regression guard for the migrated consumer boundary. Alternate-profile
 # runtime tests establish semantics; this check prevents direct dependencies from
 # quietly returning. The broader core/profile build split remains separate work.
-set(profile_dependency_pattern "profiles/|nwn[0-9]+::|nwn[0-9]+\\.|\"[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)|(^|[ \t\r\n])(import|from)[ \t]+[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)")
+set(profile_dependency_pattern "profiles/|compat/|nwn[0-9]+::|nwn[0-9]+\\.|\"[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)|(^|[ \t\r\n])(import|from)[ \t]+[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)")
 foreach(path IN ITEMS
     lib/nw/kernel/ModelCache.cpp
     lib/nw/kernel/ModelCache.hpp

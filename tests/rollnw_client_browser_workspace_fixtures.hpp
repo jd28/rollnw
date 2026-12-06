@@ -47,11 +47,11 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Placeable.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/resources/Erf.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/Gff.hpp>

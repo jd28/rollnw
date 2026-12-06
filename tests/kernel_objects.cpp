@@ -13,8 +13,8 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/kernel/Strings.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/smalls/runtime.hpp>
 

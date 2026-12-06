@@ -2,11 +2,11 @@
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/Module.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/server/catalog_blueprints.hpp>
@@ -118,10 +118,10 @@ TEST_F(StandaloneHelperRecords, MixedNativeMarkersSoundAndPlacementAreOwnedReadO
         ASSERT_TRUE(components.set_orientation(owners[i], {0, 1, 0}));
         ASSERT_TRUE(components.set_scale(owners[i], {2, 3, 4}));
     }
-    std::array<nwn1::WaypointToolsetVisualState, 1> markers;
+    std::array<nw::ObjectMarkerDisplay, 1> markers;
     const auto waypoint_handle = waypoint->handle();
-    ASSERT_TRUE(nwn1::waypoint_toolset_visual_states({&waypoint_handle, 1}, markers));
-    const auto native_sound = nwn1::sound_toolset_visual_state(sound->handle());
+    ASSERT_TRUE(nw::read_marker_displays({&waypoint_handle, 1}, markers));
+    const auto native_sound = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(native_sound);
     const std::array selections{ToolsetModelSelection{int32_t(ObjectType::sound), native_sound->positional, native_sound->random_position},
         ToolsetModelSelection{int32_t(ObjectType::store)}};
@@ -140,7 +140,7 @@ TEST_F(StandaloneHelperRecords, MixedNativeMarkersSoundAndPlacementAreOwnedReadO
         EXPECT_EQ(rows.total, 1u);
         ASSERT_EQ(rows.pages.size(), 1u);
         const auto& row = rows.pages[0];
-        EXPECT_EQ(row.strings, (std::vector<std::string>{i == 0 ? models[0].model : i == 1 ? markers[0].model.string()
+        EXPECT_EQ(row.strings, (std::vector<std::string>{i == 0 ? models[0].model : i == 1 ? markers[0].model
                                                                                            : models[1].model,
                                    ""}));
         EXPECT_EQ(row.integers, (std::vector<int32_t>{i == 1 ? markers[0].appearance : -1}));

@@ -2,12 +2,12 @@
 
 #include <gtest/gtest.h>
 
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/kernel/Rules.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/serialization/gff_conversion.hpp>
 #include <nw/smalls/Array.hpp>

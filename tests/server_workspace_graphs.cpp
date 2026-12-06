@@ -1,6 +1,6 @@
+#include <nw/compat/nwn1/area_gff_ownership.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/area_gff_ownership.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/server/workspace_files.hpp>
 #include <nw/server/workspace_graphs.hpp>

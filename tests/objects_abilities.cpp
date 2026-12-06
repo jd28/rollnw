@@ -1,13 +1,13 @@
 #include <bit>
 #include <nlohmann/json.hpp>
+#include <nw/compat/nwn1/creature_ability_loadout.hpp>
+#include <nw/compat/nwn1/spellbook_migration.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectAbilityEdits.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/ObjectText.hpp>
-#include <nw/profiles/nwn1/creature_ability_loadout.hpp>
-#include <nw/profiles/nwn1/spellbook_migration.hpp>
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/serialization/component_propset_json.hpp>

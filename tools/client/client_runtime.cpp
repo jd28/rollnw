@@ -1,7 +1,7 @@
 #include "client_runtime.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 
 #include <SDL3/SDL.h>
 

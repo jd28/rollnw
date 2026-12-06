@@ -6,7 +6,7 @@
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/equipment_changes.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
+#include <nw/smalls/runtime.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -95,10 +95,16 @@ bool inventory_drop_allowed(const PlayPreviewState& preview, const PreviewItemRe
 {
     const bool equip = request.action == PreviewItemAction::equip;
     if (equip) {
-        const Vector<smalls::Value> args{
-            nwn1::bridge::make_object_arg(preview.inventory_actor),
-            nwn1::bridge::make_object_arg(request.item), smalls::Value::make_int(request.slot)};
-        if (!nwn1::bridge::call_nwn1_module_bool("nwn1.item", "can_equip_item", args).value_or(false)) { return false; }
+        auto& rt = kernel::runtime();
+        auto actor_val = smalls::Value::make_object(preview.inventory_actor);
+        actor_val.type_id = rt.object_subtype_for_tag(preview.inventory_actor.type);
+        auto item_val = smalls::Value::make_object(request.item);
+        item_val.type_id = rt.object_subtype_for_tag(request.item.type);
+        const Vector<smalls::Value> args{actor_val, item_val, smalls::Value::make_int(request.slot)};
+        const auto result = rt.execute_script("nwn1.item", "can_equip_item", args);
+        if (!result.ok() || result.value.type_id != rt.bool_type() || !result.value.data.bval) {
+            return false;
+        }
     }
     // Reuse the storage preflight for displaced gear and pack capacity. This is
     // advisory feedback only; the action revalidates at the simulation tick.

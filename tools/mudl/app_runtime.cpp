@@ -1,11 +1,11 @@
 #include "app_runtime.hpp"
 #include "viewer_runtime.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/gfx/gfx.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/Module.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/render/render_service.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/smalls/runtime.hpp>

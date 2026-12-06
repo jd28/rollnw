@@ -1,9 +1,9 @@
 #include "rollnw_tool_version.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/formats/StaticTwoDA.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/smalls/data_spec.hpp>
 #include <nw/smalls/data_transform.hpp>
 #include <nw/smalls/runtime.hpp>

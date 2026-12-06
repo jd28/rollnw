@@ -11,10 +11,10 @@
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 
+#include "nwn1_script_test_helpers.hpp"
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/Item.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/effects.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/runtime.hpp>

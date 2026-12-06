@@ -252,27 +252,24 @@ endif()
 # Core targets (nw-core, nw-nav, nw-gameplay, nw-server, nw-render) never link
 # this target; NWN-capable tools and tests link it explicitly (or via `nw`).
 add_library(nw-compat-nwn1 STATIC
-    profiles/nwn1/animation.cpp
-    profiles/nwn1/area_gff_ownership.cpp
-    profiles/nwn1/body_part_catalog.cpp
-    profiles/nwn1/creature_ability_loadout.cpp
-    profiles/nwn1/spellbook_migration.cpp
-    profiles/nwn1/equipment_gff.cpp
-    profiles/nwn1/gff_propset_component_json.cpp
-    profiles/nwn1/geometry_component_gff.cpp
-    profiles/nwn1/inventory_component_gff.cpp
-    profiles/nwn1/legacy_gff_compat.cpp
-    profiles/nwn1/legacy_spellbook_gff.cpp
-    profiles/nwn1/object_name_preview.cpp
-    profiles/nwn1/object_compat_fields.cpp
-    profiles/nwn1/player_history_gff.cpp
-    profiles/nwn1/profile_support.cpp
-    profiles/nwn1/propset_gff_policy.cpp
-    profiles/nwn1/propset_gff_importer.cpp
-    profiles/nwn1/propset_gff_exporter.cpp
-    profiles/nwn1/scriptbridge.cpp
-    profiles/nwn1/toolset_visual.cpp
-    profiles/nwn1/store_inventory_gff.cpp
+    compat/nwn1/area_gff_ownership.cpp
+    compat/nwn1/body_part_catalog.cpp
+    compat/nwn1/creature_ability_loadout.cpp
+    compat/nwn1/spellbook_migration.cpp
+    compat/nwn1/equipment_gff.cpp
+    compat/nwn1/gff_propset_component_json.cpp
+    compat/nwn1/geometry_component_gff.cpp
+    compat/nwn1/inventory_component_gff.cpp
+    compat/nwn1/legacy_gff_compat.cpp
+    compat/nwn1/legacy_spellbook_gff.cpp
+    compat/nwn1/object_name_preview.cpp
+    compat/nwn1/object_compat_fields.cpp
+    compat/nwn1/player_history_gff.cpp
+    compat/nwn1/profile_support.cpp
+    compat/nwn1/propset_gff_policy.cpp
+    compat/nwn1/propset_gff_importer.cpp
+    compat/nwn1/propset_gff_exporter.cpp
+    compat/nwn1/store_inventory_gff.cpp
 )
 target_link_libraries(nw-compat-nwn1 PUBLIC nw-core)
 

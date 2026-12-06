@@ -4,6 +4,7 @@
 #include "../kernel/ProfileNativeSupport.hpp"
 #include "../kernel/Strings.hpp"
 #include "../log.hpp"
+#include "../objects/ObjectManager.hpp"
 #include "../objects/equipment_changes.hpp"
 #include "../resources/StaticDirectory.hpp"
 #include "../rules/combat_scheduler.hpp"
@@ -522,6 +523,7 @@ void Runtime::load_profile_gameplay_hooks()
     profile_complete_ability_hook_ = nullptr;
     profile_door_hook_type_hook_ = nullptr;
     profile_door_hook_type_for_appearance_hook_ = nullptr;
+    profile_replace_sound_radius_hook_ = nullptr;
     profile_creature_heartbeat_propset_type_ = invalid_type_id;
     profile_creature_heartbeat_offset_ = UINT32_MAX;
     profile_trigger_scripts_propset_type_ = invalid_type_id;
@@ -538,6 +540,7 @@ void Runtime::load_profile_gameplay_hooks()
     const TypeID creature_type = object_subtype_for_tag(ObjectType::creature);
     const TypeID item_type = object_subtype_for_tag(ObjectType::item);
     const TypeID door_type_id = object_subtype_for_tag(ObjectType::door);
+    const TypeID sound_type_id = object_subtype_for_tag(ObjectType::sound);
     const TypeID area_type = object_subtype_for_tag(ObjectType::area);
 
     const auto* equip_hook = profile_hook_module_->get_function("equip_item");
@@ -634,6 +637,14 @@ void Runtime::load_profile_gameplay_hooks()
         throw std::runtime_error("runtime: invalid selected-profile door_hook_type_for_appearance hook");
     }
     profile_door_hook_type_for_appearance_hook_ = door_appearance_hook;
+
+    const auto* sound_radius_hook = profile_hook_module_->get_function("replace_sound_radius");
+    const std::array sound_radius_params{sound_type_id, float_type(), float_type()};
+    if (sound_radius_hook
+        && !function_has_signature(*this, sound_radius_hook, sound_radius_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile replace_sound_radius hook");
+    }
+    profile_replace_sound_radius_hook_ = sound_radius_hook;
 
     const TypeID resref_type = type_id("core.types.ResRef", false);
     const auto resolve_descriptor_propset = [&](StringView hook_name) -> TypeID {
@@ -1397,6 +1408,26 @@ bool Runtime::profile_door_hook_types_for_appearances(std::span<const int32_t> a
         }
     }
     return true;
+}
+
+bool Runtime::profile_replace_sound_radius(ObjectHandle sound,
+    float expected, float replacement)
+{
+    if (sound.type != ObjectType::sound
+        || !kernel::objects().valid(sound)
+        || !std::isfinite(expected)
+        || !std::isfinite(replacement)
+        || replacement < 0.0f
+        || !profile_hook_module_
+        || !profile_replace_sound_radius_hook_) {
+        return false;
+    }
+    Value sound_val = Value::make_object(sound);
+    sound_val.type_id = object_subtype_for_tag(ObjectType::sound);
+    auto result = execute_compiled(profile_hook_module_,
+        profile_replace_sound_radius_hook_,
+        {sound_val, Value::make_float(expected), Value::make_float(replacement)});
+    return result.ok() && result.value.type_id == bool_type() && result.value.data.bval;
 }
 
 void Runtime::register_internal_types()

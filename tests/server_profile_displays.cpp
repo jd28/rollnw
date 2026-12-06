@@ -1,6 +1,7 @@
 #include "server_record_context_fixtures.hpp"
 #include "test_kernel_restore.hpp"
 
+#include <nw/compat/nwn1/creature_ability_loadout.hpp>
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/ModelCache.hpp>
@@ -20,7 +21,6 @@
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
-#include <nw/profiles/nwn1/creature_ability_loadout.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/server/catalog_blueprints.hpp>

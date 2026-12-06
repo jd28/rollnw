@@ -1,7 +1,7 @@
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/Class.hpp>
 #include <nw/rules/Spell.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -148,8 +148,8 @@ TEST_F(Nwn1AbilityPipeline, BridgeEntryPointGatesOnAvailability)
     auto* creature = kernel::objects().make<Creature>();
     ASSERT_NE(creature, nullptr);
 
-    const auto wizard = Class::make(10);         // CLASS_TYPE_WIZARD
-    const auto magic_missile = Spell::make(97);  // SPELL_MAGIC_MISSILE
+    const auto wizard = Class::make(10);        // CLASS_TYPE_WIZARD
+    const auto magic_missile = Spell::make(97); // SPELL_MAGIC_MISSILE
 
     Vector<smalls::Value> args;
     args.push_back(nwn1::bridge::make_object_arg(creature->handle()));

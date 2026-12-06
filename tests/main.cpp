@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/log.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/util/string.hpp>
 

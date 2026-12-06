@@ -12,9 +12,9 @@
 
 #include <nlohmann/json.hpp>
 #include <nowide/args.hpp>
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/server/crypto_primitives.hpp>
 #include <nw/util/error_context.hpp>

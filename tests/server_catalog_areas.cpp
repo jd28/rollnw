@@ -1,7 +1,7 @@
+#include <nw/compat/nwn1/area_gff_ownership.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/area_gff_ownership.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/resources/StaticDirectory.hpp>
 #include <nw/resources/StaticErf.hpp>

@@ -3,7 +3,7 @@
 #include "nw/log.hpp"
 #include <SDL3/SDL_main.h>
 #include <algorithm>
-#include <nw/profiles/nwn1/profile_support.hpp>
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <string_view>
 
 int main(int argc, char* argv[])

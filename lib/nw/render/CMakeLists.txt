@@ -178,7 +178,6 @@ target_include_directories(nw-render-viewer SYSTEM PUBLIC
     ${CMAKE_SOURCE_DIR}/external
     ${CMAKE_SOURCE_DIR}/external/glm)
 target_link_libraries(nw-render-viewer PUBLIC
-    nw-compat-nwn1
     nw-render
     nw-render-gltf
     nw-render-nwn)

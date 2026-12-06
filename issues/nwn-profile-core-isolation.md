@@ -192,7 +192,7 @@ dependency here rather than silently broadening the migration.
 
 ## Final verification and acceptance
 
-- [x] Core builds and links with NWN profile and compatibility targets excluded (`nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`, `nw-render`, `smalls`, `smalls-lsp`, and `nw_core_isolation_test`; verified zero `nwn1::` symbols via `nm -C`).
+- [x] Core and viewer targets build and link with NWN profile and compatibility targets excluded (`nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`, `nw-render`, `nw-render-viewer`, `smalls`, `smalls-lsp`, and `nw_core_isolation_test`; verified zero `nwn1::` symbols via `nm -C`).
 - [x] A minimal test profile boots without NWN assets (`include_install = false`, `include_user = false`) and exercises object preparation (`prepare_items`), native JSON serialization & file-name preview, door state discovery (`door_state_propset`), explicit GFF rejection, and `SimRuntime` stepping (`core_nwn1_isolation_contracts`).
 - [x] NWN import/export parity and representative module workflows remain intact (`29/29` `ctest --preset default` passing).
 - [x] Invalid rows, stale identities, missing hooks, and preparation failures have
@@ -201,10 +201,11 @@ dependency here rather than silently broadening the migration.
 - [x] Batch ownership, lifetime, range, atomicity, and invalidation contracts exist.
 - [x] Remaining pointer-heavy hot paths have written justifications.
 - [x] No speculative generality or unmeasured performance claims were introduced.
-- [x] Remaining design questions are recorded as explicit open follow-ups below (client/viewer legacy shim retirement and `ProfileBlueprintInitialization` / `kernel/Rules.hpp` catalog audit).
+- [x] Remaining design questions are recorded as explicit open follow-ups below (`ProfileBlueprintInitialization` / `kernel/Rules.hpp` catalog audit when a second authored genre requires custom blueprint forms).
 
-The milestones above remain the migration plan; the following evidence covers
-only the completed boundary. Full build/link isolation is still unverified.
+The milestones above remain the migration record; the evidence sections below
+document each completed stage through full build/link isolation and shim
+retirement.
 
 ## Milestone 4 evidence — 2026-10-29
 
@@ -316,12 +317,39 @@ Implemented on `core-nwn1-isolation` (based on `main` `75c7b7563`):
   - `cmake --build --preset default` (GCC Release, Linux) + `ctest --preset default`:
     **29/29 passed** (`100%`). Windows MSVC and macOS AppleClang CI runs remain
     unverified locally until pushed.
-- **Open follow-ups (explicitly deferred, non-blocking for link isolation):**
-  1. Retire remaining client/viewer shims in `nw-compat-nwn1` (`animation.cpp`,
-     `toolset_visual.cpp`, `scriptbridge.cpp`) once `nw-render-viewer` and
-     `tools/client/` migrate to `Runtime` display/equipment hooks, and move the
-     remaining GFF/asset compat files from `lib/nw/profiles/nwn1/` to
-     `lib/nw/compat/nwn1/` so `lib/nw/profiles/` is deleted.
-  2. Generalize `ProfileBlueprintInitialization` (`race`/`class_id`/`base_item`
+- **Open follow-up (explicitly deferred, non-blocking for link isolation):**
+  1. Generalize `ProfileBlueprintInitialization` (`race`/`class_id`/`base_item`
      fields in `runtime.hpp`) and audit NWN-shaped catalogs in `kernel/Rules.hpp`
      when a second authored genre profile requires custom blueprint creation forms.
+
+## Shim retirement & `lib/nw/profiles/` deletion evidence — 2026-12-06
+
+Implemented on `core-nwn1-isolation`:
+
+- **Deleted remaining C++ profile shims:**
+  - `animation.{hpp,cpp}`: inlined single-caller creature action timing helper into
+    `tools/client/preview_session.cpp`.
+  - `toolset_visual.{hpp,cpp}`: added core batch/singular display readers
+    (`nw::read_marker_displays`, `nw::read_sound_displays`, `nw::read_sound_display`,
+    `nw::ObjectSoundDisplayBatchStats`) in `lib/nw/objects/ObjectDisplay.hpp` +
+    `lib/nw/smalls/profile_displays.cpp` and optional selected-profile hook
+    `replace_sound_radius` (`Runtime::profile_replace_sound_radius`) exported by
+    `nwn1/profile.smalls`. Migrated `lib/nw/render/viewer/*`, `tools/client/*`,
+    and tests; removed `nw-compat-nwn1` from `nw-render-viewer` in
+    `lib/nw/render/CMakeLists.txt`.
+  - `scriptbridge.{hpp,cpp}`: migrated `tools/client/` callers onto `Runtime`
+    selected-profile hooks / `execute_script`; moved test/benchmark convenience
+    wrappers into header-only `tests/nwn1_script_test_helpers.hpp`.
+- **Deleted `lib/nw/profiles/`:** moved the remaining 18 pure NWN1 GFF/asset
+  compatibility units to `lib/nw/compat/nwn1/` (`nw-compat-nwn1`), updated all
+  includes and `CMakeLists.txt`, and extended `tests/profile_display_boundary.cmake`
+  to guard against `compat/` in addition to `profiles/`.
+- **Verification:**
+  - `nm -C build/tests/nw_core_isolation_test build/lib/nw/libnw-core.a build/lib/nw/render/libnw-render-viewer.a | rg 'nwn1::'`
+    reports **zero** `nwn1::` symbols.
+  - `rg -n 'profiles/nwn1' lib/ tools/ tests/ benchmarks/ fuzz/ tests_ext/ CMakeLists.txt`
+    reports **zero** matches and `lib/nw/profiles/` does not exist.
+  - `./scripts/ci/preflight.sh --static-only`: all checks passed.
+  - `cmake --build --preset default` (GCC Release, Linux, zero warnings in modified/added
+    files) + `ctest --preset default -j4`: **29/29 passed** (`100%`). Windows MSVC
+    and macOS AppleClang CI runs remain unverified locally until pushed.

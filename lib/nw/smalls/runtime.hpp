@@ -732,6 +732,10 @@ struct Runtime : public nw::kernel::Service {
         std::span<int32_t> out_types);
     bool profile_door_hook_types_for_appearances(std::span<const int32_t> appearances,
         std::span<int32_t> out_types);
+    // Optional selected-profile CAS mutation for sound radius editing
+    // (`replace_sound_radius(Sound, float, float): bool`).
+    [[nodiscard]] bool profile_replace_sound_radius(ObjectHandle sound,
+        float expected, float replacement);
 
     /// Resets VM error state for fresh execution
     void reset_error();
@@ -1880,6 +1884,7 @@ private:
     const CompiledFunction* profile_complete_ability_hook_ = nullptr;
     const CompiledFunction* profile_door_hook_type_hook_ = nullptr;
     const CompiledFunction* profile_door_hook_type_for_appearance_hook_ = nullptr;
+    const CompiledFunction* profile_replace_sound_radius_hook_ = nullptr;
     TypeID profile_creature_heartbeat_propset_type_ = invalid_type_id;
     uint32_t profile_creature_heartbeat_offset_ = UINT32_MAX;
     TypeID profile_trigger_scripts_propset_type_ = invalid_type_id;

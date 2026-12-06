@@ -1,7 +1,7 @@
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/resources/StaticDirectory.hpp>
 #include <nw/serialization/GffBuilder.hpp>

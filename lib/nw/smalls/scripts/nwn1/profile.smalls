@@ -35,6 +35,7 @@ import core.array as Array;
 import core.replication as ReplicationRows;
 import nwn1.replication as Replication;
 import nwn1.terrain as Terrain;
+import nwn1.toolset_visual as ToolsetVisual;
 import nwn1.information as Information;
 import nwn1.information_records as InformationRecords;
 import nwn1.authored_text as AuthoredText;
@@ -602,6 +603,10 @@ fn door_hook_type(door: Door): int {
 
 fn door_hook_type_for_appearance(appearance: int): int {
     return Doors.toolset_hook_type_for_appearance(appearance);
+}
+
+fn replace_sound_radius(sound: Sound, expected: float, replacement: float): bool {
+    return ToolsetVisual.replace_sound_distance_max(sound, expected, replacement);
 }
 
 fn prepare_items(objects: array!(object)): bool {

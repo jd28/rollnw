@@ -5,16 +5,16 @@ server-first, multi-genre RPG engine. This is a dependency order, not a
 schedule. Detailed designs, contracts, and test evidence stay in
 [issues/](issues/README.md).
 
-**Current focus:** **Phase 2 link-boundary split complete** (`nw-core` vs
-`nw-compat-nwn1`); next choice is **Phase 3** (event loop & conversation engine)
-or **Phase 4** client live-play integration.
+**Current focus:** **Phase 2 complete** (`nw-core` vs `nw-compat-nwn1`, legacy
+shims deleted, `lib/nw/profiles/` removed); next choice is **Phase 3** (event
+loop & conversation engine) or **Phase 4** client live-play integration.
 
 ```text
 [DONE]    0. Variable Authoring
    ↓
 [DONE]    1. Authoring Bar ("Done Enough")
    ↓
-[DONE*]   2. Isolate Core from NWN Profile  (*client/viewer shim cleanup deferred)
+[DONE]    2. Isolate Core from NWN Profile
    ↓
 [PARTIAL] 3. Event Loop & Conversation Engine
    ↓
@@ -44,21 +44,23 @@ or **Phase 4** client live-play integration.
 - *Refs:* [server-client-plan.md](issues/server-client-plan.md),
   [server-editor-coverage.md](issues/server-editor-coverage.md)
 
-### Phase 2 — Isolate Core from the NWN Profile · `Done (Link Boundary)`
+### Phase 2 — Isolate Core from the NWN Profile · `Done`
 - **Done:**
-  - Core targets (`nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`, `nw-render`,
-    `smalls`, `smalls-lsp`) build and link with zero NWN1 code (`nm` verified
-    zero `nwn1::` symbols).
+  - Core and viewer targets (`nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`,
+    `nw-render`, `nw-render-viewer`, `smalls`, `smalls-lsp`) build and link with
+    zero NWN1 code (`nm` verified zero `nwn1::` symbols).
   - Generic tiled-area/terrain utilities promoted to `nw-core`; `Item`
-    preparation, `NavGeometry` door state, and authoring equip checks run via
-    selected-profile hooks (`item_materialization` deleted).
-  - Legacy NWN1 GFF↔propset & asset adapters isolated in `nw-compat-nwn1`
-    behind a flat function-pointer registry (`ProfileNativeSupport`); standalone
-    `nw_core_isolation_test` boots an alternate profile with zero NWN assets.
-- **Deferred cleanup (non-blocking):** Retire remaining viewer/client shims
-  (`animation`, `toolset_visual`, `scriptbridge`), rename `profiles/nwn1/` to
-  `compat/nwn1/`, and generalize `ProfileBlueprintInitialization` when a second
-  authored genre needs custom blueprint forms.
+    preparation, `NavGeometry` door state, marker/sound display reads, sound
+    radius mutation, and authoring equip checks run via selected-profile hooks.
+  - All C++ profile shims (`item_materialization`, `animation`, `toolset_visual`,
+    `scriptbridge`) deleted and `lib/nw/profiles/` removed completely.
+  - Legacy NWN1 GFF↔propset & asset adapters isolated in `lib/nw/compat/nwn1/`
+    (`nw-compat-nwn1`) behind a flat function-pointer registry
+    (`ProfileNativeSupport`); standalone `nw_core_isolation_test` boots an
+    alternate profile with zero NWN assets.
+- **Deferred (non-blocking):** Generalize `ProfileBlueprintInitialization` and
+  audit `kernel/Rules.hpp` catalogs when a second authored genre needs custom
+  blueprint forms.
 - *Ref:* [nwn-profile-core-isolation.md](issues/nwn-profile-core-isolation.md)
 
 ### Phase 3 — Event Loop & Conversation Engine · `Partial`

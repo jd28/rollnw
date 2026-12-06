@@ -7,12 +7,12 @@
 #include <nw/kernel/ModelCache.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/Encounter.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/render/nwn/model_loader.hpp>
 #include <nw/render/render_context.hpp>
 #include <nw/render/shader_provider.hpp>
@@ -1224,7 +1224,7 @@ ObjectVisualRefreshResult refresh_area_debug_geometry(
                 (void)append_encounter_debug_geometry(replacement,
                     *nw::kernel::objects().get<nw::Encounter>(object));
             } else if (object.type == nw::ObjectType::sound) {
-                const auto visual = nwn1::sound_toolset_visual_state(object);
+                const auto visual = nw::read_sound_display(object);
                 bool model_loaded = false;
                 for (size_t model = 0; model < scene.static_area_model_info.size(); ++model) {
                     if (scene.static_area_model_info[model].object == object && scene.static_model_instance(model)) {

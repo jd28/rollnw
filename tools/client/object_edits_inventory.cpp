@@ -22,8 +22,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/serialization/component_propset_json.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -108,30 +106,42 @@ bool valid_equip_index(EquipIndex slot) noexcept
     return static_cast<uint32_t>(slot) < 18;
 }
 
+smalls::Value make_client_object_arg(smalls::Runtime& rt, ObjectHandle handle)
+{
+    auto value = smalls::Value::make_object(handle);
+    value.type_id = rt.object_subtype_for_tag(handle.type);
+    return value;
+}
+
+bool call_client_bool_script(StringView module, StringView fn, const Vector<smalls::Value>& args)
+{
+    auto& rt = kernel::runtime();
+    const auto result = rt.execute_script(module, fn, args);
+    return result.ok() && result.value.type_id == rt.bool_type() && result.value.data.bval;
+}
+
 bool apply_authoring_equip(Creature& creature, Item& item, EquipIndex slot)
 {
     if (!valid_equip_index(slot)) { return false; }
 
+    auto& rt = kernel::runtime();
     Vector<smalls::Value> args;
-    args.push_back(nwn1::bridge::make_object_arg(creature.handle()));
-    args.push_back(nwn1::bridge::make_object_arg(item.handle()));
+    args.push_back(make_client_object_arg(rt, creature.handle()));
+    args.push_back(make_client_object_arg(rt, item.handle()));
     args.push_back(smalls::Value::make_int(static_cast<int32_t>(slot)));
-    return nwn1::bridge::call_nwn1_module_bool(
-        "nwn1.item", "equip_item_for_authoring", args)
-        .value_or(false);
+    return call_client_bool_script("nwn1.item", "equip_item_for_authoring", args);
 }
 
 bool apply_authoring_unequip(Creature& creature, Item& item, EquipIndex slot)
 {
     if (!valid_equip_index(slot)) { return false; }
 
+    auto& rt = kernel::runtime();
     Vector<smalls::Value> args;
-    args.push_back(nwn1::bridge::make_object_arg(creature.handle()));
-    args.push_back(nwn1::bridge::make_object_arg(item.handle()));
+    args.push_back(make_client_object_arg(rt, creature.handle()));
+    args.push_back(make_client_object_arg(rt, item.handle()));
     args.push_back(smalls::Value::make_int(static_cast<int32_t>(slot)));
-    return nwn1::bridge::call_nwn1_module_bool(
-        "nwn1.item", "unequip_item_for_authoring", args)
-        .value_or(false);
+    return call_client_bool_script("nwn1.item", "unequip_item_for_authoring", args);
 }
 
 InventoryItem* find_inventory_item(Inventory& inventory, ObjectHandle item)
@@ -175,12 +185,11 @@ bool can_place_creature_item_in_slot(ObjectHandle item, EquipIndex slot)
         return false;
     }
 
-    Vector<smalls::Value> args;
-    args.push_back(nwn1::bridge::make_object_arg(item));
-    args.push_back(smalls::Value::make_int(static_cast<int32_t>(slot)));
-    return nwn1::bridge::call_nwn1_module_bool(
-        "nwn1.item", "can_equip_item_for_authoring", args)
-        .value_or(false);
+    const int32_t slot_value = static_cast<int32_t>(slot);
+    uint8_t allowed = 0;
+    return kernel::runtime().profile_can_equip_items_for_authoring(
+               std::span{&item, 1}, std::span{&slot_value, 1}, std::span{&allowed, 1})
+        && allowed != 0;
 }
 
 std::optional<CreatureInventoryEditBatch> make_creature_inventory_equip_edit(
@@ -221,13 +230,11 @@ ObjectEditApplyResult apply_creature_inventory_edits(
             return edit_result(ObjectEditStatus::invalid_batch, "Item is incompatible with the equipment slot");
         }
     }
-    if (!batch.changes.empty() && !nwn1::bridge::ensure_nwn1_smalls_initialized()) {
-        return edit_result(ObjectEditStatus::failed, "Equipment policy is unavailable");
-    }
     if (!nw::apply_equipment_changes(batch, reverse)) {
         return edit_result(ObjectEditStatus::stale_value, "Inventory, equipment, or item dimensions changed before the edit was applied");
     }
-    const bool notified = batch.changes.empty() || nwn1::bridge::publish_equipment_changes(batch.creature, batch.changes, reverse);
+    const bool notified = batch.changes.empty()
+        || kernel::runtime().profile_publish_equipment_changes(batch.creature, batch.changes, reverse);
     ++g_mutation_state.epoch;
     g_mutation_state.kind = batch.changes.empty() ? ObjectMutationKind::properties : ObjectMutationKind::visual;
     g_mutation_state.visual_kind = ObjectVisualMutationKind::detail;
@@ -298,11 +305,10 @@ bool item_owner_accepts_inventory(ObjectHandle owner)
     if (owner.type != ObjectType::item || !kernel::objects().valid(owner)) {
         return false;
     }
+    auto& rt = kernel::runtime();
     Vector<smalls::Value> args;
-    args.push_back(nwn1::bridge::make_object_arg(owner));
-    return nwn1::bridge::call_nwn1_module_bool(
-        "nwn1.item", "item_editor_has_inventory", args)
-        .value_or(false);
+    args.push_back(make_client_object_arg(rt, owner));
+    return call_client_bool_script("nwn1.item", "item_editor_has_inventory", args);
 }
 
 Inventory* store_inventory_for(Store& store, StoreInventoryCategory category) noexcept

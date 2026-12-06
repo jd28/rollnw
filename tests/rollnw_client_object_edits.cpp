@@ -7,6 +7,8 @@
 #include "../tools/client/workspace.hpp"
 #include "../tools/ui/smalls_object_properties.hpp"
 
+#include "nwn1_script_test_helpers.hpp"
+#include <nw/compat/nwn1/creature_ability_loadout.hpp>
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
@@ -17,6 +19,7 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/ObjectText.hpp>
 #include <nw/objects/Placeable.hpp>
@@ -24,9 +27,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/creature_ability_loadout.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/rules/Class.hpp>
 #include <nw/rules/Spell.hpp>
 #include <nw/rules/feats.hpp>
@@ -2281,16 +2281,16 @@ TEST(ClientObjectEdits, SoundRadiusReplacementUsesTypedProfilePolicyAndReplays)
     ASSERT_TRUE(module);
     auto* sound = make_test_sound(true);
     ASSERT_NE(sound, nullptr);
-    const auto before = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto before = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(before);
     ASSERT_TRUE(before->positional);
     const std::array sound_rows{
         sound->handle(),
         nw::ObjectHandle{},
     };
-    std::array<nwn1::SoundToolsetVisualState, 2> visual_rows{};
+    std::array<nw::ObjectSoundDisplay, 2> visual_rows{};
     std::array<uint8_t, 2> visual_valid{};
-    const auto visual_stats = nwn1::sound_toolset_visual_states(
+    const auto visual_stats = nw::read_sound_displays(
         sound_rows, visual_rows, visual_valid);
     EXPECT_EQ(visual_stats.input_count, 2u);
     EXPECT_EQ(visual_stats.output_count, 1u);
@@ -2298,8 +2298,8 @@ TEST(ClientObjectEdits, SoundRadiusReplacementUsesTypedProfilePolicyAndReplays)
     EXPECT_EQ(visual_valid, (std::array<uint8_t, 2>{1, 0}));
     EXPECT_EQ(visual_rows[0].distance_max, before->distance_max);
 
-    std::array<nwn1::SoundToolsetVisualState, 1> short_output{};
-    const auto mismatched_stats = nwn1::sound_toolset_visual_states(
+    std::array<nw::ObjectSoundDisplay, 1> short_output{};
+    const auto mismatched_stats = nw::read_sound_displays(
         sound_rows, short_output, visual_valid);
     EXPECT_EQ(mismatched_stats.output_count, 0u);
     EXPECT_EQ(mismatched_stats.rejected_count, sound_rows.size());
@@ -2317,21 +2317,21 @@ TEST(ClientObjectEdits, SoundRadiusReplacementUsesTypedProfilePolicyAndReplays)
         context);
     ASSERT_TRUE(command.ok()) << command.message;
     ASSERT_TRUE(command.undo_action);
-    ASSERT_TRUE(nwn1::sound_toolset_visual_state(sound->handle()));
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())->distance_min,
+    ASSERT_TRUE(nw::read_sound_display(sound->handle()));
+    EXPECT_EQ(nw::read_sound_display(sound->handle())->distance_min,
         before->distance_min);
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())->distance_max,
+    EXPECT_EQ(nw::read_sound_display(sound->handle())->distance_max,
         after);
 
     EXPECT_TRUE(command.undo_action->undo(context).ok());
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())->distance_min,
+    EXPECT_EQ(nw::read_sound_display(sound->handle())->distance_min,
         before->distance_min);
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())->distance_max,
+    EXPECT_EQ(nw::read_sound_display(sound->handle())->distance_max,
         before->distance_max);
     EXPECT_TRUE(command.undo_action->redo(context).ok());
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())->distance_min,
+    EXPECT_EQ(nw::read_sound_display(sound->handle())->distance_min,
         before->distance_min);
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())->distance_max,
+    EXPECT_EQ(nw::read_sound_display(sound->handle())->distance_max,
         after);
 
     EXPECT_EQ(nw::toolset::apply_sound_radius_edit(
@@ -2360,8 +2360,8 @@ TEST(ClientObjectEdits, OnlySoundPlacementEditsRequestVisualRefresh)
     auto result = nw::toolset::apply_object_edits(
         nwk::runtime(), positional, nw::toolset::ObjectEditDirection::forward);
     ASSERT_TRUE(result.ok()) << result.diagnostic;
-    ASSERT_TRUE(nwn1::sound_toolset_visual_state(sound->handle()));
-    EXPECT_FALSE(nwn1::sound_toolset_visual_state(sound->handle())->positional);
+    ASSERT_TRUE(nw::read_sound_display(sound->handle()));
+    EXPECT_FALSE(nw::read_sound_display(sound->handle())->positional);
     EXPECT_EQ(nw::toolset::object_mutation_state().kind,
         nw::toolset::ObjectMutationKind::visual);
     EXPECT_EQ(nw::toolset::object_mutation_state().visual_kind,
@@ -2370,8 +2370,8 @@ TEST(ClientObjectEdits, OnlySoundPlacementEditsRequestVisualRefresh)
     result = nw::toolset::apply_object_edits(
         nwk::runtime(), positional, nw::toolset::ObjectEditDirection::inverse);
     ASSERT_TRUE(result.ok()) << result.diagnostic;
-    ASSERT_TRUE(nwn1::sound_toolset_visual_state(sound->handle()));
-    EXPECT_TRUE(nwn1::sound_toolset_visual_state(sound->handle())->positional);
+    ASSERT_TRUE(nw::read_sound_display(sound->handle()));
+    EXPECT_TRUE(nw::read_sound_display(sound->handle())->positional);
 
     nw::toolset::ObjectEditBatch random_position;
     random_position.kind = nw::toolset::ObjectEditKind::propset_int;
@@ -2381,9 +2381,9 @@ TEST(ClientObjectEdits, OnlySoundPlacementEditsRequestVisualRefresh)
         random_position,
         nw::toolset::ObjectEditDirection::forward);
     ASSERT_TRUE(result.ok()) << result.diagnostic;
-    ASSERT_TRUE(nwn1::sound_toolset_visual_state(sound->handle()));
+    ASSERT_TRUE(nw::read_sound_display(sound->handle()));
     EXPECT_TRUE(
-        nwn1::sound_toolset_visual_state(sound->handle())->random_position);
+        nw::read_sound_display(sound->handle())->random_position);
     EXPECT_EQ(nw::toolset::object_mutation_state().visual_kind,
         nw::toolset::ObjectVisualMutationKind::base_appearance);
 
@@ -2414,7 +2414,7 @@ TEST(ClientObjectEdits, RejectsRadiusReplacementForNonPositionalSound)
     auto* sound = nwk::objects().load_file<nw::Sound>(
         "test_data/user/development/blue_bell.uts");
     ASSERT_NE(sound, nullptr);
-    const auto visual = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto visual = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(visual);
     ASSERT_FALSE(visual->positional);
     const float distance_before = visual->distance_max;
@@ -2429,8 +2429,8 @@ TEST(ClientObjectEdits, RejectsRadiusReplacementForNonPositionalSound)
     EXPECT_EQ(result.status, nw::toolset::ObjectEditStatus::invalid_batch);
     EXPECT_EQ(result.diagnostic,
         "Non-positional Sounds have no editable radius");
-    ASSERT_TRUE(nwn1::sound_toolset_visual_state(sound->handle()));
-    EXPECT_EQ(nwn1::sound_toolset_visual_state(sound->handle())
+    ASSERT_TRUE(nw::read_sound_display(sound->handle()));
+    EXPECT_EQ(nw::read_sound_display(sound->handle())
                   ->distance_max,
         distance_before);
     nwk::objects().destroy(sound->handle());

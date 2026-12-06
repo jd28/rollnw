@@ -1,3 +1,4 @@
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/gameplay/actions.hpp>
 #include <nw/kernel/Config.hpp>
 #include <nw/kernel/EventSystem.hpp>
@@ -11,7 +12,6 @@
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Trigger.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/rules/Dice.hpp>
 #include <nw/rules/combat_scheduler.hpp>
 #include <nw/rules/effects.hpp>

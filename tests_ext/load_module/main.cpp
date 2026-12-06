@@ -1,3 +1,4 @@
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/Module.hpp>
@@ -12,6 +13,7 @@ int main(int argc, char* argv[])
 
     nw::init_logger(argc, argv);
     if (!nw::test::configure_dedicated_server("test_data/user/")) { return 1; }
+    nwn1::register_profile_support();
     nw::ConfigOptions config_options;
     config_options.profile = "nwn1";
     nw::kernel::config().initialize(std::move(config_options));

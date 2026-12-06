@@ -2,6 +2,8 @@
 #include "nwn1_test_builders.hpp"
 #include "smalls_fixtures.hpp"
 
+#include "nwn1_script_test_helpers.hpp"
+#include <nw/compat/nwn1/body_part_catalog.hpp>
 #include <nw/formats/StaticTwoDA.hpp>
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Rules.hpp>
@@ -13,8 +15,6 @@
 #include <nw/objects/Placeable.hpp>
 #include <nw/objects/Player.hpp>
 #include <nw/objects/Store.hpp>
-#include <nw/profiles/nwn1/body_part_catalog.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/resources/StaticDirectory.hpp>
 #include <nw/rules/combat.hpp>
 #include <nw/rules/feats.hpp>

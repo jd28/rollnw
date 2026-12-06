@@ -1,8 +1,8 @@
+#include <nw/compat/nwn1/propset_gff_importer.hpp>
+#include <nw/compat/nwn1/propset_gff_policy.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/propset_gff_importer.hpp>
-#include <nw/profiles/nwn1/propset_gff_policy.hpp>
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/smalls/Smalls.hpp>

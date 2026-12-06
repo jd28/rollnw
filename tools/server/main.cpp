@@ -2,10 +2,10 @@
 
 #include "identity.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Module.hpp>
-#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/server/broker_gns.hpp>
 #include <nw/server/crypto_primitives.hpp>
 #include <nw/server/network_gns.hpp>

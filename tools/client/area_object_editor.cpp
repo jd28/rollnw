@@ -4,8 +4,8 @@
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/util/string.hpp>
 
 #include <algorithm>
@@ -199,7 +199,7 @@ std::optional<CommandResult> apply_area_object_wheel_action(const EditorWheelAct
 {
     if (!std::isfinite(action.amount) || action.amount == 0) { return std::nullopt; }
     if (action.kind == EditorWheelActionKind::sound_radius) {
-        if (const auto sound = nwn1::sound_toolset_visual_state(target)) {
+        if (const auto sound = nw::read_sound_display(target)) {
             const float radius = std::max(sound->distance_min, sound->distance_max * std::pow(1.1f, action.amount));
             if (std::isfinite(radius) && radius != sound->distance_max) {
                 return backend.resize_sound_radius({.sound = target, .before = sound->distance_max, .after = radius}, context);

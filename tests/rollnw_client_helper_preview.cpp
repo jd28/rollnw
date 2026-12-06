@@ -3,11 +3,11 @@
 #include "workbench_object_preview.hpp"
 
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/server/workspace_views.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/scope_exit.hpp>
@@ -326,16 +326,16 @@ TEST(HelperPreviewNative, ProfileProducerRoundTripsToInstalledClientBindingsWith
         EXPECT_EQ(output.objects[i].orientation, (glm::vec3{0, 1, 0}));
         EXPECT_EQ(output.objects[i].scale, (glm::vec3{2, 3, 4}));
     }
-    const auto native_sound = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto native_sound = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(native_sound);
     EXPECT_EQ(output.objects[0].sound.distance_min, native_sound->distance_min);
     EXPECT_EQ(output.objects[0].sound.distance_max, native_sound->distance_max);
     EXPECT_EQ(output.objects[0].sound.elevation, native_sound->elevation);
     EXPECT_EQ(output.objects[0].sound.positional, native_sound->positional);
     EXPECT_EQ(output.objects[0].sound.random_position, native_sound->random_position);
-    std::array<nwn1::WaypointToolsetVisualState, 1> native_waypoint;
-    ASSERT_TRUE(nwn1::waypoint_toolset_visual_states({&owners[2], 1}, native_waypoint));
-    EXPECT_EQ(output.objects[2].model, native_waypoint[0].model);
+    std::array<nw::ObjectMarkerDisplay, 1> native_waypoint;
+    ASSERT_TRUE(nw::read_marker_displays({&owners[2], 1}, native_waypoint));
+    EXPECT_EQ(output.objects[2].model.view(), native_waypoint[0].model);
     EXPECT_EQ(output.objects[2].appearance, native_waypoint[0].appearance);
     EXPECT_EQ(output.objects[2].diagnostic, native_waypoint[0].error);
     EXPECT_EQ(kernel::objects().object_count(), objects);
