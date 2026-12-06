@@ -114,6 +114,7 @@ so tests needing those assets skip unless `NWN_ROOT` is a full game install.
 ## More
 
 [Documentation](https://jd28.github.io/rollnw/) ·
+[Roadmap](ROADMAP.md) ·
 [Tests](tests/) ·
 [Local issues](issues/README.md)
 
