@@ -1,10 +1,10 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
 #include <nw/objects/AreaTileFields.hpp>
+#include <nw/objects/AreaTileValidation.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
-#include <nw/profiles/nwn1/area_tile_validation.hpp>
 #include <nw/smalls/GarbageCollector.hpp>
 #include <nw/smalls/Smalls.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -16,7 +16,7 @@
 
 namespace {
 using namespace nw;
-using Status = nwn1::AreaTileValidationStatus;
+using Status = nw::AreaTileValidationStatus;
 class NwnTileValidation : public ::testing::Test {
 protected:
     void SetUp() override
@@ -37,8 +37,8 @@ protected:
 TEST_F(NwnTileValidation, DoorPlacementBatchesClaimHooksWithoutMutatingNativeObjects)
 {
     tileset.tiles[0].door_slots.push_back({.position = {0, 0, 0}, .orientation = 0, .type = 1});
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 1u);
     auto* first = kernel::objects().make<Door>();
     auto* second = kernel::objects().make<Door>();
@@ -46,7 +46,7 @@ TEST_F(NwnTileValidation, DoorPlacementBatchesClaimHooksWithoutMutatingNativeObj
         ObjectSpatialState{.owner = first->handle(), .position = hooks.hooks[0].position, .orientation = hooks.hooks[0].orientation},
         ObjectSpatialState{.owner = second->handle(), .position = hooks.hooks[0].position, .orientation = hooks.hooks[0].orientation}};
     const auto validate = [&](size_t count, bool exclude = false) {
-        return nwn1::validate_area_door_hook_transforms(area->handle(), {rows.data(), count}, exclude, error);
+        return nw::validate_area_door_hook_transforms(area->handle(), {rows.data(), count}, exclude, error);
     };
     error = "previous failure";
     EXPECT_TRUE(validate(0)) << error;
@@ -70,19 +70,19 @@ TEST_F(NwnTileValidation, DoorPlacementBatchesClaimHooksWithoutMutatingNativeObj
     EXPECT_NE(error.find("does not match"), error.npos);
     rows[0].position.x = std::numeric_limits<float>::max();
     EXPECT_FALSE(validate(1, true));
-    EXPECT_FALSE(nwn1::nearest_area_door_hook(hooks, rows[0].position, -1));
+    EXPECT_FALSE(nw::nearest_area_door_hook(hooks, rows[0].position, -1));
     rows[0].position.x = -std::numeric_limits<float>::max();
-    EXPECT_FALSE(nwn1::nearest_area_door_hook(hooks, rows[0].position, -1));
+    EXPECT_FALSE(nw::nearest_area_door_hook(hooks, rows[0].position, -1));
     rows[0].owner = area->handle(); // This policy only constrains doors.
     EXPECT_TRUE(validate(1));
-    EXPECT_FALSE(nwn1::validate_area_door_hook_transforms(ObjectHandle{}, {}, false, error));
+    EXPECT_FALSE(nw::validate_area_door_hook_transforms(ObjectHandle{}, {}, false, error));
 }
 
 TEST_F(NwnTileValidation, SelectedProfileChecksInsertionsAgainstCandidateTilesBeforePublication)
 {
     tileset.tiles[0].door_slots.push_back({.position = {0, 0, 0}, .orientation = 0, .type = 1});
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     auto* door = kernel::objects().make<Door>();
     ASSERT_TRUE(kernel::objects().components().set_position(door->handle(), hooks.hooks[0].position));
     ASSERT_TRUE(kernel::objects().components().set_orientation(door->handle(), hooks.hooks[0].orientation));
@@ -120,43 +120,43 @@ TEST_F(NwnTileValidation, NativeCandidatesRequireProfileGeometryValidation)
         const std::array edits{AreaTileFieldAssignment{{area->handle(), 0, fields[i]}, 0, values[i]}};
         PreparedAreaTileFields prepared;
         ASSERT_TRUE(prepare_area_tile_fields(edits, kernel::services().generation(), prepared, error)) << error;
-        EXPECT_EQ(nwn1::validate_area_tile_rows(*area, prepared.rows(), error), Status::invalid);
+        EXPECT_EQ(nw::validate_area_tile_rows(*area, prepared.rows(), error), Status::invalid);
         EXPECT_NE(error.find("tile=0"), std::string::npos);
         EXPECT_EQ(area->tiles[0], AreaTile{});
     }
     tileset.tile_height = 5;
     std::array rows{AreaTileFieldRow{area->handle(), 0, area->tiles[0], {.id = kAreaTileVoidId}}};
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error), Status::valid) << error;
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error), Status::valid) << error;
     rows[0].after.animloop1 = 1;
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error), Status::invalid);
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error), Status::invalid);
     rows[0].after = rows[0].before;
     rows[0].before.height = 1;
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error), Status::stale);
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error), Status::stale);
     rows[0].before = area->tiles[0];
     rows[0].owner = ObjectHandle{};
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error), Status::invalid);
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error), Status::invalid);
 }
 
 TEST_F(NwnTileValidation, OccupiedHooksRejectGeometryButPermitLightingAndCoordinatedExclusion)
 {
     tileset.tiles[0].door_slots.push_back({.position = {0, 0, 0}, .orientation = 0, .type = 1});
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 1u);
     auto* door = kernel::objects().make<Door>();
     ASSERT_TRUE(kernel::objects().components().set_position(door->handle(), hooks.hooks[0].position));
     area->doors.push_back(door);
     std::array rows{AreaTileFieldRow{area->handle(), 0, area->tiles[0], area->tiles[0]}};
     rows[0].after.height = 1;
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error), Status::invalid);
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error), Status::invalid);
     EXPECT_NE(error.find("occupied door hook"), std::string::npos);
     EXPECT_EQ(area->tiles[0].height, 0);
     const std::array removed{door->handle()};
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error, removed), Status::valid) << error;
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error, removed), Status::valid) << error;
     EXPECT_EQ(area->doors.size(), 1u); // Validation never performs the removal.
     rows[0].after = rows[0].before;
     rows[0].after.mainlight1 = 31;
-    EXPECT_EQ(nwn1::validate_area_tile_rows(*area, rows, error), Status::valid) << error;
+    EXPECT_EQ(nw::validate_area_tile_rows(*area, rows, error), Status::valid) << error;
     EXPECT_EQ(area->tiles[0].mainlight1, 0);
 }
 
@@ -174,8 +174,8 @@ TEST_F(NwnTileValidation, SelectedProfileForwardsGeometryAndOccupiedHookChecks)
     EXPECT_NE(error.find("tileset or transform range"), error.npos);
     rows[0].after.orientation = 0;
     tileset.tiles[0].door_slots.push_back({.position = {0, 0, 0}, .orientation = 0, .type = 1});
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     auto* door = kernel::objects().make<Door>();
     ASSERT_TRUE(kernel::objects().components().set_position(door->handle(), hooks.hooks[0].position));
     area->doors.push_back(door);

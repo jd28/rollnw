@@ -1,16 +1,15 @@
-#include "area_tile_validation.hpp"
+#include "AreaTileValidation.hpp"
 
-#include "../../formats/Tileset.hpp"
-#include "../../util/error_context.hpp"
-#include "area_door_hooks.hpp"
+#include "../formats/Tileset.hpp"
+#include "../util/error_context.hpp"
+#include "AreaDoorHooks.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-namespace nwn1 {
+namespace nw {
 namespace {
-using namespace nw;
 bool valid_tile_row(const Area& area, const AreaTile& tile) noexcept
 {
     const float world_z = static_cast<float>(tile.height) * area.tileset->tile_height;
@@ -54,12 +53,12 @@ void validate_hooks(const Area& area, std::span<const AreaTileFieldRow> rows,
     for (const auto* hooks : snapshots) {
         for (const auto& row : rows) {
             if (!spatial(row)) { continue; }
-            ERRARE("[nwn1/tiles] occupied-hook check tile={} x={} y={}", row.tile, row.tile % area.width, row.tile / area.width);
+            ERRARE("[area/tiles] occupied-hook check tile={} x={} y={}", row.tile, row.tile % area.width, row.tile / area.width);
             const auto first = hooks->tile_offsets[row.tile], last = hooks->tile_offsets[row.tile + 1];
             status = AreaTileValidationStatus::failed;
             require_with_context(first <= last && last <= hooks->hooks.size(), "Area door hook offsets are invalid");
             for (uint32_t i = first; i < last; ++i) {
-                ERRARE("[nwn1/tiles] hook={} occupant={}", i, hooks->hooks[i].occupant.to_ull());
+                ERRARE("[area/tiles] hook={} occupant={}", i, hooks->hooks[i].occupant.to_ull());
                 status = AreaTileValidationStatus::invalid;
                 require_with_context(hooks->hooks[i].occupant.type == ObjectType::invalid, "Tile has an occupied door hook");
             }
@@ -74,7 +73,7 @@ AreaTileValidationStatus validate_area_tile_rows(const nw::Area& area,
 {
     using namespace nw;
     using Status = AreaTileValidationStatus;
-    ERRARE("[nwn1/tiles] area={} resref='{}' rows={} width={} height={} actual_tiles={}",
+    ERRARE("[area/tiles] area={} resref='{}' rows={} width={} height={} actual_tiles={}",
         area.handle().to_ull(), area.resref.view(), rows.size(), area.width, area.height, area.tiles.size());
     auto status = Status::invalid;
     error.clear();
@@ -90,7 +89,7 @@ AreaTileValidationStatus validate_area_tile_rows(const nw::Area& area,
         require_with_context(rows.size() <= area.tiles.size(), "Area tile edit contains more rows than the area");
         for (size_t i = 0; i < rows.size(); ++i) {
             const auto& row = rows[i];
-            ERRARE("[nwn1/tiles] row={} owner={} tile={} x={} y={}", i, row.owner.to_ull(), row.tile, row.tile % area.width, row.tile / area.width);
+            ERRARE("[area/tiles] row={} owner={} tile={} x={} y={}", i, row.owner.to_ull(), row.tile, row.tile % area.width, row.tile / area.width);
             status = Status::invalid;
             require_with_context(row.owner == area.handle() && row.tile < area.tiles.size()
                     && (!i || rows[i - 1].tile < row.tile),
@@ -98,7 +97,7 @@ AreaTileValidationStatus validate_area_tile_rows(const nw::Area& area,
             status = Status::stale;
             require_with_context(area.tiles[row.tile] == row.before, "Area tile changed before the edit was applied");
             status = Status::invalid;
-            ERRARE("[nwn1/tiles] before=({},{},{}) after=({},{},{}) tileset_count={}", row.before.id, row.before.height, row.before.orientation,
+            ERRARE("[area/tiles] before=({},{},{}) after=({},{},{}) tileset_count={}", row.before.id, row.before.height, row.before.orientation,
                 row.after.id, row.after.height, row.after.orientation, area.tileset->tiles.size());
             require_with_context(valid_tile_row(area, row.before) && valid_tile_row(area, row.after),
                 "Area tile snapshot is outside the tileset or transform range");
@@ -116,4 +115,4 @@ AreaTileValidationStatus validate_area_tile_rows(const nw::Area& area,
         return status;
     }
 }
-} // namespace nwn1
+} // namespace nw

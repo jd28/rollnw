@@ -592,12 +592,40 @@ fn trigger_scripts_propset(): string {
     return "nwn1.propsets.TriggerState";
 }
 
+fn door_state_propset(): string {
+    return "nwn1.propsets.DoorState";
+}
+
+fn door_hook_type(door: Door): int {
+    return Doors.toolset_hook_type(door);
+}
+
+fn door_hook_type_for_appearance(appearance: int): int {
+    return Doors.toolset_hook_type_for_appearance(appearance);
+}
+
+fn prepare_items(objects: array!(object)): bool {
+    var count = Array.len(objects);
+    for (var i = 0; i < count; i += 1) {
+        var obj = objects[i];
+        if (!(obj is Item)) { return false; }
+        var item = obj as Item;
+        if (!Item.sync_native_layout(item)) { return false; }
+        if (!Item.update_standalone_visual(item, true)) { return false; }
+    }
+    return true;
+}
+
 fn equip_item(creature: Creature, item: Item, slot: int): bool {
     return Item.equip_item(creature, item, CoreItem.EquipIndex(slot));
 }
 
 fn unequip_item(creature: Creature, slot: int): object {
     return Item.unequip_item(creature, CoreItem.EquipIndex(slot)) as object;
+}
+
+fn can_equip_item_for_authoring(item: Item, slot: int): bool {
+    return Item.can_equip_item_for_authoring(item, CoreItem.EquipIndex(slot));
 }
 
 fn publish_equipment_changes(creature: Creature, changes: array!(CoreItem.EquipmentChange), authoring: bool) {

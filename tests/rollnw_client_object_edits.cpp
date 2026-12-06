@@ -10,6 +10,7 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaDuplication.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Encounter.hpp>
@@ -23,7 +24,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/area_duplication.hpp>
 #include <nw/profiles/nwn1/creature_ability_loadout.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/profiles/nwn1/toolset_visual.hpp>
@@ -4602,7 +4602,7 @@ TEST(ClientObjectEdits, DuplicatePlacementPlansReserveHooksWithoutMutatingSource
     area->tiles.push_back({});
     nw::toolset::AreaDoorHookSnapshot hooks;
     std::string diagnostic;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, diagnostic)) << diagnostic;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, diagnostic)) << diagnostic;
     ASSERT_EQ(hooks.hooks.size(), 4u);
     area->doors = {first, second};
     const std::array sources{first->handle(), second->handle()};
@@ -4611,8 +4611,8 @@ TEST(ClientObjectEdits, DuplicatePlacementPlansReserveHooksWithoutMutatingSource
         ASSERT_TRUE(nwk::objects().components().set_position(sources[i], hooks.hooks[i].position));
         ASSERT_TRUE(nwk::objects().components().set_orientation(sources[i], hooks.hooks[i].orientation));
     }
-    nwn1::AreaDuplicatePlan plan;
-    ASSERT_TRUE(nwn1::plan_area_duplicate_placements(*area, sources, plan, diagnostic)) << diagnostic;
+    nw::AreaDuplicatePlan plan;
+    ASSERT_TRUE(nw::plan_area_duplicate_placements(*area, sources, plan, diagnostic)) << diagnostic;
     EXPECT_EQ(plan.offset, glm::vec3{0});
     ASSERT_EQ(plan.poses.size(), 2u);
     EXPECT_EQ(plan.poses[0].position, hooks.hooks[2].position);
@@ -4637,14 +4637,14 @@ TEST(ClientObjectEdits, DuplicatePlacementPlansReserveHooksWithoutMutatingSource
     // The first row can claim the sole free hook; failure on the second must
     // preserve both the previous plan and all native source state.
     tileset.tiles[0].door_slots.pop_back();
-    EXPECT_FALSE(nwn1::plan_area_duplicate_placements(*area, sources, plan, diagnostic));
+    EXPECT_FALSE(nw::plan_area_duplicate_placements(*area, sources, plan, diagnostic));
     EXPECT_NE(diagnostic.find("unoccupied door hook"), std::string::npos);
     EXPECT_EQ(plan, prior);
     EXPECT_FALSE(nwk::runtime().profile_prepare_area_duplicates(area->handle(), sources, copies, diagnostic));
     for (size_t i = 0; i < copies.size(); ++i) {
         EXPECT_EQ(nwk::objects().components().find_spatial(copies[i])->position, prior.poses[i].position);
     }
-    EXPECT_FALSE(nwn1::plan_area_duplicate_placements(*area, {}, plan, diagnostic));
+    EXPECT_FALSE(nw::plan_area_duplicate_placements(*area, {}, plan, diagnostic));
     EXPECT_EQ(plan, prior);
     ASSERT_EQ(area->doors.size(), 2u);
     for (size_t i = 0; i < sources.size(); ++i) {

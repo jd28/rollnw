@@ -9,6 +9,7 @@
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaDuplication.hpp>
 #include <nw/objects/AreaMembership.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Creature.hpp>
@@ -23,7 +24,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/area_duplication.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/serialization/component_propset_json.hpp>
@@ -373,7 +373,7 @@ ObjectEditApplyResult apply_membership_state(
 
 ObjectBase* clone_area_object(
     ObjectHandle source, const Area& area, glm::vec3 offset,
-    const nwn1::AreaDuplicatePose& pose, std::string& diagnostic)
+    const nw::AreaDuplicatePose& pose, std::string& diagnostic)
 {
     auto* object = kernel::objects().get_object_base(source);
     const auto* source_spatial = kernel::objects().components().find_spatial(source);
@@ -644,7 +644,7 @@ CommandResult replay_area_tile_erase_edits(AreaTileEraseState& state,
 std::shared_ptr<AreaObjectMembershipState> make_duplicate_membership_state(
     ObjectHandle area,
     std::span<const ObjectHandle> objects,
-    const nwn1::AreaDuplicatePlan& plan,
+    const nw::AreaDuplicatePlan& plan,
     std::string& diagnostic)
 {
     if (plan.poses.size() != objects.size()) {
@@ -873,8 +873,8 @@ CommandResult duplicate_area_objects(
         return command_edit_result(CommandStatus::rejected,
             "Active area is no longer available", CommandOutputChannel::warn);
     }
-    nwn1::AreaDuplicatePlan plan;
-    if (!nwn1::plan_area_duplicate_placements(*live_area, objects, plan, diagnostic)) {
+    nw::AreaDuplicatePlan plan;
+    if (!nw::plan_area_duplicate_placements(*live_area, objects, plan, diagnostic)) {
         return command_edit_result(CommandStatus::rejected,
             std::move(diagnostic), CommandOutputChannel::warn);
     }

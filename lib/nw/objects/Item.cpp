@@ -1,10 +1,10 @@
 #include "Item.hpp"
 
 #include "../profiles/nwn1/inventory_component_gff.hpp"
-#include "../profiles/nwn1/item_materialization.hpp"
 #include "../profiles/nwn1/object_compat_fields.hpp"
 #include "../profiles/nwn1/object_name_preview.hpp"
 #include "../profiles/nwn1/propset_gff_object_io.hpp"
+#include "../smalls/runtime.hpp"
 #include "ObjectManager.hpp"
 
 #include "../serialization/Gff.hpp"
@@ -55,8 +55,10 @@ void Item::clear()
 bool Item::instantiate()
 {
     if (instantiated_) { return true; }
-    if (auto result = nwn1::materialize_item_native_components(*this, nw::kernel::runtime()); !result) {
-        LOG_F(WARNING, "[item] failed to materialize native components: {}", result.error);
+    const ObjectHandle item_handle = handle();
+    String diagnostic;
+    if (!nw::kernel::runtime().profile_prepare_items(std::span{&item_handle, 1}, diagnostic)) {
+        LOG_F(WARNING, "[item] failed to materialize native components: {}", diagnostic);
     }
     if (auto* inventory = nw::kernel::objects().components().find_inventory(*this)) {
         instantiated_ = inventory->instantiate();
@@ -113,8 +115,10 @@ bool deserialize(Item* obj, const GffStruct& archive, SerializationProfile profi
     if (!nwn1::import_inventory_component_from_gff(*obj, archive, profile, 1, 6, 10)) { return false; }
 
     nwn1::import_item_propsets_from_gff(&nw::kernel::runtime(), obj, archive, profile);
-    if (auto result = nwn1::materialize_item_native_components(*obj, nw::kernel::runtime()); !result) {
-        LOG_F(WARNING, "[item] failed to materialize native components from GFF: {}", result.error);
+    const ObjectHandle item_handle = obj->handle();
+    String diagnostic;
+    if (!nw::kernel::runtime().profile_prepare_items(std::span{&item_handle, 1}, diagnostic)) {
+        LOG_F(WARNING, "[item] failed to materialize native components from GFF: {}", diagnostic);
     }
 
     return true;
@@ -163,8 +167,10 @@ bool deserialize(Item* obj, const nlohmann::json& archive, SerializationProfile 
         LOG_F(ERROR, "[item] component/propset JSON load failed: {}", result.error);
         return false;
     }
-    if (auto materialized = nwn1::materialize_item_native_components(*obj, nw::kernel::runtime()); !materialized) {
-        LOG_F(WARNING, "[item] failed to materialize native components from JSON: {}", materialized.error);
+    const ObjectHandle item_handle = obj->handle();
+    String diagnostic;
+    if (!nw::kernel::runtime().profile_prepare_items(std::span{&item_handle, 1}, diagnostic)) {
+        LOG_F(WARNING, "[item] failed to materialize native components from JSON: {}", diagnostic);
     }
 
     return true;

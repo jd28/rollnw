@@ -1,5 +1,5 @@
-#include "test_kernel_restore.hpp"
 #include "../tools/client/browser_connection.hpp"
+#include "test_kernel_restore.hpp"
 #ifdef ROLLNW_TEST_CLIENT_SCENES
 #include "../tools/client/browser_membership_assets.hpp"
 #endif
@@ -215,6 +215,16 @@ fn project_creature_names(objects: array!(object), last: array!(bool)): array!(T
 }
 import core.object as PlacementObjects;
 import core.math as PlacementMath;
+import core.item as AuthoringItem;
+var fail_equipment_publication = false;
+fn set_fail_equipment_publication(value: bool) { fail_equipment_publication = value; }
+fn can_equip_item_for_authoring(_item: Item, _slot: int): bool { return true; }
+fn publish_equipment_changes(_creature: Creature, _changes: array!(AuthoringItem.EquipmentChange), _authoring: bool) {
+    if (fail_equipment_publication) {
+        var empty: array!(int) = {};
+        var _trap = empty[1];
+    }
+}
 var reject_placements = false;
 fn toggle_placement_policy() { reject_placements = !reject_placements; }
 fn prepare_area_placements(_area: object, objects: array!(object), poses: array!(float)): R.Validation {
@@ -6483,15 +6493,10 @@ TEST_F(WorkspaceContainerAuthoring, EquipmentPolicyFailureDuringContainerPlaceme
     ASSERT_TRUE(area && area->creatures.size() == 1u);
     const ObjectHandle creature_handle = area->creatures[0]->handle();
 
-    ASSERT_NE(kernel::runtime().load_module_from_source("nwn1.item", R"(
-import core.item as I;
-fn can_equip_item_for_authoring(_item: Item, _slot: int): bool { return true; }
-fn publish_equipment_changes(_creature: Creature, _changes: array!(I.EquipmentChange), _authoring: bool) {
-    var empty: array!(int) = {};
-    var _trap = empty[1];
-}
-)"),
-        nullptr);
+    ASSERT_TRUE(kernel::runtime()
+            .execute_script("workspace_authoring_test.profile", "set_fail_equipment_publication",
+                {smalls::Value::make_bool(true)})
+            .ok());
 
     const InventoryPlacementTarget place_grant{creature_handle, ObjectHandle{}};
     auto admitted = grant();
@@ -6542,15 +6547,10 @@ TEST_F(WorkspaceContainerAuthoring, EquipmentPolicyFailureDuringPlacementAssignm
     const ObjectHandle placed_item = result.created[0];
     ASSERT_TRUE(checkpoint_workspace_authoring(owner, error)) << error;
 
-    ASSERT_NE(kernel::runtime().load_module_from_source("nwn1.item", R"(
-import core.item as I;
-fn can_equip_item_for_authoring(_item: Item, _slot: int): bool { return true; }
-fn publish_equipment_changes(_creature: Creature, _changes: array!(I.EquipmentChange), _authoring: bool) {
-    var empty: array!(int) = {};
-    var _trap = empty[1];
-}
-)"),
-        nullptr);
+    ASSERT_TRUE(kernel::runtime()
+            .execute_script("workspace_authoring_test.profile", "set_fail_equipment_publication",
+                {smalls::Value::make_bool(true)})
+            .ok());
 
     const InventoryPlacementTarget equip_target{creature_handle, placed_item};
     auto equip_grant = grant();

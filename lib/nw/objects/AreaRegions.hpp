@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nwn1 {
+namespace nw {
 
 inline constexpr size_t k_maximum_area_region_points = 1024;
 
@@ -49,4 +49,4 @@ struct AreaRegionPath {
     AreaRegionGeometry& output,
     std::string& diagnostic);
 
-} // namespace nwn1
+} // namespace nw

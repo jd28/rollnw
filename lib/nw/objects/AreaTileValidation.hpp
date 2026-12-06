@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../../objects/AreaTileFields.hpp"
+#include "AreaTileFields.hpp"
 
-namespace nwn1 {
+namespace nw {
 
 enum class AreaTileValidationStatus { valid,
     invalid,
@@ -19,4 +19,4 @@ AreaTileValidationStatus validate_area_tile_rows(const nw::Area& area,
     std::span<const nw::AreaTileFieldRow> rows, std::string& error,
     std::span<const nw::ObjectHandle> removed_doors = {});
 
-} // namespace nwn1
+} // namespace nw

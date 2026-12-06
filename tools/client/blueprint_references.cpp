@@ -14,9 +14,9 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/item_materialization.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/serialization/component_propset_json.hpp>
+#include <nw/smalls/runtime.hpp>
 
 #include <absl/container/flat_hash_set.h>
 #include <algorithm>
@@ -282,9 +282,10 @@ bool load_root(ObjectType type, const Json& value, SerializationProfile profile,
             return false;
         }
         if (auto* item = object->as_item()) {
-            const auto result = nwn1::materialize_item_native_components(*item, kernel::runtime());
-            if (!result) {
-                error = result.error;
+            const ObjectHandle item_handle = item->handle();
+            String diagnostic;
+            if (!kernel::runtime().profile_prepare_items(std::span{&item_handle, 1}, diagnostic)) {
+                error = diagnostic;
                 return false;
             }
         }

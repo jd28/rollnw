@@ -46,8 +46,12 @@ add_library(nw STATIC
     # Objects
     objects/equipment_changes.cpp
     objects/Area.cpp
+    objects/AreaDoorHooks.cpp
+    objects/AreaDuplication.cpp
     objects/AreaMembership.cpp
+    objects/AreaRegions.cpp
     objects/AreaSpatialIndex.cpp
+    objects/AreaTileValidation.cpp
     objects/AreaTransforms.cpp
     objects/Creature.cpp
     objects/CreatureClasses.cpp
@@ -84,11 +88,6 @@ add_library(nw STATIC
     objects/Location.cpp
 
     profiles/nwn1/animation.cpp
-    profiles/nwn1/area_door_hooks.cpp
-    profiles/nwn1/area_duplication.cpp
-    profiles/nwn1/area_regions.cpp
-    profiles/nwn1/area_tile_validation.cpp
-    profiles/nwn1/terrain_native.cpp
     profiles/nwn1/area_gff_ownership.cpp
     profiles/nwn1/body_part_catalog.cpp
     profiles/nwn1/creature_ability_loadout.cpp
@@ -97,7 +96,6 @@ add_library(nw STATIC
     profiles/nwn1/gff_propset_component_json.cpp
     profiles/nwn1/geometry_component_gff.cpp
     profiles/nwn1/inventory_component_gff.cpp
-    profiles/nwn1/item_materialization.cpp
     profiles/nwn1/legacy_gff_compat.cpp
     profiles/nwn1/legacy_spellbook_gff.cpp
     profiles/nwn1/object_name_preview.cpp
@@ -180,6 +178,7 @@ add_library(nw STATIC
     smalls/native/core_test.cpp
     smalls/native/core_types.cpp
     smalls/native/core_text_values.cpp
+    smalls/native/core_terrain.cpp
     smalls/native/core_visual.cpp
     smalls/Parser.cpp
     smalls/PropsetPool.cpp

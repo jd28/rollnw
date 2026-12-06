@@ -1,29 +1,28 @@
-#include "terrain_native.hpp"
+#include "../runtime.hpp"
+#include "../stdlib.hpp"
 
+#include "../../objects/AreaDoorHooks.hpp"
+#include "../../objects/AreaDuplication.hpp"
+#include "../../objects/AreaRegions.hpp"
+#include "../../objects/AreaTileValidation.hpp"
 #include "../../objects/AreaTransforms.hpp"
 #include "../../objects/ObjectManager.hpp"
-#include "../../smalls/runtime.hpp"
 #include "../../util/error_context.hpp"
-#include "area_door_hooks.hpp"
-#include "area_duplication.hpp"
-#include "area_regions.hpp"
-#include "area_tile_validation.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <tuple>
 
-namespace nwn1 {
+namespace nw::smalls {
 namespace {
 using namespace nw;
-using namespace nw::smalls;
 
 Value validate_rows(Value owners, Value cells, Value before, Value after, Value removed)
 {
     auto& runtime = kernel::runtime();
     std::string error;
     auto outcome = ProfileValidationStatus::unavailable;
-    ERRARE("[nwn1/terrain-native] validate candidate columns");
+    ERRARE("[core/terrain-native] validate candidate columns");
     try {
         const auto array = [&](Value value, TypeID element) {
             require_with_context(value.storage == ValueStorage::heap && value.data.hptr.value,
@@ -51,7 +50,7 @@ Value validate_rows(Value owners, Value cells, Value before, Value after, Value 
             std::array<int32_t, 10> fields;
             for (size_t i = 0; i < fields.size(); ++i) {
                 fields[i] = read(values, offset + i).data.ival;
-                ERRARE("[nwn1/terrain-native] field={} value={}", i, fields[i]);
+                ERRARE("[core/terrain-native] field={} value={}", i, fields[i]);
                 require_with_context(i < 3 || (fields[i] >= 0 && fields[i] <= UINT8_MAX),
                     "Tile byte field is outside native storage range");
             }
@@ -64,7 +63,7 @@ Value validate_rows(Value owners, Value cells, Value before, Value after, Value 
             auto& row = rows[i];
             row.owner = read(owner_values, i).data.oval;
             const auto cell = read(cell_values, i).data.ival;
-            ERRARE("[nwn1/terrain-native] row={} owner={} cell={}", i, row.owner.to_ull(), cell);
+            ERRARE("[core/terrain-native] row={} owner={} cell={}", i, row.owner.to_ull(), cell);
             require_with_context(cell >= 0, "Negative tile cell index");
             row.tile = uint32_t(cell);
             require_with_context(!i || std::tie(rows[i - 1].owner, rows[i - 1].tile) < std::tie(row.owner, row.tile),
@@ -81,7 +80,7 @@ Value validate_rows(Value owners, Value cells, Value before, Value after, Value 
             while (end < rows.size() && rows[end].owner == rows[first].owner) {
                 ++end;
             }
-            ERRARE("[nwn1/terrain-native] owner={} first={} count={}", rows[first].owner.to_ull(), first, end - first);
+            ERRARE("[core/terrain-native] owner={} first={} count={}", rows[first].owner.to_ull(), first, end - first);
             const auto* object = kernel::objects().get_object_base(rows[first].owner);
             const auto* area = object ? object->as_area() : nullptr;
             if (!area || area->handle() != rows[first].owner) {
@@ -129,7 +128,7 @@ Value validate_insertions(ObjectHandle owner, Value objects, Value cells, Value 
     auto& runtime = kernel::runtime();
     std::string error;
     auto outcome = ProfileValidationStatus::unavailable;
-    ERRARE("[nwn1/insertions] area={}", owner.to_ull());
+    ERRARE("[core/insertions] area={}", owner.to_ull());
     try {
         const auto* area = kernel::objects().get<Area>(owner);
         require_with_context(area, "Insertion Area is unavailable");
@@ -171,7 +170,7 @@ Value validate_insertions(ObjectHandle owner, Value objects, Value cells, Value 
         outcome = ProfileValidationStatus::accepted;
         for (size_t i = 0; i < object_values->size(); ++i) {
             const auto object = read(object_values, i).data.oval;
-            ERRARE("[nwn1/insertions] row={} object={}", i, object.to_ull());
+            ERRARE("[core/insertions] row={} object={}", i, object.to_ull());
             require_with_context(kernel::objects().valid(object)
                     && std::ranges::find(unique, object) == unique.end(),
                 "Stale or repeated insertion root");
@@ -222,7 +221,7 @@ Value prepare_duplicates(ObjectHandle owner, Value sources, Value copies)
     auto& runtime = kernel::runtime();
     std::string error;
     auto outcome = ProfileValidationStatus::unavailable;
-    ERRARE("[nwn1/duplicates] area={}", owner.to_ull());
+    ERRARE("[core/duplicates] area={}", owner.to_ull());
     try {
         const auto* area = kernel::objects().get<Area>(owner);
         require_with_context(area, "Duplicate Area is unavailable");
@@ -265,7 +264,7 @@ Value prepare_duplicates(ObjectHandle owner, Value sources, Value copies)
         } else {
             for (size_t i = 0; i < copy_handles.size(); ++i) {
                 const auto copy = copy_handles[i];
-                ERRARE("[nwn1/duplicates] row={} copy={}", i, copy.to_ull());
+                ERRARE("[core/duplicates] row={} copy={}", i, copy.to_ull());
                 require_with_context(components.set_position(copy, plan.poses[i].position)
                         && components.set_orientation(copy, plan.poses[i].orientation),
                     "Cannot prepare duplicate pose");
@@ -293,7 +292,7 @@ Value prepare_placements(ObjectHandle owner, Value objects, Value poses)
     auto& runtime = kernel::runtime();
     std::string error;
     auto outcome = ProfileValidationStatus::unavailable;
-    ERRARE("[nwn1/placements] area={}", owner.to_ull());
+    ERRARE("[core/placements] area={}", owner.to_ull());
     try {
         const auto* area = kernel::objects().get<Area>(owner);
         require_with_context(area && area->width > 0 && area->height > 0, "Placement Area is unavailable or empty");
@@ -315,7 +314,7 @@ Value prepare_placements(ObjectHandle owner, Value objects, Value poses)
             require_with_context(handles->get_value(i, handle, runtime), "Cannot read placement handle");
             ObjectSpatialState row;
             row.owner = handle.data.oval;
-            ERRARE("[nwn1/placements] row={} object={}", i, row.owner.to_ull());
+            ERRARE("[core/placements] row={} object={}", i, row.owner.to_ull());
             row.area = object_invalid;
             const auto* original = components.find_spatial(row.owner);
             require_with_context(kernel::objects().valid(row.owner) && original && original->area == object_invalid
@@ -394,9 +393,9 @@ Value prepare_placements(ObjectHandle owner, Value objects, Value poses)
 }
 } // namespace
 
-void register_terrain_native(nw::smalls::Runtime& runtime)
+void register_core_terrain(Runtime& runtime)
 {
     if (runtime.get_native_module("core.terrain_native")) { return; }
     runtime.module("core.terrain_native").function("validate_rows", &validate_rows).function("validate_insertions", &validate_insertions).function("prepare_duplicates", &prepare_duplicates).function("prepare_placements", &prepare_placements).finalize();
 }
-} // namespace nwn1
+} // namespace nw::smalls

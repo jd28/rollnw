@@ -11,9 +11,11 @@ foreach(path IN ITEMS
     lib/nw/kernel/TwoDACache.cpp
     lib/nw/gameplay/actions.hpp
     lib/nw/gameplay/actions.cpp
+    lib/nw/nav/NavGeometry.cpp
     lib/nw/server/sim_runtime.hpp
     lib/nw/server/sim_runtime.cpp
     lib/nw/server/sim_triggers.cpp
+    lib/nw/server/workspace_authoring.cpp
     lib/nw/server/workspace_views.cpp
     lib/nw/server/world.hpp
     lib/nw/server/world.cpp
@@ -68,6 +70,15 @@ foreach(path IN ITEMS
     lib/nw/server/propset_replica.hpp
     lib/nw/server/propset_replica.cpp
     lib/nw/objects/ObjectDisplay.hpp
+    lib/nw/objects/AreaDoorHooks.hpp
+    lib/nw/objects/AreaDoorHooks.cpp
+    lib/nw/objects/AreaDuplication.hpp
+    lib/nw/objects/AreaDuplication.cpp
+    lib/nw/objects/AreaRegions.hpp
+    lib/nw/objects/AreaRegions.cpp
+    lib/nw/objects/AreaTileValidation.hpp
+    lib/nw/objects/AreaTileValidation.cpp
+    lib/nw/smalls/native/core_terrain.cpp
     lib/nw/objects/ObjectInspection.hpp
     lib/nw/objects/ObjectInspection.cpp
     lib/nw/objects/ObjectText.hpp

@@ -1,9 +1,9 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/server/object_assignments.hpp>
 #include <nw/server/object_history.hpp>
@@ -720,8 +720,8 @@ TEST_F(TileAssignmentsTest, SharedHistoryRechecksGrantsAndOccupiedHookPolicyOnUn
     EXPECT_FALSE(compensate(1, 2, original, false));
     EXPECT_EQ(history_failure, AdmissionFailure::rejected);
     EXPECT_EQ(history.mutation_serial(), serial);
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 1u);
     auto* door = kernel::objects().make<Door>();
     ASSERT_TRUE(kernel::objects().components().set_position(door->handle(), hooks.hooks[0].position));

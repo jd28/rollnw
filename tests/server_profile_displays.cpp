@@ -6,6 +6,8 @@
 #include <nw/kernel/ModelCache.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/Strings.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
+#include <nw/objects/AreaRegions.hpp>
 #include <nw/objects/AreaTileFields.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Encounter.hpp>
@@ -18,8 +20,6 @@
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
-#include <nw/profiles/nwn1/area_regions.hpp>
 #include <nw/profiles/nwn1/creature_ability_loadout.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/GffBuilder.hpp>
@@ -4495,16 +4495,16 @@ TEST(NwnRegionInsertions, ValidatesTransformedFootprintsWithoutMutatingObjects)
 TEST(NwnRegionInsertions, BoundedPathBatchesRejectLateInvalidPaths)
 {
     const std::array triangle{glm::vec3{1, 1, 0}, glm::vec3{3, 1, 0}, glm::vec3{1, 3, 0}};
-    std::array<nwn1::AreaRegionPath, 2> paths{{{1, 1, triangle, true}, {1, 1, triangle, true}}};
+    std::array<nw::AreaRegionPath, 2> paths{{{1, 1, triangle, true}, {1, 1, triangle, true}}};
     std::string error;
-    EXPECT_TRUE(nwn1::validate_area_region_paths(paths, error));
+    EXPECT_TRUE(nw::validate_area_region_paths(paths, error));
     paths[1].width = 0;
-    EXPECT_FALSE(nwn1::validate_area_region_paths(paths, error));
+    EXPECT_FALSE(nw::validate_area_region_paths(paths, error));
     EXPECT_FALSE(error.empty());
-    EXPECT_TRUE(nwn1::validate_area_region_paths({}, error));
+    EXPECT_TRUE(nw::validate_area_region_paths({}, error));
     EXPECT_TRUE(error.empty());
-    const std::array<nwn1::AreaRegionPath, 129> too_many{};
-    EXPECT_FALSE(nwn1::validate_area_region_paths(too_many, error));
+    const std::array<nw::AreaRegionPath, 129> too_many{};
+    EXPECT_FALSE(nw::validate_area_region_paths(too_many, error));
     EXPECT_NE(error.find("128"), error.npos);
 }
 
@@ -4524,8 +4524,8 @@ TEST(NwnPlacementPreparation, ResolvesDistinctHooksAndTranslatesSpawnsWithoutAtt
     area->tiles.resize(1);
     area->tileset = &tileset;
     std::string error;
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 2u);
     const std::array owners{first->handle(), second->handle(), encounter->handle()};
     for (const auto owner : owners) {
@@ -4560,36 +4560,36 @@ TEST(NwnPlacementPreparation, ReceivedAppearancesShareHookPolicyAndRejectBatches
     std::string error;
     const std::array<int32_t, 4> appearances{0, 1, 17, 255};
     std::array<int32_t, 4> types{};
-    ASSERT_TRUE(nwn1::resolve_area_door_hook_types(appearances, types, error)) << error;
+    ASSERT_TRUE(nw::resolve_area_door_hook_types(appearances, types, error)) << error;
     EXPECT_EQ(types, (std::array<int32_t, 4>{-1, 1, 17, 255}));
     auto* door = kernel::objects().make<Door>();
     auto cleanup = scope_exit([&] { kernel::objects().destroy(door->handle()); });
-    EXPECT_EQ(nwn1::area_door_hook_type(door->handle()), types[0]);
+    EXPECT_EQ(nw::area_door_hook_type(door->handle()), types[0]);
     const auto baseline = types;
     auto invalid = appearances;
     invalid.back() = -1;
-    EXPECT_FALSE(nwn1::resolve_area_door_hook_types(invalid, types, error));
+    EXPECT_FALSE(nw::resolve_area_door_hook_types(invalid, types, error));
     EXPECT_EQ(types, baseline);
-    EXPECT_FALSE(nwn1::resolve_area_door_hook_types(appearances, std::span{types}.first(3), error));
+    EXPECT_FALSE(nw::resolve_area_door_hook_types(appearances, std::span{types}.first(3), error));
     EXPECT_EQ(types, baseline);
     std::array<int32_t, 5> oversized{};
-    EXPECT_FALSE(nwn1::resolve_area_door_hook_types(oversized, oversized, error));
-    EXPECT_TRUE(nwn1::resolve_area_door_hook_types({}, {}, error));
+    EXPECT_FALSE(nw::resolve_area_door_hook_types(oversized, oversized, error));
+    EXPECT_TRUE(nw::resolve_area_door_hook_types({}, {}, error));
 
     Tileset tileset;
     tileset.tiles.resize(1);
     tileset.tiles[0].door_slots = {{.position = {-2, 0, 0}, .type = 1}, {.position = {2, 0, 0}, .type = 17}};
     const std::array<AreaTile, 1> tiles{};
     const ObjectHandle area{.id = ObjectID{99}, .type = ObjectType::area};
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks({area, 1, 1, tiles, &tileset, {}}, hooks, error)) << error;
-    const auto typed = nwn1::nearest_area_door_hook(hooks, {5, 5, 0}, types[2]);
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks({area, 1, 1, tiles, &tileset, {}}, hooks, error)) << error;
+    const auto typed = nw::nearest_area_door_hook(hooks, {5, 5, 0}, types[2]);
     ASSERT_TRUE(typed);
     EXPECT_EQ(typed->type, 17);
-    const std::array occupied{nwn1::AreaDoorPosition{door->handle(), typed->position}};
-    ASSERT_TRUE(nwn1::build_area_door_hooks({area, 1, 1, tiles, &tileset, occupied}, hooks, error)) << error;
-    EXPECT_FALSE(nwn1::nearest_area_door_hook(hooks, {5, 5, 0}, types[2]));
-    const auto generic = nwn1::nearest_area_door_hook(hooks, {5, 5, 0}, types[0]);
+    const std::array occupied{nw::AreaDoorPosition{door->handle(), typed->position}};
+    ASSERT_TRUE(nw::build_area_door_hooks({area, 1, 1, tiles, &tileset, occupied}, hooks, error)) << error;
+    EXPECT_FALSE(nw::nearest_area_door_hook(hooks, {5, 5, 0}, types[2]));
+    const auto generic = nw::nearest_area_door_hook(hooks, {5, 5, 0}, types[0]);
     ASSERT_TRUE(generic);
     EXPECT_EQ(generic->type, 1);
 }
