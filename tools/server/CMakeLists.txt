@@ -11,7 +11,7 @@ enable_sanitizers(rollnw-ed25519)
 
 add_executable(rollnw-server main.cpp identity.cpp)
 rollnw_use_tool_version(rollnw-server)
-target_link_libraries(rollnw-server PRIVATE nw-server-gns rollnw-ed25519)
+target_link_libraries(rollnw-server PRIVATE nw-server-gns nw-compat-nwn1 rollnw-ed25519)
 set_project_warnings(rollnw-server OWN_SOURCES)
 enable_sanitizers(rollnw-server)
 

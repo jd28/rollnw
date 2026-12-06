@@ -5,6 +5,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/Module.hpp>
+#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/render/render_service.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -728,6 +729,7 @@ bool init_kernel_services(std::string_view module_path, std::string_view user_pa
             LOG_F(INFO, "Using explicit NWN user directory: {}", user_dir);
         }
     }
+    nwn1::register_profile_support();
     nw::kernel::config().set_paths(install_info.install, user_dir);
     nw::ConfigOptions config_options;
     config_options.profile = "nwn1";

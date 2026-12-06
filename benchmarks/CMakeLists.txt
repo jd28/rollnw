@@ -7,12 +7,12 @@ if(TARGET nw-server)
     target_compile_definitions(rollnw_server_protocol_benchmark PRIVATE
         ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     add_executable(rollnw_server_blueprints_benchmark server_blueprints.cpp profile_metadata.cpp)
-    target_link_libraries(rollnw_server_blueprints_benchmark PRIVATE benchmark::benchmark nw-server)
+    target_link_libraries(rollnw_server_blueprints_benchmark PRIVATE benchmark::benchmark nw-server nw-compat-nwn1)
     target_include_directories(rollnw_server_blueprints_benchmark PRIVATE ../tests)
     target_compile_definitions(rollnw_server_blueprints_benchmark PRIVATE
         ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     add_executable(rollnw_server_simulation_benchmark server_simulation.cpp)
-    target_link_libraries(rollnw_server_simulation_benchmark PRIVATE nw-server)
+    target_link_libraries(rollnw_server_simulation_benchmark PRIVATE nw-server nw-compat-nwn1)
     target_include_directories(rollnw_server_simulation_benchmark PRIVATE ../tests)
     target_compile_definitions(rollnw_server_simulation_benchmark PRIVATE
         ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

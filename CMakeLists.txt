@@ -333,7 +333,7 @@ endif()
 
 # Observe the completed native target declarations, including parent-directory additions.
 if(TARGET rollnw-tool-versions)
-  rollnw_register_native_inputs(nw)
+  rollnw_register_native_inputs(nw-core nw-compat-nwn1)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

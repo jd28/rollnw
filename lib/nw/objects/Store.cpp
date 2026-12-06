@@ -1,10 +1,7 @@
 #include "Store.hpp"
 
 #include "../kernel/Kernel.hpp"
-#include "../profiles/nwn1/object_compat_fields.hpp"
-#include "../profiles/nwn1/object_name_preview.hpp"
-#include "../profiles/nwn1/propset_gff_object_io.hpp"
-#include "../profiles/nwn1/store_inventory_gff.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../serialization/Gff.hpp"
 #include "../serialization/GffBuilder.hpp"
 #include "../serialization/component_propset_json.hpp"
@@ -92,7 +89,7 @@ bool Store::save(const std::filesystem::path& path, std::string_view format)
 
 String Store::get_name_from_file(const std::filesystem::path& path)
 {
-    return nwn1::preview_object_name_from_file(path, serial_id, object_type);
+    return preview_object_name_from_file(path, serial_id, object_type);
 }
 
 // == Store - Serialization - Gff =============================================
@@ -103,15 +100,12 @@ bool deserialize(Store* obj, const GffStruct& archive, SerializationProfile prof
     if (!obj) {
         return false;
     }
-    if (!nwn1::obj_compat_fields_from_gff(*obj, archive, profile, ObjectType::store)) {
+    const auto* hooks = active_legacy_gff_hooks();
+    if (!hooks || !hooks->deserialize_object_gff) {
+        LOG_F(ERROR, "[store] legacy GFF compatibility profile is not registered");
         return false;
     }
-    nw::kernel::objects().components().deserialize_spatial(obj->handle(), archive, profile);
-    nw::kernel::objects().components().deserialize_locals(obj->handle(), archive);
-    if (!nwn1::import_store_inventory_from_gff(*obj, archive, profile)) { return false; }
-
-    nwn1::import_store_propsets_from_gff(&nw::kernel::runtime(), obj, archive, profile);
-    return true;
+    return hooks->deserialize_object_gff(obj, ObjectType::store, archive, profile);
 }
 
 bool serialize(const Store* obj, GffBuilderStruct& archive, SerializationProfile profile)
@@ -120,17 +114,12 @@ bool serialize(const Store* obj, GffBuilderStruct& archive, SerializationProfile
         throw std::runtime_error("unable to serialize null object");
     }
 
-    nwn1::obj_compat_fields_to_gff(*obj, archive, profile, ObjectType::store);
-    if (profile != SerializationProfile::blueprint) {
-        nw::kernel::objects().components().serialize_position_orientation(obj->handle(), archive, profile);
+    const auto* hooks = active_legacy_gff_hooks();
+    if (!hooks || !hooks->serialize_object_gff) {
+        LOG_F(ERROR, "[store] legacy GFF compatibility profile is not registered");
+        return false;
     }
-
-    nw::kernel::objects().components().serialize_locals(obj->handle(), archive, profile);
-    if (!nwn1::export_store_inventory_to_gff(*obj, archive, profile)) { return false; }
-
-    nwn1::export_store_propsets_to_gff(&kernel::runtime(), obj, archive, profile);
-
-    return true;
+    return hooks->serialize_object_gff(obj, ObjectType::store, archive, profile);
 }
 
 GffBuilder serialize(const Store* obj, SerializationProfile profile)

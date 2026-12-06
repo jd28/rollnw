@@ -345,7 +345,8 @@ void Strings::initialize(ServiceInitTime time)
 
     if (time != ServiceInitTime::kernel_start && time != ServiceInitTime::module_pre_load) { return; }
     auto lang = Language::to_string(global_language());
-    if (config().version() == GameVersion::vEE) {
+    if (config().options().include_install && !config().install_path().empty()
+        && config().version() == GameVersion::vEE) {
         auto path = config().install_path() / "lang" / lang / "data" / "dialog.tlk";
         auto tlk_path = path.string();
         NW_PROFILE_TEXT(tlk_path.data(), tlk_path.size());

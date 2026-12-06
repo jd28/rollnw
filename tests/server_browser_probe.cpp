@@ -14,6 +14,7 @@
 #include <nowide/args.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/server/crypto_primitives.hpp>
 #include <nw/util/error_context.hpp>
@@ -44,6 +45,7 @@ int main(int argc, char** argv)
     nlohmann::json report;
     int result = 1;
     try {
+        nwn1::register_profile_support();
         kernel::config().set_paths(path_from_string(argv[3]), path_from_string(argv[4]));
         ConfigOptions options;
         options.profile = "nwn1";

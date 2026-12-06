@@ -13,6 +13,7 @@
 
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/profiles/nwn1/profile_support.hpp>
 #include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/effects.hpp>
 #include <nw/smalls/Smalls.hpp>
@@ -511,6 +512,7 @@ int main(int argc, char** argv)
     set_benchmark_working_directory(argc > 0 ? argv[0] : nullptr);
     nw::init_logger(argc, argv);
     if (!nw::test::configure_dedicated_server("test_data/user/")) { return 1; }
+    nwn1::register_profile_support();
     nw::ConfigOptions config_options;
     config_options.profile = "nwn1";
     nwk::config().initialize(std::move(config_options));

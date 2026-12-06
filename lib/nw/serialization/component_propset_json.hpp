@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../objects/ObjectHandle.hpp"
+#include "../util/string.hpp"
 #include "Serialization.hpp"
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <filesystem>
 #include <string>
 
 namespace nw {
@@ -40,5 +42,14 @@ struct ComponentPropsetJsonResult {
     const nlohmann::json& in,
     smalls::Runtime* rt,
     SerializationProfile profile = SerializationProfile::instance);
+
+bool object_header_from_json(ObjectBase& obj, const nlohmann::json& archive,
+    SerializationProfile profile, ObjectType object_type);
+
+nlohmann::json object_header_to_json(const ObjectBase& obj,
+    SerializationProfile profile, ObjectType object_type);
+
+String preview_object_name_from_file(const std::filesystem::path& path,
+    StringView gff_serial_id, ObjectType object_type);
 
 } // namespace nw

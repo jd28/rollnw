@@ -1,9 +1,7 @@
 #include "Waypoint.hpp"
 
 #include "../kernel/Kernel.hpp"
-#include "../profiles/nwn1/object_compat_fields.hpp"
-#include "../profiles/nwn1/object_name_preview.hpp"
-#include "../profiles/nwn1/propset_gff_object_io.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../serialization/Gff.hpp"
 #include "../serialization/GffBuilder.hpp"
 #include "../serialization/component_propset_json.hpp"
@@ -55,7 +53,7 @@ bool Waypoint::save(const std::filesystem::path& path, std::string_view format)
 
 String Waypoint::get_name_from_file(const std::filesystem::path& path)
 {
-    return nwn1::preview_object_name_from_file(path, serial_id, object_type);
+    return preview_object_name_from_file(path, serial_id, object_type);
 }
 
 // == Waypoint - Serialization - Gff ==========================================
@@ -67,12 +65,12 @@ bool deserialize(Waypoint* obj, const GffStruct& archive, SerializationProfile p
         throw std::runtime_error("unable to serialize null object");
     }
 
-    nwn1::obj_compat_fields_from_gff(*obj, archive, profile, ObjectType::waypoint);
-    nw::kernel::objects().components().deserialize_spatial(obj->handle(), archive, profile);
-    nw::kernel::objects().components().deserialize_locals(obj->handle(), archive);
-
-    nwn1::import_waypoint_propsets_from_gff(&nw::kernel::runtime(), obj, archive, profile);
-    return true;
+    const auto* hooks = active_legacy_gff_hooks();
+    if (!hooks || !hooks->deserialize_object_gff) {
+        LOG_F(ERROR, "[waypoint] legacy GFF compatibility profile is not registered");
+        return false;
+    }
+    return hooks->deserialize_object_gff(obj, ObjectType::waypoint, archive, profile);
 }
 
 bool serialize(const Waypoint* obj, GffBuilderStruct& archive,
@@ -82,16 +80,12 @@ bool serialize(const Waypoint* obj, GffBuilderStruct& archive,
         throw std::runtime_error("unable to serialize null object");
     }
 
-    nwn1::obj_compat_fields_to_gff(*obj, archive, profile, ObjectType::waypoint);
-    if (profile != SerializationProfile::blueprint) {
-        nw::kernel::objects().components().serialize_position_orientation(obj->handle(), archive, profile);
+    const auto* hooks = active_legacy_gff_hooks();
+    if (!hooks || !hooks->serialize_object_gff) {
+        LOG_F(ERROR, "[waypoint] legacy GFF compatibility profile is not registered");
+        return false;
     }
-
-    nw::kernel::objects().components().serialize_locals(obj->handle(), archive, profile);
-
-    nwn1::export_waypoint_propsets_to_gff(&kernel::runtime(), obj, archive, profile);
-
-    return true;
+    return hooks->serialize_object_gff(obj, ObjectType::waypoint, archive, profile);
 }
 
 GffBuilder serialize(const Waypoint* obj, SerializationProfile profile)

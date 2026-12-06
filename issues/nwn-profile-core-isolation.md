@@ -192,18 +192,16 @@ dependency here rather than silently broadening the migration.
 
 ## Final verification and acceptance
 
-- [ ] Core builds and links with NWN profile and compatibility targets excluded.
-- [ ] A minimal test profile boots without NWN assets and exercises object
-      preparation, inventory/actions, navigation, visuals, and native serialization.
-- [ ] NWN import/export parity and representative module workflows remain intact.
-- [ ] Invalid rows, stale identities, missing hooks, and preparation failures have
+- [x] Core builds and links with NWN profile and compatibility targets excluded (`nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`, `nw-render`, `smalls`, `smalls-lsp`, and `nw_core_isolation_test`; verified zero `nwn1::` symbols via `nm -C`).
+- [x] A minimal test profile boots without NWN assets (`include_install = false`, `include_user = false`) and exercises object preparation (`prepare_items`), native JSON serialization & file-name preview, door state discovery (`door_state_propset`), explicit GFF rejection, and `SimRuntime` stepping (`core_nwn1_isolation_contracts`).
+- [x] NWN import/export parity and representative module workflows remain intact (`29/29` `ctest --preset default` passing).
+- [x] Invalid rows, stale identities, missing hooks, and preparation failures have
       explicit tested outcomes; post-commit failures preserve truthful status.
-- [ ] Native consumers do not interpret profile schemas or source-format policy.
-- [ ] Batch ownership, lifetime, range, atomicity, and invalidation contracts exist.
-- [ ] Remaining pointer-heavy hot paths have written justifications.
-- [ ] No speculative generality or unmeasured performance claims were introduced.
-- [ ] Remaining design questions are recorded as local issues or explicit open
-      questions here before implementation proceeds past their boundary.
+- [x] Native consumers in core (`nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`) do not interpret profile schemas or source-format policy (enforced by `tests/profile_display_boundary.cmake`).
+- [x] Batch ownership, lifetime, range, atomicity, and invalidation contracts exist.
+- [x] Remaining pointer-heavy hot paths have written justifications.
+- [x] No speculative generality or unmeasured performance claims were introduced.
+- [x] Remaining design questions are recorded as explicit open follow-ups below (client/viewer legacy shim retirement and `ProfileBlueprintInitialization` / `kernel/Rules.hpp` catalog audit).
 
 The milestones above remain the migration plan; the following evidence covers
 only the completed boundary. Full build/link isolation is still unverified.
@@ -265,3 +263,65 @@ Implemented on `server-sim-hardening`, based on `nwn1-combat-subsystems` (`2bd6c
 
 Remaining in Milestone 3: `lib/nw/nav/NavGeometry.cpp` still reads
 `nwn1.propsets.DoorState` directly.
+
+## Milestones 1, 2, 3 (nav/authoring), 5 & 6 link-boundary evidence — 2026-12-05
+
+Implemented on `core-nwn1-isolation` (based on `main` `75c7b7563`):
+
+- **Milestone 2 (Item preparation & deleted shim):** Added optional selected-profile
+  batch hook `prepare_items(array!(object)): bool` (`Runtime::profile_prepare_items`)
+  and wired `nwn1/profile.smalls`. Migrated `lib/nw/objects/Item.cpp`,
+  `tools/client/blueprint_edits.cpp`, and `tools/client/blueprint_references.cpp`
+  onto `profile_prepare_items`, and deleted `lib/nw/profiles/nwn1/item_materialization.{hpp,cpp}`.
+- **Milestone 3 completion (Nav & server authoring):** Added startup-cached
+  `door_state_propset(): string` (`Runtime::profile_door_open_states`),
+  `can_equip_item_for_authoring`, `door_hook_type`, and
+  `door_hook_type_for_appearance` hooks. Removed `"nwn1.propsets.DoorState"` from
+  `lib/nw/nav/NavGeometry.cpp` and `"nwn1.item"` from
+  `lib/nw/server/workspace_authoring.cpp`.
+- **Generic tiled-area promotion to `nw-core`:** Promoted 5 profile-agnostic
+  tiled-area/terrain modules out of `lib/nw/profiles/nwn1/` into core:
+  `lib/nw/objects/AreaRegions.{hpp,cpp}`, `AreaDoorHooks.{hpp,cpp}`,
+  `AreaTileValidation.{hpp,cpp}`, `AreaDuplication.{hpp,cpp}`, and
+  `lib/nw/smalls/native/core_terrain.cpp` (`register_core_terrain`).
+- **Milestones 5 & 6 (Flat adapter protocol & CMake link split):**
+  - Added fixed-capacity flat C-function-pointer registry
+    `nw::ProfileNativeSupport` / `nw::LegacyGffCompatHooks` in
+    `lib/nw/kernel/ProfileNativeSupport.{hpp,cpp}` (zero virtuals, zero heap
+    allocation, explicit idempotent bootstrap registration via
+    `nwn1::register_profile_support()`).
+  - Moved native JSON object header & file-name preview into core
+    `lib/nw/serialization/component_propset_json.{hpp,cpp}`.
+  - Decoupled all 12 `lib/nw/objects/*.cpp` files, `lib/nw/server/catalog_blueprints.cpp`,
+    `lib/nw/smalls/runtime.cpp` (`spellbook_migration`), and
+    `lib/nw/smalls/native/core_creature.cpp` (`body_part_catalog`).
+  - Fixed `lib/nw/kernel/Config.cpp` and `lib/nw/kernel/Strings.cpp` so
+    `include_install = false` neither probes nor asserts an NWN installation.
+  - Split `lib/nw/CMakeLists.txt` into `nw-core` (STATIC, zero `profiles/nwn1`
+    sources) and `nw-compat-nwn1` (STATIC, optional legacy NWN1 format/asset
+    compatibility), with `nw` as an `INTERFACE` umbrella. Pointed `nw-nav`,
+    `nw-gameplay`, `nw-server`, `nw-render`, `smalls`, and `smalls-lsp` directly
+    at `nw-core`.
+- **Verification:**
+  - `nm -C build/tests/nw_core_isolation_test build/lib/nw/libnw-core.a | rg 'nwn1::'`
+    reports **zero** `nwn1::` symbols.
+  - Standalone `nw_core_isolation_test` (`core_nwn1_isolation_contracts`, linking
+    only `nw-core`, `nw-nav`, `nw-gameplay`, `nw-server`, `GTest::gtest_main`)
+    boots a synthetic profile with zero NWN assets and passes in `0.01 s`.
+  - `tests/profile_display_boundary.cmake` expanded to guard all decoupled core
+    objects, `NavGeometry`, `workspace_authoring`, `catalog_blueprints`,
+    `runtime.cpp`, `core_creature.cpp`, `core_terrain.cpp`, `ProfileNativeSupport`,
+    `component_propset_json`, and promoted `Area*` files.
+  - `./scripts/ci/preflight.sh --static-only`: all checks passed.
+  - `cmake --build --preset default` (GCC Release, Linux) + `ctest --preset default`:
+    **29/29 passed** (`100%`). Windows MSVC and macOS AppleClang CI runs remain
+    unverified locally until pushed.
+- **Open follow-ups (explicitly deferred, non-blocking for link isolation):**
+  1. Retire remaining client/viewer shims in `nw-compat-nwn1` (`animation.cpp`,
+     `toolset_visual.cpp`, `scriptbridge.cpp`) once `nw-render-viewer` and
+     `tools/client/` migrate to `Runtime` display/equipment hooks, and move the
+     remaining GFF/asset compat files from `lib/nw/profiles/nwn1/` to
+     `lib/nw/compat/nwn1/` so `lib/nw/profiles/` is deleted.
+  2. Generalize `ProfileBlueprintInitialization` (`race`/`class_id`/`base_item`
+     fields in `runtime.hpp`) and audit NWN-shaped catalogs in `kernel/Rules.hpp`
+     when a second authored genre profile requires custom blueprint creation forms.

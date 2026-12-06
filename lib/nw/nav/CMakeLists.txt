@@ -9,7 +9,7 @@ target_include_directories(nw-nav PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../..
 )
 
-target_link_libraries(nw-nav PUBLIC nw)
+target_link_libraries(nw-nav PUBLIC nw-core)
 target_link_libraries(nw-nav PRIVATE RecastNavigation::Detour RecastNavigation::Recast)
 
 include(../../../cmake/CompilerWarnings.cmake)

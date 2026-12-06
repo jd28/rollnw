@@ -1,7 +1,7 @@
 #include "Module.hpp"
 
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../kernel/Strings.hpp"
-#include "../profiles/nwn1/legacy_gff_compat.hpp"
 #include "../serialization/Gff.hpp"
 #include "../serialization/GffBuilder.hpp"
 #include "../util/profile.hpp"
@@ -476,7 +476,9 @@ bool serialize(const Module* obj, GffBuilderStruct& archive)
         archive.add_field("Mod_UUID", uuids::to_string(obj->uuid));
     }
 
-    nwn1::export_module_legacy_gff_fields(archive);
+    if (const auto* hooks = active_legacy_gff_hooks(); hooks && hooks->export_module_legacy_gff) {
+        hooks->export_module_legacy_gff(archive);
+    }
 
     archive.add_field("Mod_Creator_ID", obj->creator)
         .add_field("Mod_StartYear", obj->start_year)

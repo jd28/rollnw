@@ -3,6 +3,7 @@
 #include "nw/log.hpp"
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <nw/profiles/nwn1/profile_support.hpp>
 #include <string_view>
 
 int main(int argc, char* argv[])
@@ -10,6 +11,7 @@ int main(int argc, char* argv[])
     if (nw::toolset::print_client_build_info_if_requested(argc, argv)) { return 0; }
     loguru::g_stderr_verbosity = loguru::Verbosity_WARNING;
     nw::init_logger(argc, argv);
+    nwn1::register_profile_support();
     // The logger compacts argv but its wrapper takes argc by value.
     argc = static_cast<int>(std::find(argv, argv + argc, nullptr) - argv);
     if (const int cli_result = nw::toolset::run_project_cli_if_requested(argc, argv); cli_result >= 0) { return cli_result; }

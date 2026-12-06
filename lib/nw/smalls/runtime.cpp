@@ -1,10 +1,10 @@
 #include "runtime.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../kernel/Strings.hpp"
 #include "../log.hpp"
 #include "../objects/equipment_changes.hpp"
-#include "../profiles/nwn1/spellbook_migration.hpp"
 #include "../resources/StaticDirectory.hpp"
 #include "../rules/combat_scheduler.hpp"
 #include "../util/macros.hpp"
@@ -173,9 +173,10 @@ void Runtime::initialize(nw::kernel::ServiceInitTime time)
         }
 
         const auto& profile_root = *kernel::config().profile();
-        if (profile_root == "nwn1" && !profile_archive_migration_available()) {
+        if (const auto* support = find_profile_native_support(profile_root);
+            support && support->archive_migration && !profile_archive_migration_available()) {
             std::string error;
-            if (!register_profile_archive_migration(profile_root, nwn1::migrate_creature_spellbook_archives, error)) {
+            if (!register_profile_archive_migration(profile_root, support->archive_migration, error)) {
                 throw std::runtime_error(error);
             }
         }

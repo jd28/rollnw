@@ -6,7 +6,7 @@ rollnw_use_tool_version(smalls)
 
 target_include_directories(smalls PRIVATE ../../lib)
 
-target_link_libraries(smalls PRIVATE nw Threads::Threads)
+target_link_libraries(smalls PRIVATE nw-core Threads::Threads)
 
 if(CMAKE_HOST_UNIX)
     target_link_libraries(smalls PRIVATE dl)
