@@ -2316,6 +2316,7 @@ TEST_F(CatalogViewTransport, BrowserConnectionsStageIndependentlyAndApplyOnlyAft
     close_browser_connection(connections[0]);
     EXPECT_EQ(connections[0].views.world, 0u);
     close_browser_session(sessions[0]);
+    ASSERT_TRUE(wait_for([&] { return transport.connections.size() == 1; }));
     ASSERT_TRUE(start_browser_session(sessions[0], root / "reconnect", error));
     ASSERT_TRUE(connect_browser(connections[0], sessions[0], transport.port, owner, error));
     ASSERT_TRUE(wait_for([&] { return sessions[0].phase == BrowserPhase::ready; }));
