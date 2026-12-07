@@ -1,6 +1,6 @@
 find_package(Threads)
 
-add_library(nw STATIC
+add_library(nw-core STATIC
     functions.cpp
     log.cpp
 
@@ -27,6 +27,7 @@ add_library(nw STATIC
     kernel/ModelCache.cpp
     kernel/EventSystem.cpp
     kernel/Memory.cpp
+    kernel/ProfileNativeSupport.cpp
     kernel/Rules.cpp
     kernel/Strings.cpp
     kernel/TilesetRegistry.cpp
@@ -46,8 +47,12 @@ add_library(nw STATIC
     # Objects
     objects/equipment_changes.cpp
     objects/Area.cpp
+    objects/AreaDoorHooks.cpp
+    objects/AreaDuplication.cpp
     objects/AreaMembership.cpp
+    objects/AreaRegions.cpp
     objects/AreaSpatialIndex.cpp
+    objects/AreaTileValidation.cpp
     objects/AreaTransforms.cpp
     objects/Creature.cpp
     objects/CreatureClasses.cpp
@@ -82,33 +87,6 @@ add_library(nw STATIC
     objects/Inventory.cpp
     objects/LocalData.cpp
     objects/Location.cpp
-
-    profiles/nwn1/animation.cpp
-    profiles/nwn1/area_door_hooks.cpp
-    profiles/nwn1/area_duplication.cpp
-    profiles/nwn1/area_regions.cpp
-    profiles/nwn1/area_tile_validation.cpp
-    profiles/nwn1/terrain_native.cpp
-    profiles/nwn1/area_gff_ownership.cpp
-    profiles/nwn1/body_part_catalog.cpp
-    profiles/nwn1/creature_ability_loadout.cpp
-    profiles/nwn1/spellbook_migration.cpp
-    profiles/nwn1/equipment_gff.cpp
-    profiles/nwn1/gff_propset_component_json.cpp
-    profiles/nwn1/geometry_component_gff.cpp
-    profiles/nwn1/inventory_component_gff.cpp
-    profiles/nwn1/item_materialization.cpp
-    profiles/nwn1/legacy_gff_compat.cpp
-    profiles/nwn1/legacy_spellbook_gff.cpp
-    profiles/nwn1/object_name_preview.cpp
-    profiles/nwn1/object_compat_fields.cpp
-    profiles/nwn1/player_history_gff.cpp
-    profiles/nwn1/propset_gff_policy.cpp
-    profiles/nwn1/propset_gff_importer.cpp
-    profiles/nwn1/propset_gff_exporter.cpp
-    profiles/nwn1/scriptbridge.cpp
-    profiles/nwn1/toolset_visual.cpp
-    profiles/nwn1/store_inventory_gff.cpp
 
     resources/assets.cpp
     resources/Container.cpp
@@ -180,6 +158,7 @@ add_library(nw STATIC
     smalls/native/core_test.cpp
     smalls/native/core_types.cpp
     smalls/native/core_text_values.cpp
+    smalls/native/core_terrain.cpp
     smalls/native/core_visual.cpp
     smalls/Parser.cpp
     smalls/PropsetPool.cpp
@@ -219,13 +198,13 @@ add_library(nw STATIC
 
 )
 
-target_compile_definitions(nw PUBLIC -DGLM_ENABLE_EXPERIMENTAL)
+target_compile_definitions(nw-core PUBLIC -DGLM_ENABLE_EXPERIMENTAL)
 
 if(WIN32)
-    target_link_libraries(nw PRIVATE advapi32 shell32 ole32)
+    target_link_libraries(nw-core PRIVATE advapi32 shell32 ole32)
 endif()
 
-target_link_libraries(nw PUBLIC
+target_link_libraries(nw-core PUBLIC
     fmt::fmt
     absl::base
     absl::flat_hash_map
@@ -242,7 +221,7 @@ target_link_libraries(nw PUBLIC
     coverage_config
 )
 
-target_link_libraries(nw PRIVATE
+target_link_libraries(nw-core PRIVATE
     zip
     zlibstatic
     libzstd_static
@@ -253,27 +232,55 @@ target_link_libraries(nw PRIVATE
 )
 
 if(ROLLNW_ENABLE_TRACY)
-target_link_libraries(nw PUBLIC Tracy::TracyClient)
-target_compile_definitions(nw PUBLIC ROLLNW_ENABLE_TRACY)
+target_link_libraries(nw-core PUBLIC Tracy::TracyClient)
+target_compile_definitions(nw-core PUBLIC ROLLNW_ENABLE_TRACY)
 endif()
 
 if(NOT LINUX)
-target_link_libraries(nw PRIVATE
+target_link_libraries(nw-core PRIVATE
     iconv
 )
 endif()
 
 if(ROLLNW_BUILD_WITH_MIMALLOC AND NOT APPLE)
-target_link_libraries(nw PRIVATE
+target_link_libraries(nw-core PRIVATE
     mimalloc-static
 )
 endif()
 
+# Optional legacy NWN1 format/asset compatibility adapter library.
+# Core targets (nw-core, nw-nav, nw-gameplay, nw-server, nw-render) never link
+# this target; NWN-capable tools and tests link it explicitly (or via `nw`).
+add_library(nw-compat-nwn1 STATIC
+    compat/nwn1/area_gff_ownership.cpp
+    compat/nwn1/body_part_catalog.cpp
+    compat/nwn1/creature_ability_loadout.cpp
+    compat/nwn1/spellbook_migration.cpp
+    compat/nwn1/equipment_gff.cpp
+    compat/nwn1/gff_propset_component_json.cpp
+    compat/nwn1/geometry_component_gff.cpp
+    compat/nwn1/inventory_component_gff.cpp
+    compat/nwn1/legacy_gff_compat.cpp
+    compat/nwn1/legacy_spellbook_gff.cpp
+    compat/nwn1/object_name_preview.cpp
+    compat/nwn1/object_compat_fields.cpp
+    compat/nwn1/player_history_gff.cpp
+    compat/nwn1/profile_support.cpp
+    compat/nwn1/propset_gff_policy.cpp
+    compat/nwn1/propset_gff_importer.cpp
+    compat/nwn1/propset_gff_exporter.cpp
+    compat/nwn1/store_inventory_gff.cpp
+)
+target_link_libraries(nw-compat-nwn1 PUBLIC nw-core)
+
+add_library(nw INTERFACE)
+target_link_libraries(nw INTERFACE nw-core nw-compat-nwn1)
 
 include(../../cmake/ProjectSettings.cmake)
 
 include(../../cmake/CompilerWarnings.cmake)
-set_project_warnings(nw OWN_SOURCES)
+set_project_warnings(nw-core OWN_SOURCES)
+set_project_warnings(nw-compat-nwn1 OWN_SOURCES)
 
 if(NOT MSVC)
   # -Wuseless-cast resolves typedefs on the compiling platform, so what it calls
@@ -283,7 +290,8 @@ if(NOT MSVC)
   #
   # The flag is GCC-only, so clang rejects -Wno-useless-cast as unknown.
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(nw PRIVATE -Wno-useless-cast)
+    target_compile_options(nw-core PRIVATE -Wno-useless-cast)
+    target_compile_options(nw-compat-nwn1 PRIVATE -Wno-useless-cast)
   endif()
 
   # The VM dispatches through a computed goto, which ISO C++ does not have. It
@@ -295,7 +303,8 @@ if(NOT MSVC)
 endif()
 
 include(../../cmake/Sanitizers.cmake)
-enable_sanitizers(nw)
+enable_sanitizers(nw-core)
+enable_sanitizers(nw-compat-nwn1)
 
 add_subdirectory(nav)
 add_subdirectory(gameplay)

@@ -4,8 +4,8 @@
 #include "workspace.hpp"
 
 #include <nw/formats/Tileset.hpp>
+#include <nw/objects/AreaTileValidation.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/area_tile_validation.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -135,15 +135,15 @@ ObjectEditApplyResult area_tile_edit_detail::validate_area_tile_edits(
             rows.push_back({batch.area, edit.tile_index, *directed.expected, *directed.replacement});
         }
         std::string error;
-        const auto status = nwn1::validate_area_tile_rows(*area, rows, error, removed_doors);
+        const auto status = nw::validate_area_tile_rows(*area, rows, error, removed_doors);
         switch (status) {
-        case nwn1::AreaTileValidationStatus::valid:
+        case nw::AreaTileValidationStatus::valid:
             return tile_result(ObjectEditStatus::success);
-        case nwn1::AreaTileValidationStatus::stale:
+        case nw::AreaTileValidationStatus::stale:
             return tile_result(ObjectEditStatus::stale_value, std::move(error));
-        case nwn1::AreaTileValidationStatus::failed:
+        case nw::AreaTileValidationStatus::failed:
             return tile_result(ObjectEditStatus::failed, std::move(error));
-        case nwn1::AreaTileValidationStatus::invalid:
+        case nw::AreaTileValidationStatus::invalid:
             return tile_result(ObjectEditStatus::invalid_batch, std::move(error));
         }
     } catch (const std::exception& ex) {

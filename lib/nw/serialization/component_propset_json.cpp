@@ -1,6 +1,7 @@
 #include "component_propset_json.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../kernel/Strings.hpp"
 #include "../objects/Creature.hpp"
 #include "../objects/Item.hpp"
@@ -9,6 +10,7 @@
 #include "../objects/ObjectManager.hpp"
 #include "../objects/Placeable.hpp"
 #include "../objects/Store.hpp"
+#include "../resources/assets.hpp"
 #include "../smalls/propset_json.hpp"
 #include "../smalls/runtime.hpp"
 
@@ -17,6 +19,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
@@ -608,6 +612,103 @@ ComponentPropsetJsonResult object_from_component_propset_json(
     }
 
     return succeeded(profile, type);
+}
+
+bool object_header_from_json(ObjectBase& obj, const nlohmann::json& archive,
+    SerializationProfile profile, ObjectType object_type)
+{
+    String temp;
+    archive.at("object_type").get_to(object_type);
+
+    Resref resref_value;
+    archive.at("resref").get_to(resref_value);
+    obj.resref = resref_value;
+
+    archive.at("tag").get_to(temp);
+    obj.tag = InternedString{};
+    if (!temp.empty()) { obj.tag = kernel::strings().intern(temp); }
+
+    if (object_type != ObjectType::creature) {
+        LocString name_value;
+        archive.at("name").get_to(name_value);
+        obj.name = name_value;
+    }
+
+    if (profile == SerializationProfile::blueprint) {
+        archive.at("comment").get_to(obj.comment);
+        uint8_t palette_id_value = std::numeric_limits<uint8_t>::max();
+        archive.at("palette_id").get_to(palette_id_value);
+        obj.palette_id = palette_id_value;
+    }
+
+    return true;
+}
+
+nlohmann::json object_header_to_json(const ObjectBase& obj,
+    SerializationProfile profile, ObjectType object_type)
+{
+    nlohmann::json j;
+
+    j["object_type"] = object_type;
+    j["resref"] = obj.resref;
+    j["tag"] = obj.tag ? obj.tag.view() : "";
+
+    if (object_type != ObjectType::creature) {
+        j["name"] = obj.name;
+    }
+
+    if (profile == SerializationProfile::blueprint) {
+        j["comment"] = obj.comment;
+        j["palette_id"] = obj.palette_id;
+    }
+
+    return j;
+}
+
+String preview_object_name_from_file(const std::filesystem::path& path,
+    StringView gff_serial_id, ObjectType object_type)
+{
+    auto rdata = ResourceData::from_file(path);
+    if (rdata.bytes.size() <= 8) { return {}; }
+
+    const bool is_gff = path.extension() != ".json"
+        && gff_serial_id.size() == 3
+        && std::memcmp(rdata.bytes.data(), gff_serial_id.data(), 3) == 0
+        && std::memcmp(rdata.bytes.data() + 3, " V3.2", 5) == 0;
+    if (is_gff) {
+        if (const auto* hooks = active_legacy_gff_hooks(); hooks && hooks->preview_name_from_gff) {
+            return hooks->preview_name_from_gff(path, gff_serial_id, object_type);
+        }
+        return {};
+    }
+
+    try {
+        nlohmann::json j = nlohmann::json::parse(rdata.bytes.string_view());
+        if (object_type == ObjectType::area) {
+            auto name_it = j.find("name");
+            if (name_it == j.end()) { return {}; }
+            LocString name;
+            name_it->get_to(name);
+            return kernel::strings().get(name);
+        }
+        if (object_type == ObjectType::creature) {
+            String creature_name;
+            if (const auto* hooks = active_legacy_gff_hooks();
+                hooks && hooks->preview_creature_name_from_json
+                && hooks->preview_creature_name_from_json(j, creature_name)) {
+                return creature_name;
+            }
+        }
+        auto obj_it = j.find("object");
+        if (obj_it == j.end() || !obj_it->is_object()) { return {}; }
+        auto name_it = obj_it->find("name");
+        if (name_it == obj_it->end()) { return {}; }
+        LocString name;
+        name_it->get_to(name);
+        return kernel::strings().get(name);
+    } catch (...) {
+        return {};
+    }
 }
 
 } // namespace nw

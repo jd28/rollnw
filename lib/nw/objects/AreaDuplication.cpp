@@ -1,18 +1,17 @@
-#include "area_duplication.hpp"
+#include "AreaDuplication.hpp"
 
-#include "../../kernel/Kernel.hpp"
-#include "../../objects/Area.hpp"
-#include "../../objects/ObjectComponentSystem.hpp"
-#include "../../objects/ObjectManager.hpp"
-#include "area_door_hooks.hpp"
+#include "../kernel/Kernel.hpp"
+#include "Area.hpp"
+#include "AreaDoorHooks.hpp"
+#include "ObjectComponentSystem.hpp"
+#include "ObjectManager.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
 
-namespace nwn1 {
-using namespace nw;
+namespace nw {
 namespace {
 bool finite_vec3(glm::vec3 value) noexcept
 {
@@ -153,4 +152,4 @@ bool plan_area_duplicate_placements(const Area& area, std::span<const ObjectHand
         return false;
     }
 }
-} // namespace nwn1
+} // namespace nw

@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/kernel/Rules.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/feats.hpp>
 #include <nw/rules/system.hpp>
 

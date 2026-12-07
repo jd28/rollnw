@@ -1,11 +1,9 @@
 #include "catalog_blueprints.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../objects/Item.hpp"
 #include "../objects/ObjectManager.hpp"
-#include "../profiles/nwn1/area_gff_ownership.hpp"
-#include "../profiles/nwn1/gff_propset_component_json.hpp"
-#include "../profiles/nwn1/propset_gff_policy.hpp"
 #include "../resources/ResourceManager.hpp"
 #include "../resources/StaticDirectory.hpp"
 #include "../serialization/Gff.hpp"
@@ -74,7 +72,7 @@ struct ParsedBlueprint {
 };
 
 ParsedBlueprint parse_blueprint(const ResourceData& source, std::string_view path,
-    nwn1::BlueprintGffLimits& remaining, bool project_source, std::string& error)
+    LegacyBlueprintGffLimits& remaining, bool project_source, std::string& error)
 {
     ParsedBlueprint result;
     const auto type = blueprint_type(source.name);
@@ -93,8 +91,11 @@ ParsedBlueprint parse_blueprint(const ResourceData& source, std::string_view pat
         ERRARE("[server/blueprints] GFF table entries={} remaining={}", entries, remaining.entries);
         require_with_context(entries <= remaining.entries, "Blueprint GFF table allocation budget exceeded");
         result.document.gff = std::make_unique<Gff>(source.copy());
-        const nwn1::BlueprintGffSource input{result.document.gff.get(), path};
-        if (!nwn1::read_blueprint_gff_references(std::span{&input, 1}, remaining, std::span{&result.references, 1}, error)) {
+        const auto* gff_hooks = active_legacy_gff_hooks();
+        require_with_context(gff_hooks && gff_hooks->read_blueprint_gff_references,
+            "Legacy GFF blueprint compatibility is not available for the active profile");
+        const LegacyBlueprintGffSource input{result.document.gff.get(), path};
+        if (!gff_hooks->read_blueprint_gff_references(std::span{&input, 1}, remaining, std::span{&result.references, 1}, error)) {
             throw std::runtime_error(error_with_context(error));
         }
     } else {
@@ -243,7 +244,7 @@ void read_blueprint_dependencies(CatalogBlueprintData& staged, std::vector<Catal
     }
     absl::flat_hash_map<Resource, uint32_t> dependencies;
     std::array<uint32_t, static_cast<size_t>(ObjectType::player) + 1> fixed_bytes{};
-    nwn1::BlueprintGffLimits remaining{workspace_binding_limit, workspace_blueprint_entries_limit, workspace_blueprint_bytes_limit};
+    LegacyBlueprintGffLimits remaining{workspace_binding_limit, workspace_blueprint_entries_limit, workspace_blueprint_bytes_limit};
     for (size_t i = 0; i < staged.sources.size(); ++i) {
         const auto key = staged.sources[i].name;
         const auto path = i < paths.size() ? std::string{paths[i]} : key.filename();
@@ -688,9 +689,13 @@ bool compose_catalog_blueprint_instances(const CatalogBlueprints& owner, const C
                 sources[i] = overlay->value;
                 ++overlay;
             } else if (input.parsed_[i].gff) {
-                const auto converted = nwn1::gff_to_propset_component_json(*input.parsed_[i].gff, legacy[i],
-                    &kernel::runtime(), &nwn1::propset_gff_policy_registry(), SerializationProfile::blueprint);
-                require_with_context(bool(converted), converted.error);
+                const auto* gff_hooks = active_legacy_gff_hooks();
+                require_with_context(gff_hooks && gff_hooks->gff_to_propset_component_json,
+                    "Legacy GFF blueprint compatibility is not available for the active profile");
+                std::string convert_error;
+                const bool converted = gff_hooks->gff_to_propset_component_json(*input.parsed_[i].gff, legacy[i],
+                    &kernel::runtime(), SerializationProfile::blueprint, convert_error);
+                require_with_context(converted, convert_error);
                 sources[i] = &legacy[i];
             } else {
                 sources[i] = &input.parsed_[i].json;

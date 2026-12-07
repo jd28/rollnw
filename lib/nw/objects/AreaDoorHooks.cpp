@@ -1,13 +1,13 @@
-#include "area_door_hooks.hpp"
+#include "AreaDoorHooks.hpp"
 
-#include "../../formats/Tileset.hpp"
-#include "../../objects/Area.hpp"
-#include "../../objects/AreaTransforms.hpp"
-#include "../../objects/Door.hpp"
-#include "../../objects/ObjectComponentSystem.hpp"
-#include "../../objects/ObjectManager.hpp"
-#include "../../util/error_context.hpp"
-#include "scriptbridge.hpp"
+#include "../formats/Tileset.hpp"
+#include "../smalls/runtime.hpp"
+#include "../util/error_context.hpp"
+#include "Area.hpp"
+#include "AreaTransforms.hpp"
+#include "Door.hpp"
+#include "ObjectComponentSystem.hpp"
+#include "ObjectManager.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +15,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace nwn1 {
-using namespace nw;
+namespace nw {
 namespace {
 
 bool finite(glm::vec3 value) noexcept
@@ -241,18 +240,18 @@ std::optional<AreaDoorHook> nearest_area_door_hook(
 bool resolve_area_door_hook_types(std::span<const int32_t> appearances,
     std::span<int32_t> output, std::string& diagnostic)
 {
-    ERRARE("[nwn1/door-hooks] resolve {} received appearances", appearances.size());
+    ERRARE("[area/door-hooks] resolve {} received appearances", appearances.size());
     diagnostic.clear();
     try {
         require_with_context(appearances.size() <= 4 && appearances.size() == output.size(), "Invalid door appearance batch size");
         require_with_context(std::ranges::all_of(appearances, [](int32_t appearance) { return appearance >= 0; }), "Invalid received door appearance");
         std::array<int32_t, 4> staged{};
-        Vector<smalls::Value> args{smalls::Value::make_int(0)};
-        for (size_t i = 0; i < appearances.size(); ++i) {
-            args[0] = smalls::Value::make_int(appearances[i]);
-            const auto type = bridge::call_nwn1_module_int("nwn1.doors", "toolset_hook_type_for_appearance", args);
-            require_with_context(type && *type >= k_area_door_any_hook_type, "Door hook policy is unavailable");
-            staged[i] = *type;
+        const auto target = std::span{staged}.first(appearances.size());
+        require_with_context(
+            kernel::runtime().profile_door_hook_types_for_appearances(appearances, target),
+            "Door hook policy is unavailable");
+        for (const int32_t type : target) {
+            require_with_context(type >= k_area_door_any_hook_type, "Door hook policy is unavailable");
         }
         std::copy_n(staged.begin(), appearances.size(), output.begin());
         return true;
@@ -267,12 +266,12 @@ std::optional<int32_t> area_door_hook_type(ObjectHandle door)
     if (door.type != ObjectType::door || !kernel::objects().valid(door)) {
         return std::nullopt;
     }
-    const Vector<smalls::Value> args{nwn1::bridge::make_object_arg(door)};
-    const auto type = nwn1::bridge::call_nwn1_module_int(
-        "nwn1.doors", "toolset_hook_type", args);
-    return type && *type >= k_area_door_any_hook_type
-        ? type
-        : std::nullopt;
+    int32_t type = -2;
+    if (!kernel::runtime().profile_door_hook_types(std::span{&door, 1}, std::span{&type, 1})
+        || type < k_area_door_any_hook_type) {
+        return std::nullopt;
+    }
+    return type;
 }
 
 bool validate_area_door_hook_transforms(
@@ -341,4 +340,4 @@ bool validate_area_door_hook_transforms(
     return true;
 }
 
-} // namespace nwn1
+} // namespace nw

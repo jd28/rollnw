@@ -1,9 +1,8 @@
 #include "Area.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../kernel/TilesetRegistry.hpp"
-#include "../profiles/nwn1/object_compat_fields.hpp"
-#include "../profiles/nwn1/object_name_preview.hpp"
 #include "../serialization/Gff.hpp"
 #include "../serialization/GffBuilder.hpp"
 #include "../serialization/component_propset_json.hpp"
@@ -244,7 +243,7 @@ bool Area::instantiate()
 
 String Area::get_name_from_file(const std::filesystem::path& path)
 {
-    return nwn1::preview_area_name_from_file(path);
+    return preview_object_name_from_file(path, "ARE", object_type);
 }
 
 // == Area - Serialization - Gff ==============================================
@@ -303,7 +302,12 @@ bool deserialize(Area* obj, const GffStruct& are, const GffStruct& git, const Gf
         throw std::runtime_error("unable to serialize null object");
     }
 
-    nwn1::obj_compat_fields_from_gff(*obj, are, SerializationProfile::any, ObjectType::area);
+    if (const auto* hooks = active_legacy_gff_hooks(); hooks && hooks->deserialize_area_header_gff) {
+        hooks->deserialize_area_header_gff(*obj, are);
+    } else {
+        LOG_F(ERROR, "[area] legacy GFF compatibility profile is not registered");
+        return false;
+    }
     nw::kernel::objects().components().deserialize_spatial(obj->handle(), are, SerializationProfile::any);
     nw::kernel::objects().components().deserialize_locals(obj->handle(), are);
     deserialize(obj->scripts, are);
@@ -411,7 +415,7 @@ bool deserialize(Area* obj, const nlohmann::json& are,
             LOG_F(ERROR, "area JSON missing object section");
             return false;
         }
-        if (!nwn1::obj_compat_fields_from_json(*obj, *object, SerializationProfile::any, ObjectType::area)) {
+        if (!object_header_from_json(*obj, *object, SerializationProfile::any, ObjectType::area)) {
             return false;
         }
 
@@ -509,7 +513,7 @@ void serialize(const Area* obj, nlohmann::json& archive)
     archive["$type"] = "CAF";
     archive["$version"] = Area::json_archive_version;
 
-    archive["object"] = nwn1::obj_compat_fields_to_json(*obj, SerializationProfile::any, ObjectType::area);
+    archive["object"] = object_header_to_json(*obj, SerializationProfile::any, ObjectType::area);
     auto& components = archive["components"] = nlohmann::json::object();
     nw::kernel::objects().components().to_json_spatial(obj->handle(), components, SerializationProfile::any);
     nw::kernel::objects().components().to_json_locals(obj->handle(), components, SerializationProfile::any);

@@ -1,9 +1,9 @@
 #include "../runtime.hpp"
 
+#include "../../kernel/ProfileNativeSupport.hpp"
 #include "../../kernel/Rules.hpp"
 #include "../../objects/ObjectComponentSystem.hpp"
 #include "../../objects/ObjectManager.hpp"
-#include "../../profiles/nwn1/body_part_catalog.hpp"
 #include "../../resources/ResourceManager.hpp"
 #include "../../rules/creature_body_parts.hpp"
 
@@ -198,8 +198,14 @@ bool publish_body_part_catalog(Value value)
         fallbacks.push_back(element.data.ival);
     }
 
+    const auto* support = nw::active_profile_native_support();
+    if (!support || !support->build_body_part_catalog) {
+        LOG_F(ERROR, "rules: failed to publish creature body-part catalog: no active profile catalog builder is registered");
+        return false;
+    }
+
     nw::String diagnostic;
-    if (!nwn1::build_body_part_catalog(nw::kernel::rules().appearances,
+    if (!support->build_body_part_catalog(nw::kernel::rules().appearances,
             fallbacks, nw::kernel::resman(),
             nw::kernel::rules().creature_body_parts, diagnostic)) {
         LOG_F(ERROR, "rules: failed to publish creature body-part catalog: {}",
@@ -242,7 +248,11 @@ int32_t body_part_assembly(
     int32_t phenotype,
     int32_t fallback_phenotype)
 {
-    return nwn1::body_part_assembly_id(
+    const auto* support = nw::active_profile_native_support();
+    if (!support || !support->body_part_assembly_id) {
+        return -1;
+    }
+    return support->body_part_assembly_id(
         appearance, gender, phenotype, fallback_phenotype);
 }
 

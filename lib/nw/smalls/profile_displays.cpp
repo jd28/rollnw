@@ -2536,3 +2536,84 @@ bool Runtime::profile_creature_names(std::span<const ObjectNameSelection> input,
 }
 
 } // namespace nw::smalls
+
+namespace nw {
+
+bool read_marker_displays(std::span<const ObjectHandle> markers,
+    std::span<ObjectMarkerDisplay> states)
+{
+    if (markers.size() != states.size()) {
+        return false;
+    }
+    auto& runtime = kernel::runtime();
+    auto& objects = kernel::objects();
+    bool all_valid = true;
+    for (size_t i = 0; i < markers.size(); ++i) {
+        states[i] = {};
+        const auto handle = markers[i];
+        const auto* object = objects.get_object_base(handle);
+        if (handle.type != ObjectType::waypoint || !object || object->handle() != handle) {
+            states[i].error = "Waypoint handle is not live";
+            all_valid = false;
+            continue;
+        }
+        String error;
+        ObjectMarkerDisplay row{};
+        if (!runtime.profile_marker_displays(std::span{&handle, 1}, std::span{&row, 1}, error)) {
+            states[i].error = error.empty() ? "Waypoint marker display is unavailable" : std::string{error};
+            all_valid = false;
+            continue;
+        }
+        states[i] = std::move(row);
+        all_valid = states[i].valid() && all_valid;
+    }
+    return all_valid;
+}
+
+ObjectSoundDisplayBatchStats read_sound_displays(
+    std::span<const ObjectHandle> sounds,
+    std::span<ObjectSoundDisplay> states,
+    std::span<uint8_t> valid)
+{
+    ObjectSoundDisplayBatchStats stats{
+        .input_count = sounds.size(),
+    };
+    std::fill(states.begin(), states.end(), ObjectSoundDisplay{});
+    std::fill(valid.begin(), valid.end(), uint8_t{0});
+    if (states.size() != sounds.size() || valid.size() != sounds.size()) {
+        stats.rejected_count = sounds.size();
+        return stats;
+    }
+    auto& runtime = kernel::runtime();
+    auto& objects = kernel::objects();
+    for (size_t i = 0; i < sounds.size(); ++i) {
+        const auto handle = sounds[i];
+        if (handle.type != ObjectType::sound || !objects.valid(handle)) {
+            ++stats.rejected_count;
+            continue;
+        }
+        String error;
+        ObjectSoundDisplay row{};
+        if (!runtime.profile_sound_displays(std::span{&handle, 1}, std::span{&row, 1}, error)) {
+            ++stats.rejected_count;
+            continue;
+        }
+        states[i] = row;
+        valid[i] = 1;
+        ++stats.output_count;
+    }
+    return stats;
+}
+
+std::optional<ObjectSoundDisplay> read_sound_display(ObjectHandle sound)
+{
+    const std::array sounds{sound};
+    std::array<ObjectSoundDisplay, 1> states{};
+    std::array<uint8_t, 1> valid{};
+    const auto stats = read_sound_displays(sounds, states, valid);
+    return stats.output_count == 1 && valid[0]
+        ? std::optional{states[0]}
+        : std::nullopt;
+}
+
+} // namespace nw

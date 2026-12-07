@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../objects/ObjectHandle.hpp"
+#include "ObjectHandle.hpp"
 
 #include <glm/vec3.hpp>
 
@@ -10,9 +10,6 @@
 
 namespace nw {
 struct Area;
-}
-
-namespace nwn1 {
 struct AreaDuplicatePose {
     glm::vec3 position{0.0f}, orientation{0.0f};
     bool operator==(const AreaDuplicatePose&) const = default;
@@ -29,4 +26,4 @@ struct AreaDuplicatePlan {
 // Empty/stale input or unavailable placements reject; failure preserves output.
 bool plan_area_duplicate_placements(const nw::Area& area,
     std::span<const nw::ObjectHandle> objects, AreaDuplicatePlan& output, std::string& diagnostic);
-} // namespace nwn1
+} // namespace nw

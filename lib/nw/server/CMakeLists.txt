@@ -41,7 +41,7 @@ add_library(nw-server STATIC world.cpp sim_clock.cpp sim_world.cpp sim_navigatio
     catalog_blueprints.cpp
 )
 target_include_directories(nw-server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
-target_link_libraries(nw-server PUBLIC nw nw-gameplay PRIVATE sqlite3 libzstd_static)
+target_link_libraries(nw-server PUBLIC nw-core nw-gameplay PRIVATE sqlite3 libzstd_static)
 if(WIN32)
     target_link_libraries(nw-server PRIVATE bcrypt)
 endif()

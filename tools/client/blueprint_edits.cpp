@@ -14,7 +14,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/item_materialization.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/component_propset_json.hpp>
@@ -108,9 +107,10 @@ bool load_resource(Resource resource, ObjectDocument& document, std::string& err
         return false;
     }
     if constexpr (std::is_same_v<T, Item>) {
-        const auto result = nwn1::materialize_item_native_components(*object, kernel::runtime());
-        if (!result) {
-            error = result.error;
+        const ObjectHandle item_handle = object->handle();
+        String diagnostic;
+        if (!kernel::runtime().profile_prepare_items(std::span{&item_handle, 1}, diagnostic)) {
+            error = diagnostic;
             return false;
         }
     }

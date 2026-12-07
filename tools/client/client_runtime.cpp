@@ -1,5 +1,6 @@
 #include "client_runtime.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 
 #include <SDL3/SDL.h>
@@ -137,6 +138,7 @@ bool client_frame_pacing_enabled()
 
 void start_client_kernel(const std::filesystem::path& install, const std::filesystem::path& user)
 {
+    nwn1::register_profile_support();
     nw::kernel::config().set_paths(install, user);
     nw::ConfigOptions options;
     options.profile = "nwn1";

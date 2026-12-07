@@ -11,6 +11,7 @@
 #include "../tools/client/workspace.hpp"
 #include "../tools/ui/smalls_object_properties.hpp"
 
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/formats/Image.hpp>
 #include <nw/formats/Tileset.hpp>
 #include <nw/gfx/gfx.hpp>
@@ -29,7 +30,6 @@
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/render/area_tile_grid.hpp>
 #include <nw/render/model_asset.hpp>
 #include <nw/render/render_service.hpp>

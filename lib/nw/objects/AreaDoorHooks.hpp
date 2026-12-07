@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../objects/ObjectHandle.hpp"
+#include "ObjectHandle.hpp"
 
 #include <glm/vec3.hpp>
 
@@ -15,9 +15,6 @@ struct Area;
 struct AreaTile;
 struct Tileset;
 struct ObjectSpatialState;
-}
-
-namespace nwn1 {
 
 inline constexpr int32_t k_area_door_any_hook_type = -1;
 
@@ -106,4 +103,4 @@ struct AreaDoorHookSource {
     std::span<const nw::ObjectSpatialState> transforms, bool exclude_live_owners,
     std::string& diagnostic, std::span<const nw::AreaTile> candidate_tiles = {});
 
-} // namespace nwn1
+} // namespace nw

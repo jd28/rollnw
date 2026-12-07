@@ -1,6 +1,6 @@
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/resources/ResourceManager.hpp>
 
 #include <algorithm>
@@ -8,6 +8,7 @@
 #include <cmath>
 #include <optional>
 
+#include "../../tests/nwn1_script_test_helpers.hpp"
 #include "../../tests/test_nwn_root.hpp"
 
 namespace {
@@ -60,6 +61,7 @@ int main(int argc, char* argv[])
     nw::init_logger(argc, argv);
 
     if (!nw::test::configure_dedicated_server("test_data/user/")) { return 1; }
+    nwn1::register_profile_support();
     nw::ConfigOptions config_options;
     config_options.profile = "nwn1";
     nw::kernel::config().initialize(std::move(config_options));

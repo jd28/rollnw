@@ -1,11 +1,11 @@
 #include "runtime.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../kernel/Strings.hpp"
 #include "../log.hpp"
+#include "../objects/ObjectManager.hpp"
 #include "../objects/equipment_changes.hpp"
-#include "../profiles/nwn1/spellbook_migration.hpp"
-#include "../profiles/nwn1/terrain_native.hpp"
 #include "../resources/StaticDirectory.hpp"
 #include "../rules/combat_scheduler.hpp"
 #include "../util/macros.hpp"
@@ -167,16 +167,17 @@ void Runtime::initialize(nw::kernel::ServiceInitTime time)
         register_core_module(*this);
         register_core_combat(*this);
         register_core_visual(*this);
-        nwn1::register_terrain_native(*this);
+        register_core_terrain(*this);
 
         if (language_only) {
             return;
         }
 
         const auto& profile_root = *kernel::config().profile();
-        if (profile_root == "nwn1" && !profile_archive_migration_available()) {
+        if (const auto* support = find_profile_native_support(profile_root);
+            support && support->archive_migration && !profile_archive_migration_available()) {
             std::string error;
-            if (!register_profile_archive_migration(profile_root, nwn1::migrate_creature_spellbook_archives, error)) {
+            if (!register_profile_archive_migration(profile_root, support->archive_migration, error)) {
                 throw std::runtime_error(error);
             }
         }
@@ -301,11 +302,13 @@ void Runtime::load_profile_hooks()
     const auto* init = module->get_function("init");
     const auto* object_instantiated = module->get_function("object_instantiated");
     const auto* initialize_blueprints = module->get_function("initialize_blueprints");
+    const auto* prepare_items = module->get_function("prepare_items");
     const auto* match_qualifier = module->get_function("match_qualifier");
     const std::array<TypeID, 1> object_parameters{object_type()};
     const auto object_array_type = type_id("array!(object)", false);
     const auto string_array_type = type_id("array!(string)", false);
     const auto int_array_type = type_id("array!(int)", false);
+    const std::array<TypeID, 1> prepare_items_parameters{object_array_type};
     const std::array<TypeID, 6> blueprint_parameters{
         object_array_type, string_array_type, string_array_type,
         int_array_type, int_array_type, int_array_type};
@@ -318,6 +321,9 @@ void Runtime::load_profile_hooks()
         || (initialize_blueprints
             && !function_has_signature(*this, initialize_blueprints,
                 blueprint_parameters, bool_type()))
+        || (prepare_items
+            && !function_has_signature(*this, prepare_items,
+                prepare_items_parameters, bool_type()))
         || !function_has_signature(*this, match_qualifier,
             qualifier_parameters, bool_type())) {
         throw std::runtime_error(fmt::format(
@@ -329,6 +335,7 @@ void Runtime::load_profile_hooks()
     profile_init_hook_ = init;
     profile_object_instantiated_hook_ = object_instantiated;
     profile_initialize_blueprints_hook_ = initialize_blueprints;
+    profile_prepare_items_hook_ = prepare_items;
     profile_match_qualifier_hook_ = match_qualifier;
     load_profile_display_hooks();
     load_profile_gameplay_hooks();
@@ -508,17 +515,23 @@ void Runtime::load_profile_gameplay_hooks()
 {
     profile_equip_item_hook_ = nullptr;
     profile_unequip_item_hook_ = nullptr;
+    profile_can_equip_item_for_authoring_hook_ = nullptr;
     profile_publish_equipment_changes_hook_ = nullptr;
     profile_resolve_ability_policy_hook_ = nullptr;
     profile_begin_ability_hook_ = nullptr;
     profile_continue_ability_hook_ = nullptr;
     profile_complete_ability_hook_ = nullptr;
+    profile_door_hook_type_hook_ = nullptr;
+    profile_door_hook_type_for_appearance_hook_ = nullptr;
+    profile_replace_sound_radius_hook_ = nullptr;
     profile_creature_heartbeat_propset_type_ = invalid_type_id;
     profile_creature_heartbeat_offset_ = UINT32_MAX;
     profile_trigger_scripts_propset_type_ = invalid_type_id;
     profile_trigger_enter_offset_ = UINT32_MAX;
     profile_trigger_exit_offset_ = UINT32_MAX;
     profile_trigger_heartbeat_offset_ = UINT32_MAX;
+    profile_door_state_propset_type_ = invalid_type_id;
+    profile_door_open_state_offset_ = UINT32_MAX;
 
     if (!profile_hook_module_) {
         return;
@@ -526,6 +539,8 @@ void Runtime::load_profile_gameplay_hooks()
 
     const TypeID creature_type = object_subtype_for_tag(ObjectType::creature);
     const TypeID item_type = object_subtype_for_tag(ObjectType::item);
+    const TypeID door_type_id = object_subtype_for_tag(ObjectType::door);
+    const TypeID sound_type_id = object_subtype_for_tag(ObjectType::sound);
     const TypeID area_type = object_subtype_for_tag(ObjectType::area);
 
     const auto* equip_hook = profile_hook_module_->get_function("equip_item");
@@ -541,6 +556,14 @@ void Runtime::load_profile_gameplay_hooks()
         throw std::runtime_error("runtime: invalid selected-profile unequip_item hook");
     }
     profile_unequip_item_hook_ = unequip_hook;
+
+    const auto* authoring_equip_hook = profile_hook_module_->get_function("can_equip_item_for_authoring");
+    const std::array authoring_equip_params{item_type, int_type()};
+    if (authoring_equip_hook
+        && !function_has_signature(*this, authoring_equip_hook, authoring_equip_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile can_equip_item_for_authoring hook");
+    }
+    profile_can_equip_item_for_authoring_hook_ = authoring_equip_hook;
 
     const auto* publish_equip = profile_hook_module_->get_function("publish_equipment_changes");
     if (publish_equip) {
@@ -600,6 +623,29 @@ void Runtime::load_profile_gameplay_hooks()
         profile_complete_ability_hook_ = complete_hook;
     }
 
+    const auto* door_hook = profile_hook_module_->get_function("door_hook_type");
+    const std::array door_hook_params{door_type_id};
+    if (door_hook && !function_has_signature(*this, door_hook, door_hook_params, int_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile door_hook_type hook");
+    }
+    profile_door_hook_type_hook_ = door_hook;
+
+    const auto* door_appearance_hook = profile_hook_module_->get_function("door_hook_type_for_appearance");
+    const std::array door_appearance_params{int_type()};
+    if (door_appearance_hook
+        && !function_has_signature(*this, door_appearance_hook, door_appearance_params, int_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile door_hook_type_for_appearance hook");
+    }
+    profile_door_hook_type_for_appearance_hook_ = door_appearance_hook;
+
+    const auto* sound_radius_hook = profile_hook_module_->get_function("replace_sound_radius");
+    const std::array sound_radius_params{sound_type_id, float_type(), float_type()};
+    if (sound_radius_hook
+        && !function_has_signature(*this, sound_radius_hook, sound_radius_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile replace_sound_radius hook");
+    }
+    profile_replace_sound_radius_hook_ = sound_radius_hook;
+
     const TypeID resref_type = type_id("core.types.ResRef", false);
     const auto resolve_descriptor_propset = [&](StringView hook_name) -> TypeID {
         const auto* hook = profile_hook_module_->get_function(hook_name);
@@ -655,6 +701,22 @@ void Runtime::load_profile_gameplay_hooks()
                     } else if (name == "on_heartbeat") {
                         profile_trigger_heartbeat_offset_ = f.offset;
                     }
+                }
+            }
+        }
+    }
+
+    const TypeID door_type = resolve_descriptor_propset("door_state_propset");
+    if (door_type != invalid_type_id) {
+        if (const auto* def = get_struct_def(door_type)) {
+            for (uint32_t i = 0; i < def->field_count; ++i) {
+                const auto& f = def->fields[i];
+                if (f.name.view() == "open_state"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_door_state_propset_type_ = door_type;
+                    profile_door_open_state_offset_ = f.offset;
+                    break;
                 }
             }
         }
@@ -842,6 +904,59 @@ bool Runtime::profile_initialize_blueprints(
     return true;
 }
 
+bool Runtime::profile_prepare_items(
+    std::span<const ObjectHandle> items,
+    String& diagnostic)
+{
+    diagnostic.clear();
+    if (items.empty() || !profile_hook_module_ || !profile_prepare_items_hook_) {
+        return true;
+    }
+
+    for (const auto handle : items) {
+        if (handle.id == object_invalid || handle.type != ObjectType::item) {
+            diagnostic = "item native preparation requires valid item handles";
+            return false;
+        }
+    }
+
+    const auto object_array_type = type_id("array!(object)", false);
+    if (object_array_type == invalid_type_id) {
+        diagnostic = "item preparation array type is unavailable";
+        return false;
+    }
+
+    for (const auto handle : items) {
+        init_object_propsets(handle);
+    }
+
+    const HeapPtr array_ptr = create_array_typed(object_type(), items.size());
+    auto* array = get_array_typed(array_ptr);
+    if (!array) {
+        diagnostic = "could not allocate item preparation input";
+        return false;
+    }
+    const Value array_val = Value::make_heap(array_ptr, object_array_type);
+    ScopedRoots roots{*this, 1};
+    roots.add(array_val);
+    for (const auto handle : items) {
+        array->append_value(Value::make_object(handle), *this);
+    }
+
+    constexpr uint64_t prepare_items_gas_limit = 10'000'000;
+    auto result = execute_compiled(profile_hook_module_,
+        profile_prepare_items_hook_, {array_val}, prepare_items_gas_limit);
+    if (!result.ok()) {
+        diagnostic = result.error_message;
+        return false;
+    }
+    if (result.value.type_id != bool_type() || !result.value.data.bval) {
+        diagnostic = "selected package rejected item preparation";
+        return false;
+    }
+    return true;
+}
+
 bool Runtime::profile_match_qualifier(ObjectHandle object, int32_t type,
     int32_t subtype, int32_t match, int32_t value)
 {
@@ -911,9 +1026,36 @@ bool Runtime::profile_unequip_item(ObjectHandle creature, int32_t slot, ObjectHa
     return true;
 }
 
-bool Runtime::profile_publish_equipment_changes(ObjectHandle creature,
-    std::span<const EquipmentChange> changes, bool reverse)
+bool Runtime::profile_can_equip_items_for_authoring(std::span<const ObjectHandle> items,
+    std::span<const int32_t> slots, std::span<uint8_t> out_allowed)
 {
+    if (items.size() != slots.size() || items.size() != out_allowed.size()) {
+        return false;
+    }
+    if (!profile_hook_module_ || !profile_can_equip_item_for_authoring_hook_) {
+        std::fill(out_allowed.begin(), out_allowed.end(), uint8_t{1});
+        return true;
+    }
+    std::fill(out_allowed.begin(), out_allowed.end(), uint8_t{0});
+    for (size_t i = 0; i < items.size(); ++i) {
+        Value item_val = Value::make_object(items[i]);
+        item_val.type_id = object_subtype_for_tag(items[i].type);
+        auto result = execute_compiled(profile_hook_module_,
+            profile_can_equip_item_for_authoring_hook_,
+            {item_val, Value::make_int(slots[i])});
+        if (result.ok() && result.value.type_id == bool_type() && result.value.data.bval) {
+            out_allowed[i] = 1;
+        }
+    }
+    return true;
+}
+
+bool Runtime::profile_publish_equipment_changes(ObjectHandle creature,
+    std::span<const EquipmentChange> changes, bool reverse, std::string* out_error)
+{
+    if (out_error) {
+        out_error->clear();
+    }
     if (changes.empty()) {
         return true;
     }
@@ -922,11 +1064,17 @@ bool Runtime::profile_publish_equipment_changes(ObjectHandle creature,
     }
     const TypeID type = type_id("core.item.EquipmentChange", false);
     if (type == invalid_type_id) {
+        if (out_error) {
+            *out_error = "Equipment policy publication missing core.item.EquipmentChange type";
+        }
         return false;
     }
     const HeapPtr array_ptr = create_array_typed(type, changes.size());
     auto* array = get_array_typed(array_ptr);
     if (!array) {
+        if (out_error) {
+            *out_error = "Equipment policy publication failed to allocate EquipmentChange array";
+        }
         return false;
     }
     const Value value = Value::make_heap(array_ptr, heap_.get_header(array_ptr)->type_id);
@@ -945,6 +1093,13 @@ bool Runtime::profile_publish_equipment_changes(ObjectHandle creature,
     if (!result.ok()) {
         LOG_F(WARNING, "runtime: selected-profile publish_equipment_changes hook failed: {}",
             result.error_message);
+        if (out_error) {
+            *out_error = "Equipment policy publication script failed";
+            if (!result.error_message.empty()) {
+                *out_error += ": ";
+                *out_error += result.error_message;
+            }
+        }
         return false;
     }
     return true;
@@ -1178,6 +1333,101 @@ bool Runtime::profile_trigger_scripts(std::span<const ObjectHandle> triggers,
         }
     }
     return true;
+}
+
+bool Runtime::profile_door_open_states(std::span<const ObjectHandle> doors,
+    std::span<int32_t> out_states)
+{
+    if (doors.size() != out_states.size()) {
+        return false;
+    }
+    std::fill(out_states.begin(), out_states.end(), -1);
+    if (profile_door_state_propset_type_ == invalid_type_id
+        || profile_door_open_state_offset_ == UINT32_MAX) {
+        return true;
+    }
+    for (size_t i = 0; i < doors.size(); ++i) {
+        const auto ref = find_propset_ref(profile_door_state_propset_type_, doors[i]);
+        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr) {
+            continue;
+        }
+        const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
+        if (!hdr->alive()) {
+            continue;
+        }
+        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+        int32_t state = -1;
+        std::memcpy(&state, base + profile_door_open_state_offset_, sizeof(int32_t));
+        if (state >= 0 && state <= 2) {
+            out_states[i] = state;
+        }
+    }
+    return true;
+}
+
+bool Runtime::profile_door_hook_types(std::span<const ObjectHandle> doors,
+    std::span<int32_t> out_types)
+{
+    if (doors.size() != out_types.size()) {
+        return false;
+    }
+    std::fill(out_types.begin(), out_types.end(), -2);
+    if (!profile_hook_module_ || !profile_door_hook_type_hook_) {
+        return false;
+    }
+    for (size_t i = 0; i < doors.size(); ++i) {
+        if (doors[i].type != ObjectType::door || doors[i].id == object_invalid) {
+            continue;
+        }
+        Value door_val = Value::make_object(doors[i]);
+        door_val.type_id = object_subtype_for_tag(ObjectType::door);
+        auto result = execute_compiled(profile_hook_module_,
+            profile_door_hook_type_hook_, {door_val});
+        if (result.ok() && result.value.type_id == int_type() && result.value.data.ival >= -1) {
+            out_types[i] = result.value.data.ival;
+        }
+    }
+    return true;
+}
+
+bool Runtime::profile_door_hook_types_for_appearances(std::span<const int32_t> appearances,
+    std::span<int32_t> out_types)
+{
+    if (appearances.size() != out_types.size()) {
+        return false;
+    }
+    std::fill(out_types.begin(), out_types.end(), -2);
+    if (!profile_hook_module_ || !profile_door_hook_type_for_appearance_hook_) {
+        return false;
+    }
+    for (size_t i = 0; i < appearances.size(); ++i) {
+        auto result = execute_compiled(profile_hook_module_,
+            profile_door_hook_type_for_appearance_hook_, {Value::make_int(appearances[i])});
+        if (result.ok() && result.value.type_id == int_type() && result.value.data.ival >= -1) {
+            out_types[i] = result.value.data.ival;
+        }
+    }
+    return true;
+}
+
+bool Runtime::profile_replace_sound_radius(ObjectHandle sound,
+    float expected, float replacement)
+{
+    if (sound.type != ObjectType::sound
+        || !kernel::objects().valid(sound)
+        || !std::isfinite(expected)
+        || !std::isfinite(replacement)
+        || replacement < 0.0f
+        || !profile_hook_module_
+        || !profile_replace_sound_radius_hook_) {
+        return false;
+    }
+    Value sound_val = Value::make_object(sound);
+    sound_val.type_id = object_subtype_for_tag(ObjectType::sound);
+    auto result = execute_compiled(profile_hook_module_,
+        profile_replace_sound_radius_hook_,
+        {sound_val, Value::make_float(expected), Value::make_float(replacement)});
+    return result.ok() && result.value.type_id == bool_type() && result.value.data.bval;
 }
 
 void Runtime::register_internal_types()

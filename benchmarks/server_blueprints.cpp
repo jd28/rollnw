@@ -1,3 +1,4 @@
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -59,6 +60,7 @@ int main(int argc, char** argv)
     const fs::path source{ROLLNW_TEST_SOURCE_DIR};
     nw::init_logger(argc, argv);
     if (!nw::test::configure_dedicated_server(source / "tests/test_data/user")) { return 1; }
+    nwn1::register_profile_support();
     ConfigOptions options;
     options.profile = "nwn1";
     kernel::config().initialize(std::move(options));

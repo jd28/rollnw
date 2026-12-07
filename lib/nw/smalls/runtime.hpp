@@ -681,12 +681,21 @@ struct Runtime : public nw::kernel::Service {
     bool profile_match_qualifier(ObjectHandle object, int32_t type,
         int32_t subtype, int32_t match, int32_t value);
 
+    /// Prepares native component rows for a batch of items through the selected
+    /// profile's optional `prepare_items(array!(object)): bool` hook.
+    [[nodiscard]] bool profile_prepare_items(
+        std::span<const ObjectHandle> items,
+        String& diagnostic);
+
     // Selected-profile gameplay & simulation hooks (optional on minimal profiles).
     bool profile_has_equipment_hooks() const noexcept;
     bool profile_equip_item(ObjectHandle creature, ObjectHandle item, int32_t slot, bool& out_applied);
     bool profile_unequip_item(ObjectHandle creature, int32_t slot, ObjectHandle& out_removed);
+    bool profile_can_equip_items_for_authoring(std::span<const ObjectHandle> items,
+        std::span<const int32_t> slots, std::span<uint8_t> out_allowed);
     bool profile_publish_equipment_changes(ObjectHandle creature,
-        std::span<const EquipmentChange> changes, bool reverse = false);
+        std::span<const EquipmentChange> changes, bool reverse = false,
+        std::string* out_error = nullptr);
 
     bool profile_has_ability_policy_hook() const noexcept;
     bool profile_resolve_ability_policy(ObjectHandle actor, int32_t domain, int32_t ability,
@@ -712,6 +721,21 @@ struct Runtime : public nw::kernel::Service {
         std::span<Resref> out_on_enter,
         std::span<Resref> out_on_exit,
         std::span<Resref> out_on_heartbeat);
+    // Batch door open-state discovery using startup-validated door_state_propset.
+    // Missing propset or out-of-range values produce -1; valid states are 0..2.
+    bool profile_door_open_states(std::span<const ObjectHandle> doors,
+        std::span<int32_t> out_states);
+    // Batch door hook-type projection through optional selected-profile hooks
+    // `door_hook_type(Door): int` and `door_hook_type_for_appearance(int): int`.
+    // Unavailable or invalid rows produce -2; valid hook types are >= -1.
+    bool profile_door_hook_types(std::span<const ObjectHandle> doors,
+        std::span<int32_t> out_types);
+    bool profile_door_hook_types_for_appearances(std::span<const int32_t> appearances,
+        std::span<int32_t> out_types);
+    // Optional selected-profile CAS mutation for sound radius editing
+    // (`replace_sound_radius(Sound, float, float): bool`).
+    [[nodiscard]] bool profile_replace_sound_radius(ObjectHandle sound,
+        float expected, float replacement);
 
     /// Resets VM error state for fresh execution
     void reset_error();
@@ -1811,6 +1835,7 @@ private:
     const CompiledFunction* profile_init_hook_ = nullptr;
     const CompiledFunction* profile_object_instantiated_hook_ = nullptr;
     const CompiledFunction* profile_initialize_blueprints_hook_ = nullptr;
+    const CompiledFunction* profile_prepare_items_hook_ = nullptr;
     const CompiledFunction* profile_match_qualifier_hook_ = nullptr;
     std::array<const CompiledFunction*, 5> profile_display_hooks_{};
     const CompiledFunction* profile_startup_models_hook_ = nullptr;
@@ -1851,17 +1876,23 @@ private:
     const CompiledFunction* profile_class_rules_hook_ = nullptr;
     const CompiledFunction* profile_equip_item_hook_ = nullptr;
     const CompiledFunction* profile_unequip_item_hook_ = nullptr;
+    const CompiledFunction* profile_can_equip_item_for_authoring_hook_ = nullptr;
     const CompiledFunction* profile_publish_equipment_changes_hook_ = nullptr;
     const CompiledFunction* profile_resolve_ability_policy_hook_ = nullptr;
     const CompiledFunction* profile_begin_ability_hook_ = nullptr;
     const CompiledFunction* profile_continue_ability_hook_ = nullptr;
     const CompiledFunction* profile_complete_ability_hook_ = nullptr;
+    const CompiledFunction* profile_door_hook_type_hook_ = nullptr;
+    const CompiledFunction* profile_door_hook_type_for_appearance_hook_ = nullptr;
+    const CompiledFunction* profile_replace_sound_radius_hook_ = nullptr;
     TypeID profile_creature_heartbeat_propset_type_ = invalid_type_id;
     uint32_t profile_creature_heartbeat_offset_ = UINT32_MAX;
     TypeID profile_trigger_scripts_propset_type_ = invalid_type_id;
     uint32_t profile_trigger_enter_offset_ = UINT32_MAX;
     uint32_t profile_trigger_exit_offset_ = UINT32_MAX;
     uint32_t profile_trigger_heartbeat_offset_ = UINT32_MAX;
+    TypeID profile_door_state_propset_type_ = invalid_type_id;
+    uint32_t profile_door_open_state_offset_ = UINT32_MAX;
     void load_profile_display_hooks();
     void load_profile_gameplay_hooks();
 

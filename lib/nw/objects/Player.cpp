@@ -1,7 +1,7 @@
 #include "Player.hpp"
 
 #include "../kernel/Kernel.hpp"
-#include "../profiles/nwn1/player_history_gff.hpp"
+#include "../kernel/ProfileNativeSupport.hpp"
 #include "../serialization/Gff.hpp"
 #include "../serialization/GffBuilder.hpp"
 #include "../util/platform.hpp"
@@ -59,14 +59,24 @@ GffBuilder serialize(const Player* obj)
 
 bool serialize(const Player* obj, GffBuilderStruct& archive)
 {
-    return serialize(obj->as_creature(), archive, SerializationProfile::instance)
-        && nwn1::export_player_history_to_gff(&kernel::runtime(), obj, archive);
+    if (!obj) { return false; }
+    const auto* hooks = active_legacy_gff_hooks();
+    if (!hooks || !hooks->serialize_object_gff) {
+        LOG_F(ERROR, "[player] legacy GFF compatibility profile is not registered");
+        return false;
+    }
+    return hooks->serialize_object_gff(obj, ObjectType::player, archive, SerializationProfile::instance);
 }
 
 bool deserialize(Player* obj, const GffStruct& archive)
 {
-    return deserialize(obj->as_creature(), archive, SerializationProfile::instance)
-        && nwn1::import_player_history_from_gff(&kernel::runtime(), obj, archive);
+    if (!obj) { return false; }
+    const auto* hooks = active_legacy_gff_hooks();
+    if (!hooks || !hooks->deserialize_object_gff) {
+        LOG_F(ERROR, "[player] legacy GFF compatibility profile is not registered");
+        return false;
+    }
+    return hooks->deserialize_object_gff(obj, ObjectType::player, archive, SerializationProfile::instance);
 }
 
 // == Player - Serialization - JSON ===========================================

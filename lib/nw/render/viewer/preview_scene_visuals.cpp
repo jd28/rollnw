@@ -26,12 +26,12 @@
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/serialization/Gff.hpp>

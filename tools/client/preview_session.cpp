@@ -5,6 +5,7 @@
 
 #include <nw/formats/StaticTwoDA.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/ModelCache.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TwoDACache.hpp>
 #include <nw/nav/NavGeometry.hpp>
@@ -15,13 +16,12 @@
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/animation.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/component_propset_json.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_world.hpp>
 #include <nw/server/world.hpp>
+#include <nw/smalls/runtime.hpp>
 #include <nw/util/string.hpp>
 
 #include <algorithm>
@@ -33,6 +33,81 @@
 
 namespace nw::toolset {
 namespace {
+
+struct EquipmentAnimationTiming {
+    float duration = 0.0f;
+    float draw_marker = -1.0f;
+};
+
+struct CreatureActionAnimationTimings {
+    float pickup_duration = 0.0f;
+    std::array<EquipmentAnimationTiming, 2> hands;
+};
+
+bool resolve_creature_action_animation_timings(std::span<const ObjectHandle> actors,
+    std::span<CreatureActionAnimationTimings> timings)
+{
+    std::fill(timings.begin(), timings.end(), CreatureActionAnimationTimings{});
+    if (actors.size() != timings.size()) { return false; }
+    std::vector<CreatureModelSelection> selections;
+    std::vector<size_t> indices;
+    for (size_t index = 0; index < actors.size(); ++index) {
+        const auto actor = actors[index];
+        const auto* visual = actor.type == ObjectType::creature && kernel::objects().valid(actor)
+            ? kernel::objects().components().find_visual(actor)
+            : nullptr;
+        if (!visual) { continue; }
+        selections.push_back({visual->appearance, visual->body_variant});
+        indices.push_back(index);
+    }
+    std::vector<CreatureModelDisplay> displays(selections.size());
+    for (size_t begin = 0; begin < selections.size(); begin += 4096) {
+        const size_t count = std::min(size_t{4096}, selections.size() - begin);
+        String error;
+        if (!kernel::runtime().profile_creature_models(std::span{selections}.subspan(begin, count),
+                std::span{displays}.subspan(begin, count), error)) {
+            LOG_F(WARNING, "Creature action model projection failed: {}", error);
+        }
+    }
+    for (size_t row = 0; row < displays.size(); ++row) {
+        if (!displays[row].valid()) { continue; }
+        const size_t index = indices[row];
+        std::optional<std::string> resource;
+        for (const auto& candidate : displays[row].models) {
+            if (kernel::resman().contains({Resref{candidate}, ResourceType::mdl})) {
+                resource = candidate;
+                break;
+            }
+        }
+        if (!resource) { continue; }
+        auto* mdl = kernel::models().load(*resource);
+        if (!mdl) { continue; }
+        constexpr std::array names{"getlow", "drwright", "drwleft"};
+        for (size_t animation = 0; animation < names.size(); ++animation) {
+            for (auto* source = mdl; source; source = source->model.supermodel.get()) {
+                const auto* clip = source->model.find_animation(names[animation]);
+                if (!clip) { continue; }
+                if (!std::isfinite(clip->length) || clip->length <= 0.0f) { break; }
+                if (animation == 0) {
+                    timings[index].pickup_duration = clip->length;
+                } else {
+                    auto& hand = timings[index].hands[animation - 1];
+                    hand.duration = clip->length;
+                    for (const auto& event : clip->events) {
+                        if (event.name == "draw_weapon" && std::isfinite(event.time)
+                            && event.time >= 0.0f && event.time <= clip->length
+                            && (hand.draw_marker < 0.0f || event.time < hand.draw_marker)) {
+                            hand.draw_marker = event.time;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        kernel::models().release(*resource);
+    }
+    return true;
+}
 
 constexpr double fixed_step_seconds = 1.0 / gameplay::action_ticks_per_second;
 constexpr double maximum_frame_seconds = 0.1;
@@ -810,8 +885,8 @@ PreviewSessionStartResult start_toolset_preview(
     state.item_revision = 1;
     auto& action = sim_area->actions[0];
     action.actor = state.actor;
-    nwn1::CreatureActionAnimationTimings timings;
-    nwn1::resolve_creature_action_animation_timings({&state.actor, 1}, {&timings, 1});
+    CreatureActionAnimationTimings timings;
+    resolve_creature_action_animation_timings({&state.actor, 1}, {&timings, 1});
     const auto ticks = [](float seconds) {
         const double value = std::ceil(static_cast<double>(seconds) * gameplay::action_ticks_per_second);
         return std::isfinite(value) && value > 0.0 && value <= UINT32_MAX ? static_cast<uint32_t>(value) : 0u;

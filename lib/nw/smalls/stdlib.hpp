@@ -22,5 +22,6 @@ void register_core_placeable(Runtime& rt);
 void register_core_module(Runtime& rt);
 void register_core_combat(Runtime& rt);
 void register_core_visual(Runtime& rt);
+void register_core_terrain(Runtime& rt);
 
 } // namespace nw::smalls

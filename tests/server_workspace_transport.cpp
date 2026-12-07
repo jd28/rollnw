@@ -2,6 +2,8 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
+#include <nw/objects/AreaDuplication.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Encounter.hpp>
@@ -13,8 +15,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
-#include <nw/profiles/nwn1/area_duplication.hpp>
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/serialization/component_propset_json.hpp>
@@ -2618,8 +2618,8 @@ void WorkspaceStartup::check_destructive_terrain(bool erase)
     area->tiles = {nw::AreaTile{}};
     if (erase) { area->tiles.push_back(nw::AreaTile{.id = 1}); }
     area->tileset_resref = nw::Resref{"door_tiles"};
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks({area->handle(), width, 1, area->tiles, &tileset, {}}, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks({area->handle(), width, 1, area->tiles, &tileset, {}}, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 1u);
     auto* door = nw::kernel::objects().load_file<nw::Door>(base / "door_ttr_002.utd");
     ASSERT_NE(door, nullptr);
@@ -2787,8 +2787,8 @@ void WorkspaceStartup::check_duplicate_placements(bool mixed)
     area->tiles = {nw::AreaTile{}};
     area->tileset_resref = nw::Resref{"duplicate_tiles"};
     area->tileset = &tileset;
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 2u);
     auto* door = nw::kernel::objects().load_file<nw::Door>(base / "door_ttr_002.utd");
     ASSERT_NE(door, nullptr);
@@ -2809,8 +2809,8 @@ void WorkspaceStartup::check_duplicate_placements(bool mixed)
         sources.push_back(waypoint->handle());
     }
     sources.push_back(door->handle());
-    nwn1::AreaDuplicatePlan expected_poses;
-    ASSERT_TRUE(nwn1::plan_area_duplicate_placements(*area, sources, expected_poses, error)) << error;
+    nw::AreaDuplicatePlan expected_poses;
+    ASSERT_TRUE(nw::plan_area_duplicate_placements(*area, sources, expected_poses, error)) << error;
     Json native;
     nw::serialize(area, native);
     nw::kernel::objects().destroy(area->handle());

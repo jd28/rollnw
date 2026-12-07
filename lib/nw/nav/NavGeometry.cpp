@@ -74,25 +74,6 @@ const ObjectVisualModel* root_visual_model(const ObjectBase& object)
     return found != visual->models.end() ? &*found : nullptr;
 }
 
-std::optional<NavDoorState> door_state(ObjectHandle door)
-{
-    auto& runtime = kernel::runtime();
-    if (!runtime.load_module("nwn1.propsets")) return std::nullopt;
-    const auto type = runtime.type_id("nwn1.propsets.DoorState", false);
-    const auto* definition = runtime.get_struct_def(type);
-    const uint32_t field
-        = definition ? definition->field_index("open_state") : UINT32_MAX;
-    if (!definition || field == UINT32_MAX) return std::nullopt;
-    const auto propset = runtime.find_propset_ref(type, door);
-    const auto value
-        = runtime.read_struct_value_field(propset, definition, field);
-    if (value.type_id != runtime.int_type() || value.data.ival < 0
-        || value.data.ival > 2) {
-        return std::nullopt;
-    }
-    return static_cast<NavDoorState>(value.data.ival);
-}
-
 glm::mat4 node_local_transform(const model::Node& node)
 {
     glm::vec3 position{0.0f};
@@ -701,6 +682,25 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
     Vector<NavGeometryModelInput> append_inputs;
     append_inputs.reserve(area.placeables.size() + area.doors.size() * 3);
 
+    Vector<ObjectHandle> door_handles;
+    Vector<size_t> door_row_indices;
+    door_handles.reserve(area.doors.size());
+    door_row_indices.reserve(area.doors.size());
+    for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
+        if (rows[row_index].kind != NavGeometryKind::placeable_pwk) {
+            door_handles.push_back(rows[row_index].object->handle());
+            door_row_indices.push_back(row_index);
+        }
+    }
+    Vector<int32_t> row_door_states(rows.size(), -1);
+    if (!door_handles.empty()) {
+        Vector<int32_t> resolved_states(door_handles.size(), -1);
+        kernel::runtime().profile_door_open_states(door_handles, resolved_states);
+        for (size_t i = 0; i < door_row_indices.size(); ++i) {
+            row_door_states[door_row_indices[i]] = resolved_states[i];
+        }
+    }
+
     for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
         const auto [iterator, inserted] = resource_indices.try_emplace(
             rows[row_index].resource, cached_models.size());
@@ -747,7 +747,10 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
             continue;
         }
 
-        const auto state = door_state(rows[row_index].object->handle());
+        const int32_t raw_state = row_door_states[row_index];
+        const std::optional<NavDoorState> state = (raw_state >= 0 && raw_state <= 2)
+            ? std::optional<NavDoorState>{static_cast<NavDoorState>(raw_state)}
+            : std::nullopt;
         glm::vec3 normal{
             rows[row_index].transform.orientation.x,
             rows[row_index].transform.orientation.y,

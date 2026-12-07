@@ -14,9 +14,8 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/item_materialization.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/serialization/component_propset_json.hpp>
+#include <nw/smalls/runtime.hpp>
 
 #include <absl/container/flat_hash_set.h>
 #include <algorithm>
@@ -282,9 +281,10 @@ bool load_root(ObjectType type, const Json& value, SerializationProfile profile,
             return false;
         }
         if (auto* item = object->as_item()) {
-            const auto result = nwn1::materialize_item_native_components(*item, kernel::runtime());
-            if (!result) {
-                error = result.error;
+            const ObjectHandle item_handle = item->handle();
+            String diagnostic;
+            if (!kernel::runtime().profile_prepare_items(std::span{&item_handle, 1}, diagnostic)) {
+                error = diagnostic;
                 return false;
             }
         }
@@ -443,15 +443,21 @@ bool replace_live_equipment(const BlueprintInstanceRow& row, ObjectHandle replac
     const auto slot = static_cast<EquipIndex>(row.index);
     auto* previous = get_equipped_item(creature, slot);
     if (!previous) { return false; }
-    Vector<smalls::Value> args{nwn1::bridge::make_object_arg(row.owner),
-        nwn1::bridge::make_object_arg(previous->handle()), smalls::Value::make_int(static_cast<int32_t>(slot)), smalls::Value::make_bool(true)};
-    if (!nwn1::bridge::call_nwn1_module_int("core.item", "process_item_properties", args)) { return false; }
+    auto& rt = kernel::runtime();
+    auto make_obj = [&rt](ObjectHandle h) {
+        auto v = smalls::Value::make_object(h);
+        v.type_id = rt.object_subtype_for_tag(h.type);
+        return v;
+    };
+    Vector<smalls::Value> args{make_obj(row.owner),
+        make_obj(previous->handle()), smalls::Value::make_int(static_cast<int32_t>(slot)), smalls::Value::make_bool(true)};
+    if (!rt.execute_script("core.item", "process_item_properties", args).ok()) { return false; }
     if (!equip_item_in_slot(creature, item, slot)) { return false; }
-    args[1] = nwn1::bridge::make_object_arg(replacement);
+    args[1] = make_obj(replacement);
     args[3] = smalls::Value::make_bool(false);
-    if (!nwn1::bridge::call_nwn1_module_int("core.item", "process_item_properties", args)) { return false; }
+    if (!rt.execute_script("core.item", "process_item_properties", args).ok()) { return false; }
     args.pop_back();
-    return nwn1::bridge::call_nwn1_module_void("nwn1.item", "_dispatch_on_equip", args);
+    return rt.execute_script("nwn1.item", "_dispatch_on_equip", args).ok();
 }
 } // namespace
 

@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <nw/compat/nwn1/gff_propset_component_json.hpp>
+#include <nw/compat/nwn1/propset_gff_policy.hpp>
 #include <nw/kernel/Kernel.hpp>
-#include <nw/profiles/nwn1/gff_propset_component_json.hpp>
-#include <nw/profiles/nwn1/propset_gff_policy.hpp>
 #include <nw/smalls/runtime.hpp>
 
 #include <nlohmann/json.hpp>

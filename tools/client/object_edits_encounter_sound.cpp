@@ -16,14 +16,13 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Placeable.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/serialization/component_propset_json.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -734,7 +733,7 @@ ObjectEditApplyResult apply_sound_radius_edit(
         return edit_result(ObjectEditStatus::empty,
             "Sound radius is already set");
     }
-    const auto current = nwn1::sound_toolset_visual_state(edit.sound);
+    const auto current = nw::read_sound_display(edit.sound);
     if (!current) {
         return edit_result(ObjectEditStatus::failed,
             "Sound radius could not be read through profile policy");
@@ -751,7 +750,7 @@ ObjectEditApplyResult apply_sound_radius_edit(
         return edit_result(ObjectEditStatus::invalid_batch,
             "Sound radius cannot be smaller than its minimum distance");
     }
-    if (!nwn1::replace_sound_toolset_radius(
+    if (!kernel::runtime().profile_replace_sound_radius(
             edit.sound, expected, replacement)) {
         return edit_result(ObjectEditStatus::failed,
             "Smalls rejected the Sound radius replacement");

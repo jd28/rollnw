@@ -1,6 +1,6 @@
 #include "browser_tile_edits.hpp"
 
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
 #include <nw/util/error_context.hpp>
 #include <nw/util/utf8.hpp>
 
@@ -142,12 +142,12 @@ bool build_browser_tile_removals(const server::AreaViewSnapshot& source,
                 && std::ranges::is_sorted(targets) && std::adjacent_find(targets.begin(), targets.end()) == targets.end()
                 && targets.back() < area.tiles.size() && edits.rows.size() <= server::tile_assignment_fields_limit,
             "Invalid destructive tile targets");
-        std::vector<nwn1::AreaDoorPosition> doors;
+        std::vector<nw::AreaDoorPosition> doors;
         for (const auto& row : area.objects) {
             if (row.object.type == ObjectType::door) { doors.push_back({row.object, row.position}); }
         }
-        nwn1::AreaDoorHookSnapshot hooks;
-        require_with_context(nwn1::build_area_door_hooks({area.area, area.width, area.height, area.tiles, &tileset, doors}, hooks, error), error);
+        nw::AreaDoorHookSnapshot hooks;
+        require_with_context(nw::build_area_door_hooks({area.area, area.width, area.height, area.tiles, &tileset, doors}, hooks, error), error);
         std::vector<server::WorkspaceAreaMemberGrant> staged;
         for (size_t i = 0; i < edits.rows.size(); ++i) {
             const auto& row = edits.rows[i];

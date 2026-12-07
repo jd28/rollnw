@@ -3,6 +3,8 @@
 #include "area_map.hpp"
 #include "project_ignore.hpp"
 
+#include <nw/compat/nwn1/gff_propset_component_json.hpp>
+#include <nw/compat/nwn1/propset_gff_policy.hpp>
 #include <nw/formats/Dialog.hpp>
 #include <nw/formats/Faction.hpp>
 #include <nw/formats/Palette.hpp>
@@ -20,8 +22,6 @@
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/gff_propset_component_json.hpp>
-#include <nw/profiles/nwn1/propset_gff_policy.hpp>
 #include <nw/resources/Container.hpp>
 #include <nw/resources/Erf.hpp>
 #include <nw/resources/ResourceManager.hpp>

@@ -21,7 +21,7 @@ TEST_F(ClientObjectWorkbench, EditorWheelObjectCommandsKeepOneUndoAndExistingNum
     ASSERT_TRUE(nw::deserialize(sound, gff.toplevel(), nw::SerializationProfile::blueprint));
     activate(sound->handle());
     command.source = CommandSource::renderer;
-    const auto radius = [&] { return nwn1::sound_toolset_visual_state(sound->handle())->distance_max; };
+    const auto radius = [&] { return nw::read_sound_display(sound->handle())->distance_max; };
     ASSERT_FLOAT_EQ(radius(), 10);
     auto result = apply_area_object_wheel_action({EditorWheelActionKind::sound_radius, 1}, backend, command, sound->handle());
     ASSERT_TRUE(result);

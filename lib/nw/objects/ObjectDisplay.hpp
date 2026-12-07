@@ -2,6 +2,10 @@
 
 #include "ObjectHandle.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -61,5 +65,25 @@ struct ToolsetModelDisplay {
     float scale = 1.0f;
     bool render = true; // False means CPU geometry, not textured rendering.
 };
+
+struct ObjectSoundDisplayBatchStats {
+    size_t input_count = 0;
+    size_t output_count = 0;
+    size_t rejected_count = 0;
+};
+
+// Best-effort per-row projection over the selected profile's marker/sound
+// display hooks. Shape mismatch rejects without mutating marker outputs;
+// individual stale or invalid handles reject only their corresponding row.
+bool read_marker_displays(std::span<const ObjectHandle> markers,
+    std::span<ObjectMarkerDisplay> states);
+
+ObjectSoundDisplayBatchStats read_sound_displays(
+    std::span<const ObjectHandle> sounds,
+    std::span<ObjectSoundDisplay> states,
+    std::span<uint8_t> valid);
+
+[[nodiscard]] std::optional<ObjectSoundDisplay>
+read_sound_display(ObjectHandle sound);
 
 } // namespace nw

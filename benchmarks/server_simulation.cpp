@@ -1,3 +1,4 @@
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/gameplay/actions.hpp>
 #include <nw/kernel/Config.hpp>
 #include <nw/kernel/EventSystem.hpp>
@@ -186,6 +187,7 @@ void boot_kernel(const char* argv0)
         const fs::path fallback_user = fs::path{ROLLNW_TEST_SOURCE_DIR} / "tests/test_data/user/";
         nw::test::configure_dedicated_server(fallback_user.string());
     }
+    nwn1::register_profile_support();
     nw::ConfigOptions config_options;
     config_options.profile = "nwn1";
     nw::kernel::config().initialize(std::move(config_options));

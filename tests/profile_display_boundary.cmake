@@ -3,17 +3,38 @@ cmake_minimum_required(VERSION 3.21)
 # Narrow regression guard for the migrated consumer boundary. Alternate-profile
 # runtime tests establish semantics; this check prevents direct dependencies from
 # quietly returning. The broader core/profile build split remains separate work.
-set(profile_dependency_pattern "profiles/|nwn[0-9]+::|nwn[0-9]+\\.|\"[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)|(^|[ \t\r\n])(import|from)[ \t]+[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)")
+set(profile_dependency_pattern "profiles/|compat/|nwn[0-9]+::|nwn[0-9]+\\.|\"[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)|(^|[ \t\r\n])(import|from)[ \t]+[A-Za-z0-9_.]+\\.propsets([^A-Za-z0-9_]|$)")
 foreach(path IN ITEMS
     lib/nw/kernel/ModelCache.cpp
     lib/nw/kernel/ModelCache.hpp
+    lib/nw/kernel/ProfileNativeSupport.hpp
+    lib/nw/kernel/ProfileNativeSupport.cpp
     lib/nw/kernel/TwoDACache.hpp
     lib/nw/kernel/TwoDACache.cpp
     lib/nw/gameplay/actions.hpp
     lib/nw/gameplay/actions.cpp
+    lib/nw/nav/NavGeometry.cpp
+    lib/nw/objects/Area.cpp
+    lib/nw/objects/Creature.cpp
+    lib/nw/objects/Door.cpp
+    lib/nw/objects/Encounter.cpp
+    lib/nw/objects/Item.cpp
+    lib/nw/objects/Module.cpp
+    lib/nw/objects/Placeable.cpp
+    lib/nw/objects/Player.cpp
+    lib/nw/objects/Sound.cpp
+    lib/nw/objects/Store.cpp
+    lib/nw/objects/Trigger.cpp
+    lib/nw/objects/Waypoint.cpp
+    lib/nw/serialization/component_propset_json.hpp
+    lib/nw/serialization/component_propset_json.cpp
+    lib/nw/server/catalog_blueprints.cpp
+    lib/nw/smalls/runtime.cpp
+    lib/nw/smalls/native/core_creature.cpp
     lib/nw/server/sim_runtime.hpp
     lib/nw/server/sim_runtime.cpp
     lib/nw/server/sim_triggers.cpp
+    lib/nw/server/workspace_authoring.cpp
     lib/nw/server/workspace_views.cpp
     lib/nw/server/world.hpp
     lib/nw/server/world.cpp
@@ -68,6 +89,15 @@ foreach(path IN ITEMS
     lib/nw/server/propset_replica.hpp
     lib/nw/server/propset_replica.cpp
     lib/nw/objects/ObjectDisplay.hpp
+    lib/nw/objects/AreaDoorHooks.hpp
+    lib/nw/objects/AreaDoorHooks.cpp
+    lib/nw/objects/AreaDuplication.hpp
+    lib/nw/objects/AreaDuplication.cpp
+    lib/nw/objects/AreaRegions.hpp
+    lib/nw/objects/AreaRegions.cpp
+    lib/nw/objects/AreaTileValidation.hpp
+    lib/nw/objects/AreaTileValidation.cpp
+    lib/nw/smalls/native/core_terrain.cpp
     lib/nw/objects/ObjectInspection.hpp
     lib/nw/objects/ObjectInspection.cpp
     lib/nw/objects/ObjectText.hpp

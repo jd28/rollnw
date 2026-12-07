@@ -2,10 +2,10 @@
 
 #include "../tools/ui/smalls_creature_feats.hpp"
 
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/feats.hpp>
 #include <nw/smalls/runtime.hpp>
 

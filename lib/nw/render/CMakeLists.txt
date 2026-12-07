@@ -24,7 +24,7 @@ add_library(nw-render STATIC
     render_service.cpp
     texture_decode.cpp)
 target_include_directories(nw-render PUBLIC ${CMAKE_SOURCE_DIR}/lib)
-target_link_libraries(nw-render PUBLIC nw nw-gfx)
+target_link_libraries(nw-render PUBLIC nw-core nw-gfx)
 
 set(ROLLNW_SHADER_COMPILER_RUNTIME_LIBS "" PARENT_SCOPE)
 

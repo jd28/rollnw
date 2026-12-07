@@ -252,11 +252,11 @@ void advance_browser_placement(ClientRenderer& renderer, ClientApplicationState&
                 reject("Door preview lost its received tile grid");
                 return;
             }
-            if (!nwn1::resolve_area_door_hook_types({&source.appearance, 1}, {&placement.door_hook_type, 1}, error)) {
+            if (!nw::resolve_area_door_hook_types({&source.appearance, 1}, {&placement.door_hook_type, 1}, error)) {
                 reject(error);
                 return;
             }
-            std::vector<nwn1::AreaDoorPosition> doors;
+            std::vector<nw::AreaDoorPosition> doors;
             for (const auto& object : state.browser_area.scene_source->source.objects) {
                 if (object.object.type == ObjectType::door) { doors.push_back({object.object, object.position}); }
             }

@@ -2,6 +2,7 @@
 
 #include "test_kernel_restore.hpp"
 
+#include "nwn1_script_test_helpers.hpp"
 #include <nw/gameplay/actions.hpp>
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -14,7 +15,6 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/rules/Dice.hpp>
 #include <nw/rules/combat.hpp>

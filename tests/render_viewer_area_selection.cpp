@@ -8,13 +8,13 @@
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Placeable.hpp>
 #include <nw/objects/Sound.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/objects/Trigger.hpp>
 #include <nw/objects/Waypoint.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/render/model_asset.hpp>
 #include <nw/render/viewer/area_render_scene.hpp>
 #include <nw/render/viewer/preview_scene.hpp>
@@ -1232,7 +1232,7 @@ TEST(RenderViewerAreaSelection, DebugRefreshBatchesPreserveUnrelatedGeometryAndR
     ASSERT_NE(sound, nullptr);
     live.handles.push_back(sound->handle());
     ASSERT_TRUE(components.set_area(sound->handle(), area.id));
-    const auto visual = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto visual = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(visual);
     ASSERT_TRUE(viewer::append_sound_debug_geometry(scene, *sound, &*visual, false));
     const auto original_dots = scene.sound_debug_dot_instances;
@@ -1266,7 +1266,7 @@ TEST(RenderViewerAreaSelection, DebugRefreshBatchesPreserveUnrelatedGeometryAndR
     const std::array added{nw::ObjectSpawnPoint{.position = {4, 4, 0}, .orientation = 1.0f},
         nw::ObjectSpawnPoint{.position = {6, 4, 0}, .orientation = -0.5f}};
     ASSERT_TRUE(components.set_spawn_points(encounters[0], added));
-    ASSERT_TRUE(nwn1::replace_sound_toolset_radius(sound->handle(), visual->distance_max, visual->distance_max + 2));
+    ASSERT_TRUE(nw::kernel::runtime().profile_replace_sound_radius(sound->handle(), visual->distance_max, visual->distance_max + 2));
     const std::array changed{encounters[0], sound->handle()};
     ASSERT_TRUE(viewer::refresh_area_debug_geometry(scene, changed).ok());
     EXPECT_EQ(marker_vertices(encounters[1]), untouched);
@@ -1320,7 +1320,7 @@ TEST(RenderViewerAreaSelection, PositionalSoundUsesConcentricDottedRangeSpheres)
     ASSERT_NE(module, nullptr);
     auto* sound = make_test_sound(true);
     ASSERT_NE(sound, nullptr);
-    const auto visual = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto visual = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(visual);
     ASSERT_TRUE(visual->positional);
     ASSERT_GT(visual->distance_max, visual->distance_min);
@@ -1370,7 +1370,7 @@ TEST(RenderViewerAreaSelection, ZeroMinimumSoundOmitsInnerSurface)
     ASSERT_NE(module, nullptr);
     auto* sound = make_test_sound(true, false, 0.0f, 12.0f);
     ASSERT_NE(sound, nullptr);
-    const auto visual = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto visual = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(visual);
 
     viewer::PreviewScene scene;
@@ -1423,7 +1423,7 @@ TEST(RenderViewerAreaSelection, AreaWideSoundWithMarkerModelAddsNoDebugSphere)
     ASSERT_NE(module, nullptr);
     auto* sound = make_test_sound(false);
     ASSERT_NE(sound, nullptr);
-    const auto visual = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto visual = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(visual);
     ASSERT_FALSE(visual->positional);
 
@@ -1444,7 +1444,7 @@ TEST(RenderViewerAreaSelection, RandomPositionSoundStateSurvivesTypedProjection)
     ASSERT_NE(module, nullptr);
     auto* sound = make_test_sound(true, true);
     ASSERT_NE(sound, nullptr);
-    const auto visual = nwn1::sound_toolset_visual_state(sound->handle());
+    const auto visual = nw::read_sound_display(sound->handle());
     ASSERT_TRUE(visual);
     EXPECT_TRUE(visual->positional);
     EXPECT_TRUE(visual->random_position);

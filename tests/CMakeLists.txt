@@ -758,7 +758,7 @@ if(ROLLNW_BUILD_SERVER)
     add_executable(rollnw_workspace_targets_test main.cpp server_workspace_targets.cpp server_workspace_graphs.cpp server_workspace_identities.cpp server_workspace_operations.cpp server_workspace_checkpoints.cpp server_workspace_views.cpp server_view_subscriptions.cpp server_rule_catalogue_subscriptions.cpp server_catalog_areas.cpp server_catalog_blueprints.cpp server_profile_displays.cpp server_toolset_preview_records.cpp server_propset_replication.cpp server_text_bindings.cpp server_object_assignments.cpp server_object_history.cpp server_workspace_intents.cpp server_workspace_history.cpp server_rule_catalogues.cpp smalls_record_snapshot.cpp server_editable_fields.cpp ${ROLLNW_WORKSPACE_SHARED_TEST_SOURCES})
     add_dependencies(rollnw_workspace_targets_test copy-files2)
     target_compile_definitions(rollnw_workspace_targets_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-    target_link_libraries(rollnw_workspace_targets_test PRIVATE nw-server GTest::gtest)
+    target_link_libraries(rollnw_workspace_targets_test PRIVATE nw-server nw-compat-nwn1 GTest::gtest)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ENABLE_SANITIZER_ADDRESS)
       target_sources(rollnw_workspace_targets_test PRIVATE server_checkpoint_allocations.cpp)
       target_compile_definitions(rollnw_workspace_targets_test PRIVATE ROLLNW_CHECKPOINT_ALLOCATIONS=1)
@@ -775,6 +775,14 @@ if(ROLLNW_BUILD_SERVER)
         COMMAND ${CMAKE_COMMAND} -DROLLNW_SOURCE_DIR=${CMAKE_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/profile_display_boundary.cmake)
     set_tests_properties(server_workspace_targets_contracts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+    # Link-boundary proof: links ONLY core targets (nw-core, nw-nav, nw-gameplay,
+    # nw-server) with zero NWN1 compatibility library linked.
+    add_executable(nw_core_isolation_test core_nwn1_isolation.cpp)
+    target_compile_definitions(nw_core_isolation_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(nw_core_isolation_test PRIVATE nw-core nw-nav nw-gameplay nw-server GTest::gtest_main)
+    set_project_warnings(nw_core_isolation_test OWN_SOURCES)
+    add_test(NAME core_nwn1_isolation_contracts COMMAND nw_core_isolation_test)
 
     add_executable(rollnw_workspace_transport_test main.cpp server_workspace_authoring.cpp server_workspace_transport.cpp server_browser_revision_transport.cpp server_transport.cpp server_view_transport.cpp)
     target_compile_definitions(rollnw_workspace_transport_test PRIVATE

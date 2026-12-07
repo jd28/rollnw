@@ -2,6 +2,7 @@
 
 #include "identity.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Module.hpp>
@@ -370,6 +371,7 @@ int main(int argc, char** argv)
             if (!std::filesystem::is_directory(options.stdlib_path / "core")) {
                 throw std::runtime_error("Smalls packages missing; install bundled stdlib or set --stdlib PATH");
             }
+            nwn1::register_profile_support();
             nw::kernel::config().set_paths(install_path, user_path);
             nw::kernel::config().initialize(std::move(options));
             auto dependency_options = nw::kernel::module_load_options_for_project(

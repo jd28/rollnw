@@ -1,4 +1,4 @@
-#include "area_regions.hpp"
+#include "AreaRegions.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +6,7 @@
 #include <glm/vec2.hpp>
 #include <stdexcept>
 
-namespace nwn1 {
+namespace nw {
 namespace {
 
 constexpr float k_point_epsilon_squared = 1.0e-8f;
@@ -203,4 +203,4 @@ bool build_area_region_geometry(
     return true;
 }
 
-} // namespace nwn1
+} // namespace nw

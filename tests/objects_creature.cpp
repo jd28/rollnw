@@ -2,6 +2,8 @@
 
 #include "nwn1_test_builders.hpp"
 
+#include "nwn1_script_test_helpers.hpp"
+#include <nw/compat/nwn1/creature_ability_loadout.hpp>
 #include <nw/functions.hpp>
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -11,8 +13,6 @@
 #include <nw/objects/Equips.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/creature_ability_loadout.hpp>
-#include <nw/profiles/nwn1/scriptbridge.hpp>
 #include <nw/rules/combat.hpp>
 #include <nw/rules/combat_scheduler.hpp>
 #include <nw/rules/effects.hpp>

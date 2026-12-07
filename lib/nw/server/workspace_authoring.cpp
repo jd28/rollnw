@@ -46,21 +46,16 @@ bool prepare_resource_archives(WorkspaceAuthoring& owner, uint64_t world, uint64
 
 bool can_equip_item_policy(ObjectHandle item, EquipIndex slot)
 {
-    auto& rt = kernel::runtime();
-    if (!rt.get_module("nwn1.item")) { return true; }
-    auto obj = smalls::Value::make_object(item);
-    obj.type_id = rt.object_subtype_for_tag(item.type);
-    Vector<smalls::Value> args;
-    args.push_back(obj);
-    args.push_back(smalls::Value::make_int(static_cast<int32_t>(slot)));
-    const auto result = rt.execute_script("nwn1.item", "can_equip_item_for_authoring", args);
-    return result.ok() && result.value.type_id == rt.bool_type() && result.value.data.bval;
+    const int32_t slot_value = static_cast<int32_t>(slot);
+    uint8_t allowed = 0;
+    return kernel::runtime().profile_can_equip_items_for_authoring(
+               std::span{&item, 1}, std::span{&slot_value, 1}, std::span{&allowed, 1})
+        && allowed != 0;
 }
 
 bool publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect> placements, std::string& error)
 {
     auto& rt = kernel::runtime();
-    if (!rt.get_module("nwn1.item")) { return true; }
     std::vector<ObjectHandle> creatures;
     for (const auto& row : placements) {
         if ((row.expected.equipped() || row.desired.equipped())
@@ -69,11 +64,6 @@ bool publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect>
         }
     }
     if (creatures.empty()) { return true; }
-    const auto type = rt.type_id("core.item.EquipmentChange");
-    if (type == smalls::invalid_type_id) {
-        error = "Equipment policy publication missing core.item.EquipmentChange type";
-        return false;
-    }
     for (const auto creature : creatures) {
         std::array<EquipmentChange, 18> slot_changes{};
         std::array<bool, 18> slot_used{};
@@ -99,31 +89,7 @@ bool publish_equipment_policy_effects(std::span<const PlacementAssignmentEffect>
             }
         }
         if (changes.empty()) { continue; }
-        const auto array_ptr = rt.create_array_typed(type, changes.size());
-        auto* array = rt.get_array_typed(array_ptr);
-        if (!array) {
-            error = "Equipment policy publication failed to allocate EquipmentChange array";
-            return false;
-        }
-        const auto array_val = smalls::Value::make_heap(array_ptr, rt.heap_.get_header(array_ptr)->type_id);
-        smalls::Runtime::ScopedRoots roots{rt, 1};
-        roots.add(array_val);
-        for (const auto& change : changes) {
-            array->append_value(smalls::detail::make_value(&rt, change), rt);
-        }
-        auto actor = smalls::Value::make_object(creature);
-        actor.type_id = rt.object_subtype_for_tag(creature.type);
-        Vector<smalls::Value> args;
-        args.push_back(actor);
-        args.push_back(array_val);
-        args.push_back(smalls::Value::make_bool(true));
-        const auto result = rt.execute_script("nwn1.item", "publish_equipment_changes", args);
-        if (!result.ok()) {
-            error = "Equipment policy publication script failed";
-            if (!result.error_message.empty()) {
-                error += ": ";
-                error += result.error_message;
-            }
+        if (!rt.profile_publish_equipment_changes(creature, changes, false, &error)) {
             return false;
         }
     }

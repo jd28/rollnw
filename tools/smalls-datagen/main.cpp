@@ -1,5 +1,6 @@
 #include "rollnw_tool_version.hpp"
 
+#include <nw/compat/nwn1/profile_support.hpp>
 #include <nw/formats/StaticTwoDA.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
@@ -525,6 +526,7 @@ int main(int argc, char* argv[])
 
     fs::path temporary_output;
 
+    nwn1::register_profile_support();
     nw::kernel::config().set_paths(nwn_path, "");
     nw::ConfigOptions config_options;
     config_options.profile = "nwn1";

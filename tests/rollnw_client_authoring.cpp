@@ -5,7 +5,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <nw/formats/Tileset.hpp>
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
 #include <nw/server/protocol_json.hpp>
 
 #include <bit>
@@ -1894,8 +1894,8 @@ TEST_F(BrowserAuthoringTest, DestructiveTileSelectionUsesReceivedHookOccupantsOn
     source.view.width = 2;
     source.view.height = 1;
     source.view.tiles.resize(2);
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks({area, 2, 1, source.view.tiles, &tileset, {}}, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks({area, 2, 1, source.view.tiles, &tileset, {}}, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 2u);
     source.view.objects = {{.object = first, .position = hooks.hooks[0].position}, {.object = second, .position = hooks.hooks[1].position}};
     const std::array<uint32_t, 1> targets{0};

@@ -1,7 +1,7 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/AreaDoorHooks.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/area_door_hooks.hpp>
 #include <nw/server/catalog_views.hpp>
 #include <nw/server/workspace_checkpoints.hpp>
 #include <nw/server/workspace_duplicates.hpp>
@@ -966,8 +966,8 @@ TEST_F(WorkspaceCheckpoints, ProfileTileRemovalContextExcludesOnlySelectedDoors)
     const auto cleanup = create_scope_exit([&] { area->tileset = nullptr; });
     area->width = area->height = 1;
     area->tiles.resize(1);
-    nwn1::AreaDoorHookSnapshot hooks;
-    ASSERT_TRUE(nwn1::build_area_door_hooks(*area, hooks, error)) << error;
+    nw::AreaDoorHookSnapshot hooks;
+    ASSERT_TRUE(nw::build_area_door_hooks(*area, hooks, error)) << error;
     ASSERT_EQ(hooks.hooks.size(), 1u);
     auto* door = make<Door>("occupied", "42345678-1234-4234-8234-123456789abc");
     ASSERT_NE(door, nullptr);

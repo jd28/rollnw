@@ -2,8 +2,8 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
-#include <nw/profiles/nwn1/toolset_visual.hpp>
 #include <nw/server/catalog_views.hpp>
 #include <nw/server/view_protocol.hpp>
 #include <nw/server/view_subscriptions.hpp>
@@ -128,7 +128,7 @@ TEST_F(WorkspaceViews, CapturesAllPlacedCategoriesWithoutAllocatingNativeObjects
         {smalls::Value::make_object(root->items[0]->handle())});
     ASSERT_TRUE(pose.ok()) << pose.error_message;
     EXPECT_EQ(view.objects[3].ground_rotation, pose.value.data.ival);
-    const auto sound = nwn1::sound_toolset_visual_state(root->sounds[0]->handle());
+    const auto sound = nw::read_sound_display(root->sounds[0]->handle());
     ASSERT_TRUE(sound.has_value());
     EXPECT_EQ(view.toolset.sounds[0].distance_min, sound->distance_min);
     EXPECT_EQ(view.toolset.sounds[0].distance_max, sound->distance_max);
@@ -720,12 +720,12 @@ TEST_F(WorkspaceViews, WaypointFailureKeepsExplicitMarkerFallbackAndBatchChecksH
     auto forged = waypoint->handle();
     forged.type = ObjectType::store;
     const std::array handles{stale, forged};
-    std::array<nwn1::WaypointToolsetVisualState, 2> states;
-    EXPECT_FALSE(nwn1::waypoint_toolset_visual_states(handles, states));
+    std::array<nw::ObjectMarkerDisplay, 2> states;
+    EXPECT_FALSE(nw::read_marker_displays(handles, states));
     EXPECT_FALSE(states[0].valid());
     EXPECT_FALSE(states[1].valid());
     states[0].error = "retained";
-    EXPECT_FALSE(nwn1::waypoint_toolset_visual_states(handles, std::span{states}.first(1)));
+    EXPECT_FALSE(nw::read_marker_displays(handles, std::span{states}.first(1)));
     EXPECT_EQ(states[0].error, "retained");
 }
 
