@@ -1366,7 +1366,8 @@ fn set_conv(c: Creature, dlg: string): bool {
 
     ASSERT_FALSE(rx[0].conversations.empty());
     const auto& start_snap = rx[0].conversations.front();
-    EXPECT_GT(start_snap.conversation_id, 0u);
+    const uint64_t first_conv_id = start_snap.conversation_id;
+    EXPECT_GT(first_conv_id, 0u);
     EXPECT_EQ(start_snap.listener, player);
     EXPECT_EQ(start_snap.speaker, npc->handle());
     EXPECT_EQ(start_snap.status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::active));
@@ -1402,7 +1403,7 @@ fn set_conv(c: Creature, dlg: string): bool {
 
     ASSERT_FALSE(rx[0].conversations.empty());
     const auto& end_snap = rx[0].conversations.back();
-    EXPECT_EQ(end_snap.conversation_id, start_snap.conversation_id);
+    EXPECT_EQ(end_snap.conversation_id, first_conv_id);
     EXPECT_EQ(end_snap.listener, player);
     EXPECT_EQ(end_snap.speaker, npc->handle());
     EXPECT_EQ(end_snap.status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::ended));
