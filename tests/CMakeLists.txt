@@ -201,6 +201,7 @@ add_executable(rollnw_test
     server_world.cpp
     server_simulation.cpp
     server_sim_runtime.cpp
+    gameplay_events_dialog.cpp
     server_sim_milestone3.cpp
     server_navigation.cpp
     server_protocol.cpp

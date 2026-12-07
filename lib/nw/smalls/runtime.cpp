@@ -165,6 +165,7 @@ void Runtime::initialize(nw::kernel::ServiceInitTime time)
         register_core_door(*this);
         register_core_placeable(*this);
         register_core_module(*this);
+        register_core_journal(*this);
         register_core_combat(*this);
         register_core_visual(*this);
         register_core_terrain(*this);
@@ -524,12 +525,7 @@ void Runtime::load_profile_gameplay_hooks()
     profile_door_hook_type_hook_ = nullptr;
     profile_door_hook_type_for_appearance_hook_ = nullptr;
     profile_replace_sound_radius_hook_ = nullptr;
-    profile_creature_heartbeat_propset_type_ = invalid_type_id;
-    profile_creature_heartbeat_offset_ = UINT32_MAX;
-    profile_trigger_scripts_propset_type_ = invalid_type_id;
-    profile_trigger_enter_offset_ = UINT32_MAX;
-    profile_trigger_exit_offset_ = UINT32_MAX;
-    profile_trigger_heartbeat_offset_ = UINT32_MAX;
+    profile_script_slots_.fill(ProfileScriptFieldBinding{});
     profile_door_state_propset_type_ = invalid_type_id;
     profile_door_open_state_offset_ = UINT32_MAX;
 
@@ -666,46 +662,6 @@ void Runtime::load_profile_gameplay_hooks()
         return type_id(schema_name, false);
     };
 
-    if (resref_type != invalid_type_id) {
-        const TypeID hb_type = resolve_descriptor_propset("creature_heartbeat_propset");
-        if (hb_type != invalid_type_id) {
-            if (const auto* def = get_struct_def(hb_type)) {
-                for (uint32_t i = 0; i < def->field_count; ++i) {
-                    const auto& f = def->fields[i];
-                    if (f.name.view() == "on_heartbeat"
-                        && f.type_id == resref_type
-                        && static_cast<size_t>(f.offset) + sizeof(Resref) <= def->size) {
-                        profile_creature_heartbeat_propset_type_ = hb_type;
-                        profile_creature_heartbeat_offset_ = f.offset;
-                        break;
-                    }
-                }
-            }
-        }
-
-        const TypeID trig_type = resolve_descriptor_propset("trigger_scripts_propset");
-        if (trig_type != invalid_type_id) {
-            if (const auto* def = get_struct_def(trig_type)) {
-                profile_trigger_scripts_propset_type_ = trig_type;
-                for (uint32_t i = 0; i < def->field_count; ++i) {
-                    const auto& f = def->fields[i];
-                    if (f.type_id != resref_type
-                        || static_cast<size_t>(f.offset) + sizeof(Resref) > def->size) {
-                        continue;
-                    }
-                    const StringView name = f.name.view();
-                    if (name == "on_enter") {
-                        profile_trigger_enter_offset_ = f.offset;
-                    } else if (name == "on_exit") {
-                        profile_trigger_exit_offset_ = f.offset;
-                    } else if (name == "on_heartbeat") {
-                        profile_trigger_heartbeat_offset_ = f.offset;
-                    }
-                }
-            }
-        }
-    }
-
     const TypeID door_type = resolve_descriptor_propset("door_state_propset");
     if (door_type != invalid_type_id) {
         if (const auto* def = get_struct_def(door_type)) {
@@ -720,6 +676,85 @@ void Runtime::load_profile_gameplay_hooks()
                 }
             }
         }
+    }
+
+    if (resref_type != invalid_type_id) {
+        auto bind_resref_fields = [&](TypeID propset_type,
+                                      std::initializer_list<std::pair<StringView, ObjectScriptSlot>> mapping) {
+            if (propset_type == invalid_type_id) {
+                return;
+            }
+            const auto* def = get_struct_def(propset_type);
+            if (!def) {
+                return;
+            }
+            for (uint32_t i = 0; i < def->field_count; ++i) {
+                const auto& f = def->fields[i];
+                if (f.type_id != resref_type
+                    || static_cast<size_t>(f.offset) + sizeof(Resref) > def->size) {
+                    continue;
+                }
+                const StringView fname = f.name.view();
+                for (const auto& [expected, slot] : mapping) {
+                    if (fname == expected) {
+                        profile_script_slots_[static_cast<size_t>(slot)] = ProfileScriptFieldBinding{
+                            .propset_type = propset_type,
+                            .field_offset = f.offset,
+                        };
+                    }
+                }
+            }
+        };
+
+        TypeID cre_scripts_type = resolve_descriptor_propset("creature_scripts_propset");
+        if (cre_scripts_type == invalid_type_id) {
+            cre_scripts_type = resolve_descriptor_propset("creature_heartbeat_propset");
+        }
+        bind_resref_fields(cre_scripts_type, {
+                                                 {"on_spawn", ObjectScriptSlot::creature_on_spawn},
+                                                 {"on_death", ObjectScriptSlot::creature_on_death},
+                                                 {"on_attacked", ObjectScriptSlot::creature_on_attacked},
+                                                 {"on_damaged", ObjectScriptSlot::creature_on_damaged},
+                                                 {"on_conversation", ObjectScriptSlot::creature_on_conversation},
+                                                 {"on_heartbeat", ObjectScriptSlot::creature_on_heartbeat},
+                                                 {"on_user_defined", ObjectScriptSlot::creature_on_user_defined},
+                                                 {"conversation", ObjectScriptSlot::creature_conversation},
+                                             });
+
+        TypeID door_scripts_type = resolve_descriptor_propset("door_scripts_propset");
+        if (door_scripts_type == invalid_type_id) {
+            door_scripts_type = door_type;
+        }
+        bind_resref_fields(door_scripts_type, {
+                                                  {"on_open", ObjectScriptSlot::door_on_open},
+                                                  {"on_closed", ObjectScriptSlot::door_on_closed},
+                                                  {"on_damaged", ObjectScriptSlot::door_on_damaged},
+                                                  {"on_death", ObjectScriptSlot::door_on_death},
+                                                  {"on_click", ObjectScriptSlot::door_on_click},
+                                                  {"on_heartbeat", ObjectScriptSlot::door_on_heartbeat},
+                                                  {"on_user_defined", ObjectScriptSlot::door_on_user_defined},
+                                                  {"conversation", ObjectScriptSlot::door_conversation},
+                                              });
+
+        const TypeID plc_scripts_type = resolve_descriptor_propset("placeable_scripts_propset");
+        bind_resref_fields(plc_scripts_type, {
+                                                 {"on_used", ObjectScriptSlot::placeable_on_used},
+                                                 {"on_open", ObjectScriptSlot::placeable_on_open},
+                                                 {"on_closed", ObjectScriptSlot::placeable_on_closed},
+                                                 {"on_damaged", ObjectScriptSlot::placeable_on_damaged},
+                                                 {"on_death", ObjectScriptSlot::placeable_on_death},
+                                                 {"on_heartbeat", ObjectScriptSlot::placeable_on_heartbeat},
+                                                 {"on_user_defined", ObjectScriptSlot::placeable_on_user_defined},
+                                                 {"conversation", ObjectScriptSlot::placeable_conversation},
+                                             });
+
+        const TypeID trig_scripts_type = resolve_descriptor_propset("trigger_scripts_propset");
+        bind_resref_fields(trig_scripts_type, {
+                                                  {"on_enter", ObjectScriptSlot::trigger_on_enter},
+                                                  {"on_exit", ObjectScriptSlot::trigger_on_exit},
+                                                  {"on_heartbeat", ObjectScriptSlot::trigger_on_heartbeat},
+                                                  {"on_user_defined", ObjectScriptSlot::trigger_on_user_defined},
+                                              });
     }
 }
 
@@ -1270,19 +1305,21 @@ bool Runtime::profile_complete_ability(ObjectHandle area, ObjectHandle actor,
     return true;
 }
 
-bool Runtime::profile_creature_heartbeats(std::span<const ObjectHandle> actors,
+bool Runtime::profile_object_scripts(ObjectScriptSlot slot,
+    std::span<const ObjectHandle> objects,
     std::span<Resref> out_scripts)
 {
-    if (actors.size() != out_scripts.size()) {
+    if (objects.size() != out_scripts.size()
+        || static_cast<size_t>(slot) >= profile_script_slots_.size()) {
         return false;
     }
     std::fill(out_scripts.begin(), out_scripts.end(), Resref{});
-    if (profile_creature_heartbeat_propset_type_ == invalid_type_id
-        || profile_creature_heartbeat_offset_ == UINT32_MAX) {
+    const auto& binding = profile_script_slots_[static_cast<size_t>(slot)];
+    if (binding.propset_type == invalid_type_id || binding.field_offset == UINT32_MAX) {
         return true;
     }
-    for (size_t i = 0; i < actors.size(); ++i) {
-        const auto ref = find_propset_ref(profile_creature_heartbeat_propset_type_, actors[i]);
+    for (size_t i = 0; i < objects.size(); ++i) {
+        const auto ref = find_propset_ref(binding.propset_type, objects[i]);
         if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr) {
             continue;
         }
@@ -1291,9 +1328,15 @@ bool Runtime::profile_creature_heartbeats(std::span<const ObjectHandle> actors,
             continue;
         }
         const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
-        std::memcpy(&out_scripts[i], base + profile_creature_heartbeat_offset_, sizeof(Resref));
+        std::memcpy(&out_scripts[i], base + binding.field_offset, sizeof(Resref));
     }
     return true;
+}
+
+bool Runtime::profile_creature_heartbeats(std::span<const ObjectHandle> actors,
+    std::span<Resref> out_scripts)
+{
+    return profile_object_scripts(ObjectScriptSlot::creature_on_heartbeat, actors, out_scripts);
 }
 
 bool Runtime::profile_trigger_scripts(std::span<const ObjectHandle> triggers,
@@ -1306,33 +1349,22 @@ bool Runtime::profile_trigger_scripts(std::span<const ObjectHandle> triggers,
         || triggers.size() != out_on_heartbeat.size()) {
         return false;
     }
-    std::fill(out_on_enter.begin(), out_on_enter.end(), Resref{});
-    std::fill(out_on_exit.begin(), out_on_exit.end(), Resref{});
-    std::fill(out_on_heartbeat.begin(), out_on_heartbeat.end(), Resref{});
-    if (profile_trigger_scripts_propset_type_ == invalid_type_id) {
-        return true;
+    return profile_object_scripts(ObjectScriptSlot::trigger_on_enter, triggers, out_on_enter)
+        && profile_object_scripts(ObjectScriptSlot::trigger_on_exit, triggers, out_on_exit)
+        && profile_object_scripts(ObjectScriptSlot::trigger_on_heartbeat, triggers, out_on_heartbeat);
+}
+
+StringView Runtime::get_script_param(StringView key) const noexcept
+{
+    if (key.empty() || active_script_params_.empty()) {
+        return {};
     }
-    for (size_t i = 0; i < triggers.size(); ++i) {
-        const auto ref = find_propset_ref(profile_trigger_scripts_propset_type_, triggers[i]);
-        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr) {
-            continue;
-        }
-        const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
-        if (!hdr->alive()) {
-            continue;
-        }
-        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
-        if (profile_trigger_enter_offset_ != UINT32_MAX) {
-            std::memcpy(&out_on_enter[i], base + profile_trigger_enter_offset_, sizeof(Resref));
-        }
-        if (profile_trigger_exit_offset_ != UINT32_MAX) {
-            std::memcpy(&out_on_exit[i], base + profile_trigger_exit_offset_, sizeof(Resref));
-        }
-        if (profile_trigger_heartbeat_offset_ != UINT32_MAX) {
-            std::memcpy(&out_on_heartbeat[i], base + profile_trigger_heartbeat_offset_, sizeof(Resref));
+    for (const auto& [k, v] : active_script_params_) {
+        if (StringView{k} == key) {
+            return StringView{v};
         }
     }
-    return true;
+    return {};
 }
 
 bool Runtime::profile_door_open_states(std::span<const ObjectHandle> doors,

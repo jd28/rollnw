@@ -1,0 +1,7 @@
+// Journal quest progression queries and updates against the active JournalState.
+// Returns false / 0 cleanly when no journal state is bound or inputs are out of range.
+
+[[native]] fn add_entry(actor: object, quest_tag: string, entry_id: int, allow_override: bool): bool;
+[[native]] fn remove_entry(actor: object, quest_tag: string): bool;
+[[native]] fn get_entry(actor: object, quest_tag: string): int;
+[[native]] fn is_completed(actor: object, quest_tag: string): bool;

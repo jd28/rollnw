@@ -1,5 +1,8 @@
 #pragma once
 
+#include "../gameplay/conversation.hpp"
+#include "../gameplay/events.hpp"
+#include "../gameplay/journal.hpp"
 #include "sim_navigation.hpp"
 #include "sim_protocol.hpp"
 #include "sim_scripts.hpp"
@@ -121,6 +124,9 @@ struct SimRuntime {
     std::vector<std::vector<SimEventRow>> area_events; // Parallel to world.areas; cleared each tick
     std::vector<std::vector<SimEventRow>> peer_events; // Per-session targeted rejections; cleared after drain
     std::vector<SimTriggerCrossing> last_tick_trigger_crossings;
+    gameplay::GameEventQueue game_events;
+    gameplay::JournalState journal;
+    gameplay::ConversationSystem conversations;
     absl::flat_hash_map<uint64_t, SimObjectScripts> script_overrides;
     SimScriptBudget script_budget;
     SimGcHistogram gc_histogram;
@@ -129,6 +135,7 @@ struct SimRuntime {
     float pickup_reach = sim_default_pickup_reach;
     uint32_t pose_publish_stride = sim_pose_replication_stride;
     uint32_t pose_keyframe_slice = sim_default_pose_keyframe_slice;
+    ObjectHandle module_handle{};
     AreaInstanceId entry_area{};
     glm::vec3 entry_position{0.0f};
     float entry_yaw = 0.0f;
@@ -241,5 +248,13 @@ size_t sync_sim_area_triggers(SimRuntime& runtime, std::span<const AreaInstanceI
 bool dispatch_sim_area_transitions(SimRuntime& runtime,
     std::span<const SimAreaTransition> transitions,
     SimScriptTickStats& out_stats);
+
+// Enqueues gameplay lifecycle events into runtime.game_events for deterministic
+// gas-bounded dispatch in the next tick's S6b pass (or explicit flush_sim_events).
+size_t enqueue_sim_events(SimRuntime& runtime, std::span<const gameplay::GameEvent> events);
+
+// Immediately drains and dispatches all queued runtime.game_events under
+// runtime.script_budget without advancing the simulation clock.
+bool flush_sim_events(SimRuntime& runtime, SimScriptTickStats& out_stats);
 
 } // namespace nw::server

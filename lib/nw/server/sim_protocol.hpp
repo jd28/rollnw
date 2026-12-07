@@ -44,6 +44,9 @@ enum class SimCommandKind : uint8_t {
     use_ability = 11,   // param0 = domain, param1 = ability_id, param2 = source_class, point = AoE origin, flags bit 0/1, target = target (range/AoE/cast_ticks resolved strictly server-side)
     interact_door = 12, // param0 = door_index, param1 = target_state (-1 = toggle), param2 = side (0/1)
     interact_placeable = 13,
+    start_conversation = 14,        // target = speaker (creature/door/placeable)
+    select_conversation_reply = 15, // param0 = visible reply index
+    abort_conversation = 16,
 };
 
 struct SimCommand {
@@ -111,6 +114,10 @@ enum class SimEventKind : uint8_t {
     resync_required = 9,
     actor_entered = 10,
     actor_left = 11,
+    conversation_started = 12,  // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
+    conversation_advanced = 13, // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
+    conversation_ended = 14,    // source = listener, target = speaker, value0 = aborted (0/1), value1 = entry_index
+    journal_updated = 15,       // source = actor, value0 = entry_id, value1 = completed (0/1), value2 = xp_awarded
 };
 
 struct SimEventRow {

@@ -12,7 +12,10 @@
 #include "../objects/Module.hpp"
 #include "../objects/ObjectComponentSystem.hpp"
 #include "../objects/ObjectManager.hpp"
+#include "../objects/Placeable.hpp"
+#include "../resources/ResourceManager.hpp"
 #include "../rules/combat_scheduler.hpp"
+#include "../serialization/Gff.hpp"
 #include "../smalls/PropsetPool.hpp"
 #include "../smalls/runtime.hpp"
 
@@ -32,8 +35,7 @@ bool finite_vec3(glm::vec3 v) noexcept
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-void push_peer_rejection(SimRuntime& runtime, uint32_t session_index,
-    const SimCommand& cmd, Status reason)
+void push_peer_event(SimRuntime& runtime, uint32_t session_index, const SimEventRow& row)
 {
     if (session_index >= runtime.peer_events.size()) {
         return;
@@ -44,17 +46,23 @@ void push_peer_rejection(SimRuntime& runtime, uint32_t session_index,
     if (events.size() > sim_peer_reliable_event_queue_limit) {
         return;
     }
-    events.push_back(SimEventRow{
-        .source = cmd.actor,
-        .target = cmd.target,
-        .point = finite_vec3(cmd.point) ? cmd.point : glm::vec3{0.0f},
-        .value0 = static_cast<int32_t>(cmd.kind),
-        .value1 = static_cast<int32_t>(cmd.sequence & 0x7FFFFFFFULL),
-        .value2 = 0,
-        .kind = SimEventKind::command_rejected,
-        .status = static_cast<uint8_t>(reason),
-        .flags = 0,
-    });
+    events.push_back(row);
+}
+
+void push_peer_rejection(SimRuntime& runtime, uint32_t session_index,
+    const SimCommand& cmd, Status reason)
+{
+    push_peer_event(runtime, session_index, SimEventRow{
+                                                .source = cmd.actor,
+                                                .target = cmd.target,
+                                                .point = finite_vec3(cmd.point) ? cmd.point : glm::vec3{0.0f},
+                                                .value0 = static_cast<int32_t>(cmd.kind),
+                                                .value1 = static_cast<int32_t>(cmd.sequence & 0x7FFFFFFFULL),
+                                                .value2 = 0,
+                                                .kind = SimEventKind::command_rejected,
+                                                .status = static_cast<uint8_t>(reason),
+                                                .flags = 0,
+                                            });
 }
 
 void push_area_event(std::vector<SimEventRow>& events, const SimEventRow& row)
@@ -86,11 +94,13 @@ struct OwnedScriptCall {
     ObjectHandle other{};
     AreaInstanceId area{};
     SimScriptKind kind = SimScriptKind::custom;
+    std::vector<std::pair<String, String>> params;
 };
 
 bool append_owned_script_call(std::vector<OwnedScriptCall>& out, StringView spec,
     StringView default_fn, ObjectHandle self, ObjectHandle other,
-    AreaInstanceId area, SimScriptKind kind)
+    AreaInstanceId area, SimScriptKind kind,
+    std::vector<std::pair<String, String>> params = {})
 {
     if (spec.empty()) {
         return false;
@@ -111,8 +121,117 @@ bool append_owned_script_call(std::vector<OwnedScriptCall>& out, StringView spec
         .other = other,
         .area = area,
         .kind = kind,
+        .params = std::move(params),
     });
     return true;
+}
+
+SimScriptKind sim_script_kind_for_game_event(gameplay::GameEventKind kind) noexcept
+{
+    using GK = gameplay::GameEventKind;
+    switch (kind) {
+    case GK::module_load:
+    case GK::module_heartbeat:
+    case GK::module_client_enter:
+    case GK::module_client_leave:
+    case GK::module_player_death:
+    case GK::module_player_equip:
+    case GK::module_player_unequip:
+    case GK::module_item_acquire:
+    case GK::module_item_unacquire:
+    case GK::module_user_defined:
+        return SimScriptKind::module_event;
+    case GK::area_enter:
+        return SimScriptKind::area_enter;
+    case GK::area_exit:
+        return SimScriptKind::area_exit;
+    case GK::area_heartbeat:
+        return SimScriptKind::area_heartbeat;
+    case GK::creature_heartbeat:
+        return SimScriptKind::creature_heartbeat;
+    case GK::creature_spawn:
+    case GK::creature_death:
+    case GK::creature_attacked:
+    case GK::creature_damaged:
+    case GK::creature_conversation:
+    case GK::creature_user_defined:
+        return SimScriptKind::creature_event;
+    case GK::door_open:
+    case GK::door_closed:
+    case GK::door_damaged:
+    case GK::door_death:
+    case GK::door_click:
+    case GK::door_heartbeat:
+    case GK::door_user_defined:
+        return SimScriptKind::door_event;
+    case GK::placeable_used:
+    case GK::placeable_open:
+    case GK::placeable_closed:
+    case GK::placeable_damaged:
+    case GK::placeable_death:
+    case GK::placeable_heartbeat:
+    case GK::placeable_user_defined:
+        return SimScriptKind::placeable_event;
+    case GK::trigger_enter:
+        return SimScriptKind::trigger_enter;
+    case GK::trigger_exit:
+        return SimScriptKind::trigger_exit;
+    case GK::trigger_heartbeat:
+        return SimScriptKind::trigger_heartbeat;
+    default:
+        return SimScriptKind::custom;
+    }
+}
+
+bool is_user_defined_event(gameplay::GameEventKind kind) noexcept
+{
+    using GK = gameplay::GameEventKind;
+    return kind == GK::module_user_defined
+        || kind == GK::area_user_defined
+        || kind == GK::creature_user_defined
+        || kind == GK::door_user_defined
+        || kind == GK::placeable_user_defined
+        || kind == GK::trigger_user_defined;
+}
+
+void append_game_events_to_script_batch(const SimRuntime& runtime, nw::smalls::Runtime& rt,
+    std::span<const gameplay::GameEvent> events, std::vector<OwnedScriptCall>& out)
+{
+    if (events.empty()) {
+        return;
+    }
+    std::vector<Resref> resolved(events.size());
+    gameplay::resolve_game_event_scripts(rt, events, resolved);
+
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto& ev = events[i];
+        StringView spec{};
+        if (const auto ov = runtime.script_overrides.find(ev.target.to_ull());
+            ov != runtime.script_overrides.end()) {
+            using GK = gameplay::GameEventKind;
+            if (ev.kind == GK::area_enter || ev.kind == GK::trigger_enter) {
+                spec = ov->second.on_enter;
+            } else if (ev.kind == GK::area_exit || ev.kind == GK::trigger_exit) {
+                spec = ov->second.on_exit;
+            } else if (ev.kind == GK::area_heartbeat || ev.kind == GK::creature_heartbeat
+                || ev.kind == GK::trigger_heartbeat || ev.kind == GK::module_heartbeat) {
+                spec = ov->second.on_heartbeat;
+            }
+        }
+        if (spec.empty()) {
+            spec = resolved[i].view();
+        }
+        if (spec.empty()) {
+            continue;
+        }
+        std::vector<std::pair<String, String>> params;
+        if (is_user_defined_event(ev.kind)) {
+            params.emplace_back(String{"event_id"}, String{std::to_string(ev.user_defined_id)});
+        }
+        append_owned_script_call(out, spec, runtime.default_script_entrypoint,
+            ev.target, ev.actor, AreaInstanceId{},
+            sim_script_kind_for_game_event(ev.kind), std::move(params));
+    }
 }
 
 constexpr float default_server_melee_attack_range = 2.5f;
@@ -347,6 +466,7 @@ void execute_owned_script_batch(nw::smalls::Runtime& rt, const SimScriptBudget& 
             .other = c.other,
             .area = c.area,
             .kind = c.kind,
+            .params = c.params,
         });
     }
     std::vector<SimScriptStatus> statuses(views.size(), SimScriptStatus::missing);
@@ -440,6 +560,32 @@ bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
     SimModuleBootstrapStats stats{};
     stats.areas_registered = area_ids.size();
 
+    runtime.module_handle = module.handle();
+    if (runtime.module_handle != ObjectHandle{}) {
+        const gameplay::GameEvent load_ev{
+            .target = runtime.module_handle,
+            .actor = ObjectHandle{},
+            .kind = gameplay::GameEventKind::module_load,
+        };
+        gameplay::enqueue_game_events(runtime.game_events, std::span{&load_ev, 1});
+    }
+
+    // Load module.jrl catalog when present in ResourceManager.
+    if (!runtime.journal.has_catalog) {
+        if (auto* resman = nw::kernel::services().get_mut<nw::ResourceManager>()) {
+            auto jrl_data = resman->demand(Resource{Resref{"module"}, ResourceType::jrl});
+            if (jrl_data.bytes.size() >= 8) {
+                Gff gff(std::move(jrl_data));
+                if (gff.valid()) {
+                    nw::Journal parsed(gff.toplevel());
+                    if (parsed.valid()) {
+                        gameplay::set_journal_catalog(runtime.journal, std::move(parsed));
+                    }
+                }
+            }
+        }
+    }
+
     // Resolve authoritative entry area & location from Module metadata.
     AreaInstanceId resolved_entry = area_ids[0];
     if (!module.entry_area.empty()) {
@@ -521,11 +667,21 @@ bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
             }
             std::vector<uint32_t> valid_indices;
             valid_indices.reserve(spawns.size());
+            std::vector<gameplay::GameEvent> spawn_events;
+            spawn_events.reserve(spawns.size());
             for (size_t c = 0; c < spawn_statuses.size(); ++c) {
                 if (spawn_statuses[c] == Status::ok && actor_indices[c] != sim_invalid_slot) {
                     valid_indices.push_back(actor_indices[c]);
+                    spawn_events.push_back(gameplay::GameEvent{
+                        .target = spawns[c].actor,
+                        .actor = ObjectHandle{},
+                        .kind = gameplay::GameEventKind::creature_spawn,
+                    });
                     ++stats.actors_spawned;
                 }
+            }
+            if (!spawn_events.empty()) {
+                gameplay::enqueue_game_events(runtime.game_events, spawn_events);
             }
             if (runtime.area_nav[area_id.slot].initialized && !valid_indices.empty()) {
                 std::vector<nw::nav::NavStatus> nav_results(valid_indices.size());
@@ -673,6 +829,26 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
         nw::reindex_area_spatials(components, std::span{&area_id_raw, 1});
     }
 
+    std::array<gameplay::GameEvent, 2> join_events{};
+    size_t join_event_count = 0;
+    if (runtime.module_handle != ObjectHandle{}) {
+        join_events[join_event_count++] = gameplay::GameEvent{
+            .target = runtime.module_handle,
+            .actor = actor_handle,
+            .kind = gameplay::GameEventKind::module_client_enter,
+        };
+    }
+    if (sim_area->area_handle != ObjectHandle{}) {
+        join_events[join_event_count++] = gameplay::GameEvent{
+            .target = sim_area->area_handle,
+            .actor = actor_handle,
+            .kind = gameplay::GameEventKind::area_enter,
+        };
+    }
+    if (join_event_count > 0) {
+        gameplay::enqueue_game_events(runtime.game_events, std::span{join_events.data(), join_event_count});
+    }
+
     out_actor = actor_handle;
     out_area = runtime.entry_area;
     return true;
@@ -687,6 +863,47 @@ void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_ind
     const SessionControlBinding binding = session_index < runtime.world.session_controls.size()
         ? runtime.world.session_controls[session_index]
         : SessionControlBinding{};
+
+    if (binding.bound()) {
+        // Abort any active conversation and dispatch leave hooks while binding.actor is still live.
+        if (auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>()) {
+            try {
+                SimExecutionScope scope{runtime.world};
+                gameplay::ConversationStatus abort_status = gameplay::ConversationStatus::not_in_conversation;
+                gameplay::abort_conversations(runtime.conversations, *rt, &runtime.journal,
+                    runtime.world.clock.current_tick, std::span{&binding.actor, 1},
+                    std::span{&abort_status, 1});
+
+                std::array<gameplay::GameEvent, 2> leave_events{};
+                size_t leave_count = 0;
+                if (const auto* sim_area = find_sim_area(runtime.world, binding.area);
+                    sim_area && sim_area->area_handle != ObjectHandle{}) {
+                    leave_events[leave_count++] = gameplay::GameEvent{
+                        .target = sim_area->area_handle,
+                        .actor = binding.actor,
+                        .kind = gameplay::GameEventKind::area_exit,
+                    };
+                }
+                if (runtime.module_handle != ObjectHandle{}) {
+                    leave_events[leave_count++] = gameplay::GameEvent{
+                        .target = runtime.module_handle,
+                        .actor = binding.actor,
+                        .kind = gameplay::GameEventKind::module_client_leave,
+                    };
+                }
+                if (leave_count > 0) {
+                    gameplay::ScopedJournalRuntimeBinding journal_scope{*rt, &runtime.journal, runtime.world.clock.current_tick};
+                    std::vector<OwnedScriptCall> leave_calls;
+                    append_game_events_to_script_batch(runtime, *rt,
+                        std::span{leave_events.data(), leave_count}, leave_calls);
+                    SimScriptTickStats leave_stats{};
+                    execute_owned_script_batch(*rt, runtime.script_budget, leave_calls, leave_stats);
+                }
+            } catch (...) {
+                // Disconnect cleanup is noexcept; swallow any unexpected host exception.
+            }
+        }
+    }
 
     if (owns_actor && binding.bound()) {
         if (auto* sim_area = find_sim_area(runtime.world, binding.area)) {
@@ -761,7 +978,7 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
 
         const uint8_t raw_kind = static_cast<uint8_t>(cmd.kind);
         if (raw_kind < static_cast<uint8_t>(SimCommandKind::move_axis)
-            || raw_kind > static_cast<uint8_t>(SimCommandKind::interact_placeable)
+            || raw_kind > static_cast<uint8_t>(SimCommandKind::abort_conversation)
             || !finite_vec3(cmd.point)) {
             results[i] = Status::invalid_input;
             if (out_stats) { ++out_stats->rejected_invalid; }
@@ -849,6 +1066,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     SimExecutionScope scope{runtime.world};
 
     const uint64_t tick = runtime.world.clock.current_tick;
+    auto& rt = nw::kernel::runtime();
+    gameplay::ScopedJournalRuntimeBinding journal_scope{rt, &runtime.journal, tick};
     out_stats.tick = tick;
     const float dt = 1.0f / static_cast<float>(runtime.world.clock.ticks_per_second);
 
@@ -1063,7 +1282,166 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 });
                 break;
             }
-            case SimCommandKind::interact_placeable:
+            case SimCommandKind::interact_placeable: {
+                auto& objects = nw::kernel::objects();
+                const auto* plc = objects.get<nw::Placeable>(cmd.target);
+                const auto* plc_sp = plc ? objects.components().find_spatial(cmd.target) : nullptr;
+                if (!plc || !plc_sp || plc_sp->area != area->area_handle.id) {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                    continue;
+                }
+                const gameplay::GameEvent used_ev{
+                    .target = cmd.target,
+                    .actor = cmd.actor,
+                    .kind = gameplay::GameEventKind::placeable_used,
+                };
+                gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                break;
+            }
+            case SimCommandKind::start_conversation: {
+                if (cmd.target == ObjectHandle{} || !nw::kernel::objects().valid(cmd.target)) {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                    continue;
+                }
+                bool has_conv_script = false;
+                if (cmd.target.type == ObjectType::creature) {
+                    Resref on_conv{};
+                    rt.profile_object_scripts(nw::smalls::ObjectScriptSlot::creature_on_conversation,
+                        std::span{&cmd.target, 1}, std::span{&on_conv, 1});
+                    if (!on_conv.empty()) {
+                        has_conv_script = true;
+                        const gameplay::GameEvent conv_ev{
+                            .target = cmd.target,
+                            .actor = cmd.actor,
+                            .kind = gameplay::GameEventKind::creature_conversation,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&conv_ev, 1});
+                    }
+                }
+                const gameplay::ConversationStartRequest req{
+                    .listener = cmd.actor,
+                    .speaker = cmd.target,
+                };
+                gameplay::ConversationView view{};
+                std::vector<gameplay::ConversationJournalEvent> journal_evs;
+                gameplay::start_conversations(runtime.conversations, rt, &runtime.journal, tick,
+                    std::span{&req, 1}, std::span{&view, 1}, &journal_evs);
+
+                if (view.status == gameplay::ConversationStatus::active) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = cmd.actor,
+                                                    .target = cmd.target,
+                                                    .value0 = static_cast<int32_t>(view.entry_node_index),
+                                                    .value1 = static_cast<int32_t>(view.replies.size()),
+                                                    .value2 = 0,
+                                                    .kind = SimEventKind::conversation_started,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                } else if (view.status == gameplay::ConversationStatus::ended) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = cmd.actor,
+                                                    .target = cmd.target,
+                                                    .value0 = 0,
+                                                    .value1 = static_cast<int32_t>(view.entry_node_index),
+                                                    .value2 = 0,
+                                                    .kind = SimEventKind::conversation_ended,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                } else if (!(view.status == gameplay::ConversationStatus::missing_dialog && has_conv_script)) {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::rejected);
+                    continue;
+                }
+                for (const auto& je : journal_evs) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = je.actor,
+                                                    .target = cmd.target,
+                                                    .value0 = static_cast<int32_t>(je.entry_id),
+                                                    .value1 = je.completed ? 1 : 0,
+                                                    .value2 = static_cast<int32_t>(je.xp_awarded),
+                                                    .kind = SimEventKind::journal_updated,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                }
+                break;
+            }
+            case SimCommandKind::select_conversation_reply: {
+                if (cmd.param0 < 0) {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::invalid_input);
+                    continue;
+                }
+                const gameplay::ConversationReplyRequest req{
+                    .listener = cmd.actor,
+                    .reply_index = static_cast<uint32_t>(cmd.param0),
+                };
+                gameplay::ConversationView view{};
+                std::vector<gameplay::ConversationJournalEvent> journal_evs;
+                gameplay::select_conversation_replies(runtime.conversations, rt, &runtime.journal, tick,
+                    std::span{&req, 1}, std::span{&view, 1}, &journal_evs);
+
+                if (view.status == gameplay::ConversationStatus::active) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = cmd.actor,
+                                                    .target = view.speaker,
+                                                    .value0 = static_cast<int32_t>(view.entry_node_index),
+                                                    .value1 = static_cast<int32_t>(view.replies.size()),
+                                                    .value2 = 0,
+                                                    .kind = SimEventKind::conversation_advanced,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                } else if (view.status == gameplay::ConversationStatus::ended
+                    || view.status == gameplay::ConversationStatus::aborted) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = cmd.actor,
+                                                    .target = view.speaker,
+                                                    .value0 = (view.status == gameplay::ConversationStatus::aborted) ? 1 : 0,
+                                                    .value1 = static_cast<int32_t>(view.entry_node_index),
+                                                    .value2 = 0,
+                                                    .kind = SimEventKind::conversation_ended,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                } else {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::rejected);
+                    continue;
+                }
+                for (const auto& je : journal_evs) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = je.actor,
+                                                    .target = view.speaker,
+                                                    .value0 = static_cast<int32_t>(je.entry_id),
+                                                    .value1 = je.completed ? 1 : 0,
+                                                    .value2 = static_cast<int32_t>(je.xp_awarded),
+                                                    .kind = SimEventKind::journal_updated,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                }
+                break;
+            }
+            case SimCommandKind::abort_conversation: {
+                gameplay::ConversationStatus abort_status = gameplay::ConversationStatus::not_in_conversation;
+                gameplay::abort_conversations(runtime.conversations, rt, &runtime.journal, tick,
+                    std::span{&cmd.actor, 1}, std::span{&abort_status, 1});
+                if (abort_status == gameplay::ConversationStatus::aborted) {
+                    push_peer_event(runtime, s, SimEventRow{
+                                                    .source = cmd.actor,
+                                                    .target = cmd.target,
+                                                    .value0 = 1,
+                                                    .value1 = -1,
+                                                    .value2 = 0,
+                                                    .kind = SimEventKind::conversation_ended,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                } else {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::rejected);
+                    continue;
+                }
+                break;
+            }
             case SimCommandKind::move_axis:
             case SimCommandKind::none:
                 break;
@@ -1170,6 +1548,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                 .status = static_cast<uint8_t>(Status::ok),
                                                 .flags = 0,
                                             });
+                    if (nav.doors[d].door != ObjectHandle{}) {
+                        const gameplay::GameEvent door_ev{
+                            .target = nav.doors[d].door,
+                            .actor = ObjectHandle{},
+                            .kind = (nav.doors[d].state == nav::NavDoorState::closed)
+                                ? gameplay::GameEventKind::door_closed
+                                : gameplay::GameEventKind::door_open,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&door_ev, 1});
+                    }
                 }
             }
         }
@@ -1299,6 +1687,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                 .status = static_cast<uint8_t>(res.status),
                                                 .flags = 0,
                                             });
+                    if (runtime.module_handle != ObjectHandle{}) {
+                        const gameplay::GameEvent item_ev{
+                            .target = runtime.module_handle,
+                            .actor = res.item,
+                            .kind = (act.kind == gameplay::ActionKind::pickup)
+                                ? gameplay::GameEventKind::module_item_acquire
+                                : gameplay::GameEventKind::module_item_unacquire,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&item_ev, 1});
+                    }
                 }
             } else if (act.kind == gameplay::ActionKind::equip
                 || act.kind == gameplay::ActionKind::unequip
@@ -1315,6 +1713,17 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                 .status = static_cast<uint8_t>(res.status),
                                                 .flags = 0,
                                             });
+                    if (runtime.module_handle != ObjectHandle{}
+                        && (act.kind == gameplay::ActionKind::equip || act.kind == gameplay::ActionKind::unequip)) {
+                        const gameplay::GameEvent eq_ev{
+                            .target = runtime.module_handle,
+                            .actor = res.item,
+                            .kind = (act.kind == gameplay::ActionKind::equip)
+                                ? gameplay::GameEventKind::module_player_equip
+                                : gameplay::GameEventKind::module_player_unequip,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&eq_ev, 1});
+                    }
                 }
             } else if (act.kind == gameplay::ActionKind::use_ability
                 && res.status != gameplay::ActionStatus::accepted) {
@@ -1341,17 +1750,171 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     const auto s6_start = now_if();
     nw::kernel::events().advance(1);
     nw::kernel::events().process();
+
+    // Publish combat attack events and queue attack/damage lifecycle hooks.
+    for (const auto& atk : runtime.world.combat_scheduler.recent_attacks) {
+        ++out_stats.attacks_resolved;
+        if (atk.target.type == ObjectType::creature) {
+            const gameplay::GameEvent attacked_ev{
+                .target = atk.target,
+                .actor = atk.attacker,
+                .kind = gameplay::GameEventKind::creature_attacked,
+            };
+            gameplay::enqueue_game_events(runtime.game_events, std::span{&attacked_ev, 1});
+            if (atk.damage_applied > 0) {
+                const gameplay::GameEvent damaged_ev{
+                    .target = atk.target,
+                    .actor = atk.attacker,
+                    .kind = gameplay::GameEventKind::creature_damaged,
+                };
+                gameplay::enqueue_game_events(runtime.game_events, std::span{&damaged_ev, 1});
+            }
+        } else if (atk.damage_applied > 0 && atk.target.type == ObjectType::door) {
+            const gameplay::GameEvent damaged_ev{
+                .target = atk.target,
+                .actor = atk.attacker,
+                .kind = gameplay::GameEventKind::door_damaged,
+            };
+            gameplay::enqueue_game_events(runtime.game_events, std::span{&damaged_ev, 1});
+        } else if (atk.damage_applied > 0 && atk.target.type == ObjectType::placeable) {
+            const gameplay::GameEvent damaged_ev{
+                .target = atk.target,
+                .actor = atk.attacker,
+                .kind = gameplay::GameEventKind::placeable_damaged,
+            };
+            gameplay::enqueue_game_events(runtime.game_events, std::span{&damaged_ev, 1});
+        }
+
+        const auto* sp = components.find_spatial(atk.attacker);
+        if (!sp || sp->area == object_invalid) {
+            continue;
+        }
+        // Locate area slot owning sp->area.
+        for (size_t slot = 0; slot < area_slots; ++slot) {
+            auto& area = runtime.world.areas[slot];
+            if (!area.occupied || area.area_handle.id != sp->area) {
+                continue;
+            }
+            push_area_event(runtime.area_events[slot], SimEventRow{
+                                                           .source = atk.attacker,
+                                                           .target = atk.target,
+                                                           .point = sp->position,
+                                                           .value0 = atk.damage_applied,
+                                                           .value1 = atk.attack_result,
+                                                           .value2 = atk.killing_blow ? 1 : 0,
+                                                           .kind = SimEventKind::attack_resolved,
+                                                           .status = static_cast<uint8_t>(Status::ok),
+                                                           .flags = atk.killing_blow ? uint16_t{1} : uint16_t{0},
+                                                       });
+            // Mark target pose dirty so next 20 Hz Lane A frame carries updated HP/dead flag.
+            const auto it = area.actor_index_by_handle.find(atk.target.to_ull());
+            if (it != area.actor_index_by_handle.end() && it->second < area.poses.size()) {
+                mark_sim_actor_pose_dirty(area, it->second);
+            }
+            break;
+        }
+    }
+
+    // Sync dead flags from ObjectVitalsState and queue death lifecycle hooks before S6b.
+    auto is_player_controlled_actor = [&](ObjectHandle h) noexcept -> bool {
+        for (const auto& binding : runtime.world.session_controls) {
+            if (binding.bound() && binding.actor == h) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (size_t slot = 0; slot < area_slots; ++slot) {
+        auto& area = runtime.world.areas[slot];
+        if (!area.occupied) {
+            continue;
+        }
+        for (uint32_t i = 0; i < area.actor_handles.size(); ++i) {
+            const ObjectHandle actor_h = area.actor_handles[i];
+            const auto* vitals = components.find_vitals(actor_h);
+            if (!vitals) {
+                continue;
+            }
+            const bool dead = vitals->hp_current <= 0;
+            const bool was_dead = (area.poses[i].flags & pose_flag_dead) != 0;
+            if (dead != was_dead) {
+                if (dead) {
+                    area.poses[i].flags |= pose_flag_dead;
+                    if (actor_h.type == ObjectType::creature) {
+                        const gameplay::GameEvent death_ev{
+                            .target = actor_h,
+                            .actor = ObjectHandle{},
+                            .kind = gameplay::GameEventKind::creature_death,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&death_ev, 1});
+                    }
+                    if (runtime.module_handle != ObjectHandle{} && is_player_controlled_actor(actor_h)) {
+                        const gameplay::GameEvent pdeath_ev{
+                            .target = runtime.module_handle,
+                            .actor = actor_h,
+                            .kind = gameplay::GameEventKind::module_player_death,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&pdeath_ev, 1});
+                    }
+                } else {
+                    area.poses[i].flags = static_cast<uint16_t>(area.poses[i].flags & ~pose_flag_dead);
+                }
+                mark_sim_actor_pose_dirty(area, i);
+            }
+        }
+    }
+
+    // Prune active conversations if a participant died, disappeared, or left the area.
+    if (!runtime.conversations.active.empty()) {
+        std::vector<std::pair<ObjectHandle, ObjectHandle>> pruned;
+        if (gameplay::prune_conversations(runtime.conversations, rt, &runtime.journal, tick, &pruned) > 0) {
+            for (const auto& [listener, speaker] : pruned) {
+                for (uint32_t s = 0; s < runtime.world.session_controls.size(); ++s) {
+                    if (runtime.world.session_controls[s].bound()
+                        && runtime.world.session_controls[s].actor == listener) {
+                        push_peer_event(runtime, s, SimEventRow{
+                                                        .source = listener,
+                                                        .target = speaker,
+                                                        .value0 = 1,
+                                                        .value1 = -1,
+                                                        .value2 = 0,
+                                                        .kind = SimEventKind::conversation_ended,
+                                                        .status = static_cast<uint8_t>(Status::ok),
+                                                    });
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if (out_timings) {
         out_timings->s6_events_combat_ns = elapsed_ns(s6_start, SteadyClock::now());
     }
 
-    // S6b: Staggered area, creature, and trigger heartbeats + bounded tick script dispatch.
+    // S6b: Staggered module/area/creature/trigger heartbeats + queued lifecycle events.
     const auto s6b_start = now_if();
-    auto& rt = nw::kernel::runtime();
     const uint32_t hb_interval = runtime.script_budget.heartbeat_interval_ticks > 0
         ? runtime.script_budget.heartbeat_interval_ticks
         : sim_default_heartbeat_interval_ticks;
     const uint32_t hb_phase = static_cast<uint32_t>((hb_interval - (tick % hb_interval)) % hb_interval);
+
+    if (runtime.module_handle != ObjectHandle{} && (tick % hb_interval) == 0) {
+        StringView mod_hb{};
+        if (const auto ov = runtime.script_overrides.find(runtime.module_handle.to_ull());
+            ov != runtime.script_overrides.end()) {
+            mod_hb = ov->second.on_heartbeat;
+        }
+        if (mod_hb.empty()) {
+            if (const auto* mod_obj = objects.get<nw::Module>(runtime.module_handle)) {
+                mod_hb = mod_obj->scripts.on_heartbeat.view();
+            }
+        }
+        if (append_owned_script_call(pending_scripts, mod_hb, runtime.default_script_entrypoint,
+                runtime.module_handle, ObjectHandle{}, AreaInstanceId{}, SimScriptKind::module_event)) {
+            ++out_stats.heartbeats_scheduled;
+        }
+    }
+
     std::vector<ObjectHandle> propset_hb_actors;
     std::vector<AreaInstanceId> propset_hb_areas;
     std::vector<Resref> propset_hb_scripts;
@@ -1431,6 +1994,11 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         }
     }
 
+    std::vector<gameplay::GameEvent> drained_events;
+    if (gameplay::drain_game_events(runtime.game_events, drained_events) > 0) {
+        append_game_events_to_script_batch(runtime, rt, drained_events, pending_scripts);
+    }
+
     if (!pending_scripts.empty()) {
         execute_owned_script_batch(rt, runtime.script_budget, pending_scripts, out_stats.scripts);
     }
@@ -1438,63 +2006,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         out_timings->s6b_scripts_heartbeats_ns = elapsed_ns(s6b_start, SteadyClock::now());
     }
 
-    // Publish combat attack events into the attacker's area event queue.
+    // S7: Drain dirty propsets into Lane B events.
     const auto s7_start = now_if();
-    for (const auto& atk : runtime.world.combat_scheduler.recent_attacks) {
-        ++out_stats.attacks_resolved;
-        const auto* sp = components.find_spatial(atk.attacker);
-        if (!sp || sp->area == object_invalid) {
-            continue;
-        }
-        // Locate area slot owning sp->area.
-        for (size_t slot = 0; slot < area_slots; ++slot) {
-            auto& area = runtime.world.areas[slot];
-            if (!area.occupied || area.area_handle.id != sp->area) {
-                continue;
-            }
-            push_area_event(runtime.area_events[slot], SimEventRow{
-                                                           .source = atk.attacker,
-                                                           .target = atk.target,
-                                                           .point = sp->position,
-                                                           .value0 = atk.damage_applied,
-                                                           .value1 = atk.attack_result,
-                                                           .value2 = atk.killing_blow ? 1 : 0,
-                                                           .kind = SimEventKind::attack_resolved,
-                                                           .status = static_cast<uint8_t>(Status::ok),
-                                                           .flags = atk.killing_blow ? uint16_t{1} : uint16_t{0},
-                                                       });
-            // Mark target pose dirty so next 20 Hz Lane A frame carries updated HP/dead flag.
-            const auto it = area.actor_index_by_handle.find(atk.target.to_ull());
-            if (it != area.actor_index_by_handle.end() && it->second < area.poses.size()) {
-                mark_sim_actor_pose_dirty(area, it->second);
-            }
-            break;
-        }
-    }
-
-    // S7: Sync dead flags from ObjectVitalsState and drain dirty propsets into Lane B events.
-    for (size_t slot = 0; slot < area_slots; ++slot) {
-        auto& area = runtime.world.areas[slot];
-        if (!area.occupied) {
-            continue;
-        }
-        for (uint32_t i = 0; i < area.actor_handles.size(); ++i) {
-            const auto* vitals = components.find_vitals(area.actor_handles[i]);
-            if (!vitals) {
-                continue;
-            }
-            const bool dead = vitals->hp_current <= 0;
-            const bool was_dead = (area.poses[i].flags & pose_flag_dead) != 0;
-            if (dead != was_dead) {
-                if (dead) {
-                    area.poses[i].flags |= pose_flag_dead;
-                } else {
-                    area.poses[i].flags = static_cast<uint16_t>(area.poses[i].flags & ~pose_flag_dead);
-                }
-                mark_sim_actor_pose_dirty(area, i);
-            }
-        }
-    }
 
     if (auto* propsets = rt.propsets_.get()) {
         std::vector<smalls::PropsetDirtyEntry> dirty_propsets;
@@ -2176,6 +2689,34 @@ bool dispatch_sim_area_transitions(SimRuntime& runtime,
     }
 
     execute_owned_script_batch(nw::kernel::runtime(), runtime.script_budget, pending, out_stats);
+    return true;
+}
+
+size_t enqueue_sim_events(SimRuntime& runtime, std::span<const gameplay::GameEvent> events)
+{
+    if (!runtime.initialized) {
+        return 0;
+    }
+    return gameplay::enqueue_game_events(runtime.game_events, events);
+}
+
+bool flush_sim_events(SimRuntime& runtime, SimScriptTickStats& out_stats)
+{
+    out_stats = {};
+    if (!runtime.initialized) {
+        return false;
+    }
+    std::vector<gameplay::GameEvent> drained;
+    if (gameplay::drain_game_events(runtime.game_events, drained) == 0) {
+        return true;
+    }
+    SimExecutionScope scope{runtime.world};
+    auto& rt = nw::kernel::runtime();
+    gameplay::ScopedJournalRuntimeBinding journal_scope{rt, &runtime.journal, runtime.world.clock.current_tick};
+    std::vector<OwnedScriptCall> calls;
+    calls.reserve(drained.size());
+    append_game_events_to_script_batch(runtime, rt, drained, calls);
+    execute_owned_script_batch(rt, runtime.script_budget, calls, out_stats);
     return true;
 }
 

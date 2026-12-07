@@ -597,6 +597,10 @@ fn door_state_propset(): string {
     return "nwn1.propsets.DoorState";
 }
 
+fn placeable_scripts_propset(): string {
+    return "nwn1.propsets.PlaceableState";
+}
+
 fn door_hook_type(door: Door): int {
     return Doors.toolset_hook_type(door);
 }

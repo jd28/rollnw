@@ -275,6 +275,10 @@ void register_core_object(Runtime& rt)
             const auto* row = nw::kernel::objects().components().find_spatial(obj);
             return row ? row->angular_velocity : glm::vec3{0.0f}; })
         .function("set_angular_velocity", +[](nw::ObjectHandle obj, glm::vec3 velocity) -> bool { return nw::kernel::objects().components().set_angular_velocity(obj, velocity); })
+        .function("get_script_param", +[](ScriptString key) -> ScriptString {
+            auto& runtime = nw::kernel::runtime();
+            const StringView val = runtime.get_script_param(runtime.get_string_view(key.ptr));
+            return ScriptString{runtime.alloc_string(val)}; })
         .finalize();
 }
 

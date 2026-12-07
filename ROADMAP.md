@@ -5,9 +5,10 @@ server-first, multi-genre RPG engine. This is a dependency order, not a
 schedule. Detailed designs, contracts, and test evidence stay in
 [issues/](issues/README.md).
 
-**Current focus:** **Phase 2 complete** (`nw-core` vs `nw-compat-nwn1`, legacy
-shims deleted, `lib/nw/profiles/` removed); next choice is **Phase 3** (event
-loop & conversation engine) or **Phase 4** client live-play integration.
+**Current focus:** **Phase 3 baseline complete** (lifecycle event dispatcher +
+gameplay journal & conversation engine in `nw-gameplay`); next choice is
+extending native plot/narrative authoring (Phase 3 follow-up) or starting
+**Phase 4** client live-play integration.
 
 ```text
 [DONE]    0. Variable Authoring
@@ -16,7 +17,7 @@ loop & conversation engine) or **Phase 4** client live-play integration.
    ↓
 [DONE]    2. Isolate Core from NWN Profile
    ↓
-[PARTIAL] 3. Event Loop & Conversation Engine
+[DONE*]   3. Event Loop & Conversation Engine  (*modern plot/check/DSL authoring deferred)
    ↓
 [PARTIAL] 4. Shared Live Replication (Server + Client)
    ↓
@@ -63,15 +64,27 @@ loop & conversation engine) or **Phase 4** client live-play integration.
   blueprint forms.
 - *Ref:* [nwn-profile-core-isolation.md](issues/nwn-profile-core-isolation.md)
 
-### Phase 3 — Event Loop & Conversation Engine · `Partial`
-- **Done:** 60 Hz `SimClock`, gas-bounded Smalls script execution, creature
-  heartbeats, trigger enter/exit/heartbeat, and repeating tick effects.
-- **Remaining:**
-  - Full lifecycle event dispatch across module, area, creature, door, and
-    placeable hooks (`on_load`, `on_client_enter`/`leave`, `on_spawn`,
-    `on_death`, `on_used`, etc.).
-  - Runtime conversation/dialogue and journal engine (`Dialog` and `Journal`
-    currently parse/serialize only).
+### Phase 3 — Event Loop & Conversation Engine · `Done (Baseline)`
+- **Done:**
+  - 60 Hz `SimClock`, gas-bounded Smalls script execution, startup-cached
+    profile script-slot resolution (`Runtime::profile_object_scripts`), and
+    scoped script parameters (`core.object.get_script_param`).
+  - Profile-isolated lifecycle event dispatcher (`nw::gameplay::events` +
+    `SimRuntime` wiring) covering module (`on_load`, `on_heartbeat`,
+    `on_client_enter`/`leave`, `on_player_death`, `on_player_equip`/`unequip`,
+    `on_item_acquire`/`unacquire`, `on_user_defined`), area (`on_enter`/`exit`,
+    `on_heartbeat`), creature (`on_spawn`, `on_attacked`, `on_damaged`,
+    `on_death`, `on_conversation`, `on_heartbeat`), door (`on_open`/`closed`,
+    `on_damaged`), placeable (`on_used`, `on_damaged`), and triggers.
+  - Fixed `nw::Journal` GFF multi-entry parsing + added JSON round-trip; built
+    `nw::gameplay::JournalState` + `core.journal` Smalls bindings and
+    `nw::gameplay::ConversationSystem` (branching conditions, params, actions,
+    automatic quest updates, end/abort, death/disconnect pruning) wired into
+    `sim_protocol` (`RNSC`/`RNSE`) and `SimRuntime`.
+- **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
+  check-annotated reply metadata, multi-objective journals, co-op observers,
+  and native text DSL / bark matcher.
+- *Ref:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md)
 
 ### Phase 4 — Shared Live Replication · `Partial`
 - **Done (server):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,

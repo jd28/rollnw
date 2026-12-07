@@ -31,6 +31,10 @@ enum class SimScriptKind : uint8_t {
     trigger_exit = 6,
     trigger_heartbeat = 7,
     custom = 8,
+    module_event = 9,
+    creature_event = 10,
+    door_event = 11,
+    placeable_event = 12,
 };
 
 enum class SimScriptStatus : uint8_t {
@@ -53,7 +57,7 @@ struct SimScriptBudget {
 };
 
 // Flat descriptor for one bounded Smalls script invocation inside a tick batch.
-// Module/function views must remain valid for the duration of dispatch_sim_scripts.
+// Module/function/params views must remain valid for the duration of dispatch_sim_scripts.
 struct SimScriptCall {
     StringView module;
     StringView function;
@@ -61,6 +65,7 @@ struct SimScriptCall {
     ObjectHandle other{};
     AreaInstanceId area{};
     SimScriptKind kind = SimScriptKind::custom;
+    std::span<const std::pair<String, String>> params{};
 };
 
 struct SimScriptTickStats {

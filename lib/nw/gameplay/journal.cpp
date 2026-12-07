@@ -1,0 +1,296 @@
+#include "journal.hpp"
+
+#include "../smalls/runtime.hpp"
+
+#include <algorithm>
+
+namespace nw::gameplay {
+
+namespace {
+
+const nw::JournalEntry* find_catalog_entry(const nw::JournalCategory& cat, uint32_t entry_id) noexcept
+{
+    for (const auto& entry : cat.entries) {
+        if (entry.id == entry_id) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+size_t find_row_index(const JournalState& state, ObjectHandle actor, std::string_view quest_tag) noexcept
+{
+    for (size_t i = 0; i < state.rows.size(); ++i) {
+        if (state.rows[i].actor == actor && state.rows[i].quest_tag == quest_tag) {
+            return i;
+        }
+    }
+    return state.rows.size();
+}
+
+} // namespace
+
+void set_journal_catalog(JournalState& state, nw::Journal catalog)
+{
+    state.catalog = std::move(catalog);
+    state.has_catalog = true;
+    state.category_by_tag.clear();
+    state.category_by_tag.reserve(state.catalog.categories.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(state.catalog.categories.size()); ++i) {
+        const auto& tag = state.catalog.categories[i].tag;
+        if (!tag.empty()) {
+            state.category_by_tag.emplace(std::string(tag), i);
+        }
+    }
+}
+
+bool update_journal_entries(JournalState& state,
+    std::span<const JournalUpdateRequest> requests,
+    uint64_t current_tick,
+    std::span<JournalUpdateResult> out_results)
+{
+    if (requests.size() != out_results.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const auto& req = requests[i];
+        auto& res = out_results[i];
+        res = JournalUpdateResult{};
+
+        if (req.actor == ObjectHandle{} || req.quest_tag.empty()) {
+            res.status = JournalStatus::invalid_input;
+            continue;
+        }
+
+        uint32_t cat_idx = UINT32_MAX;
+        bool entry_ends_quest = false;
+        uint32_t category_xp = 0;
+
+        if (state.has_catalog) {
+            const auto it = state.category_by_tag.find(req.quest_tag);
+            if (it == state.category_by_tag.end()) {
+                if (!req.allow_uncataloged) {
+                    res.status = JournalStatus::unknown_quest;
+                    continue;
+                }
+            } else {
+                cat_idx = it->second;
+                const auto& cat = state.catalog.categories[cat_idx];
+                const auto* entry = find_catalog_entry(cat, req.entry_id);
+                if (!entry) {
+                    if (!req.allow_uncataloged) {
+                        res.status = JournalStatus::unknown_entry;
+                        continue;
+                    }
+                } else {
+                    entry_ends_quest = entry->end != 0;
+                    category_xp = cat.xp;
+                }
+            }
+        }
+
+        const size_t existing_idx = find_row_index(state, req.actor, req.quest_tag);
+        if (existing_idx < state.rows.size()) {
+            auto& row = state.rows[existing_idx];
+            res.previous_entry_id = row.entry_id;
+            if (!req.allow_override_higher && req.entry_id <= row.entry_id) {
+                res.status = JournalStatus::unchanged;
+                res.current_entry_id = row.entry_id;
+                res.completed = row.completed;
+                continue;
+            }
+            const bool was_completed = row.completed;
+            row.entry_id = req.entry_id;
+            row.category_index = cat_idx;
+            row.updated_tick = current_tick;
+            if (entry_ends_quest) {
+                row.completed = true;
+            }
+            res.status = JournalStatus::ok;
+            res.current_entry_id = row.entry_id;
+            res.completed = row.completed;
+            res.newly_completed = !was_completed && row.completed;
+            res.xp_awarded = res.newly_completed ? category_xp : 0;
+        } else {
+            state.rows.push_back(ActorJournalRow{
+                .actor = req.actor,
+                .quest_tag = std::string(req.quest_tag),
+                .category_index = cat_idx,
+                .entry_id = req.entry_id,
+                .updated_tick = current_tick,
+                .completed = entry_ends_quest,
+            });
+            res.status = JournalStatus::ok;
+            res.previous_entry_id = 0;
+            res.current_entry_id = req.entry_id;
+            res.completed = entry_ends_quest;
+            res.newly_completed = entry_ends_quest;
+            res.xp_awarded = res.newly_completed ? category_xp : 0;
+        }
+    }
+    return true;
+}
+
+bool remove_journal_entries(JournalState& state,
+    std::span<const JournalRemoveRequest> requests,
+    std::span<JournalStatus> out_status)
+{
+    if (requests.size() != out_status.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const auto& req = requests[i];
+        if (req.actor == ObjectHandle{} || req.quest_tag.empty()) {
+            out_status[i] = JournalStatus::invalid_input;
+            continue;
+        }
+        const size_t idx = find_row_index(state, req.actor, req.quest_tag);
+        if (idx >= state.rows.size()) {
+            out_status[i] = JournalStatus::not_found;
+            continue;
+        }
+        if (idx + 1 < state.rows.size()) {
+            state.rows[idx] = std::move(state.rows.back());
+        }
+        state.rows.pop_back();
+        out_status[i] = JournalStatus::ok;
+    }
+    return true;
+}
+
+bool query_journal_entries(const JournalState& state,
+    std::span<const JournalQueryRequest> requests,
+    std::span<JournalEntryView> out_views)
+{
+    if (requests.size() != out_views.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const auto& req = requests[i];
+        auto& view = out_views[i];
+        view = JournalEntryView{};
+        view.actor = req.actor;
+        view.quest_tag = std::string(req.quest_tag);
+        if (req.actor == ObjectHandle{} || req.quest_tag.empty()) {
+            continue;
+        }
+        const size_t idx = find_row_index(state, req.actor, req.quest_tag);
+        if (idx < state.rows.size()) {
+            const auto& row = state.rows[idx];
+            view.entry_id = row.entry_id;
+            view.updated_tick = row.updated_tick;
+            view.category_index = row.category_index;
+            view.present = true;
+            view.completed = row.completed;
+        }
+    }
+    return true;
+}
+
+void collect_actor_journal(const JournalState& state,
+    ObjectHandle actor,
+    std::vector<JournalEntryView>& out_entries)
+{
+    out_entries.clear();
+    if (actor == ObjectHandle{}) {
+        return;
+    }
+    for (const auto& row : state.rows) {
+        if (row.actor != actor) {
+            continue;
+        }
+        out_entries.push_back(JournalEntryView{
+            .actor = row.actor,
+            .quest_tag = row.quest_tag,
+            .entry_id = row.entry_id,
+            .updated_tick = row.updated_tick,
+            .category_index = row.category_index,
+            .present = true,
+            .completed = row.completed,
+        });
+    }
+}
+
+size_t clear_actor_journal(JournalState& state, ObjectHandle actor) noexcept
+{
+    if (actor == ObjectHandle{}) {
+        return 0;
+    }
+    const size_t before = state.rows.size();
+    std::erase_if(state.rows, [actor](const ActorJournalRow& row) noexcept {
+        return row.actor == actor;
+    });
+    return before - state.rows.size();
+}
+
+ScopedJournalRuntimeBinding::ScopedJournalRuntimeBinding(
+    nw::smalls::Runtime& rt, JournalState* state, uint64_t tick) noexcept
+    : runtime(rt)
+    , ctx_{.state = state, .tick = tick}
+{
+    if (!state) {
+        return;
+    }
+    nw::smalls::JournalScriptHooks hooks{};
+    hooks.userdata = &ctx_;
+    hooks.add_entry = +[](void* ud, ObjectHandle actor, StringView tag, int32_t entry_id, bool allow_override) -> bool {
+        auto* c = static_cast<Context*>(ud);
+        if (!c || !c->state || entry_id < 0) {
+            return false;
+        }
+        const JournalUpdateRequest req{
+            .actor = actor,
+            .quest_tag = tag,
+            .entry_id = static_cast<uint32_t>(entry_id),
+            .allow_override_higher = allow_override,
+            .allow_uncataloged = false,
+        };
+        JournalUpdateResult res{};
+        return update_journal_entries(*c->state, std::span{&req, 1}, c->tick, std::span{&res, 1})
+            && (res.status == JournalStatus::ok || res.status == JournalStatus::unchanged);
+    };
+    hooks.remove_entry = +[](void* ud, ObjectHandle actor, StringView tag) -> bool {
+        auto* c = static_cast<Context*>(ud);
+        if (!c || !c->state) {
+            return false;
+        }
+        const JournalRemoveRequest req{.actor = actor, .quest_tag = tag};
+        JournalStatus st = JournalStatus::not_found;
+        return remove_journal_entries(*c->state, std::span{&req, 1}, std::span{&st, 1})
+            && st == JournalStatus::ok;
+    };
+    hooks.get_entry = +[](void* ud, ObjectHandle actor, StringView tag) -> int32_t {
+        auto* c = static_cast<Context*>(ud);
+        if (!c || !c->state) {
+            return 0;
+        }
+        const JournalQueryRequest req{.actor = actor, .quest_tag = tag};
+        JournalEntryView view{};
+        if (!query_journal_entries(*c->state, std::span{&req, 1}, std::span{&view, 1}) || !view.present) {
+            return 0;
+        }
+        return static_cast<int32_t>(view.entry_id);
+    };
+    hooks.is_completed = +[](void* ud, ObjectHandle actor, StringView tag) -> bool {
+        auto* c = static_cast<Context*>(ud);
+        if (!c || !c->state) {
+            return false;
+        }
+        const JournalQueryRequest req{.actor = actor, .quest_tag = tag};
+        JournalEntryView view{};
+        return query_journal_entries(*c->state, std::span{&req, 1}, std::span{&view, 1})
+            && view.present && view.completed;
+    };
+
+    prev_hooks_ = runtime.set_journal_script_hooks(hooks);
+    bound_ = true;
+}
+
+ScopedJournalRuntimeBinding::~ScopedJournalRuntimeBinding() noexcept
+{
+    if (bound_) {
+        runtime.set_journal_script_hooks(prev_hooks_);
+    }
+}
+
+} // namespace nw::gameplay

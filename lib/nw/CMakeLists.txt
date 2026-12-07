@@ -148,6 +148,7 @@ add_library(nw-core STATIC
     smalls/native/core_combat.cpp
     smalls/native/core_effects.cpp
     smalls/native/core_item.cpp
+    smalls/native/core_journal.cpp
     smalls/native/core_map.cpp
     smalls/native/core_math.cpp
     smalls/native/core_module.cpp
