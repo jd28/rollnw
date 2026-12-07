@@ -221,6 +221,7 @@ add_executable(rollnw_test
     rollnw_client_pc_input.cpp
     rollnw_client_ui_action.cpp
     rollnw_client_preview.cpp
+    rollnw_client_live_session.cpp
     rollnw_client_smalls_creature_feats.cpp
     rollnw_client_workbench_catalogues.cpp
     rollnw_client_workbench_lists.cpp
@@ -507,6 +508,8 @@ if(ROLLNW_BUILD_SERVER)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
     set_source_files_properties(server_sim_loopback.cpp PROPERTIES
         COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
+    set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
     add_dependencies(rollnw_test rollnw-server)
 endif()
 
@@ -618,6 +621,8 @@ if(TARGET RmlUi::RmlUi)
             INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/external/RmlUi-6.2/Backends"
             COMPILE_DEFINITIONS RMLUI_SDL_VERSION_MAJOR=3)
     target_link_libraries(rollnw_test PRIVATE RmlUi::RmlUi SDL3::SDL3)
+    set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_LOCAL_SERVER=1")
 endif()
 
 if(CMAKE_HOST_UNIX)

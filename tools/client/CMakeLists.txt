@@ -18,6 +18,7 @@ add_library(rollnw_client_core STATIC
     dialog_document.cpp
     dock_layout.cpp
     browser_session.cpp
+    live_session.cpp
     browser_assets.cpp
     browser_authoring.cpp
     browser_record_candidates.cpp
@@ -78,7 +79,7 @@ target_include_directories(rollnw_client_core PUBLIC
 
 target_link_libraries(rollnw_client_core PUBLIC nw nw-nav nw-gameplay nw-server)
 if(TARGET nw-server-gns)
-    target_sources(rollnw_client_core PRIVATE browser_connection.cpp)
+    target_sources(rollnw_client_core PRIVATE browser_connection.cpp live_connection.cpp)
     target_link_libraries(rollnw_client_core PUBLIC nw-server-gns)
     target_compile_definitions(rollnw_client_core PUBLIC ROLLNW_WITH_SERVER=1)
 endif()

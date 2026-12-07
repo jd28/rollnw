@@ -5,9 +5,10 @@ server-first, multi-genre RPG engine. This is a dependency order, not a
 schedule. Detailed designs, contracts, and test evidence stay in
 [issues/](issues/README.md).
 
-**Current focus:** **Phase 4 in flight — Slice 4A complete** (server live-view
-handle binding + `RNCV`/`RNJV` conversation & journal snapshots); next is
-**Slice 4B** (headless client `LivePlaySession` + `LiveConnection`).
+**Current focus:** **Phase 4 in flight — Slices 4A & 4B complete** (server live-view
+handle binding, `RNCV`/`RNJV` snapshots, headless client `LivePlaySession`,
+`LiveConnection`, and `LocalServer` live/preview launch); next is **Slice 4C**
+(client viewport multi-actor live driver and minimal play HUD).
 
 ```text
 [DONE]    0. Variable Authoring
@@ -86,17 +87,19 @@ handle binding + `RNCV`/`RNJV` conversation & journal snapshots); next is
 - *Refs:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md),
   [narrative-plot-and-dialogue-architecture.md](issues/narrative-plot-and-dialogue-architecture.md)
 
-### Phase 4 — Shared Live Replication · `In Flight (4A Done)`
-- **Done (server + Slice 4A):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
+### Phase 4 — Shared Live Replication · `In Flight (4A–4B Done)`
+- **Done (server + Slices 4A & 4B):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
   `rollnw-server` module bootstrap, `RNSC`/`RNSP`/`RNSE`/`RNCV`/`RNJV` codecs,
   live `SimArea` registration in `ViewAuthority` (exact `ObjectHandle` parity
   between `AreaViewSnapshot` and `RNSP`/`RNSE`), enriched `session_ready`,
   configurable join player template, GNS loopback with loss/resync recovery,
-  crowded AOI, and 60 Hz capacity baselines (`10/10` scenarios `<= 12 ms` p99).
+  crowded AOI, 60 Hz capacity baselines (`10/10` scenarios `<= 12 ms` p99),
+  headless client `LivePlaySession` (2-snapshot shortest-arc interpolation,
+  `PreviewInputSample` / discrete actions → sequenced `RNSC` with `move_axis`
+  coalescing, `RNSP`/`RNSE`/`RNCV`/`RNJV` batch ingestion), headless GNS
+  `LiveConnection` (handshake + `AreaViewSnapshot` over `RNVI`/`RNWT`), and
+  `LocalServer` `--mode edit|preview|live` launch with 2-client co-op tests.
 - **Remaining:**
-  - **4B:** Headless client `LivePlaySession` (2-snapshot interpolation, input →
-    `RNSC`, `RNSP`/`RNSE`/`RNCV`/`RNJV` consumer) + `LiveConnection` + `LocalServer`
-    `--mode live|preview`.
   - **4C:** Client viewport multi-actor live driver, `ClientControlRole::player`
     routing, and minimal play HUD (vitals, conversation, journal, inventory).
   - **4D:** Periodic async frozen-cut live-world checkpoints + `--resume-checkpoint`.

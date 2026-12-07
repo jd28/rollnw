@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nw/server/world.hpp>
+
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -9,6 +11,12 @@
 struct SDL_Process;
 
 namespace nw::toolset {
+
+struct LocalServerOptions {
+    server::RunMode mode = server::RunMode::edit_workspace;
+    std::optional<uint64_t> seed;
+    uint32_t max_players = 0; // 0 uses the server's default session cap for the run mode.
+};
 
 struct LocalServerEvent {
     uint16_t port = 0; // nonzero: listening; zero: stopped/failed
@@ -22,7 +30,8 @@ class LocalServer {
 public:
     ~LocalServer();
     bool start(const std::filesystem::path& executable, const std::filesystem::path& module,
-        const std::filesystem::path& session_root, std::string& error);
+        const std::filesystem::path& session_root, std::string& error,
+        const LocalServerOptions& options = {});
     std::optional<LocalServerEvent> poll();
     void stop();
     bool active() const noexcept { return bool(process_); }
