@@ -22,6 +22,7 @@
 #include <fmt/core.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -226,7 +227,11 @@ void append_game_events_to_script_batch(const SimRuntime& runtime, nw::smalls::R
         }
         std::vector<std::pair<String, String>> params;
         if (is_user_defined_event(ev.kind)) {
-            params.emplace_back(String{"event_id"}, String{std::to_string(ev.user_defined_id)});
+            char id_buf[16];
+            const auto [ptr, ec] = std::to_chars(id_buf, id_buf + sizeof(id_buf), ev.user_defined_id);
+            if (ec == std::errc{}) {
+                params.emplace_back(String{"event_id"}, String{id_buf, static_cast<size_t>(ptr - id_buf)});
+            }
         }
         append_owned_script_call(out, spec, runtime.default_script_entrypoint,
             ev.target, ev.actor, AreaInstanceId{},

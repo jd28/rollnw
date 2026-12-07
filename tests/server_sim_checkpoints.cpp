@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -825,7 +826,10 @@ TEST(SimCheckpoints, MeasureCaptureLatency200Actors)
         ASSERT_TRUE(spawn_sim_actors(sim.world, spawns, indices, statuses));
 
         for (uint32_t c = 0; c < 10; ++c) {
-            const std::string quest_tag = "quest_" + std::to_string(c);
+            char tag_buf[24] = "quest_";
+            const auto [ptr, ec] = std::to_chars(tag_buf + 6, tag_buf + sizeof(tag_buf), c);
+            ASSERT_EQ(ec, std::errc{});
+            const std::string_view quest_tag{tag_buf, static_cast<size_t>(ptr - tag_buf)};
             const nw::gameplay::JournalUpdateRequest jreq{
                 .actor = spawns[c].actor,
                 .quest_tag = quest_tag,
