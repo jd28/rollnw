@@ -457,6 +457,7 @@ int main(int argc, char** argv)
                 SimModuleBootstrapStats bootstrap_stats{};
                 if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns(), area_capacity)
                     || !populate_sim_runtime_from_module(sim_runtime, *module, diagnostic, &bootstrap_stats)
+                    || !bind_live_sim_areas(catalog_views, catalog, sim_runtime, diagnostic)
                     || !attach_sim_runtime(transport, sim_runtime, diagnostic)) {
                     throw std::runtime_error("Cannot initialize server simulation runtime: " + diagnostic);
                 }

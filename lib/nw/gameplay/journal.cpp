@@ -111,12 +111,16 @@ bool update_journal_entries(JournalState& state,
             res.completed = row.completed;
             res.newly_completed = !was_completed && row.completed;
             res.xp_awarded = res.newly_completed ? category_xp : 0;
+            row.xp_awarded += res.xp_awarded;
+            state.dirty_actors.insert(req.actor.to_ull());
         } else {
+            const uint32_t xp = entry_ends_quest ? category_xp : 0;
             state.rows.push_back(ActorJournalRow{
                 .actor = req.actor,
                 .quest_tag = std::string(req.quest_tag),
                 .category_index = cat_idx,
                 .entry_id = req.entry_id,
+                .xp_awarded = xp,
                 .updated_tick = current_tick,
                 .completed = entry_ends_quest,
             });
@@ -125,7 +129,8 @@ bool update_journal_entries(JournalState& state,
             res.current_entry_id = req.entry_id;
             res.completed = entry_ends_quest;
             res.newly_completed = entry_ends_quest;
-            res.xp_awarded = res.newly_completed ? category_xp : 0;
+            res.xp_awarded = xp;
+            state.dirty_actors.insert(req.actor.to_ull());
         }
     }
     return true;
@@ -153,6 +158,7 @@ bool remove_journal_entries(JournalState& state,
             state.rows[idx] = std::move(state.rows.back());
         }
         state.rows.pop_back();
+        state.dirty_actors.insert(req.actor.to_ull());
         out_status[i] = JournalStatus::ok;
     }
     return true;
@@ -178,6 +184,7 @@ bool query_journal_entries(const JournalState& state,
         if (idx < state.rows.size()) {
             const auto& row = state.rows[idx];
             view.entry_id = row.entry_id;
+            view.xp_awarded = row.xp_awarded;
             view.updated_tick = row.updated_tick;
             view.category_index = row.category_index;
             view.present = true;
@@ -203,6 +210,7 @@ void collect_actor_journal(const JournalState& state,
             .actor = row.actor,
             .quest_tag = row.quest_tag,
             .entry_id = row.entry_id,
+            .xp_awarded = row.xp_awarded,
             .updated_tick = row.updated_tick,
             .category_index = row.category_index,
             .present = true,
@@ -220,7 +228,23 @@ size_t clear_actor_journal(JournalState& state, ObjectHandle actor) noexcept
     std::erase_if(state.rows, [actor](const ActorJournalRow& row) noexcept {
         return row.actor == actor;
     });
-    return before - state.rows.size();
+    const size_t removed = before - state.rows.size();
+    state.dirty_actors.erase(actor.to_ull());
+    return removed;
+}
+
+size_t drain_dirty_journal_actors(JournalState& state, std::vector<ObjectHandle>& out_actors)
+{
+    out_actors.clear();
+    if (state.dirty_actors.empty()) {
+        return 0;
+    }
+    out_actors.reserve(state.dirty_actors.size());
+    for (const uint64_t bits : state.dirty_actors) {
+        out_actors.push_back(ObjectHandle::from_ull(bits));
+    }
+    state.dirty_actors.clear();
+    return out_actors.size();
 }
 
 ScopedJournalRuntimeBinding::ScopedJournalRuntimeBinding(

@@ -16,6 +16,20 @@ constexpr size_t rnsp_row_bytes = 44;
 constexpr size_t rnse_header_bytes = 36;
 constexpr size_t rnse_row_bytes = 44;
 
+constexpr size_t rncv_header_bytes = 64;
+constexpr size_t rnjv_header_bytes = 36;
+constexpr uint8_t sim_conversation_status_max = 9; // Matches gameplay::ConversationStatus::speaker_unavailable
+
+bool valid_conversation_role(uint8_t raw) noexcept
+{
+    return raw <= static_cast<uint8_t>(SimConversationRole::observer);
+}
+
+bool valid_conversation_status(uint8_t raw) noexcept
+{
+    return raw <= sim_conversation_status_max;
+}
+
 bool finite_vec3(glm::vec3 v) noexcept
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -148,6 +162,16 @@ struct Reader {
             return false;
         }
         out = std::bit_cast<float>(raw);
+        return true;
+    }
+
+    bool read_string(size_t len, std::string& out)
+    {
+        if (len > data.size() - pos) {
+            return false;
+        }
+        out.assign(data.data() + pos, len);
+        pos += len;
         return true;
     }
 };
@@ -558,6 +582,329 @@ bool decode_sim_event_batches(std::span<const std::string_view> input,
             ev.source = ObjectHandle::from_ull(source_bits);
             ev.target = ObjectHandle::from_ull(target_bits);
             ev.kind = static_cast<SimEventKind>(kind);
+        }
+    }
+
+    for (size_t i = 0; i < staged.size(); ++i) {
+        output[i] = std::move(staged[i]);
+    }
+    return true;
+}
+
+bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> input,
+    std::span<std::string> output, std::string& error)
+{
+    error.clear();
+    if (input.size() != output.size()) {
+        error = "sim conversation encode batch size mismatch";
+        return false;
+    }
+
+    std::vector<std::string> staged(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto& snap = input[i];
+        if (!valid_conversation_status(snap.status) || !valid_conversation_role(snap.role)) {
+            error = "sim conversation snapshot has invalid status or role";
+            return false;
+        }
+        if (snap.replies.size() > sim_conversation_reply_limit
+            || snap.entry_text.size() > sim_conversation_text_limit
+            || snap.speaker_tag.size() > sim_conversation_tag_limit
+            || snap.sound.size() > sim_conversation_tag_limit) {
+            error = "sim conversation snapshot exceeds field length or reply limit";
+            return false;
+        }
+
+        size_t total_bytes = rncv_header_bytes
+            + sizeof(uint32_t) + snap.entry_text.size()
+            + sizeof(uint16_t) + snap.speaker_tag.size()
+            + sizeof(uint16_t) + snap.sound.size();
+        for (const auto& reply : snap.replies) {
+            if (reply.text.size() > sim_conversation_text_limit
+                || reply.speaker_tag.size() > sim_conversation_tag_limit) {
+                error = "sim conversation reply exceeds text or tag limit";
+                return false;
+            }
+            const size_t row_bytes = sizeof(uint32_t)
+                + sizeof(uint32_t) + reply.text.size()
+                + sizeof(uint16_t) + reply.speaker_tag.size();
+            if (row_bytes > sim_conversation_wire_bytes_limit - total_bytes) {
+                error = "sim conversation snapshot exceeds wire byte limit";
+                return false;
+            }
+            total_bytes += row_bytes;
+        }
+        if (total_bytes > sim_conversation_wire_bytes_limit) {
+            error = "sim conversation snapshot exceeds wire byte limit";
+            return false;
+        }
+
+        auto& wire = staged[i];
+        wire.reserve(total_bytes);
+        wire.append("RNCV", 4);
+        write_u16(wire, sim_conversation_wire_version);
+        write_u8(wire, snap.status);
+        write_u8(wire, snap.role);
+        write_u8(wire, snap.flags);
+        write_u8(wire, 0);
+        write_u16(wire, snap.animation);
+        write_u32(wire, snap.delay);
+        write_u64(wire, snap.world);
+        write_u64(wire, snap.tick);
+        write_u64(wire, snap.conversation_id);
+        write_u64(wire, snap.listener.to_ull());
+        write_u64(wire, snap.speaker.to_ull());
+        write_u32(wire, snap.entry_node_index);
+        write_u16(wire, static_cast<uint16_t>(snap.replies.size()));
+        write_u16(wire, 0);
+
+        write_u32(wire, static_cast<uint32_t>(snap.entry_text.size()));
+        wire.append(snap.entry_text);
+        write_u16(wire, static_cast<uint16_t>(snap.speaker_tag.size()));
+        wire.append(snap.speaker_tag);
+        write_u16(wire, static_cast<uint16_t>(snap.sound.size()));
+        wire.append(snap.sound);
+
+        for (const auto& reply : snap.replies) {
+            write_u32(wire, reply.reply_index);
+            write_u32(wire, static_cast<uint32_t>(reply.text.size()));
+            wire.append(reply.text);
+            write_u16(wire, static_cast<uint16_t>(reply.speaker_tag.size()));
+            wire.append(reply.speaker_tag);
+        }
+    }
+
+    for (size_t i = 0; i < staged.size(); ++i) {
+        output[i] = std::move(staged[i]);
+    }
+    return true;
+}
+
+bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
+    std::span<SimConversationSnapshot> output, std::string& error)
+{
+    error.clear();
+    if (input.size() != output.size()) {
+        error = "sim conversation decode batch size mismatch";
+        return false;
+    }
+
+    std::vector<SimConversationSnapshot> staged(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i].size() < rncv_header_bytes || input[i].size() > sim_conversation_wire_bytes_limit) {
+            error = "RNCV payload size out of range";
+            return false;
+        }
+        Reader r{input[i]};
+        char magic[4]{};
+        uint16_t version = 0;
+        uint8_t status = 0;
+        uint8_t role = 0;
+        uint8_t flags = 0;
+        uint8_t pad0 = 0;
+        uint16_t animation = 0;
+        uint32_t delay = 0;
+        uint64_t world = 0;
+        uint64_t tick = 0;
+        uint64_t conversation_id = 0;
+        uint64_t listener_bits = 0;
+        uint64_t speaker_bits = 0;
+        uint32_t entry_node_index = UINT32_MAX;
+        uint16_t reply_count = 0;
+        uint16_t pad1 = 0;
+        if (!r.read_bytes(magic, 4) || std::memcmp(magic, "RNCV", 4) != 0
+            || !r.read_u16(version) || version != sim_conversation_wire_version
+            || !r.read_u8(status) || !valid_conversation_status(status)
+            || !r.read_u8(role) || !valid_conversation_role(role)
+            || !r.read_u8(flags) || !r.read_u8(pad0) || pad0 != 0
+            || !r.read_u16(animation)
+            || !r.read_u32(delay)
+            || !r.read_u64(world)
+            || !r.read_u64(tick)
+            || !r.read_u64(conversation_id)
+            || !r.read_u64(listener_bits)
+            || !r.read_u64(speaker_bits)
+            || !r.read_u32(entry_node_index)
+            || !r.read_u16(reply_count) || reply_count > sim_conversation_reply_limit
+            || !r.read_u16(pad1) || pad1 != 0) {
+            error = "malformed RNCV header";
+            return false;
+        }
+
+        auto& snap = staged[i];
+        snap.world = world;
+        snap.tick = tick;
+        snap.conversation_id = conversation_id;
+        snap.listener = ObjectHandle::from_ull(listener_bits);
+        snap.speaker = ObjectHandle::from_ull(speaker_bits);
+        snap.status = status;
+        snap.role = role;
+        snap.flags = flags;
+        snap.entry_node_index = entry_node_index;
+        snap.animation = animation;
+        snap.delay = delay;
+
+        uint32_t entry_text_len = 0;
+        uint16_t speaker_tag_len = 0;
+        uint16_t sound_len = 0;
+        if (!r.read_u32(entry_text_len) || entry_text_len > sim_conversation_text_limit
+            || !r.read_string(entry_text_len, snap.entry_text)
+            || !r.read_u16(speaker_tag_len) || speaker_tag_len > sim_conversation_tag_limit
+            || !r.read_string(speaker_tag_len, snap.speaker_tag)
+            || !r.read_u16(sound_len) || sound_len > sim_conversation_tag_limit
+            || !r.read_string(sound_len, snap.sound)) {
+            error = "malformed RNCV body strings";
+            return false;
+        }
+
+        snap.replies.resize(reply_count);
+        for (uint16_t k = 0; k < reply_count; ++k) {
+            auto& reply = snap.replies[k];
+            uint32_t text_len = 0;
+            uint16_t tag_len = 0;
+            if (!r.read_u32(reply.reply_index)
+                || !r.read_u32(text_len) || text_len > sim_conversation_text_limit
+                || !r.read_string(text_len, reply.text)
+                || !r.read_u16(tag_len) || tag_len > sim_conversation_tag_limit
+                || !r.read_string(tag_len, reply.speaker_tag)) {
+                error = "malformed RNCV reply row";
+                return false;
+            }
+        }
+
+        if (r.pos != input[i].size()) {
+            error = "RNCV trailing bytes";
+            return false;
+        }
+    }
+
+    for (size_t i = 0; i < staged.size(); ++i) {
+        output[i] = std::move(staged[i]);
+    }
+    return true;
+}
+
+bool encode_sim_journal_snapshots(std::span<const SimJournalSnapshot> input,
+    std::span<std::string> output, std::string& error)
+{
+    error.clear();
+    if (input.size() != output.size()) {
+        error = "sim journal encode batch size mismatch";
+        return false;
+    }
+
+    std::vector<std::string> staged(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto& snap = input[i];
+        if (snap.entries.size() > sim_journal_entry_limit) {
+            error = "sim journal snapshot entry count exceeds limit";
+            return false;
+        }
+
+        size_t total_bytes = rnjv_header_bytes;
+        for (const auto& entry : snap.entries) {
+            if (entry.quest_tag.empty() || entry.quest_tag.size() > sim_journal_tag_limit) {
+                error = "sim journal entry quest_tag empty or exceeds limit";
+                return false;
+            }
+            const size_t row_bytes = sizeof(uint16_t) + entry.quest_tag.size()
+                + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(uint8_t);
+            if (row_bytes > sim_journal_wire_bytes_limit - total_bytes) {
+                error = "sim journal snapshot exceeds wire byte limit";
+                return false;
+            }
+            total_bytes += row_bytes;
+        }
+
+        auto& wire = staged[i];
+        wire.reserve(total_bytes);
+        wire.append("RNJV", 4);
+        write_u16(wire, sim_journal_wire_version);
+        write_u8(wire, snap.flags);
+        write_u8(wire, 0);
+        write_u64(wire, snap.world);
+        write_u64(wire, snap.tick);
+        write_u64(wire, snap.actor.to_ull());
+        write_u32(wire, static_cast<uint32_t>(snap.entries.size()));
+
+        for (const auto& entry : snap.entries) {
+            write_u16(wire, static_cast<uint16_t>(entry.quest_tag.size()));
+            wire.append(entry.quest_tag);
+            write_u32(wire, entry.entry_id);
+            write_u32(wire, entry.xp_awarded);
+            write_u8(wire, entry.completed ? 1u : 0u);
+            write_u8(wire, 0);
+        }
+    }
+
+    for (size_t i = 0; i < staged.size(); ++i) {
+        output[i] = std::move(staged[i]);
+    }
+    return true;
+}
+
+bool decode_sim_journal_snapshots(std::span<const std::string_view> input,
+    std::span<SimJournalSnapshot> output, std::string& error)
+{
+    error.clear();
+    if (input.size() != output.size()) {
+        error = "sim journal decode batch size mismatch";
+        return false;
+    }
+
+    std::vector<SimJournalSnapshot> staged(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i].size() < rnjv_header_bytes || input[i].size() > sim_journal_wire_bytes_limit) {
+            error = "RNJV payload size out of range";
+            return false;
+        }
+        Reader r{input[i]};
+        char magic[4]{};
+        uint16_t version = 0;
+        uint8_t flags = 0;
+        uint8_t pad0 = 0;
+        uint64_t world = 0;
+        uint64_t tick = 0;
+        uint64_t actor_bits = 0;
+        uint32_t entry_count = 0;
+        if (!r.read_bytes(magic, 4) || std::memcmp(magic, "RNJV", 4) != 0
+            || !r.read_u16(version) || version != sim_journal_wire_version
+            || !r.read_u8(flags) || !r.read_u8(pad0) || pad0 != 0
+            || !r.read_u64(world)
+            || !r.read_u64(tick)
+            || !r.read_u64(actor_bits)
+            || !r.read_u32(entry_count) || entry_count > sim_journal_entry_limit) {
+            error = "malformed RNJV header";
+            return false;
+        }
+
+        auto& snap = staged[i];
+        snap.world = world;
+        snap.tick = tick;
+        snap.actor = ObjectHandle::from_ull(actor_bits);
+        snap.flags = flags;
+        snap.entries.resize(entry_count);
+
+        for (uint32_t e = 0; e < entry_count; ++e) {
+            auto& entry = snap.entries[e];
+            uint16_t tag_len = 0;
+            uint8_t completed = 0;
+            uint8_t pad = 0;
+            if (!r.read_u16(tag_len) || tag_len == 0 || tag_len > sim_journal_tag_limit
+                || !r.read_string(tag_len, entry.quest_tag)
+                || !r.read_u32(entry.entry_id)
+                || !r.read_u32(entry.xp_awarded)
+                || !r.read_u8(completed) || completed > 1u
+                || !r.read_u8(pad) || pad != 0) {
+                error = "malformed RNJV entry row";
+                return false;
+            }
+            entry.completed = completed != 0u;
+        }
+
+        if (r.pos != input[i].size()) {
+            error = "RNJV trailing bytes";
+            return false;
         }
     }
 

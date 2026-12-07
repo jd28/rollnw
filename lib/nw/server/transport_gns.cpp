@@ -889,11 +889,24 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                 {"version", protocol_version},
                 {"kind", "session_ready"},
                 {"world", std::to_string(world.incarnation)},
+                {"run_mode", run_mode_name(transport.run_mode)},
             };
+            if (transport.catalog_views && transport.browser) {
+                ready["catalog_generation"] = transport.browser->generation;
+            }
             if (bound) {
                 ready["actor"] = std::to_string(bound_actor.to_ull());
                 if (const auto* area = find_sim_area(transport.sim_runtime->world, bound_area)) {
                     ready["area"] = std::to_string(area->area_handle.to_ull());
+                    if (!area->template_resref.empty()) {
+                        ready["area_resref"] = std::string{area->template_resref.view()};
+                    }
+                    if (transport.catalog_views) {
+                        const uint32_t doc_id = find_catalog_area_document(*transport.catalog_views, area->area_handle);
+                        if (doc_id != 0u) {
+                            ready["area_document_id"] = doc_id;
+                        }
+                    }
                 }
             }
             send(transport, connection, ready.dump());
@@ -1948,6 +1961,48 @@ bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& 
     return true;
 }
 
+bool bind_live_sim_areas(CatalogViews& owner, const BrowserCatalog& catalog,
+    const SimRuntime& runtime, std::string& diagnostic)
+{
+    diagnostic.clear();
+    if (!runtime.initialized) {
+        diagnostic = "SimRuntime must be initialized before binding live catalog areas";
+        return false;
+    }
+    std::vector<ObjectHandle> handles;
+    std::vector<Resref> resrefs;
+    handles.reserve(runtime.world.areas.size());
+    resrefs.reserve(runtime.world.areas.size());
+    for (const auto& area : runtime.world.areas) {
+        if (!area.occupied || area.area_handle.type != ObjectType::area || area.template_resref.empty()) {
+            continue;
+        }
+        handles.push_back(area.area_handle);
+        resrefs.push_back(area.template_resref);
+    }
+    if (handles.empty()) {
+        return true;
+    }
+    std::vector<uint32_t> documents(resrefs.size(), 0u);
+    if (!match_catalog_area_documents(catalog, resrefs, documents, diagnostic)) {
+        return false;
+    }
+    std::vector<LiveCatalogAreaBinding> bindings;
+    bindings.reserve(handles.size());
+    for (size_t i = 0; i < handles.size(); ++i) {
+        if (documents[i] != 0u) {
+            bindings.push_back(LiveCatalogAreaBinding{
+                .area = handles[i],
+                .document = documents[i],
+            });
+        }
+    }
+    if (bindings.empty()) {
+        return true;
+    }
+    return register_live_catalog_areas(owner, catalog, bindings, diagnostic);
+}
+
 bool publish_sim_views(Transport& transport, SimRuntime& runtime,
     SimPublishStats& out_stats, bool force_pose_baseline)
 {
@@ -2025,6 +2080,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
             session.visible_actors = std::move(snapshot_visible);
             session.pending_reliable_events.clear();
             session.needs_pose_baseline = true;
+            stage_sim_resync_snapshots(runtime, s_idx);
             recovered_this_tick[i] = 1;
             ++out_stats.lane_b_resync_sent;
             out_stats.lane_b_batches_sent += wires.size();
@@ -2094,6 +2150,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
             }
         }
 
+        std::vector<uint8_t> peer_failed(session_indices.size(), 0);
         std::vector<uint32_t> chunk_sessions;
         std::vector<SimEventBatch> chunk_batches;
         if (collect_sim_event_batch_chunks(runtime, phase3_sessions, chunk_sessions, chunk_batches)) {
@@ -2112,7 +2169,6 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
                 std::vector<std::string> wires(chunk_batches.size());
                 std::string error;
                 if (encode_sim_event_batches(chunk_batches, wires, error)) {
-                    std::vector<uint8_t> peer_failed(session_indices.size(), 0);
                     for (size_t k = 0; k < wires.size(); ++k) {
                         const uint32_t s_idx = chunk_sessions[k];
                         if (s_idx >= slot_for_session.size()) { continue; }
@@ -2130,10 +2186,95 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
                             runtime.sessions[s_idx].resync_required = true;
                             runtime.sessions[s_idx].needs_pose_baseline = true;
                             runtime.sessions[s_idx].pending_reliable_events.clear();
+                            runtime.sessions[s_idx].pending_conversation_snapshots.clear();
                             ++out_stats.lane_b_resync_marked;
                             continue;
                         }
                         ++out_stats.lane_b_batches_sent;
+                        out_stats.lane_b_bytes_sent += wires[k].size();
+                    }
+                }
+            }
+        }
+
+        // Phase 3b (Lane B reliable rich snapshots): RNCV v1 conversation snapshots
+        // and RNJV v1 journal snapshots for all non-resyncing active sessions
+        // (including sessions that just completed Phase 1 resync recovery).
+        std::vector<uint32_t> snapshot_sessions;
+        snapshot_sessions.reserve(session_indices.size());
+        for (size_t i = 0; i < session_indices.size(); ++i) {
+            const uint32_t s_idx = session_indices[i];
+            if (s_idx < runtime.sessions.size() && !peer_failed[i] && !runtime.sessions[s_idx].resync_required) {
+                snapshot_sessions.push_back(s_idx);
+            }
+        }
+
+        if (!snapshot_sessions.empty()) {
+            std::vector<uint32_t> conv_sessions;
+            std::vector<SimConversationSnapshot> conv_snapshots;
+            if (collect_sim_conversation_snapshots(runtime, snapshot_sessions, conv_sessions, conv_snapshots)
+                && !conv_snapshots.empty()) {
+                std::vector<std::string> wires(conv_snapshots.size());
+                std::string error;
+                if (encode_sim_conversation_snapshots(conv_snapshots, wires, error)) {
+                    for (size_t k = 0; k < wires.size(); ++k) {
+                        const uint32_t s_idx = conv_sessions[k];
+                        if (s_idx >= slot_for_session.size()) { continue; }
+                        const uint32_t slot = slot_for_session[s_idx];
+                        if (slot == UINT32_MAX || peer_failed[slot]) { continue; }
+
+                        const auto& peer = transport.connections[conn_indices[slot]];
+                        if (!detail::connection_has_reliable_capacity(
+                                *transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                            || transport.sockets->SendMessageToConnection(peer.handle, wires[k].data(),
+                                   static_cast<uint32_t>(wires[k].size()),
+                                   k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                                != k_EResultOK) {
+                            peer_failed[slot] = 1;
+                            runtime.sessions[s_idx].resync_required = true;
+                            runtime.sessions[s_idx].needs_pose_baseline = true;
+                            runtime.sessions[s_idx].pending_reliable_events.clear();
+                            runtime.sessions[s_idx].pending_conversation_snapshots.clear();
+                            ++out_stats.lane_b_resync_marked;
+                            continue;
+                        }
+                        ++out_stats.lane_b_conversations_sent;
+                        out_stats.lane_b_bytes_sent += wires[k].size();
+                    }
+                }
+            }
+
+            std::vector<uint32_t> journal_sessions;
+            std::vector<SimJournalSnapshot> journal_snapshots;
+            if (collect_sim_journal_snapshots(runtime, snapshot_sessions, journal_sessions, journal_snapshots)
+                && !journal_snapshots.empty()) {
+                std::vector<std::string> wires(journal_snapshots.size());
+                std::string error;
+                if (encode_sim_journal_snapshots(journal_snapshots, wires, error)) {
+                    for (size_t k = 0; k < wires.size(); ++k) {
+                        const uint32_t s_idx = journal_sessions[k];
+                        if (s_idx >= slot_for_session.size()) { continue; }
+                        const uint32_t slot = slot_for_session[s_idx];
+                        if (slot == UINT32_MAX || peer_failed[slot]) { continue; }
+
+                        const auto& peer = transport.connections[conn_indices[slot]];
+                        if (!detail::connection_has_reliable_capacity(
+                                *transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                            || transport.sockets->SendMessageToConnection(peer.handle, wires[k].data(),
+                                   static_cast<uint32_t>(wires[k].size()),
+                                   k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                                != k_EResultOK) {
+                            peer_failed[slot] = 1;
+                            runtime.sessions[s_idx].resync_required = true;
+                            runtime.sessions[s_idx].needs_pose_baseline = true;
+                            runtime.sessions[s_idx].journal_snapshot_dirty = true;
+                            runtime.sessions[s_idx].journal_snapshot_baseline = true;
+                            runtime.sessions[s_idx].pending_reliable_events.clear();
+                            runtime.sessions[s_idx].pending_conversation_snapshots.clear();
+                            ++out_stats.lane_b_resync_marked;
+                            continue;
+                        }
+                        ++out_stats.lane_b_journals_sent;
                         out_stats.lane_b_bytes_sent += wires[k].size();
                     }
                 }

@@ -5,6 +5,7 @@
 #include "../smalls/runtime.hpp"
 
 #include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
 
 #include <cstdint>
 #include <span>
@@ -59,6 +60,7 @@ struct JournalEntryView {
     ObjectHandle actor{};
     std::string quest_tag;
     uint32_t entry_id = 0;
+    uint32_t xp_awarded = 0;
     uint64_t updated_tick = 0;
     uint32_t category_index = UINT32_MAX;
     bool present = false;
@@ -70,6 +72,7 @@ struct ActorJournalRow {
     std::string quest_tag;
     uint32_t category_index = UINT32_MAX;
     uint32_t entry_id = 0;
+    uint32_t xp_awarded = 0;
     uint64_t updated_tick = 0;
     bool completed = false;
 };
@@ -81,6 +84,7 @@ struct JournalState {
     bool has_catalog = false;
     absl::flat_hash_map<std::string, uint32_t> category_by_tag;
     std::vector<ActorJournalRow> rows;
+    absl::flat_hash_set<uint64_t> dirty_actors;
 
     void clear() noexcept
     {
@@ -88,6 +92,7 @@ struct JournalState {
         has_catalog = false;
         category_by_tag.clear();
         rows.clear();
+        dirty_actors.clear();
     }
 };
 
@@ -120,6 +125,9 @@ void collect_actor_journal(const JournalState& state,
 
 // Removes all journal rows belonging to a despawned/disconnected actor.
 size_t clear_actor_journal(JournalState& state, ObjectHandle actor) noexcept;
+
+// Drains all actors whose journal rows changed since the last drain.
+size_t drain_dirty_journal_actors(JournalState& state, std::vector<ObjectHandle>& out_actors);
 
 // RAII scope binding a JournalState to Runtime's core.journal native hooks.
 struct ScopedJournalRuntimeBinding {

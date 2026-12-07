@@ -326,6 +326,138 @@ void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
     }
 }
 
+std::string truncate_utf8(std::string_view input, size_t max_bytes)
+{
+    if (input.size() <= max_bytes) {
+        return std::string{input};
+    }
+    size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(input[end]) & 0xC0u) == 0x80u) {
+        --end;
+    }
+    return std::string{input.substr(0, end)};
+}
+
+SimConversationSnapshot make_conversation_snapshot(uint64_t world, uint64_t tick,
+    const gameplay::ConversationView& view,
+    SimConversationRole role = SimConversationRole::controller)
+{
+    SimConversationSnapshot snap;
+    snap.world = world;
+    snap.tick = tick;
+    snap.conversation_id = view.conversation_id;
+    snap.listener = view.listener;
+    snap.speaker = view.speaker;
+    snap.status = static_cast<uint8_t>(view.status);
+    snap.role = static_cast<uint8_t>(role);
+    snap.entry_node_index = view.entry_node_index;
+    snap.animation = static_cast<uint16_t>(view.animation);
+    snap.delay = view.delay;
+    snap.entry_text = truncate_utf8(view.entry_text, sim_conversation_text_limit);
+    snap.speaker_tag = truncate_utf8(view.speaker_tag, sim_conversation_tag_limit);
+    snap.sound = truncate_utf8(view.sound.view(), sim_conversation_tag_limit);
+
+    // Reserve conservative wire budget so staged snapshots always fit RNCV v1 cap.
+    constexpr size_t rncv_fixed_header = 64;
+    size_t wire_bytes = rncv_fixed_header
+        + sizeof(uint32_t) + snap.entry_text.size()
+        + sizeof(uint16_t) + snap.speaker_tag.size()
+        + sizeof(uint16_t) + snap.sound.size();
+
+    const size_t max_replies = std::min<size_t>(view.replies.size(), sim_conversation_reply_limit);
+    snap.replies.reserve(max_replies);
+    for (size_t i = 0; i < max_replies; ++i) {
+        const auto& src = view.replies[i];
+        SimConversationReplyRow row{
+            .reply_index = src.reply_index,
+            .text = truncate_utf8(src.text, sim_conversation_text_limit),
+            .speaker_tag = truncate_utf8(src.speaker_tag, sim_conversation_tag_limit),
+        };
+        const size_t row_bytes = sizeof(uint32_t)
+            + sizeof(uint32_t) + row.text.size()
+            + sizeof(uint16_t) + row.speaker_tag.size();
+        if (row_bytes > sim_conversation_wire_bytes_limit - wire_bytes) {
+            break;
+        }
+        wire_bytes += row_bytes;
+        snap.replies.push_back(std::move(row));
+    }
+    return snap;
+}
+
+bool stage_session_conversation_snapshot(SimSessionInputState& session, SimConversationSnapshot snapshot)
+{
+    if (session.resync_required) {
+        return false;
+    }
+    if (session.pending_conversation_snapshots.size() >= sim_peer_conversation_snapshot_queue_limit) {
+        session.resync_required = true;
+        session.needs_pose_baseline = true;
+        session.pending_reliable_events.clear();
+        session.pending_conversation_snapshots.clear();
+        return false;
+    }
+    session.pending_conversation_snapshots.push_back(std::move(snapshot));
+    return true;
+}
+
+void sync_dirty_journals_to_sessions(SimRuntime& runtime)
+{
+    if (runtime.journal.dirty_actors.empty()) {
+        return;
+    }
+    std::vector<ObjectHandle> dirty_actors;
+    gameplay::drain_dirty_journal_actors(runtime.journal, dirty_actors);
+    for (const ObjectHandle actor : dirty_actors) {
+        for (size_t s = 0; s < runtime.world.session_controls.size() && s < runtime.sessions.size(); ++s) {
+            const auto& binding = runtime.world.session_controls[s];
+            if (binding.bound() && binding.actor == actor) {
+                runtime.sessions[s].journal_snapshot_dirty = true;
+            }
+        }
+    }
+}
+
+SimJournalSnapshot build_actor_journal_snapshot(const SimRuntime& runtime, ObjectHandle actor, bool baseline)
+{
+    SimJournalSnapshot snap;
+    snap.world = runtime.world.incarnation;
+    snap.tick = runtime.world.clock.current_tick;
+    snap.actor = actor;
+    snap.flags = baseline ? sim_journal_flag_baseline : 0u;
+
+    std::vector<gameplay::JournalEntryView> entries;
+    gameplay::collect_actor_journal(runtime.journal, actor, entries);
+    std::sort(entries.begin(), entries.end(),
+        [](const gameplay::JournalEntryView& a, const gameplay::JournalEntryView& b) {
+            return a.quest_tag < b.quest_tag;
+        });
+
+    constexpr size_t rnjv_fixed_header = 36;
+    size_t wire_bytes = rnjv_fixed_header;
+    const size_t limit = std::min<size_t>(entries.size(), sim_journal_entry_limit);
+    snap.entries.reserve(limit);
+    for (size_t i = 0; i < limit; ++i) {
+        std::string tag = truncate_utf8(entries[i].quest_tag, sim_journal_tag_limit);
+        if (tag.empty()) {
+            continue;
+        }
+        const size_t row_bytes = sizeof(uint16_t) + tag.size()
+            + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(uint8_t);
+        if (row_bytes > sim_journal_wire_bytes_limit - wire_bytes) {
+            break;
+        }
+        wire_bytes += row_bytes;
+        snap.entries.push_back(SimJournalEntryRow{
+            .quest_tag = std::move(tag),
+            .entry_id = entries[i].entry_id,
+            .xp_awarded = entries[i].xp_awarded,
+            .completed = entries[i].completed,
+        });
+    }
+    return snap;
+}
+
 void build_area_nav_from_area(const nw::Area& area_obj, AreaNavigationState& out_nav,
     size_t& out_doors_registered)
 {
@@ -724,6 +856,8 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     const auto& existing = runtime.world.session_controls[session_index];
     if (existing.bound()) {
         session.needs_pose_baseline = true;
+        session.journal_snapshot_dirty = true;
+        session.journal_snapshot_baseline = true;
         out_actor = existing.actor;
         out_area = existing.area;
         return true;
@@ -742,7 +876,15 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
 
     auto& objects = nw::kernel::objects();
     auto* area_obj = objects.get<nw::Area>(sim_area->area_handle);
-    auto* actor = objects.make<nw::Creature>();
+    nw::Creature* actor = nullptr;
+    bool loaded_from_template = false;
+    if (!runtime.player_template_resref.empty()) {
+        actor = objects.load<nw::Creature>(runtime.player_template_resref);
+        loaded_from_template = actor != nullptr;
+    }
+    if (!actor) {
+        actor = objects.make<nw::Creature>();
+    }
     if (!actor) {
         diagnostic = "Failed to allocate player-controlled actor";
         return false;
@@ -762,8 +904,15 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     components.set_position(actor_handle, spawn_pos);
     components.set_orientation(actor_handle, {std::cos(spawn_yaw), std::sin(spawn_yaw), 0.0f});
 
-    if (auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>()) {
-        rt->profile_object_instantiated(actor_handle);
+    if (!loaded_from_template) {
+        if (auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>()) {
+            rt->profile_object_instantiated(actor_handle);
+        }
+    }
+    if (auto* visual = components.get_or_create_visual(actor_handle)) {
+        if (visual->appearance < 0) {
+            visual->appearance = 0;
+        }
     }
     auto* vitals = components.get_or_create_vitals(actor_handle);
     if (vitals && vitals->hp_max <= 0) {
@@ -823,6 +972,8 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
 
     session.owns_spawned_actor = true;
     session.needs_pose_baseline = true;
+    session.journal_snapshot_dirty = true;
+    session.journal_snapshot_baseline = true;
     sim_area->spatial_dirty = true;
     const ObjectID area_id_raw = sim_area->area_handle.id;
     if (area_id_raw != object_invalid) {
@@ -926,6 +1077,7 @@ void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_ind
                 }
             }
             objects.destroy(binding.actor);
+            gameplay::clear_actor_journal(runtime.journal, binding.actor);
         }
     }
 
@@ -1031,10 +1183,13 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     session.needs_pose_baseline = true;
     session.resync_required = false;
     session.owns_spawned_actor = false;
+    session.journal_snapshot_dirty = false;
+    session.journal_snapshot_baseline = true;
     session.pose_keyframe_cursor = 0;
     session.pose_overflow_cursor = 0;
     session.visible_actors.clear();
     session.pending_reliable_events.clear();
+    session.pending_conversation_snapshots.clear();
     if (session_index < runtime.peer_events.size()) {
         runtime.peer_events[session_index].clear();
     }
@@ -1339,6 +1494,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                     .kind = SimEventKind::conversation_started,
                                                     .status = static_cast<uint8_t>(Status::ok),
                                                 });
+                    stage_session_conversation_snapshot(runtime.sessions[s],
+                        make_conversation_snapshot(runtime.world.incarnation, tick, view));
                 } else if (view.status == gameplay::ConversationStatus::ended) {
                     push_peer_event(runtime, s, SimEventRow{
                                                     .source = cmd.actor,
@@ -1349,6 +1506,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                     .kind = SimEventKind::conversation_ended,
                                                     .status = static_cast<uint8_t>(Status::ok),
                                                 });
+                    stage_session_conversation_snapshot(runtime.sessions[s],
+                        make_conversation_snapshot(runtime.world.incarnation, tick, view));
                 } else if (!(view.status == gameplay::ConversationStatus::missing_dialog && has_conv_script)) {
                     ++out_stats.admission.rejected_invalid;
                     push_peer_rejection(runtime, s, cmd, Status::rejected);
@@ -1392,6 +1551,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                     .kind = SimEventKind::conversation_advanced,
                                                     .status = static_cast<uint8_t>(Status::ok),
                                                 });
+                    stage_session_conversation_snapshot(runtime.sessions[s],
+                        make_conversation_snapshot(runtime.world.incarnation, tick, view));
                 } else if (view.status == gameplay::ConversationStatus::ended
                     || view.status == gameplay::ConversationStatus::aborted) {
                     push_peer_event(runtime, s, SimEventRow{
@@ -1403,6 +1564,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                     .kind = SimEventKind::conversation_ended,
                                                     .status = static_cast<uint8_t>(Status::ok),
                                                 });
+                    stage_session_conversation_snapshot(runtime.sessions[s],
+                        make_conversation_snapshot(runtime.world.incarnation, tick, view));
                 } else {
                     ++out_stats.admission.rejected_invalid;
                     push_peer_rejection(runtime, s, cmd, Status::rejected);
@@ -1422,19 +1585,38 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 break;
             }
             case SimCommandKind::abort_conversation: {
+                uint64_t active_conv_id = 0;
+                ObjectHandle active_speaker = cmd.target;
+                for (const auto& active : runtime.conversations.active) {
+                    if (active.listener == cmd.actor) {
+                        active_conv_id = active.conversation_id;
+                        active_speaker = active.speaker;
+                        break;
+                    }
+                }
                 gameplay::ConversationStatus abort_status = gameplay::ConversationStatus::not_in_conversation;
                 gameplay::abort_conversations(runtime.conversations, rt, &runtime.journal, tick,
                     std::span{&cmd.actor, 1}, std::span{&abort_status, 1});
                 if (abort_status == gameplay::ConversationStatus::aborted) {
                     push_peer_event(runtime, s, SimEventRow{
                                                     .source = cmd.actor,
-                                                    .target = cmd.target,
+                                                    .target = active_speaker,
                                                     .value0 = 1,
                                                     .value1 = -1,
                                                     .value2 = 0,
                                                     .kind = SimEventKind::conversation_ended,
                                                     .status = static_cast<uint8_t>(Status::ok),
                                                 });
+                    stage_session_conversation_snapshot(runtime.sessions[s],
+                        SimConversationSnapshot{
+                            .world = runtime.world.incarnation,
+                            .tick = tick,
+                            .conversation_id = active_conv_id,
+                            .listener = cmd.actor,
+                            .speaker = active_speaker,
+                            .status = static_cast<uint8_t>(gameplay::ConversationStatus::aborted),
+                            .role = static_cast<uint8_t>(SimConversationRole::controller),
+                        });
                 } else {
                     ++out_stats.admission.rejected_invalid;
                     push_peer_rejection(runtime, s, cmd, Status::rejected);
@@ -1866,9 +2048,18 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
 
     // Prune active conversations if a participant died, disappeared, or left the area.
     if (!runtime.conversations.active.empty()) {
+        absl::flat_hash_map<uint64_t, uint64_t> active_ids;
+        active_ids.reserve(runtime.conversations.active.size());
+        for (const auto& active : runtime.conversations.active) {
+            active_ids.emplace(active.listener.to_ull(), active.conversation_id);
+        }
         std::vector<std::pair<ObjectHandle, ObjectHandle>> pruned;
         if (gameplay::prune_conversations(runtime.conversations, rt, &runtime.journal, tick, &pruned) > 0) {
             for (const auto& [listener, speaker] : pruned) {
+                uint64_t conv_id = 0;
+                if (const auto it = active_ids.find(listener.to_ull()); it != active_ids.end()) {
+                    conv_id = it->second;
+                }
                 for (uint32_t s = 0; s < runtime.world.session_controls.size(); ++s) {
                     if (runtime.world.session_controls[s].bound()
                         && runtime.world.session_controls[s].actor == listener) {
@@ -1881,6 +2072,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                         .kind = SimEventKind::conversation_ended,
                                                         .status = static_cast<uint8_t>(Status::ok),
                                                     });
+                        stage_session_conversation_snapshot(runtime.sessions[s],
+                            SimConversationSnapshot{
+                                .world = runtime.world.incarnation,
+                                .tick = tick,
+                                .conversation_id = conv_id,
+                                .listener = listener,
+                                .speaker = speaker,
+                                .status = static_cast<uint8_t>(gameplay::ConversationStatus::aborted),
+                                .role = static_cast<uint8_t>(SimConversationRole::controller),
+                            });
                         break;
                     }
                 }
@@ -2002,6 +2203,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     if (!pending_scripts.empty()) {
         execute_owned_script_batch(rt, runtime.script_budget, pending_scripts, out_stats.scripts);
     }
+    sync_dirty_journals_to_sessions(runtime);
     if (out_timings) {
         out_timings->s6b_scripts_heartbeats_ns = elapsed_ns(s6b_start, SteadyClock::now());
     }
@@ -2410,6 +2612,90 @@ bool collect_sim_event_batch_chunks(SimRuntime& runtime,
         }
     }
 
+    return true;
+}
+
+bool collect_sim_conversation_snapshots(SimRuntime& runtime,
+    std::span<const uint32_t> session_indices,
+    std::vector<uint32_t>& out_session_indices,
+    std::vector<SimConversationSnapshot>& out_snapshots)
+{
+    out_session_indices.clear();
+    out_snapshots.clear();
+    if (!runtime.initialized) {
+        return false;
+    }
+
+    for (const uint32_t s : session_indices) {
+        if (s >= runtime.sessions.size()) {
+            continue;
+        }
+        auto& session = runtime.sessions[s];
+        if (session.resync_required || session.pending_conversation_snapshots.empty()) {
+            continue;
+        }
+        while (!session.pending_conversation_snapshots.empty()) {
+            out_session_indices.push_back(s);
+            out_snapshots.push_back(std::move(session.pending_conversation_snapshots.front()));
+            session.pending_conversation_snapshots.pop_front();
+        }
+    }
+    return true;
+}
+
+bool collect_sim_journal_snapshots(SimRuntime& runtime,
+    std::span<const uint32_t> session_indices,
+    std::vector<uint32_t>& out_session_indices,
+    std::vector<SimJournalSnapshot>& out_snapshots)
+{
+    out_session_indices.clear();
+    out_snapshots.clear();
+    if (!runtime.initialized) {
+        return false;
+    }
+
+    sync_dirty_journals_to_sessions(runtime);
+
+    for (const uint32_t s : session_indices) {
+        if (s >= runtime.sessions.size() || s >= runtime.world.session_controls.size()) {
+            continue;
+        }
+        auto& session = runtime.sessions[s];
+        const auto& binding = runtime.world.session_controls[s];
+        if (session.resync_required || !binding.bound() || !session.journal_snapshot_dirty) {
+            continue;
+        }
+        out_session_indices.push_back(s);
+        out_snapshots.push_back(build_actor_journal_snapshot(runtime, binding.actor, session.journal_snapshot_baseline));
+        session.journal_snapshot_dirty = false;
+        session.journal_snapshot_baseline = false;
+    }
+    return true;
+}
+
+bool stage_sim_resync_snapshots(SimRuntime& runtime, uint32_t session_index)
+{
+    if (!runtime.initialized
+        || session_index >= runtime.sessions.size()
+        || session_index >= runtime.world.session_controls.size()) {
+        return false;
+    }
+    auto& session = runtime.sessions[session_index];
+    const auto& binding = runtime.world.session_controls[session_index];
+    session.pending_conversation_snapshots.clear();
+    if (!binding.bound()) {
+        return false;
+    }
+    session.journal_snapshot_dirty = true;
+    session.journal_snapshot_baseline = true;
+
+    gameplay::ConversationView active_view{};
+    if (gameplay::query_conversation_views(runtime.conversations,
+            std::span{&binding.actor, 1}, LanguageID::english, std::span{&active_view, 1})
+        && active_view.status == gameplay::ConversationStatus::active) {
+        session.pending_conversation_snapshots.push_back(
+            make_conversation_snapshot(runtime.world.incarnation, runtime.world.clock.current_tick, active_view));
+    }
     return true;
 }
 

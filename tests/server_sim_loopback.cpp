@@ -3,6 +3,8 @@
 #include "project.hpp"
 
 #include <nlohmann/json.hpp>
+#include <nw/formats/Dialog.hpp>
+#include <nw/formats/Journal.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/nav/NavTileBuild.hpp>
 #include <nw/objects/Area.hpp>
@@ -10,11 +12,14 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/server/browser_protocol.hpp>
 #include <nw/server/network_gns.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_protocol.hpp>
 #include <nw/server/sim_runtime.hpp>
 #include <nw/server/transport_gns.hpp>
+#include <nw/server/view_interest.hpp>
+#include <nw/server/view_transfer.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/platform.hpp>
 
@@ -276,6 +281,8 @@ protected:
     struct ReceivedPackets {
         std::vector<SimPoseFrame> poses;
         std::vector<SimEventBatch> events;
+        std::vector<SimConversationSnapshot> conversations;
+        std::vector<SimJournalSnapshot> journals;
     };
 
     void drain_client_packets(size_t client, ReceivedPackets& out)
@@ -296,6 +303,16 @@ protected:
                 SimEventBatch batch;
                 if (decode_sim_event_batches({&payload, 1}, {&batch, 1}, error)) {
                     out.events.push_back(std::move(batch));
+                }
+            } else if (payload.size() >= 4 && payload.substr(0, 4) == "RNCV") {
+                SimConversationSnapshot snap;
+                if (decode_sim_conversation_snapshots({&payload, 1}, {&snap, 1}, error)) {
+                    out.conversations.push_back(std::move(snap));
+                }
+            } else if (payload.size() >= 4 && payload.substr(0, 4) == "RNJV") {
+                SimJournalSnapshot snap;
+                if (decode_sim_journal_snapshots({&payload, 1}, {&snap, 1}, error)) {
+                    out.journals.push_back(std::move(snap));
                 }
             }
             msg->Release();
@@ -1116,6 +1133,342 @@ TEST_F(SimLoopback, EventBurstOver64AndOverflowResyncRecoverOverGNS)
     EXPECT_TRUE(saw_eq);
 }
 
+TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
+{
+    // 1. RNCV v1 batch round-trip (controller + observer roles).
+    std::array<SimConversationSnapshot, 2> conv_in{};
+    conv_in[0].world = 0x123456789ABCDEF0ULL;
+    conv_in[0].tick = 420;
+    conv_in[0].conversation_id = 77;
+    conv_in[0].listener = make_handle(101, nw::ObjectType::creature);
+    conv_in[0].speaker = make_handle(202, nw::ObjectType::creature);
+    conv_in[0].status = static_cast<uint8_t>(nw::gameplay::ConversationStatus::active);
+    conv_in[0].role = static_cast<uint8_t>(SimConversationRole::controller);
+    conv_in[0].flags = 0x03;
+    conv_in[0].entry_node_index = 4;
+    conv_in[0].animation = static_cast<uint16_t>(nw::DialogAnimation::greeting);
+    conv_in[0].delay = 1500;
+    conv_in[0].entry_text = "Hail, traveler! Will you aid our village?";
+    conv_in[0].speaker_tag = "elder_marcus";
+    conv_in[0].sound = "vs_elder_hail";
+    conv_in[0].replies = {
+        SimConversationReplyRow{.reply_index = 0, .text = "Yes, tell me what happened.", .speaker_tag = ""},
+        SimConversationReplyRow{.reply_index = 1, .text = "Not right now.", .speaker_tag = "pc"},
+    };
+
+    conv_in[1].world = conv_in[0].world;
+    conv_in[1].tick = 421;
+    conv_in[1].conversation_id = 77;
+    conv_in[1].listener = make_handle(102, nw::ObjectType::creature);
+    conv_in[1].speaker = make_handle(202, nw::ObjectType::creature);
+    conv_in[1].status = static_cast<uint8_t>(nw::gameplay::ConversationStatus::ended);
+    conv_in[1].role = static_cast<uint8_t>(SimConversationRole::observer);
+    conv_in[1].entry_node_index = 5;
+    conv_in[1].entry_text = "Farewell.";
+
+    std::array<std::string, 2> conv_wires;
+    std::string err;
+    ASSERT_TRUE(encode_sim_conversation_snapshots(conv_in, conv_wires, err)) << err;
+    std::array<std::string_view, 2> conv_views{conv_wires[0], conv_wires[1]};
+    std::array<SimConversationSnapshot, 2> conv_out{};
+    ASSERT_TRUE(decode_sim_conversation_snapshots(conv_views, conv_out, err)) << err;
+    EXPECT_EQ(conv_out[0], conv_in[0]);
+    EXPECT_EQ(conv_out[1], conv_in[1]);
+
+    // Malformed RNCV rejections preserve output atomically.
+    SimConversationSnapshot sentinel = conv_out[0];
+    SimConversationSnapshot decode_target = sentinel;
+    std::string bad_wire = conv_wires[0];
+    bad_wire.push_back('\x00'); // trailing byte
+    std::string_view bad_view = bad_wire;
+    EXPECT_FALSE(decode_sim_conversation_snapshots({&bad_view, 1}, {&decode_target, 1}, err));
+    EXPECT_EQ(decode_target, sentinel);
+
+    bad_wire = conv_wires[0];
+    bad_wire.resize(bad_wire.size() - 3); // truncated
+    bad_view = bad_wire;
+    EXPECT_FALSE(decode_sim_conversation_snapshots({&bad_view, 1}, {&decode_target, 1}, err));
+    EXPECT_EQ(decode_target, sentinel);
+
+    bad_wire = conv_wires[0];
+    bad_wire[7] = 2; // invalid role (> 1)
+    bad_view = bad_wire;
+    EXPECT_FALSE(decode_sim_conversation_snapshots({&bad_view, 1}, {&decode_target, 1}, err));
+    EXPECT_EQ(decode_target, sentinel);
+
+    SimConversationSnapshot oversized = conv_in[0];
+    oversized.entry_text.assign(sim_conversation_text_limit + 1, 'x');
+    std::string untouched = "keep";
+    EXPECT_FALSE(encode_sim_conversation_snapshots({&oversized, 1}, {&untouched, 1}, err));
+    EXPECT_EQ(untouched, "keep");
+
+    SimConversationSnapshot too_many_replies = conv_in[0];
+    too_many_replies.replies.resize(sim_conversation_reply_limit + 1);
+    EXPECT_FALSE(encode_sim_conversation_snapshots({&too_many_replies, 1}, {&untouched, 1}, err));
+    EXPECT_EQ(untouched, "keep");
+
+    // 2. RNJV v1 batch round-trip (empty baseline + populated entries).
+    std::array<SimJournalSnapshot, 2> j_in{};
+    j_in[0].world = 999;
+    j_in[0].tick = 10;
+    j_in[0].actor = make_handle(55, nw::ObjectType::creature);
+    j_in[0].flags = sim_journal_flag_baseline;
+
+    j_in[1].world = 999;
+    j_in[1].tick = 88;
+    j_in[1].actor = make_handle(55, nw::ObjectType::creature);
+    j_in[1].flags = 0;
+    j_in[1].entries = {
+        SimJournalEntryRow{.quest_tag = "q_bandits", .entry_id = 10, .xp_awarded = 0, .completed = false},
+        SimJournalEntryRow{.quest_tag = "q_rescue", .entry_id = 20, .xp_awarded = 250, .completed = true},
+    };
+
+    std::array<std::string, 2> j_wires;
+    ASSERT_TRUE(encode_sim_journal_snapshots(j_in, j_wires, err)) << err;
+    std::array<std::string_view, 2> j_views{j_wires[0], j_wires[1]};
+    std::array<SimJournalSnapshot, 2> j_out{};
+    ASSERT_TRUE(decode_sim_journal_snapshots(j_views, j_out, err)) << err;
+    EXPECT_EQ(j_out[0], j_in[0]);
+    EXPECT_EQ(j_out[1], j_in[1]);
+
+    // Malformed RNJV rejections preserve output atomically.
+    SimJournalSnapshot j_sentinel = j_out[1];
+    SimJournalSnapshot j_target = j_sentinel;
+    bad_wire = j_wires[1];
+    bad_wire.push_back('Z');
+    bad_view = bad_wire;
+    EXPECT_FALSE(decode_sim_journal_snapshots({&bad_view, 1}, {&j_target, 1}, err));
+    EXPECT_EQ(j_target, j_sentinel);
+
+    SimJournalSnapshot empty_tag = j_in[1];
+    empty_tag.entries[0].quest_tag.clear();
+    EXPECT_FALSE(encode_sim_journal_snapshots({&empty_tag, 1}, {&untouched, 1}, err));
+    EXPECT_EQ(untouched, "keep");
+
+    SimJournalSnapshot too_many_entries = j_in[0];
+    too_many_entries.entries.resize(sim_journal_entry_limit + 1,
+        SimJournalEntryRow{.quest_tag = "q", .entry_id = 1, .xp_awarded = 0, .completed = false});
+    EXPECT_FALSE(encode_sim_journal_snapshots({&too_many_entries, 1}, {&untouched, 1}, err));
+    EXPECT_EQ(untouched, "keep");
+}
+
+TEST_F(SimLoopback, ConversationAndJournalSnapshotsDeliveredOverLoopback)
+{
+    auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(mod, nullptr);
+    start_host();
+
+    std::string diag;
+    SimModuleBootstrapStats bstats{};
+    ASSERT_TRUE(populate_sim_runtime_from_module(sim_rt, *mod, diag, &bstats)) << diag;
+    const auto* entry_area = find_sim_area(sim_rt.world, sim_rt.entry_area);
+    ASSERT_NE(entry_area, nullptr);
+
+    // Spawn an NPC speaker in the entry area and assign a dialog blueprint.
+    auto* npc = nw::kernel::objects().load_file<nw::Creature>("test_data/user/development/nw_chicken.utc");
+    ASSERT_NE(npc, nullptr);
+    nw::kernel::objects().components().set_area(npc->handle(), entry_area->area_handle.id);
+    nw::kernel::objects().components().set_position(npc->handle(), sim_rt.entry_position + glm::vec3{1.0f, 0.0f, 0.0f});
+    {
+        const SimActorSpawn spawn{.area = sim_rt.entry_area, .actor = npc->handle(), .position = sim_rt.entry_position + glm::vec3{1.0f, 0.0f, 0.0f}};
+        uint32_t idx = sim_invalid_slot;
+        Status st = Status::invalid_input;
+        ASSERT_TRUE(spawn_sim_actors(sim_rt.world, {&spawn, 1}, {&idx, 1}, {&st, 1}));
+        ASSERT_EQ(st, Status::ok);
+    }
+
+    // Configure quest journal catalog with completion + XP.
+    nw::Journal jcat;
+    nw::JournalCategory cat;
+    cat.tag = "q_rescue";
+    cat.xp = 250;
+    nw::JournalEntry e10;
+    e10.id = 10;
+    e10.end = 0;
+    nw::JournalEntry e20;
+    e20.id = 20;
+    e20.end = 1;
+    cat.entries.push_back(e10);
+    cat.entries.push_back(e20);
+    jcat.categories.push_back(std::move(cat));
+    nw::gameplay::set_journal_catalog(sim_rt.journal, std::move(jcat));
+
+    // Build a 2-turn conversation with entry text, sound, animation, delay, 2 replies, and quest completion.
+    auto dlg = std::make_shared<nw::Dialog>();
+    auto* entry0 = dlg->add_string("Welcome! Can you rescue the scout?", nw::LanguageID::english);
+    ASSERT_NE(entry0, nullptr);
+    entry0->node->speaker = "npc_guide";
+    entry0->node->sound = nw::Resref{"vs_guide_01"};
+    entry0->node->animation = nw::DialogAnimation::greeting;
+    entry0->node->delay = 500;
+    entry0->node->quest = "q_rescue";
+    entry0->node->quest_entry = 10;
+
+    auto* reply0 = entry0->add_string("I found the scout already!", nw::LanguageID::english);
+    reply0->node->speaker = "pc";
+    auto* reply1 = entry0->add_string("I need more time.", nw::LanguageID::english);
+    reply1->node->speaker = "pc";
+
+    auto* entry1 = reply0->add_string("Splendid work! Take this reward.", nw::LanguageID::english);
+    entry1->node->speaker = "npc_guide";
+    entry1->node->quest = "q_rescue";
+    entry1->node->quest_entry = 20;
+
+    ASSERT_TRUE(nw::gameplay::register_conversation_dialog(sim_rt.conversations, nw::Resref{"dlg_guide"}, dlg));
+
+    // Bind speaker's conversation resref via CreatureDescriptor propset.
+    auto& smalls_rt = nw::kernel::runtime();
+    ASSERT_NE(smalls_rt.load_module_from_source("test.sim_conv_helper", R"(
+import core.types as T;
+import nwn1.propsets as Props;
+fn set_conv(c: Creature, dlg: string): bool {
+    var cd = get_propset!(Props.CreatureDescriptor)(c);
+    cd.conversation = T.resref(dlg);
+    return true;
+}
+)"),
+        nullptr);
+    {
+        auto npc_arg = nw::smalls::Value::make_object(npc->handle());
+        npc_arg.type_id = smalls_rt.object_subtype_for_tag(nw::ObjectType::creature);
+        auto res = smalls_rt.execute_script("test.sim_conv_helper", "set_conv", {
+                                                                                    npc_arg,
+                                                                                    nw::smalls::Value::make_string(smalls_rt.alloc_string("dlg_guide")),
+                                                                                });
+        ASSERT_TRUE(res.ok()) << res.error_message;
+    }
+
+    // Connect peer 0 and inspect enriched session_ready.
+    const auto ready = connect_peer_ready(0);
+    EXPECT_EQ(ready["run_mode"], "live");
+    ASSERT_TRUE(ready.contains("actor"));
+    ASSERT_TRUE(ready.contains("area"));
+    ASSERT_TRUE(ready.contains("area_resref"));
+    EXPECT_EQ(ready["area_resref"], std::string{entry_area->template_resref.view()});
+    const auto player = nw::ObjectHandle::from_ull(std::stoull(ready["actor"].get_ref<const std::string&>()));
+
+    // First publish delivers baseline RNJV v1 journal snapshot on join.
+    std::array<ReceivedPackets, 2> rx;
+    step_and_publish(1, rx, false);
+    ASSERT_FALSE(rx[0].journals.empty());
+    EXPECT_EQ(rx[0].journals.front().actor, player);
+    EXPECT_NE((rx[0].journals.front().flags & sim_journal_flag_baseline), 0u);
+    EXPECT_TRUE(rx[0].journals.front().entries.empty());
+
+    // Start conversation over GNS loopback.
+    rx[0] = {};
+    send_sim_command(0, SimCommand{
+                            .actor = player,
+                            .target = npc->handle(),
+                            .kind = SimCommandKind::start_conversation,
+                        });
+    step_and_publish(3, rx, false);
+
+    ASSERT_FALSE(rx[0].conversations.empty());
+    const auto& start_snap = rx[0].conversations.front();
+    EXPECT_GT(start_snap.conversation_id, 0u);
+    EXPECT_EQ(start_snap.listener, player);
+    EXPECT_EQ(start_snap.speaker, npc->handle());
+    EXPECT_EQ(start_snap.status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::active));
+    EXPECT_EQ(start_snap.role, static_cast<uint8_t>(SimConversationRole::controller));
+    EXPECT_EQ(start_snap.entry_text, "Welcome! Can you rescue the scout?");
+    EXPECT_EQ(start_snap.speaker_tag, "npc_guide");
+    EXPECT_EQ(start_snap.sound, "vs_guide_01");
+    EXPECT_EQ(start_snap.animation, static_cast<uint16_t>(nw::DialogAnimation::greeting));
+    EXPECT_EQ(start_snap.delay, 500u);
+    ASSERT_EQ(start_snap.replies.size(), 2u);
+    EXPECT_EQ(start_snap.replies[0].reply_index, 0u);
+    EXPECT_EQ(start_snap.replies[0].text, "I found the scout already!");
+    EXPECT_EQ(start_snap.replies[1].reply_index, 1u);
+    EXPECT_EQ(start_snap.replies[1].text, "I need more time.");
+
+    // Entry 0 also assigned quest stage 10 -> RNJV snapshot delivered.
+    ASSERT_FALSE(rx[0].journals.empty());
+    ASSERT_EQ(rx[0].journals.back().entries.size(), 1u);
+    EXPECT_EQ(rx[0].journals.back().entries[0].quest_tag, "q_rescue");
+    EXPECT_EQ(rx[0].journals.back().entries[0].entry_id, 10u);
+    EXPECT_FALSE(rx[0].journals.back().entries[0].completed);
+    EXPECT_EQ(rx[0].journals.back().entries[0].xp_awarded, 0u);
+
+    // Select reply 0 -> advances to terminal entry1 (ended) + completes quest with 250 XP.
+    rx[0] = {};
+    send_sim_command(0, SimCommand{
+                            .actor = player,
+                            .target = npc->handle(),
+                            .param0 = 0,
+                            .kind = SimCommandKind::select_conversation_reply,
+                        });
+    step_and_publish(3, rx, false);
+
+    ASSERT_FALSE(rx[0].conversations.empty());
+    const auto& end_snap = rx[0].conversations.back();
+    EXPECT_EQ(end_snap.conversation_id, start_snap.conversation_id);
+    EXPECT_EQ(end_snap.listener, player);
+    EXPECT_EQ(end_snap.speaker, npc->handle());
+    EXPECT_EQ(end_snap.status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::ended));
+    EXPECT_EQ(end_snap.entry_text, "Splendid work! Take this reward.");
+    EXPECT_TRUE(end_snap.replies.empty());
+
+    ASSERT_FALSE(rx[0].journals.empty());
+    ASSERT_EQ(rx[0].journals.back().entries.size(), 1u);
+    EXPECT_EQ(rx[0].journals.back().entries[0].quest_tag, "q_rescue");
+    EXPECT_EQ(rx[0].journals.back().entries[0].entry_id, 20u);
+    EXPECT_TRUE(rx[0].journals.back().entries[0].completed);
+    EXPECT_EQ(rx[0].journals.back().entries[0].xp_awarded, 250u);
+
+    // Start again and abort -> delivers terminal aborted RNCV snapshot.
+    rx[0] = {};
+    send_sim_command(0, SimCommand{
+                            .actor = player,
+                            .target = npc->handle(),
+                            .kind = SimCommandKind::start_conversation,
+                        });
+    step_and_publish(2, rx, false);
+    ASSERT_FALSE(rx[0].conversations.empty());
+    const uint64_t second_conv_id = rx[0].conversations.back().conversation_id;
+
+    rx[0] = {};
+    send_sim_command(0, SimCommand{
+                            .actor = player,
+                            .target = npc->handle(),
+                            .kind = SimCommandKind::abort_conversation,
+                        });
+    step_and_publish(2, rx, false);
+    ASSERT_FALSE(rx[0].conversations.empty());
+    EXPECT_EQ(rx[0].conversations.back().conversation_id, second_conv_id);
+    EXPECT_EQ(rx[0].conversations.back().status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::aborted));
+    EXPECT_EQ(rx[0].conversations.back().speaker, npc->handle());
+}
+
+TEST_F(SimLoopback, PlayerTemplateResrefInstantiatesBlueprintOrFallsBack)
+{
+    auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(mod, nullptr);
+    ASSERT_TRUE(initialize_world(world, 778, 2));
+    ASSERT_TRUE(initialize_sim_runtime(sim_rt, world, RunMode::live_game, 0x1234ULL, 0));
+
+    std::string diag;
+    ASSERT_TRUE(populate_sim_runtime_from_module(sim_rt, *mod, diag)) << diag;
+
+    // 1. Valid creature blueprint ResRef instantiates blueprint with its authored tag.
+    sim_rt.player_template_resref = nw::Resref{"nw_chicken"};
+    nw::ObjectHandle actor0{};
+    AreaInstanceId area0{};
+    ASSERT_TRUE(bind_sim_session_on_join(sim_rt, 0, actor0, area0, diag)) << diag;
+    const auto* cre0 = nw::kernel::objects().get<nw::Creature>(actor0);
+    ASSERT_NE(cre0, nullptr);
+    EXPECT_FALSE(cre0->tag.view().empty());
+
+    // 2. Nonexistent blueprint ResRef falls back cleanly to make<Creature>().
+    sim_rt.player_template_resref = nw::Resref{"nonexistent_pc"};
+    nw::ObjectHandle actor1{};
+    AreaInstanceId area1{};
+    ASSERT_TRUE(bind_sim_session_on_join(sim_rt, 1, actor1, area1, diag)) << diag;
+    const auto* cre1 = nw::kernel::objects().get<nw::Creature>(actor1);
+    ASSERT_NE(cre1, nullptr);
+    EXPECT_NE(actor1, actor0);
+}
+
 #ifdef ROLLNW_TEST_SERVER_EXECUTABLE
 struct ScopedServerChild {
 #ifdef _WIN32
@@ -1323,7 +1676,9 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
                 while (sockets->ReceiveMessagesOnConnection(conn, &msg, 1) == 1) {
                     const std::string text(static_cast<const char*>(msg->m_pData), static_cast<size_t>(msg->m_cbSize));
                     msg->Release();
-                    if (text.size() >= 4 && (text.compare(0, 4, "RNSP") == 0 || text.compare(0, 4, "RNSE") == 0)) {
+                    if (text.size() >= 4
+                        && (text.compare(0, 4, "RNSP") == 0 || text.compare(0, 4, "RNSE") == 0
+                            || text.compare(0, 4, "RNCV") == 0 || text.compare(0, 4, "RNJV") == 0)) {
                         continue;
                     }
                     auto parsed = Json::parse(text, nullptr, false);
@@ -1346,10 +1701,140 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
         ASSERT_TRUE(ready.is_object()) << "Timed out waiting for session_ready:\n"
                                        << read_server_log();
         ASSERT_EQ(ready["kind"], "session_ready") << ready.dump();
+        EXPECT_EQ(ready["run_mode"], mode) << ready.dump();
         ASSERT_TRUE(ready.contains("actor")) << ready.dump();
         ASSERT_TRUE(ready.contains("area")) << ready.dump();
+        ASSERT_TRUE(ready.contains("area_resref")) << ready.dump();
+        EXPECT_FALSE(ready["area_resref"].get_ref<const std::string&>().empty()) << ready.dump();
+        ASSERT_TRUE(ready.contains("area_document_id")) << ready.dump();
+        ASSERT_TRUE(ready.contains("catalog_generation")) << ready.dump();
         const auto actor = nw::ObjectHandle::from_ull(std::stoull(ready["actor"].get_ref<const std::string&>()));
+        const auto ready_area = nw::ObjectHandle::from_ull(std::stoull(ready["area"].get_ref<const std::string&>()));
+        const uint32_t area_doc_id = ready["area_document_id"].get<uint32_t>();
+        const uint64_t catalog_gen = ready["catalog_generation"].get<uint64_t>();
         EXPECT_NE(actor.id, nw::object_invalid);
+        EXPECT_NE(ready_area.id, nw::object_invalid);
+        EXPECT_GT(area_doc_id, 0u);
+        EXPECT_GT(catalog_gen, 0u);
+
+        // Request view capabilities and open the live area document over RNVI/RNWT.
+        auto send_raw = [&](std::string_view wire) {
+            ASSERT_EQ(sockets->SendMessageToConnection(conn, wire.data(),
+                          static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr),
+                k_EResultOK)
+                << read_server_log();
+        };
+        SimPoseFrame captured_pose{};
+        bool saw_pose_baseline = false;
+        bool saw_journal_baseline = false;
+        auto recv_matching = [&](auto&& predicate) -> std::string {
+            std::string dec_err;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (std::chrono::steady_clock::now() < deadline) {
+                sockets->RunCallbacks();
+                SteamNetworkingMessage_t* msg = nullptr;
+                while (sockets->ReceiveMessagesOnConnection(conn, &msg, 1) == 1) {
+                    std::string payload(static_cast<const char*>(msg->m_pData), static_cast<size_t>(msg->m_cbSize));
+                    msg->Release();
+                    const std::string_view sv = payload;
+                    if (sv.size() >= 4 && sv.substr(0, 4) == "RNSP") {
+                        SimPoseFrame frame;
+                        if (decode_sim_pose_frames({&sv, 1}, {&frame, 1}, dec_err)) {
+                            for (const auto& row : frame.actors) {
+                                if (row.actor == actor) {
+                                    captured_pose = std::move(frame);
+                                    saw_pose_baseline = true;
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if (sv.size() >= 4 && sv.substr(0, 4) == "RNJV") {
+                        SimJournalSnapshot jsnap;
+                        if (decode_sim_journal_snapshots({&sv, 1}, {&jsnap, 1}, dec_err)
+                            && jsnap.actor == actor) {
+                            saw_journal_baseline = true;
+                        }
+                        continue;
+                    }
+                    if (sv.size() >= 4 && (sv.substr(0, 4) == "RNSE" || sv.substr(0, 4) == "RNCV")) {
+                        continue;
+                    }
+                    if (predicate(sv)) {
+                        return payload;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            return {};
+        };
+
+        std::string wire, err;
+        BrowserMessage cap_req{
+            .kind = BrowserMessageKind::view_capabilities_request,
+            .world = world_id,
+            .generation = catalog_gen,
+            .request = 1,
+        };
+        ASSERT_TRUE(encode_browser_messages(std::span{&cap_req, 1}, std::span{&wire, 1}));
+        send_raw(wire);
+        const std::string cap_reply = recv_matching([](std::string_view sv) {
+            auto parsed = Json::parse(sv, nullptr, false);
+            return parsed.is_object() && parsed.value("kind", "") == "browse_view_capabilities";
+        });
+        ASSERT_FALSE(cap_reply.empty()) << "Timed out waiting for view_capabilities:\n"
+                                        << read_server_log();
+        const auto cap_json = Json::parse(cap_reply, nullptr, false);
+        ASSERT_NE((cap_json["capabilities"].get<uint32_t>() & read_area_views), 0u) << cap_json.dump();
+
+        BrowserMessage area_open{
+            .kind = BrowserMessageKind::area_open,
+            .world = world_id,
+            .generation = catalog_gen,
+            .request = 2,
+            .resource = area_doc_id,
+        };
+        ASSERT_TRUE(encode_browser_messages(std::span{&area_open, 1}, std::span{&wire, 1}));
+        send_raw(wire);
+        const std::string rnvi_wire = recv_matching([](std::string_view sv) {
+            return sv.size() >= 4 && sv.substr(0, 4) == "RNVI";
+        });
+        ASSERT_FALSE(rnvi_wire.empty()) << "Timed out waiting for RNVI accepted:\n"
+                                        << read_server_log();
+        ViewInterestMessage accepted{};
+        std::string_view rnvi_sv = rnvi_wire;
+        ASSERT_TRUE(decode_view_interests(std::span{&rnvi_sv, 1}, std::span{&accepted, 1}, err)) << err;
+        ASSERT_EQ(accepted.op, ViewInterestOp::accepted) << "status=" << static_cast<int>(accepted.status);
+
+        ViewReceiveState receiver;
+        ASSERT_TRUE(expect_view_receives(std::span{&accepted.key, 1}, std::span{&receiver, 1}, 100, err)) << err;
+        ViewSnapshot view_snapshot;
+        ViewTransferStatus transfer_status = ViewTransferStatus::invalid;
+        uint64_t rx_ms = 101;
+        while (receiver.phase == ViewTransferPhase::active) {
+            const std::string rnwt_wire = recv_matching([](std::string_view sv) {
+                return sv.size() >= 4 && sv.substr(0, 4) == "RNWT";
+            });
+            ASSERT_FALSE(rnwt_wire.empty()) << "Timed out waiting for RNWT chunk:\n"
+                                            << read_server_log();
+            std::string_view rnwt_sv = rnwt_wire;
+            ViewTransferMessage part;
+            ASSERT_TRUE(decode_view_transfers(std::span{&rnwt_sv, 1}, std::span{&part, 1}, err)) << err;
+            ASSERT_TRUE(receive_view_parts(std::span{&receiver, 1}, std::span{&part, 1},
+                std::span{&view_snapshot, 1}, std::span{&transfer_status, 1}, rx_ms++));
+            ViewTransferMessage next_req;
+            ASSERT_TRUE(next_view_requests(std::span{&receiver, 1}, std::span{&next_req, 1},
+                std::span{&transfer_status, 1}, rx_ms++));
+            ASSERT_TRUE(encode_view_transfers(std::span{&next_req, 1}, std::span{&wire, 1}, err)) << err;
+            send_raw(wire);
+        }
+        ASSERT_EQ(receiver.phase, ViewTransferPhase::complete);
+        ASSERT_TRUE(std::holds_alternative<AreaViewSnapshot>(view_snapshot));
+        const auto& area_view = std::get<AreaViewSnapshot>(view_snapshot);
+
+        // Live area ObjectHandle in AreaViewSnapshot MUST match session_ready["area"] identically!
+        EXPECT_EQ(area_view.view.area, ready_area);
 
         // Send a valid RNSC gameplay command and verify we receive an RNSP baseline pose frame containing our actor!
         SimCommandPacket pkt;
@@ -1360,16 +1845,11 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
             .point = {0.0f, 1.0f, 0.0f},
             .kind = SimCommandKind::move_axis,
         }};
-        std::string wire, err;
         ASSERT_TRUE(encode_sim_commands({&pkt, 1}, {&wire, 1}, err)) << err;
-        ASSERT_EQ(sockets->SendMessageToConnection(conn, wire.data(),
-                      static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr),
-            k_EResultOK)
-            << read_server_log();
+        send_raw(wire);
 
-        bool saw_pose_baseline = false;
         const auto pose_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!saw_pose_baseline && std::chrono::steady_clock::now() < pose_deadline) {
+        while ((!saw_pose_baseline || !saw_journal_baseline) && std::chrono::steady_clock::now() < pose_deadline) {
             sockets->RunCallbacks();
             SteamNetworkingMessage_t* msg = nullptr;
             while (sockets->ReceiveMessagesOnConnection(conn, &msg, 1) == 1) {
@@ -1378,8 +1858,18 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
                     SimPoseFrame frame;
                     if (decode_sim_pose_frames({&payload, 1}, {&frame, 1}, err)) {
                         for (const auto& row : frame.actors) {
-                            if (row.actor == actor) { saw_pose_baseline = true; }
+                            if (row.actor == actor) {
+                                captured_pose = std::move(frame);
+                                saw_pose_baseline = true;
+                                break;
+                            }
                         }
+                    }
+                } else if (payload.size() >= 4 && payload.substr(0, 4) == "RNJV") {
+                    SimJournalSnapshot jsnap;
+                    if (decode_sim_journal_snapshots({&payload, 1}, {&jsnap, 1}, err)
+                        && jsnap.actor == actor) {
+                        saw_journal_baseline = true;
                     }
                 }
                 msg->Release();
@@ -1387,6 +1877,22 @@ TEST_F(SimLoopback, ServerExecutableStartsPlayableLiveAndPreviewModes)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         EXPECT_TRUE(saw_pose_baseline) << "Never received RNSP pose containing bound actor in mode=" << mode;
+        EXPECT_TRUE(saw_journal_baseline) << "Never received baseline RNJV journal snapshot in mode=" << mode;
+
+        // Verify 100% ObjectHandle parity between AreaViewSnapshot and RNSP!
+        EXPECT_EQ(captured_pose.area, area_view.view.area);
+        std::unordered_set<uint64_t> area_object_handles;
+        area_object_handles.reserve(area_view.view.objects.size());
+        for (const auto& obj : area_view.view.objects) {
+            area_object_handles.insert(obj.object.to_ull());
+        }
+        EXPECT_TRUE(area_object_handles.contains(actor.to_ull()))
+            << "Bound player actor handle missing from AreaViewSnapshot in mode=" << mode;
+        for (const auto& pose_row : captured_pose.actors) {
+            EXPECT_TRUE(area_object_handles.contains(pose_row.actor.to_ull()))
+                << "RNSP actor handle " << pose_row.actor.to_ull()
+                << " missing from AreaViewSnapshot in mode=" << mode;
+        }
 
         sockets->CloseConnection(conn, 0, "Test done", false);
         child.stop();

@@ -26,6 +26,7 @@ namespace nw::server {
 
 constexpr size_t sim_peer_command_queue_limit = 16;
 constexpr size_t sim_peer_reliable_event_queue_limit = 1024;
+constexpr size_t sim_peer_conversation_snapshot_queue_limit = 16;
 constexpr size_t sim_tick_command_batch_limit = 2048;
 constexpr uint32_t sim_pose_replication_stride = 3; // 60 Hz / 3 = 20 Hz Lane A pose cadence
 constexpr uint32_t sim_default_pose_keyframe_slice = 8;
@@ -40,10 +41,13 @@ struct SimSessionInputState {
     bool needs_pose_baseline = true;
     bool resync_required = false;
     bool owns_spawned_actor = false;
+    bool journal_snapshot_dirty = false;
+    bool journal_snapshot_baseline = true;
     uint32_t pose_keyframe_cursor = 0;
     uint32_t pose_overflow_cursor = 0;
     absl::flat_hash_set<uint64_t> visible_actors;
     std::deque<SimEventRow> pending_reliable_events;
+    std::deque<SimConversationSnapshot> pending_conversation_snapshots;
 };
 
 struct SimModuleBootstrapStats {
@@ -139,6 +143,7 @@ struct SimRuntime {
     AreaInstanceId entry_area{};
     glm::vec3 entry_position{0.0f};
     float entry_yaw = 0.0f;
+    Resref player_template_resref{}; // Optional creature blueprint ResRef for bind_sim_session_on_join.
     bool initialized = false;
 };
 
@@ -222,6 +227,25 @@ bool collect_sim_event_batch_chunks(SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::vector<uint32_t>& out_session_indices,
     std::vector<SimEventBatch>& out_batches);
+
+// Batch Lane B drain for staged rich conversation snapshots (RNCV v1).
+// Skips sessions currently marked resync_required.
+bool collect_sim_conversation_snapshots(SimRuntime& runtime,
+    std::span<const uint32_t> session_indices,
+    std::vector<uint32_t>& out_session_indices,
+    std::vector<SimConversationSnapshot>& out_snapshots);
+
+// Batch Lane B collector for dirty actor journal snapshots (RNJV v1).
+// Drains runtime.journal dirty actors first, then emits one full bounded
+// SimJournalSnapshot for each requested non-resyncing session marked dirty.
+bool collect_sim_journal_snapshots(SimRuntime& runtime,
+    std::span<const uint32_t> session_indices,
+    std::vector<uint32_t>& out_session_indices,
+    std::vector<SimJournalSnapshot>& out_snapshots);
+
+// Stages authoritative journal + active conversation snapshots for a session
+// that just completed Lane B resync recovery.
+bool stage_sim_resync_snapshots(SimRuntime& runtime, uint32_t session_index);
 
 // Builds an authoritative reliable RNSE v1 recovery snapshot for a resync_required
 // session: begins with SimEventKind::resync_required followed by actor_entered rows

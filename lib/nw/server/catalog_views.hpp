@@ -42,6 +42,27 @@ struct CatalogAreaRetention {
     bool retained = false;
 };
 
+struct LiveCatalogAreaBinding {
+    ObjectHandle area{};
+    uint32_t document = 0;
+};
+
+// Matches a batch of area ResRefs against BrowserCatalog area documents
+// (preferring native CAF JSON, falling back to GFF ARE). Unmatched entries
+// write 0. Atomic on batch size mismatch.
+bool match_catalog_area_documents(const BrowserCatalog& catalog,
+    std::span<const Resref> resrefs, std::span<uint32_t> out_documents, std::string& error);
+
+// Simulation-mode startup: bind already-instantiated live Area handles to their
+// BrowserCatalog area documents without allocating or duplicating native Areas.
+// Borrowed roots (owns_root = false) share ViewAuthority/CatalogViews budgets
+// and are never evicted or destroyed by release_catalog_views. Atomic on failure.
+bool register_live_catalog_areas(CatalogViews& owner, const BrowserCatalog& catalog,
+    std::span<const LiveCatalogAreaBinding> bindings, std::string& error);
+
+// Returns the registered catalog document ID for a live Area handle, or 0 if not registered.
+[[nodiscard]] uint32_t find_catalog_area_document(const CatalogViews& owner, ObjectHandle area) noexcept;
+
 // Cold singleton startup: bind the already registered kernel Module to its exact
 // native IFO catalog source. Charges one root/node and source bytes, owns neither
 // the Module nor its referenced Areas. Failure leaves catalog/view state unchanged.
