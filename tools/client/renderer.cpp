@@ -107,6 +107,15 @@ void ClientRenderer::begin_frame()
 #endif
 }
 
+void ClientRenderer::ensure_frame_color_initialized()
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        nwgfx_.ensure_frame_color_initialized();
+    }
+#endif
+}
+
 bool ClientRenderer::render_area_viewport(const std::filesystem::path& project_dir,
     uint64_t module_generation,
     std::string_view area_resource,
@@ -240,6 +249,45 @@ bool ClientRenderer::draw_browser_area_viewport(const nw::toolset::BrowserSessio
     (void)viewport;
     (void)dt_ms;
     return false;
+}
+
+nw::render::viewer::ViewerSession* ClientRenderer::prepare_live_area_viewport(ClientViewportRect viewport)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.prepare_live_area_viewport(viewport);
+    }
+#endif
+    (void)viewport;
+    return nullptr;
+}
+
+bool ClientRenderer::draw_live_area_viewport(uint64_t expected_scene_generation,
+    ClientViewportRect viewport, int32_t dt_ms)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.draw_live_area_viewport(expected_scene_generation, viewport, dt_ms);
+    }
+#endif
+    (void)expected_scene_generation;
+    (void)viewport;
+    (void)dt_ms;
+    return false;
+}
+
+nw::ObjectHandle ClientRenderer::pick_live_area_object(
+    float pixel_x, float pixel_y, ClientViewportRect viewport)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) {
+        return nwgfx_.pick_live_area_object(pixel_x, pixel_y, viewport);
+    }
+#endif
+    (void)pixel_x;
+    (void)pixel_y;
+    (void)viewport;
+    return nw::ObjectHandle{};
 }
 
 bool ClientRenderer::render_preview_viewport(const std::filesystem::path& project_dir,

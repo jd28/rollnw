@@ -36,6 +36,18 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
 
+    if (state.mode == ClientMode::live_play) {
+        if (state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none) {
+            state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+            system_interface.SetMouseCursor("arrow");
+        } else {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+        }
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
+
     if (event.button.button == SDL_BUTTON_LEFT && state.workbench.inventory_view.drag_source) {
         (void)forward_client_input(dispatch, ClientRmlRecipient::toolset,
             ClientRmlForwardPhase::before_native, context, window, event);

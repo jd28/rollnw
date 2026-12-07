@@ -222,6 +222,7 @@ add_executable(rollnw_test
     rollnw_client_ui_action.cpp
     rollnw_client_preview.cpp
     rollnw_client_live_session.cpp
+    rollnw_client_live_play.cpp
     rollnw_client_smalls_creature_feats.cpp
     rollnw_client_workbench_catalogues.cpp
     rollnw_client_workbench_lists.cpp
@@ -475,6 +476,8 @@ endif()
 if(TARGET rollnw_client_scene)
     target_sources(rollnw_test PRIVATE server_nwn_helper_scene.cpp server_nwn_object_scene.cpp server_nwn_area_scene.cpp server_nwn_body_scene.cpp server_nwn_item_scene.cpp server_browser_body_preview.cpp server_browser_object_loading.cpp)
     target_link_libraries(rollnw_test PRIVATE rollnw_client_scene)
+    set_property(SOURCE rollnw_client_live_play.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_SCENE=1")
 endif()
 
 add_dependencies(rollnw_test rollnw-tool-versions)

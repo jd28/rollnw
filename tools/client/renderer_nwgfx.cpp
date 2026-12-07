@@ -169,6 +169,13 @@ void ClientRendererNwgfx::begin_frame()
     }
 }
 
+void ClientRendererNwgfx::ensure_frame_color_initialized()
+{
+    if (rml_ready_) {
+        renderer_.ensure_frame_color_initialized();
+    }
+}
+
 bool ClientRendererNwgfx::render_area_viewport(const std::filesystem::path& project_dir,
     uint64_t module_generation,
     std::string_view area_resource,
@@ -236,6 +243,34 @@ bool ClientRendererNwgfx::draw_browser_area_viewport(const nw::toolset::BrowserS
     renderer_.finish_render_pass();
     auto* command_list = renderer_.command_list();
     return command_list && viewer_viewport_->draw_browser_area(command_list, session, views, presentation, viewport, dt_ms);
+}
+
+nw::render::viewer::ViewerSession* ClientRendererNwgfx::prepare_live_area_viewport(ClientViewportRect viewport)
+{
+    if (!rml_ready_ || !context_ || !viewport.valid()) { return nullptr; }
+    renderer_.finish_render_pass();
+    if (!viewer_viewport_) { viewer_viewport_ = std::make_unique<ClientViewerViewport>(context_); }
+    viewer_viewport_->set_area_options(area_viewer_options_);
+    return viewer_viewport_->prepare_live_area(viewport);
+}
+
+bool ClientRendererNwgfx::draw_live_area_viewport(uint64_t expected_scene_generation,
+    ClientViewportRect viewport, int32_t dt_ms)
+{
+    if (!rml_ready_ || !context_ || !viewport.valid() || !viewer_viewport_) { return false; }
+    renderer_.finish_render_pass();
+    renderer_.ensure_frame_color_initialized();
+    auto* command_list = renderer_.command_list();
+    return command_list
+        && viewer_viewport_->draw_live_area(command_list, expected_scene_generation, viewport, dt_ms);
+}
+
+nw::ObjectHandle ClientRendererNwgfx::pick_live_area_object(
+    float pixel_x, float pixel_y, ClientViewportRect viewport)
+{
+    return viewer_viewport_
+        ? viewer_viewport_->pick_live_area_object(pixel_x, pixel_y, viewport)
+        : nw::ObjectHandle{};
 }
 
 nw::render::viewer::ViewerSession* ClientRendererNwgfx::prepare_browser_object_viewport(nw::toolset::BrowserSession& session,

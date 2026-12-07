@@ -24,6 +24,80 @@
 #include <utility>
 
 namespace nw::toolset::client_application_detail {
+namespace {
+
+void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationState& state,
+    Rml::Vector2f point, ClientViewportRect rect, bool hostile_modifier)
+{
+    auto& live = state.live_play;
+    if (live.session.phase != nw::toolset::LiveSessionPhase::ready || !live.scene_installed) {
+        return;
+    }
+
+    nw::toolset::collect_live_door_pick_candidates(
+        live.session, live.door_handles_scratch, live.door_indices_scratch);
+
+    nw::toolset::LiveWorldClickInput click{};
+    if (!live.door_handles_scratch.empty()) {
+        if (const auto door_hit = renderer.viewer_area_door_hit(
+                point.x, point.y, rect, live.door_handles_scratch);
+            door_hit && door_hit->door_index < live.door_indices_scratch.size()) {
+            click.kind = nw::toolset::LiveWorldClickKind::door;
+            click.target = door_hit->door;
+            click.door_index = live.door_indices_scratch[door_hit->door_index];
+            click.door_side = 0;
+        }
+    }
+
+    if (click.kind == nw::toolset::LiveWorldClickKind::none) {
+        const auto picked = renderer.pick_live_area_object(point.x, point.y, rect);
+        if (picked != nw::ObjectHandle{} && picked != live.session.controlled_actor) {
+            switch (picked.type) {
+            case nw::ObjectType::item:
+                click.kind = nw::toolset::LiveWorldClickKind::item;
+                click.target = picked;
+                break;
+            case nw::ObjectType::placeable:
+                click.kind = nw::toolset::LiveWorldClickKind::placeable;
+                click.target = picked;
+                break;
+            case nw::ObjectType::creature:
+                click.kind = nw::toolset::LiveWorldClickKind::creature;
+                click.target = picked;
+                click.hostile_modifier = hostile_modifier;
+                break;
+            case nw::ObjectType::door: {
+                for (size_t i = 0; i < live.door_handles_scratch.size(); ++i) {
+                    if (live.door_handles_scratch[i] == picked && i < live.door_indices_scratch.size()) {
+                        click.kind = nw::toolset::LiveWorldClickKind::door;
+                        click.target = picked;
+                        click.door_index = live.door_indices_scratch[i];
+                        click.door_side = 0;
+                        break;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+
+    if (click.kind == nw::toolset::LiveWorldClickKind::none) {
+        if (const auto surface = renderer.viewer_area_surface_point(point.x, point.y, rect)) {
+            click.kind = nw::toolset::LiveWorldClickKind::ground;
+            click.point = *surface;
+        }
+    }
+
+    if (const auto action = nw::toolset::build_live_world_click_command(click)) {
+        (void)nw::toolset::enqueue_live_actions(live.session, std::span{&*action, 1});
+    }
+}
+
+} // namespace
+
 ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatchState& dispatch, ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state)
 {
     auto* window = surfaces.window;
@@ -34,6 +108,37 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+
+    if (state.mode == ClientMode::live_play) {
+        const auto point = to_context_point(window, event.button.x, event.button.y);
+        if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        const ClientViewportRect live_rect{
+            0,
+            0,
+            static_cast<uint32_t>(std::max(1, frame_width)),
+            static_cast<uint32_t>(std::max(1, frame_height)),
+        };
+        const auto world_route = client_world_pointer_route(event, window, context, palette_context,
+            palette_doc, state, WorkspaceViewerViewportKind::area);
+        if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
+            state.viewer_viewport_last_point = point;
+            if (event.button.button == SDL_BUTTON_LEFT) {
+                const bool hostile = (SDL_GetModState() & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
+                handle_live_play_world_click(renderer, state, point, live_rect, hostile);
+            } else if (event.button.button == SDL_BUTTON_RIGHT || event.button.button == SDL_BUTTON_MIDDLE) {
+                state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::pc;
+                state.viewer_viewport_drag_mode = ClientViewportDragMode::look;
+                system_interface.SetMouseCursor("grabbing");
+            }
+        }
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
 
     blur_focused_object_variable_input(context,
         to_context_point(window, event.button.x, event.button.y));
@@ -344,6 +449,30 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (state.mode == ClientMode::live_play) {
+        const auto point = to_context_point(window, event.motion.x, event.motion.y);
+        if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+            const float dx = point.x - state.viewer_viewport_last_point.x;
+            const float dy = point.y - state.viewer_viewport_last_point.y;
+            state.viewer_viewport_last_point = point;
+            const auto world_route = client_world_pointer_route(event, window, context, palette_context,
+                palette_doc, state, WorkspaceViewerViewportKind::area);
+            if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
+                state.runtime_input.mouse_look_pixels.x += dx;
+                state.runtime_input.mouse_look_pixels.y += dy;
+                system_interface.SetMouseCursor("grabbing");
+            } else {
+                state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+                nw::toolset::discard_runtime_pointer_input(state.runtime_input);
+                system_interface.SetMouseCursor("arrow");
+            }
+        } else if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+        }
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     auto* focused = context ? context->GetFocusElement() : nullptr;
     if (state.workbench.inventory_view.drag_source
         || (focused && focused->IsPseudoClassSet("active") && focused->IsClassSet("inventory_draggable"))) {
@@ -596,6 +725,21 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
     auto* palette_doc = surfaces.palette_doc;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (state.mode == ClientMode::live_play) {
+        const auto point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
+        if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+        } else if (event.wheel.y != 0.0f) {
+            const auto world_route = client_world_pointer_route(event, window, context, palette_context,
+                palette_doc, state, WorkspaceViewerViewportKind::area);
+            if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
+                state.runtime_input.wheel_zoom += event.wheel.y;
+            }
+        }
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     {
         if (state.project_blueprint_drag.active()
             && state.project_blueprint_drag.threshold_crossed) {

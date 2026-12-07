@@ -36,7 +36,7 @@
 namespace nw::toolset {
 using namespace client_application_detail;
 
-int run_client_application(const char* executable, const char* server_connection, const char* server_module)
+int run_client_application(const char* executable, const ClientApplicationOptions& options)
 {
     LoguruOutputCapture log_capture;
     LOG_F(INFO, "{} {}", ROLLNW_TOOL_NAME, ROLLNW_TOOL_VERSION);
@@ -130,6 +130,11 @@ int run_client_application(const char* executable, const char* server_connection
     // their storage is still live. Normal shutdown resets the context borrows.
     const auto feature_cleanup = create_scope_exit([&] {
         if (!rml_runtime.contexts().toolset) { return; }
+#ifdef ROLLNW_WITH_SERVER
+        nw::toolset::disconnect_live(state.live_play.connection, &state.live_play.session);
+#endif
+        state.live_local_server.stop();
+        nw::toolset::reset_live_play_runtime(state.live_play);
         (void)nw::toolset::close_loading_dialog_delivery(state.loading);
         nw::toolset::close_runtime_gamepad(state.runtime_input);
         renderer.wait_idle();
@@ -284,6 +289,22 @@ int run_client_application(const char* executable, const char* server_connection
         }
         state.play_preview.inventory_document = nullptr;
     });
+    state.live_play_hud.document = rml_runtime.load_document(*palette_context,
+        nw::Resource{nw::Resref{"ui/live_play_hud"}, nw::ResourceType::rml});
+    if (!state.live_play_hud.document) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "LoadDocument failed: ui/live_play_hud.rml");
+        return 1;
+    }
+    nw::toolset::LivePlayHudListener live_hud_listener{
+        state.live_play.session, state.live_play.hud, state.live_play_hud};
+    palette_context->AddEventListener("click", &live_hud_listener);
+    const auto live_hud_listener_cleanup = create_scope_exit([&] {
+        if (rml_runtime.contexts().palette) {
+            palette_context->RemoveEventListener("click", &live_hud_listener);
+        }
+        state.live_play_hud.document = nullptr;
+        state.live_play_hud.visible = false;
+    });
     const std::filesystem::path executable_arg{executable};
     state.client_executable = executable_arg.has_parent_path()
         ? std::filesystem::absolute(executable_arg)
@@ -355,21 +376,72 @@ int run_client_application(const char* executable, const char* server_connection
         clear_active_object_details(state);
         state.workbench.appearance_view.appearance_body_preview_object = nw::ObjectHandle{};
     });
-    if (server_connection) {
-        const auto connected = loopback_server_port(server_connection)
-            ? state.backend.open_recent_workspace({server_connection, server_connection, {}, RecentProjectKind::server},
-                  state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions")
-            : state.backend.connect_workspace(server_connection);
-        append_output(state, connected.status == CommandStatus::rejected ? "warn" : "info", connected.message);
-    }
-    if (server_module) {
-        const auto path = std::filesystem::absolute(server_module).lexically_normal();
-        const auto result = state.backend.open_recent_workspace({project_display_name(path), path.string()},
-            state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions");
-        append_output(state, result.status == CommandStatus::rejected ? "warn" : "info", result.message);
+    if (options.play_target && options.play_target[0] != '\0') {
+        state.mode = ClientMode::live_play;
+        doc->Hide();
+        palette_doc->Hide();
+        state.live_play.target = options.play_target;
+        state.live_play.run_mode = options.play_mode;
+        state.live_play.target_kind = nw::toolset::classify_live_play_target(options.play_target);
+        std::string live_error;
+        if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::endpoint) {
+#ifdef ROLLNW_WITH_SERVER
+            if (!nw::toolset::connect_live_endpoint(state.live_play.connection, state.live_play.session,
+                    options.play_target, server::AccessToken{}, live_error)) {
+                LOG_F(ERROR, "Live play endpoint connection failed: {}", live_error);
+                nw::toolset::fail_live_session(state.live_play.session, live_error);
+            }
+#else
+            nw::toolset::fail_live_session(state.live_play.session,
+                "Client was built without live server networking support");
+#endif
+        } else if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::module_path) {
+            const auto module_path = std::filesystem::absolute(options.play_target).lexically_normal();
+            if (!nw::kernel::resman().load_module(module_path)) {
+                LOG_F(WARNING, "Live play: could not mount local module resources from '{}'",
+                    module_path.string());
+            }
+            const auto server_exe = nw::toolset::local_server_executable(state.client_executable);
+            const auto sessions_root = state.shell_view.preferences_path.parent_path() / "live_sessions";
+            const nw::toolset::LocalServerOptions server_options{
+                .mode = options.play_mode,
+            };
+            if (state.live_local_server.start(server_exe, module_path, sessions_root,
+                    live_error, server_options)) {
+                state.live_play.local_server_connecting = true;
+                state.live_play.session.phase = nw::toolset::LiveSessionPhase::connecting;
+            } else {
+                LOG_F(ERROR, "Live play local server start failed: {}", live_error);
+                nw::toolset::fail_live_session(state.live_play.session, live_error);
+            }
+        } else {
+            nw::toolset::fail_live_session(state.live_play.session,
+                "Invalid --play target: expected host:port or module path");
+        }
+        (void)nw::toolset::sync_live_play_hud_state(state.live_play.session, state.live_play.hud);
+        nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true);
+    } else {
+        if (options.server_connection) {
+            const auto connected = loopback_server_port(options.server_connection)
+                ? state.backend.open_recent_workspace({options.server_connection, options.server_connection, {}, RecentProjectKind::server},
+                      state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions")
+                : state.backend.connect_workspace(options.server_connection);
+            append_output(state, connected.status == CommandStatus::rejected ? "warn" : "info", connected.message);
+        }
+        if (options.server_module) {
+            const auto path = std::filesystem::absolute(options.server_module).lexically_normal();
+            const auto result = state.backend.open_recent_workspace({project_display_name(path), path.string()},
+                state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions");
+            append_output(state, result.status == CommandStatus::rejected ? "warn" : "info", result.message);
+        }
     }
     const int exit_code = run_client_frames(surfaces, renderer, state, object_workbench_change_listener, log_capture);
 
+#ifdef ROLLNW_WITH_SERVER
+    nw::toolset::disconnect_live(state.live_play.connection, &state.live_play.session);
+#endif
+    state.live_local_server.stop();
+    nw::toolset::reset_live_play_runtime(state.live_play);
     state.backend.disconnect_workspace();
 
     (void)nw::toolset::close_loading_dialog_delivery(state.loading);

@@ -363,6 +363,69 @@ struct ClientViewerViewport::Impl {
         return true;
     }
 
+    viewer::ViewerSession* prepare_live_area(ClientViewportRect viewport)
+    {
+        if (!context || !viewport.valid() || !ensure_runtime()) {
+            return nullptr;
+        }
+        auto preview_options = session->preview_scene_load_options();
+        preview_options.visual_render_mode = nw::ObjectVisualRenderMode::game;
+        preview_options.area_object_editing = false;
+        session->set_preview_scene_load_options(preview_options);
+        session->set_area_lights_enabled(area_options.lights_enabled);
+        session->set_area_debug_enabled(false);
+        session->set_area_triggers_enabled(false);
+        session->set_area_encounters_enabled(false);
+        session->set_area_object_selection_enabled(false);
+        session->clear_tile_grid_debug_geometry();
+        session->clear_transient_debug_geometry();
+        update_camera_viewport(viewport);
+        return session.get();
+    }
+
+    bool draw_live_area(nw::gfx::CommandList* command_list,
+        uint64_t expected_scene_generation, ClientViewportRect viewport, int32_t dt_ms)
+    {
+        if (!context || !command_list || !viewport.valid() || !session
+            || !session->scene() || !session->scene()->external_object_identities
+            || expected_scene_generation == 0
+            || session->scene_generation() != expected_scene_generation) {
+            return false;
+        }
+        update_camera_viewport(viewport);
+        draw(command_list, viewport, dt_ms);
+        return true;
+    }
+
+    nw::ObjectHandle pick_live_area_object(
+        float pixel_x, float pixel_y, ClientViewportRect viewport)
+    {
+        if (!session || !viewport.valid() || !session->scene()
+            || session->scene_kind() != viewer::ViewerSceneKind::area
+            || !session->scene()->area_render_scene) {
+            return nw::ObjectHandle{};
+        }
+        const auto vv = to_viewer_viewport(viewport);
+        session->update_viewport(vv);
+        const std::array pixels{glm::vec2{pixel_x, pixel_y}};
+        std::array<viewer::AreaObjectSelection, 1> selections{};
+        viewer::select_area_pointer_objects(
+            pixels,
+            session->camera(),
+            vv,
+            *session->scene()->area_render_scene,
+            *session->scene(),
+            selections,
+            {
+                .target = viewer::AreaObjectSelectionTarget::object,
+                .triggers_enabled = false,
+                .encounters_enabled = false,
+            });
+        return selections[0].status == viewer::AreaObjectSelectionStatus::hit
+            ? selections[0].object
+            : nw::ObjectHandle{};
+    }
+
     viewer::ViewerSession* prepare_browser_object(nw::toolset::BrowserSession& browser,
         nw::toolset::BrowserViews& views, nw::toolset::BrowserObjectLoading& loading,
         nw::toolset::BrowserAreaPresentation& presentation, uint64_t now, ClientViewportRect viewport)
@@ -2202,6 +2265,23 @@ bool ClientViewerViewport::draw_browser_area(nw::gfx::CommandList* command_list,
     nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
 {
     return impl_ && impl_->draw_browser_area(command_list, browser, views, presentation, viewport, dt_ms);
+}
+
+nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_live_area(ClientViewportRect viewport)
+{
+    return impl_ ? impl_->prepare_live_area(viewport) : nullptr;
+}
+
+bool ClientViewerViewport::draw_live_area(nw::gfx::CommandList* command_list,
+    uint64_t expected_scene_generation, ClientViewportRect viewport, int32_t dt_ms)
+{
+    return impl_ && impl_->draw_live_area(command_list, expected_scene_generation, viewport, dt_ms);
+}
+
+nw::ObjectHandle ClientViewerViewport::pick_live_area_object(
+    float pixel_x, float pixel_y, ClientViewportRect viewport)
+{
+    return impl_ ? impl_->pick_live_area_object(pixel_x, pixel_y, viewport) : nw::ObjectHandle{};
 }
 
 nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_browser_object(

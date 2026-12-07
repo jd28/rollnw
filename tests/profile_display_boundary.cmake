@@ -189,7 +189,13 @@ foreach(path IN ITEMS
     tools/client/nwn_creature_assets.hpp
     tools/client/nwn_creature_assets.cpp
     tools/client/startup_models.hpp
-    tools/client/startup_models.cpp)
+    tools/client/startup_models.cpp
+    tools/client/live_play_hud.hpp
+    tools/client/live_play_hud.cpp
+    tools/client/live_play_hud_view.hpp
+    tools/client/live_play_hud_view.cpp
+    tools/client/live_play_runtime.hpp
+    tools/client/live_play_runtime.cpp)
     file(READ "${ROLLNW_SOURCE_DIR}/${path}" source)
     # Generic profile package names occur in string literals or script imports.
     # Native members such as batch.propsets do not select a profile schema.
