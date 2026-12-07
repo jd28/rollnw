@@ -5,10 +5,9 @@ server-first, multi-genre RPG engine. This is a dependency order, not a
 schedule. Detailed designs, contracts, and test evidence stay in
 [issues/](issues/README.md).
 
-**Current focus:** **Phase 3 baseline complete** (lifecycle event dispatcher +
-gameplay journal & conversation engine in `nw-gameplay`); next choice is
-extending native plot/narrative authoring (Phase 3 follow-up) or starting
-**Phase 4** client live-play integration.
+**Current focus:** **Phase 4 in flight — Slice 4A complete** (server live-view
+handle binding + `RNCV`/`RNJV` conversation & journal snapshots); next is
+**Slice 4B** (headless client `LivePlaySession` + `LiveConnection`).
 
 ```text
 [DONE]    0. Variable Authoring
@@ -83,21 +82,27 @@ extending native plot/narrative authoring (Phase 3 follow-up) or starting
     `sim_protocol` (`RNSC`/`RNSE`) and `SimRuntime`.
 - **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
   check-annotated reply metadata, multi-objective journals, co-op observers,
-  and native text DSL / bark matcher.
-- *Ref:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md)
+  and split toolset dialogue editor.
+- *Refs:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md),
+  [narrative-plot-and-dialogue-architecture.md](issues/narrative-plot-and-dialogue-architecture.md)
 
-### Phase 4 — Shared Live Replication · `Partial`
-- **Done (server):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
-  `rollnw-server` module bootstrap, `RNSC`/`RNSP`/`RNSE` codecs, GNS loopback
-  with loss/resync recovery, crowded AOI, and 60 Hz capacity baselines (`10/10`
-  scenarios `<= 12 ms` p99).
+### Phase 4 — Shared Live Replication · `In Flight (4A Done)`
+- **Done (server + Slice 4A):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
+  `rollnw-server` module bootstrap, `RNSC`/`RNSP`/`RNSE`/`RNCV`/`RNJV` codecs,
+  live `SimArea` registration in `ViewAuthority` (exact `ObjectHandle` parity
+  between `AreaViewSnapshot` and `RNSP`/`RNSE`), enriched `session_ready`,
+  configurable join player template, GNS loopback with loss/resync recovery,
+  crowded AOI, and 60 Hz capacity baselines (`10/10` scenarios `<= 12 ms` p99).
 - **Remaining:**
-  - Client live-play integration in `tools/client/` (`RNSC`/`RNSP`/`RNSE`
-    consumer, actor interpolation, input-to-command wiring, play HUD).
-  - Live-world periodic checkpoints / savegames (autosave, area transition,
-    manual save, vault flush).
+  - **4B:** Headless client `LivePlaySession` (2-snapshot interpolation, input →
+    `RNSC`, `RNSP`/`RNSE`/`RNCV`/`RNJV` consumer) + `LiveConnection` + `LocalServer`
+    `--mode live|preview`.
+  - **4C:** Client viewport multi-actor live driver, `ClientControlRole::player`
+    routing, and minimal play HUD (vitals, conversation, journal, inventory).
+  - **4D:** Periodic async frozen-cut live-world checkpoints + `--resume-checkpoint`.
 - *Refs:* [server-simulation-plan.md](issues/closed/server-simulation-plan.md),
-  [server-simulation-baselines.md](issues/server-simulation-baselines.md)
+  [server-simulation-baselines.md](issues/server-simulation-baselines.md),
+  [server-checkpoint-scheduling.md](issues/server-checkpoint-scheduling.md)
 
 ### Phase 5 — Multi-Genre Combat & Rule Policies · `Partial`
 - **Done:** Profile-agnostic combat/ability scheduler + near-complete NWN1 rules
