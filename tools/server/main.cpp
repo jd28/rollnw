@@ -10,12 +10,14 @@
 #include <nw/server/crypto_primitives.hpp>
 #include <nw/server/network_gns.hpp>
 #include <nw/server/protocol_json.hpp>
+#include <nw/server/sim_checkpoints.hpp>
 #include <nw/server/sim_runtime.hpp>
 #include <nw/server/transport_gns.hpp>
 #include <nw/server/workspace_authoring.hpp>
 #include <nw/server/workspace_files.hpp>
 #include <nw/server/workspace_recovery.hpp>
 #include <nw/smalls/runtime.hpp>
+#include <nw/util/platform.hpp>
 
 #include <fmt/core.h>
 #include <nlohmann/json.hpp>
@@ -56,6 +58,9 @@ void usage()
                "  --mode MODE      Host run mode: edit (default), live, or preview\n"
                "  --max-players N  Standalone session cap (1..8 edit/preview, 1..256 live)\n"
                "  --seed UINT64    Deterministic simulation PRNG seed (live/preview only)\n"
+               "  --checkpoint-dir PATH         Directory for periodic live-world checkpoints (live only)\n"
+               "  --checkpoint-interval-sec N   Checkpoint cadence in seconds (1..86400, default 60, live only)\n"
+               "  --resume-checkpoint PATH      Resume live simulation from RNLC v1 checkpoint file (live only)\n"
                "  --install PATH   NWN resource installation (otherwise auto-detect)\n"
                "  --user PATH      NWN user resource directory (otherwise auto-detect)\n"
                "  --stdlib PATH    Smalls packages (default: beside the executable)\n"
@@ -203,6 +208,7 @@ int main(int argc, char** argv)
         return 0;
     }
     std::filesystem::path module_path, config_path, install_path, user_path, identity_path, ready_path;
+    std::filesystem::path checkpoint_dir, resume_checkpoint_path;
     nw::ConfigOptions options;
     options.profile = "nwn1";
     RunMode run_mode = RunMode::edit_workspace;
@@ -211,6 +217,8 @@ int main(int argc, char** argv)
     bool max_players_set = false;
     uint64_t sim_seed = 0;
     bool seed_set = false;
+    uint32_t checkpoint_interval_sec = live_checkpoint_default_interval_sec;
+    bool checkpoint_interval_set = false;
     uint16_t port = 5121;
     bool broker_mode = false;
     bool bypass_authentication = false;
@@ -268,6 +276,18 @@ int main(int argc, char** argv)
                 usage();
                 return 1;
             }
+        } else if (arg == "--checkpoint-dir") {
+            checkpoint_dir = argument_path(value);
+        } else if (arg == "--checkpoint-interval-sec") {
+            checkpoint_interval_set = true;
+            const auto [end, code] = std::from_chars(value.data(), value.data() + value.size(), checkpoint_interval_sec);
+            if (code != std::errc{} || end != value.data() + value.size()
+                || checkpoint_interval_sec == 0 || checkpoint_interval_sec > live_checkpoint_max_interval_sec) {
+                fmt::print(stderr, "--checkpoint-interval-sec must be in 1..{}\n", live_checkpoint_max_interval_sec);
+                return 1;
+            }
+        } else if (arg == "--resume-checkpoint") {
+            resume_checkpoint_path = argument_path(value);
         } else if (arg == "--config") {
             config_path = argument_path(value);
         } else if (arg == "--identity") {
@@ -301,8 +321,17 @@ int main(int argc, char** argv)
         usage();
         return 1;
     }
-    if (broker_mode && (mode_set || max_players_set || seed_set)) {
-        fmt::print(stderr, "--mode, --max-players, and --seed cannot be used with --broker\n");
+    if (broker_mode && (mode_set || max_players_set || seed_set || !checkpoint_dir.empty() || checkpoint_interval_set || !resume_checkpoint_path.empty())) {
+        fmt::print(stderr, "--mode, --max-players, --seed, and checkpoint flags cannot be used with --broker\n");
+        return 1;
+    }
+    if ((!checkpoint_dir.empty() || checkpoint_interval_set || !resume_checkpoint_path.empty())
+        && run_mode != RunMode::live_game) {
+        fmt::print(stderr, "--checkpoint-dir, --checkpoint-interval-sec, and --resume-checkpoint require --mode live\n");
+        return 1;
+    }
+    if (checkpoint_interval_set && checkpoint_dir.empty()) {
+        fmt::print(stderr, "--checkpoint-interval-sec requires --checkpoint-dir\n");
         return 1;
     }
     if (seed_set && run_mode == RunMode::edit_workspace) {
@@ -325,6 +354,8 @@ int main(int argc, char** argv)
     }
     World world;
     SimRuntime sim_runtime;
+    LiveCheckpointWriter checkpoint_writer;
+    LiveCheckpointScheduler checkpoint_scheduler;
     WorkspaceStore workspace;
     Transport transport;
     BrowserCatalog catalog;
@@ -456,10 +487,48 @@ int main(int argc, char** argv)
                     64u, sim_max_areas);
                 SimModuleBootstrapStats bootstrap_stats{};
                 if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns(), area_capacity)
-                    || !populate_sim_runtime_from_module(sim_runtime, *module, diagnostic, &bootstrap_stats)
-                    || !bind_live_sim_areas(catalog_views, catalog, sim_runtime, diagnostic)
+                    || !populate_sim_runtime_from_module(sim_runtime, *module, diagnostic, &bootstrap_stats)) {
+                    throw std::runtime_error("Cannot initialize server simulation runtime: " + diagnostic);
+                }
+                if (!resume_checkpoint_path.empty()) {
+                    LiveCheckpointSnapshot resumed_snapshot;
+                    if (!read_live_checkpoint_file(resume_checkpoint_path, resumed_snapshot, diagnostic)
+                        || !restore_live_checkpoint(sim_runtime, resumed_snapshot, diagnostic)) {
+                        throw std::runtime_error("Cannot resume live checkpoint: " + diagnostic);
+                    }
+                    fmt::print("Resumed live checkpoint '{}'; tick {}; seed {}; {} areas; {} journal rows\n",
+                        nw::path_to_string(resume_checkpoint_path),
+                        sim_runtime.world.clock.current_tick,
+                        sim_runtime.world.seed,
+                        resumed_snapshot.areas.size(),
+                        resumed_snapshot.journal_rows.size());
+                }
+                if (!bind_live_sim_areas(catalog_views, catalog, sim_runtime, diagnostic)
                     || !attach_sim_runtime(transport, sim_runtime, diagnostic)) {
                     throw std::runtime_error("Cannot initialize server simulation runtime: " + diagnostic);
+                }
+                if (run_mode == RunMode::live_game && !checkpoint_dir.empty()) {
+                    std::error_code dir_ec;
+                    const auto dir_status = std::filesystem::status(checkpoint_dir, dir_ec);
+                    if (!dir_ec && std::filesystem::exists(dir_status) && !std::filesystem::is_directory(dir_status)) {
+                        throw std::runtime_error("Checkpoint directory path is not a directory");
+                    }
+                    if (dir_ec || !std::filesystem::exists(dir_status)) {
+                        std::filesystem::create_directories(checkpoint_dir, dir_ec);
+                        if (dir_ec) {
+                            throw std::runtime_error("Cannot create checkpoint directory: " + dir_ec.message());
+                        }
+                    }
+                    const std::filesystem::path target_file = checkpoint_dir / "live_checkpoint.rnlc";
+                    const uint64_t interval_ticks = static_cast<uint64_t>(checkpoint_interval_sec)
+                        * sim_runtime.world.clock.ticks_per_second;
+                    configure_live_checkpoint_scheduler(checkpoint_scheduler, target_file,
+                        interval_ticks, sim_runtime.world.clock.current_tick);
+                    if (!start_live_checkpoint_writer(checkpoint_writer)) {
+                        throw std::runtime_error("Cannot start live checkpoint background writer");
+                    }
+                    fmt::print("Live checkpoints enabled: '{}' (interval {}s / {} ticks)\n",
+                        nw::path_to_string(target_file), checkpoint_interval_sec, interval_ticks);
                 }
                 fmt::print("Simulation host ({}); seed {}; {} Hz; {} areas ({} nav, {} doors, {} triggers); {} actors; up to {} clients\n",
                     run_mode_name(run_mode), sim_runtime.world.seed, sim_runtime.world.clock.ticks_per_second,
@@ -513,6 +582,7 @@ int main(int argc, char** argv)
         std::fflush(stdout);
         bool announced_admission = false;
         uint64_t last_activity_ms = 0;
+        uint64_t last_checkpoint_failures = 0;
         while (!stopping) {
             uint32_t received = 0;
             uint32_t ticks_ran = 0;
@@ -533,6 +603,25 @@ int main(int argc, char** argv)
                         step_sim_world(sim_runtime, sim_stats);
                         SimPublishStats pub_stats{};
                         publish_sim_views(transport, sim_runtime, pub_stats);
+                    }
+                    if (checkpoint_scheduler.enabled) {
+                        if (ticks_ran > 0) {
+                            mark_live_checkpoint_dirty(checkpoint_scheduler);
+                        }
+                        LiveCheckpointWriterStats ckpt_stats{};
+                        poll_live_checkpoint_writer(checkpoint_writer, ckpt_stats);
+                        if (ckpt_stats.failed_count > last_checkpoint_failures) {
+                            last_checkpoint_failures = ckpt_stats.failed_count;
+                            fmt::print(stderr, "Live checkpoint write failed: {}\n", ckpt_stats.last_error);
+                            std::fflush(stderr);
+                        }
+                        std::string ckpt_diag;
+                        const auto ckpt_status = tick_live_checkpoint_scheduler(
+                            checkpoint_scheduler, sim_runtime, checkpoint_writer, ckpt_diag);
+                        if (ckpt_status == LiveCheckpointTickStatus::capture_failed) {
+                            fmt::print(stderr, "Live checkpoint capture failed: {}\n", ckpt_diag);
+                            std::fflush(stderr);
+                        }
                     }
                 } else {
                     if (transport.toolset_text_authoring && !transport.workspace
@@ -588,6 +677,23 @@ int main(int argc, char** argv)
     }
     close_transport(transport);
     close_broker_transport(group_transport);
+    if (checkpoint_scheduler.enabled && result == 0) {
+        std::string ckpt_diag;
+        uint64_t final_bytes = 0;
+        uint64_t final_write_ns = 0;
+        if (!flush_live_checkpoint_shutdown(checkpoint_scheduler, sim_runtime, checkpoint_writer,
+                ckpt_diag, &final_bytes, &final_write_ns)) {
+            fmt::print(stderr, "Final live checkpoint flush failed: {}\n", ckpt_diag);
+            result = 1;
+        } else {
+            fmt::print("Final live checkpoint flushed: '{}' (tick {}; {} bytes)\n",
+                nw::path_to_string(checkpoint_scheduler.target_path),
+                sim_runtime.world.clock.current_tick, final_bytes);
+            std::fflush(stdout);
+        }
+    } else {
+        stop_live_checkpoint_writer(checkpoint_writer);
+    }
     if (authoring.ready() || authoring.fenced()) {
         std::string diagnostic;
         if (!close_workspace_authoring(authoring, diagnostic)) {

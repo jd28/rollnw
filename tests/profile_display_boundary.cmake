@@ -40,6 +40,8 @@ foreach(path IN ITEMS
     lib/nw/smalls/native/core_journal.cpp
     lib/nw/server/sim_runtime.hpp
     lib/nw/server/sim_runtime.cpp
+    lib/nw/server/sim_checkpoints.hpp
+    lib/nw/server/sim_checkpoints.cpp
     lib/nw/server/sim_triggers.cpp
     lib/nw/server/workspace_authoring.cpp
     lib/nw/server/workspace_views.cpp

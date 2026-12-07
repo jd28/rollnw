@@ -5,12 +5,12 @@ server-first, multi-genre RPG engine. This is a dependency order, not a
 schedule. Detailed designs, contracts, and test evidence stay in
 [issues/](issues/README.md).
 
-**Current focus:** **Phase 4 in flight — Slices 4A–4C complete** (server live-view
+**Current focus:** **Phase 4 complete (Slices 4A–4D done)** (server live-view
 handle binding, `RNCV`/`RNJV` snapshots, headless client `LivePlaySession`,
 `LiveConnection`, `LocalServer` live/preview launch, client `--play` /
-`ClientControlRole::player` viewport multi-actor live driver, and minimal RmlUi
-play HUD); next is **Slice 4D** (periodic async frozen-cut live-world
-checkpoints + `--resume-checkpoint`).
+`ClientControlRole::player` viewport multi-actor live driver, minimal RmlUi
+play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
+`--resume-checkpoint`); next is **Phase 5** (multi-genre combat & rule policies).
 
 ```text
 [DONE]    0. Variable Authoring
@@ -21,7 +21,7 @@ checkpoints + `--resume-checkpoint`).
    ↓
 [DONE*]   3. Event Loop & Conversation Engine  (*modern plot/check/DSL authoring deferred)
    ↓
-[PARTIAL] 4. Shared Live Replication (Server + Client)
+[DONE]    4. Shared Live Replication (Server + Client)
    ↓
 [PARTIAL] 5. Multi-Genre Combat & Rule Policies
    ↓
@@ -89,8 +89,8 @@ checkpoints + `--resume-checkpoint`).
 - *Refs:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md),
   [narrative-plot-and-dialogue-architecture.md](issues/narrative-plot-and-dialogue-architecture.md)
 
-### Phase 4 — Shared Live Replication · `In Flight (4A–4C Done)`
-- **Done (server + Slices 4A–4C):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
+### Phase 4 — Shared Live Replication · `Done`
+- **Done (server + Slices 4A–4D):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
   `rollnw-server` module bootstrap, `RNSC`/`RNSP`/`RNSE`/`RNCV`/`RNJV` codecs,
   live `SimArea` registration in `ViewAuthority` (exact `ObjectHandle` parity
   between `AreaViewSnapshot` and `RNSP`/`RNSE`), enriched `session_ready`,
@@ -104,10 +104,12 @@ checkpoints + `--resume-checkpoint`).
   client `--play` / `--play-mode` mode (`ClientMode::live_play` +
   `ClientControlRole::player`), external gameplay-mode `PreviewScene` multi-actor
   live driver (`LivePlayRuntime`, dynamic AOI membership, batch spatial/locomotion/door
-  updates, follow camera, world-click → `SimCommand`), and minimal RmlUi play HUD
-  (vitals/status bar, controller/observer conversation panel, toggleable journal).
-- **Remaining:**
-  - **4D:** Periodic async frozen-cut live-world checkpoints + `--resume-checkpoint`.
+  updates, follow camera, world-click → `SimCommand`), minimal RmlUi play HUD
+  (vitals/status bar, controller/observer conversation panel, toggleable journal),
+  and **Slice 4D** periodic async frozen-cut `RNLC v1` live-world checkpoints
+  (XXH3-64 checksum, single background writer thread with bounded 1-slot handoff,
+  atomic temp-file + fsync + rename, `LiveCheckpointScheduler` strictly gated to
+  `RunMode::live_game`, and `rollnw-server --checkpoint-dir / --checkpoint-interval-sec / --resume-checkpoint`).
 - *Refs:* [server-simulation-plan.md](issues/closed/server-simulation-plan.md),
   [server-simulation-baselines.md](issues/server-simulation-baselines.md),
   [server-checkpoint-scheduling.md](issues/server-checkpoint-scheduling.md)

@@ -201,6 +201,7 @@ add_executable(rollnw_test
     server_world.cpp
     server_simulation.cpp
     server_sim_runtime.cpp
+    server_sim_checkpoints.cpp
     gameplay_events_dialog.cpp
     server_sim_milestone3.cpp
     server_navigation.cpp
@@ -510,6 +511,8 @@ if(ROLLNW_BUILD_SERVER)
     target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
     set_source_files_properties(server_sim_loopback.cpp PROPERTIES
+        COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
+    set_property(SOURCE server_sim_checkpoints.cpp APPEND PROPERTY
         COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
     set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
         COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")

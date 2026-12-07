@@ -36,6 +36,15 @@ DiceRng DiceRng::from_seed(uint64_t seed) noexcept
     return rng;
 }
 
+bool DiceRng::from_state(const std::array<uint64_t, 4>& words, DiceRng& out) noexcept
+{
+    if ((words[0] | words[1] | words[2] | words[3]) == 0) {
+        return false;
+    }
+    out.state = words;
+    return true;
+}
+
 uint64_t DiceRng::next_u64() noexcept
 {
     const uint64_t result = std::rotl(state[1] * 5ULL, 7) * 9ULL;
