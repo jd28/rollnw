@@ -825,9 +825,10 @@ TEST(SimCheckpoints, MeasureCaptureLatency200Actors)
         ASSERT_TRUE(spawn_sim_actors(sim.world, spawns, indices, statuses));
 
         for (uint32_t c = 0; c < 10; ++c) {
+            const std::string quest_tag = "quest_" + std::to_string(c);
             const nw::gameplay::JournalUpdateRequest jreq{
                 .actor = spawns[c].actor,
-                .quest_tag = "quest_" + std::to_string(c),
+                .quest_tag = quest_tag,
                 .entry_id = 10 + c,
                 .allow_uncataloged = true,
             };
