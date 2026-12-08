@@ -380,6 +380,13 @@ int run_client_application(const char* executable, const ClientApplicationOption
         state.mode = ClientMode::live_play;
         doc->Hide();
         palette_doc->Hide();
+        if (options.play_dm) {
+            state.shell.set_bottom_dock_visible(false);
+            state.shell.showing_areas = true;
+            state.shell.showing_project_tree = false;
+            state.shell.set_left_dock_visible(true);
+            doc->SetClass("live_dm_dock_mode", true);
+        }
         state.live_play.target = options.play_target;
         state.live_play.run_mode = options.play_mode;
         state.live_play.requested_role = options.play_dm

@@ -639,17 +639,35 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         if (state.mode == ClientMode::live_play) {
             const double now_seconds = monotonic_steady_seconds();
             pump_live_play_frame(surfaces, state, raw_frame_delta_seconds, now_seconds);
+            if (state.live_play_hud.toggle_dm_dock_requested) {
+                state.live_play_hud.toggle_dm_dock_requested = false;
+                if (state.live_play.session.role == nw::server::SimSessionRole::dm) {
+                    state.shell.set_left_dock_visible(!state.shell.left_dock_visible());
+                }
+            }
+            (void)nw::toolset::sync_live_play_hud_state(
+                state.live_play.session, state.live_play.hud, state.live_play.selected_target);
+            if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
+                state.live_play.hud.diagnostic = state.live_play.diagnostic;
+                ++state.live_play.hud.revision;
+            }
+            sync_live_dm_left_dock(surfaces.doc, state, false);
+            const bool dm_dock_open = live_dm_left_dock_visible(state);
+            const int left_dock_offset_dp = dm_dock_open
+                ? state.shell.docks.pane(nw::toolset::DockRegion::left).size_px
+                : 0;
+            const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
+
             const Uint64 begin_frame_start_counter = SDL_GetPerformanceCounter();
             renderer.begin_frame();
             renderer.ensure_frame_color_initialized();
             const Uint64 draw_start_counter = SDL_GetPerformanceCounter();
-            const Uint64 ui_end_counter = draw_start_counter;
-            const ClientViewportRect live_rect{
-                0,
-                0,
-                static_cast<uint32_t>(std::max(1, surfaces.frame_width)),
-                static_cast<uint32_t>(std::max(1, surfaces.frame_height)),
-            };
+            if (dm_dock_open && surfaces.context) {
+                const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerUi};
+                surfaces.context->Update();
+                surfaces.context->Render();
+            }
+            const Uint64 ui_end_counter = SDL_GetPerformanceCounter();
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerViewport};
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
@@ -670,13 +688,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 fps_context->Render();
             }
             const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
-            (void)nw::toolset::sync_live_play_hud_state(
-                state.live_play.session, state.live_play.hud, state.live_play.selected_target);
-            if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
-                state.live_play.hud.diagnostic = state.live_play.diagnostic;
-                ++state.live_play.hud.revision;
-            }
-            nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true);
+            nw::toolset::sync_live_play_hud_document(
+                state.live_play_hud, state.live_play.hud, true, left_dock_offset_dp, dm_dock_open);
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
                 palette_context->Update();

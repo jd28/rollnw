@@ -34,10 +34,28 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
     if (state.mode == ClientMode::live_play) {
+        const bool ctrl_only = (event.key.mod & SDL_KMOD_CTRL) != 0
+            && (event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT)) == 0;
+        const bool text_focused = nw::toolset::focused_text_input(context)
+            || nw::toolset::focused_text_input(palette_context);
+        if (!event.key.repeat && ctrl_only && event.key.key == SDLK_B
+            && state.live_play.session.role == nw::server::SimSessionRole::dm) {
+            state.shell.set_left_dock_visible(!state.shell.left_dock_visible());
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (live_dm_left_dock_visible(state) && nw::toolset::focused_text_input(context)) {
+            if (event.key.key == SDLK_ESCAPE) {
+                clear_rml_focus(context);
+            } else {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                    nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         if (!event.key.repeat) {
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
-            const bool text_focused = nw::toolset::focused_text_input(context)
-                || nw::toolset::focused_text_input(palette_context);
             if (event.key.key == SDLK_SPACE && no_cmd_mod && !text_focused
                 && !state.live_play.hud.conversation_visible
                 && state.live_play.session.role == nw::server::SimSessionRole::dm

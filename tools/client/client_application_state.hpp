@@ -51,6 +51,9 @@ struct ClientApplicationState {
     nw::toolset::LivePlayRuntime live_play;
     nw::toolset::LivePlayHudView live_play_hud;
     nw::toolset::LocalServer live_local_server;
+    std::vector<uint32_t> live_dm_sidebar_area_slots;
+    uint64_t live_dm_sidebar_revision = UINT64_MAX;
+    std::string live_dm_sidebar_query;
     nw::toolset::RmlSmallsBridge smalls;
     nw::toolset::ToolsetBackend backend;
     nw::toolset::ShellController shell;

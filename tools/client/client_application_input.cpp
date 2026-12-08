@@ -12,9 +12,11 @@
 #include "editor_input.hpp"
 #include "runtime_input.hpp"
 #include <RmlUi/Core.h>
+#include <RmlUi/Core/ElementUtilities.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <nw/kernel/Kernel.hpp>
@@ -244,6 +246,134 @@ void set_input_value(Rml::ElementDocument* doc, const char* id, std::string_view
     }
 }
 
+bool live_dm_left_dock_visible(const ClientApplicationState& state) noexcept
+{
+    return state.mode == ClientMode::live_play
+        && state.live_play.session.role == nw::server::SimSessionRole::dm
+        && state.shell.left_dock_visible();
+}
+
+ClientViewportRect live_play_viewport_rect(
+    const ClientApplicationSurfaces& surfaces, const ClientApplicationState& state)
+{
+    int left_px = 0;
+    if (live_dm_left_dock_visible(state) && surfaces.doc) {
+        const float dp_ratio = Rml::ElementUtilities::GetDensityIndependentPixelRatio(surfaces.doc);
+        const int left_dp = state.shell.docks.pane(nw::toolset::DockRegion::left).size_px;
+        left_px = std::clamp(
+            static_cast<int>(std::lround(static_cast<float>(left_dp) * dp_ratio)),
+            0, std::max(0, surfaces.frame_width - 1));
+    }
+    return ClientViewportRect{
+        left_px,
+        0,
+        static_cast<uint32_t>(std::max(1, surfaces.frame_width - left_px)),
+        static_cast<uint32_t>(std::max(1, surfaces.frame_height)),
+    };
+}
+
+void sync_live_dm_left_dock(Rml::ElementDocument* doc, ClientApplicationState& state, bool force)
+{
+    if (!doc || state.mode != ClientMode::live_play) {
+        return;
+    }
+    doc->SetClass("live_dm_dock_mode", true);
+    const bool show_dock = live_dm_left_dock_visible(state);
+    if (!show_dock) {
+        if (auto* panel = doc->GetElementById("panel")) {
+            panel->SetProperty("display", "none");
+        }
+        if (doc->IsVisible()) {
+            clear_rml_focus(doc->GetContext());
+            doc->Hide();
+        }
+        return;
+    }
+
+    const bool newly_shown = !doc->IsVisible();
+    if (newly_shown) {
+        doc->Show();
+    }
+    state.shell.showing_areas = true;
+    state.shell.showing_project_tree = false;
+    state.shell.set_bottom_dock_visible(false);
+
+    if (auto* panel = doc->GetElementById("panel")) {
+        const auto& left = state.shell.docks.pane(nw::toolset::DockRegion::left);
+        panel->SetClass("area_mode", true);
+        panel->SetClass("project_mode", false);
+        panel->SetProperty("display", "flex");
+        panel->SetProperty("width", std::to_string(left.size_px) + "dp");
+        panel->SetProperty("bottom", "0dp");
+    }
+    if (auto* areas_title = doc->GetElementById("title_areas")) {
+        areas_title->SetClass("visible", true);
+    }
+    if (auto* project_title = doc->GetElementById("title_project")) {
+        project_title->SetClass("visible", false);
+    }
+
+    const std::string query = get_input_value(doc, "recent_search");
+    const bool data_changed = force || newly_shown
+        || query != state.live_dm_sidebar_query
+        || state.live_dm_sidebar_revision != state.live_play.hud.dm_areas_revision;
+
+    if (data_changed) {
+        state.live_dm_sidebar_query = query;
+        state.live_dm_sidebar_revision = state.live_play.hud.dm_areas_revision;
+
+        std::string lower_query;
+        lower_query.reserve(query.size());
+        for (const char ch : query) {
+            lower_query.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        }
+        const auto matches_query = [&](std::string_view haystack) -> bool {
+            if (lower_query.empty()) {
+                return true;
+            }
+            if (haystack.size() < lower_query.size()) {
+                return false;
+            }
+            for (size_t i = 0; i + lower_query.size() <= haystack.size(); ++i) {
+                bool eq = true;
+                for (size_t j = 0; j < lower_query.size(); ++j) {
+                    if (static_cast<char>(std::tolower(static_cast<unsigned char>(haystack[i + j]))) != lower_query[j]) {
+                        eq = false;
+                        break;
+                    }
+                }
+                if (eq) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        state.browser.sidebar_areas.clear();
+        state.live_dm_sidebar_area_slots.clear();
+        state.browser.sidebar_areas.reserve(state.live_play.hud.dm_areas.size());
+        state.live_dm_sidebar_area_slots.reserve(state.live_play.hud.dm_areas.size());
+        int current_row_index = -1;
+        for (const auto& area : state.live_play.hud.dm_areas) {
+            if (!matches_query(area.area_name) && !matches_query(area.area_resref)) {
+                continue;
+            }
+            if (area.is_current) {
+                current_row_index = static_cast<int>(state.browser.sidebar_areas.size());
+            }
+            LoadedAreaEntry row;
+            row.name = area.area_name.empty() ? area.area_resref : area.area_name;
+            row.resref = area.area_resref;
+            state.browser.sidebar_areas.push_back(std::move(row));
+            state.live_dm_sidebar_area_slots.push_back(area.area_slot);
+        }
+        state.browser.selected_recent_index = current_row_index;
+        (void)render_sidebar_area_window(doc, state, true);
+    } else {
+        (void)render_sidebar_area_window(doc, state, false);
+    }
+}
+
 void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state, ObjectWorkbenchChangeListener& object_workbench_change_listener, bool& running)
 {
     auto* window = surfaces.window;
@@ -378,8 +508,13 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             if (process_client_key_down(event, dispatch, surfaces, renderer, state) == ClientEventFlow::next) { continue; }
             break;
         case SDL_EVENT_KEY_UP:
-            if (state.mode == ClientMode::live_play
-                || (state.play_preview.session.active() && !state.shell.command_palette_visible)) {
+            if (state.mode == ClientMode::live_play) {
+                if (live_dm_left_dock_visible(state) && nw::toolset::focused_text_input(context)) {
+                    (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                        nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+                }
+                dispatch.native_handled = true;
+            } else if (state.play_preview.session.active() && !state.shell.command_palette_visible) {
                 dispatch.native_handled = true;
             }
             break;
@@ -471,7 +606,14 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
         default:
             break;
         }
-        if (state.mode == ClientMode::editor_workspace
+        if (state.mode == ClientMode::live_play
+            && live_dm_left_dock_visible(state)
+            && nw::toolset::focused_text_input(context)
+            && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING)
+            && nw::toolset::client_input_forwarding_pending(dispatch)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        } else if (state.mode == ClientMode::editor_workspace
             && nw::toolset::client_input_forwarding_pending(dispatch)) {
             const auto route = nw::toolset::resolve_client_forward_route(event, window, palette_doc,
                 nw::toolset::client_input_map(nw::toolset::ClientControlRole::editor,

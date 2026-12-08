@@ -73,11 +73,12 @@ struct LiveDoorState {
     glm::vec3 position{0.0f};
 };
 
-// Area catalog entry advertised to DM sessions in `session_ready`.
+// Area catalog entry advertised to DM sessions in `session_ready` / `dm_areas_chunk`.
 struct LiveDmAreaEntry {
     uint32_t area_slot = UINT32_MAX;
     ObjectHandle area_handle{};
     std::string area_resref;
+    std::string area_name;
     uint32_t area_document_id = 0;
 
     bool operator==(const LiveDmAreaEntry&) const = default;

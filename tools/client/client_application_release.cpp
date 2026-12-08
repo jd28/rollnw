@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <nw/kernel/Kernel.hpp>
@@ -37,6 +38,34 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
     const int frame_height = surfaces.frame_height;
 
     if (state.mode == ClientMode::live_play) {
+        if (end_left_dock_resize(state)) {
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        const auto point = to_context_point(window, event.button.x, event.button.y);
+        if (live_dm_left_dock_visible(state)
+            && (state.browser.pressed_recent_index >= 0 || point_within_element(doc, "panel", point))) {
+            const int pressed_index = state.browser.pressed_recent_index;
+            state.browser.pressed_recent_index = -1;
+            if (event.button.button == SDL_BUTTON_LEFT && pressed_index >= 0) {
+                if (auto* row = nw::toolset::recent_item_at_point(doc, point)) {
+                    const auto key = row->GetAttribute<Rml::String>("data-key", "");
+                    int released_index = -1;
+                    const auto [ptr, ec] = std::from_chars(key.data(), key.data() + key.size(), released_index);
+                    if (ec == std::errc{} && ptr == key.data() + key.size()
+                        && released_index == pressed_index
+                        && static_cast<size_t>(released_index) < state.live_dm_sidebar_area_slots.size()) {
+                        (void)nw::toolset::dm_jump_area_live_play_hud(
+                            state.live_play.session,
+                            state.live_dm_sidebar_area_slots[static_cast<size_t>(released_index)]);
+                    }
+                }
+            }
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         if (state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none) {
             state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
             system_interface.SetMouseCursor("arrow");

@@ -76,6 +76,13 @@ std::string get_input_value(Rml::ElementDocument* doc, const char* id);
 
 void set_input_value(Rml::ElementDocument* doc, const char* id, std::string_view value);
 
+[[nodiscard]] bool live_dm_left_dock_visible(const ClientApplicationState& state) noexcept;
+
+[[nodiscard]] ClientViewportRect live_play_viewport_rect(
+    const ClientApplicationSurfaces& surfaces, const ClientApplicationState& state);
+
+void sync_live_dm_left_dock(Rml::ElementDocument* doc, ClientApplicationState& state, bool force = false);
+
 void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state, ObjectWorkbenchChangeListener& object_workbench_change_listener, bool& running);
 
 } // namespace nw::toolset::client_application_detail

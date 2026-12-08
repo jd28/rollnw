@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <nw/kernel/Kernel.hpp>
@@ -25,6 +26,20 @@
 
 namespace nw::toolset::client_application_detail {
 namespace {
+
+int parse_sidebar_row_index(Rml::Element* item) noexcept
+{
+    if (!item) {
+        return -1;
+    }
+    const auto key = item->GetAttribute<Rml::String>("data-key", "");
+    if (key.empty()) {
+        return -1;
+    }
+    int idx = -1;
+    const auto [ptr, ec] = std::from_chars(key.data(), key.data() + key.size(), idx);
+    return (ec == std::errc{} && ptr == key.data() + key.size() && idx >= 0) ? idx : -1;
+}
 
 void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationState& state,
     Rml::Vector2f point, ClientViewportRect rect, bool hostile_modifier, bool dm_teleport_modifier)
@@ -135,18 +150,35 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
 
     if (state.mode == ClientMode::live_play) {
         const auto point = to_context_point(window, event.button.x, event.button.y);
+        if (live_dm_left_dock_visible(state)) {
+            if (begin_left_dock_resize(context, window, doc, state, event.button)) {
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (point_within_element(doc, "panel", point)) {
+                if (event.button.button == SDL_BUTTON_LEFT) {
+                    auto* row = nw::toolset::recent_item_at_point(doc, point);
+                    state.browser.pressed_recent_index = parse_sidebar_row_index(row);
+                    if (row) {
+                        clear_rml_focus(context);
+                    }
+                }
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                    nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (nw::toolset::focused_text_input(context)) {
+                clear_rml_focus(context);
+            }
+        }
         if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                 nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
             dispatch.native_handled = true;
             return ClientEventFlow::finish;
         }
-        const ClientViewportRect live_rect{
-            0,
-            0,
-            static_cast<uint32_t>(std::max(1, frame_width)),
-            static_cast<uint32_t>(std::max(1, frame_height)),
-        };
+        const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
         const auto world_route = client_world_pointer_route(event, window, context, palette_context,
             palette_doc, state, WorkspaceViewerViewportKind::area);
         if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
@@ -479,6 +511,10 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
     if (state.mode == ClientMode::live_play) {
+        if (update_left_dock_resize(doc, state, window, event.motion)) {
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         const auto point = to_context_point(window, event.motion.x, event.motion.y);
         if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
             const float dx = point.x - state.viewer_viewport_last_point.x;
@@ -495,9 +531,18 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
                 nw::toolset::discard_runtime_pointer_input(state.runtime_input);
                 system_interface.SetMouseCursor("arrow");
             }
-        } else if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
-            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
-                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+        } else if (live_dm_left_dock_visible(state) && point_within_element(doc, "panel", point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            set_recent_hover(doc, state, parse_sidebar_row_index(nw::toolset::recent_item_at_point(doc, point)));
+        } else {
+            if (live_dm_left_dock_visible(state)) {
+                set_recent_hover(doc, state, -1);
+            }
+            if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                    nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            }
         }
         dispatch.native_handled = true;
         return ClientEventFlow::finish;
@@ -756,7 +801,11 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
     const int frame_height = surfaces.frame_height;
     if (state.mode == ClientMode::live_play) {
         const auto point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
-        if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
+        if (live_dm_left_dock_visible(state) && point_within_element(doc, "panel", point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            (void)render_sidebar_area_window(doc, state, false);
+        } else if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                 nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
         } else if (event.wheel.y != 0.0f) {

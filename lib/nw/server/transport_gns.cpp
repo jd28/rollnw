@@ -3,6 +3,8 @@
 #include "workspace_lifecycle.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/Strings.hpp"
+#include "../objects/Area.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../smalls/runtime.hpp"
 #include "../util/error_context.hpp"
@@ -973,7 +975,7 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                     }
                 }
             }
-            constexpr size_t sim_dm_areas_chunk_limit = 128;
+            constexpr size_t sim_dm_areas_chunk_limit = 64;
             std::vector<nlohmann::json> extra_dm_chunks;
             if (active_role == SimSessionRole::dm) {
                 std::vector<nlohmann::json> all_areas;
@@ -989,12 +991,32 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                     if (doc_id == 0u && area.instance_id.slot < transport.sim_runtime->area_document_ids.size()) {
                         doc_id = transport.sim_runtime->area_document_ids[area.instance_id.slot];
                     }
-                    all_areas.push_back(nlohmann::json{
+                    std::string area_name;
+                    if (const auto* area_obj = kernel::objects().get<nw::Area>(area.area_handle)) {
+                        area_name = kernel::strings().get(area_obj->name);
+                    }
+                    if (area_name.empty() && transport.browser && doc_id > 0u
+                        && doc_id <= transport.browser->resources.size()) {
+                        area_name = transport.browser->resources[doc_id - 1u].name;
+                    }
+                    std::replace_if(area_name.begin(), area_name.end(), [](unsigned char c) { return c < 32 || c == 127; }, ' ');
+                    if (area_name.size() > 128u) {
+                        size_t end = 128u;
+                        while (end > 0u && (static_cast<unsigned char>(area_name[end]) & 0xc0u) == 0x80u) {
+                            --end;
+                        }
+                        area_name.resize(end);
+                    }
+                    nlohmann::json entry{
                         {"area_slot", static_cast<uint32_t>(area.instance_id.slot)},
                         {"area_handle", area.area_handle.to_ull()},
                         {"area_resref", std::string{area.template_resref.view()}},
                         {"area_document_id", doc_id},
-                    });
+                    };
+                    if (!area_name.empty()) {
+                        entry["area_name"] = std::move(area_name);
+                    }
+                    all_areas.push_back(std::move(entry));
                 }
                 const size_t total_areas = all_areas.size();
                 const size_t first_count = std::min(total_areas, sim_dm_areas_chunk_limit);

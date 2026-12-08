@@ -67,8 +67,10 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
             event.StopPropagation();
             return;
         }
-        if (id == "live_hud_dm_areas_toggle" || id == "live_hud_dm_areas_close") {
-            (void)toggle_live_play_hud_dm_areas(hud_);
+        if (id == "live_hud_dm_areas_toggle") {
+            if (hud_.is_dm) {
+                view_.toggle_dm_dock_requested = true;
+            }
             event.StopPropagation();
             return;
         }
@@ -95,20 +97,11 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
             event.StopPropagation();
             return;
         }
-        if (el->IsClassSet("live_hud_dm_area_btn")) {
-            event.StopPropagation();
-            if (const auto area_slot = parse_u32_attribute(*el, "data-area-slot")) {
-                if (dm_jump_area_live_play_hud(session_, *area_slot) && hud_.dm_areas_open) {
-                    hud_.dm_areas_open = false;
-                    ++hud_.revision;
-                }
-            }
-            return;
-        }
     }
 }
 
-void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& hud, bool active)
+void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& hud, bool active,
+    int left_dock_offset_dp, bool dm_dock_open)
 {
     auto* doc = view.document;
     if (!doc) {
@@ -123,15 +116,24 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
         return;
     }
 
+    const int clamped_offset = std::max(0, left_dock_offset_dp);
     const bool newly_shown = !view.visible || !doc->IsVisible();
+    const bool layout_changed = view.synced_left_offset_dp != clamped_offset
+        || view.synced_dm_dock_open != dm_dock_open;
     view.visible = true;
     if (!doc->IsVisible()) {
         doc->Show();
     }
-    if (!newly_shown && view.synced_revision == hud.revision) {
+    if (!newly_shown && !layout_changed && view.synced_revision == hud.revision) {
         return;
     }
     view.synced_revision = hud.revision;
+    view.synced_left_offset_dp = clamped_offset;
+    view.synced_dm_dock_open = dm_dock_open;
+
+    if (auto* root = doc->GetElementById("live_play_hud_root")) {
+        root->SetProperty("left", std::to_string(clamped_offset) + "dp");
+    }
 
     if (auto* area = doc->GetElementById("live_hud_area")) {
         area->SetInnerRML(hud.area_resref.empty() ? "-" : encode_rml(hud.area_resref));
@@ -175,8 +177,8 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
                 pause_btn->SetClass("active", hud.paused);
             }
             if (auto* areas_toggle = doc->GetElementById("live_hud_dm_areas_toggle")) {
-                areas_toggle->SetInnerRML(fmt::format("Areas ({})", hud.dm_areas.size()));
-                areas_toggle->SetClass("active", hud.dm_areas_open);
+                areas_toggle->SetInnerRML(fmt::format("Areas ({}) [Ctrl+B]", hud.dm_areas.size()));
+                areas_toggle->SetClass("active", dm_dock_open);
             }
             if (auto* selected = doc->GetElementById("live_hud_dm_selected")) {
                 selected->SetInnerRML(hud.selected_target_label.empty()
@@ -206,39 +208,6 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
                         btn->SetClass("disabled", true);
                     }
                 }
-            }
-        }
-    }
-
-    if (auto* dm_drawer = doc->GetElementById("live_hud_dm_areas_drawer")) {
-        const bool drawer_visible = hud.is_dm && hud.dm_areas_open;
-        dm_drawer->SetClass("visible", drawer_visible);
-        if (drawer_visible) {
-            if (auto* title = doc->GetElementById("live_hud_dm_areas_title")) {
-                title->SetInnerRML(fmt::format("Areas ({})", hud.dm_areas.size()));
-            }
-            if (!view.synced_dm_areas_populated || view.synced_dm_areas_revision != hud.dm_areas_revision) {
-                if (auto* areas = doc->GetElementById("live_hud_dm_areas")) {
-                    if (hud.dm_areas.empty()) {
-                        areas->SetInnerRML("<div class=\"live_hud_empty\">No areas available.</div>");
-                    } else {
-                        std::string markup;
-                        markup.reserve(hud.dm_areas.size() * 128u);
-                        for (const auto& area : hud.dm_areas) {
-                            const std::string label = area.area_resref.empty()
-                                ? fmt::format("Area {}", area.area_slot)
-                                : fmt::format("[{}] {}", area.area_slot, area.area_resref);
-                            markup += fmt::format(
-                                "<button class=\"live_hud_button live_hud_dm_area_btn{}\" type=\"button\" data-area-slot=\"{}\">{}</button>",
-                                area.is_current ? " active" : "",
-                                area.area_slot,
-                                encode_rml(label));
-                        }
-                        areas->SetInnerRML(markup);
-                    }
-                }
-                view.synced_dm_areas_revision = hud.dm_areas_revision;
-                view.synced_dm_areas_populated = true;
             }
         }
     }
@@ -322,7 +291,6 @@ bool live_play_hud_contains_point(const LivePlayHudView& view, Rml::Vector2f poi
     }
     return point_within_element(view.document, "live_hud_status_bar", point)
         || point_within_element(view.document, "live_hud_dm_bar", point)
-        || point_within_element(view.document, "live_hud_dm_areas_drawer", point)
         || point_within_element(view.document, "live_hud_conversation", point)
         || point_within_element(view.document, "live_hud_journal", point)
         || point_within_element(view.document, "live_hud_diagnostic", point);

@@ -1330,7 +1330,7 @@ TEST_F(SimDmLoopback, LargeWorld650AreasStreamsChunkedDmCatalogUnderWireLimit)
     ASSERT_EQ(ready0["kind"], "session_ready");
     EXPECT_EQ(ready0["role"], "dm");
     ASSERT_TRUE(ready0["areas"].is_array());
-    EXPECT_LE(ready0["areas"].size(), 128u);
+    EXPECT_LE(ready0["areas"].size(), 64u);
     EXPECT_LT(ready0.dump().size(), max_message_bytes);
 
     std::vector<uint32_t> received_slots;

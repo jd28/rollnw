@@ -136,9 +136,6 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
 
     const bool is_dm = session.role == server::SimSessionRole::dm;
     assign(hud.is_dm, is_dm);
-    if (!is_dm) {
-        assign(hud.dm_areas_open, false);
-    }
     assign(hud.possessing, is_dm && session.possessing);
     assign(hud.current_area_slot, session.current_area_slot);
 
@@ -153,6 +150,7 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
             next_dm_areas.push_back(LivePlayHudAreaRow{
                 .area_slot = area.area_slot,
                 .area_resref = area.area_resref,
+                .area_name = area.area_name,
                 .area_document_id = area.area_document_id,
                 .is_current = is_current,
             });
@@ -214,20 +212,6 @@ bool toggle_live_play_hud_journal(LivePlayHudState& hud) noexcept
     hud.journal_open = !hud.journal_open;
     ++hud.revision;
     return hud.journal_open;
-}
-
-bool toggle_live_play_hud_dm_areas(LivePlayHudState& hud) noexcept
-{
-    if (!hud.is_dm) {
-        if (hud.dm_areas_open) {
-            hud.dm_areas_open = false;
-            ++hud.revision;
-        }
-        return false;
-    }
-    hud.dm_areas_open = !hud.dm_areas_open;
-    ++hud.revision;
-    return hud.dm_areas_open;
 }
 
 bool dm_jump_area_live_play_hud(LivePlaySession& session, uint32_t area_slot)

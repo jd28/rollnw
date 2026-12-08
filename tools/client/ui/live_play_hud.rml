@@ -3,7 +3,7 @@
   <link type="text/rcss" href="panel.rcss" />
   <style>
     body { background: transparent; pointer-events: none; margin: 0dp; padding: 0dp; width: 100%; height: 100%; }
-    #live_play_hud_root { position: relative; width: 100%; height: 100%; pointer-events: none; color: #eee5d2; font-size: 13dp; }
+    #live_play_hud_root { position: absolute; left: 0dp; top: 0dp; right: 0dp; bottom: 0dp; pointer-events: none; color: #eee5d2; font-size: 13dp; }
     #live_play_hud_root * { box-sizing: border-box; }
 
     #live_hud_status_bar {
@@ -42,17 +42,6 @@
       padding: 1dp 7dp; border: 1dp #9a7ec2; background: #2c2140; color: #e2d1fa;
       font-size: 11dp; font-weight: bold;
     }
-    #live_hud_dm_areas_drawer {
-      display: none; position: absolute; left: 12dp; top: 88dp; bottom: 20dp; width: 300dp;
-      max-height: 460dp; flex-direction: column; background: #171420e4; border: 1dp #9a7ec2;
-      pointer-events: auto;
-    }
-    #live_hud_dm_areas_drawer.visible { display: flex; }
-    #live_hud_dm_areas {
-      display: flex; flex-direction: column; gap: 4dp; padding: 8dp 10dp;
-      overflow-y: auto; min-height: 0dp; flex: 1;
-    }
-    .live_hud_dm_area_btn { display: block; width: 100%; text-align: left; }
     #live_hud_dm_selected { color: #d5c7e8; font-size: 11dp; }
 
     #live_hud_diagnostic {
@@ -137,7 +126,7 @@
       <div class="live_hud_group">
         <span id="live_hud_dm_badge">DM</span>
         <button id="live_hud_dm_pause" class="live_hud_button" type="button">Pause [Space]</button>
-        <button id="live_hud_dm_areas_toggle" class="live_hud_button" type="button">Areas (0)</button>
+        <button id="live_hud_dm_areas_toggle" class="live_hud_button" type="button">Areas (0) [Ctrl+B]</button>
       </div>
       <div class="live_hud_group">
         <span id="live_hud_dm_selected">Target: None</span>
@@ -145,14 +134,6 @@
         <button id="live_hud_dm_heal" class="live_hud_button" type="button">Heal</button>
         <button id="live_hud_dm_kill" class="live_hud_button" type="button">Kill</button>
       </div>
-    </div>
-
-    <div id="live_hud_dm_areas_drawer">
-      <div class="live_hud_panel_header">
-        <span id="live_hud_dm_areas_title">Areas (0)</span>
-        <button id="live_hud_dm_areas_close" class="live_hud_button" type="button">Close</button>
-      </div>
-      <div id="live_hud_dm_areas"></div>
     </div>
 
     <div id="live_hud_diagnostic"></div>

@@ -163,10 +163,19 @@ bool parse_dm_area_entry_json(const nlohmann::json& entry, LiveDmAreaEntry& out,
         error = "Malformed area entry in DM area catalog";
         return false;
     }
+    std::string area_name;
+    if (entry.contains("area_name")) {
+        if (!entry["area_name"].is_string()) {
+            error = "Malformed area_name in DM area catalog";
+            return false;
+        }
+        area_name = entry["area_name"].get<std::string>();
+    }
     out = LiveDmAreaEntry{
         .area_slot = slot,
         .area_handle = ObjectHandle::from_ull(raw_handle),
         .area_resref = entry["area_resref"].get<std::string>(),
+        .area_name = std::move(area_name),
         .area_document_id = doc_id,
     };
     return true;
