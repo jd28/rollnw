@@ -37,14 +37,12 @@ bool finite_vec3(glm::vec3 v) noexcept
 
 bool valid_command_kind(uint8_t raw) noexcept
 {
-    return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::abort_conversation);
+    return is_valid_command_kind(raw);
 }
 
 bool valid_event_kind(uint8_t raw) noexcept
 {
-    return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
-        && raw <= static_cast<uint8_t>(SimEventKind::journal_updated);
+    return is_valid_event_kind(raw);
 }
 
 void write_u8(std::string& out, uint8_t value)

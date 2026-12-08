@@ -55,7 +55,14 @@ int main(int argc, char* argv[])
                 return 2;
             }
             play_mode_set = true;
+        } else if (option == "--dm") {
+            options.play_dm = true;
         }
+    }
+
+    if (options.play_dm && !play_flag) {
+        LOG_F(ERROR, "--dm requires --play <endpoint|module>");
+        return 2;
     }
 
     if (play_flag) {

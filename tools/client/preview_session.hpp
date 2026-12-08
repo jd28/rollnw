@@ -42,6 +42,7 @@ enum PreviewInputFlag : uint32_t {
     preview_input_cancel = 1u << 1,
     preview_input_click_door = 1u << 2,
     preview_input_item_action = 1u << 3,
+    preview_input_camera_relative_move = 1u << 4,
 };
 
 struct PreviewInputSample {

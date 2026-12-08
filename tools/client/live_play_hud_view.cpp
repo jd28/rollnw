@@ -45,7 +45,7 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
 
     for (auto* el = target; el; el = el->GetParentNode()) {
         const auto& id = el->GetId();
-        if (id == "live_hud_journal_toggle" || id == "live_hud_journal_close") {
+        if (id == "live_hud_journal_close") {
             (void)toggle_live_play_hud_journal(hud_);
             event.StopPropagation();
             return;
@@ -65,7 +65,8 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
     }
 }
 
-void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& hud, bool active)
+void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& hud, bool active,
+    int left_dock_offset_dp)
 {
     auto* doc = view.document;
     if (!doc) {
@@ -80,45 +81,23 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
         return;
     }
 
+    const int clamped_offset = std::max(0, left_dock_offset_dp);
     const bool newly_shown = !view.visible || !doc->IsVisible();
+    const bool layout_changed = view.synced_left_offset_dp != clamped_offset;
     view.visible = true;
     if (!doc->IsVisible()) {
         doc->Show();
     }
-    if (!newly_shown && view.synced_revision == hud.revision) {
+    if (!newly_shown && !layout_changed && view.synced_revision == hud.revision) {
         return;
     }
     view.synced_revision = hud.revision;
+    view.synced_left_offset_dp = clamped_offset;
 
-    if (auto* area = doc->GetElementById("live_hud_area")) {
-        area->SetInnerRML(hud.area_resref.empty() ? "-" : encode_rml(hud.area_resref));
+    if (auto* root = doc->GetElementById("live_play_hud_root")) {
+        root->SetProperty("left", std::to_string(clamped_offset) + "dp");
     }
-    if (auto* vitals = doc->GetElementById("live_hud_vitals")) {
-        if (hud.has_vitals) {
-            vitals->SetInnerRML(fmt::format("{} / {}", hud.hp_current, hud.hp_max));
-            const bool low_hp = hud.hp_max > 0 && hud.hp_current * 4 <= hud.hp_max;
-            vitals->SetClass("low_hp", low_hp);
-        } else {
-            vitals->SetInnerRML("-- / --");
-            vitals->SetClass("low_hp", false);
-        }
-    }
-    if (auto* actors = doc->GetElementById("live_hud_actors")) {
-        actors->SetInnerRML(fmt::format("{}", hud.actor_count));
-    }
-    if (auto* badge = doc->GetElementById("live_hud_status_badge")) {
-        badge->SetInnerRML(encode_rml(hud.status_badge));
-        const bool is_error = hud.session_phase == LiveSessionPhase::failed;
-        const bool is_warning = !is_error
-            && (hud.resync_in_progress || hud.paused
-                || hud.session_phase != LiveSessionPhase::ready
-                || hud.status_badge != "Connected");
-        badge->SetClass("error", is_error);
-        badge->SetClass("warning", is_warning);
-    }
-    if (auto* journal_btn = doc->GetElementById("live_hud_journal_toggle")) {
-        journal_btn->SetClass("active", hud.journal_open);
-    }
+
     if (auto* diag = doc->GetElementById("live_hud_diagnostic")) {
         diag->SetInnerRML(encode_rml(hud.diagnostic));
         diag->SetClass("visible", !hud.diagnostic.empty());
@@ -201,8 +180,7 @@ bool live_play_hud_contains_point(const LivePlayHudView& view, Rml::Vector2f poi
     if (!view.visible || !view.document || !view.document->IsVisible()) {
         return false;
     }
-    return point_within_element(view.document, "live_hud_status_bar", point)
-        || point_within_element(view.document, "live_hud_conversation", point)
+    return point_within_element(view.document, "live_hud_conversation", point)
         || point_within_element(view.document, "live_hud_journal", point)
         || point_within_element(view.document, "live_hud_diagnostic", point);
 }

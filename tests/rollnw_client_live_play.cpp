@@ -11,6 +11,8 @@
 
 #ifdef ROLLNW_TEST_HAS_SCENE
 #include "live_play_runtime.hpp"
+
+#include <nw/render/viewer/area_lighting.hpp>
 #endif
 
 #include <array>
@@ -102,6 +104,133 @@ TEST(LivePlayClientTest, PlayerRoleInputRoutingMapsToPcWithoutEditorFallback)
     EXPECT_FALSE(routes[4].sources.keyboard);
     EXPECT_FALSE(routes[4].sources.controller);
     EXPECT_FALSE(routes[4].sources.pointer);
+}
+
+TEST(LivePlayClientTest, DmRoleInputRoutingMapsToPcWithoutEditorFallback)
+{
+    const ClientInputMap dm_map = client_input_map(ClientControlRole::dm, false);
+    ASSERT_EQ(dm_map, ClientInputMap::pc);
+    EXPECT_EQ(client_input_map(ClientControlRole::dm, true), ClientInputMap::pc);
+
+    const std::array<ClientInputFacts, 2> facts{
+        ClientInputFacts{
+            .category = ClientInputCategory::pointer,
+            .edge = ClientInputEdge::down,
+            .map = dm_map,
+            .target = ClientInputTarget::world,
+            .world_available = true,
+        },
+        ClientInputFacts{
+            .category = ClientInputCategory::pointer,
+            .edge = ClientInputEdge::down,
+            .map = dm_map,
+            .target = ClientInputTarget::world,
+            .world_available = false,
+        },
+    };
+    std::array<ClientInputRoute, 2> routes{};
+    ASSERT_TRUE(resolve_client_input_routes(facts, routes));
+    EXPECT_EQ(routes[0].native, ClientNativeRecipient::pc);
+    EXPECT_TRUE(routes[0].sources.pointer);
+    EXPECT_EQ(routes[1].native, ClientNativeRecipient::none);
+    EXPECT_EQ(routes[1].disposition, ClientInputDisposition::unavailable_world);
+}
+
+TEST(LivePlayClientTest, DmHudStateSyncAndActions)
+{
+    const ObjectHandle dm_avatar = make_handle(10, ObjectType::creature);
+    const ObjectHandle npc = make_handle(20, ObjectType::creature);
+    const ObjectHandle area0 = make_handle(1, ObjectType::area);
+    const ObjectHandle area1 = make_handle(2, ObjectType::area);
+
+    // Player session: DM bar hidden and DM HUD helpers reject cleanly.
+    LivePlaySession player_session;
+    player_session.world = 100;
+    player_session.phase = LiveSessionPhase::ready;
+    player_session.role = server::SimSessionRole::player;
+    player_session.controlled_actor = dm_avatar;
+    LivePlayHudState hud;
+    (void)sync_live_play_hud_state(player_session, hud, npc);
+    EXPECT_FALSE(hud.is_dm);
+    EXPECT_TRUE(hud.dm_areas.empty());
+    EXPECT_EQ(hud.selected_target, ObjectHandle{});
+    EXPECT_FALSE(dm_toggle_pause_live_play_hud(player_session));
+    EXPECT_FALSE(dm_jump_area_live_play_hud(player_session, 0u));
+    EXPECT_FALSE(dm_possess_selected_live_play_hud(player_session, npc));
+    EXPECT_FALSE(dm_unpossess_live_play_hud(player_session));
+    EXPECT_FALSE(dm_set_vitals_live_play_hud(player_session, npc, -1));
+
+    // DM session: DM bar syncs areas, pause, possessing, and selected target vitals label.
+    LivePlaySession dm_session;
+    dm_session.world = 200;
+    dm_session.phase = LiveSessionPhase::ready;
+    dm_session.role = server::SimSessionRole::dm;
+    dm_session.controlled_actor = dm_avatar;
+    dm_session.area_handle = area0;
+    dm_session.area_resref = "town_square";
+    dm_session.current_area_slot = 0u;
+    dm_session.paused = false;
+    dm_session.possessing = true;
+    dm_session.dm_areas = {
+        LiveDmAreaEntry{.area_slot = 0u, .area_handle = area0, .area_resref = "town_square", .area_name = "Town Square", .area_document_id = 10u},
+        LiveDmAreaEntry{.area_slot = 1u, .area_handle = area1, .area_resref = "crypt_01", .area_name = "Ancient Crypt", .area_document_id = 11u},
+    };
+    server::SimPoseFrame pose{
+        .world = 200,
+        .tick = 1,
+        .area = area0,
+        .flags = server::sim_pose_frame_flag_baseline,
+        .actors = {
+            server::SimPoseWireRow{.actor = npc, .position = {2.0f, 3.0f, 0.0f}, .hp_current = 15, .hp_max = 40},
+        },
+    };
+    (void)apply_live_pose_frames(dm_session, std::span{&pose, 1}, 1.0);
+
+    ASSERT_TRUE(sync_live_play_hud_state(dm_session, hud, npc));
+    EXPECT_TRUE(hud.is_dm);
+    EXPECT_FALSE(hud.paused);
+    EXPECT_TRUE(hud.possessing);
+    EXPECT_EQ(hud.current_area_slot, 0u);
+    ASSERT_EQ(hud.dm_areas.size(), 2u);
+    EXPECT_GT(hud.dm_areas_revision, 0u);
+    EXPECT_TRUE(hud.dm_areas[0].is_current);
+    EXPECT_EQ(hud.dm_areas[0].area_name, "Town Square");
+    EXPECT_FALSE(hud.dm_areas[1].is_current);
+    EXPECT_EQ(hud.dm_areas[1].area_resref, "crypt_01");
+    EXPECT_EQ(hud.dm_areas[1].area_name, "Ancient Crypt");
+    EXPECT_EQ(hud.selected_target, npc);
+    EXPECT_EQ(hud.selected_target_label, "Actor #20 (15/40 HP)");
+
+    // Invalid area slot, non-creature possess, invalid vitals are rejected.
+    EXPECT_FALSE(dm_jump_area_live_play_hud(dm_session, 99u));
+    EXPECT_FALSE(dm_possess_selected_live_play_hud(dm_session, make_handle(50, ObjectType::door)));
+    EXPECT_FALSE(dm_set_vitals_live_play_hud(dm_session, npc, -2));
+
+    // Valid DM HUD actions enqueue authoritative commands.
+    EXPECT_TRUE(dm_toggle_pause_live_play_hud(dm_session));
+    EXPECT_TRUE(dm_jump_area_live_play_hud(dm_session, 1u));
+    EXPECT_TRUE(dm_possess_selected_live_play_hud(dm_session, npc));
+    EXPECT_TRUE(dm_unpossess_live_play_hud(dm_session));
+    EXPECT_TRUE(dm_set_vitals_live_play_hud(dm_session, npc, -1));
+    EXPECT_TRUE(dm_set_vitals_live_play_hud(dm_session, npc, 0));
+
+    std::array<server::SimCommandPacket, 2> packets{};
+    ASSERT_EQ(drain_live_command_packets(dm_session, packets), 1u);
+    ASSERT_EQ(packets[0].commands.size(), 6u);
+    EXPECT_EQ(packets[0].commands[0].kind, server::SimCommandKind::dm_set_paused);
+    EXPECT_EQ(packets[0].commands[0].param0, 1);
+    EXPECT_EQ(packets[0].commands[1].kind, server::SimCommandKind::dm_jump_area);
+    EXPECT_EQ(packets[0].commands[1].param0, 1);
+    EXPECT_EQ(packets[0].commands[2].kind, server::SimCommandKind::dm_possess);
+    EXPECT_EQ(packets[0].commands[2].target, npc);
+    EXPECT_EQ(packets[0].commands[3].kind, server::SimCommandKind::dm_possess);
+    EXPECT_EQ(packets[0].commands[3].target, ObjectHandle{});
+    EXPECT_EQ(packets[0].commands[4].kind, server::SimCommandKind::dm_set_vitals);
+    EXPECT_EQ(packets[0].commands[4].target, npc);
+    EXPECT_EQ(packets[0].commands[4].param0, -1);
+    EXPECT_EQ(packets[0].commands[5].kind, server::SimCommandKind::dm_set_vitals);
+    EXPECT_EQ(packets[0].commands[5].target, npc);
+    EXPECT_EQ(packets[0].commands[5].param0, 0);
 }
 
 TEST(LivePlayClientTest, SyncLivePlayHudStateCoversVitalsResyncConversationAndJournal)
@@ -346,6 +475,29 @@ TEST(LivePlayClientTest, BuildLiveWorldClickCommandsMapsAllTargetsAndRejectsInva
     const auto single = build_live_world_click_command(inputs[5]);
     ASSERT_TRUE(single.has_value());
     EXPECT_EQ(single->kind, server::SimCommandKind::attack_target);
+
+    // DM teleport ground click emits dm_jump_area with param0 = -1 and point.
+    const std::array<LiveWorldClickInput, 2> dm_clicks{
+        LiveWorldClickInput{
+            .kind = LiveWorldClickKind::ground,
+            .point = {22.5f, 14.0f, 1.0f},
+            .dm_teleport_modifier = true,
+        },
+        LiveWorldClickInput{
+            .kind = LiveWorldClickKind::ground,
+            .point = {std::numeric_limits<float>::infinity(), 0.0f, 0.0f},
+            .dm_teleport_modifier = true,
+        },
+    };
+    std::array<std::optional<LiveActionRequest>, 2> dm_out{};
+    ASSERT_TRUE(build_live_world_click_commands(dm_clicks, dm_out));
+    ASSERT_TRUE(dm_out[0].has_value());
+    EXPECT_EQ(dm_out[0]->kind, server::SimCommandKind::dm_jump_area);
+    EXPECT_EQ(dm_out[0]->param0, -1);
+    EXPECT_FLOAT_EQ(dm_out[0]->point.x, 22.5f);
+    EXPECT_FLOAT_EQ(dm_out[0]->point.y, 14.0f);
+    EXPECT_EQ(dm_out[0]->flags, server::sim_command_flag_has_point);
+    EXPECT_FALSE(dm_out[1].has_value());
 }
 
 TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimationsDoorsAndCamera)
@@ -524,6 +676,64 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     bad_cam.zoom_delta = std::numeric_limits<float>::infinity();
     EXPECT_FALSE(update_live_follow_camera(camera, bad_cam, 0.016));
     EXPECT_FALSE(update_live_follow_camera(camera, cam_in, -0.1));
+}
+
+TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawnDusk)
+{
+    constexpr float kCycle = render::viewer::kAreaDayNightCycleSeconds;
+
+    // Default NWN cadence: 2 real minutes per game hour at 60 Hz => 7200 ticks/hour.
+    LiveModuleTimeConfig cfg{
+        .start_hour = 6,
+        .dawn_hour = 6,
+        .dusk_hour = 18,
+        .minutes_per_hour = 2,
+        .ticks_per_second = 60,
+    };
+
+    const std::array<uint64_t, 5> ticks{
+        0ULL,            // 06:00 (dawn) -> cycle_t = 0.00
+        6ULL * 7200ULL,  // 12:00 (noon) -> cycle_t = 0.25
+        12ULL * 7200ULL, // 18:00 (dusk) -> cycle_t = 0.50
+        18ULL * 7200ULL, // 00:00 (midnight) -> cycle_t = 0.75
+        24ULL * 7200ULL, // 06:00 next day -> wraps to 0.00
+    };
+    std::array<float, 5> elapsed{};
+    ASSERT_TRUE(compute_live_day_night_elapsed_seconds_batch(cfg, ticks, elapsed));
+    EXPECT_NEAR(elapsed[0], 0.0f, 1e-4f);
+    EXPECT_NEAR(elapsed[1], 0.25f * kCycle, 1e-4f);
+    EXPECT_NEAR(elapsed[2], 0.50f * kCycle, 1e-4f);
+    EXPECT_NEAR(elapsed[3], 0.75f * kCycle, 1e-4f);
+    EXPECT_NEAR(elapsed[4], 0.0f, 1e-4f);
+
+    // Singular wrapper matches batch path and respects slower minutes_per_hour.
+    LiveModuleTimeConfig slow_cfg{
+        .start_hour = 13,
+        .dawn_hour = 6,
+        .dusk_hour = 18,
+        .minutes_per_hour = 4, // 14400 ticks per game hour
+        .ticks_per_second = 60,
+    };
+    // 1 real minute (3600 ticks) advances 0.25 game hours -> 13.25h => (7.25/12)*0.5 of cycle.
+    const float expected = static_cast<float>((7.25 / 12.0) * 0.5) * kCycle;
+    EXPECT_NEAR(compute_live_day_night_elapsed_seconds(slow_cfg, 3600ULL), expected, 1e-4f);
+
+    // Invalid/zero config fields safely fall back to defaults (13h start, 6..18, 2 min/h, 60 Hz).
+    LiveModuleTimeConfig invalid_cfg{
+        .start_hour = 99,
+        .dawn_hour = 10,
+        .dusk_hour = 10,
+        .minutes_per_hour = 0,
+        .ticks_per_second = 0,
+    };
+    const float expected_default_13h = static_cast<float>((7.0 / 12.0) * 0.5) * kCycle;
+    EXPECT_NEAR(compute_live_day_night_elapsed_seconds(invalid_cfg, 0ULL), expected_default_13h, 1e-4f);
+
+    // Mismatched batch spans reject cleanly and zero outputs.
+    std::array<float, 2> short_out{9.0f, 9.0f};
+    EXPECT_FALSE(compute_live_day_night_elapsed_seconds_batch(cfg, ticks, short_out));
+    EXPECT_FLOAT_EQ(short_out[0], 0.0f);
+    EXPECT_FLOAT_EQ(short_out[1], 0.0f);
 }
 
 #endif // ROLLNW_TEST_HAS_SCENE

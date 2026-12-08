@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -413,15 +414,35 @@ void append_terminal_results(ShellController& shell, std::span<const CommandResu
     }
 }
 
-void refresh_command_palette(Rml::ElementDocument* doc, CommandViewState& state, const ToolsetBackend& backend)
+namespace {
+
+bool contains_case_insensitive(std::string_view haystack, std::string_view needle) noexcept
 {
-    if (!doc) {
-        return;
+    if (needle.empty()) {
+        return true;
     }
+    if (haystack.size() < needle.size()) {
+        return false;
+    }
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            const unsigned char a = static_cast<unsigned char>(haystack[i + j]);
+            const unsigned char b = static_cast<unsigned char>(needle[j]);
+            if (std::tolower(a) != std::tolower(b)) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
 
-    const std::string query = get_input_value(doc, "command_input");
-    state.commands = backend.list_commands(query);
-
+void render_command_palette_entries(Rml::ElementDocument* doc, const CommandViewState& state)
+{
     std::string markup;
     for (const auto& cmd : state.commands) {
         markup += "<div class=\"nw_list_row command_item\" data-key=\"";
@@ -448,6 +469,19 @@ void refresh_command_palette(Rml::ElementDocument* doc, CommandViewState& state,
     }
 }
 
+} // namespace
+
+void refresh_command_palette(Rml::ElementDocument* doc, CommandViewState& state, const ToolsetBackend& backend)
+{
+    if (!doc) {
+        return;
+    }
+
+    const std::string query = get_input_value(doc, "command_input");
+    state.commands = backend.list_commands(query);
+    render_command_palette_entries(doc, state);
+}
+
 void refresh_command_palette_query(Rml::ElementDocument* document,
     CommandViewState& state, const ToolsetBackend& backend, bool visible)
 {
@@ -455,6 +489,61 @@ void refresh_command_palette_query(Rml::ElementDocument* document,
     if (visible && query != state.last_command_query) {
         state.last_command_query = query;
         refresh_command_palette(document, state, backend);
+    }
+}
+
+std::vector<CommandSpec> list_live_dm_commands(std::string_view query)
+{
+    static const std::array<CommandSpec, 1> k_commands{{
+        CommandSpec{
+            .id = "dm.jump",
+            .title = "DM: Jump to Point",
+            .description = "Arm cursor to jump to a clicked ground point",
+            .category = "DM",
+            .aliases = {"dm_jump", "jump", "teleport"},
+            .scope = CommandScope::global,
+            .usage = "dm.jump — click ground to jump; right-click or Esc cancels",
+        },
+    }};
+
+    std::vector<CommandSpec> matches;
+    for (const auto& cmd : k_commands) {
+        bool matched = contains_case_insensitive(cmd.id, query)
+            || contains_case_insensitive(cmd.title, query)
+            || contains_case_insensitive(cmd.description, query);
+        if (!matched) {
+            for (const auto& alias : cmd.aliases) {
+                if (contains_case_insensitive(alias, query)) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (matched) {
+            matches.push_back(cmd);
+        }
+    }
+    return matches;
+}
+
+void refresh_live_dm_command_palette(Rml::ElementDocument* doc, CommandViewState& state)
+{
+    if (!doc) {
+        return;
+    }
+
+    const std::string query = get_input_value(doc, "command_input");
+    state.commands = list_live_dm_commands(query);
+    render_command_palette_entries(doc, state);
+}
+
+void refresh_live_dm_command_palette_query(Rml::ElementDocument* document,
+    CommandViewState& state, bool visible)
+{
+    const std::string query = get_input_value(document, "command_input");
+    if (visible && query != state.last_command_query) {
+        state.last_command_query = query;
+        refresh_live_dm_command_palette(document, state);
     }
 }
 

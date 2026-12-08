@@ -529,6 +529,340 @@ TEST(LivePlaySessionTest, CommandBuilderTranslatesPreviewInputsActionsAndCoalesc
     const std::string_view sv = wire;
     ASSERT_TRUE(server::decode_sim_commands(std::span{&sv, 1}, std::span{&decoded, 1}, error)) << error;
     EXPECT_EQ(decoded, packets[0]);
+
+    // Camera-relative world movement sets sim_command_flag_world_move and survives RNSC v1 round-trip.
+    PreviewInputSample stick_sample{};
+    stick_sample.move_axis = {0.0f, 1.0f};
+    stick_sample.flags = preview_input_camera_relative_move;
+    const auto stick_stats = enqueue_live_preview_inputs(session, std::span{&stick_sample, 1});
+    EXPECT_EQ(stick_stats.enqueued, 1u);
+    const size_t stick_packed = drain_live_command_packets(session, packets);
+    ASSERT_EQ(stick_packed, 1u);
+    ASSERT_EQ(packets[0].commands.size(), 1u);
+    EXPECT_EQ(packets[0].commands[0].kind, server::SimCommandKind::move_axis);
+    EXPECT_EQ(packets[0].commands[0].flags, server::sim_command_flag_world_move);
+    ASSERT_TRUE(server::encode_sim_commands(std::span{packets.data(), 1}, std::span{&wire, 1}, error)) << error;
+    const std::string_view stick_sv = wire;
+    ASSERT_TRUE(server::decode_sim_commands(std::span{&stick_sv, 1}, std::span{&decoded, 1}, error)) << error;
+    EXPECT_EQ(decoded.commands[0].flags, server::sim_command_flag_world_move);
+}
+
+TEST(LivePlaySessionTest, DmSessionReadyAreaChangedControlChangedAndCommands)
+{
+    LivePlaySession session;
+    session.dependencies.world = 555666ULL;
+
+    const ObjectHandle dm_avatar = make_handle(100, ObjectType::creature);
+    const ObjectHandle npc_target = make_handle(200, ObjectType::creature);
+    const ObjectHandle area0 = make_handle(10, ObjectType::area);
+    const ObjectHandle area1 = make_handle(11, ObjectType::area);
+
+    const std::string dm_ready_json = std::string{"{\"version\":"}
+        + std::to_string(server::protocol_version)
+        + ",\"kind\":\"session_ready\",\"world\":\"555666\",\"run_mode\":\"live\",\"role\":\"dm\""
+        + ",\"actor\":\"" + std::to_string(dm_avatar.to_ull())
+        + "\",\"area\":\"" + std::to_string(area0.to_ull())
+        + "\",\"area_resref\":\"start_area\",\"area_document_id\":3,\"catalog_generation\":9"
+        + ",\"areas\":["
+        + "{\"area_slot\":0,\"area_handle\":" + std::to_string(area0.to_ull())
+        + ",\"area_resref\":\"start_area\",\"area_document_id\":3},"
+        + "{\"area_slot\":1,\"area_handle\":" + std::to_string(area1.to_ull())
+        + ",\"area_resref\":\"dungeon_01\",\"area_document_id\":4}"
+        + "]}";
+
+    std::string error;
+    ASSERT_TRUE(apply_live_session_ready_json(session, dm_ready_json, error)) << error;
+    EXPECT_EQ(session.role, server::SimSessionRole::dm);
+    EXPECT_EQ(session.current_area_slot, 0u);
+    EXPECT_FALSE(session.possessing);
+    EXPECT_EQ(session.area_switch_generation, 0u);
+    EXPECT_FALSE(session.pending_area_view_reload);
+    ASSERT_EQ(session.dm_areas.size(), 2u);
+    EXPECT_EQ(session.dm_areas[0].area_slot, 0u);
+    EXPECT_EQ(session.dm_areas[0].area_handle, area0);
+    EXPECT_EQ(session.dm_areas[0].area_resref, "start_area");
+    EXPECT_EQ(session.dm_areas[0].area_document_id, 3u);
+    EXPECT_EQ(session.dm_areas[1].area_slot, 1u);
+    EXPECT_EQ(session.dm_areas[1].area_handle, area1);
+    EXPECT_EQ(session.dm_areas[1].area_resref, "dungeon_01");
+    EXPECT_EQ(session.dm_areas[1].area_document_id, 4u);
+
+    // Invalid role and malformed areas list must be rejected.
+    LivePlaySession bad_session;
+    const std::string bad_role = std::string{"{\"version\":"}
+        + std::to_string(server::protocol_version)
+        + ",\"kind\":\"session_ready\",\"world\":\"1\",\"run_mode\":\"live\",\"role\":\"admin\"}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_role, error));
+    const std::string bad_areas = std::string{"{\"version\":"}
+        + std::to_string(server::protocol_version)
+        + ",\"kind\":\"session_ready\",\"world\":\"1\",\"run_mode\":\"live\",\"role\":\"dm\",\"areas\":\"nope\"}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_areas, error));
+
+    // Populate replicated area_view, actor, and door before simulating area_changed.
+    session.area_view.emplace();
+    session.area_view_ready = true;
+    server::SimPoseFrame pose0{
+        .world = 555666ULL,
+        .tick = 10,
+        .area = area0,
+        .flags = server::sim_pose_frame_flag_baseline,
+        .actors = {server::SimPoseWireRow{.actor = dm_avatar, .position = {1.0f, 2.0f, 0.0f}}},
+    };
+    (void)apply_live_pose_frames(session, std::span{&pose0, 1}, 1.0);
+    server::SimEventBatch door_batch{
+        .world = 555666ULL,
+        .tick = 10,
+        .area = area0,
+        .events = {server::SimEventRow{
+            .source = area0,
+            .target = make_handle(300, ObjectType::door),
+            .point = {5.0f, 5.0f, 0.0f},
+            .value0 = 0,
+            .value1 = static_cast<int32_t>(nav::NavDoorState::open1),
+            .value2 = 0,
+            .kind = server::SimEventKind::door_state_changed,
+        }},
+    };
+    (void)apply_live_event_batches(session, std::span{&door_batch, 1});
+    ASSERT_EQ(session.actors.size(), 1u);
+    ASSERT_EQ(session.doors.size(), 1u);
+
+    // area_changed clears replicated actors/doors/area_view, updates metadata, bumps generation,
+    // and requests view reload.
+    server::SimEventBatch switch_batch{
+        .world = 555666ULL,
+        .tick = 12,
+        .area = area1,
+        .events = {server::SimEventRow{
+            .source = dm_avatar,
+            .target = area1,
+            .point = {2.0f, 3.0f, 0.0f},
+            .value0 = 1,
+            .value1 = 4,
+            .value2 = 0,
+            .kind = server::SimEventKind::area_changed,
+        }},
+    };
+    const auto switch_stats = apply_live_event_batches(session, std::span{&switch_batch, 1});
+    EXPECT_EQ(switch_stats.applied, 1u);
+    EXPECT_EQ(session.area_handle, area1);
+    EXPECT_EQ(session.current_area_slot, 1u);
+    EXPECT_EQ(session.area_document_id, 4u);
+    EXPECT_EQ(session.area_resref, "dungeon_01");
+    EXPECT_TRUE(session.actors.empty());
+    EXPECT_TRUE(session.actor_index_by_handle.empty());
+    EXPECT_TRUE(session.doors.empty());
+    EXPECT_TRUE(session.door_slot_by_index.empty());
+    EXPECT_FALSE(session.area_view.has_value());
+    EXPECT_FALSE(session.area_view_ready);
+    EXPECT_EQ(session.area_switch_generation, 1u);
+    EXPECT_TRUE(session.pending_area_view_reload);
+
+    // Non-baseline in-flight RNSP frame from old area must be dropped as stale.
+    server::SimPoseFrame stale_old_area{
+        .world = 555666ULL,
+        .tick = 13,
+        .area = area0,
+        .flags = 0,
+        .actors = {server::SimPoseWireRow{.actor = npc_target, .position = {9.0f, 9.0f, 0.0f}}},
+    };
+    const auto stale_stats = apply_live_pose_frames(session, std::span{&stale_old_area, 1}, 1.2);
+    EXPECT_EQ(stale_stats.dropped_stale, 1u);
+    EXPECT_TRUE(session.actors.empty());
+
+    // control_changed updates controlled_actor and possessing flag (possess then unpossess).
+    server::SimEventBatch possess_batch{
+        .world = 555666ULL,
+        .tick = 14,
+        .area = area1,
+        .events = {server::SimEventRow{
+            .source = dm_avatar,
+            .target = npc_target,
+            .value0 = 1,
+            .kind = server::SimEventKind::control_changed,
+        }},
+    };
+    (void)apply_live_event_batches(session, std::span{&possess_batch, 1});
+    EXPECT_EQ(session.controlled_actor, npc_target);
+    EXPECT_TRUE(session.possessing);
+
+    server::SimEventBatch unpossess_batch{
+        .world = 555666ULL,
+        .tick = 15,
+        .area = area1,
+        .events = {server::SimEventRow{
+            .source = npc_target,
+            .target = dm_avatar,
+            .value0 = 0,
+            .kind = server::SimEventKind::control_changed,
+        }},
+    };
+    (void)apply_live_event_batches(session, std::span{&unpossess_batch, 1});
+    EXPECT_EQ(session.controlled_actor, dm_avatar);
+    EXPECT_FALSE(session.possessing);
+
+    // DM command builders enqueue valid commands and reject invalid / player-role calls.
+    EXPECT_EQ(enqueue_live_dm_jump_area(session, ObjectHandle{}, 1, {10.0f, 12.0f, 0.5f}, 1570).enqueued, 1u);
+    EXPECT_EQ(enqueue_live_dm_set_paused(session, true).enqueued, 1u);
+    EXPECT_EQ(enqueue_live_dm_possess(session, npc_target).enqueued, 1u);
+    EXPECT_EQ(enqueue_live_dm_possess(session, ObjectHandle{}).enqueued, 1u);
+    EXPECT_EQ(enqueue_live_dm_set_vitals(session, npc_target, -1).enqueued, 1u);
+    EXPECT_EQ(enqueue_live_dm_set_vitals(session, npc_target, 0).enqueued, 1u);
+
+    // Out-of-range inputs rejected cleanly.
+    EXPECT_EQ(enqueue_live_dm_jump_area(session, ObjectHandle{}, -2, {0.0f, 0.0f, 0.0f}).rejected_invalid, 1u);
+    EXPECT_EQ(enqueue_live_dm_jump_area(session, ObjectHandle{}, -1, {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}).rejected_invalid, 1u);
+    EXPECT_EQ(enqueue_live_dm_set_vitals(session, npc_target, -2).rejected_invalid, 1u);
+    EXPECT_EQ(enqueue_live_dm_set_vitals(session, ObjectHandle{}, 10).rejected_invalid, 1u);
+
+    // Player session must reject DM commands.
+    LivePlaySession player_session;
+    player_session.world = 555666ULL;
+    player_session.controlled_actor = dm_avatar;
+    player_session.role = server::SimSessionRole::player;
+    EXPECT_EQ(enqueue_live_dm_set_paused(player_session, true).rejected_invalid, 1u);
+
+    // Verify drained packet wire round-trip.
+    std::array<server::SimCommandPacket, 2> packets{};
+    ASSERT_EQ(drain_live_command_packets(session, packets), 1u);
+    ASSERT_EQ(packets[0].commands.size(), 6u);
+    EXPECT_EQ(packets[0].commands[0].kind, server::SimCommandKind::dm_jump_area);
+    EXPECT_EQ(packets[0].commands[0].param0, 1);
+    EXPECT_EQ(packets[0].commands[0].param1, 1570);
+    EXPECT_EQ(packets[0].commands[0].flags, server::sim_command_flag_has_point);
+    EXPECT_EQ(packets[0].commands[1].kind, server::SimCommandKind::dm_set_paused);
+    EXPECT_EQ(packets[0].commands[1].param0, 1);
+    EXPECT_EQ(packets[0].commands[2].kind, server::SimCommandKind::dm_possess);
+    EXPECT_EQ(packets[0].commands[2].target, npc_target);
+    EXPECT_EQ(packets[0].commands[3].kind, server::SimCommandKind::dm_possess);
+    EXPECT_EQ(packets[0].commands[3].target, ObjectHandle{});
+    EXPECT_EQ(packets[0].commands[4].kind, server::SimCommandKind::dm_set_vitals);
+    EXPECT_EQ(packets[0].commands[4].param0, -1);
+    EXPECT_EQ(packets[0].commands[5].kind, server::SimCommandKind::dm_set_vitals);
+    EXPECT_EQ(packets[0].commands[5].param0, 0);
+
+    std::string wire;
+    ASSERT_TRUE(server::encode_sim_commands(std::span{packets.data(), 1}, std::span{&wire, 1}, error)) << error;
+    server::SimCommandPacket decoded;
+    const std::string_view sv = wire;
+    ASSERT_TRUE(server::decode_sim_commands(std::span{&sv, 1}, std::span{&decoded, 1}, error)) << error;
+    EXPECT_EQ(decoded, packets[0]);
+}
+
+TEST(LivePlaySessionTest, IngestsChunkedDmAreasBeyondSingleMessageCap)
+{
+    LivePlaySession session;
+    const ObjectHandle dm_avatar = make_handle(20, ObjectType::creature);
+    const ObjectHandle active_area = make_handle(650, ObjectType::area);
+
+    const std::string ver = std::to_string(server::protocol_version);
+    std::string ready_json = "{\"version\":" + ver + ",\"kind\":\"session_ready\",\"world\":\"777888\","
+                                                     "\"run_mode\":\"live\",\"role\":\"dm\",\"actor\":\""
+        + std::to_string(dm_avatar.to_ull()) + "\",\"area\":\"" + std::to_string(active_area.to_ull())
+        + "\",\"area_resref\":\"pw_area_649\",\"area_document_id\":749,\"catalog_generation\":3,"
+          "\"areas\":[";
+    for (uint32_t i = 0; i < 128; ++i) {
+        if (i > 0) {
+            ready_json += ',';
+        }
+        ready_json += "{\"area_slot\":" + std::to_string(i)
+            + ",\"area_handle\":" + std::to_string(make_handle(i + 1, ObjectType::area).to_ull())
+            + ",\"area_resref\":\"pw_area_" + std::to_string(i)
+            + "\",\"area_document_id\":" + std::to_string(i + 100) + "}";
+    }
+    ready_json += "]}";
+
+    std::string error;
+    ASSERT_TRUE(apply_live_session_ready_json(session, ready_json, error)) << error;
+    EXPECT_EQ(session.dm_areas.size(), 128u);
+    EXPECT_EQ(session.current_area_slot, UINT32_MAX);
+
+    for (uint32_t offset = 128; offset < 650; offset += 128) {
+        const uint32_t end = std::min<uint32_t>(offset + 128, 650);
+        std::string chunk = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"777888\","
+                                                    "\"offset\":"
+            + std::to_string(offset) + ",\"total\":650,\"areas\":[";
+        for (uint32_t i = offset; i < end; ++i) {
+            if (i > offset) {
+                chunk += ',';
+            }
+            const ObjectHandle h = (i == 649) ? active_area : make_handle(i + 1, ObjectType::area);
+            chunk += "{\"area_slot\":" + std::to_string(i)
+                + ",\"area_handle\":" + std::to_string(h.to_ull())
+                + ",\"area_resref\":\"pw_area_" + std::to_string(i)
+                + "\",\"area_document_id\":" + std::to_string(i + 100) + "}";
+        }
+        chunk += "]}";
+        ASSERT_TRUE(apply_live_dm_areas_chunk_json(session, chunk, error)) << error;
+    }
+
+    EXPECT_EQ(session.dm_areas.size(), 650u);
+    EXPECT_EQ(session.current_area_slot, 649u);
+
+    // Wrong world or non-DM session rejects chunk cleanly.
+    const std::string bad_world = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"999999\","
+                                                          "\"offset\":0,\"total\":1,\"areas\":[]}";
+    EXPECT_FALSE(apply_live_dm_areas_chunk_json(session, bad_world, error));
+
+    LivePlaySession player_session;
+    player_session.phase = LiveSessionPhase::ready;
+    player_session.world = 777888ULL;
+    player_session.role = server::SimSessionRole::player;
+    const std::string valid_empty = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"777888\","
+                                                            "\"offset\":0,\"total\":0,\"areas\":[]}";
+    EXPECT_FALSE(apply_live_dm_areas_chunk_json(player_session, valid_empty, error));
+}
+
+TEST(LivePlaySessionTest, SessionReadyParsesModuleTimeConfigWithDefaultsAndValidation)
+{
+    const std::string ver = std::to_string(server::protocol_version);
+    std::string error;
+
+    // Omitted module time fields fall back to standard NWN defaults.
+    LivePlaySession default_session;
+    const std::string default_json = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\"}";
+    ASSERT_TRUE(apply_live_session_ready_json(default_session, default_json, error)) << error;
+    EXPECT_EQ(default_session.module_time.start_hour, 13u);
+    EXPECT_EQ(default_session.module_time.dawn_hour, 6u);
+    EXPECT_EQ(default_session.module_time.dusk_hour, 18u);
+    EXPECT_EQ(default_session.module_time.minutes_per_hour, 2u);
+    EXPECT_EQ(default_session.module_time.ticks_per_second, 60u);
+
+    // Explicit module_time inside a full 12-field DM session_ready payload parses verbatim.
+    LivePlaySession custom_session;
+    const ObjectHandle dm_actor = make_handle(77, ObjectType::creature);
+    const ObjectHandle dm_area = make_handle(88, ObjectType::area);
+    const std::string custom_json = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\",\"role\":\"dm\""
+          ",\"catalog_generation\":3,\"actor\":\""
+        + std::to_string(dm_actor.to_ull()) + "\",\"area\":\"" + std::to_string(dm_area.to_ull())
+        + "\",\"area_resref\":\"area001\",\"area_document_id\":1,\"areas\":[]"
+          ",\"module_time\":{\"start_hour\":8,\"dawn_hour\":5,\"dusk_hour\":20,"
+          "\"minutes_per_hour\":4,\"ticks_per_second\":30}}";
+    ASSERT_TRUE(apply_live_session_ready_json(custom_session, custom_json, error)) << error;
+    EXPECT_EQ(custom_session.module_time.start_hour, 8u);
+    EXPECT_EQ(custom_session.module_time.dawn_hour, 5u);
+    EXPECT_EQ(custom_session.module_time.dusk_hour, 20u);
+    EXPECT_EQ(custom_session.module_time.minutes_per_hour, 4u);
+    EXPECT_EQ(custom_session.module_time.ticks_per_second, 30u);
+
+    // Invalid types or out-of-range ticks_per_second are rejected explicitly.
+    LivePlaySession bad_session;
+    const std::string bad_tps = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\","
+          "\"module_time\":{\"ticks_per_second\":0}}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_tps, error));
+
+    const std::string bad_hour_type = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\","
+          "\"module_time\":{\"start_hour\":\"noon\"}}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_hour_type, error));
+
+    const std::string bad_obj_type = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\","
+          "\"module_time\":123}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_obj_type, error));
 }
 
 #if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)
@@ -789,6 +1123,118 @@ TEST_F(LiveClientIntegrationTest, SingleAndTwoClientCoopOverLiveLocalServer)
     const std::string log_text((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
     EXPECT_NE(log_text.find("Simulation host (live)"), std::string::npos) << log_text;
     EXPECT_NE(log_text.find("seed 42"), std::string::npos) << log_text;
+}
+
+TEST_F(LiveClientIntegrationTest, DmSessionHandshakePauseAndSameAreaTeleport)
+{
+    LocalServer server;
+    std::string error;
+    ASSERT_TRUE(server.start(server_exe, project_dir, root / "sessions_dm", error,
+        LocalServerOptions{
+            .mode = server::RunMode::live_game,
+            .seed = 77ULL,
+            .max_players = 4,
+        }))
+        << error;
+
+    const auto ready = wait_server_ready(server);
+    ASSERT_TRUE(ready.has_value());
+    ASSERT_NE(ready->port, 0u) << ready->message;
+
+    LivePlaySession session;
+    LiveConnection conn;
+    ASSERT_TRUE(connect_live(conn, session, ready->port, server::AccessToken{}, error,
+        server::SimSessionRole::dm))
+        << error;
+
+    const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+    while (std::chrono::steady_clock::now() < ready_deadline) {
+        ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+        if (conn.phase == LiveConnectionPhase::ready
+            && conn.area_view_phase == LiveAreaViewPhase::ready
+            && session.area_view_ready
+            && find_live_actor(session, session.controlled_actor) != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+
+    ASSERT_EQ(conn.phase, LiveConnectionPhase::ready) << conn.diagnostic;
+    ASSERT_EQ(conn.area_view_phase, LiveAreaViewPhase::ready) << conn.diagnostic;
+    ASSERT_TRUE(session.area_view_ready);
+    EXPECT_EQ(session.role, server::SimSessionRole::dm);
+    ASSERT_FALSE(session.dm_areas.empty());
+    EXPECT_NE(session.current_area_slot, UINT32_MAX);
+    EXPECT_FALSE(session.paused);
+
+    // 1. Toggle pause on over live GNS and confirm session.paused flips true.
+    ASSERT_EQ(enqueue_live_dm_set_paused(session, true).enqueued, 1u);
+    const auto pause_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (std::chrono::steady_clock::now() < pause_deadline && !session.paused) {
+        ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    ASSERT_TRUE(session.paused);
+
+    // 2. Toggle pause off over live GNS and confirm session.paused flips false.
+    ASSERT_EQ(enqueue_live_dm_set_paused(session, false).enqueued, 1u);
+    const auto unpause_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (std::chrono::steady_clock::now() < unpause_deadline && session.paused) {
+        ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    ASSERT_FALSE(session.paused);
+
+    // 3. Same-area DM teleport (param0 = -1) and confirm interpolated position updates cleanly.
+    const auto* initial_actor = find_live_actor(session, session.controlled_actor);
+    ASSERT_NE(initial_actor, nullptr);
+    const glm::vec3 start_pos = initial_actor->current.position;
+    glm::vec3 target_pos = start_pos + glm::vec3{3.0f, 3.0f, 0.0f};
+    if (session.area_view.has_value()) {
+        for (const auto& obj : session.area_view->view.objects) {
+            if (obj.object != session.controlled_actor) {
+                const glm::vec3 diff = obj.position - start_pos;
+                if (diff.x * diff.x + diff.y * diff.y > 4.0f) {
+                    target_pos = obj.position;
+                    break;
+                }
+            }
+        }
+    }
+
+    ASSERT_EQ(enqueue_live_dm_jump_area(session, ObjectHandle{}, -1, target_pos, 0).enqueued, 1u);
+    bool observed_teleport = false;
+    glm::vec3 last_pos = start_pos;
+    const auto tp_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (std::chrono::steady_clock::now() < tp_deadline) {
+        const double now_s = steady_seconds();
+        ASSERT_TRUE(pump_live_connection(conn, session, now_s)) << conn.diagnostic;
+        std::vector<LiveActorRenderPose> poses(session.actors.size());
+        const size_t count = sample_interpolated_live_poses(session, now_s, poses);
+        for (size_t i = 0; i < count; ++i) {
+            if (poses[i].actor == session.controlled_actor) {
+                last_pos = poses[i].position;
+                const glm::vec3 delta = last_pos - start_pos;
+                if (delta.x * delta.x + delta.y * delta.y > 0.25f) {
+                    observed_teleport = true;
+                    break;
+                }
+            }
+        }
+        if (observed_teleport) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    EXPECT_TRUE(observed_teleport)
+        << "DM same-area teleport did not update position (start="
+        << start_pos.x << "," << start_pos.y << " target="
+        << target_pos.x << "," << target_pos.y << " last="
+        << last_pos.x << "," << last_pos.y << ")";
+
+    disconnect_live(conn, &session);
+    server.stop();
+    EXPECT_FALSE(server.active());
 }
 
 #endif

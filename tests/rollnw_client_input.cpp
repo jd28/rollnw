@@ -1170,3 +1170,155 @@ TEST(ClientEditorInput, TransformCommandsPrepareBatchesAndPreserveOutputsOnFailu
     std::array<nw::ObjectSpatialAssignment, nw::object_spatial_owners_limit + 1> too_many_output{};
     EXPECT_EQ(prepare_object_transform_commands(command("scale", {"2"}), too_many, too_many_output).status, CommandStatus::rejected);
 }
+
+TEST_F(ClientInput, HiddenDocumentAndDmDockBodyRouteViewportToWorldAndJoystickToController)
+{
+    const ClientInputOwnership dm_ownership{
+        .map = client_input_map(ClientControlRole::dm, false),
+        .world_available = true,
+    };
+
+    // 1. Live player mode: toolset document is hidden, so GetElementAtPoint hits #root.
+    document->Hide();
+    context->Update();
+    for (const auto type : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_WHEEL}) {
+        SDL_Event event{};
+        event.type = type;
+        if (type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            event.button.button = SDL_BUTTON_RIGHT;
+            event.button.x = 300.0f;
+            event.button.y = 180.0f;
+        } else if (type == SDL_EVENT_MOUSE_MOTION) {
+            event.motion.x = 300.0f;
+            event.motion.y = 180.0f;
+        } else {
+            event.wheel.mouse_x = 300.0f;
+            event.wheel.mouse_y = 180.0f;
+            event.wheel.y = 1.0f;
+        }
+        const auto facts = capture_client_input_facts(event, window, context, nullptr, nullptr, nullptr, dm_ownership);
+        EXPECT_EQ(facts.target, ClientInputTarget::world);
+        const auto route = resolve_client_event_input_route(event, window, context, nullptr, nullptr, nullptr, dm_ownership);
+        EXPECT_EQ(route.native, ClientNativeRecipient::pc);
+        EXPECT_TRUE(route.sources.pointer);
+        EXPECT_TRUE(route.sources.touch);
+    }
+
+    // 2. Live DM dock mode: body has pointer-events: none while #panel has pointer-events: auto.
+    Rml::ElementDocument* dm_doc = context->LoadDocumentFromMemory(
+        "<rml><head><style>"
+        "body { margin: 0; width: 100%; height: 100%; pointer-events: none; }"
+        "#panel { position: absolute; left: 0; top: 0; width: 140px; height: 100%; pointer-events: auto; }"
+        "</style></head><body><div id=\"panel\">Areas</div></body></rml>");
+    ASSERT_NE(dm_doc, nullptr);
+    dm_doc->Show();
+    context->Update();
+
+    SDL_Event viewport_click{};
+    viewport_click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    viewport_click.button.button = SDL_BUTTON_LEFT;
+    viewport_click.button.x = 300.0f;
+    viewport_click.button.y = 180.0f;
+    const auto vp_facts = capture_client_input_facts(viewport_click, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(vp_facts.target, ClientInputTarget::world);
+    const auto vp_route = resolve_client_event_input_route(viewport_click, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(vp_route.native, ClientNativeRecipient::pc);
+    EXPECT_TRUE(vp_route.sources.pointer);
+    EXPECT_TRUE(vp_route.sources.touch);
+
+    SDL_Event panel_click = viewport_click;
+    panel_click.button.x = 40.0f;
+    panel_click.button.y = 40.0f;
+    const auto panel_facts = capture_client_input_facts(panel_click, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(panel_facts.target, ClientInputTarget::toolset);
+    const auto panel_route = resolve_client_event_input_route(panel_click, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(panel_route.native, ClientNativeRecipient::ui);
+    EXPECT_FALSE(panel_route.sources.pointer);
+    EXPECT_FALSE(panel_route.sources.touch);
+
+    // 3. Touch over DM viewport routes to PC world, touch over #panel routes to UI.
+    SDL_Event vp_touch{};
+    vp_touch.type = SDL_EVENT_FINGER_DOWN;
+    vp_touch.tfinger.x = 0.75f;
+    vp_touch.tfinger.y = 0.5f;
+    const auto vp_touch_route = resolve_client_event_input_route(vp_touch, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(vp_touch_route.native, ClientNativeRecipient::pc);
+    EXPECT_TRUE(vp_touch_route.sources.touch);
+
+    // 4. Raw joystick button and axis events classify as gamepad and route to PC.
+    SDL_Event joy_btn{};
+    joy_btn.type = SDL_EVENT_JOYSTICK_BUTTON_DOWN;
+    joy_btn.jbutton.button = 1;
+    const auto joy_facts = capture_client_input_facts(joy_btn, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(joy_facts.category, ClientInputCategory::gamepad);
+    EXPECT_EQ(joy_facts.edge, ClientInputEdge::down);
+    const auto joy_route = resolve_client_event_input_route(joy_btn, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(joy_route.native, ClientNativeRecipient::pc);
+    EXPECT_TRUE(joy_route.sources.controller);
+
+    SDL_Event joy_axis{};
+    joy_axis.type = SDL_EVENT_JOYSTICK_AXIS_MOTION;
+    const auto joy_axis_facts = capture_client_input_facts(joy_axis, window, context, nullptr, nullptr, nullptr, dm_ownership);
+    EXPECT_EQ(joy_axis_facts.category, ClientInputCategory::gamepad);
+
+    dm_doc->Close();
+    context->Update();
+}
+
+TEST_F(ClientInput, LiveDmCommandPaletteListsAndRendersDmJumpAndBlocksWorldInputWhenOpen)
+{
+    const auto all = list_live_dm_commands("");
+    ASSERT_EQ(all.size(), 1u);
+    EXPECT_EQ(all[0].id, "dm.jump");
+    EXPECT_EQ(list_live_dm_commands("DM.JUMP").size(), 1u);
+    EXPECT_EQ(list_live_dm_commands("dm_jump").size(), 1u);
+    EXPECT_EQ(list_live_dm_commands("jump").size(), 1u);
+    EXPECT_EQ(list_live_dm_commands("teleport").size(), 1u);
+    EXPECT_TRUE(list_live_dm_commands("toolset.open").empty());
+    EXPECT_TRUE(list_live_dm_commands("workspace.save").empty());
+
+    Rml::ElementDocument* palette_doc = load_command_palette_document(*context);
+    ASSERT_NE(palette_doc, nullptr);
+    CommandViewState command_view;
+    bool viewport_focused = true;
+
+    palette_doc->Show();
+    set_command_palette_visibility(command_view, context, context, document, palette_doc, viewport_focused, true);
+    refresh_live_dm_command_palette(palette_doc, command_view);
+    context->Update();
+
+    ASSERT_EQ(command_view.commands.size(), 1u);
+    EXPECT_EQ(command_view.commands[0].id, "dm.jump");
+    auto* list_items = palette_doc->GetElementById("command_list_items");
+    ASSERT_NE(list_items, nullptr);
+    EXPECT_NE(list_items->GetInnerRML().find("data-key=\"dm.jump\""), std::string::npos);
+
+    // While live DM palette is visible, held gameplay/preview input is blocked.
+    const ClientInputOwnership dm_ownership{
+        .map = client_input_map(ClientControlRole::dm, false),
+        .world_available = true,
+    };
+    const std::array open_facts{capture_client_held_input_facts(
+        context, context, palette_doc, nullptr, dm_ownership)};
+    std::array<ClientInputRoute, 1> routes{};
+    ASSERT_TRUE(resolve_client_input_routes(open_facts, routes));
+    EXPECT_FALSE(routes[0].sources.keyboard);
+    EXPECT_FALSE(routes[0].sources.controller);
+    EXPECT_FALSE(routes[0].sources.pointer);
+    EXPECT_FALSE(routes[0].sources.touch);
+
+    // Closing the palette restores full gameplay input eligibility.
+    set_command_palette_visibility(command_view, context, context, document, palette_doc, viewport_focused, false);
+    palette_doc->Hide();
+    context->Update();
+    const std::array closed_facts{capture_client_held_input_facts(
+        context, context, palette_doc, nullptr, dm_ownership)};
+    ASSERT_TRUE(resolve_client_input_routes(closed_facts, routes));
+    EXPECT_TRUE(routes[0].sources.keyboard);
+    EXPECT_TRUE(routes[0].sources.controller);
+    EXPECT_TRUE(routes[0].sources.pointer);
+    EXPECT_TRUE(routes[0].sources.touch);
+
+    palette_doc->Close();
+    context->Update();
+}

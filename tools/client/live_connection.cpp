@@ -2,8 +2,14 @@
 
 #include "browser_session.hpp"
 
+#include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/Strings.hpp>
+#include <nw/kernel/TwoDACache.hpp>
+#include <nw/log.hpp>
+#include <nw/resources/ResourceManager.hpp>
 #include <nw/server/browser_protocol.hpp>
 #include <nw/server/protocol_json.hpp>
+#include <nw/util/string.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -91,7 +97,8 @@ bool parse_endpoint_address(std::string_view endpoint, SteamNetworkingIPAddr& ou
 }
 
 bool connect_with_address(LiveConnection& conn, LivePlaySession& session,
-    const SteamNetworkingIPAddr& address, const server::AccessToken& token, std::string& error)
+    const SteamNetworkingIPAddr& address, const server::AccessToken& token,
+    server::SimSessionRole requested_role, std::string& error)
 {
     error.clear();
     if (conn.sockets || conn.connection != k_HSteamNetConnection_Invalid) {
@@ -132,6 +139,7 @@ bool connect_with_address(LiveConnection& conn, LivePlaySession& session,
     conn.phase = LiveConnectionPhase::connecting;
     conn.area_view_phase = LiveAreaViewPhase::idle;
     conn.greeted = false;
+    conn.requested_role = requested_role;
     conn.token = token;
     conn.last_progress_ms = server::detail::network_time_ms();
     conn.next_view_request_id = 1;
@@ -142,6 +150,92 @@ bool connect_with_address(LiveConnection& conn, LivePlaySession& session,
     conn.area_view_receiver = {};
     conn.diagnostic.clear();
     return true;
+}
+
+std::filesystem::path resolve_live_tlk_path(std::string_view tlk_name,
+    const nw::Vector<std::filesystem::path>& roots)
+{
+    std::filesystem::path name{tlk_name};
+    if (name.extension().empty()) {
+        name += ".tlk";
+    }
+    for (const auto& root : roots) {
+        if (root.empty()) {
+            continue;
+        }
+        const auto direct = root / name;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(direct, ec)) {
+            return direct;
+        }
+        for (std::filesystem::directory_iterator it{root, ec}, end; !ec && it != end; it.increment(ec)) {
+            if (nw::string::icmp(it->path().filename().string(), name.string())) {
+                return it->path();
+            }
+        }
+    }
+    return {};
+}
+
+bool mount_live_dependencies(const server::ModuleDependencyMessage& dep,
+    const std::filesystem::path& project_root, std::string& error)
+{
+    error.clear();
+    if (dep.haks.empty() && dep.tlk.empty()) {
+        return true;
+    }
+
+    nw::kernel::ModuleLoadOptions opts = project_root.empty()
+        ? nw::kernel::ModuleLoadOptions{}
+        : nw::kernel::module_load_options_for_project(project_root);
+    if (opts.hak_roots.empty()) {
+        opts.hak_roots.push_back(nw::kernel::config().user_path() / "hak");
+    }
+    if (opts.tlk_roots.empty()) {
+        opts.tlk_roots.push_back(nw::kernel::config().user_path() / "tlk");
+    }
+
+    try {
+        // Preflight in isolated cold owners before mutating active kernel services.
+        if (!dep.haks.empty()) {
+            nw::ResourceManager probe{nw::kernel::global_allocator()};
+            if (probe.load_module_haks(dep.haks, opts.hak_roots) != dep.haks.size()) {
+                error = "Missing or invalid required module HAKs (see resource log)";
+                return false;
+            }
+        }
+        std::filesystem::path tlk_path;
+        if (!dep.tlk.empty()) {
+            tlk_path = resolve_live_tlk_path(dep.tlk, opts.tlk_roots);
+            nw::kernel::Strings probe_strings{nw::kernel::global_allocator()};
+            if (tlk_path.empty() || !probe_strings.load_custom_tlk(tlk_path)) {
+                error = "Missing or invalid custom TLK: " + dep.tlk;
+                return false;
+            }
+        }
+
+        // Mount into the live client kernel so tilesets, 2DAs, models, textures,
+        // and profile visual resolvers see module HAKs and custom TLK.
+        auto& resman = nw::kernel::resman();
+        if (!dep.haks.empty() && resman.module_hak_count() == 0) {
+            if (resman.load_module_haks(dep.haks, opts.hak_roots) != dep.haks.size()) {
+                error = "Failed to mount required module HAKs into client resource manager";
+                return false;
+            }
+        }
+        if (!tlk_path.empty()) {
+            if (!nw::kernel::strings().load_custom_tlk(tlk_path)) {
+                error = "Failed to load custom TLK into client strings service: " + dep.tlk;
+                return false;
+            }
+        }
+        nw::kernel::twodas().clear();
+        nw::kernel::services().initialize(nw::kernel::ServiceInitTime::module_post_load);
+        return true;
+    } catch (const std::exception& ex) {
+        error = ex.what();
+        return false;
+    }
 }
 
 bool send_browser_control(LiveConnection& conn, const server::BrowserMessage& message, std::string& error)
@@ -176,6 +270,7 @@ void disconnect_live(LiveConnection& conn, LivePlaySession* session) noexcept
     conn.sockets = nullptr;
     conn.connection = k_HSteamNetConnection_Invalid;
     conn.greeted = false;
+    conn.requested_role = server::SimSessionRole::player;
     conn.token = {};
     conn.last_progress_ms = 0;
     conn.capabilities_request_id = 0;
@@ -195,7 +290,8 @@ void disconnect_live(LiveConnection& conn, LivePlaySession* session) noexcept
 }
 
 bool connect_live(LiveConnection& conn, LivePlaySession& session, uint16_t port,
-    const server::AccessToken& token, std::string& error)
+    const server::AccessToken& token, std::string& error,
+    server::SimSessionRole requested_role)
 {
     if (port == 0) {
         error = "Invalid live server port";
@@ -204,17 +300,18 @@ bool connect_live(LiveConnection& conn, LivePlaySession& session, uint16_t port,
     SteamNetworkingIPAddr address;
     address.Clear();
     address.SetIPv4(0x7f000001, port);
-    return connect_with_address(conn, session, address, token, error);
+    return connect_with_address(conn, session, address, token, requested_role, error);
 }
 
 bool connect_live_endpoint(LiveConnection& conn, LivePlaySession& session,
-    std::string_view endpoint, const server::AccessToken& token, std::string& error)
+    std::string_view endpoint, const server::AccessToken& token, std::string& error,
+    server::SimSessionRole requested_role)
 {
     SteamNetworkingIPAddr address;
     if (!parse_endpoint_address(endpoint, address, error)) {
         return false;
     }
-    return connect_with_address(conn, session, address, token, error);
+    return connect_with_address(conn, session, address, token, requested_role, error);
 }
 
 bool request_live_area_view(LiveConnection& conn, const LivePlaySession& session, std::string& error)
@@ -227,6 +324,20 @@ bool request_live_area_view(LiveConnection& conn, const LivePlaySession& session
     if (session.world == 0 || session.catalog_generation == 0 || session.area_document_id == 0) {
         error = "Live session does not advertise an area view document";
         return false;
+    }
+
+    // Close any prior area view subscription before opening the new area so
+    // server view_interest_limit and view_root_limit stay bounded across jumps.
+    if (conn.accepted_area_view.key.context.world != 0
+        && conn.accepted_area_view.key.context.subscription != 0) {
+        auto close_msg = conn.accepted_area_view;
+        close_msg.op = server::ViewInterestOp::close;
+        close_msg.status = server::ViewInterestStatus::ok;
+        std::string wire;
+        std::string close_err;
+        if (server::encode_view_interests(std::span{&close_msg, 1}, std::span{&wire, 1}, close_err)) {
+            (void)send_raw(conn, wire);
+        }
     }
 
     conn.accepted_area_view = {};
@@ -278,11 +389,17 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
     }
 
     auto fail = [&](std::string message) {
+        LOG_F(ERROR, "Live connection failed: {}", message);
         conn.phase = LiveConnectionPhase::failed;
         conn.diagnostic = message;
         fail_live_session(session, std::move(message));
         disconnect_live(conn, nullptr);
         return false;
+    };
+    auto fail_area_view = [&](std::string message) {
+        LOG_F(ERROR, "Live area view failed: {}", message);
+        conn.area_view_phase = LiveAreaViewPhase::failed;
+        conn.diagnostic = std::move(message);
     };
 
     conn.sockets->RunCallbacks();
@@ -312,6 +429,9 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
             std::array<std::string, 1> encoded_tokens;
             server::encode_access_tokens(std::span{&conn.token, 1}, encoded_tokens);
             hello["token"] = encoded_tokens[0];
+        }
+        if (conn.requested_role == server::SimSessionRole::dm) {
+            hello["role"] = "dm";
         }
         if (!send_raw(conn, hello.dump())) {
             return fail("Cannot send live server greeting");
@@ -383,7 +503,7 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                 }
                 if (!dependency[0].haks.empty() || !dependency[0].tlk.empty()) {
                     std::string dep_error;
-                    if (!validate_browser_dependencies(dependency[0], dep_error)) {
+                    if (!mount_live_dependencies(dependency[0], conn.dependency_project_root, dep_error)) {
                         return fail(std::move(dep_error));
                     }
                 }
@@ -465,15 +585,13 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                         if (!server::expect_view_receives(
                                 std::span{&conn.accepted_area_view.key, 1},
                                 std::span{&conn.area_view_receiver, 1}, now_ms, err)) {
-                            conn.area_view_phase = LiveAreaViewPhase::failed;
-                            conn.diagnostic = err;
+                            fail_area_view(err);
                         } else {
                             conn.area_view_phase = LiveAreaViewPhase::receiving;
                         }
                     } else if (interest.op == server::ViewInterestOp::rejected
                         || interest.op == server::ViewInterestOp::closed) {
-                        conn.area_view_phase = LiveAreaViewPhase::failed;
-                        conn.diagnostic = "Server rejected live area view interest";
+                        fail_area_view("Server rejected live area view interest");
                     }
                 }
                 continue;
@@ -494,16 +612,14 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                             std::span{&snapshot, 1},
                             std::span{&rx_status, 1},
                             now_ms)) {
-                        conn.area_view_phase = LiveAreaViewPhase::failed;
-                        conn.diagnostic = "Area view transfer receive failed";
+                        fail_area_view("Area view transfer receive failed");
                         continue;
                     }
                     if (rx_status == server::ViewTransferStatus::invalid
                         || rx_status == server::ViewTransferStatus::codec_failure
                         || rx_status == server::ViewTransferStatus::expired
                         || rx_status == server::ViewTransferStatus::cancelled) {
-                        conn.area_view_phase = LiveAreaViewPhase::failed;
-                        conn.diagnostic = "Area view transfer failed";
+                        fail_area_view("Area view transfer failed");
                         continue;
                     }
                     server::ViewTransferMessage next_req;
@@ -523,6 +639,7 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                     if (conn.area_view_receiver.phase == server::ViewTransferPhase::complete) {
                         if (std::holds_alternative<server::AreaViewSnapshot>(snapshot)) {
                             session.area_view = std::move(std::get<server::AreaViewSnapshot>(snapshot));
+                            session.area_view_ready = true;
                             auto applied = conn.accepted_area_view;
                             applied.op = server::ViewInterestOp::applied;
                             applied.status = server::ViewInterestStatus::ok;
@@ -531,9 +648,9 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                                 (void)send_raw(conn, wire);
                             }
                             conn.area_view_phase = LiveAreaViewPhase::ready;
+                            conn.diagnostic.clear();
                         } else {
-                            conn.area_view_phase = LiveAreaViewPhase::failed;
-                            conn.diagnostic = "Unexpected snapshot payload for live area view";
+                            fail_area_view("Unexpected snapshot payload for live area view");
                         }
                     }
                 }
@@ -554,14 +671,23 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                     return fail(std::move(ready_error));
                 }
                 conn.phase = LiveConnectionPhase::ready;
-                if (conn.auto_fetch_area_view
-                    && session.area_document_id > 0
-                    && session.catalog_generation > 0) {
-                    std::string view_err;
-                    if (!request_live_area_view(conn, session, view_err)) {
-                        conn.area_view_phase = LiveAreaViewPhase::failed;
-                        conn.diagnostic = std::move(view_err);
+                if (conn.auto_fetch_area_view) {
+                    if (session.area_document_id > 0 && session.catalog_generation > 0) {
+                        std::string view_err;
+                        if (!request_live_area_view(conn, session, view_err)) {
+                            fail_area_view(std::move(view_err));
+                        }
+                    } else {
+                        fail_area_view("Server session_ready did not provide a live area document ID");
                     }
+                }
+                continue;
+            }
+
+            if (kind == "dm_areas_chunk" && conn.phase == LiveConnectionPhase::ready) {
+                std::string chunk_error;
+                if (!apply_live_dm_areas_chunk_json(session, sv, chunk_error)) {
+                    return fail(std::move(chunk_error));
                 }
                 continue;
             }
@@ -572,14 +698,12 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                 if (!server::decode_browser_documents(std::span{&doc, 1}, replies)
                     || replies[0].kind != server::BrowserMessageKind::view_capabilities
                     || replies[0].request != conn.capabilities_request_id) {
-                    conn.area_view_phase = LiveAreaViewPhase::failed;
-                    conn.diagnostic = "Invalid browse_view_capabilities reply";
+                    fail_area_view("Invalid browse_view_capabilities reply");
                     continue;
                 }
                 conn.view_capabilities = replies[0].capabilities;
                 if ((conn.view_capabilities & server::read_area_views) == 0) {
-                    conn.area_view_phase = LiveAreaViewPhase::failed;
-                    conn.diagnostic = "Server does not grant read_area_views";
+                    fail_area_view("Server does not grant read_area_views");
                     continue;
                 }
                 const uint64_t open_id = conn.next_view_request_id++;
@@ -601,8 +725,11 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
 
             if (kind == "browse_area_failed"
                 && conn.area_view_phase == LiveAreaViewPhase::opening_area) {
-                conn.area_view_phase = LiveAreaViewPhase::failed;
-                conn.diagnostic = "Server rejected live area_open request";
+                std::string reason = "Server rejected live area_open request";
+                if (doc.contains("status") && doc["status"].is_number_unsigned()) {
+                    reason += " (status=" + std::to_string(doc["status"].get<uint64_t>()) + ")";
+                }
+                fail_area_view(std::move(reason));
                 continue;
             }
 
@@ -616,6 +743,33 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
     }
 
     flush_sim_batches();
+
+    if (conn.phase == LiveConnectionPhase::ready
+        && session.pending_area_view_reload) {
+        session.pending_area_view_reload = false;
+        if (conn.accepted_area_view.key.context.subscription != 0) {
+            auto close_msg = conn.accepted_area_view;
+            close_msg.op = server::ViewInterestOp::close;
+            close_msg.status = server::ViewInterestStatus::ok;
+            std::string close_wire;
+            std::string close_err;
+            if (server::encode_view_interests(
+                    std::span{&close_msg, 1}, std::span{&close_wire, 1}, close_err)) {
+                (void)send_raw(conn, close_wire);
+            }
+            conn.accepted_area_view = {};
+        }
+        if (conn.auto_fetch_area_view) {
+            if (session.area_document_id != 0 && session.catalog_generation > 0) {
+                std::string view_err;
+                if (!request_live_area_view(conn, session, view_err)) {
+                    fail_area_view(std::move(view_err));
+                }
+            } else {
+                fail_area_view("Area transition did not provide a live area document ID");
+            }
+        }
+    }
 
     // Encode and transmit queued outbound RNSC SimCommandPackets in one batch.
     if (conn.phase == LiveConnectionPhase::ready) {

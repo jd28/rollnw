@@ -672,9 +672,9 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
         }
         clear_actor_route(area, nav, input.actor_index);
         remove_pending_path(nav, area.actor_handles[input.actor_index]);
-        direct_active[input.actor_index] = 1;
+        direct_active[input.actor_index] = input.world_relative ? uint8_t{2} : uint8_t{1};
         direct_axes[input.actor_index] = axis;
-        direct_turns[input.actor_index] = turn;
+        direct_turns[input.actor_index] = input.world_relative ? 0.0f : turn;
         direct_rates[input.actor_index] = input.walk_rate;
     }
 
@@ -742,7 +742,51 @@ bool step_area_navigation(AreaSimState& area, AreaNavigationState& nav,
         auto& pose = area.poses[idx];
         auto& route = area.routes[idx];
 
-        if (direct_active[idx]) {
+        if (direct_active[idx] == 2) {
+            // World-relative 360-degree directional movement (camera-relative stick/touch):
+            // move directly along the planar world axis and smoothly turn actor to face it.
+            const float axis_len_sq = direct_axes[idx].x * direct_axes[idx].x
+                + direct_axes[idx].y * direct_axes[idx].y;
+            const float rate = resolve_actor_walk_rate(area, nav, idx, direct_rates[idx]);
+            if (axis_len_sq > movement_axis_epsilon * movement_axis_epsilon) {
+                constexpr float two_pi = 6.28318530717958647692f;
+                constexpr float stick_turn_radians_per_second = 12.0f;
+                const float target_yaw = std::atan2(direct_axes[idx].y, direct_axes[idx].x);
+                const float delta = std::remainder(target_yaw - pose.yaw, two_pi);
+                const float max_step = stick_turn_radians_per_second * dt;
+                if (std::abs(delta) <= max_step) {
+                    pose.yaw = target_yaw;
+                } else {
+                    pose.yaw += delta > 0.0f ? max_step : -max_step;
+                }
+                mark_sim_actor_pose_dirty(area, idx);
+                pose.locomotion = locomotion_walking_forward;
+                if (rate > 0.0f && route.nav_agent != sim_invalid_slot) {
+                    const glm::vec3 desired{
+                        direct_axes[idx].x * rate * dt,
+                        direct_axes[idx].y * rate * dt,
+                        0.0f,
+                    };
+                    motion_actor_indices.push_back(idx);
+                    motion_inputs.push_back(nav::NavAgentMotionInput{
+                        .agent = route.nav_agent,
+                        .position = pose.position,
+                        .desired_displacement = desired,
+                    });
+                } else {
+                    pose.speed = 0.0f;
+                    pose.flags = static_cast<uint16_t>(pose.flags & ~pose_flag_moving);
+                    sync_live_object_position(area.actor_handles[idx], pose.position, pose.yaw, glm::vec3{0.0f});
+                }
+            } else {
+                pose.speed = 0.0f;
+                pose.locomotion = locomotion_idle;
+                pose.flags = static_cast<uint16_t>(pose.flags & ~pose_flag_moving);
+            }
+            continue;
+        }
+
+        if (direct_active[idx] == 1) {
             if (std::abs(direct_turns[idx]) > movement_axis_epsilon) {
                 pose.yaw -= direct_turns[idx] * nav.turn_radians_per_second * dt;
                 mark_sim_actor_pose_dirty(area, idx);

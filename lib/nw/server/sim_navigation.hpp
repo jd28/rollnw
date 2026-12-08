@@ -72,9 +72,10 @@ struct AreaDoorToggleRequest {
 
 struct AreaDirectMoveInput {
     uint32_t actor_index = sim_invalid_slot;
-    glm::vec2 move_axis{0.0f}; // x = strafe, y = forward/back, clamped to unit circle
-    float turn_axis = 0.0f;    // clamped to [-1, 1]
+    glm::vec2 move_axis{0.0f}; // actor-local {strafe, forward} or planar world {x, y} when world_relative=true
+    float turn_axis = 0.0f;    // clamped to [-1, 1] (ignored when world_relative=true)
     float walk_rate = -1.0f;   // <= 0 uses actor/default walk rate
+    bool world_relative = false;
 };
 
 struct AreaNavPathQueueEntry {

@@ -189,6 +189,20 @@ button:disabled .item_property_action_mark {
 #panel, #panel * { box-sizing: border-box; }
 #panel.area_mode { z-index: 45; }
 #panel:hover { background: #171b20; }
+body.live_dm_dock_mode {
+  background: transparent;
+  pointer-events: none;
+}
+body.live_dm_dock_mode #panel {
+  bottom: 0dp;
+  pointer-events: auto;
+}
+body.live_dm_dock_mode #bottom_dock {
+  pointer-events: auto;
+}
+body.live_dm_dock_mode #workspace_shell {
+  display: none;
+}
 #left_dock_resize_grabber {
   position: absolute;
   top: 0dp;

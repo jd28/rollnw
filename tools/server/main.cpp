@@ -530,9 +530,10 @@ int main(int argc, char** argv)
                     fmt::print("Live checkpoints enabled: '{}' (interval {}s / {} ticks)\n",
                         nw::path_to_string(target_file), checkpoint_interval_sec, interval_ticks);
                 }
-                fmt::print("Simulation host ({}); seed {}; {} Hz; {} areas ({} nav, {} doors, {} triggers); {} actors; up to {} clients\n",
+                fmt::print("Simulation host ({}); seed {}; {} Hz; {} areas ({} nav, {} deferred, {} doors, {} triggers); {} actors; up to {} clients\n",
                     run_mode_name(run_mode), sim_runtime.world.seed, sim_runtime.world.clock.ticks_per_second,
                     bootstrap_stats.areas_registered, bootstrap_stats.areas_with_nav,
+                    bootstrap_stats.areas_nav_deferred,
                     bootstrap_stats.doors_registered, bootstrap_stats.triggers_synced,
                     bootstrap_stats.actors_spawned, transport.connection_capacity);
             } else {
@@ -601,6 +602,10 @@ int main(int argc, char** argv)
                     for (uint32_t step = 0; step < plan.tick_count; ++step) {
                         SimTickStats sim_stats{};
                         step_sim_world(sim_runtime, sim_stats);
+                        SimPublishStats pub_stats{};
+                        publish_sim_views(transport, sim_runtime, pub_stats);
+                    }
+                    if (plan.paused) {
                         SimPublishStats pub_stats{};
                         publish_sim_views(transport, sim_runtime, pub_stats);
                     }

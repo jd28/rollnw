@@ -36,6 +36,11 @@ constexpr uint8_t sim_pose_frame_flag_paused = 1u << 1;
 
 constexpr uint8_t sim_journal_flag_baseline = 1u << 0;
 
+enum class SimSessionRole : uint8_t {
+    player = 0,
+    dm = 1,
+};
+
 enum class SimConversationRole : uint8_t {
     controller = 0,
     observer = 1,
@@ -43,11 +48,12 @@ enum class SimConversationRole : uint8_t {
 
 constexpr uint8_t sim_command_flag_has_point = 1u << 0;
 constexpr uint8_t sim_command_flag_hostile = 1u << 1;
+constexpr uint8_t sim_command_flag_world_move = 1u << 2;
 
 // Bounded gameplay command (Client -> Server, RNSC v1).
 enum class SimCommandKind : uint8_t {
     none = 0,
-    move_axis = 1, // held direct movement: point = {strafe, forward, turn_axis} (coalescible)
+    move_axis = 1, // held direct movement: point = {strafe, forward, turn_axis} or {world_x, world_y, 0} when sim_command_flag_world_move is set (coalescible)
     move_to = 2,   // click-to-move destination in point
     cancel_action = 3,
     pickup_item = 4,    // target = item
@@ -63,6 +69,10 @@ enum class SimCommandKind : uint8_t {
     start_conversation = 14,        // target = speaker (creature/door/placeable)
     select_conversation_reply = 15, // param0 = visible reply index
     abort_conversation = 16,
+    dm_jump_area = 17,  // target = actor to move (or invalid for controlled actor), param0 = target area_slot (-1 same-area teleport), point = {x,y,z}, param1 = optional yaw in milliradians (-1/0 = 0.0f)
+    dm_set_paused = 18, // param0 = 1 pause, 0 unpause
+    dm_possess = 19,    // target = live creature in current area to possess, or invalid ObjectHandle{} to unpossess back to own_avatar
+    dm_set_vitals = 20, // target = live actor, param0 = target hp_current clamped to [0, hp_max] (or -1 for full heal hp_max)
 };
 
 struct SimCommand {
@@ -134,7 +144,28 @@ enum class SimEventKind : uint8_t {
     conversation_advanced = 13, // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
     conversation_ended = 14,    // source = listener, target = speaker, value0 = aborted (0/1), value1 = entry_index
     journal_updated = 15,       // source = actor, value0 = entry_id, value1 = completed (0/1), value2 = xp_awarded
+    area_changed = 16,          // source = actor, target = new_area_handle, value0 = new_area_slot, value1 = new_area_document_id, value2 = 0
+    control_changed = 17,       // source = previous_actor, target = new_controlled_actor, value0 = possessed (0/1)
 };
+
+[[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
+{
+    return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
+        && raw <= static_cast<uint8_t>(SimCommandKind::dm_set_vitals);
+}
+
+[[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept
+{
+    const auto raw = static_cast<uint8_t>(kind);
+    return raw >= static_cast<uint8_t>(SimCommandKind::dm_jump_area)
+        && raw <= static_cast<uint8_t>(SimCommandKind::dm_set_vitals);
+}
+
+[[nodiscard]] constexpr bool is_valid_event_kind(uint8_t raw) noexcept
+{
+    return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
+        && raw <= static_cast<uint8_t>(SimEventKind::control_changed);
+}
 
 struct SimEventRow {
     ObjectHandle source{};

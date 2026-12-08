@@ -9,6 +9,7 @@ struct ClientApplicationOptions {
     const char* server_module = nullptr;
     const char* play_target = nullptr;
     server::RunMode play_mode = server::RunMode::live_game;
+    bool play_dm = false;
 };
 
 // Desktop singleton. Returns the existing startup/frame exit status; all SDL,

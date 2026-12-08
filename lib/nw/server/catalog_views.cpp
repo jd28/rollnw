@@ -267,7 +267,7 @@ bool register_live_catalog_areas(CatalogViews& owner, const BrowserCatalog& cata
             ++usage.roots;
             check_usage(usage);
             sources[i] = ViewRootSource{binding.area, binding.document, 1, false};
-            staged_allocs[i] = CatalogViewAllocation{row.size, obj_count, false, false};
+            staged_allocs[i] = CatalogViewAllocation{row.size, obj_count, false, false, true};
         }
         for (size_t offset = 0; offset < bindings.size(); offset += view_batch_limit) {
             const size_t chunk = std::min<size_t>(view_batch_limit, bindings.size() - offset);
@@ -416,7 +416,7 @@ bool prepare_catalog_area_retentions(CatalogViews& owner, std::span<const Catalo
             require_with_context(growth <= catalog_area_bytes_limit - bytes, "Shared catalog authoring source budget exceeded");
             bytes += growth;
             staged.rows_[staged.count_++] = {request.root, index, root->source.document, root->sequence,
-                allocation, {request.bytes, allocation.objects, request.retained, allocation.owns_root}};
+                allocation, {request.bytes, allocation.objects, request.retained, allocation.owns_root, allocation.live_sim_borrowed}};
         }
         output = std::move(staged);
         return true;
@@ -889,9 +889,32 @@ bool release_catalog_views(CatalogViews& owner, std::string& error)
             owner.area_source_digests[indices[i]].clear();
         }
     }
+    std::array<ObjectHandle, view_root_limit> live_borrowed_handles{};
+    std::array<uint32_t, view_root_limit> live_borrowed_slots{};
+    size_t live_borrowed_count = 0;
     for (uint32_t i = 0; i < owner.authority.roots.size(); ++i) {
         const auto& root = owner.authority.roots[i];
-        if (owner.allocations[i].owns_root && root.source.document && !root.pins && !owner.allocations[i].authoring_retained) { release(owner, i); }
+        if (!root.source.document || root.pins || owner.allocations[i].authoring_retained) { continue; }
+        if (owner.allocations[i].owns_root) {
+            release(owner, i);
+        } else if (owner.allocations[i].live_sim_borrowed && root.source.object.type == ObjectType::area) {
+            live_borrowed_handles[live_borrowed_count] = root.source.object;
+            live_borrowed_slots[live_borrowed_count++] = i;
+        }
+    }
+    if (live_borrowed_count) {
+        for (size_t offset = 0; offset < live_borrowed_count; offset += view_batch_limit) {
+            const size_t chunk = std::min<size_t>(view_batch_limit, live_borrowed_count - offset);
+            if (!unregister_view_roots(owner.authority,
+                    std::span{live_borrowed_handles}.subspan(offset, chunk), error)) {
+                return false;
+            }
+            for (size_t k = 0; k < chunk; ++k) {
+                const uint32_t slot = live_borrowed_slots[offset + k];
+                owner.allocations[slot] = {};
+                owner.area_source_digests[slot].clear();
+            }
+        }
     }
     return true;
 }

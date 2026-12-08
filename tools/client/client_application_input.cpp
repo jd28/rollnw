@@ -10,11 +10,14 @@
 #include "client_preferences.hpp"
 #include "client_runtime.hpp"
 #include "editor_input.hpp"
+#include "gameplay_input.hpp"
 #include "runtime_input.hpp"
 #include <RmlUi/Core.h>
+#include <RmlUi/Core/ElementUtilities.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <nw/kernel/Kernel.hpp>
@@ -32,8 +35,11 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             && state.live_play.scene_installed;
         const bool conversation_blocking = state.live_play.hud.conversation_visible
             && state.live_play.hud.can_select_reply;
+        const ClientControlRole live_role = state.live_play.session.role == server::SimSessionRole::dm
+            ? ClientControlRole::dm
+            : ClientControlRole::player;
         return {
-            .map = client_input_map(ClientControlRole::player, false),
+            .map = client_input_map(live_role, false),
             .pointer_owner = state.viewer_viewport_pointer_owner,
             .world_available = world_available,
             .command_modal = false,
@@ -241,6 +247,156 @@ void set_input_value(Rml::ElementDocument* doc, const char* id, std::string_view
     }
 }
 
+bool live_dm_left_dock_visible(const ClientApplicationState& state) noexcept
+{
+    return state.mode == ClientMode::live_play
+        && state.live_play.session.role == nw::server::SimSessionRole::dm
+        && state.shell.left_dock_visible();
+}
+
+ClientViewportRect live_play_viewport_rect(
+    const ClientApplicationSurfaces& surfaces, const ClientApplicationState& state)
+{
+    int left_px = 0;
+    int bottom_px = 0;
+    const float dp_ratio = surfaces.doc
+        ? Rml::ElementUtilities::GetDensityIndependentPixelRatio(surfaces.doc)
+        : 1.0f;
+    if (live_dm_left_dock_visible(state) && surfaces.doc) {
+        const int left_dp = state.shell.docks.pane(nw::toolset::DockRegion::left).size_px;
+        left_px = std::clamp(
+            static_cast<int>(std::lround(static_cast<float>(left_dp) * dp_ratio)),
+            0, std::max(0, surfaces.frame_width - 1));
+    }
+    if (state.shell.bottom_dock_visible() && surfaces.doc) {
+        const int bottom_dp = state.shell.docks.pane(nw::toolset::DockRegion::bottom).size_px;
+        bottom_px = std::clamp(
+            static_cast<int>(std::lround(static_cast<float>(bottom_dp) * dp_ratio)),
+            0, std::max(0, surfaces.frame_height - 1));
+    }
+    return ClientViewportRect{
+        left_px,
+        0,
+        static_cast<uint32_t>(std::max(1, surfaces.frame_width - left_px)),
+        static_cast<uint32_t>(std::max(1, surfaces.frame_height - bottom_px)),
+    };
+}
+
+void sync_live_dm_left_dock(Rml::ElementDocument* doc, ClientApplicationState& state, bool force)
+{
+    if (!doc || state.mode != ClientMode::live_play) {
+        return;
+    }
+    doc->SetClass("live_dm_dock_mode", true);
+    const bool show_left = live_dm_left_dock_visible(state);
+    const bool show_bottom = state.shell.bottom_dock_visible();
+    if (!show_left && !show_bottom) {
+        if (auto* panel = doc->GetElementById("panel")) {
+            panel->SetProperty("display", "none");
+        }
+        refresh_bottom_dock_view(doc, state);
+        if (doc->IsVisible()) {
+            clear_rml_focus(doc->GetContext());
+            doc->Hide();
+        }
+        return;
+    }
+
+    const bool newly_shown = !doc->IsVisible();
+    if (newly_shown) {
+        doc->Show();
+    }
+    refresh_bottom_dock_view(doc, state);
+
+    if (!show_left) {
+        if (auto* panel = doc->GetElementById("panel")) {
+            panel->SetProperty("display", "none");
+        }
+        return;
+    }
+
+    state.shell.showing_areas = true;
+    state.shell.showing_project_tree = false;
+
+    if (auto* panel = doc->GetElementById("panel")) {
+        const auto& left = state.shell.docks.pane(nw::toolset::DockRegion::left);
+        const int bottom_dp = show_bottom
+            ? state.shell.docks.pane(nw::toolset::DockRegion::bottom).size_px
+            : 0;
+        panel->SetClass("area_mode", true);
+        panel->SetClass("project_mode", false);
+        panel->SetProperty("display", "flex");
+        panel->SetProperty("width", std::to_string(left.size_px) + "dp");
+        panel->SetProperty("bottom", std::to_string(bottom_dp) + "dp");
+    }
+    if (auto* areas_title = doc->GetElementById("title_areas")) {
+        areas_title->SetClass("visible", true);
+    }
+    if (auto* project_title = doc->GetElementById("title_project")) {
+        project_title->SetClass("visible", false);
+    }
+
+    const std::string query = get_input_value(doc, "recent_search");
+    const bool data_changed = force || newly_shown
+        || query != state.live_dm_sidebar_query
+        || state.live_dm_sidebar_revision != state.live_play.hud.dm_areas_revision;
+
+    if (data_changed) {
+        state.live_dm_sidebar_query = query;
+        state.live_dm_sidebar_revision = state.live_play.hud.dm_areas_revision;
+
+        std::string lower_query;
+        lower_query.reserve(query.size());
+        for (const char ch : query) {
+            lower_query.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        }
+        const auto matches_query = [&](std::string_view haystack) -> bool {
+            if (lower_query.empty()) {
+                return true;
+            }
+            if (haystack.size() < lower_query.size()) {
+                return false;
+            }
+            for (size_t i = 0; i + lower_query.size() <= haystack.size(); ++i) {
+                bool eq = true;
+                for (size_t j = 0; j < lower_query.size(); ++j) {
+                    if (static_cast<char>(std::tolower(static_cast<unsigned char>(haystack[i + j]))) != lower_query[j]) {
+                        eq = false;
+                        break;
+                    }
+                }
+                if (eq) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        state.browser.sidebar_areas.clear();
+        state.live_dm_sidebar_area_slots.clear();
+        state.browser.sidebar_areas.reserve(state.live_play.hud.dm_areas.size());
+        state.live_dm_sidebar_area_slots.reserve(state.live_play.hud.dm_areas.size());
+        int current_row_index = -1;
+        for (const auto& area : state.live_play.hud.dm_areas) {
+            if (!matches_query(area.area_name) && !matches_query(area.area_resref)) {
+                continue;
+            }
+            if (area.is_current) {
+                current_row_index = static_cast<int>(state.browser.sidebar_areas.size());
+            }
+            LoadedAreaEntry row;
+            row.name = area.area_name.empty() ? area.area_resref : area.area_name;
+            row.resref = area.area_resref;
+            state.browser.sidebar_areas.push_back(std::move(row));
+            state.live_dm_sidebar_area_slots.push_back(area.area_slot);
+        }
+        state.browser.selected_recent_index = current_row_index;
+        (void)render_sidebar_area_window(doc, state, true);
+    } else {
+        (void)render_sidebar_area_window(doc, state, false);
+    }
+}
+
 void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state, ObjectWorkbenchChangeListener& object_workbench_change_listener, bool& running)
 {
     auto* window = surfaces.window;
@@ -290,6 +446,10 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             (void)end_bottom_dock_resize(state);
             (void)end_left_dock_resize(state);
             (void)end_right_dock_resize(state);
+            if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+                nw::toolset::discard_runtime_pointer_input(state.runtime_input);
+                nw::toolset::discard_runtime_touch_input(state.runtime_input);
+            }
             state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
             state.shell_view.output_selection.dragging = false;
             state.workbench.item_preview.dragging = false;
@@ -375,33 +535,58 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             if (process_client_key_down(event, dispatch, surfaces, renderer, state) == ClientEventFlow::next) { continue; }
             break;
         case SDL_EVENT_KEY_UP:
-            if (state.mode == ClientMode::live_play
-                || (state.play_preview.session.active() && !state.shell.command_palette_visible)) {
+            if (state.mode == ClientMode::live_play) {
+                if (state.shell.command_palette_visible) {
+                    (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                        nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+                } else if (nw::toolset::focused_text_input(context)) {
+                    (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                        nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+                }
+                dispatch.native_handled = true;
+            } else if (state.play_preview.session.active() && !state.shell.command_palette_visible) {
                 dispatch.native_handled = true;
             }
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
-            nw::toolset::open_runtime_gamepad(
-                state.runtime_input, event.gdevice.which);
-            break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (state.runtime_input.gamepad
-                && SDL_GetGamepadID(state.runtime_input.gamepad.get())
-                    == event.gdevice.which) {
-                nw::toolset::close_runtime_gamepad(state.runtime_input);
-                if (state.play_preview.session.active()) {
-                    append_output(state, "warn",
-                        "Play-preview controller disconnected");
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        case SDL_EVENT_JOYSTICK_ADDED:
+        case SDL_EVENT_JOYSTICK_REMOVED:
+        case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+        case SDL_EVENT_JOYSTICK_BUTTON_UP: {
+            const auto ownership = client_input_ownership(state);
+            const bool is_button = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+                || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP
+                || event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN
+                || event.type == SDL_EVENT_JOYSTICK_BUTTON_UP;
+            const auto route = (ownership.map == nw::toolset::ClientInputMap::pc && is_button)
+                ? nw::toolset::resolve_client_event_input_route(event, window, context,
+                      palette_context, palette_doc, state.command_view.command_overlay_document, ownership)
+                : nw::toolset::ClientInputRoute{};
+            const auto action = nw::toolset::handle_gameplay_gamepad_event(
+                state.runtime_input, event, route);
+            if (action == nw::toolset::GameplayGamepadAction::disconnected
+                && state.play_preview.session.active()) {
+                append_output(state, "warn", "Play-preview controller disconnected");
+            }
+            break;
+        }
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: {
+            const auto ownership = client_input_ownership(state);
+            if (ownership.map == nw::toolset::ClientInputMap::pc) {
+                const auto route = nw::toolset::resolve_client_event_input_route(event, window, context,
+                    palette_context, palette_doc, state.command_view.command_overlay_document, ownership);
+                if (nw::toolset::handle_gameplay_touch_event(state.runtime_input, event, route)) {
+                    dispatch.native_handled = true;
                 }
             }
             break;
-        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-            if (state.mode == ClientMode::live_play || state.play_preview.session.active()) {
-                const auto route = nw::toolset::resolve_client_event_input_route(event, window, context,
-                    palette_context, palette_doc, state.command_view.command_overlay_document, client_input_ownership(state));
-                (void)nw::toolset::apply_runtime_pc_controller_button(state.runtime_input, event, route);
-            }
-            break;
+        }
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (process_client_pointer_down(event, dispatch, surfaces, renderer, state) == ClientEventFlow::next) { continue; }
             break;
@@ -426,6 +611,10 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
                 cancel_area_object_placement(renderer, state);
                 state.browser.pressed_recent_index = -1;
                 system_interface.SetMouseCursor("arrow");
+            }
+            if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+                nw::toolset::discard_runtime_pointer_input(state.runtime_input);
+                nw::toolset::discard_runtime_touch_input(state.runtime_input);
             }
             state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
             state.shell_view.output_selection.dragging = false;
@@ -468,7 +657,17 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
         default:
             break;
         }
-        if (state.mode == ClientMode::editor_workspace
+        if (state.mode == ClientMode::live_play
+            && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING)
+            && nw::toolset::client_input_forwarding_pending(dispatch)) {
+            if (state.shell.command_palette_visible) {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                    nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            } else if (nw::toolset::focused_text_input(context)) {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                    nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            }
+        } else if (state.mode == ClientMode::editor_workspace
             && nw::toolset::client_input_forwarding_pending(dispatch)) {
             const auto route = nw::toolset::resolve_client_forward_route(event, window, palette_doc,
                 nw::toolset::client_input_map(nw::toolset::ClientControlRole::editor,

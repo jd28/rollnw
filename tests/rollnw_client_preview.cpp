@@ -698,6 +698,57 @@ TEST(ClientPreview, CameraOrbitDoesNotRotateHeldMovement)
     EXPECT_GT(orbiting_camera.yaw, stationary_camera.yaw);
 }
 
+TEST(ClientPreview, CameraRelativeStickTurnsActorAndMovesInCameraDirection)
+{
+    auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(module, nullptr);
+    auto* area = module->get_area(0);
+    ASSERT_NE(area, nullptr);
+
+    constexpr float half_pi = 1.5707963267948966f;
+    nw::toolset::ToolsetPreviewSession session;
+    const nw::toolset::PreviewSessionStartInput start{
+        .area = area->handle(),
+        .actor = nw::Resource{nw::Resref{"pl_agent_001"}, nw::ResourceType::utc},
+        .spawn_position = module->entry_position,
+        .camera = {.focus = module->entry_position, .yaw = half_pi}, // Camera facing +Y (North)
+    };
+    const auto started = nw::toolset::start_toolset_preview(session, start);
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+
+    const auto* initial_spatial = nw::kernel::objects().components().find_spatial(started.actor);
+    ASSERT_NE(initial_spatial, nullptr);
+    const glm::vec3 start_pos = initial_spatial->position;
+
+    // Push left stick UP -> move North (+Y) and smoothly turn actor to face +Y.
+    std::array<nw::toolset::PreviewInputSample, 30> north_samples{};
+    for (auto& sample : north_samples) {
+        sample.move_axis = {0.0f, 1.0f};
+        sample.flags = nw::toolset::preview_input_camera_relative_move;
+    }
+    std::array<nw::ObjectSpatialState, 1> output{};
+    std::array<nw::toolset::PreviewActorLocomotion, 1> locomotion{};
+    ASSERT_EQ(nw::toolset::tick_toolset_preview(session, north_samples, output, locomotion).status,
+        nw::toolset::PreviewStatus::ok);
+    EXPECT_EQ(locomotion[0], nw::toolset::PreviewActorLocomotion::walking_forward);
+    EXPECT_GT(output[0].position.y - start_pos.y, 0.25f);
+    EXPECT_NEAR(output[0].position.x - start_pos.x, 0.0f, 0.05f);
+    EXPECT_GT(output[0].orientation.y, 0.99f);
+
+    // Pull left stick DOWN -> turn 180 degrees to face South (-Y) and run forward South.
+    const glm::vec3 after_north_pos = output[0].position;
+    std::array<nw::toolset::PreviewInputSample, 30> south_samples{};
+    for (auto& sample : south_samples) {
+        sample.move_axis = {0.0f, -1.0f};
+        sample.flags = nw::toolset::preview_input_camera_relative_move;
+    }
+    ASSERT_EQ(nw::toolset::tick_toolset_preview(session, south_samples, output, locomotion).status,
+        nw::toolset::PreviewStatus::ok);
+    EXPECT_EQ(locomotion[0], nw::toolset::PreviewActorLocomotion::walking_forward);
+    EXPECT_LT(output[0].position.y - after_north_pos.y, -0.25f);
+    EXPECT_LT(output[0].orientation.y, -0.99f);
+}
+
 TEST(ClientPreview, MovesForwardRelativeToActorFacing)
 {
     auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");

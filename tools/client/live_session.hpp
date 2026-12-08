@@ -25,6 +25,7 @@ namespace nw::toolset {
 
 constexpr size_t live_max_replicated_actors = 4096;
 constexpr size_t live_max_replicated_doors = 1024;
+constexpr size_t live_max_dm_areas = 4096;
 constexpr size_t live_recent_event_limit = 256;
 constexpr size_t live_pending_command_limit = 64;
 
@@ -72,6 +73,17 @@ struct LiveDoorState {
     glm::vec3 position{0.0f};
 };
 
+// Area catalog entry advertised to DM sessions in `session_ready` / `dm_areas_chunk`.
+struct LiveDmAreaEntry {
+    uint32_t area_slot = UINT32_MAX;
+    ObjectHandle area_handle{};
+    std::string area_resref;
+    std::string area_name;
+    uint32_t area_document_id = 0;
+
+    bool operator==(const LiveDmAreaEntry&) const = default;
+};
+
 // Bounded reliable event record retained for HUD / gameplay listeners.
 struct LiveRecordedEvent {
     uint64_t tick = 0;
@@ -103,6 +115,17 @@ struct LiveCommandBuildStats {
     size_t rejected_overflow = 0;
 };
 
+// Module clock configuration advertised by server in `session_ready`.
+struct LiveModuleTimeConfig {
+    uint8_t start_hour = 13;
+    uint8_t dawn_hour = 6;
+    uint8_t dusk_hour = 18;
+    uint8_t minutes_per_hour = 2;
+    uint64_t ticks_per_second = 60;
+
+    bool operator==(const LiveModuleTimeConfig&) const = default;
+};
+
 // Pure headless owner of replicated live-play client state.
 // No SDL, GPU, RmlUi, or transport handles. All tables and queues are strictly
 // bounded and maintained on a single owner thread.
@@ -116,9 +139,16 @@ struct LivePlaySession {
     ObjectHandle controlled_actor{};
     ObjectHandle area_handle{};
     server::RunMode run_mode = server::RunMode::live_game;
+    server::SimSessionRole role = server::SimSessionRole::player;
+    LiveModuleTimeConfig module_time{};
+    std::vector<LiveDmAreaEntry> dm_areas;
+    bool possessing = false;
     std::string area_resref;
     uint32_t area_document_id = 0;
+    uint32_t current_area_slot = UINT32_MAX;
     uint64_t catalog_generation = 0;
+    uint64_t area_switch_generation = 0;
+    bool pending_area_view_reload = false;
     bool paused = false;
 
     // Dense replicated actor table + handle -> dense index lookup (O(1) swap-remove).
@@ -148,6 +178,7 @@ struct LivePlaySession {
 
     // Live AreaViewSnapshot fetched over RNVI/RNWT (ObjectHandles match RNSP/RNSE).
     std::optional<server::AreaViewSnapshot> area_view;
+    bool area_view_ready = false;
 
     // Outbound command sequencer + coalesced move_axis slot.
     uint64_t next_command_sequence = 1;
@@ -165,6 +196,11 @@ void fail_live_session(LivePlaySession& session, std::string diagnostic);
 // Parses an enriched server `session_ready` JSON payload into session metadata.
 // Rejects malformed JSON, non-matching protocol version or world, or edit_workspace mode.
 bool apply_live_session_ready_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
+
+// Parses a paginated `dm_areas_chunk` JSON message emitted after `session_ready`
+// for DM sessions on modules with >128 areas. Appends bounded area entries into
+// session.dm_areas and resolves session.current_area_slot if not yet matched.
+bool apply_live_dm_areas_chunk_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
 
 // Dense read helpers (return nullptr if not present).
 [[nodiscard]] const LiveActorState* find_live_actor(const LivePlaySession& session, ObjectHandle actor) noexcept;
@@ -208,9 +244,21 @@ LiveCommandBuildStats enqueue_live_preview_inputs(LivePlaySession& session,
     std::span<const PreviewInputSample> samples);
 
 // Translates a batch of discrete gameplay action requests into queued SimCommands.
-// Rejects invalid kinds, non-finite coordinates, unbound sessions, or queue overflow.
+// Rejects invalid kinds, non-finite coordinates, unauthorized DM kinds, unbound
+// sessions, or queue overflow.
 LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
     std::span<const LiveActionRequest> actions);
+
+// Explicit singular (count = 1) DM command wrappers over enqueue_live_actions.
+// Reject cleanly if session.role != dm, session is unbound, or parameters are out of range.
+LiveCommandBuildStats enqueue_live_dm_jump_area(LivePlaySession& session,
+    ObjectHandle target_actor, int32_t target_area_slot, glm::vec3 position,
+    int32_t yaw_mrad = 0);
+LiveCommandBuildStats enqueue_live_dm_set_paused(LivePlaySession& session, bool paused);
+LiveCommandBuildStats enqueue_live_dm_possess(LivePlaySession& session,
+    ObjectHandle target_creature);
+LiveCommandBuildStats enqueue_live_dm_set_vitals(LivePlaySession& session,
+    ObjectHandle target_actor, int32_t hp_current);
 
 // Packs queued move_axis and discrete commands into bounded RNSC v1 SimCommandPackets
 // (<= sim_command_batch_limit commands per packet) with monotonic sequence numbers.

@@ -30,6 +30,8 @@ constexpr size_t sim_peer_conversation_snapshot_queue_limit = 16;
 constexpr size_t sim_tick_command_batch_limit = 2048;
 constexpr uint32_t sim_pose_replication_stride = 3; // 60 Hz / 3 = 20 Hz Lane A pose cadence
 constexpr uint32_t sim_default_pose_keyframe_slice = 8;
+constexpr size_t sim_eager_nav_area_threshold = 16;
+constexpr uint8_t sim_move_axis_hold_ticks = 6;
 constexpr float sim_default_aoi_radius = 60.0f;
 constexpr float sim_default_pickup_reach = 1.5f;
 
@@ -37,7 +39,11 @@ struct SimSessionInputState {
     uint64_t last_sequence = 0;
     std::deque<SimCommand> pending_commands;
     SimCommand coalesced_move_axis{};
+    SimSessionRole role = SimSessionRole::player;
+    ObjectHandle own_avatar{};
+    AreaInstanceId own_avatar_area{};
     bool has_coalesced_move_axis = false;
+    uint8_t move_axis_hold_ticks = 0;
     bool needs_pose_baseline = true;
     bool resync_required = false;
     bool owns_spawned_actor = false;
@@ -54,11 +60,19 @@ struct SimModuleBootstrapStats {
     size_t areas_registered = 0;
     size_t areas_with_nav = 0;
     size_t areas_without_nav = 0;
+    size_t areas_nav_deferred = 0;
     size_t doors_registered = 0;
     size_t triggers_synced = 0;
     size_t actors_spawned = 0;
     size_t nav_actors_registered = 0;
     size_t spatial_areas_reindexed = 0;
+};
+
+struct SimAreaNavInitStats {
+    size_t areas_initialized = 0;
+    size_t areas_without_nav = 0;
+    size_t doors_registered = 0;
+    size_t nav_actors_registered = 0;
 };
 
 struct SimCommandAdmissionStats {
@@ -81,6 +95,13 @@ struct SimAreaTransition {
     AreaInstanceId area{};
     ObjectHandle actor{};
     bool entering = true;
+};
+
+struct SimActorAreaTransfer {
+    ObjectHandle actor{};
+    AreaInstanceId target_area{};
+    glm::vec3 position{0.0f};
+    float yaw = 0.0f;
 };
 
 struct SimTickStats {
@@ -117,13 +138,22 @@ struct SimTickTimings {
     uint64_t total_step_ns = 0;
 };
 
+struct SimModuleTimeConfig {
+    uint8_t start_hour = 13;
+    uint8_t dawn_hour = 6;
+    uint8_t dusk_hour = 18;
+    uint8_t minutes_per_hour = 2;
+};
+
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
 // navigation state, trigger polygons, bounded script/GC budgets, per-session
 // bounded command queues, and per-tick event/dirty staging for Lane A and Lane B.
 struct SimRuntime {
     SimWorld world;
     std::vector<AreaNavigationState> area_nav;   // Parallel to world.areas
+    std::vector<uint8_t> area_nav_attempted;     // Parallel to world.areas; 1 once nav build attempted
     std::vector<AreaTriggerState> area_triggers; // Parallel to world.areas
+    std::vector<uint32_t> area_document_ids;     // Parallel to world.areas; CatalogViews document ID or 0
     std::vector<SimSessionInputState> sessions;
     std::vector<std::vector<SimEventRow>> area_events; // Parallel to world.areas; cleared each tick
     std::vector<std::vector<SimEventRow>> peer_events; // Per-session targeted rejections; cleared after drain
@@ -139,6 +169,7 @@ struct SimRuntime {
     float pickup_reach = sim_default_pickup_reach;
     uint32_t pose_publish_stride = sim_pose_replication_stride;
     uint32_t pose_keyframe_slice = sim_default_pose_keyframe_slice;
+    SimModuleTimeConfig module_time{};
     ObjectHandle module_handle{};
     AreaInstanceId entry_area{};
     glm::vec3 entry_position{0.0f};
@@ -162,6 +193,14 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
 bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
     std::string& diagnostic, SimModuleBootstrapStats* out_stats = nullptr);
 
+// Batch lazy navigation initializer for occupied areas whose Detour navmesh was
+// deferred at module startup. Attempts each requested area at most once; when
+// tile geometry yields a navmesh, registers all currently spawned actors in
+// that area into the newly built AreaNavigationState.
+bool ensure_sim_areas_nav_initialized(SimRuntime& runtime,
+    std::span<const AreaInstanceId> areas,
+    SimAreaNavInitStats* out_stats = nullptr);
+
 // Binds an admitted session to a playable actor when completing dependencies_ready
 // in live/preview mode. Preserves an existing pre-bound actor if already bound;
 // otherwise spawns and binds a player-controllable actor at runtime.entry_area /
@@ -170,8 +209,21 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     ObjectHandle& out_actor, AreaInstanceId& out_area, std::string& diagnostic);
 
 // Cleanly releases a disconnected session: despawns/destroys its join-spawned
-// actor (if owned by the session), releases its nav agent, and resets session state.
+// own_avatar (if owned by the session, never a possessed NPC), releases its nav
+// agent, and resets session state.
 void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_index) noexcept;
+
+// Batch cross-area actor transfer and same-area teleport transform.
+// Validates finite position/yaw, live actor, occupied target_area, and current
+// source area; invalid rows reject with explicit Status without mutating them.
+// Same-area teleports cancel active routes/actions, sync pose/spatial/nav, and
+// mark pose & spatial dirty. Cross-area transfers abort active conversations,
+// release/register nav agents, update Area::creatures and ObjectComponentSystem,
+// rebind SessionControlBindings, emit reliable SimEventKind::area_changed peer
+// events, enqueue area_exit/area_enter GameEvents, and reindex touched areas.
+bool transfer_sim_actors_between_areas(SimRuntime& runtime,
+    std::span<const SimActorAreaTransfer> transfers,
+    std::span<Status> out_status);
 
 // Enqueues wire-decoded commands for one authenticated session into its bounded
 // queue (<=16 non-coalescible commands + 1 latest-wins coalesced move_axis slot).

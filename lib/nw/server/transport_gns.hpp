@@ -67,6 +67,7 @@ struct Connection {
     std::chrono::steady_clock::time_point opened;
     uint64_t admission_attempt = 0;
     uint64_t player = 0;
+    SimSessionRole role = SimSessionRole::player;
     bool dependencies_ready = false;
     uint64_t grant_generation = 0;
     int64_t workspace_stream = 0;
@@ -287,11 +288,12 @@ bool configure_transport_run_mode(Transport& transport, RunMode mode, std::strin
 bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& diagnostic);
 
 // Simulation-mode startup: matches occupied SimRuntime areas against BrowserCatalog
-// area documents and registers their already-instantiated live Area handles into
-// CatalogViews as borrowed roots (owns_root = false) so AreaViewSnapshot handles
-// match RNSP/RNSE identically.
+// area documents and records area_document_ids on SimRuntime. Live Area handles
+// are registered into CatalogViews on demand when clients open an area view
+// (and unregistered when unpinned) so modules with >view_root_limit areas scale
+// cleanly while preserving identical ObjectHandles across AreaViewSnapshot and RNSP/RNSE.
 bool bind_live_sim_areas(CatalogViews& owner, const BrowserCatalog& catalog,
-    const SimRuntime& runtime, std::string& diagnostic);
+    SimRuntime& runtime, std::string& diagnostic);
 
 // Publishes Lane A (20 Hz unreliable AOI-filtered RNSP pose frames) and Lane B
 // (reliable RNSE gameplay event batches) to all bound authenticated peers.

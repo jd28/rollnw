@@ -7,6 +7,7 @@
 #include <nw/server/view_transfer.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -40,6 +41,7 @@ struct LiveConnection {
     LiveAreaViewPhase area_view_phase = LiveAreaViewPhase::idle;
     bool greeted = false;
     bool auto_fetch_area_view = true;
+    server::SimSessionRole requested_role = server::SimSessionRole::player;
     server::AccessToken token{};
     uint64_t last_progress_ms = 0;
     uint64_t next_view_request_id = 1;
@@ -48,6 +50,7 @@ struct LiveConnection {
     uint32_t view_capabilities = 0;
     server::ViewInterestMessage accepted_area_view;
     server::ViewReceiveState area_view_receiver;
+    std::filesystem::path dependency_project_root;
     std::string diagnostic;
 
     LiveConnection() = default;
@@ -59,12 +62,14 @@ struct LiveConnection {
 // Connects to a loopback live/preview host on 127.0.0.1:port.
 // Pass an all-zero token for servers launched with --bypass-authentication.
 bool connect_live(LiveConnection& connection, LivePlaySession& session, uint16_t port,
-    const server::AccessToken& token, std::string& error);
+    const server::AccessToken& token, std::string& error,
+    server::SimSessionRole requested_role = server::SimSessionRole::player);
 
 // Connects to an explicit "host:port" endpoint (accepts "localhost:PORT" or
 // "a.b.c.d:PORT"). Rejects malformed endpoints or port 0 without touching GNS.
 bool connect_live_endpoint(LiveConnection& connection, LivePlaySession& session,
-    std::string_view endpoint, const server::AccessToken& token, std::string& error);
+    std::string_view endpoint, const server::AccessToken& token, std::string& error,
+    server::SimSessionRole requested_role = server::SimSessionRole::player);
 
 // Explicitly requests the live AreaViewSnapshot for session.area_document_id via
 // browse_view_capabilities + area_open (RNVI / RNWT). Called automatically on

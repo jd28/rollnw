@@ -15,6 +15,7 @@ struct CatalogViewAllocation {
     uint32_t bytes = 0, objects = 0;
     bool authoring_retained = false;
     bool owns_root = false;
+    bool live_sim_borrowed = false;
     bool operator==(const CatalogViewAllocation&) const = default;
 };
 
@@ -53,10 +54,12 @@ struct LiveCatalogAreaBinding {
 bool match_catalog_area_documents(const BrowserCatalog& catalog,
     std::span<const Resref> resrefs, std::span<uint32_t> out_documents, std::string& error);
 
-// Simulation-mode startup: bind already-instantiated live Area handles to their
+// Simulation-mode binding: bind already-instantiated live Area handles to their
 // BrowserCatalog area documents without allocating or duplicating native Areas.
-// Borrowed roots (owns_root = false) share ViewAuthority/CatalogViews budgets
-// and are never evicted or destroyed by release_catalog_views. Atomic on failure.
+// Borrowed live-sim roots (owns_root = false, live_sim_borrowed = true) share
+// ViewAuthority/CatalogViews budgets; release_catalog_views unregisters their
+// ViewAuthority slots once unpinned without destroying the live native Areas.
+// Atomic on failure.
 bool register_live_catalog_areas(CatalogViews& owner, const BrowserCatalog& catalog,
     std::span<const LiveCatalogAreaBinding> bindings, std::string& error);
 

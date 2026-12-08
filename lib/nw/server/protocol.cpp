@@ -28,10 +28,24 @@ bool decode(const Json& value, ClientMessage& message)
             && identity(value["world"], message.world) && message.world != 0;
     }
     if (kind == "hello") {
-        if (fields(value, {"version", "kind"})) { return true; }
-        if (!fields(value, {"version", "kind", "token"}) || !value["token"].is_string()) { return false; }
-        const std::array<std::string_view, 1> tokens{value["token"].get_ref<const std::string&>()};
-        return decode_access_tokens(tokens, std::span{&message.token, 1});
+        size_t expected_fields = 2;
+        if (value.contains("token")) {
+            ++expected_fields;
+            if (!value["token"].is_string()) { return false; }
+            const std::array<std::string_view, 1> tokens{value["token"].get_ref<const std::string&>()};
+            if (!decode_access_tokens(tokens, std::span{&message.token, 1})) { return false; }
+        }
+        if (value.contains("role")) {
+            ++expected_fields;
+            if (!value["role"].is_string()) { return false; }
+            const auto& role = value["role"].get_ref<const std::string&>();
+            if (role == "dm") {
+                message.requested_dm_role = true;
+            } else if (role != "player") {
+                return false;
+            }
+        }
+        return value.size() == expected_fields;
     }
     return false; // Retired equipment/inspect/subscribe messages are never admitted.
 }

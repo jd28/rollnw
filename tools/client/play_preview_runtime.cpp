@@ -1,3 +1,4 @@
+#include "gameplay_input.hpp"
 #include "play_preview_inventory.hpp"
 #include "play_preview_view.hpp"
 #include "renderer.hpp"
@@ -100,13 +101,9 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
     RuntimeInputState& input, ShellController& shell, double frame_seconds, PcSourceEligibility eligibility)
 {
     if (!preview.session.active()) { return PreviewStatus::idle; }
-    PcDeviceSample physical;
-    auto input_status = acquire_pc_device_sample(input,
-        frame_seconds, eligibility, physical);
-    PreviewInputSample frame_sample;
-    if (input_status == PreviewStatus::ok) {
-        input_status = translate_pc_input_samples({&physical, 1}, {&frame_sample, 1});
-    }
+    PreviewInputSample frame_sample{};
+    const auto input_status = acquire_gameplay_frame_sample(
+        input, frame_seconds, eligibility, frame_sample);
     if (preview.inventory_visible) {
         frame_sample = {};
         frame_sample.flags = input.pending.flags & preview_input_cancel;
@@ -121,7 +118,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
         }
     }
     const auto fixed_stats = input_status == PreviewStatus::ok
-        ? build_preview_tick_samples(preview.fixed_step,
+        ? build_gameplay_tick_batch(input, preview.fixed_step,
               frame_seconds, frame_sample, preview.tick_inputs)
         : PreviewFixedStepStats{.status = input_status};
     if (fixed_stats.status != PreviewStatus::ok) {
@@ -166,7 +163,6 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
         const bool navigation_debug_ok = !navigation_debug.enabled
             || renderer.update_toolset_preview_navigation_debug(
                 navigation_debug);
-        consume_runtime_input_edges(input);
         if (!tick_ok || !visual_ok || !navigation_debug_ok) {
             shell.append_output("error",
                 !tick_ok         ? "Play-preview simulation failed"

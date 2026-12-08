@@ -141,6 +141,7 @@ bool valid_client_pointer_event(const SDL_Event& event) noexcept
     case SDL_EVENT_FINGER_DOWN:
     case SDL_EVENT_FINGER_UP:
     case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_CANCELED:
         return std::isfinite(event.tfinger.x) && std::isfinite(event.tfinger.y)
             && event.tfinger.x >= 0 && event.tfinger.x <= 1
             && event.tfinger.y >= 0 && event.tfinger.y <= 1;
@@ -299,12 +300,39 @@ ClientInputFacts capture_client_input_facts(const SDL_Event& event, SDL_Window* 
         facts.edge = ClientInputEdge::wheel;
         point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
         break;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+    case SDL_EVENT_FINGER_MOTION: {
+        facts.category = ClientInputCategory::pointer;
+        facts.edge = event.type == SDL_EVENT_FINGER_DOWN ? ClientInputEdge::down
+            : event.type == SDL_EVENT_FINGER_MOTION      ? ClientInputEdge::motion
+                                                         : ClientInputEdge::up;
+        int pixel_w = 0;
+        int pixel_h = 0;
+        if (window && SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h)
+            && pixel_w > 0 && pixel_h > 0) {
+            point = Rml::Vector2f{
+                event.tfinger.x * static_cast<float>(pixel_w),
+                event.tfinger.y * static_cast<float>(pixel_h),
+            };
+        } else {
+            facts.target = ClientInputTarget::world;
+        }
+        break;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
         facts.category = ClientInputCategory::gamepad;
-        facts.edge = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? ClientInputEdge::down : ClientInputEdge::up;
+        facts.edge = (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+                         || event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN)
+            ? ClientInputEdge::down
+            : ClientInputEdge::up;
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+    case SDL_EVENT_JOYSTICK_AXIS_MOTION:
         facts.category = ClientInputCategory::gamepad;
         break;
     default:
@@ -315,6 +343,7 @@ ClientInputFacts capture_client_input_facts(const SDL_Event& event, SDL_Window* 
             facts.target = ClientInputTarget::command;
         } else {
             auto* hit = toolset ? toolset->GetElementAtPoint(*point) : nullptr;
+            auto* root = toolset ? toolset->GetRootElement() : nullptr;
             bool viewport = false;
             for (auto* element = hit; element; element = element->GetParentNode()) {
                 if (element->GetId() == "workspace_viewer_viewport") {
@@ -322,7 +351,11 @@ ClientInputFacts capture_client_input_facts(const SDL_Event& event, SDL_Window* 
                     break;
                 }
             }
-            facts.target = viewport || !hit ? ClientInputTarget::world : ClientInputTarget::toolset;
+            // RmlUi returns the context root (#root) when no document element
+            // occupies the point (hidden document or pointer-events: none body).
+            facts.target = (viewport || !hit || hit == root)
+                ? ClientInputTarget::world
+                : ClientInputTarget::toolset;
         }
     } else if (palette_visible && (facts.category == ClientInputCategory::key || facts.category == ClientInputCategory::text || event.type == SDL_EVENT_TEXT_EDITING_CANDIDATES)) {
         facts.target = ClientInputTarget::command;

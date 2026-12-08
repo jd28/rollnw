@@ -89,7 +89,7 @@ bool read_json(std::string_view text, Json& output, size_t max_bytes)
     }
     if (!valid || quoted || depth != 0) { return false; }
     // Reject duplicate names instead of silently accepting the last value.
-    // Versioned browser Area opens have eleven fields; bound key tracking too.
+    // Live DM session_ready has twelve top-level fields; bound key tracking too.
     std::array<std::vector<std::string>, 9> keys;
     const auto check_keys = [&](int level, Json::parse_event_t event, Json& value) {
         const auto index = static_cast<size_t>(level);
@@ -97,7 +97,7 @@ bool read_json(std::string_view text, Json& output, size_t max_bytes)
         if (event == Json::parse_event_t::key) {
             auto& names = keys[index];
             const auto& name = value.get_ref<const std::string&>();
-            if (names.size() >= 11 || std::find(names.begin(), names.end(), name) != names.end()) {
+            if (names.size() >= 16 || std::find(names.begin(), names.end(), name) != names.end()) {
                 valid = false;
             } else {
                 names.push_back(name);

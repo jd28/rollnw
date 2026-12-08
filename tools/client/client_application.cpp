@@ -148,15 +148,7 @@ int run_client_application(const char* executable, const ClientApplicationOption
         renderer.shutdown();
         state.workspace.clear();
     });
-    {
-        int gamepad_count = 0;
-        if (SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepad_count)) {
-            if (gamepad_count > 0) {
-                nw::toolset::open_runtime_gamepad(state.runtime_input, gamepads[0]);
-            }
-            SDL_free(gamepads);
-        }
-    }
+    nw::toolset::open_initial_runtime_controllers(state.runtime_input);
     ObjectWorkbenchChangeListener object_workbench_change_listener{state};
     context->AddEventListener(
         "change", &object_workbench_change_listener, false);
@@ -380,14 +372,24 @@ int run_client_application(const char* executable, const ClientApplicationOption
         state.mode = ClientMode::live_play;
         doc->Hide();
         palette_doc->Hide();
+        state.shell.set_bottom_dock_visible(false);
+        doc->SetClass("live_dm_dock_mode", true);
+        if (options.play_dm) {
+            state.shell.showing_areas = true;
+            state.shell.showing_project_tree = false;
+            state.shell.set_left_dock_visible(true);
+        }
         state.live_play.target = options.play_target;
         state.live_play.run_mode = options.play_mode;
+        state.live_play.requested_role = options.play_dm
+            ? server::SimSessionRole::dm
+            : server::SimSessionRole::player;
         state.live_play.target_kind = nw::toolset::classify_live_play_target(options.play_target);
         std::string live_error;
         if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::endpoint) {
 #ifdef ROLLNW_WITH_SERVER
             if (!nw::toolset::connect_live_endpoint(state.live_play.connection, state.live_play.session,
-                    options.play_target, server::AccessToken{}, live_error)) {
+                    options.play_target, server::AccessToken{}, live_error, state.live_play.requested_role)) {
                 LOG_F(ERROR, "Live play endpoint connection failed: {}", live_error);
                 nw::toolset::fail_live_session(state.live_play.session, live_error);
             }
@@ -397,7 +399,12 @@ int run_client_application(const char* executable, const ClientApplicationOption
 #endif
         } else if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::module_path) {
             const auto module_path = std::filesystem::absolute(options.play_target).lexically_normal();
-            if (!nw::kernel::resman().load_module(module_path)) {
+            state.live_play.connection.dependency_project_root = std::filesystem::is_directory(module_path)
+                ? module_path
+                : module_path.parent_path();
+            if (nw::kernel::resman().load_module(module_path)) {
+                nw::kernel::resman().initialize(nw::kernel::ServiceInitTime::module_post_load);
+            } else {
                 LOG_F(WARNING, "Live play: could not mount local module resources from '{}'",
                     module_path.string());
             }
@@ -418,7 +425,8 @@ int run_client_application(const char* executable, const ClientApplicationOption
             nw::toolset::fail_live_session(state.live_play.session,
                 "Invalid --play target: expected host:port or module path");
         }
-        (void)nw::toolset::sync_live_play_hud_state(state.live_play.session, state.live_play.hud);
+        (void)nw::toolset::sync_live_play_hud_state(
+            state.live_play.session, state.live_play.hud, state.live_play.selected_target);
         nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true);
     } else {
         if (options.server_connection) {

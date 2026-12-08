@@ -3,6 +3,8 @@
 #include "workspace_lifecycle.hpp"
 
 #include "../kernel/Kernel.hpp"
+#include "../kernel/Strings.hpp"
+#include "../objects/Area.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../smalls/runtime.hpp"
 #include "../util/error_context.hpp"
@@ -403,6 +405,13 @@ void process_interest(Transport& transport, uint32_t index, const ViewInterestMe
                     std::swap(slot, released);
                 }
             }
+            if (transport.sim_runtime && reply.key.kind == ViewKind::area && reply.area != ObjectHandle{}) {
+                const bool still_referenced = std::ranges::any_of(connection.subscriptions.rows,
+                    [&](const ViewSubscription& row) { return row.accepted.area == reply.area; });
+                if (!still_referenced) {
+                    std::erase(connection.subscriptions.grant.areas, reply.area);
+                }
+            }
         }
         send_interest(transport, connection, reply);
         reconcile_interests(transport, connection);
@@ -628,9 +637,38 @@ bool process_catalog_view(Transport& transport, uint32_t index, const BrowserMes
         } else if (owner && (object_request || kernel::runtime().profile_displays_available()) && !(transport.workspace && (transport.workspace->fenced() || transport.workspace->pending_sequence()))) {
             ObjectHandle object;
             std::string error;
-            bool loaded = object_request
-                ? load_catalog_objects(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error)
-                : load_catalog_areas(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+            bool loaded = false;
+            if (object_request) {
+                loaded = load_catalog_objects(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+            } else if (transport.sim_runtime) {
+                ObjectHandle live_area{};
+                const auto& doc_ids = transport.sim_runtime->area_document_ids;
+                const auto& sim_areas = transport.sim_runtime->world.areas;
+                for (size_t s = 0; s < doc_ids.size() && s < sim_areas.size(); ++s) {
+                    if (doc_ids[s] == request.resource && sim_areas[s].occupied) {
+                        live_area = sim_areas[s].area_handle;
+                        break;
+                    }
+                }
+                if (live_area != ObjectHandle{}) {
+                    if (find_catalog_area_document(*owner, live_area) == request.resource) {
+                        object = live_area;
+                        loaded = true;
+                    } else {
+                        std::string sweep_error;
+                        (void)release_catalog_views(*owner, sweep_error);
+                        const LiveCatalogAreaBinding binding{.area = live_area, .document = request.resource};
+                        if (register_live_catalog_areas(*owner, *transport.browser, {&binding, 1}, error)) {
+                            object = live_area;
+                            loaded = true;
+                        }
+                    }
+                } else {
+                    loaded = load_catalog_areas(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+                }
+            } else {
+                loaded = load_catalog_areas(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+            }
             if (loaded && object_request) { loaded = load_catalog_previews(*owner, {&object, 1}, error); }
             if (loaded) {
                 auto& grant = peer.subscriptions.grant;
@@ -737,6 +775,9 @@ void complete_admission(Transport& transport, Connection& connection,
     connection.session_index = session;
     connection.grant_generation = transport.world->sessions[session].generation;
     transport.connected_sessions[session] = true;
+    if (transport.sim_runtime && session < transport.sim_runtime->sessions.size()) {
+        transport.sim_runtime->sessions[session].role = connection.role;
+    }
     send(transport, connection, transport.dependency_message);
 }
 
@@ -795,13 +836,27 @@ void accept_redemptions(Transport& transport, std::span<const BrokerReply> repli
 // Current development admission uses local tokens or broker tickets. Future
 // authentication can replace this stage without changing resource loading.
 void begin_admission(Transport& transport, Connection& connection,
-    const AccessToken& token, TransportStats& stats)
+    const AccessToken& token, bool requested_dm_role, TransportStats& stats)
 {
     auto& world = *transport.world;
     if (connection.session_index != UINT32_MAX || connection.admission_attempt != 0) {
         send_status(transport, connection, Status::invalid_input);
         ++stats.rejected;
         return;
+    }
+    if (requested_dm_role) {
+        const bool dm_allowed = transport.run_mode != RunMode::edit_workspace
+            && transport.sim_runtime != nullptr
+            && transport.broker_connection == k_HSteamNetConnection_Invalid;
+        if (!dm_allowed) {
+            send_status(transport, connection, Status::forbidden);
+            disconnect(transport, connection, "DM role requires local simulation mode", true);
+            ++stats.rejected;
+            return;
+        }
+        connection.role = SimSessionRole::dm;
+    } else {
+        connection.role = SimSessionRole::player;
     }
     if (transport.broker_connection != k_HSteamNetConnection_Invalid) {
         if (!transport.broker_ready || transport.next_admission_attempt == UINT64_MAX) {
@@ -859,7 +914,7 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
 {
     auto& world = *transport.world;
     if (message.kind == MessageKind::hello) {
-        begin_admission(transport, connection, message.token, stats);
+        begin_admission(transport, connection, message.token, message.requested_dm_role, stats);
         return;
     }
     if (connection.session_index == UINT32_MAX) {
@@ -880,16 +935,35 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                 connection.browser_sent_revision = transport.browser->content_revision;
                 connection.browser_acked_revision = transport.browser->content_revision;
             }
+            if (connection.session_index < transport.sim_runtime->sessions.size()) {
+                transport.sim_runtime->sessions[connection.session_index].role = connection.role;
+            }
             ObjectHandle bound_actor{};
             AreaInstanceId bound_area{};
             std::string join_error;
             const bool bound = bind_sim_session_on_join(
                 *transport.sim_runtime, connection.session_index, bound_actor, bound_area, join_error);
+            const SimSessionRole active_role = (connection.session_index < transport.sim_runtime->sessions.size())
+                ? transport.sim_runtime->sessions[connection.session_index].role
+                : connection.role;
+            const auto& module_time = transport.sim_runtime->module_time;
+            const uint64_t ticks_per_second = transport.sim_runtime->world.clock.ticks_per_second > 0
+                ? transport.sim_runtime->world.clock.ticks_per_second
+                : sim_default_ticks_per_second;
             nlohmann::json ready{
                 {"version", protocol_version},
                 {"kind", "session_ready"},
                 {"world", std::to_string(world.incarnation)},
                 {"run_mode", run_mode_name(transport.run_mode)},
+                {"role", active_role == SimSessionRole::dm ? "dm" : "player"},
+                {"module_time",
+                    {
+                        {"start_hour", module_time.start_hour},
+                        {"dawn_hour", module_time.dawn_hour},
+                        {"dusk_hour", module_time.dusk_hour},
+                        {"minutes_per_hour", module_time.minutes_per_hour},
+                        {"ticks_per_second", ticks_per_second},
+                    }},
             };
             if (transport.catalog_views && transport.browser) {
                 ready["catalog_generation"] = transport.browser->generation;
@@ -901,15 +975,99 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                     if (!area->template_resref.empty()) {
                         ready["area_resref"] = std::string{area->template_resref.view()};
                     }
+                    uint32_t doc_id = 0u;
                     if (transport.catalog_views) {
-                        const uint32_t doc_id = find_catalog_area_document(*transport.catalog_views, area->area_handle);
-                        if (doc_id != 0u) {
-                            ready["area_document_id"] = doc_id;
-                        }
+                        doc_id = find_catalog_area_document(*transport.catalog_views, area->area_handle);
+                    }
+                    if (doc_id == 0u && area->instance_id.slot < transport.sim_runtime->area_document_ids.size()) {
+                        doc_id = transport.sim_runtime->area_document_ids[area->instance_id.slot];
+                    }
+                    if (doc_id != 0u) {
+                        ready["area_document_id"] = doc_id;
                     }
                 }
             }
-            send(transport, connection, ready.dump());
+            constexpr size_t sim_dm_areas_chunk_limit = 64;
+            std::vector<nlohmann::json> extra_dm_chunks;
+            if (active_role == SimSessionRole::dm) {
+                std::vector<nlohmann::json> all_areas;
+                all_areas.reserve(transport.sim_runtime->world.areas.size());
+                for (const auto& area : transport.sim_runtime->world.areas) {
+                    if (!area.occupied) {
+                        continue;
+                    }
+                    uint32_t doc_id = 0u;
+                    if (transport.catalog_views) {
+                        doc_id = find_catalog_area_document(*transport.catalog_views, area.area_handle);
+                    }
+                    if (doc_id == 0u && area.instance_id.slot < transport.sim_runtime->area_document_ids.size()) {
+                        doc_id = transport.sim_runtime->area_document_ids[area.instance_id.slot];
+                    }
+                    std::string area_name;
+                    if (const auto* area_obj = kernel::objects().get<nw::Area>(area.area_handle)) {
+                        area_name = kernel::strings().get(area_obj->name);
+                    }
+                    if (area_name.empty() && transport.browser && doc_id > 0u
+                        && doc_id <= transport.browser->resources.size()) {
+                        area_name = transport.browser->resources[doc_id - 1u].name;
+                    }
+                    std::replace_if(area_name.begin(), area_name.end(), [](unsigned char c) { return c < 32 || c == 127; }, ' ');
+                    if (area_name.size() > 128u) {
+                        size_t end = 128u;
+                        while (end > 0u && (static_cast<unsigned char>(area_name[end]) & 0xc0u) == 0x80u) {
+                            --end;
+                        }
+                        area_name.resize(end);
+                    }
+                    nlohmann::json entry{
+                        {"area_slot", static_cast<uint32_t>(area.instance_id.slot)},
+                        {"area_handle", area.area_handle.to_ull()},
+                        {"area_resref", std::string{area.template_resref.view()}},
+                        {"area_document_id", doc_id},
+                    };
+                    if (!area_name.empty()) {
+                        entry["area_name"] = std::move(area_name);
+                    }
+                    all_areas.push_back(std::move(entry));
+                }
+                const size_t total_areas = all_areas.size();
+                const size_t first_count = std::min(total_areas, sim_dm_areas_chunk_limit);
+                nlohmann::json first_areas = nlohmann::json::array();
+                for (size_t i = 0; i < first_count; ++i) {
+                    first_areas.push_back(std::move(all_areas[i]));
+                }
+                ready["areas"] = std::move(first_areas);
+
+                for (size_t offset = first_count; offset < total_areas; offset += sim_dm_areas_chunk_limit) {
+                    const size_t end = std::min(offset + sim_dm_areas_chunk_limit, total_areas);
+                    nlohmann::json chunk_areas = nlohmann::json::array();
+                    for (size_t i = offset; i < end; ++i) {
+                        chunk_areas.push_back(std::move(all_areas[i]));
+                    }
+                    extra_dm_chunks.push_back(nlohmann::json{
+                        {"version", protocol_version},
+                        {"kind", "dm_areas_chunk"},
+                        {"world", std::to_string(world.incarnation)},
+                        {"offset", offset},
+                        {"total", total_areas},
+                        {"areas", std::move(chunk_areas)},
+                    });
+                }
+            }
+            std::string ready_wire;
+            if (detail::write(ready, ready_wire)) {
+                send(transport, connection, ready_wire);
+            } else {
+                LOG_F(ERROR, "Failed to encode live session_ready payload (exceeded message size limit)");
+            }
+            for (const auto& chunk : extra_dm_chunks) {
+                std::string chunk_wire;
+                if (detail::write(chunk, chunk_wire)) {
+                    send(transport, connection, chunk_wire);
+                } else {
+                    LOG_F(ERROR, "Failed to encode dm_areas_chunk payload (exceeded message size limit)");
+                }
+            }
         } else if (transport.browser) {
             connection.browser_sent_revision = transport.browser->content_revision;
             connection.browser_acked_revision = transport.browser->content_revision;
@@ -1962,45 +2120,59 @@ bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& 
 }
 
 bool bind_live_sim_areas(CatalogViews& owner, const BrowserCatalog& catalog,
-    const SimRuntime& runtime, std::string& diagnostic)
+    SimRuntime& runtime, std::string& diagnostic)
 {
     diagnostic.clear();
     if (!runtime.initialized) {
         diagnostic = "SimRuntime must be initialized before binding live catalog areas";
         return false;
     }
+    std::vector<uint16_t> slots;
     std::vector<ObjectHandle> handles;
     std::vector<Resref> resrefs;
+    slots.reserve(runtime.world.areas.size());
     handles.reserve(runtime.world.areas.size());
     resrefs.reserve(runtime.world.areas.size());
     for (const auto& area : runtime.world.areas) {
         if (!area.occupied || area.area_handle.type != ObjectType::area || area.template_resref.empty()) {
             continue;
         }
+        slots.push_back(area.instance_id.slot);
         handles.push_back(area.area_handle);
         resrefs.push_back(area.template_resref);
     }
     if (handles.empty()) {
+        runtime.area_document_ids.assign(runtime.world.areas.size(), 0u);
         return true;
     }
     std::vector<uint32_t> documents(resrefs.size(), 0u);
     if (!match_catalog_area_documents(catalog, resrefs, documents, diagnostic)) {
         return false;
     }
-    std::vector<LiveCatalogAreaBinding> bindings;
-    bindings.reserve(handles.size());
-    for (size_t i = 0; i < handles.size(); ++i) {
-        if (documents[i] != 0u) {
-            bindings.push_back(LiveCatalogAreaBinding{
-                .area = handles[i],
-                .document = documents[i],
-            });
+    runtime.area_document_ids.assign(runtime.world.areas.size(), 0u);
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i] < runtime.area_document_ids.size()) {
+            runtime.area_document_ids[slots[i]] = documents[i];
         }
     }
-    if (bindings.empty()) {
-        return true;
+    // Validate owner/catalog alignment by registering at most the entry area
+    // upfront when matched; all other live areas register on-demand during
+    // BrowserMessageKind::area_open and release when unpinned so modules with
+    // >view_root_limit areas scale cleanly.
+    if (runtime.entry_area.valid()
+        && runtime.entry_area.slot < runtime.area_document_ids.size()
+        && runtime.area_document_ids[runtime.entry_area.slot] != 0u) {
+        if (const auto* entry = find_sim_area(runtime.world, runtime.entry_area)) {
+            const uint32_t entry_doc = runtime.area_document_ids[runtime.entry_area.slot];
+            if (find_catalog_area_document(owner, entry->area_handle) != entry_doc) {
+                const LiveCatalogAreaBinding binding{.area = entry->area_handle, .document = entry_doc};
+                if (!register_live_catalog_areas(owner, catalog, {&binding, 1}, diagnostic)) {
+                    return false;
+                }
+            }
+        }
     }
-    return register_live_catalog_areas(owner, catalog, bindings, diagnostic);
+    return true;
 }
 
 bool publish_sim_views(Transport& transport, SimRuntime& runtime,

@@ -38,6 +38,8 @@ foreach(path IN ITEMS
     lib/nw/smalls/runtime.cpp
     lib/nw/smalls/native/core_creature.cpp
     lib/nw/smalls/native/core_journal.cpp
+    lib/nw/server/sim_protocol.hpp
+    lib/nw/server/sim_protocol.cpp
     lib/nw/server/sim_runtime.hpp
     lib/nw/server/sim_runtime.cpp
     lib/nw/server/sim_checkpoints.hpp
@@ -47,6 +49,7 @@ foreach(path IN ITEMS
     lib/nw/server/workspace_views.cpp
     lib/nw/server/world.hpp
     lib/nw/server/world.cpp
+    lib/nw/server/transport_gns.hpp
     lib/nw/server/transport_gns.cpp
     lib/nw/server/view_data.hpp
     lib/nw/server/view_protocol.hpp
@@ -215,6 +218,7 @@ foreach(path IN ITEMS
     lib/nw/server/view_interest.hpp
     lib/nw/server/view_subscriptions.hpp
     lib/nw/server/view_subscriptions.cpp
+    lib/nw/server/transport_gns.hpp
     lib/nw/server/transport_gns.cpp
     tools/client/browser_views.hpp
     tools/client/browser_views.cpp)
