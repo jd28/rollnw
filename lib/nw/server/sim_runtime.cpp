@@ -825,6 +825,18 @@ bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
     stats.areas_registered = area_ids.size();
 
     runtime.module_handle = module.handle();
+    runtime.module_time = SimModuleTimeConfig{
+        .start_hour = module.start_hour < 24u ? module.start_hour : uint8_t{13},
+        .dawn_hour = (module.dawn_hour < 24u && module.dusk_hour < 24u && module.dawn_hour != module.dusk_hour)
+            ? module.dawn_hour
+            : uint8_t{6},
+        .dusk_hour = (module.dawn_hour < 24u && module.dusk_hour < 24u && module.dawn_hour != module.dusk_hour)
+            ? module.dusk_hour
+            : uint8_t{18},
+        .minutes_per_hour = (module.minutes_per_hour >= 1u && module.minutes_per_hour <= 60u)
+            ? module.minutes_per_hour
+            : uint8_t{2},
+    };
     if (runtime.module_handle != ObjectHandle{}) {
         const gameplay::GameEvent load_ev{
             .target = runtime.module_handle,
@@ -1116,6 +1128,22 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
 
     if (!loaded_from_template) {
         if (auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>()) {
+            const std::string_view avatar_name = (session.role == SimSessionRole::dm) ? "DM" : "Player";
+            constexpr std::array<std::pair<int32_t, int32_t>, 2> default_profiles{{{6, 4}, {0, 0}}};
+            for (const auto& [race_id, class_id] : default_profiles) {
+                const nw::smalls::ProfileBlueprintInitialization init{
+                    .object = actor_handle,
+                    .name = avatar_name,
+                    .last_name = {},
+                    .race = race_id,
+                    .class_id = class_id,
+                    .base_item = -1,
+                };
+                String init_err;
+                if (rt->profile_initialize_blueprints(std::span{&init, 1}, init_err)) {
+                    break;
+                }
+            }
             rt->profile_object_instantiated(actor_handle);
         }
     }
@@ -1493,9 +1521,47 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
         }
 
         if (req.target_area.slot < runtime.area_nav.size() && runtime.area_nav[req.target_area.slot].initialized) {
+            auto& target_nav = runtime.area_nav[req.target_area.slot];
             nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
-            register_area_nav_actors(*target_area, runtime.area_nav[req.target_area.slot],
+            register_area_nav_actors(*target_area, target_nav,
                 std::span{&new_idx, 1}, std::span{&nav_res, 1});
+            if (nav_res != nw::nav::NavStatus::ok && nav_res != nw::nav::NavStatus::clamped) {
+                std::vector<glm::vec3> fallback_positions;
+                if (const auto* target_area_obj = objects.get<nw::Area>(target_area->area_handle)) {
+                    if (target_area_obj->width > 0 && target_area_obj->height > 0) {
+                        fallback_positions.push_back(glm::vec3{
+                            static_cast<float>(target_area_obj->width) * 5.0f,
+                            static_cast<float>(target_area_obj->height) * 5.0f,
+                            0.0f,
+                        });
+                    }
+                    for (const auto* wp : target_area_obj->waypoints) {
+                        if (wp) {
+                            if (const auto* sp = components.find_spatial(wp->handle());
+                                sp && finite_vec3(sp->position)) {
+                                fallback_positions.push_back(sp->position);
+                                break;
+                            }
+                        }
+                    }
+                }
+                for (uint32_t other_idx = 0; other_idx < target_area->poses.size(); ++other_idx) {
+                    if (other_idx != new_idx && finite_vec3(target_area->poses[other_idx].position)) {
+                        fallback_positions.push_back(target_area->poses[other_idx].position);
+                        break;
+                    }
+                }
+                for (const glm::vec3& candidate : fallback_positions) {
+                    target_area->poses[new_idx].position = candidate;
+                    components.set_position(req.actor, candidate);
+                    nav_res = nw::nav::NavStatus::rejected;
+                    register_area_nav_actors(*target_area, target_nav,
+                        std::span{&new_idx, 1}, std::span{&nav_res, 1});
+                    if (nav_res == nw::nav::NavStatus::ok || nav_res == nw::nav::NavStatus::clamped) {
+                        break;
+                    }
+                }
+            }
         }
 
         for (auto& sess : runtime.sessions) {
@@ -1518,6 +1584,7 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
             sess.pose_keyframe_cursor = 0;
             sess.pose_overflow_cursor = 0;
             sess.has_coalesced_move_axis = false;
+            sess.move_axis_hold_ticks = 0;
             push_peer_event(runtime, s, SimEventRow{
                                             .source = req.actor,
                                             .target = target_area->area_handle,
@@ -1648,8 +1715,12 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
             if (session.has_coalesced_move_axis && out_stats) {
                 ++out_stats->coalesced_moves;
             }
+            const bool nonzero = std::abs(admitted.point.x) > 1.0e-4f
+                || std::abs(admitted.point.y) > 1.0e-4f
+                || std::abs(admitted.point.z) > 1.0e-4f;
             session.coalesced_move_axis = admitted;
-            session.has_coalesced_move_axis = true;
+            session.has_coalesced_move_axis = nonzero;
+            session.move_axis_hold_ticks = nonzero ? sim_move_axis_hold_ticks : 0u;
             results[i] = Status::ok;
             if (out_stats) { ++out_stats->admitted; }
             continue;
@@ -1683,6 +1754,7 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     session.own_avatar = ObjectHandle{};
     session.own_avatar_area = AreaInstanceId{};
     session.has_coalesced_move_axis = false;
+    session.move_axis_hold_ticks = 0;
     session.needs_pose_baseline = true;
     session.resync_required = false;
     session.owns_spawned_actor = false;
@@ -1840,6 +1912,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     pending_jump_meta.push_back(QueuedJumpMeta{.session_index = s, .cmd = cmd});
                     if (subject == cur_binding.actor) {
                         session.has_coalesced_move_axis = false;
+                        session.move_axis_hold_ticks = 0;
                     }
                 } else if (cmd.kind == SimCommandKind::dm_possess) {
                     flush_pending_jumps();
@@ -1885,6 +1958,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         };
                         session.own_avatar_area = avatar_area->instance_id;
                         session.has_coalesced_move_axis = false;
+                        session.move_axis_hold_ticks = 0;
                         session.needs_pose_baseline = true;
                         session.journal_snapshot_dirty = true;
                         session.journal_snapshot_baseline = true;
@@ -1960,6 +2034,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                             .actor_index = target_idx,
                         };
                         session.has_coalesced_move_axis = false;
+                        session.move_axis_hold_ticks = 0;
                         session.needs_pose_baseline = true;
                         session.journal_snapshot_dirty = true;
                         session.journal_snapshot_baseline = true;
@@ -2039,6 +2114,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         if (!binding.bound()) {
             session.pending_commands.clear();
             session.has_coalesced_move_axis = false;
+            session.move_axis_hold_ticks = 0;
             continue;
         }
         auto* area = find_sim_area(runtime.world, binding.area);
@@ -2046,21 +2122,34 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             || area->actor_handles[binding.actor_index] != binding.actor) {
             session.pending_commands.clear();
             session.has_coalesced_move_axis = false;
+            session.move_axis_hold_ticks = 0;
             continue;
         }
 
         const uint16_t slot = binding.area.slot;
         const uint32_t actor_idx = binding.actor_index;
 
-        if (session.has_coalesced_move_axis) {
+        // If a discrete action arrived while only a stale held move_axis remains,
+        // release the hold so the discrete command runs immediately.
+        if (session.has_coalesced_move_axis && !session.pending_commands.empty()
+            && session.move_axis_hold_ticks < sim_move_axis_hold_ticks) {
+            session.has_coalesced_move_axis = false;
+            session.move_axis_hold_ticks = 0;
+        }
+
+        if (session.has_coalesced_move_axis && session.move_axis_hold_ticks > 0u) {
             const auto& move_cmd = session.coalesced_move_axis;
             per_area_direct[slot].push_back(AreaDirectMoveInput{
                 .actor_index = actor_idx,
                 .move_axis = {move_cmd.point.x, move_cmd.point.y},
                 .turn_axis = move_cmd.point.z,
                 .walk_rate = -1.0f,
+                .world_relative = (move_cmd.flags & sim_command_flag_world_move) != 0,
             });
-            session.has_coalesced_move_axis = false;
+            --session.move_axis_hold_ticks;
+            if (session.move_axis_hold_ticks == 0u) {
+                session.has_coalesced_move_axis = false;
+            }
             ++drained_total;
             ++out_stats.admission.admitted;
         }

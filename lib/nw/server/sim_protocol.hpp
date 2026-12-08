@@ -48,11 +48,12 @@ enum class SimConversationRole : uint8_t {
 
 constexpr uint8_t sim_command_flag_has_point = 1u << 0;
 constexpr uint8_t sim_command_flag_hostile = 1u << 1;
+constexpr uint8_t sim_command_flag_world_move = 1u << 2;
 
 // Bounded gameplay command (Client -> Server, RNSC v1).
 enum class SimCommandKind : uint8_t {
     none = 0,
-    move_axis = 1, // held direct movement: point = {strafe, forward, turn_axis} (coalescible)
+    move_axis = 1, // held direct movement: point = {strafe, forward, turn_axis} or {world_x, world_y, 0} when sim_command_flag_world_move is set (coalescible)
     move_to = 2,   // click-to-move destination in point
     cancel_action = 3,
     pickup_item = 4,    // target = item

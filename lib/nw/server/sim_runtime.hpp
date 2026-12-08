@@ -31,6 +31,7 @@ constexpr size_t sim_tick_command_batch_limit = 2048;
 constexpr uint32_t sim_pose_replication_stride = 3; // 60 Hz / 3 = 20 Hz Lane A pose cadence
 constexpr uint32_t sim_default_pose_keyframe_slice = 8;
 constexpr size_t sim_eager_nav_area_threshold = 16;
+constexpr uint8_t sim_move_axis_hold_ticks = 6;
 constexpr float sim_default_aoi_radius = 60.0f;
 constexpr float sim_default_pickup_reach = 1.5f;
 
@@ -42,6 +43,7 @@ struct SimSessionInputState {
     ObjectHandle own_avatar{};
     AreaInstanceId own_avatar_area{};
     bool has_coalesced_move_axis = false;
+    uint8_t move_axis_hold_ticks = 0;
     bool needs_pose_baseline = true;
     bool resync_required = false;
     bool owns_spawned_actor = false;
@@ -136,6 +138,13 @@ struct SimTickTimings {
     uint64_t total_step_ns = 0;
 };
 
+struct SimModuleTimeConfig {
+    uint8_t start_hour = 13;
+    uint8_t dawn_hour = 6;
+    uint8_t dusk_hour = 18;
+    uint8_t minutes_per_hour = 2;
+};
+
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
 // navigation state, trigger polygons, bounded script/GC budgets, per-session
 // bounded command queues, and per-tick event/dirty staging for Lane A and Lane B.
@@ -160,6 +169,7 @@ struct SimRuntime {
     float pickup_reach = sim_default_pickup_reach;
     uint32_t pose_publish_stride = sim_pose_replication_stride;
     uint32_t pose_keyframe_slice = sim_default_pose_keyframe_slice;
+    SimModuleTimeConfig module_time{};
     ObjectHandle module_handle{};
     AreaInstanceId entry_area{};
     glm::vec3 entry_position{0.0f};

@@ -946,12 +946,24 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
             const SimSessionRole active_role = (connection.session_index < transport.sim_runtime->sessions.size())
                 ? transport.sim_runtime->sessions[connection.session_index].role
                 : connection.role;
+            const auto& module_time = transport.sim_runtime->module_time;
+            const uint64_t ticks_per_second = transport.sim_runtime->world.clock.ticks_per_second > 0
+                ? transport.sim_runtime->world.clock.ticks_per_second
+                : sim_default_ticks_per_second;
             nlohmann::json ready{
                 {"version", protocol_version},
                 {"kind", "session_ready"},
                 {"world", std::to_string(world.incarnation)},
                 {"run_mode", run_mode_name(transport.run_mode)},
                 {"role", active_role == SimSessionRole::dm ? "dm" : "player"},
+                {"module_time",
+                    {
+                        {"start_hour", module_time.start_hour},
+                        {"dawn_hour", module_time.dawn_hour},
+                        {"dusk_hour", module_time.dusk_hour},
+                        {"minutes_per_hour", module_time.minutes_per_hour},
+                        {"ticks_per_second", ticks_per_second},
+                    }},
             };
             if (transport.catalog_views && transport.browser) {
                 ready["catalog_generation"] = transport.browser->generation;
@@ -1042,9 +1054,19 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                     });
                 }
             }
-            send(transport, connection, ready.dump());
+            std::string ready_wire;
+            if (detail::write(ready, ready_wire)) {
+                send(transport, connection, ready_wire);
+            } else {
+                LOG_F(ERROR, "Failed to encode live session_ready payload (exceeded message size limit)");
+            }
             for (const auto& chunk : extra_dm_chunks) {
-                send(transport, connection, chunk.dump());
+                std::string chunk_wire;
+                if (detail::write(chunk, chunk_wire)) {
+                    send(transport, connection, chunk_wire);
+                } else {
+                    LOG_F(ERROR, "Failed to encode dm_areas_chunk payload (exceeded message size limit)");
+                }
             }
         } else if (transport.browser) {
             connection.browser_sent_revision = transport.browser->content_revision;
