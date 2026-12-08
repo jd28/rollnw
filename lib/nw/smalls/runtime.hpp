@@ -102,6 +102,55 @@ struct ProfileAbilityImpactResult {
     uint32_t affected_count = 0;
 };
 
+// Startup-cached propset ResRef slots for profile-isolated lifecycle and
+// conversation lookup. Zero string/schema lookups occur at dispatch time.
+enum class ObjectScriptSlot : uint8_t {
+    creature_on_spawn = 0,
+    creature_on_death,
+    creature_on_attacked,
+    creature_on_damaged,
+    creature_on_conversation,
+    creature_on_heartbeat,
+    creature_on_user_defined,
+    creature_conversation,
+    door_on_open,
+    door_on_closed,
+    door_on_damaged,
+    door_on_death,
+    door_on_click,
+    door_on_heartbeat,
+    door_on_user_defined,
+    door_conversation,
+    placeable_on_used,
+    placeable_on_open,
+    placeable_on_closed,
+    placeable_on_damaged,
+    placeable_on_death,
+    placeable_on_heartbeat,
+    placeable_on_user_defined,
+    placeable_conversation,
+    trigger_on_enter,
+    trigger_on_exit,
+    trigger_on_heartbeat,
+    trigger_on_user_defined,
+    count,
+};
+
+struct ProfileScriptFieldBinding {
+    TypeID propset_type = invalid_type_id;
+    uint32_t field_offset = UINT32_MAX;
+};
+
+// Flat C-function-pointer hooks bound by nw-gameplay's JournalState during script
+// execution so core.journal works without nw-core depending on nw-gameplay.
+struct JournalScriptHooks {
+    void* userdata = nullptr;
+    bool (*add_entry)(void* userdata, ObjectHandle actor, StringView quest_tag, int32_t entry_id, bool allow_override) = nullptr;
+    bool (*remove_entry)(void* userdata, ObjectHandle actor, StringView quest_tag) = nullptr;
+    int32_t (*get_entry)(void* userdata, ObjectHandle actor, StringView quest_tag) = nullptr;
+    bool (*is_completed)(void* userdata, ObjectHandle actor, StringView quest_tag) = nullptr;
+};
+
 // Forward declarations
 struct BraceInitLiteral;
 struct BytecodeModule;
@@ -715,12 +764,45 @@ struct Runtime : public nw::kernel::Service {
 
     // Batch propset script discovery using startup-validated profile descriptor metadata.
     // Zero per-tick schema lookups or VM calls; missing descriptor produces empty Resrefs.
+    bool profile_object_scripts(ObjectScriptSlot slot,
+        std::span<const ObjectHandle> objects,
+        std::span<Resref> out_scripts);
     bool profile_creature_heartbeats(std::span<const ObjectHandle> actors,
         std::span<Resref> out_scripts);
     bool profile_trigger_scripts(std::span<const ObjectHandle> triggers,
         std::span<Resref> out_on_enter,
         std::span<Resref> out_on_exit,
         std::span<Resref> out_on_heartbeat);
+
+    // RAII stack-scoped read-only key/value parameters (e.g. Dialog condition/action params).
+    // Borrowed span must remain alive for the scope duration; zero heap allocation.
+    struct ScopedScriptParams {
+        Runtime& runtime;
+        std::span<const std::pair<String, String>> previous;
+
+        ScopedScriptParams(Runtime& rt, std::span<const std::pair<String, String>> params) noexcept
+            : runtime(rt)
+            , previous(rt.active_script_params_)
+        {
+            rt.active_script_params_ = params;
+        }
+        ~ScopedScriptParams() noexcept { runtime.active_script_params_ = previous; }
+        ScopedScriptParams(const ScopedScriptParams&) = delete;
+        ScopedScriptParams& operator=(const ScopedScriptParams&) = delete;
+    };
+
+    [[nodiscard]] StringView get_script_param(StringView key) const noexcept;
+
+    [[nodiscard]] const JournalScriptHooks& journal_script_hooks() const noexcept
+    {
+        return journal_script_hooks_;
+    }
+    JournalScriptHooks set_journal_script_hooks(JournalScriptHooks hooks) noexcept
+    {
+        JournalScriptHooks prev = journal_script_hooks_;
+        journal_script_hooks_ = hooks;
+        return prev;
+    }
     // Batch door open-state discovery using startup-validated door_state_propset.
     // Missing propset or out-of-range values produce -1; valid states are 0..2.
     bool profile_door_open_states(std::span<const ObjectHandle> doors,
@@ -1885,14 +1967,11 @@ private:
     const CompiledFunction* profile_door_hook_type_hook_ = nullptr;
     const CompiledFunction* profile_door_hook_type_for_appearance_hook_ = nullptr;
     const CompiledFunction* profile_replace_sound_radius_hook_ = nullptr;
-    TypeID profile_creature_heartbeat_propset_type_ = invalid_type_id;
-    uint32_t profile_creature_heartbeat_offset_ = UINT32_MAX;
-    TypeID profile_trigger_scripts_propset_type_ = invalid_type_id;
-    uint32_t profile_trigger_enter_offset_ = UINT32_MAX;
-    uint32_t profile_trigger_exit_offset_ = UINT32_MAX;
-    uint32_t profile_trigger_heartbeat_offset_ = UINT32_MAX;
+    std::array<ProfileScriptFieldBinding, static_cast<size_t>(ObjectScriptSlot::count)> profile_script_slots_{};
     TypeID profile_door_state_propset_type_ = invalid_type_id;
     uint32_t profile_door_open_state_offset_ = UINT32_MAX;
+    std::span<const std::pair<String, String>> active_script_params_;
+    JournalScriptHooks journal_script_hooks_{};
     void load_profile_display_hooks();
     void load_profile_gameplay_hooks();
 

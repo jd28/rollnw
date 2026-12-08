@@ -430,6 +430,16 @@ void RmlNwgfxRenderer::finish_render_pass()
     }
 }
 
+void RmlNwgfxRenderer::ensure_frame_color_initialized()
+{
+    if (!impl_ || !frame_active_ || !command_list_ || impl_->frame_color_initialized) {
+        return;
+    }
+    nw::gfx::cmd_begin_render(command_list_, {}, nw::gfx::RenderLoadOp::clear);
+    nw::gfx::cmd_end_render(command_list_);
+    impl_->frame_color_initialized = true;
+}
+
 void RmlNwgfxRenderer::on_resize(uint32_t width, uint32_t height, Rml::Context* context)
 {
     width = std::max(1u, width);

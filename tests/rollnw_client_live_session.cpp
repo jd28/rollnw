@@ -1,0 +1,797 @@
+#include <gtest/gtest.h>
+
+#include "live_session.hpp"
+
+#include <nw/gameplay/conversation.hpp>
+#include <nw/server/protocol.hpp>
+#include <nw/server/sim_navigation.hpp>
+#include <nw/server/sim_protocol.hpp>
+#include <nw/server/sim_world.hpp>
+
+#ifdef ROLLNW_WITH_SERVER
+#include "live_connection.hpp"
+#endif
+
+#if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)
+#include "local_server.hpp"
+#include "project.hpp"
+
+#include <nw/kernel/Kernel.hpp>
+#include <nw/util/platform.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+#include <unordered_set>
+#endif
+
+#include <array>
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace nw::toolset {
+namespace {
+
+constexpr float k_pi = 3.14159265358979323846f;
+
+ObjectHandle make_handle(uint32_t id, ObjectType type, uint16_t version = 1) noexcept
+{
+    ObjectHandle h{};
+    h.id = static_cast<ObjectID>(id);
+    h.type = type;
+    h.version = version;
+    return h;
+}
+
+TEST(LivePlaySessionTest, SessionReadyJsonParsesEnrichedFieldsAndRejectsInvalid)
+{
+    LivePlaySession session;
+    session.dependencies.world = 999888777ULL;
+
+    const ObjectHandle expected_actor = make_handle(42, ObjectType::creature);
+    const ObjectHandle expected_area = make_handle(7, ObjectType::area);
+    const std::string valid_json = std::string{"{\"version\":"}
+        + std::to_string(server::protocol_version)
+        + ",\"kind\":\"session_ready\",\"world\":\"999888777\",\"run_mode\":\"live\""
+        + ",\"actor\":\"" + std::to_string(expected_actor.to_ull())
+        + "\",\"area\":\"" + std::to_string(expected_area.to_ull())
+        + "\",\"area_resref\":\"start\",\"area_document_id\":3,\"catalog_generation\":12}";
+
+    std::string error;
+    ASSERT_TRUE(apply_live_session_ready_json(session, valid_json, error)) << error;
+    EXPECT_EQ(session.phase, LiveSessionPhase::ready);
+    EXPECT_EQ(session.world, 999888777ULL);
+    EXPECT_EQ(session.run_mode, server::RunMode::live_game);
+    EXPECT_EQ(session.controlled_actor, expected_actor);
+    EXPECT_EQ(session.area_handle, expected_area);
+    EXPECT_EQ(session.area_resref, "start");
+    EXPECT_EQ(session.area_document_id, 3u);
+    EXPECT_EQ(session.catalog_generation, 12u);
+
+    // Edit mode must be rejected for live play sessions.
+    LivePlaySession edit_session;
+    const std::string edit_json = std::string{"{\"version\":"}
+        + std::to_string(server::protocol_version)
+        + ",\"kind\":\"session_ready\",\"world\":\"123\",\"run_mode\":\"edit\"}";
+    EXPECT_FALSE(apply_live_session_ready_json(edit_session, edit_json, error));
+    EXPECT_FALSE(error.empty());
+
+    // World mismatch against module_dependencies must be rejected.
+    LivePlaySession mismatch_session;
+    mismatch_session.dependencies.world = 100;
+    const std::string mismatch_json = std::string{"{\"version\":"}
+        + std::to_string(server::protocol_version)
+        + ",\"kind\":\"session_ready\",\"world\":\"200\",\"run_mode\":\"preview\"}";
+    EXPECT_FALSE(apply_live_session_ready_json(mismatch_session, mismatch_json, error));
+}
+
+TEST(LivePlaySessionTest, PoseInterpolationHandlesLinearPositionAndYawWraparound)
+{
+    LivePlaySession session;
+    session.world = 55;
+    const ObjectHandle area = make_handle(1, ObjectType::area);
+    const ObjectHandle actor_pos_wrap = make_handle(10, ObjectType::creature);
+    const ObjectHandle actor_neg_wrap = make_handle(11, ObjectType::creature);
+
+    server::SimPoseFrame f0{
+        .world = 55,
+        .tick = 100,
+        .area = area,
+        .flags = server::sim_pose_frame_flag_baseline,
+        .actors = {
+            server::SimPoseWireRow{
+                .actor = actor_pos_wrap,
+                .position = {0.0f, 0.0f, 0.0f},
+                .yaw = 3.0f,
+                .speed = 2.0f,
+                .locomotion = server::locomotion_walking_forward,
+                .pose_flags = server::pose_flag_moving | server::pose_flag_grounded,
+                .action_kind = 1,
+                .action_phase = 2,
+                .hp_current = 80,
+                .hp_max = 100,
+            },
+            server::SimPoseWireRow{
+                .actor = actor_neg_wrap,
+                .position = {10.0f, 20.0f, 4.0f},
+                .yaw = -3.0f,
+                .speed = 4.0f,
+                .locomotion = server::locomotion_strafing_left,
+                .pose_flags = server::pose_flag_moving,
+                .action_kind = 3,
+                .action_phase = 1,
+                .hp_current = 45,
+                .hp_max = 50,
+            },
+        },
+    };
+    const auto s0 = apply_live_pose_frames(session, std::span{&f0, 1}, 10.0);
+    EXPECT_EQ(s0.applied, 1u);
+    EXPECT_EQ(session.actors.size(), 2u);
+
+    server::SimPoseFrame f1{
+        .world = 55,
+        .tick = 103,
+        .area = area,
+        .flags = 0,
+        .actors = {
+            server::SimPoseWireRow{
+                .actor = actor_pos_wrap,
+                .position = {10.0f, 4.0f, 2.0f},
+                .yaw = -3.0f,
+                .speed = 6.0f,
+                .locomotion = server::locomotion_walking_forward,
+                .pose_flags = server::pose_flag_moving | server::pose_flag_grounded,
+                .action_kind = 4,
+                .action_phase = 3,
+                .hp_current = 75,
+                .hp_max = 100,
+            },
+            server::SimPoseWireRow{
+                .actor = actor_neg_wrap,
+                .position = {14.0f, 24.0f, 6.0f},
+                .yaw = 3.0f,
+                .speed = 0.0f,
+                .locomotion = server::locomotion_idle,
+                .pose_flags = server::pose_flag_grounded,
+                .action_kind = 0,
+                .action_phase = 0,
+                .hp_current = 40,
+                .hp_max = 50,
+            },
+        },
+    };
+    const auto s1 = apply_live_pose_frames(session, std::span{&f1, 1}, 10.05);
+    EXPECT_EQ(s1.applied, 1u);
+
+    std::array<LiveActorRenderPose, 4> poses{};
+
+    // Midpoint (t = 0.5) must interpolate linearly and cross +-pi via the short arc.
+    ASSERT_EQ(sample_interpolated_live_poses(session, 10.025, poses), 2u);
+    EXPECT_EQ(poses[0].actor, actor_pos_wrap);
+    EXPECT_NEAR(poses[0].position.x, 5.0f, 1e-4f);
+    EXPECT_NEAR(poses[0].position.y, 2.0f, 1e-4f);
+    EXPECT_NEAR(poses[0].position.z, 1.0f, 1e-4f);
+    EXPECT_NEAR(std::abs(poses[0].yaw), k_pi, 1e-4f);
+    EXPECT_NEAR(poses[0].speed, 4.0f, 1e-4f);
+    EXPECT_EQ(poses[0].locomotion, server::locomotion_walking_forward);
+    EXPECT_EQ(poses[0].pose_flags, static_cast<uint16_t>(server::pose_flag_moving | server::pose_flag_grounded));
+    EXPECT_EQ(poses[0].action_kind, 4u);
+    EXPECT_EQ(poses[0].action_phase, 3u);
+    EXPECT_EQ(poses[0].hp_current, 75);
+    EXPECT_EQ(poses[0].hp_max, 100);
+
+    EXPECT_EQ(poses[1].actor, actor_neg_wrap);
+    EXPECT_NEAR(poses[1].position.x, 12.0f, 1e-4f);
+    EXPECT_NEAR(poses[1].position.y, 22.0f, 1e-4f);
+    EXPECT_NEAR(poses[1].position.z, 5.0f, 1e-4f);
+    EXPECT_NEAR(std::abs(poses[1].yaw), k_pi, 1e-4f);
+    EXPECT_EQ(poses[1].hp_current, 40);
+    EXPECT_EQ(poses[1].hp_max, 50);
+
+    // Clamping below previous_time_s (t = 0) and above current_time_s (t = 1).
+    ASSERT_EQ(sample_interpolated_live_poses(session, 9.0, poses), 2u);
+    EXPECT_NEAR(poses[0].position.x, 0.0f, 1e-4f);
+    EXPECT_NEAR(poses[0].yaw, 3.0f, 1e-4f);
+
+    ASSERT_EQ(sample_interpolated_live_poses(session, 12.0, poses), 2u);
+    EXPECT_NEAR(poses[0].position.x, 10.0f, 1e-4f);
+    EXPECT_NEAR(poses[0].yaw, -3.0f, 1e-4f);
+
+    // Non-finite render time is explicitly rejected.
+    EXPECT_EQ(sample_interpolated_live_poses(session, std::numeric_limits<double>::quiet_NaN(), poses), 0u);
+    EXPECT_EQ(sample_interpolated_live_poses(session, std::numeric_limits<double>::infinity(), poses), 0u);
+}
+
+TEST(LivePlaySessionTest, PoseBaselineResetsRemovedPrunesAndStaleTicksReject)
+{
+    LivePlaySession session;
+    session.world = 77;
+    session.resync_in_progress = true;
+    const ObjectHandle area = make_handle(2, ObjectType::area);
+    const ObjectHandle a = make_handle(101, ObjectType::creature);
+    const ObjectHandle b = make_handle(102, ObjectType::creature);
+    const ObjectHandle c = make_handle(103, ObjectType::creature);
+    const ObjectHandle d = make_handle(104, ObjectType::creature);
+
+    server::SimPoseFrame baseline{
+        .world = 77,
+        .tick = 10,
+        .area = area,
+        .flags = server::sim_pose_frame_flag_baseline,
+        .actors = {
+            server::SimPoseWireRow{.actor = a, .position = {1.0f, 0.0f, 0.0f}},
+            server::SimPoseWireRow{.actor = b, .position = {2.0f, 0.0f, 0.0f}},
+            server::SimPoseWireRow{.actor = c, .position = {3.0f, 0.0f, 0.0f}},
+        },
+    };
+    const auto st0 = apply_live_pose_frames(session, std::span{&baseline, 1}, 1.0);
+    EXPECT_EQ(st0.applied, 1u);
+    EXPECT_FALSE(session.resync_in_progress);
+    EXPECT_EQ(session.actors.size(), 3u);
+
+    // Stale tick (9) and duplicate non-baseline tick (10) are dropped.
+    server::SimPoseFrame stale{.world = 77, .tick = 9, .area = area, .actors = {server::SimPoseWireRow{.actor = a, .position = {99.0f, 0.0f, 0.0f}}}};
+    server::SimPoseFrame dup{.world = 77, .tick = 10, .area = area, .actors = {server::SimPoseWireRow{.actor = a, .position = {88.0f, 0.0f, 0.0f}}}};
+    server::SimPoseFrame wrong_world{.world = 999, .tick = 11, .area = area};
+    const std::array<server::SimPoseFrame, 3> bad_batch{stale, dup, wrong_world};
+    const auto st_bad = apply_live_pose_frames(session, bad_batch, 1.05);
+    EXPECT_EQ(st_bad.applied, 0u);
+    EXPECT_EQ(st_bad.dropped_stale, 2u);
+    EXPECT_EQ(st_bad.dropped_invalid, 1u);
+    ASSERT_NE(find_live_actor(session, a), nullptr);
+    EXPECT_FLOAT_EQ(find_live_actor(session, a)->current.position.x, 1.0f);
+
+    // Removed handle pruning preserves dense lookup map for remaining actors.
+    server::SimPoseFrame prune{
+        .world = 77,
+        .tick = 11,
+        .area = area,
+        .removed = {b},
+    };
+    const auto st_prune = apply_live_pose_frames(session, std::span{&prune, 1}, 1.1);
+    EXPECT_EQ(st_prune.applied, 1u);
+    EXPECT_EQ(session.actors.size(), 2u);
+    EXPECT_EQ(find_live_actor(session, b), nullptr);
+    ASSERT_NE(find_live_actor(session, a), nullptr);
+    ASSERT_NE(find_live_actor(session, c), nullptr);
+    EXPECT_FLOAT_EQ(find_live_actor(session, c)->current.position.x, 3.0f);
+
+    // New baseline clears previous actors and replaces with fresh set.
+    server::SimPoseFrame reset_baseline{
+        .world = 77,
+        .tick = 12,
+        .area = area,
+        .flags = server::sim_pose_frame_flag_baseline | server::sim_pose_frame_flag_paused,
+        .actors = {server::SimPoseWireRow{.actor = d, .position = {4.0f, 5.0f, 0.0f}}},
+    };
+    const auto st_reset = apply_live_pose_frames(session, std::span{&reset_baseline, 1}, 1.2);
+    EXPECT_EQ(st_reset.applied, 1u);
+    EXPECT_TRUE(session.paused);
+    EXPECT_EQ(session.actors.size(), 1u);
+    EXPECT_EQ(find_live_actor(session, a), nullptr);
+    EXPECT_EQ(find_live_actor(session, c), nullptr);
+    ASSERT_NE(find_live_actor(session, d), nullptr);
+}
+
+TEST(LivePlaySessionTest, EventBatchesUpdateDoorsActorsResyncAndBoundedHistory)
+{
+    LivePlaySession session;
+    session.world = 88;
+    const ObjectHandle area = make_handle(5, ObjectType::area);
+    const ObjectHandle door_h = make_handle(500, ObjectType::door);
+    const ObjectHandle actor_h = make_handle(600, ObjectType::creature);
+
+    server::SimEventBatch b0{
+        .world = 88,
+        .tick = 20,
+        .area = area,
+        .events = {
+            server::SimEventRow{
+                .source = area,
+                .target = door_h,
+                .point = {15.0f, 10.0f, 0.0f},
+                .value0 = 0,
+                .value1 = static_cast<int32_t>(nav::NavDoorState::open1),
+                .value2 = 1,
+                .kind = server::SimEventKind::door_state_changed,
+            },
+            server::SimEventRow{
+                .source = actor_h,
+                .target = area,
+                .point = {3.0f, 4.0f, 0.0f},
+                .value0 = 42,
+                .value1 = 60,
+                .value2 = static_cast<int32_t>(server::pose_flag_grounded),
+                .kind = server::SimEventKind::actor_entered,
+                .flags = server::locomotion_idle,
+            },
+        },
+    };
+    const auto st0 = apply_live_event_batches(session, std::span{&b0, 1});
+    EXPECT_EQ(st0.applied, 1u);
+
+    const auto* door = find_live_door(session, 0);
+    ASSERT_NE(door, nullptr);
+    EXPECT_EQ(door->door, door_h);
+    EXPECT_EQ(door->state, nav::NavDoorState::open1);
+    EXPECT_EQ(door->side, 1u);
+
+    const auto* entered = find_live_actor(session, actor_h);
+    ASSERT_NE(entered, nullptr);
+    EXPECT_EQ(entered->current.hp_current, 42);
+    EXPECT_EQ(entered->current.hp_max, 60);
+    EXPECT_FALSE(entered->has_pose_sample);
+
+    // First RNSP pose for an actor_entered actor must snap rather than interpolate from t=0.
+    server::SimPoseFrame first_pose{
+        .world = 88,
+        .tick = 21,
+        .area = area,
+        .actors = {server::SimPoseWireRow{.actor = actor_h, .position = {3.5f, 4.5f, 0.0f}, .hp_current = 42, .hp_max = 60}},
+    };
+    apply_live_pose_frames(session, std::span{&first_pose, 1}, 50.0);
+    ASSERT_NE(find_live_actor(session, actor_h), nullptr);
+    EXPECT_FALSE(find_live_actor(session, actor_h)->has_previous);
+    EXPECT_TRUE(find_live_actor(session, actor_h)->has_pose_sample);
+
+    // actor_left removes the actor; resync_required clears replicated state & flags resync_in_progress.
+    server::SimEventBatch b1{
+        .world = 88,
+        .tick = 22,
+        .area = area,
+        .events = {
+            server::SimEventRow{.source = actor_h, .target = area, .kind = server::SimEventKind::actor_left},
+        },
+    };
+    apply_live_event_batches(session, std::span{&b1, 1});
+    EXPECT_EQ(find_live_actor(session, actor_h), nullptr);
+
+    server::SimEventBatch b2{
+        .world = 88,
+        .tick = 23,
+        .area = area,
+        .events = {
+            server::SimEventRow{.source = actor_h, .target = area, .kind = server::SimEventKind::resync_required},
+            server::SimEventRow{
+                .source = area,
+                .target = door_h,
+                .point = {15.0f, 10.0f, 0.0f},
+                .value0 = 0,
+                .value1 = static_cast<int32_t>(nav::NavDoorState::closed),
+                .value2 = 0,
+                .kind = server::SimEventKind::door_state_changed,
+            },
+        },
+    };
+    apply_live_event_batches(session, std::span{&b2, 1});
+    EXPECT_TRUE(session.resync_in_progress);
+    ASSERT_NE(find_live_door(session, 0), nullptr);
+    EXPECT_EQ(find_live_door(session, 0)->state, nav::NavDoorState::closed);
+
+    // Bounded recent event history stays capped at live_recent_event_limit.
+    for (uint64_t t = 24; t < 24 + live_recent_event_limit + 50; ++t) {
+        server::SimEventBatch flood{
+            .world = 88,
+            .tick = t,
+            .area = area,
+            .events = {server::SimEventRow{.value0 = static_cast<int32_t>(t), .kind = server::SimEventKind::vitals_changed}},
+        };
+        apply_live_event_batches(session, std::span{&flood, 1});
+    }
+    EXPECT_EQ(session.recent_events.size(), live_recent_event_limit);
+    EXPECT_EQ(session.recent_events.back().tick, 24 + live_recent_event_limit + 49);
+}
+
+TEST(LivePlaySessionTest, ConversationAndJournalSnapshotsApplyAndRejectStale)
+{
+    LivePlaySession session;
+    session.world = 321;
+    const ObjectHandle listener = make_handle(10, ObjectType::creature);
+    const ObjectHandle speaker = make_handle(20, ObjectType::creature);
+
+    server::SimConversationSnapshot conv1{
+        .world = 321,
+        .tick = 50,
+        .conversation_id = 1,
+        .listener = listener,
+        .speaker = speaker,
+        .status = static_cast<uint8_t>(gameplay::ConversationStatus::active),
+        .entry_text = "Greetings traveler.",
+        .replies = {server::SimConversationReplyRow{.reply_index = 0, .text = "Tell me more."}},
+    };
+    const auto cs1 = apply_live_conversation_snapshots(session, std::span{&conv1, 1});
+    EXPECT_EQ(cs1.applied, 1u);
+    ASSERT_TRUE(session.active_conversation.has_value());
+    EXPECT_EQ(session.active_conversation->entry_text, "Greetings traveler.");
+    ASSERT_EQ(session.active_conversation->replies.size(), 1u);
+
+    server::SimConversationSnapshot conv_stale = conv1;
+    conv_stale.tick = 49;
+    conv_stale.entry_text = "Stale";
+    const auto cs_stale = apply_live_conversation_snapshots(session, std::span{&conv_stale, 1});
+    EXPECT_EQ(cs_stale.dropped_stale, 1u);
+    EXPECT_EQ(session.active_conversation->entry_text, "Greetings traveler.");
+
+    server::SimJournalSnapshot j1{
+        .world = 321,
+        .tick = 60,
+        .actor = listener,
+        .flags = server::sim_journal_flag_baseline,
+        .entries = {
+            server::SimJournalEntryRow{.quest_tag = "q_main", .entry_id = 10, .xp_awarded = 100, .completed = false},
+        },
+    };
+    const auto js1 = apply_live_journal_snapshots(session, std::span{&j1, 1});
+    EXPECT_EQ(js1.applied, 1u);
+    ASSERT_TRUE(session.active_journal.has_value());
+    ASSERT_EQ(session.active_journal->entries.size(), 1u);
+    EXPECT_EQ(session.active_journal->entries[0].quest_tag, "q_main");
+    EXPECT_EQ(session.active_journal->entries[0].entry_id, 10u);
+
+    server::SimJournalSnapshot j_stale = j1;
+    j_stale.tick = 59;
+    EXPECT_EQ(apply_live_journal_snapshots(session, std::span{&j_stale, 1}).dropped_stale, 1u);
+}
+
+TEST(LivePlaySessionTest, CommandBuilderTranslatesPreviewInputsActionsAndCoalescesMoveAxis)
+{
+    LivePlaySession session;
+    session.world = 4242;
+    session.controlled_actor = make_handle(77, ObjectType::creature);
+
+    // Idle zero sample produces zero commands.
+    PreviewInputSample idle{};
+    const auto idle_stats = enqueue_live_preview_inputs(session, std::span{&idle, 1});
+    EXPECT_EQ(idle_stats.enqueued, 0u);
+    std::array<server::SimCommandPacket, 4> packets{};
+    EXPECT_EQ(drain_live_command_packets(session, packets), 0u);
+
+    // Multiple move_axis samples coalesce latest-wins; non-finite is rejected.
+    PreviewInputSample move1{};
+    move1.move_axis = {0.0f, 1.0f};
+    move1.turn_axis = 0.25f;
+
+    PreviewInputSample bad{};
+    bad.move_axis = {std::numeric_limits<float>::quiet_NaN(), 0.0f};
+
+    PreviewInputSample move2{};
+    move2.move_axis = {2.0f, 0.0f}; // Clamped to unit circle -> {1.0, 0.0}
+    move2.turn_axis = -2.0f;        // Clamped to [-1, 1] -> -1.0
+    ASSERT_TRUE(set_preview_click_target(move2, {12.0f, 14.0f, 0.0f}));
+
+    PreviewInputSample door_click{};
+    door_click.move_axis = {0.0f, 0.5f};
+    ASSERT_TRUE(set_preview_click_door(door_click, 2, {1.0f, 1.0f, 0.0f}, {2.0f, 2.0f, 2.0f}));
+
+    const ObjectHandle item_h = make_handle(301, ObjectType::item);
+    PreviewInputSample item_sample{};
+    item_sample.move_axis = {0.0f, 0.5f};
+    ASSERT_TRUE(set_preview_item_action(item_sample, PreviewItemRequest{
+                                                         .item = item_h,
+                                                         .slot = 4,
+                                                         .action = gameplay::ActionKind::equip,
+                                                     }));
+
+    const std::array<PreviewInputSample, 5> batch{move1, bad, move2, door_click, item_sample};
+    const auto preview_stats = enqueue_live_preview_inputs(session, batch);
+    EXPECT_EQ(preview_stats.rejected_invalid, 1u);
+    EXPECT_EQ(preview_stats.coalesced_moves, 3u); // move2, door_click, item_sample coalesced onto move1
+
+    // Discrete gameplay actions cover the remaining live command kinds.
+    const ObjectHandle plc_h = make_handle(401, ObjectType::placeable);
+    const ObjectHandle npc_h = make_handle(402, ObjectType::creature);
+    const std::array<LiveActionRequest, 11> actions{
+        LiveActionRequest{.kind = server::SimCommandKind::interact_placeable, .target = plc_h},
+        LiveActionRequest{.kind = server::SimCommandKind::pickup_item, .target = item_h},
+        LiveActionRequest{.kind = server::SimCommandKind::drop_item, .target = item_h},
+        LiveActionRequest{.kind = server::SimCommandKind::unequip_item, .target = item_h, .param0 = 4, .param1 = -1},
+        LiveActionRequest{.kind = server::SimCommandKind::attack_target, .target = npc_h},
+        LiveActionRequest{.kind = server::SimCommandKind::stop_attack},
+        LiveActionRequest{.kind = server::SimCommandKind::use_ability, .target = npc_h, .point = {5.0f, 5.0f, 0.0f}, .param0 = 1, .param1 = 701, .param2 = 0, .flags = server::sim_command_flag_has_point | server::sim_command_flag_hostile},
+        LiveActionRequest{.kind = server::SimCommandKind::start_conversation, .target = npc_h},
+        LiveActionRequest{.kind = server::SimCommandKind::select_conversation_reply, .param0 = 0},
+        LiveActionRequest{.kind = server::SimCommandKind::abort_conversation},
+        LiveActionRequest{.kind = server::SimCommandKind::move_to, .point = {8.0f, 9.0f, 0.0f}},
+    };
+    const auto action_stats = enqueue_live_actions(session, actions);
+    EXPECT_EQ(action_stats.enqueued, actions.size());
+    EXPECT_EQ(action_stats.rejected_invalid, 0u);
+
+    // 1 coalesced move_axis + 3 preview discrete + 11 live actions = 15 commands -> 1 RNSC packet.
+    const size_t pkt_count = drain_live_command_packets(session, packets);
+    ASSERT_EQ(pkt_count, 1u);
+    EXPECT_EQ(packets[0].world, 4242u);
+    ASSERT_EQ(packets[0].commands.size(), 15u);
+    EXPECT_EQ(packets[0].commands[0].kind, server::SimCommandKind::move_axis);
+    EXPECT_NEAR(packets[0].commands[0].point.x, 0.0f, 1e-4f);
+    EXPECT_NEAR(packets[0].commands[0].point.y, 0.5f, 1e-4f);
+    EXPECT_EQ(packets[0].commands[1].kind, server::SimCommandKind::move_to);
+    EXPECT_EQ(packets[0].commands[2].kind, server::SimCommandKind::interact_door);
+    EXPECT_EQ(packets[0].commands[2].param0, 2);
+    EXPECT_EQ(packets[0].commands[3].kind, server::SimCommandKind::equip_item);
+    EXPECT_EQ(packets[0].commands[3].target, item_h);
+    EXPECT_EQ(packets[0].commands[3].param0, 4);
+
+    // Monotonic sequences starting at 1 and valid RNSC v1 wire round-trip.
+    for (size_t i = 0; i < packets[0].commands.size(); ++i) {
+        EXPECT_EQ(packets[0].commands[i].sequence, i + 1);
+        EXPECT_EQ(packets[0].commands[i].actor, session.controlled_actor);
+    }
+
+    std::string wire;
+    std::string error;
+    ASSERT_TRUE(server::encode_sim_commands(std::span{packets.data(), 1}, std::span{&wire, 1}, error)) << error;
+    server::SimCommandPacket decoded;
+    const std::string_view sv = wire;
+    ASSERT_TRUE(server::decode_sim_commands(std::span{&sv, 1}, std::span{&decoded, 1}, error)) << error;
+    EXPECT_EQ(decoded, packets[0]);
+}
+
+#if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)
+
+class LiveClientIntegrationTest : public ::testing::Test {
+protected:
+    std::filesystem::path root;
+    std::filesystem::path project_dir;
+    const std::filesystem::path server_exe{ROLLNW_TEST_SERVER_EXECUTABLE};
+
+    void SetUp() override
+    {
+        kernel::services().shutdown();
+        kernel::services().start();
+        root = std::filesystem::canonical(nw::create_unique_tmp_path());
+        project_dir = root / "demo_project";
+        const auto imported = import_module_project("test_data/user/modules/DockerDemo.mod", project_dir);
+        ASSERT_TRUE(imported.ok) << imported.message;
+    }
+
+    void TearDown() override
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+
+    static double steady_seconds() noexcept
+    {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        return std::chrono::duration<double>(now).count();
+    }
+
+    static std::optional<LocalServerEvent> wait_server_ready(LocalServer& server)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (auto ev = server.poll()) {
+                return ev;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return std::nullopt;
+    }
+};
+
+TEST_F(LiveClientIntegrationTest, LocalServerRejectsInvalidModeOptions)
+{
+    LocalServer server;
+    std::string error;
+
+    // Seed is invalid in edit_workspace mode.
+    EXPECT_FALSE(server.start(server_exe, project_dir, root / "sessions_bad1", error,
+        LocalServerOptions{.mode = server::RunMode::edit_workspace, .seed = 7ULL}));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(server.active());
+
+    // max_players above edit/preview session limit (8) is rejected.
+    EXPECT_FALSE(server.start(server_exe, project_dir, root / "sessions_bad2", error,
+        LocalServerOptions{.mode = server::RunMode::preview_game, .max_players = 64}));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(server.active());
+
+    // Malformed endpoints are rejected without opening a GNS connection.
+    LivePlaySession session;
+    LiveConnection conn;
+    EXPECT_FALSE(connect_live_endpoint(conn, session, "", server::AccessToken{}, error));
+    EXPECT_FALSE(connect_live_endpoint(conn, session, "127.0.0.1", server::AccessToken{}, error));
+    EXPECT_FALSE(connect_live_endpoint(conn, session, "127.0.0.1:0", server::AccessToken{}, error));
+    EXPECT_FALSE(connect_live_endpoint(conn, session, "999.0.0.1:5121", server::AccessToken{}, error));
+    EXPECT_EQ(conn.sockets, nullptr);
+}
+
+TEST_F(LiveClientIntegrationTest, PreviewModeLocalServerConnectsOverLocalhostEndpoint)
+{
+    LocalServer server;
+    std::string error;
+    ASSERT_TRUE(server.start(server_exe, project_dir, root / "sessions_preview", error,
+        LocalServerOptions{
+            .mode = server::RunMode::preview_game,
+            .seed = 99ULL,
+            .max_players = 2,
+        }))
+        << error;
+
+    const auto ready = wait_server_ready(server);
+    ASSERT_TRUE(ready.has_value());
+    ASSERT_NE(ready->port, 0u) << ready->message;
+
+    LivePlaySession session;
+    LiveConnection conn;
+    const std::string endpoint = "localhost:" + std::to_string(ready->port);
+    ASSERT_TRUE(connect_live_endpoint(conn, session, endpoint, server::AccessToken{}, error)) << error;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+    while (std::chrono::steady_clock::now() < deadline) {
+        ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+        if (conn.phase == LiveConnectionPhase::ready
+            && conn.area_view_phase == LiveAreaViewPhase::ready) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+
+    ASSERT_EQ(conn.phase, LiveConnectionPhase::ready) << conn.diagnostic;
+    ASSERT_EQ(conn.area_view_phase, LiveAreaViewPhase::ready) << conn.diagnostic;
+    EXPECT_EQ(session.run_mode, server::RunMode::preview_game);
+    ASSERT_TRUE(session.area_view.has_value());
+    EXPECT_EQ(session.area_view->view.area, session.area_handle);
+
+    disconnect_live(conn, &session);
+    server.stop();
+    EXPECT_FALSE(server.active());
+
+    std::ifstream log_in{server.log_path()};
+    const std::string log_text((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
+    EXPECT_NE(log_text.find("Simulation host (preview)"), std::string::npos) << log_text;
+    EXPECT_NE(log_text.find("seed 99"), std::string::npos) << log_text;
+}
+
+TEST_F(LiveClientIntegrationTest, SingleAndTwoClientCoopOverLiveLocalServer)
+{
+    LocalServer server;
+    std::string error;
+    ASSERT_TRUE(server.start(server_exe, project_dir, root / "sessions", error,
+        LocalServerOptions{
+            .mode = server::RunMode::live_game,
+            .seed = 42ULL,
+            .max_players = 4,
+        }))
+        << error;
+
+    const auto ready = wait_server_ready(server);
+    ASSERT_TRUE(ready.has_value());
+    ASSERT_NE(ready->port, 0u) << ready->message;
+
+    // Client 1 connects via host:port endpoint string.
+    LivePlaySession session1;
+    LiveConnection conn1;
+    const std::string endpoint = "127.0.0.1:" + std::to_string(ready->port);
+    ASSERT_TRUE(connect_live_endpoint(conn1, session1, endpoint, server::AccessToken{}, error)) << error;
+
+    const auto c1_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+    while (std::chrono::steady_clock::now() < c1_deadline) {
+        ASSERT_TRUE(pump_live_connection(conn1, session1, steady_seconds())) << conn1.diagnostic;
+        if (conn1.phase == LiveConnectionPhase::ready
+            && conn1.area_view_phase == LiveAreaViewPhase::ready
+            && session1.active_journal.has_value()
+            && find_live_actor(session1, session1.controlled_actor) != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+
+    ASSERT_EQ(conn1.phase, LiveConnectionPhase::ready) << conn1.diagnostic;
+    ASSERT_EQ(conn1.area_view_phase, LiveAreaViewPhase::ready) << conn1.diagnostic;
+    ASSERT_TRUE(session1.area_view.has_value());
+    ASSERT_TRUE(session1.active_journal.has_value());
+    EXPECT_EQ(session1.run_mode, server::RunMode::live_game);
+    EXPECT_NE(session1.controlled_actor, ObjectHandle{});
+    EXPECT_EQ(session1.area_view->view.area, session1.area_handle);
+    EXPECT_EQ(session1.active_journal->actor, session1.controlled_actor);
+
+    // Verify exact ObjectHandle parity between AreaViewSnapshot and RNSP actors.
+    std::unordered_set<uint64_t> area_view_handles;
+    area_view_handles.reserve(session1.area_view->view.objects.size());
+    for (const auto& obj : session1.area_view->view.objects) {
+        area_view_handles.insert(obj.object.to_ull());
+    }
+    EXPECT_TRUE(area_view_handles.contains(session1.controlled_actor.to_ull()));
+    for (const auto& actor : session1.actors) {
+        EXPECT_TRUE(area_view_handles.contains(actor.actor.to_ull()));
+    }
+
+    // Client 2 joins the same live server for 2-client co-op!
+    LivePlaySession session2;
+    LiveConnection conn2;
+    ASSERT_TRUE(connect_live(conn2, session2, ready->port, server::AccessToken{}, error)) << error;
+
+    const auto c2_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+    while (std::chrono::steady_clock::now() < c2_deadline) {
+        ASSERT_TRUE(pump_live_connection(conn1, session1, steady_seconds())) << conn1.diagnostic;
+        ASSERT_TRUE(pump_live_connection(conn2, session2, steady_seconds())) << conn2.diagnostic;
+        if (conn2.phase == LiveConnectionPhase::ready
+            && conn2.area_view_phase == LiveAreaViewPhase::ready
+            && session2.active_journal.has_value()
+            && find_live_actor(session2, session1.controlled_actor) != nullptr
+            && find_live_actor(session2, session2.controlled_actor) != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+
+    ASSERT_EQ(conn2.phase, LiveConnectionPhase::ready) << conn2.diagnostic;
+    ASSERT_EQ(conn2.area_view_phase, LiveAreaViewPhase::ready) << conn2.diagnostic;
+    ASSERT_TRUE(session2.area_view.has_value());
+    ASSERT_TRUE(session2.active_journal.has_value());
+    EXPECT_NE(session2.controlled_actor, ObjectHandle{});
+    EXPECT_NE(session2.controlled_actor, session1.controlled_actor);
+    EXPECT_EQ(session2.area_view->view.area, session1.area_handle);
+
+    const auto* c1_initial_on_c2 = find_live_actor(session2, session1.controlled_actor);
+    ASSERT_NE(c1_initial_on_c2, nullptr);
+    const glm::vec3 c1_start_pos = c1_initial_on_c2->current.position;
+
+    // Client 1 drives movement via PreviewInputSample; Client 2 observes interpolated motion via RNSP.
+    bool observed_motion = false;
+    glm::vec3 c1_observed_pos = c1_start_pos;
+    const auto move_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (std::chrono::steady_clock::now() < move_deadline) {
+        PreviewInputSample input{};
+        input.move_axis = {0.0f, 1.0f};
+        enqueue_live_preview_inputs(session1, std::span{&input, 1});
+
+        const double now_s = steady_seconds();
+        ASSERT_TRUE(pump_live_connection(conn1, session1, now_s)) << conn1.diagnostic;
+        ASSERT_TRUE(pump_live_connection(conn2, session2, now_s)) << conn2.diagnostic;
+
+        const auto* c1_on_c2 = find_live_actor(session2, session1.controlled_actor);
+        if (c1_on_c2 && c1_on_c2->has_previous) {
+            std::vector<LiveActorRenderPose> poses(session2.actors.size());
+            const double sample_time = 0.5 * (c1_on_c2->previous_time_s + c1_on_c2->current_time_s);
+            const size_t count = sample_interpolated_live_poses(session2, sample_time, poses);
+            for (size_t i = 0; i < count; ++i) {
+                if (poses[i].actor == session1.controlled_actor) {
+                    const glm::vec3 delta = poses[i].position - c1_start_pos;
+                    const float dist_sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+                    if (dist_sq > 0.05f * 0.05f) {
+                        c1_observed_pos = poses[i].position;
+                        observed_motion = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (observed_motion) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{15});
+    }
+
+    EXPECT_TRUE(observed_motion)
+        << "Client 2 did not observe Client 1 interpolated movement (start="
+        << c1_start_pos.x << "," << c1_start_pos.y << " last="
+        << c1_observed_pos.x << "," << c1_observed_pos.y << ")";
+
+    // Clean disconnect with zero hangs.
+    disconnect_live(conn1, &session1);
+    disconnect_live(conn2, &session2);
+    EXPECT_EQ(conn1.phase, LiveConnectionPhase::disconnected);
+    EXPECT_EQ(conn2.phase, LiveConnectionPhase::disconnected);
+    EXPECT_EQ(session1.phase, LiveSessionPhase::disconnected);
+    EXPECT_EQ(session2.phase, LiveSessionPhase::disconnected);
+
+    server.stop();
+    EXPECT_FALSE(server.active());
+
+    std::ifstream log_in{server.log_path()};
+    const std::string log_text((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
+    EXPECT_NE(log_text.find("Simulation host (live)"), std::string::npos) << log_text;
+    EXPECT_NE(log_text.find("seed 42"), std::string::npos) << log_text;
+}
+
+#endif
+
+} // namespace
+} // namespace nw::toolset

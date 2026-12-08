@@ -1,0 +1,134 @@
+<rml>
+<head>
+  <link type="text/rcss" href="panel.rcss" />
+  <style>
+    body { background: transparent; pointer-events: none; margin: 0dp; padding: 0dp; width: 100%; height: 100%; }
+    #live_play_hud_root { position: relative; width: 100%; height: 100%; pointer-events: none; color: #eee5d2; font-size: 13dp; }
+    #live_play_hud_root * { box-sizing: border-box; }
+
+    #live_hud_status_bar {
+      position: absolute; left: 12dp; top: 10dp; right: 12dp; height: 34dp;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0dp 12dp; background: #10100ec8; border: 1dp #a38c5e;
+      pointer-events: auto;
+    }
+    .live_hud_group { display: flex; align-items: center; gap: 14dp; }
+    .live_hud_field { display: flex; align-items: center; gap: 5dp; }
+    .live_hud_label { color: #b8a47b; font-size: 11dp; }
+    .live_hud_value { color: #eee5d2; font-weight: bold; }
+    #live_hud_vitals.low_hp { color: #e26d6d; }
+    #live_hud_status_badge {
+      padding: 2dp 8dp; border: 1dp #a38c5e80; background: #1f2b1e; color: #b9e4b2; font-size: 11dp;
+    }
+    #live_hud_status_badge.warning { background: #362c14; border-color: #d5b980; color: #f2d590; }
+    #live_hud_status_badge.error { background: #3a181a; border-color: #dc5c64; color: #f4a4a8; }
+
+    .live_hud_button {
+      padding: 3dp 10dp; background: #1c1a15; border: 1dp #a38c5e; color: #eee5d2;
+      font-size: 12dp; cursor: pointer;
+    }
+    .live_hud_button:hover, .live_hud_button:focus { background: #b89b5830; border-color: #d5b980; }
+    .live_hud_button.active { background: #b89b5840; border-color: #d5b980; }
+
+    #live_hud_diagnostic {
+      display: none; position: absolute; left: 12dp; top: 50dp; max-width: 520dp;
+      padding: 6dp 10dp; background: #3a181ae0; border: 1dp #dc5c64; color: #f8c8cb;
+      font-size: 12dp; pointer-events: auto;
+    }
+    #live_hud_diagnostic.visible { display: block; }
+
+    #live_hud_conversation {
+      display: none; position: absolute; left: 50%; bottom: 20dp; width: 620dp; max-width: 92%;
+      margin-left: -310dp; max-height: 46%; flex-direction: column;
+      background: #10100ee0; border: 1dp #a38c5e; pointer-events: auto;
+    }
+    #live_hud_conversation.visible { display: flex; }
+    .live_hud_panel_header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6dp 10dp; border-bottom: 1dp #a38c5e60; background: #191712; flex-shrink: 0;
+    }
+    #live_hud_speaker { font-weight: bold; color: #e8cfa0; }
+    #live_hud_role_badge {
+      padding: 1dp 7dp; font-size: 11dp; border: 1dp #a38c5e80; background: #222019; color: #d5b980;
+    }
+    #live_hud_role_badge.observer { background: #1d2633; border-color: #6f94be; color: #b7d2f0; }
+    #live_hud_entry_text {
+      padding: 10dp 12dp; color: #f3ecdc; line-height: 1.4; flex-shrink: 0;
+    }
+    #live_hud_replies {
+      display: flex; flex-direction: column; gap: 4dp; padding: 0dp 10dp 10dp;
+      overflow-y: auto; min-height: 0dp;
+    }
+    .live_hud_reply {
+      display: block; width: 100%; text-align: left; padding: 6dp 9dp;
+      background: #1a1813; border: 1dp #8d795370; color: #e6dac1; cursor: pointer;
+    }
+    .live_hud_reply:hover, .live_hud_reply:focus { background: #b89b5828; border-color: #d5b980; }
+    .live_hud_reply.disabled {
+      opacity: 0.6; cursor: default; background: #151411; border-color: #6a5f4950;
+    }
+    .live_hud_reply.disabled:hover, .live_hud_reply.disabled:focus {
+      background: #151411; border-color: #6a5f4950;
+    }
+    .live_hud_panel_footer {
+      display: flex; justify-content: flex-end; padding: 6dp 10dp;
+      border-top: 1dp #a38c5e40; flex-shrink: 0;
+    }
+
+    #live_hud_journal {
+      display: none; position: absolute; right: 12dp; top: 52dp; bottom: 20dp; width: 320dp;
+      flex-direction: column; background: #10100ed8; border: 1dp #a38c5e; pointer-events: auto;
+    }
+    #live_hud_journal.visible { display: flex; }
+    #live_hud_journal_entries {
+      display: flex; flex-direction: column; gap: 6dp; padding: 8dp 10dp;
+      overflow-y: auto; min-height: 0dp; flex: 1;
+    }
+    .live_hud_journal_row {
+      padding: 6dp 8dp; background: #181611; border: 1dp #8d795350;
+    }
+    .live_hud_journal_row.completed { border-color: #6b9e63; }
+    .live_hud_journal_title { display: flex; justify-content: space-between; font-weight: bold; color: #e8cfa0; }
+    .live_hud_journal_meta { display: flex; justify-content: space-between; margin-top: 3dp; font-size: 11dp; color: #b8a47b; }
+    .live_hud_journal_completed { color: #9dd494; font-weight: bold; }
+    .live_hud_empty { color: #9a8d73; font-style: italic; padding: 6dp 2dp; }
+  </style>
+</head>
+<body>
+  <div id="live_play_hud_root">
+    <div id="live_hud_status_bar">
+      <div class="live_hud_group">
+        <div class="live_hud_field"><span class="live_hud_label">Area</span><span id="live_hud_area" class="live_hud_value">-</span></div>
+        <div class="live_hud_field"><span class="live_hud_label">HP</span><span id="live_hud_vitals" class="live_hud_value">-- / --</span></div>
+        <div class="live_hud_field"><span class="live_hud_label">Actors</span><span id="live_hud_actors" class="live_hud_value">0</span></div>
+      </div>
+      <div class="live_hud_group">
+        <span id="live_hud_status_badge">Disconnected</span>
+        <button id="live_hud_journal_toggle" class="live_hud_button" type="button">Journal [J]</button>
+      </div>
+    </div>
+
+    <div id="live_hud_diagnostic"></div>
+
+    <div id="live_hud_conversation">
+      <div class="live_hud_panel_header">
+        <span id="live_hud_speaker"></span>
+        <span id="live_hud_role_badge"></span>
+      </div>
+      <div id="live_hud_entry_text"></div>
+      <div id="live_hud_replies"></div>
+      <div class="live_hud_panel_footer">
+        <button id="live_hud_conv_abort" class="live_hud_button" type="button">Close / Abort [Esc]</button>
+      </div>
+    </div>
+
+    <div id="live_hud_journal">
+      <div class="live_hud_panel_header">
+        <span>Journal</span>
+        <button id="live_hud_journal_close" class="live_hud_button" type="button">Close</button>
+      </div>
+      <div id="live_hud_journal_entries"></div>
+    </div>
+  </div>
+</body>
+</rml>

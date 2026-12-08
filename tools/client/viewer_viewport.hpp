@@ -80,6 +80,15 @@ public:
     [[nodiscard]] bool draw_browser_area(nw::gfx::CommandList* command_list,
         const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
         nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms);
+    // Live-play external area entry points. Ensure ViewerDevice/ViewerSession exist
+    // without requiring a local project mount; apply gameplay render policy (no editor
+    // helpers/gizmos/tile grid). Borrow is frame-scoped and invalidated by clear/shutdown.
+    [[nodiscard]] nw::render::viewer::ViewerSession* prepare_live_area(ClientViewportRect viewport);
+    [[nodiscard]] bool draw_live_area(nw::gfx::CommandList* command_list,
+        uint64_t expected_scene_generation, ClientViewportRect viewport, int32_t dt_ms);
+    // Picks a visible area object at pixel coordinates without mutating editor selection.
+    [[nodiscard]] nw::ObjectHandle pick_live_area_object(
+        float pixel_x, float pixel_y, ClientViewportRect viewport);
     [[nodiscard]] bool render_preview(nw::gfx::CommandList* command_list,
         const std::filesystem::path& project_dir,
         uint64_t module_generation,

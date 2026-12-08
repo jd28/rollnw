@@ -168,6 +168,151 @@ void check_display_extents(const Json& value)
 }
 } // namespace
 
+bool match_catalog_area_documents(const BrowserCatalog& catalog,
+    std::span<const Resref> resrefs, std::span<uint32_t> out_documents, std::string& error)
+{
+    error.clear();
+    if (resrefs.size() != out_documents.size()) {
+        error = error_with_context("Catalog area document match batch size mismatch");
+        return false;
+    }
+    if (resrefs.empty()) {
+        return true;
+    }
+    std::vector<uint32_t> staged(resrefs.size(), 0u);
+    std::vector<uint8_t> matched_caf(resrefs.size(), 0u);
+    for (const auto& row : catalog.resources) {
+        const bool is_caf = row.type == ResourceType::caf && row.format == "json"
+            && valid_catalog_path(row.path) && row.path.ends_with(".json");
+        const bool is_are = row.type == ResourceType::are && row.format == "gff"
+            && valid_catalog_path(row.path);
+        if (!is_caf && !is_are) {
+            continue;
+        }
+        const Resource parsed = Resource::from_path(path_from_string(row.path));
+        if (is_caf && parsed.type != ResourceType::caf) {
+            continue;
+        }
+        if (is_are && parsed.type != ResourceType::are) {
+            continue;
+        }
+        for (size_t i = 0; i < resrefs.size(); ++i) {
+            if (resrefs[i].empty() || parsed.resref != resrefs[i]) {
+                continue;
+            }
+            if (is_caf) {
+                staged[i] = row.id;
+                matched_caf[i] = 1u;
+            } else if (!matched_caf[i] && staged[i] == 0u) {
+                staged[i] = row.id;
+            }
+        }
+    }
+    std::copy(staged.begin(), staged.end(), out_documents.begin());
+    return true;
+}
+
+bool register_live_catalog_areas(CatalogViews& owner, const BrowserCatalog& catalog,
+    std::span<const LiveCatalogAreaBinding> bindings, std::string& error)
+{
+    ERRARE("[server/catalog-views] register live areas world={} generation={} count={}",
+        catalog.world, catalog.generation, bindings.size());
+    error.clear();
+    std::array<ObjectHandle, view_root_limit> registered_handles{};
+    std::array<uint32_t, view_root_limit> registered_slots{};
+    size_t registered_count = 0;
+    try {
+        require_with_context(bindings.size() <= view_root_limit, "Live catalog area batch exceeds root limit");
+        require_with_context(owner.authority.world && owner.authority.world == catalog.world
+                && catalog.generation && owner.generation == catalog.generation
+                && owner.authority.sequence <= INT64_MAX
+                && owner.authority.service_generation == kernel::services().generation(),
+            "Stale catalog area owner");
+        if (bindings.empty()) {
+            return true;
+        }
+        auto usage = catalog_usage(owner);
+        std::array<ViewRootSource, view_root_limit> sources{};
+        std::array<CatalogViewAllocation, view_root_limit> staged_allocs{};
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            const auto& binding = bindings[i];
+            ERRARE("[server/catalog-views] live batch={} area={} document={}", i, binding.area.to_ull(), binding.document);
+            require_with_context(binding.area.type == ObjectType::area && kernel::objects().valid(binding.area),
+                "Invalid live catalog area handle");
+            require_with_context(binding.document && binding.document <= catalog.resources.size(),
+                "Unknown live catalog area document");
+            require_with_context(std::ranges::none_of(bindings.first(i), [&](const auto& prior) {
+                return prior.area == binding.area || prior.document == binding.document;
+            }),
+                "Repeated live catalog area or document");
+            require_with_context(find(owner, binding.document) == UINT32_MAX
+                    && find_catalog_area_document(owner, binding.area) == 0u,
+                "Live catalog area or document is already registered");
+            const auto& row = catalog.resources[binding.document - 1];
+            const bool valid_caf = row.id == binding.document && row.type == ResourceType::caf && row.format == "json"
+                && valid_catalog_path(row.path) && row.path.ends_with(".json")
+                && Resource::from_path(path_from_string(row.path)).type == ResourceType::caf;
+            const bool valid_are = row.id == binding.document && row.type == ResourceType::are && row.format == "gff"
+                && valid_catalog_path(row.path);
+            require_with_context(valid_caf || valid_are, "Unsupported live catalog area format");
+            const auto* area = kernel::objects().get<Area>(binding.area);
+            require_with_context(area != nullptr, "Missing live catalog area");
+            const size_t placed = area->creatures.size() + area->doors.size() + area->encounters.size()
+                + area->items.size() + area->placeables.size() + area->sounds.size()
+                + area->stores.size() + area->triggers.size() + area->waypoints.size();
+            require_with_context(placed <= view_objects_limit, "Live catalog area placed-object limit exceeded");
+            const uint32_t obj_count = static_cast<uint32_t>(1 + placed);
+            usage.bytes += row.size;
+            usage.objects += obj_count;
+            ++usage.roots;
+            check_usage(usage);
+            sources[i] = ViewRootSource{binding.area, binding.document, 1, false};
+            staged_allocs[i] = CatalogViewAllocation{row.size, obj_count, false, false};
+        }
+        for (size_t offset = 0; offset < bindings.size(); offset += view_batch_limit) {
+            const size_t chunk = std::min<size_t>(view_batch_limit, bindings.size() - offset);
+            if (!register_view_roots(owner.authority, std::span{sources}.subspan(offset, chunk), error)) {
+                throw std::runtime_error(error_with_context(error));
+            }
+            for (size_t k = 0; k < chunk; ++k) {
+                const size_t idx = offset + k;
+                const uint32_t slot = find(owner, bindings[idx].document);
+                require_with_context(slot != UINT32_MAX, "Registered live catalog area slot missing");
+                owner.allocations[slot] = staged_allocs[idx];
+                owner.area_source_digests[slot].clear();
+                registered_handles[registered_count] = bindings[idx].area;
+                registered_slots[registered_count++] = slot;
+            }
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        error = error_with_context(ex.what());
+        for (size_t i = 0; i < registered_count; ++i) {
+            owner.allocations[registered_slots[i]] = {};
+            owner.area_source_digests[registered_slots[i]].clear();
+        }
+        for (size_t offset = 0; offset < registered_count; offset += view_batch_limit) {
+            const size_t chunk = std::min<size_t>(view_batch_limit, registered_count - offset);
+            std::string cleanup_error;
+            unregister_view_roots(owner.authority, std::span{registered_handles}.subspan(offset, chunk), cleanup_error);
+        }
+        return false;
+    }
+}
+
+uint32_t find_catalog_area_document(const CatalogViews& owner, ObjectHandle area) noexcept
+{
+    if (area == ObjectHandle{}) {
+        return 0u;
+    }
+    for (const auto& root : owner.authority.roots) {
+        if (root.source.document != 0u && root.source.object == area) {
+            return root.source.document;
+        }
+    }
+    return 0u;
+}
+
 bool register_catalog_module(CatalogViews& owner, const BrowserCatalog& catalog, uint32_t id, std::string& error)
 {
     ERRARE("[server/catalog-views] register Module document={} world={}", id, catalog.world);
@@ -350,11 +495,18 @@ bool load_catalog_areas(CatalogViews& owner, const BrowserCatalog& catalog,
             const auto& row = catalog.resources[id - 1];
             ERRARE("[server/areas] path='{}' type={} format='{}' bytes={}",
                 std::string_view{row.path}, row.type, std::string_view{row.format}, row.size);
-            require_with_context(row.id == id && row.type == ResourceType::caf && row.format == "json"
-                    && valid_catalog_path(row.path) && row.path.ends_with(".json")
-                    && Resource::from_path(path_from_string(row.path)).type == ResourceType::caf,
-                "Unsupported catalog area format");
             const auto index = find(owner, id);
+            const bool borrowed_live_area = index != UINT32_MAX
+                && !owner.allocations[index].owns_root
+                && owner.allocations[index].objects
+                && owner.authority.roots[index].source.object.type == ObjectType::area;
+            const bool valid_caf = row.id == id && row.type == ResourceType::caf && row.format == "json"
+                && valid_catalog_path(row.path) && row.path.ends_with(".json")
+                && Resource::from_path(path_from_string(row.path)).type == ResourceType::caf;
+            const bool valid_borrowed_are = borrowed_live_area && row.id == id
+                && row.type == ResourceType::are && row.format == "gff" && valid_catalog_path(row.path);
+            require_with_context(valid_caf || valid_borrowed_are,
+                "Unsupported catalog area format");
             if (index != UINT32_MAX) {
                 require_with_context(source_output.empty(), "Exact catalog area source output requires a newly loaded root");
                 const auto& root = owner.authority.roots[index];

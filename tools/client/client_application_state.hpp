@@ -15,7 +15,10 @@
 #include "client_metrics.hpp"
 #include "command_view.hpp"
 #include "dialog_view.hpp"
+#include "live_play_hud_view.hpp"
+#include "live_play_runtime.hpp"
 #include "loading_view.hpp"
+#include "local_server.hpp"
 #include "object_workbench_view.hpp"
 #include "play_preview_view.hpp"
 #include "project_resource_drag.hpp"
@@ -38,7 +41,16 @@
 // one process coordinator, not a protocol passed into feature implementations.
 namespace nw::toolset::client_application_detail {
 
+enum class ClientMode : uint8_t {
+    editor_workspace = 0,
+    live_play = 1,
+};
+
 struct ClientApplicationState {
+    ClientMode mode = ClientMode::editor_workspace;
+    nw::toolset::LivePlayRuntime live_play;
+    nw::toolset::LivePlayHudView live_play_hud;
+    nw::toolset::LocalServer live_local_server;
     nw::toolset::RmlSmallsBridge smalls;
     nw::toolset::ToolsetBackend backend;
     nw::toolset::ShellController shell;

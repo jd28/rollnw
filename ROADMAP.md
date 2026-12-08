@@ -5,9 +5,12 @@ server-first, multi-genre RPG engine. This is a dependency order, not a
 schedule. Detailed designs, contracts, and test evidence stay in
 [issues/](issues/README.md).
 
-**Current focus:** **Phase 2 complete** (`nw-core` vs `nw-compat-nwn1`, legacy
-shims deleted, `lib/nw/profiles/` removed); next choice is **Phase 3** (event
-loop & conversation engine) or **Phase 4** client live-play integration.
+**Current focus:** **Phase 4 complete (Slices 4A–4D done)** (server live-view
+handle binding, `RNCV`/`RNJV` snapshots, headless client `LivePlaySession`,
+`LiveConnection`, `LocalServer` live/preview launch, client `--play` /
+`ClientControlRole::player` viewport multi-actor live driver, minimal RmlUi
+play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
+`--resume-checkpoint`); next is **Phase 5** (multi-genre combat & rule policies).
 
 ```text
 [DONE]    0. Variable Authoring
@@ -16,9 +19,9 @@ loop & conversation engine) or **Phase 4** client live-play integration.
    ↓
 [DONE]    2. Isolate Core from NWN Profile
    ↓
-[PARTIAL] 3. Event Loop & Conversation Engine
+[DONE*]   3. Event Loop & Conversation Engine  (*modern plot/check/DSL authoring deferred)
    ↓
-[PARTIAL] 4. Shared Live Replication (Server + Client)
+[DONE]    4. Shared Live Replication (Server + Client)
    ↓
 [PARTIAL] 5. Multi-Genre Combat & Rule Policies
    ↓
@@ -63,28 +66,53 @@ loop & conversation engine) or **Phase 4** client live-play integration.
   blueprint forms.
 - *Ref:* [nwn-profile-core-isolation.md](issues/nwn-profile-core-isolation.md)
 
-### Phase 3 — Event Loop & Conversation Engine · `Partial`
-- **Done:** 60 Hz `SimClock`, gas-bounded Smalls script execution, creature
-  heartbeats, trigger enter/exit/heartbeat, and repeating tick effects.
-- **Remaining:**
-  - Full lifecycle event dispatch across module, area, creature, door, and
-    placeable hooks (`on_load`, `on_client_enter`/`leave`, `on_spawn`,
-    `on_death`, `on_used`, etc.).
-  - Runtime conversation/dialogue and journal engine (`Dialog` and `Journal`
-    currently parse/serialize only).
+### Phase 3 — Event Loop & Conversation Engine · `Done (Baseline)`
+- **Done:**
+  - 60 Hz `SimClock`, gas-bounded Smalls script execution, startup-cached
+    profile script-slot resolution (`Runtime::profile_object_scripts`), and
+    scoped script parameters (`core.object.get_script_param`).
+  - Profile-isolated lifecycle event dispatcher (`nw::gameplay::events` +
+    `SimRuntime` wiring) covering module (`on_load`, `on_heartbeat`,
+    `on_client_enter`/`leave`, `on_player_death`, `on_player_equip`/`unequip`,
+    `on_item_acquire`/`unacquire`, `on_user_defined`), area (`on_enter`/`exit`,
+    `on_heartbeat`), creature (`on_spawn`, `on_attacked`, `on_damaged`,
+    `on_death`, `on_conversation`, `on_heartbeat`), door (`on_open`/`closed`,
+    `on_damaged`), placeable (`on_used`, `on_damaged`), and triggers.
+  - Fixed `nw::Journal` GFF multi-entry parsing + added JSON round-trip; built
+    `nw::gameplay::JournalState` + `core.journal` Smalls bindings and
+    `nw::gameplay::ConversationSystem` (branching conditions, params, actions,
+    automatic quest updates, end/abort, death/disconnect pruning) wired into
+    `sim_protocol` (`RNSC`/`RNSE`) and `SimRuntime`.
+- **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
+  check-annotated reply metadata, multi-objective journals, co-op observers,
+  and split toolset dialogue editor.
+- *Refs:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md),
+  [narrative-plot-and-dialogue-architecture.md](issues/narrative-plot-and-dialogue-architecture.md)
 
-### Phase 4 — Shared Live Replication · `Partial`
-- **Done (server):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
-  `rollnw-server` module bootstrap, `RNSC`/`RNSP`/`RNSE` codecs, GNS loopback
-  with loss/resync recovery, crowded AOI, and 60 Hz capacity baselines (`10/10`
-  scenarios `<= 12 ms` p99).
-- **Remaining:**
-  - Client live-play integration in `tools/client/` (`RNSC`/`RNSP`/`RNSE`
-    consumer, actor interpolation, input-to-command wiring, play HUD).
-  - Live-world periodic checkpoints / savegames (autosave, area transition,
-    manual save, vault flush).
+### Phase 4 — Shared Live Replication · `Done`
+- **Done (server + Slices 4A–4D):** `SimRuntime`, `SimWorld`, Detour nav, `AreaSpatialIndex`,
+  `rollnw-server` module bootstrap, `RNSC`/`RNSP`/`RNSE`/`RNCV`/`RNJV` codecs,
+  live `SimArea` registration in `ViewAuthority` (exact `ObjectHandle` parity
+  between `AreaViewSnapshot` and `RNSP`/`RNSE`), enriched `session_ready`,
+  configurable join player template, GNS loopback with loss/resync recovery,
+  crowded AOI, 60 Hz capacity baselines (`10/10` scenarios `<= 12 ms` p99),
+  headless client `LivePlaySession` (2-snapshot shortest-arc interpolation,
+  `PreviewInputSample` / discrete actions → sequenced `RNSC` with `move_axis`
+  coalescing, `RNSP`/`RNSE`/`RNCV`/`RNJV` batch ingestion), headless GNS
+  `LiveConnection` (handshake + `AreaViewSnapshot` over `RNVI`/`RNWT`),
+  `LocalServer` `--mode edit|preview|live` launch with 2-client co-op tests,
+  client `--play` / `--play-mode` mode (`ClientMode::live_play` +
+  `ClientControlRole::player`), external gameplay-mode `PreviewScene` multi-actor
+  live driver (`LivePlayRuntime`, dynamic AOI membership, batch spatial/locomotion/door
+  updates, follow camera, world-click → `SimCommand`), minimal RmlUi play HUD
+  (vitals/status bar, controller/observer conversation panel, toggleable journal),
+  and **Slice 4D** periodic async frozen-cut `RNLC v1` live-world checkpoints
+  (XXH3-64 checksum, single background writer thread with bounded 1-slot handoff,
+  atomic temp-file + fsync + rename, `LiveCheckpointScheduler` strictly gated to
+  `RunMode::live_game`, and `rollnw-server --checkpoint-dir / --checkpoint-interval-sec / --resume-checkpoint`).
 - *Refs:* [server-simulation-plan.md](issues/closed/server-simulation-plan.md),
-  [server-simulation-baselines.md](issues/server-simulation-baselines.md)
+  [server-simulation-baselines.md](issues/server-simulation-baselines.md),
+  [server-checkpoint-scheduling.md](issues/server-checkpoint-scheduling.md)
 
 ### Phase 5 — Multi-Genre Combat & Rule Policies · `Partial`
 - **Done:** Profile-agnostic combat/ability scheduler + near-complete NWN1 rules

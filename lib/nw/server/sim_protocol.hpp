@@ -16,14 +16,30 @@ namespace nw::server {
 constexpr uint16_t sim_command_wire_version = 1;
 constexpr uint16_t sim_pose_wire_version = 1;
 constexpr uint16_t sim_event_wire_version = 1;
+constexpr uint16_t sim_conversation_wire_version = 1;
+constexpr uint16_t sim_journal_wire_version = 1;
 
 constexpr size_t sim_command_batch_limit = 16;
 constexpr size_t sim_pose_frame_actor_limit = 256;
 constexpr size_t sim_pose_frame_removed_limit = 256;
 constexpr size_t sim_event_batch_limit = 64;
+constexpr size_t sim_conversation_reply_limit = 64;
+constexpr size_t sim_conversation_text_limit = 8192;
+constexpr size_t sim_conversation_tag_limit = 128;
+constexpr size_t sim_conversation_wire_bytes_limit = 60 * 1024;
+constexpr size_t sim_journal_entry_limit = 256;
+constexpr size_t sim_journal_tag_limit = 128;
+constexpr size_t sim_journal_wire_bytes_limit = 60 * 1024;
 
 constexpr uint8_t sim_pose_frame_flag_baseline = 1u << 0;
 constexpr uint8_t sim_pose_frame_flag_paused = 1u << 1;
+
+constexpr uint8_t sim_journal_flag_baseline = 1u << 0;
+
+enum class SimConversationRole : uint8_t {
+    controller = 0,
+    observer = 1,
+};
 
 constexpr uint8_t sim_command_flag_has_point = 1u << 0;
 constexpr uint8_t sim_command_flag_hostile = 1u << 1;
@@ -44,6 +60,9 @@ enum class SimCommandKind : uint8_t {
     use_ability = 11,   // param0 = domain, param1 = ability_id, param2 = source_class, point = AoE origin, flags bit 0/1, target = target (range/AoE/cast_ticks resolved strictly server-side)
     interact_door = 12, // param0 = door_index, param1 = target_state (-1 = toggle), param2 = side (0/1)
     interact_placeable = 13,
+    start_conversation = 14,        // target = speaker (creature/door/placeable)
+    select_conversation_reply = 15, // param0 = visible reply index
+    abort_conversation = 16,
 };
 
 struct SimCommand {
@@ -111,6 +130,10 @@ enum class SimEventKind : uint8_t {
     resync_required = 9,
     actor_entered = 10,
     actor_left = 11,
+    conversation_started = 12,  // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
+    conversation_advanced = 13, // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
+    conversation_ended = 14,    // source = listener, target = speaker, value0 = aborted (0/1), value1 = entry_index
+    journal_updated = 15,       // source = actor, value0 = entry_id, value1 = completed (0/1), value2 = xp_awarded
 };
 
 struct SimEventRow {
@@ -135,6 +158,55 @@ struct SimEventBatch {
     std::vector<SimEventRow> events;
 
     bool operator==(const SimEventBatch&) const = default;
+};
+
+// Lane B reliable rich conversation turn snapshot (Server -> Client, RNCV v1).
+struct SimConversationReplyRow {
+    uint32_t reply_index = 0;
+    std::string text;
+    std::string speaker_tag;
+
+    bool operator==(const SimConversationReplyRow&) const = default;
+};
+
+struct SimConversationSnapshot {
+    uint64_t world = 0;
+    uint64_t tick = 0;
+    uint64_t conversation_id = 0;
+    ObjectHandle listener{};
+    ObjectHandle speaker{};
+    uint8_t status = 0;                                                   // Matches nw::gameplay::ConversationStatus (0=active, 1=ended, 2=aborted, ...).
+    uint8_t role = static_cast<uint8_t>(SimConversationRole::controller); // 0=controller, 1=observer.
+    uint8_t flags = 0;
+    uint32_t entry_node_index = UINT32_MAX;
+    uint16_t animation = 0;
+    uint32_t delay = 0;
+    std::string entry_text;
+    std::string speaker_tag;
+    std::string sound;
+    std::vector<SimConversationReplyRow> replies;
+
+    bool operator==(const SimConversationSnapshot&) const = default;
+};
+
+// Lane B reliable actor journal snapshot (Server -> Client, RNJV v1).
+struct SimJournalEntryRow {
+    std::string quest_tag;
+    uint32_t entry_id = 0;
+    uint32_t xp_awarded = 0;
+    bool completed = false;
+
+    bool operator==(const SimJournalEntryRow&) const = default;
+};
+
+struct SimJournalSnapshot {
+    uint64_t world = 0;
+    uint64_t tick = 0;
+    ObjectHandle actor{};
+    uint8_t flags = 0;
+    std::vector<SimJournalEntryRow> entries;
+
+    bool operator==(const SimJournalSnapshot&) const = default;
 };
 
 // Packs (page, row, col) into a single int32 for SimCommand::param1.
@@ -178,5 +250,19 @@ bool encode_sim_event_batches(std::span<const SimEventBatch> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_event_batches(std::span<const std::string_view> input,
     std::span<SimEventBatch> output, std::string& error);
+
+// Batch RNCV v1 codecs (Lane B reliable rich conversation snapshots).
+// Enforces reply count, string length, role/status, and 60 KiB packet limits atomically.
+bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> input,
+    std::span<std::string> output, std::string& error);
+bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
+    std::span<SimConversationSnapshot> output, std::string& error);
+
+// Batch RNJV v1 codecs (Lane B reliable actor journal snapshots).
+// Enforces entry count, non-empty bounded quest tags, and 60 KiB packet limits atomically.
+bool encode_sim_journal_snapshots(std::span<const SimJournalSnapshot> input,
+    std::span<std::string> output, std::string& error);
+bool decode_sim_journal_snapshots(std::span<const std::string_view> input,
+    std::span<SimJournalSnapshot> output, std::string& error);
 
 } // namespace nw::server

@@ -13,6 +13,12 @@ foreach(path IN ITEMS
     lib/nw/kernel/TwoDACache.cpp
     lib/nw/gameplay/actions.hpp
     lib/nw/gameplay/actions.cpp
+    lib/nw/gameplay/conversation.hpp
+    lib/nw/gameplay/conversation.cpp
+    lib/nw/gameplay/events.hpp
+    lib/nw/gameplay/events.cpp
+    lib/nw/gameplay/journal.hpp
+    lib/nw/gameplay/journal.cpp
     lib/nw/nav/NavGeometry.cpp
     lib/nw/objects/Area.cpp
     lib/nw/objects/Creature.cpp
@@ -31,8 +37,11 @@ foreach(path IN ITEMS
     lib/nw/server/catalog_blueprints.cpp
     lib/nw/smalls/runtime.cpp
     lib/nw/smalls/native/core_creature.cpp
+    lib/nw/smalls/native/core_journal.cpp
     lib/nw/server/sim_runtime.hpp
     lib/nw/server/sim_runtime.cpp
+    lib/nw/server/sim_checkpoints.hpp
+    lib/nw/server/sim_checkpoints.cpp
     lib/nw/server/sim_triggers.cpp
     lib/nw/server/workspace_authoring.cpp
     lib/nw/server/workspace_views.cpp
@@ -182,7 +191,13 @@ foreach(path IN ITEMS
     tools/client/nwn_creature_assets.hpp
     tools/client/nwn_creature_assets.cpp
     tools/client/startup_models.hpp
-    tools/client/startup_models.cpp)
+    tools/client/startup_models.cpp
+    tools/client/live_play_hud.hpp
+    tools/client/live_play_hud.cpp
+    tools/client/live_play_hud_view.hpp
+    tools/client/live_play_hud_view.cpp
+    tools/client/live_play_runtime.hpp
+    tools/client/live_play_runtime.cpp)
     file(READ "${ROLLNW_SOURCE_DIR}/${path}" source)
     # Generic profile package names occur in string literals or script imports.
     # Native members such as batch.propsets do not select a profile schema.

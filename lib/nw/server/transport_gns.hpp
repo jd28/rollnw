@@ -177,6 +177,8 @@ struct SimPublishStats {
     size_t lane_a_frames_dropped = 0;
     size_t lane_a_bytes_sent = 0;
     size_t lane_b_batches_sent = 0;
+    size_t lane_b_conversations_sent = 0;
+    size_t lane_b_journals_sent = 0;
     size_t lane_b_resync_marked = 0;
     size_t lane_b_resync_sent = 0;
     size_t lane_b_bytes_sent = 0;
@@ -281,8 +283,15 @@ bool configure_transport_run_mode(Transport& transport, RunMode mode, std::strin
 
 // Cold singleton attachment before peers connect. Attaches an initialized
 // SimRuntime in live_game or preview_game mode for RNSC gameplay command
-// ingestion and Lane A (RNSP unreliable) / Lane B (RNSE reliable) publication.
+// ingestion and Lane A (RNSP unreliable) / Lane B (RNSE/RNCV/RNJV reliable) publication.
 bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& diagnostic);
+
+// Simulation-mode startup: matches occupied SimRuntime areas against BrowserCatalog
+// area documents and registers their already-instantiated live Area handles into
+// CatalogViews as borrowed roots (owns_root = false) so AreaViewSnapshot handles
+// match RNSP/RNSE identically.
+bool bind_live_sim_areas(CatalogViews& owner, const BrowserCatalog& catalog,
+    const SimRuntime& runtime, std::string& diagnostic);
 
 // Publishes Lane A (20 Hz unreliable AOI-filtered RNSP pose frames) and Lane B
 // (reliable RNSE gameplay event batches) to all bound authenticated peers.

@@ -18,6 +18,8 @@ struct DiceRng {
     };
 
     static DiceRng from_seed(uint64_t seed) noexcept;
+    static bool from_state(const std::array<uint64_t, 4>& words, DiceRng& out) noexcept;
+    [[nodiscard]] const std::array<uint64_t, 4>& state_words() const noexcept { return state; }
 
     uint64_t next_u64() noexcept;
 

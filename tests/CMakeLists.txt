@@ -201,6 +201,8 @@ add_executable(rollnw_test
     server_world.cpp
     server_simulation.cpp
     server_sim_runtime.cpp
+    server_sim_checkpoints.cpp
+    gameplay_events_dialog.cpp
     server_sim_milestone3.cpp
     server_navigation.cpp
     server_protocol.cpp
@@ -220,6 +222,8 @@ add_executable(rollnw_test
     rollnw_client_pc_input.cpp
     rollnw_client_ui_action.cpp
     rollnw_client_preview.cpp
+    rollnw_client_live_session.cpp
+    rollnw_client_live_play.cpp
     rollnw_client_smalls_creature_feats.cpp
     rollnw_client_workbench_catalogues.cpp
     rollnw_client_workbench_lists.cpp
@@ -473,6 +477,8 @@ endif()
 if(TARGET rollnw_client_scene)
     target_sources(rollnw_test PRIVATE server_nwn_helper_scene.cpp server_nwn_object_scene.cpp server_nwn_area_scene.cpp server_nwn_body_scene.cpp server_nwn_item_scene.cpp server_browser_body_preview.cpp server_browser_object_loading.cpp)
     target_link_libraries(rollnw_test PRIVATE rollnw_client_scene)
+    set_property(SOURCE rollnw_client_live_play.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_SCENE=1")
 endif()
 
 add_dependencies(rollnw_test rollnw-tool-versions)
@@ -505,6 +511,10 @@ if(ROLLNW_BUILD_SERVER)
     target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
     set_source_files_properties(server_sim_loopback.cpp PROPERTIES
+        COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
+    set_property(SOURCE server_sim_checkpoints.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
+    set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
         COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
     add_dependencies(rollnw_test rollnw-server)
 endif()
@@ -617,6 +627,8 @@ if(TARGET RmlUi::RmlUi)
             INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/external/RmlUi-6.2/Backends"
             COMPILE_DEFINITIONS RMLUI_SDL_VERSION_MAJOR=3)
     target_link_libraries(rollnw_test PRIVATE RmlUi::RmlUi SDL3::SDL3)
+    set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_LOCAL_SERVER=1")
 endif()
 
 if(CMAKE_HOST_UNIX)

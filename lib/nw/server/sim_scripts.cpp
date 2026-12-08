@@ -105,6 +105,7 @@ bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget
         out_stats.dispatch_overhead_ns += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(exec_start - resolve_start).count());
 
+        nw::smalls::Runtime::ScopedScriptParams scoped_params{rt, call.params};
         const auto res = rt.execute_compiled(bc, fn, args, call_gas_limit);
 
         const auto exec_end = std::chrono::steady_clock::now();

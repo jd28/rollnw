@@ -18,6 +18,8 @@ add_library(rollnw_client_core STATIC
     dialog_document.cpp
     dock_layout.cpp
     browser_session.cpp
+    live_session.cpp
+    live_play_hud.cpp
     browser_assets.cpp
     browser_authoring.cpp
     browser_record_candidates.cpp
@@ -78,7 +80,7 @@ target_include_directories(rollnw_client_core PUBLIC
 
 target_link_libraries(rollnw_client_core PUBLIC nw nw-nav nw-gameplay nw-server)
 if(TARGET nw-server-gns)
-    target_sources(rollnw_client_core PRIVATE browser_connection.cpp)
+    target_sources(rollnw_client_core PRIVATE browser_connection.cpp live_connection.cpp)
     target_link_libraries(rollnw_client_core PUBLIC nw-server-gns)
     target_compile_definitions(rollnw_client_core PUBLIC ROLLNW_WITH_SERVER=1)
 endif()
@@ -94,7 +96,7 @@ if(TARGET nw-render-nwn)
 endif()
 
 if(TARGET rollnw_client_nwn AND TARGET nw-render-viewer)
-    add_library(rollnw_client_scene STATIC nwn_object_scene.cpp nwn_item_scene.cpp nwn_body_scene.cpp nwn_area_scene.cpp browser_area_presentation.cpp browser_area_loading.cpp browser_membership_assets.cpp browser_preview_assets.cpp browser_object_loading.cpp browser_body_preview.cpp viewer_viewport.cpp)
+    add_library(rollnw_client_scene STATIC nwn_object_scene.cpp nwn_item_scene.cpp nwn_body_scene.cpp nwn_area_scene.cpp browser_area_presentation.cpp browser_area_loading.cpp browser_membership_assets.cpp browser_preview_assets.cpp browser_object_loading.cpp browser_body_preview.cpp live_play_runtime.cpp viewer_viewport.cpp)
     target_link_libraries(rollnw_client_scene PUBLIC rollnw_client_nwn nw-render-viewer)
     set_project_warnings(rollnw_client_scene OWN_SOURCES)
 endif()
@@ -165,6 +167,7 @@ add_executable(rollnw-client
     item_editor.cpp
     item_preview.cpp
     item_editor_data_model.cpp
+    live_play_hud_view.cpp
     loading_view.cpp
     loading_runtime.cpp
     workspace_view.cpp

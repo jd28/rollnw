@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include <fstream>
+#include <vector>
 
 namespace nw::toolset {
 
@@ -26,11 +27,25 @@ std::filesystem::path local_server_executable(const std::filesystem::path& clien
 }
 
 bool LocalServer::start(const std::filesystem::path& executable, const std::filesystem::path& module,
-    const std::filesystem::path& session_root, std::string& error)
+    const std::filesystem::path& session_root, std::string& error,
+    const LocalServerOptions& options)
 {
     error.clear();
     if (active()) {
         error = "A local server is already running";
+        return false;
+    }
+    const uint32_t session_limit = server::run_mode_session_limit(options.mode);
+    if (session_limit == 0) {
+        error = "Invalid local server run mode";
+        return false;
+    }
+    if (options.seed.has_value() && options.mode == server::RunMode::edit_workspace) {
+        error = "Simulation seed requires live or preview run mode";
+        return false;
+    }
+    if (options.max_players > session_limit) {
+        error = "Local server max players exceeds run mode session limit";
         return false;
     }
     try {
@@ -61,17 +76,41 @@ bool LocalServer::start(const std::filesystem::path& executable, const std::file
             error = SDL_GetError();
             return false;
         }
-        const auto executable_text = server.string();
-        const auto module_text = source.string();
-        const auto ready_text = ready_path_.string();
-        const auto install = std::filesystem::absolute(kernel::config().install_path()).string();
-        const auto user = std::filesystem::absolute(kernel::config().user_path()).string();
-        const char* args[]{executable_text.c_str(), "--module", module_text.c_str(),
-            "--install", install.c_str(), "--user", user.c_str(), "--bypass-authentication",
-            "--port", "auto", "--ready-file", ready_text.c_str(), nullptr};
+        std::vector<std::string> arg_storage;
+        arg_storage.reserve(18);
+        arg_storage.push_back(server.string());
+        arg_storage.push_back("--module");
+        arg_storage.push_back(source.string());
+        arg_storage.push_back("--mode");
+        arg_storage.push_back(server::run_mode_name(options.mode));
+        if (options.seed.has_value()) {
+            arg_storage.push_back("--seed");
+            arg_storage.push_back(std::to_string(*options.seed));
+        }
+        if (options.max_players > 0) {
+            arg_storage.push_back("--max-players");
+            arg_storage.push_back(std::to_string(options.max_players));
+        }
+        arg_storage.push_back("--install");
+        arg_storage.push_back(std::filesystem::absolute(kernel::config().install_path()).string());
+        arg_storage.push_back("--user");
+        arg_storage.push_back(std::filesystem::absolute(kernel::config().user_path()).string());
+        arg_storage.push_back("--bypass-authentication");
+        arg_storage.push_back("--port");
+        arg_storage.push_back("auto");
+        arg_storage.push_back("--ready-file");
+        arg_storage.push_back(ready_path_.string());
+
+        std::vector<const char*> args;
+        args.reserve(arg_storage.size() + 1);
+        for (const auto& entry : arg_storage) {
+            args.push_back(entry.c_str());
+        }
+        args.push_back(nullptr);
+
         const auto props = SDL_CreateProperties();
         const bool configured = props
-            && SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args)
+            && SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args.data())
             && SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, server.parent_path().string().c_str())
             && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_REDIRECT)
             && SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, log.get())

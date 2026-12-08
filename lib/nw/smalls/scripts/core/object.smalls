@@ -56,3 +56,7 @@ type FieldEdit {
     whole_array: bool; // Dynamic component arrays use whole-array assignments.
 };
 [[native]] fn describe_edit_fields(schemas: array!(string), fields: array!(string)): array!(FieldEdit);
+
+// Read-only lookup of a key/value parameter scoped to the active script invocation
+// (e.g. Dialog condition_params / action_params). Returns "" when absent.
+[[native]] fn get_script_param(key: string): string;

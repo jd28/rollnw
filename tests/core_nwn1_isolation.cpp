@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <nw/gameplay/actions.hpp>
+#include <nw/gameplay/conversation.hpp>
+#include <nw/gameplay/events.hpp>
+#include <nw/gameplay/journal.hpp>
 #include <nw/kernel/Config.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/ProfileNativeSupport.hpp>
@@ -61,6 +64,15 @@ type ItemTag {
 [[propset(Creature)]]
 type CreatureScripts {
     on_heartbeat: ResRef;
+    on_spawn: ResRef;
+    on_death: ResRef;
+    on_conversation: ResRef;
+    conversation: ResRef;
+};
+
+[[propset(Placeable)]]
+type PlaceableScripts {
+    on_used: ResRef;
 };
 )";
         std::ofstream{package / "combat.smalls"} << R"(
@@ -98,6 +110,7 @@ fn resolve_attack_range(_attacker: Creature): float { return 2.5; }
 )";
         std::ofstream{package / "profile.smalls"} << R"(
 import core.array as A;
+import core.types as T;
 import core_iso_test.propsets as Props;
 
 fn init(): bool { return true; }
@@ -121,6 +134,17 @@ fn door_state_propset(): string {
 
 fn creature_heartbeat_propset(): string {
     return "core_iso_test.propsets.CreatureScripts";
+}
+
+fn placeable_scripts_propset(): string {
+    return "core_iso_test.propsets.PlaceableScripts";
+}
+
+fn set_creature_scripts(cre: Creature, on_spawn: string, on_death: string, conv: string) {
+    var cs = get_propset!(Props.CreatureScripts)(cre);
+    cs.on_spawn = T.resref(on_spawn);
+    cs.on_death = T.resref(on_death);
+    cs.conversation = T.resref(conv);
 }
 
 fn set_door_open_state(door: Door, state: int) {
@@ -234,4 +258,110 @@ TEST_F(CoreIsolationFixture, CoreBootsAndRunsWithoutNwn1Linked)
     ASSERT_TRUE(nw::server::initialize_sim_runtime(sim, world, nw::server::RunMode::live_game, 12345u, 0u));
     nw::server::SimTickStats stats{};
     EXPECT_TRUE(nw::server::step_sim_world(sim, stats));
+}
+
+TEST_F(CoreIsolationFixture, LifecycleEventsJournalAndConversationsRunWithoutNwn1)
+{
+    auto& rt = nw::kernel::runtime();
+    auto& objects = nw::kernel::objects();
+
+    ASSERT_NE(rt.load_module_from_source("iso_game.hooks", R"(
+import core.object as Obj;
+import core.journal as J;
+
+var g_spawns: int = 0;
+var g_deaths: int = 0;
+
+fn on_spawn(_self: object) { g_spawns = g_spawns + 1; }
+fn on_death(_self: object) { g_deaths = g_deaths + 1; }
+fn cond_allow(_self: object, _other: object): bool {
+    return Obj.get_script_param("ok") == "1";
+}
+fn act_advance(_self: object, other: object) {
+    J.add_entry(other, "q_iso", 20, false);
+}
+fn get_spawns(): int { return g_spawns; }
+fn get_deaths(): int { return g_deaths; }
+)"),
+        nullptr);
+
+    auto* player = objects.make<nw::Creature>();
+    auto* npc = objects.make<nw::Creature>();
+    ASSERT_NE(player, nullptr);
+    ASSERT_NE(npc, nullptr);
+
+    auto npc_arg = nw::smalls::Value::make_object(npc->handle());
+    npc_arg.type_id = rt.object_subtype_for_tag(nw::ObjectType::creature);
+    auto set_res = rt.execute_script("core_iso_test.profile", "set_creature_scripts", {
+                                                                                          npc_arg,
+                                                                                          nw::smalls::Value::make_string(rt.alloc_string("iso_game.hooks:on_spawn")),
+                                                                                          nw::smalls::Value::make_string(rt.alloc_string("iso_game.hooks:on_death")),
+                                                                                          nw::smalls::Value::make_string(rt.alloc_string("iso_dlg")),
+                                                                                      });
+    ASSERT_TRUE(set_res.ok()) << set_res.error_message;
+
+    // Verify profile-isolated GameEvent script resolution & conversation ResRef resolution.
+    const std::array evs{
+        nw::gameplay::GameEvent{.target = npc->handle(), .kind = nw::gameplay::GameEventKind::creature_spawn},
+        nw::gameplay::GameEvent{.target = npc->handle(), .kind = nw::gameplay::GameEventKind::creature_death},
+    };
+    std::array<nw::Resref, 2> scripts{};
+    ASSERT_TRUE(nw::gameplay::resolve_game_event_scripts(rt, evs, scripts));
+    EXPECT_EQ(scripts[0].view(), "iso_game.hooks:on_spawn");
+    EXPECT_EQ(scripts[1].view(), "iso_game.hooks:on_death");
+
+    const nw::ObjectHandle npc_h = npc->handle();
+    nw::Resref conv_ref{};
+    ASSERT_TRUE(nw::gameplay::resolve_conversation_resrefs(rt, std::span{&npc_h, 1}, std::span{&conv_ref, 1}));
+    EXPECT_EQ(conv_ref.view(), "iso_dlg");
+
+    // Verify Journal + ConversationSystem run end-to-end with zero NWN1 code/assets.
+    nw::Journal jrl;
+    nw::JournalCategory cat;
+    cat.tag = "q_iso";
+    cat.xp = 100;
+    nw::JournalEntry e1;
+    e1.id = 10;
+    nw::JournalEntry e2;
+    e2.id = 20;
+    e2.end = 1;
+    cat.entries.push_back(std::move(e1));
+    cat.entries.push_back(std::move(e2));
+    jrl.categories.push_back(std::move(cat));
+
+    nw::gameplay::JournalState journal;
+    nw::gameplay::set_journal_catalog(journal, std::move(jrl));
+
+    auto dlg = std::make_shared<nw::Dialog>();
+    auto* root = dlg->add_string("Greetings from custom profile");
+    root->script_appears = nw::Resref{"iso_game.hooks:cond_allow"};
+    root->set_condition_param("ok", "1");
+    auto* rep = root->add_string("Finish quest");
+    rep->node->script_action = nw::Resref{"iso_game.hooks:act_advance"};
+
+    nw::gameplay::ConversationSystem convs;
+    ASSERT_TRUE(nw::gameplay::register_conversation_dialog(convs, nw::Resref{"iso_dlg"}, dlg));
+
+    const nw::gameplay::ConversationStartRequest start_req{
+        .listener = player->handle(),
+        .speaker = npc->handle(),
+    };
+    nw::gameplay::ConversationView view{};
+    ASSERT_TRUE(nw::gameplay::start_conversations(convs, rt, &journal, 1,
+        std::span{&start_req, 1}, std::span{&view, 1}));
+    EXPECT_EQ(view.status, nw::gameplay::ConversationStatus::active);
+    EXPECT_EQ(view.entry_text, "Greetings from custom profile");
+    ASSERT_EQ(view.replies.size(), 1u);
+
+    const nw::gameplay::ConversationReplyRequest rep_req{.listener = player->handle(), .reply_index = 0};
+    ASSERT_TRUE(nw::gameplay::select_conversation_replies(convs, rt, &journal, 2,
+        std::span{&rep_req, 1}, std::span{&view, 1}));
+    EXPECT_EQ(view.status, nw::gameplay::ConversationStatus::ended);
+
+    const nw::gameplay::JournalQueryRequest qreq{.actor = player->handle(), .quest_tag = "q_iso"};
+    nw::gameplay::JournalEntryView qview{};
+    ASSERT_TRUE(nw::gameplay::query_journal_entries(journal, std::span{&qreq, 1}, std::span{&qview, 1}));
+    EXPECT_TRUE(qview.present);
+    EXPECT_EQ(qview.entry_id, 20u);
+    EXPECT_TRUE(qview.completed);
 }

@@ -431,7 +431,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
 
     const auto valid_input = [&inputs](size_t index) {
         if (inputs[index].owner.type != nw::ObjectType::creature
-            || inputs[index].locomotion > AreaCreatureLocomotion::turning_right
+            || inputs[index].locomotion > AreaCreatureLocomotion::dead
             || inputs[index].action > AreaCreatureActionAnimation::draw_left
             || !std::isfinite(inputs[index].action_time) || inputs[index].action_time < 0.0f) {
             return false;
@@ -507,9 +507,15 @@ AreaCreatureAnimationStats update_area_creature_animations(
         const bool overlay_changed = previous_overlay.clip != instance->animation.overlay.clip
             || (previous_overlay.clip != UINT32_MAX && previous_overlay.time != instance->animation.overlay.time);
         selection = {};
+        bool looping = true;
         switch (input->action == AreaCreatureActionAnimation::pickup ? AreaCreatureLocomotion::idle : input->locomotion) {
         case AreaCreatureLocomotion::walking_forward: {
             constexpr std::array names{"walk"sv, "cwalkf"sv, "ccwalkf"sv, "cwalk"sv};
+            selection.clip = find_first_render_model_animation_clip(*model, names);
+            break;
+        }
+        case AreaCreatureLocomotion::running_forward: {
+            constexpr std::array names{"crun"sv, "run"sv, "walk"sv, "cwalkf"sv, "ccwalkf"sv, "cwalk"sv};
             selection.clip = find_first_render_model_animation_clip(*model, names);
             break;
         }
@@ -537,6 +543,12 @@ AreaCreatureAnimationStats update_area_creature_animations(
             selection.clip = find_first_render_model_animation_clip(*model, names);
             break;
         }
+        case AreaCreatureLocomotion::dead: {
+            constexpr std::array names{"deadf"sv, "deadb"sv, "cdeadf"sv, "cdeadb"sv, "cpause1"sv, "pause1"sv};
+            selection.clip = find_first_render_model_animation_clip(*model, names);
+            looping = false;
+            break;
+        }
         case AreaCreatureLocomotion::idle: {
             constexpr std::array names{"cpause1"sv, "pause1"sv};
             selection.clip = find_first_render_model_animation_clip(*model, names);
@@ -550,7 +562,8 @@ AreaCreatureAnimationStats update_area_creature_animations(
         }
         if (instance->animation.enabled
             && instance->animation.clip == selection.clip
-            && instance->animation.playback_rate == selection.playback_rate) {
+            && instance->animation.playback_rate == selection.playback_rate
+            && instance->animation.looping == looping) {
             stats.changed_model_count += overlay_changed;
             continue;
         }
@@ -563,7 +576,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
             ? model->animations[selection.clip].duration
             : 0.0f;
         instance->animation.playback_rate = selection.playback_rate;
-        instance->animation.looping = true;
+        instance->animation.looping = looping;
         instance->animation.enabled = true;
         ++stats.changed_model_count;
     }

@@ -18,6 +18,7 @@ public:
     bool begin_frame();
     void end_frame();
     void finish_render_pass();
+    void ensure_frame_color_initialized();
     void on_resize(uint32_t width, uint32_t height, Rml::Context* context);
 
     bool is_frame_active() const { return frame_active_; }

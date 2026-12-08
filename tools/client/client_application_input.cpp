@@ -27,6 +27,19 @@ namespace nw::toolset::client_application_detail {
 nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplicationState& state)
 {
     using namespace nw::toolset;
+    if (state.mode == ClientMode::live_play) {
+        const bool world_available = state.live_play.session.phase == LiveSessionPhase::ready
+            && state.live_play.scene_installed;
+        const bool conversation_blocking = state.live_play.hud.conversation_visible
+            && state.live_play.hud.can_select_reply;
+        return {
+            .map = client_input_map(ClientControlRole::player, false),
+            .pointer_owner = state.viewer_viewport_pointer_owner,
+            .world_available = world_available,
+            .command_modal = false,
+            .world_input_blocked = conversation_blocking,
+        };
+    }
     const bool preview = state.play_preview.session.active() || state.play_preview.placement_pending();
     const auto map = client_input_map(ClientControlRole::editor, preview);
     const bool ui_pointer_gesture = state.shell_view.bottom_dock_resizing || state.shell_view.left_dock_resizing || state.shell_view.right_dock_resizing
@@ -345,6 +358,10 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
 
         switch (event.type) {
         case SDL_EVENT_QUIT: {
+            if (state.mode == ClientMode::live_play) {
+                running = false;
+                break;
+            }
             if (state.loading.project_import.active()) {
                 nw::toolset::show_command_message(state.command_view, "Import in progress",
                     "Please wait for the module import to finish before quitting.");
@@ -358,7 +375,8 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             if (process_client_key_down(event, dispatch, surfaces, renderer, state) == ClientEventFlow::next) { continue; }
             break;
         case SDL_EVENT_KEY_UP:
-            if (state.play_preview.session.active() && !state.shell.command_palette_visible) {
+            if (state.mode == ClientMode::live_play
+                || (state.play_preview.session.active() && !state.shell.command_palette_visible)) {
                 dispatch.native_handled = true;
             }
             break;
@@ -378,7 +396,7 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             }
             break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-            if (state.play_preview.session.active()) {
+            if (state.mode == ClientMode::live_play || state.play_preview.session.active()) {
                 const auto route = nw::toolset::resolve_client_event_input_route(event, window, context,
                     palette_context, palette_doc, state.command_view.command_overlay_document, client_input_ownership(state));
                 (void)nw::toolset::apply_runtime_pc_controller_button(state.runtime_input, event, route);
@@ -450,7 +468,8 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
         default:
             break;
         }
-        if (nw::toolset::client_input_forwarding_pending(dispatch)) {
+        if (state.mode == ClientMode::editor_workspace
+            && nw::toolset::client_input_forwarding_pending(dispatch)) {
             const auto route = nw::toolset::resolve_client_forward_route(event, window, palette_doc,
                 nw::toolset::client_input_map(nw::toolset::ClientControlRole::editor,
                     state.play_preview.session.active() || state.play_preview.placement_pending()));

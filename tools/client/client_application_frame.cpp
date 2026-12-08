@@ -43,6 +43,69 @@ float seconds_between_performance_counters(Uint64 start, Uint64 end)
     return static_cast<float>(static_cast<double>(end - start) / frequency);
 }
 
+double monotonic_steady_seconds() noexcept
+{
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration<double>(now).count();
+}
+
+void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplicationState& state,
+    float raw_frame_delta_seconds, double now_seconds)
+{
+    if (state.live_local_server.active()) {
+        if (const auto ev = state.live_local_server.poll()) {
+            if (ev->port != 0 && state.live_play.local_server_connecting) {
+                state.live_play.local_server_connecting = false;
+#ifdef ROLLNW_WITH_SERVER
+                std::string connect_error;
+                if (!nw::toolset::connect_live(state.live_play.connection, state.live_play.session,
+                        ev->port, server::AccessToken{}, connect_error)) {
+                    LOG_F(ERROR, "Live play local server connect failed: {}", connect_error);
+                    nw::toolset::fail_live_session(state.live_play.session, connect_error);
+                }
+#else
+                nw::toolset::fail_live_session(state.live_play.session,
+                    "Client was built without live server networking support");
+#endif
+            } else if (ev->port == 0) {
+                state.live_play.local_server_connecting = false;
+                const std::string message = ev->message.empty()
+                    ? std::string{"Local live server exited unexpectedly"}
+                    : ev->message;
+                LOG_F(ERROR, "{}", message);
+                nw::toolset::fail_live_session(state.live_play.session, message);
+            }
+        }
+    }
+
+    if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
+        const std::array facts{nw::toolset::capture_client_held_input_facts(
+            surfaces.context, surfaces.palette_context, surfaces.palette_doc,
+            state.command_view.command_overlay_document, client_input_ownership(state))};
+        std::array<nw::toolset::ClientInputRoute, 1> routes{};
+        (void)nw::toolset::resolve_client_input_routes(facts, routes);
+        const auto eligibility = routes.front().sources;
+
+        nw::toolset::PcDeviceSample physical{};
+        nw::toolset::PreviewInputSample translated{};
+        const double frame_seconds = static_cast<double>(raw_frame_delta_seconds);
+        if (nw::toolset::acquire_pc_device_sample(state.runtime_input, frame_seconds, eligibility, physical)
+                == nw::toolset::PreviewStatus::ok
+            && nw::toolset::translate_pc_input_samples(std::span{&physical, 1}, std::span{&translated, 1})
+                == nw::toolset::PreviewStatus::ok) {
+            (void)nw::toolset::update_live_follow_camera(state.live_play.camera, translated, frame_seconds);
+            (void)nw::toolset::enqueue_live_preview_inputs(state.live_play.session, std::span{&translated, 1});
+        }
+        nw::toolset::consume_runtime_input_edges(state.runtime_input);
+    }
+
+#ifdef ROLLNW_WITH_SERVER
+    (void)nw::toolset::pump_live_connection(state.live_play.connection, state.live_play.session, now_seconds);
+#else
+    (void)now_seconds;
+#endif
+}
+
 void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientApplicationState& state)
 {
     auto* doc = surfaces.doc;
@@ -199,8 +262,10 @@ bool prepare_client_surface(ClientApplicationSurfaces& surfaces, ClientRenderer&
     surfaces.frame_height = static_cast<int>(swapchain_height);
     fps_context->SetDimensions(Rml::Vector2i(surfaces.frame_width, surfaces.frame_height));
     palette_context->SetDimensions(Rml::Vector2i(surfaces.frame_width, surfaces.frame_height));
-    flush_area_tile_cursor_update(
-        renderer, window, context, doc, state, surfaces.frame_width, surfaces.frame_height);
+    if (state.mode == ClientMode::editor_workspace) {
+        flush_area_tile_cursor_update(
+            renderer, window, context, doc, state, surfaces.frame_width, surfaces.frame_height);
+    }
 
     return true;
 }
@@ -541,7 +606,9 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
 #if defined(ROLLNW_ENABLE_TRACY)
         FrameMark;
 #endif
-        poll_client_jobs(surfaces, renderer, state);
+        if (state.mode == ClientMode::editor_workspace) {
+            poll_client_jobs(surfaces, renderer, state);
+        }
         const Uint64 frame_start_counter = SDL_GetPerformanceCounter();
         const Uint64 frame_start_ms = SDL_GetTicks();
         const std::array frame_samples{nw::toolset::ClientFrameSample{
@@ -562,9 +629,85 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             poll_client_input(surfaces, renderer, state, object_workbench_change_listener, running);
         }
         if (!running || state.quit_requested) { break; }
-        refresh_client_queries(surfaces, renderer, state, log_capture);
+        if (state.mode == ClientMode::editor_workspace) {
+            refresh_client_queries(surfaces, renderer, state, log_capture);
+        }
         if (!prepare_client_surface(surfaces, renderer, state, frame_start_ms)) {
             if (!edit_trace.end_frame(object_mutation_state().epoch, false, surfaces.frame_width, surfaces.frame_height)) { return 1; }
+            continue;
+        }
+        if (state.mode == ClientMode::live_play) {
+            const double now_seconds = monotonic_steady_seconds();
+            pump_live_play_frame(surfaces, state, raw_frame_delta_seconds, now_seconds);
+            const Uint64 begin_frame_start_counter = SDL_GetPerformanceCounter();
+            renderer.begin_frame();
+            renderer.ensure_frame_color_initialized();
+            const Uint64 draw_start_counter = SDL_GetPerformanceCounter();
+            const Uint64 ui_end_counter = draw_start_counter;
+            const ClientViewportRect live_rect{
+                0,
+                0,
+                static_cast<uint32_t>(std::max(1, surfaces.frame_width)),
+                static_cast<uint32_t>(std::max(1, surfaces.frame_height)),
+            };
+            {
+                const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerViewport};
+                if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
+                    if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, now_seconds)) {
+                        (void)renderer.draw_live_area_viewport(
+                            state.live_play.installed_scene_generation, live_rect, frame_delta_ms);
+                    }
+                }
+            }
+            const Uint64 view_end_counter = SDL_GetPerformanceCounter();
+            update_viewer_internal_metrics(state.metrics, renderer.last_viewer_frame_stats());
+            const Uint64 overlay_start_counter = view_end_counter;
+            sync_viewer_fps_overlay(fps_doc, live_rect, state.metrics,
+                state.shell.viewer_forward_plus_enabled, state.shell.viewer_forward_plus_debug_mode);
+            {
+                const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerOverlay};
+                fps_context->Update();
+                fps_context->Render();
+            }
+            const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
+            (void)nw::toolset::sync_live_play_hud_state(state.live_play.session, state.live_play.hud);
+            if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
+                state.live_play.hud.diagnostic = state.live_play.diagnostic;
+                ++state.live_play.hud.revision;
+            }
+            nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true);
+            {
+                const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
+                palette_context->Update();
+                palette_context->Render();
+            }
+            const Uint64 palette_end_counter = SDL_GetPerformanceCounter();
+            const Uint64 present_start_counter = palette_end_counter;
+            {
+                const ScopedClientEditPhase trace{ClientEditPhase::present};
+                renderer.end_frame();
+            }
+            update_client_gpu_metrics(state.metrics, renderer.last_gpu_frame_stats());
+            const Uint64 present_end_counter = SDL_GetPerformanceCounter();
+            if (!edit_trace.end_frame(object_mutation_state().epoch, true, surfaces.frame_width, surfaces.frame_height)) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to write ROLLNW_CLIENT_EDIT_TRACE output");
+                return 1;
+            }
+            update_viewer_render_metrics(state.metrics,
+                seconds_between_performance_counters(frame_start_counter, present_end_counter),
+                seconds_between_performance_counters(begin_frame_start_counter, draw_start_counter),
+                seconds_between_performance_counters(draw_start_counter, present_start_counter),
+                seconds_between_performance_counters(draw_start_counter, ui_end_counter),
+                seconds_between_performance_counters(ui_end_counter, view_end_counter),
+                seconds_between_performance_counters(view_end_counter, present_start_counter),
+                seconds_between_performance_counters(overlay_start_counter, overlay_end_counter),
+                seconds_between_performance_counters(overlay_end_counter, palette_end_counter),
+                seconds_between_performance_counters(present_start_counter, present_end_counter));
+
+            const Uint64 frame_elapsed_ms = SDL_GetTicks() - frame_start_ms;
+            if (frame_pacing_enabled && frame_elapsed_ms < 16) {
+                SDL_Delay(static_cast<Uint32>(16 - frame_elapsed_ms));
+            }
             continue;
         }
         if (state.backend.server_workspace() && browser_server_roundtrip_needed(state, renderer)) {

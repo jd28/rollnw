@@ -1,0 +1,221 @@
+#pragma once
+
+#include "preview_session.hpp"
+
+#include <nw/nav/NavGeometry.hpp>
+#include <nw/objects/ObjectHandle.hpp>
+#include <nw/server/dependency_protocol.hpp>
+#include <nw/server/sim_protocol.hpp>
+#include <nw/server/view_protocol.hpp>
+#include <nw/server/world.hpp>
+
+#include <absl/container/flat_hash_map.h>
+#include <glm/vec3.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nw::toolset {
+
+constexpr size_t live_max_replicated_actors = 4096;
+constexpr size_t live_max_replicated_doors = 1024;
+constexpr size_t live_recent_event_limit = 256;
+constexpr size_t live_pending_command_limit = 64;
+
+enum class LiveSessionPhase : uint8_t {
+    disconnected = 0,
+    connecting = 1,
+    dependencies = 2,
+    ready = 3,
+    failed = 4,
+};
+
+// Replicated per-actor two-snapshot buffer for 20 Hz -> render-rate interpolation.
+struct LiveActorState {
+    ObjectHandle actor{};
+    server::SimPoseWireRow previous{};
+    server::SimPoseWireRow current{};
+    uint64_t previous_tick = 0;
+    uint64_t current_tick = 0;
+    double previous_time_s = 0.0;
+    double current_time_s = 0.0;
+    bool has_previous = false;
+    bool has_pose_sample = false;
+};
+
+// Interpolated render-ready actor pose produced by sample_interpolated_live_poses.
+struct LiveActorRenderPose {
+    ObjectHandle actor{};
+    glm::vec3 position{0.0f};
+    float yaw = 0.0f;
+    float speed = 0.0f;
+    uint16_t locomotion = 0;
+    uint16_t pose_flags = 0;
+    uint8_t action_kind = 0;
+    uint8_t action_phase = 0;
+    int32_t hp_current = 0;
+    int32_t hp_max = 0;
+};
+
+// Replicated door visual/navigation state updated from SimEventKind::door_state_changed.
+struct LiveDoorState {
+    ObjectHandle door{};
+    uint32_t door_index = UINT32_MAX;
+    nav::NavDoorState state = nav::NavDoorState::closed;
+    uint8_t side = 0;
+    glm::vec3 position{0.0f};
+};
+
+// Bounded reliable event record retained for HUD / gameplay listeners.
+struct LiveRecordedEvent {
+    uint64_t tick = 0;
+    ObjectHandle area{};
+    server::SimEventRow event{};
+};
+
+// Explicit discrete client gameplay action request translated into SimCommand rows.
+struct LiveActionRequest {
+    server::SimCommandKind kind = server::SimCommandKind::none;
+    ObjectHandle target{};
+    glm::vec3 point{0.0f};
+    int32_t param0 = -1;
+    int32_t param1 = -1;
+    int32_t param2 = -1;
+    uint8_t flags = 0;
+};
+
+struct LiveIngestStats {
+    size_t applied = 0;
+    size_t dropped_stale = 0;
+    size_t dropped_invalid = 0;
+};
+
+struct LiveCommandBuildStats {
+    size_t enqueued = 0;
+    size_t coalesced_moves = 0;
+    size_t rejected_invalid = 0;
+    size_t rejected_overflow = 0;
+};
+
+// Pure headless owner of replicated live-play client state.
+// No SDL, GPU, RmlUi, or transport handles. All tables and queues are strictly
+// bounded and maintained on a single owner thread.
+struct LivePlaySession {
+    LiveSessionPhase phase = LiveSessionPhase::disconnected;
+    std::string diagnostic;
+
+    // Session metadata populated from module_dependencies + session_ready.
+    server::ModuleDependencyMessage dependencies;
+    uint64_t world = 0;
+    ObjectHandle controlled_actor{};
+    ObjectHandle area_handle{};
+    server::RunMode run_mode = server::RunMode::live_game;
+    std::string area_resref;
+    uint32_t area_document_id = 0;
+    uint64_t catalog_generation = 0;
+    bool paused = false;
+
+    // Dense replicated actor table + handle -> dense index lookup (O(1) swap-remove).
+    std::vector<LiveActorState> actors;
+    absl::flat_hash_map<uint64_t, uint32_t> actor_index_by_handle;
+    uint64_t last_pose_tick = 0;
+    bool has_pose_tick = false;
+
+    // Replicated door states + door_index -> dense slot lookup.
+    std::vector<LiveDoorState> doors;
+    absl::flat_hash_map<uint32_t, uint32_t> door_slot_by_index;
+
+    // Bounded reliable event history + resync tracking.
+    std::deque<LiveRecordedEvent> recent_events;
+    uint64_t last_event_tick = 0;
+    bool has_event_tick = false;
+    bool resync_in_progress = false;
+
+    // Latest authoritative rich conversation & journal snapshots (RNCV / RNJV).
+    std::optional<server::SimConversationSnapshot> active_conversation;
+    uint64_t last_conversation_tick = 0;
+    bool has_conversation_tick = false;
+
+    std::optional<server::SimJournalSnapshot> active_journal;
+    uint64_t last_journal_tick = 0;
+    bool has_journal_tick = false;
+
+    // Live AreaViewSnapshot fetched over RNVI/RNWT (ObjectHandles match RNSP/RNSE).
+    std::optional<server::AreaViewSnapshot> area_view;
+
+    // Outbound command sequencer + coalesced move_axis slot.
+    uint64_t next_command_sequence = 1;
+    std::deque<server::SimCommand> pending_commands;
+    std::optional<server::SimCommand> pending_move_axis;
+    bool last_move_axis_nonzero = false;
+};
+
+// Resets all session state to disconnected/empty without releasing allocations needlessly.
+void reset_live_session(LivePlaySession& session) noexcept;
+
+// Marks the session failed with an explicit diagnostic message.
+void fail_live_session(LivePlaySession& session, std::string diagnostic);
+
+// Parses an enriched server `session_ready` JSON payload into session metadata.
+// Rejects malformed JSON, non-matching protocol version or world, or edit_workspace mode.
+bool apply_live_session_ready_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
+
+// Dense read helpers (return nullptr if not present).
+[[nodiscard]] const LiveActorState* find_live_actor(const LivePlaySession& session, ObjectHandle actor) noexcept;
+[[nodiscard]] const LiveDoorState* find_live_door(const LivePlaySession& session, uint32_t door_index) noexcept;
+
+// Batch Lane A pose frame ingestion (RNSP v1).
+// Rejects non-finite receive_time_s, mismatched world, or stale/out-of-order ticks.
+// Baseline frames clear existing actors and clear resync_in_progress; removed handles
+// are pruned via O(1) swap-remove.
+LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
+    std::span<const server::SimPoseFrame> frames,
+    double receive_time_s);
+
+// Batch Lane B reliable gameplay event ingestion (RNSE v1).
+// Updates replicated doors, records bounded recent events, handles actor_entered,
+// actor_left, and resync_required explicitly.
+LiveIngestStats apply_live_event_batches(LivePlaySession& session,
+    std::span<const server::SimEventBatch> batches);
+
+// Batch Lane B rich conversation snapshot ingestion (RNCV v1).
+// Drops mismatched world or stale ticks.
+LiveIngestStats apply_live_conversation_snapshots(LivePlaySession& session,
+    std::span<const server::SimConversationSnapshot> snapshots);
+
+// Batch Lane B actor journal snapshot ingestion (RNJV v1).
+// Drops mismatched world or stale ticks.
+LiveIngestStats apply_live_journal_snapshots(LivePlaySession& session,
+    std::span<const server::SimJournalSnapshot> snapshots);
+
+// Linearly interpolates actor positions & speeds and shortest-angle wraps yaw across
+// each actor's previous -> current snapshot (t clamped to [0, 1]).
+// Returns the number of poses written to output (0 when render_time_s is non-finite).
+[[nodiscard]] size_t sample_interpolated_live_poses(const LivePlaySession& session,
+    double render_time_s,
+    std::span<LiveActorRenderPose> output) noexcept;
+
+// Translates a batch of PreviewInputSample rows into queued SimCommands with
+// latest-wins move_axis coalescing. Non-finite samples or unbound sessions are
+// rejected explicitly without mutating queued commands.
+LiveCommandBuildStats enqueue_live_preview_inputs(LivePlaySession& session,
+    std::span<const PreviewInputSample> samples);
+
+// Translates a batch of discrete gameplay action requests into queued SimCommands.
+// Rejects invalid kinds, non-finite coordinates, unbound sessions, or queue overflow.
+LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
+    std::span<const LiveActionRequest> actions);
+
+// Packs queued move_axis and discrete commands into bounded RNSC v1 SimCommandPackets
+// (<= sim_command_batch_limit commands per packet) with monotonic sequence numbers.
+// Returns the number of packets written to output.
+[[nodiscard]] size_t drain_live_command_packets(LivePlaySession& session,
+    std::span<server::SimCommandPacket> output);
+
+} // namespace nw::toolset

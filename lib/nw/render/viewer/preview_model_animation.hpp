@@ -25,6 +25,8 @@ enum class AreaCreatureLocomotion : uint8_t {
     strafing_right,
     turning_left,
     turning_right,
+    running_forward,
+    dead,
 };
 
 enum class AreaCreatureActionAnimation : uint8_t { none,

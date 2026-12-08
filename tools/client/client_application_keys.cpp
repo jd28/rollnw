@@ -33,6 +33,26 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (state.mode == ClientMode::live_play) {
+        if (!event.key.repeat) {
+            const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
+            if (event.key.key == SDLK_J && no_cmd_mod) {
+                (void)nw::toolset::toggle_live_play_hud_journal(state.live_play.hud);
+            } else if (event.key.key == SDLK_ESCAPE) {
+                if (state.live_play.hud.conversation_visible) {
+                    (void)nw::toolset::abort_live_play_hud_conversation(
+                        state.live_play.session, state.live_play.hud);
+                } else if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
+                    const std::array cancel_action{nw::toolset::LiveActionRequest{
+                        .kind = nw::server::SimCommandKind::cancel_action,
+                    }};
+                    (void)nw::toolset::enqueue_live_actions(state.live_play.session, cancel_action);
+                }
+            }
+        }
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     if (event.key.key == SDLK_ESCAPE && state.workbench.inventory_view.drag_source) {
         cancel_inventory_workbench_drag(doc, state.workbench.inventory_view);
         dispatch.native_handled = true;
