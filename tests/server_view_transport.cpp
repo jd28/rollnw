@@ -1,4 +1,3 @@
-#include "test_kernel_restore.hpp"
 #include "../tools/client/browser_catalogues.hpp"
 #include "../tools/client/browser_connection.hpp"
 #include "../tools/client/browser_module_presentation.hpp"
@@ -12,6 +11,7 @@
 #include "server_record_context_fixtures.hpp"
 #include "server_rule_catalogue_admission_fixtures.hpp"
 #include "server_view_fixtures.hpp"
+#include "test_kernel_restore.hpp"
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -174,6 +174,16 @@ protected:
         ViewTransferMessage receipt;
         EXPECT_TRUE(next_view_requests(std::span{&receiver, 1}, std::span{&receipt, 1}, std::span{&status, 1}, detail::network_time_ms()));
         send(index, receipt);
+        while (index < transport.connections.size() && std::chrono::steady_clock::now() < deadline) {
+            const auto& rows = transport.connections[index].subscriptions.rows;
+            const auto row = std::ranges::find_if(rows, [&](const auto& item) {
+                return view_subscription_transfer_key(item) == accepted.key;
+            });
+            if (row == rows.end() || row->phase != ViewInterestPhase::receiving) {
+                break;
+            }
+            pump();
+        }
         return output;
     }
     void await_peers(size_t count)
@@ -295,7 +305,9 @@ TEST_F(ViewTransport, StreamingPeerReceivesConcurrentPriorityViewAheadOfBulkTran
     std::array<ViewTransferKey, 2> keys{{{ViewKind::area, bulk.context}, {ViewKind::object, small_view.context}}};
     std::array<ViewReceiveState, 2> receivers;
     ASSERT_TRUE(expect_view_receives(keys, receivers, detail::network_time_ms(), error)) << error;
-    for (auto& r : receivers) { r.window_bytes = view_transfer_stream_window_bytes; }
+    for (auto& r : receivers) {
+        r.window_bytes = view_transfer_stream_window_bytes;
+    }
 
     std::array<ViewSnapshot, 2> output;
     std::array<ViewTransferMessage, 2> requests;
