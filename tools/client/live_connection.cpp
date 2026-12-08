@@ -2,8 +2,13 @@
 
 #include "browser_session.hpp"
 
+#include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/Strings.hpp>
+#include <nw/kernel/TwoDACache.hpp>
+#include <nw/resources/ResourceManager.hpp>
 #include <nw/server/browser_protocol.hpp>
 #include <nw/server/protocol_json.hpp>
+#include <nw/util/string.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -144,6 +149,92 @@ bool connect_with_address(LiveConnection& conn, LivePlaySession& session,
     conn.area_view_receiver = {};
     conn.diagnostic.clear();
     return true;
+}
+
+std::filesystem::path resolve_live_tlk_path(std::string_view tlk_name,
+    const nw::Vector<std::filesystem::path>& roots)
+{
+    std::filesystem::path name{tlk_name};
+    if (name.extension().empty()) {
+        name += ".tlk";
+    }
+    for (const auto& root : roots) {
+        if (root.empty()) {
+            continue;
+        }
+        const auto direct = root / name;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(direct, ec)) {
+            return direct;
+        }
+        for (std::filesystem::directory_iterator it{root, ec}, end; !ec && it != end; it.increment(ec)) {
+            if (nw::string::icmp(it->path().filename().string(), name.string())) {
+                return it->path();
+            }
+        }
+    }
+    return {};
+}
+
+bool mount_live_dependencies(const server::ModuleDependencyMessage& dep,
+    const std::filesystem::path& project_root, std::string& error)
+{
+    error.clear();
+    if (dep.haks.empty() && dep.tlk.empty()) {
+        return true;
+    }
+
+    nw::kernel::ModuleLoadOptions opts = project_root.empty()
+        ? nw::kernel::ModuleLoadOptions{}
+        : nw::kernel::module_load_options_for_project(project_root);
+    if (opts.hak_roots.empty()) {
+        opts.hak_roots.push_back(nw::kernel::config().user_path() / "hak");
+    }
+    if (opts.tlk_roots.empty()) {
+        opts.tlk_roots.push_back(nw::kernel::config().user_path() / "tlk");
+    }
+
+    try {
+        // Preflight in isolated cold owners before mutating active kernel services.
+        if (!dep.haks.empty()) {
+            nw::ResourceManager probe{nw::kernel::global_allocator()};
+            if (probe.load_module_haks(dep.haks, opts.hak_roots) != dep.haks.size()) {
+                error = "Missing or invalid required module HAKs (see resource log)";
+                return false;
+            }
+        }
+        std::filesystem::path tlk_path;
+        if (!dep.tlk.empty()) {
+            tlk_path = resolve_live_tlk_path(dep.tlk, opts.tlk_roots);
+            nw::kernel::Strings probe_strings{nw::kernel::global_allocator()};
+            if (tlk_path.empty() || !probe_strings.load_custom_tlk(tlk_path)) {
+                error = "Missing or invalid custom TLK: " + dep.tlk;
+                return false;
+            }
+        }
+
+        // Mount into the live client kernel so tilesets, 2DAs, models, textures,
+        // and profile visual resolvers see module HAKs and custom TLK.
+        auto& resman = nw::kernel::resman();
+        if (!dep.haks.empty() && resman.module_hak_count() == 0) {
+            if (resman.load_module_haks(dep.haks, opts.hak_roots) != dep.haks.size()) {
+                error = "Failed to mount required module HAKs into client resource manager";
+                return false;
+            }
+        }
+        if (!tlk_path.empty()) {
+            if (!nw::kernel::strings().load_custom_tlk(tlk_path)) {
+                error = "Failed to load custom TLK into client strings service: " + dep.tlk;
+                return false;
+            }
+        }
+        nw::kernel::twodas().clear();
+        nw::kernel::services().initialize(nw::kernel::ServiceInitTime::module_post_load);
+        return true;
+    } catch (const std::exception& ex) {
+        error = ex.what();
+        return false;
+    }
 }
 
 bool send_browser_control(LiveConnection& conn, const server::BrowserMessage& message, std::string& error)
@@ -405,7 +496,7 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                 }
                 if (!dependency[0].haks.empty() || !dependency[0].tlk.empty()) {
                     std::string dep_error;
-                    if (!validate_browser_dependencies(dependency[0], dep_error)) {
+                    if (!mount_live_dependencies(dependency[0], conn.dependency_project_root, dep_error)) {
                         return fail(std::move(dep_error));
                     }
                 }

@@ -7,6 +7,7 @@
 #include <nw/server/view_transfer.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -49,6 +50,7 @@ struct LiveConnection {
     uint32_t view_capabilities = 0;
     server::ViewInterestMessage accepted_area_view;
     server::ViewReceiveState area_view_receiver;
+    std::filesystem::path dependency_project_root;
     std::string diagnostic;
 
     LiveConnection() = default;

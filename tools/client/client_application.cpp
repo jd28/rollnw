@@ -407,7 +407,12 @@ int run_client_application(const char* executable, const ClientApplicationOption
 #endif
         } else if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::module_path) {
             const auto module_path = std::filesystem::absolute(options.play_target).lexically_normal();
-            if (!nw::kernel::resman().load_module(module_path)) {
+            state.live_play.connection.dependency_project_root = std::filesystem::is_directory(module_path)
+                ? module_path
+                : module_path.parent_path();
+            if (nw::kernel::resman().load_module(module_path)) {
+                nw::kernel::resman().initialize(nw::kernel::ServiceInitTime::module_post_load);
+            } else {
                 LOG_F(WARNING, "Live play: could not mount local module resources from '{}'",
                     module_path.string());
             }

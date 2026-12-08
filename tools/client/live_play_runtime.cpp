@@ -524,7 +524,9 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
             continue;
         }
         if (tile.id < 0 || static_cast<size_t>(tile.id) >= tileset.tiles.size()) {
-            error = "Live area tile ID out of range for tileset";
+            error = "Live area tile ID " + std::to_string(tile.id)
+                + " out of range for tileset '" + set_key.filename()
+                + "' (tiles=" + std::to_string(tileset.tiles.size()) + ")";
             return false;
         }
         const auto& name = tileset.tiles[static_cast<size_t>(tile.id)].model;
