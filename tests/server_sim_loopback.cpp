@@ -1350,6 +1350,11 @@ fn set_conv(c: Creature, dlg: string): bool {
     // First publish delivers baseline RNJV v1 journal snapshot on join.
     std::array<ReceivedPackets, 2> rx;
     step_and_publish(1, rx, false);
+    const auto journal_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (rx[0].journals.empty() && std::chrono::steady_clock::now() < journal_deadline) {
+        pump();
+        drain_client_packets(0, rx[0]);
+    }
     ASSERT_FALSE(rx[0].journals.empty());
     EXPECT_EQ(rx[0].journals.front().actor, player);
     EXPECT_NE((rx[0].journals.front().flags & sim_journal_flag_baseline), 0u);

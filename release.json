@@ -1,7 +1,12 @@
 {
   "schema": 1,
-  "tag": "2026.10.24",
+  "tag": "2026.12.08",
   "tools": {
-    "rollnw-client": "0.3.0"
+    "mudl": "0.6.0",
+    "rollnw-client": "0.5.0",
+    "rollnw-server": "0.2.0",
+    "smalls": "0.2.0",
+    "smalls-datagen": "0.2.0",
+    "smalls-lsp": "0.2.0"
   }
 }
