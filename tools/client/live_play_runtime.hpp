@@ -59,6 +59,7 @@ struct LiveWorldClickInput {
     uint32_t door_index = UINT32_MAX;
     uint8_t door_side = 0;
     bool hostile_modifier = false;
+    bool dm_teleport_modifier = false;
 };
 
 // Batch transform: maps world click hits into discrete LiveActionRequest rows.
@@ -140,8 +141,10 @@ struct LivePlayRuntime {
     // Installed external area scene tracking & dynamic AOI actor membership.
     bool scene_installed = false;
     uint64_t installed_scene_generation = 0;
+    uint64_t installed_area_switch_generation = 0;
     ObjectHandle installed_area_handle{};
     uint64_t installed_area_sequence = 0;
+    ObjectHandle selected_target{};
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
 
@@ -153,6 +156,7 @@ struct LivePlayRuntime {
     std::string target;
     LivePlayTargetKind target_kind = LivePlayTargetKind::invalid;
     server::RunMode run_mode = server::RunMode::live_game;
+    server::SimSessionRole requested_role = server::SimSessionRole::player;
     bool local_server_connecting = false;
     std::string diagnostic;
 };

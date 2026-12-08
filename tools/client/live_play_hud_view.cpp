@@ -62,6 +62,41 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
             }
             return;
         }
+        if (id == "live_hud_dm_pause") {
+            (void)dm_toggle_pause_live_play_hud(session_);
+            event.StopPropagation();
+            return;
+        }
+        if (id == "live_hud_dm_possess_toggle") {
+            if (hud_.possessing) {
+                (void)dm_unpossess_live_play_hud(session_);
+            } else if (hud_.selected_target != ObjectHandle{}) {
+                (void)dm_possess_selected_live_play_hud(session_, hud_.selected_target);
+            }
+            event.StopPropagation();
+            return;
+        }
+        if (id == "live_hud_dm_heal") {
+            if (hud_.selected_target != ObjectHandle{}) {
+                (void)dm_set_vitals_live_play_hud(session_, hud_.selected_target, -1);
+            }
+            event.StopPropagation();
+            return;
+        }
+        if (id == "live_hud_dm_kill") {
+            if (hud_.selected_target != ObjectHandle{}) {
+                (void)dm_set_vitals_live_play_hud(session_, hud_.selected_target, 0);
+            }
+            event.StopPropagation();
+            return;
+        }
+        if (el->IsClassSet("live_hud_dm_area_btn")) {
+            event.StopPropagation();
+            if (const auto area_slot = parse_u32_attribute(*el, "data-area-slot")) {
+                (void)dm_jump_area_live_play_hud(session_, *area_slot);
+            }
+            return;
+        }
     }
 }
 
@@ -122,6 +157,59 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
     if (auto* diag = doc->GetElementById("live_hud_diagnostic")) {
         diag->SetInnerRML(encode_rml(hud.diagnostic));
         diag->SetClass("visible", !hud.diagnostic.empty());
+    }
+
+    if (auto* dm_bar = doc->GetElementById("live_hud_dm_bar")) {
+        dm_bar->SetClass("visible", hud.is_dm);
+        if (hud.is_dm) {
+            if (auto* pause_btn = doc->GetElementById("live_hud_dm_pause")) {
+                pause_btn->SetInnerRML(hud.paused ? "Resume [Space]" : "Pause [Space]");
+                pause_btn->SetClass("active", hud.paused);
+            }
+            if (auto* areas = doc->GetElementById("live_hud_dm_areas")) {
+                std::string markup;
+                for (const auto& area : hud.dm_areas) {
+                    const std::string label = area.area_resref.empty()
+                        ? fmt::format("Area {}", area.area_slot)
+                        : area.area_resref;
+                    markup += fmt::format(
+                        "<button class=\"live_hud_button live_hud_dm_area_btn{}\" type=\"button\" data-area-slot=\"{}\">{}</button>",
+                        area.is_current ? " active" : "",
+                        area.area_slot,
+                        encode_rml(label));
+                }
+                areas->SetInnerRML(markup);
+            }
+            if (auto* selected = doc->GetElementById("live_hud_dm_selected")) {
+                selected->SetInnerRML(hud.selected_target_label.empty()
+                        ? "Target: None"
+                        : encode_rml(hud.selected_target_label));
+            }
+            const bool has_target = hud.selected_target != ObjectHandle{};
+            if (auto* possess_btn = doc->GetElementById("live_hud_dm_possess_toggle")) {
+                possess_btn->SetInnerRML(hud.possessing ? "Unpossess" : "Possess");
+                possess_btn->SetClass("active", hud.possessing);
+                const bool enabled = hud.possessing || has_target;
+                if (enabled) {
+                    possess_btn->RemoveAttribute("disabled");
+                    possess_btn->SetClass("disabled", false);
+                } else {
+                    possess_btn->SetAttribute("disabled", "disabled");
+                    possess_btn->SetClass("disabled", true);
+                }
+            }
+            for (const char* btn_id : {"live_hud_dm_heal", "live_hud_dm_kill"}) {
+                if (auto* btn = doc->GetElementById(btn_id)) {
+                    if (has_target) {
+                        btn->RemoveAttribute("disabled");
+                        btn->SetClass("disabled", false);
+                    } else {
+                        btn->SetAttribute("disabled", "disabled");
+                        btn->SetClass("disabled", true);
+                    }
+                }
+            }
+        }
     }
 
     if (auto* conv = doc->GetElementById("live_hud_conversation")) {
@@ -202,6 +290,7 @@ bool live_play_hud_contains_point(const LivePlayHudView& view, Rml::Vector2f poi
         return false;
     }
     return point_within_element(view.document, "live_hud_status_bar", point)
+        || point_within_element(view.document, "live_hud_dm_bar", point)
         || point_within_element(view.document, "live_hud_conversation", point)
         || point_within_element(view.document, "live_hud_journal", point)
         || point_within_element(view.document, "live_hud_diagnostic", point);

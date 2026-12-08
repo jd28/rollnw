@@ -259,11 +259,21 @@ bool build_live_world_click_commands(std::span<const LiveWorldClickInput> inputs
         switch (in.kind) {
         case LiveWorldClickKind::ground:
             if (finite_vec3(in.point)) {
-                outputs[i] = LiveActionRequest{
-                    .kind = server::SimCommandKind::move_to,
-                    .point = in.point,
-                    .flags = server::sim_command_flag_has_point,
-                };
+                if (in.dm_teleport_modifier) {
+                    outputs[i] = LiveActionRequest{
+                        .kind = server::SimCommandKind::dm_jump_area,
+                        .point = in.point,
+                        .param0 = -1,
+                        .param1 = 0,
+                        .flags = server::sim_command_flag_has_point,
+                    };
+                } else {
+                    outputs[i] = LiveActionRequest{
+                        .kind = server::SimCommandKind::move_to,
+                        .point = in.point,
+                        .flags = server::sim_command_flag_has_point,
+                    };
+                }
             }
             break;
 
@@ -616,13 +626,16 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
 {
     runtime.scene_installed = false;
     runtime.installed_scene_generation = 0;
+    runtime.installed_area_switch_generation = 0;
     runtime.installed_area_handle = ObjectHandle{};
     runtime.installed_area_sequence = 0;
+    runtime.selected_target = ObjectHandle{};
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
     runtime.frame_updates.previous_door_states.clear();
     runtime.door_handles_scratch.clear();
     runtime.door_indices_scratch.clear();
+    runtime.requested_role = server::SimSessionRole::player;
     runtime.local_server_connecting = false;
     runtime.diagnostic.clear();
 }
@@ -632,6 +645,19 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
     double render_time_s)
 {
     const auto& session = runtime.session;
+    if (runtime.selected_target != ObjectHandle{}
+        && runtime.selected_target.id == object_invalid) {
+        runtime.selected_target = ObjectHandle{};
+    }
+    if (session.area_switch_generation != runtime.installed_area_switch_generation) {
+        runtime.scene_installed = false;
+        runtime.installed_area_handle = ObjectHandle{};
+        runtime.installed_area_sequence = 0;
+        runtime.selected_target = ObjectHandle{};
+        runtime.scene_actors.clear();
+        runtime.skipped_actors.clear();
+        runtime.frame_updates.previous_door_states.clear();
+    }
     if (!session.area_view.has_value()) {
         runtime.scene_installed = false;
         return false;
@@ -642,6 +668,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         || !viewer.scene()
         || !viewer.scene()->external_object_identities
         || viewer.scene_generation() != runtime.installed_scene_generation
+        || runtime.installed_area_switch_generation != session.area_switch_generation
         || runtime.installed_area_handle != snapshot.view.area
         || runtime.installed_area_sequence != snapshot.context.sequence;
 
@@ -670,6 +697,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
 
         runtime.scene_installed = true;
         runtime.installed_scene_generation = viewer.scene_generation();
+        runtime.installed_area_switch_generation = session.area_switch_generation;
         runtime.installed_area_handle = snapshot.view.area;
         runtime.installed_area_sequence = snapshot.context.sequence;
         runtime.scene_actors.clear();

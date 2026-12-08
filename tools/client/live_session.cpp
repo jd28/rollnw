@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -114,10 +115,36 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::start_conversation:
     case SimCommandKind::select_conversation_reply:
     case SimCommandKind::abort_conversation:
+    case SimCommandKind::dm_jump_area:
+    case SimCommandKind::dm_set_paused:
+    case SimCommandKind::dm_possess:
+    case SimCommandKind::dm_set_vitals:
         return true;
     default:
         return false;
     }
+}
+
+bool parse_session_role(std::string_view text, server::SimSessionRole& out) noexcept
+{
+    if (text == "player") {
+        out = server::SimSessionRole::player;
+        return true;
+    }
+    if (text == "dm") {
+        out = server::SimSessionRole::dm;
+        return true;
+    }
+    return false;
+}
+
+bool parse_json_u64_handle(const nlohmann::json& value, uint64_t& out) noexcept
+{
+    if (value.is_number_unsigned()) {
+        out = value.get<uint64_t>();
+        return true;
+    }
+    return server::detail::identity(value, out);
 }
 
 bool parse_run_mode(std::string_view text, server::RunMode& out) noexcept
@@ -148,9 +175,15 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.controlled_actor = ObjectHandle{};
     session.area_handle = ObjectHandle{};
     session.run_mode = server::RunMode::live_game;
+    session.role = server::SimSessionRole::player;
+    session.dm_areas.clear();
+    session.possessing = false;
     session.area_resref.clear();
     session.area_document_id = 0;
+    session.current_area_slot = UINT32_MAX;
     session.catalog_generation = 0;
+    session.area_switch_generation = 0;
+    session.pending_area_view_reload = false;
     session.paused = false;
 
     session.actors.clear();
@@ -175,6 +208,7 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.has_journal_tick = false;
 
     session.area_view.reset();
+    session.area_view_ready = false;
 
     session.next_command_sequence = 1;
     session.pending_commands.clear();
@@ -273,13 +307,74 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
         parsed_catalog_gen = doc["catalog_generation"].get<uint64_t>();
     }
 
+    server::SimSessionRole parsed_role = server::SimSessionRole::player;
+    if (doc.contains("role")) {
+        if (!doc["role"].is_string()
+            || !parse_session_role(doc["role"].get_ref<const std::string&>(), parsed_role)) {
+            error = "Invalid role in session_ready";
+            return false;
+        }
+    }
+
+    std::vector<LiveDmAreaEntry> parsed_areas;
+    if (doc.contains("areas")) {
+        if (!doc["areas"].is_array() || doc["areas"].size() > live_max_dm_areas) {
+            error = "Invalid areas list in session_ready";
+            return false;
+        }
+        parsed_areas.reserve(doc["areas"].size());
+        for (const auto& entry : doc["areas"]) {
+            if (!entry.is_object()) {
+                error = "Invalid area entry in session_ready";
+                return false;
+            }
+            uint32_t slot = UINT32_MAX;
+            uint64_t raw_handle = 0;
+            uint32_t doc_id = 0;
+            if (!entry.contains("area_slot") || !server::detail::number(entry["area_slot"], slot)
+                || !entry.contains("area_handle") || !parse_json_u64_handle(entry["area_handle"], raw_handle)
+                || !entry.contains("area_resref") || !entry["area_resref"].is_string()
+                || !entry.contains("area_document_id") || !server::detail::number(entry["area_document_id"], doc_id)) {
+                error = "Malformed area entry in session_ready";
+                return false;
+            }
+            parsed_areas.push_back(LiveDmAreaEntry{
+                .area_slot = slot,
+                .area_handle = ObjectHandle::from_ull(raw_handle),
+                .area_resref = entry["area_resref"].get<std::string>(),
+                .area_document_id = doc_id,
+            });
+        }
+    }
+
+    uint32_t resolved_area_slot = UINT32_MAX;
+    for (const auto& area : parsed_areas) {
+        if (parsed_area != ObjectHandle{} && area.area_handle == parsed_area) {
+            resolved_area_slot = area.area_slot;
+            break;
+        }
+    }
+    if (resolved_area_slot == UINT32_MAX && !parsed_area_resref.empty()) {
+        for (const auto& area : parsed_areas) {
+            if (area.area_resref == parsed_area_resref) {
+                resolved_area_slot = area.area_slot;
+                break;
+            }
+        }
+    }
+
     session.world = parsed_world;
     session.run_mode = parsed_mode;
+    session.role = parsed_role;
+    session.dm_areas = std::move(parsed_areas);
+    session.possessing = false;
     session.controlled_actor = parsed_actor;
     session.area_handle = parsed_area;
     session.area_resref = std::move(parsed_area_resref);
     session.area_document_id = parsed_area_doc_id;
+    session.current_area_slot = resolved_area_slot;
     session.catalog_generation = parsed_catalog_gen;
+    session.pending_area_view_reload = false;
     session.phase = LiveSessionPhase::ready;
     session.diagnostic.clear();
     return true;
@@ -337,6 +432,11 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                 session.area_handle = frame.area;
             }
             session.resync_in_progress = false;
+        } else if (session.area_handle != ObjectHandle{}
+            && frame.area != ObjectHandle{}
+            && frame.area != session.area_handle) {
+            ++stats.dropped_stale;
+            continue;
         }
 
         for (const auto& row : frame.actors) {
@@ -486,6 +586,61 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
             case server::SimEventKind::actor_left:
                 remove_actor_by_handle(session, ev.source);
+                break;
+
+            case server::SimEventKind::area_changed: {
+                session.area_handle = ev.target;
+                session.current_area_slot = ev.value0 >= 0
+                    ? static_cast<uint32_t>(ev.value0)
+                    : UINT32_MAX;
+                session.area_document_id = ev.value1 >= 0
+                    ? static_cast<uint32_t>(ev.value1)
+                    : 0u;
+                bool matched_resref = false;
+                if (session.current_area_slot != UINT32_MAX) {
+                    for (const auto& area : session.dm_areas) {
+                        if (area.area_slot == session.current_area_slot) {
+                            session.area_resref = area.area_resref;
+                            if (session.area_document_id == 0u) {
+                                session.area_document_id = area.area_document_id;
+                            }
+                            matched_resref = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched_resref && session.area_handle != ObjectHandle{}) {
+                    for (const auto& area : session.dm_areas) {
+                        if (area.area_handle == session.area_handle) {
+                            session.area_resref = area.area_resref;
+                            session.current_area_slot = area.area_slot;
+                            if (session.area_document_id == 0u) {
+                                session.area_document_id = area.area_document_id;
+                            }
+                            matched_resref = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched_resref) {
+                    session.area_resref.clear();
+                }
+                session.actors.clear();
+                session.actor_index_by_handle.clear();
+                session.doors.clear();
+                session.door_slot_by_index.clear();
+                session.area_view.reset();
+                session.area_view_ready = false;
+                ++session.area_switch_generation;
+                session.pending_area_view_reload = true;
+                break;
+            }
+
+            case server::SimEventKind::control_changed:
+                if (ev.target != ObjectHandle{}) {
+                    session.controlled_actor = ev.target;
+                }
+                session.possessing = (ev.value0 != 0);
                 break;
 
             default:
@@ -727,6 +882,38 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
             ++stats.rejected_invalid;
             continue;
         }
+        if (server::is_dm_command_kind(action.kind)) {
+            if (session.role != server::SimSessionRole::dm) {
+                ++stats.rejected_invalid;
+                continue;
+            }
+            bool valid_dm = true;
+            switch (action.kind) {
+            case server::SimCommandKind::dm_jump_area:
+                valid_dm = action.param0 >= -1;
+                break;
+            case server::SimCommandKind::dm_set_paused:
+                valid_dm = (action.param0 == 0 || action.param0 == 1);
+                break;
+            case server::SimCommandKind::dm_possess:
+                valid_dm = action.target == ObjectHandle{}
+                    || (action.target.type == ObjectType::creature
+                        && action.target.id != object_invalid);
+                break;
+            case server::SimCommandKind::dm_set_vitals:
+                valid_dm = action.target != ObjectHandle{}
+                    && action.target.id != object_invalid
+                    && action.param0 >= -1;
+                break;
+            default:
+                valid_dm = false;
+                break;
+            }
+            if (!valid_dm) {
+                ++stats.rejected_invalid;
+                continue;
+            }
+        }
         server::SimCommand cmd{
             .actor = session.controlled_actor,
             .target = action.target,
@@ -737,13 +924,59 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
             .kind = action.kind,
             .flags = action.flags,
         };
-        if (cmd.kind == server::SimCommandKind::move_to) {
+        if (cmd.kind == server::SimCommandKind::move_to
+            || cmd.kind == server::SimCommandKind::dm_jump_area) {
             cmd.flags |= server::sim_command_flag_has_point;
         }
         enqueue_discrete_command(session, cmd, stats);
     }
 
     return stats;
+}
+
+LiveCommandBuildStats enqueue_live_dm_jump_area(LivePlaySession& session,
+    ObjectHandle target_actor, int32_t target_area_slot, glm::vec3 position,
+    int32_t yaw_mrad)
+{
+    const std::array actions{LiveActionRequest{
+        .kind = server::SimCommandKind::dm_jump_area,
+        .target = target_actor,
+        .point = position,
+        .param0 = target_area_slot,
+        .param1 = yaw_mrad,
+        .flags = server::sim_command_flag_has_point,
+    }};
+    return enqueue_live_actions(session, actions);
+}
+
+LiveCommandBuildStats enqueue_live_dm_set_paused(LivePlaySession& session, bool paused)
+{
+    const std::array actions{LiveActionRequest{
+        .kind = server::SimCommandKind::dm_set_paused,
+        .param0 = paused ? 1 : 0,
+    }};
+    return enqueue_live_actions(session, actions);
+}
+
+LiveCommandBuildStats enqueue_live_dm_possess(LivePlaySession& session,
+    ObjectHandle target_creature)
+{
+    const std::array actions{LiveActionRequest{
+        .kind = server::SimCommandKind::dm_possess,
+        .target = target_creature,
+    }};
+    return enqueue_live_actions(session, actions);
+}
+
+LiveCommandBuildStats enqueue_live_dm_set_vitals(LivePlaySession& session,
+    ObjectHandle target_actor, int32_t hp_current)
+{
+    const std::array actions{LiveActionRequest{
+        .kind = server::SimCommandKind::dm_set_vitals,
+        .target = target_actor,
+        .param0 = hp_current,
+    }};
+    return enqueue_live_actions(session, actions);
 }
 
 size_t drain_live_command_packets(LivePlaySession& session,

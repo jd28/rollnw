@@ -59,7 +59,7 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplication
 #ifdef ROLLNW_WITH_SERVER
                 std::string connect_error;
                 if (!nw::toolset::connect_live(state.live_play.connection, state.live_play.session,
-                        ev->port, server::AccessToken{}, connect_error)) {
+                        ev->port, server::AccessToken{}, connect_error, state.live_play.requested_role)) {
                     LOG_F(ERROR, "Live play local server connect failed: {}", connect_error);
                     nw::toolset::fail_live_session(state.live_play.session, connect_error);
                 }
@@ -670,7 +670,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 fps_context->Render();
             }
             const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
-            (void)nw::toolset::sync_live_play_hud_state(state.live_play.session, state.live_play.hud);
+            (void)nw::toolset::sync_live_play_hud_state(
+                state.live_play.session, state.live_play.hud, state.live_play.selected_target);
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
                 state.live_play.hud.diagnostic = state.live_play.diagnostic;
                 ++state.live_play.hud.revision;

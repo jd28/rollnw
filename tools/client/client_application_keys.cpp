@@ -36,7 +36,14 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     if (state.mode == ClientMode::live_play) {
         if (!event.key.repeat) {
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
-            if (event.key.key == SDLK_J && no_cmd_mod) {
+            const bool text_focused = nw::toolset::focused_text_input(context)
+                || nw::toolset::focused_text_input(palette_context);
+            if (event.key.key == SDLK_SPACE && no_cmd_mod && !text_focused
+                && !state.live_play.hud.conversation_visible
+                && state.live_play.session.role == nw::server::SimSessionRole::dm
+                && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
+                (void)nw::toolset::dm_toggle_pause_live_play_hud(state.live_play.session);
+            } else if (event.key.key == SDLK_J && no_cmd_mod && !text_focused) {
                 (void)nw::toolset::toggle_live_play_hud_journal(state.live_play.hud);
             } else if (event.key.key == SDLK_ESCAPE) {
                 if (state.live_play.hud.conversation_visible) {

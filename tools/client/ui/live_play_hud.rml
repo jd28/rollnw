@@ -29,9 +29,24 @@
     }
     .live_hud_button:hover, .live_hud_button:focus { background: #b89b5830; border-color: #d5b980; }
     .live_hud_button.active { background: #b89b5840; border-color: #d5b980; }
+    .live_hud_button.disabled { opacity: 0.5; cursor: default; }
+    .live_hud_button.disabled:hover, .live_hud_button.disabled:focus { background: #1c1a15; border-color: #a38c5e; }
+
+    #live_hud_dm_bar {
+      display: none; position: absolute; left: 12dp; top: 48dp; right: 12dp; min-height: 32dp;
+      align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8dp;
+      padding: 4dp 12dp; background: #171420d4; border: 1dp #9a7ec2; pointer-events: auto;
+    }
+    #live_hud_dm_bar.visible { display: flex; }
+    #live_hud_dm_badge {
+      padding: 1dp 7dp; border: 1dp #9a7ec2; background: #2c2140; color: #e2d1fa;
+      font-size: 11dp; font-weight: bold;
+    }
+    #live_hud_dm_areas { display: flex; align-items: center; gap: 4dp; flex-wrap: wrap; }
+    #live_hud_dm_selected { color: #d5c7e8; font-size: 11dp; }
 
     #live_hud_diagnostic {
-      display: none; position: absolute; left: 12dp; top: 50dp; max-width: 520dp;
+      display: none; position: absolute; left: 12dp; top: 86dp; max-width: 520dp;
       padding: 6dp 10dp; background: #3a181ae0; border: 1dp #dc5c64; color: #f8c8cb;
       font-size: 12dp; pointer-events: auto;
     }
@@ -76,7 +91,7 @@
     }
 
     #live_hud_journal {
-      display: none; position: absolute; right: 12dp; top: 52dp; bottom: 20dp; width: 320dp;
+      display: none; position: absolute; right: 12dp; top: 88dp; bottom: 20dp; width: 320dp;
       flex-direction: column; background: #10100ed8; border: 1dp #a38c5e; pointer-events: auto;
     }
     #live_hud_journal.visible { display: flex; }
@@ -105,6 +120,20 @@
       <div class="live_hud_group">
         <span id="live_hud_status_badge">Disconnected</span>
         <button id="live_hud_journal_toggle" class="live_hud_button" type="button">Journal [J]</button>
+      </div>
+    </div>
+
+    <div id="live_hud_dm_bar">
+      <div class="live_hud_group">
+        <span id="live_hud_dm_badge">DM</span>
+        <button id="live_hud_dm_pause" class="live_hud_button" type="button">Pause [Space]</button>
+        <div id="live_hud_dm_areas"></div>
+      </div>
+      <div class="live_hud_group">
+        <span id="live_hud_dm_selected">Target: None</span>
+        <button id="live_hud_dm_possess_toggle" class="live_hud_button" type="button">Possess</button>
+        <button id="live_hud_dm_heal" class="live_hud_button" type="button">Heal</button>
+        <button id="live_hud_dm_kill" class="live_hud_button" type="button">Kill</button>
       </div>
     </div>
 

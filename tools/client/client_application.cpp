@@ -382,12 +382,15 @@ int run_client_application(const char* executable, const ClientApplicationOption
         palette_doc->Hide();
         state.live_play.target = options.play_target;
         state.live_play.run_mode = options.play_mode;
+        state.live_play.requested_role = options.play_dm
+            ? server::SimSessionRole::dm
+            : server::SimSessionRole::player;
         state.live_play.target_kind = nw::toolset::classify_live_play_target(options.play_target);
         std::string live_error;
         if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::endpoint) {
 #ifdef ROLLNW_WITH_SERVER
             if (!nw::toolset::connect_live_endpoint(state.live_play.connection, state.live_play.session,
-                    options.play_target, server::AccessToken{}, live_error)) {
+                    options.play_target, server::AccessToken{}, live_error, state.live_play.requested_role)) {
                 LOG_F(ERROR, "Live play endpoint connection failed: {}", live_error);
                 nw::toolset::fail_live_session(state.live_play.session, live_error);
             }
@@ -418,7 +421,8 @@ int run_client_application(const char* executable, const ClientApplicationOption
             nw::toolset::fail_live_session(state.live_play.session,
                 "Invalid --play target: expected host:port or module path");
         }
-        (void)nw::toolset::sync_live_play_hud_state(state.live_play.session, state.live_play.hud);
+        (void)nw::toolset::sync_live_play_hud_state(
+            state.live_play.session, state.live_play.hud, state.live_play.selected_target);
         nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true);
     } else {
         if (options.server_connection) {

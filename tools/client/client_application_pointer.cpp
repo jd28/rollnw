@@ -27,17 +27,30 @@ namespace nw::toolset::client_application_detail {
 namespace {
 
 void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationState& state,
-    Rml::Vector2f point, ClientViewportRect rect, bool hostile_modifier)
+    Rml::Vector2f point, ClientViewportRect rect, bool hostile_modifier, bool dm_teleport_modifier)
 {
     auto& live = state.live_play;
     if (live.session.phase != nw::toolset::LiveSessionPhase::ready || !live.scene_installed) {
         return;
     }
 
+    const bool is_dm = live.session.role == nw::server::SimSessionRole::dm;
+    nw::toolset::LiveWorldClickInput click{};
+    if (is_dm && dm_teleport_modifier) {
+        if (const auto surface = renderer.viewer_area_surface_point(point.x, point.y, rect)) {
+            click.kind = nw::toolset::LiveWorldClickKind::ground;
+            click.point = *surface;
+            click.dm_teleport_modifier = true;
+        }
+        if (const auto action = nw::toolset::build_live_world_click_command(click)) {
+            (void)nw::toolset::enqueue_live_actions(live.session, std::span{&*action, 1});
+        }
+        return;
+    }
+
     nw::toolset::collect_live_door_pick_candidates(
         live.session, live.door_handles_scratch, live.door_indices_scratch);
 
-    nw::toolset::LiveWorldClickInput click{};
     if (!live.door_handles_scratch.empty()) {
         if (const auto door_hit = renderer.viewer_area_door_hit(
                 point.x, point.y, rect, live.door_handles_scratch);
@@ -51,7 +64,7 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
 
     if (click.kind == nw::toolset::LiveWorldClickKind::none) {
         const auto picked = renderer.pick_live_area_object(point.x, point.y, rect);
-        if (picked != nw::ObjectHandle{} && picked != live.session.controlled_actor) {
+        if (picked != nw::ObjectHandle{} && (is_dm || picked != live.session.controlled_actor)) {
             switch (picked.type) {
             case nw::ObjectType::item:
                 click.kind = nw::toolset::LiveWorldClickKind::item;
@@ -62,9 +75,20 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                 click.target = picked;
                 break;
             case nw::ObjectType::creature:
-                click.kind = nw::toolset::LiveWorldClickKind::creature;
-                click.target = picked;
-                click.hostile_modifier = hostile_modifier;
+                if (is_dm) {
+                    live.selected_target = picked;
+                    if (hostile_modifier && picked != live.session.controlled_actor) {
+                        click.kind = nw::toolset::LiveWorldClickKind::creature;
+                        click.target = picked;
+                        click.hostile_modifier = true;
+                    } else {
+                        return;
+                    }
+                } else {
+                    click.kind = nw::toolset::LiveWorldClickKind::creature;
+                    click.target = picked;
+                    click.hostile_modifier = hostile_modifier;
+                }
                 break;
             case nw::ObjectType::door: {
                 for (size_t i = 0; i < live.door_handles_scratch.size(); ++i) {
@@ -128,8 +152,13 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
         if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
             state.viewer_viewport_last_point = point;
             if (event.button.button == SDL_BUTTON_LEFT) {
-                const bool hostile = (SDL_GetModState() & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
-                handle_live_play_world_click(renderer, state, point, live_rect, hostile);
+                const SDL_Keymod mods = SDL_GetModState();
+                const bool is_dm = state.live_play.session.role == nw::server::SimSessionRole::dm;
+                const bool dm_teleport = is_dm && (mods & SDL_KMOD_CTRL) != 0;
+                const bool hostile = is_dm
+                    ? (mods & SDL_KMOD_SHIFT) != 0
+                    : (mods & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
+                handle_live_play_world_click(renderer, state, point, live_rect, hostile, dm_teleport);
             } else if (event.button.button == SDL_BUTTON_RIGHT || event.button.button == SDL_BUTTON_MIDDLE) {
                 state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::pc;
                 state.viewer_viewport_drag_mode = ClientViewportDragMode::look;

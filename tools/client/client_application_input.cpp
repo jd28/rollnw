@@ -32,8 +32,11 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             && state.live_play.scene_installed;
         const bool conversation_blocking = state.live_play.hud.conversation_visible
             && state.live_play.hud.can_select_reply;
+        const ClientControlRole live_role = state.live_play.session.role == server::SimSessionRole::dm
+            ? ClientControlRole::dm
+            : ClientControlRole::player;
         return {
-            .map = client_input_map(ClientControlRole::player, false),
+            .map = client_input_map(live_role, false),
             .pointer_owner = state.viewer_viewport_pointer_owner,
             .world_available = world_available,
             .command_modal = false,

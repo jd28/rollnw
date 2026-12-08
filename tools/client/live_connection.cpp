@@ -91,7 +91,8 @@ bool parse_endpoint_address(std::string_view endpoint, SteamNetworkingIPAddr& ou
 }
 
 bool connect_with_address(LiveConnection& conn, LivePlaySession& session,
-    const SteamNetworkingIPAddr& address, const server::AccessToken& token, std::string& error)
+    const SteamNetworkingIPAddr& address, const server::AccessToken& token,
+    server::SimSessionRole requested_role, std::string& error)
 {
     error.clear();
     if (conn.sockets || conn.connection != k_HSteamNetConnection_Invalid) {
@@ -132,6 +133,7 @@ bool connect_with_address(LiveConnection& conn, LivePlaySession& session,
     conn.phase = LiveConnectionPhase::connecting;
     conn.area_view_phase = LiveAreaViewPhase::idle;
     conn.greeted = false;
+    conn.requested_role = requested_role;
     conn.token = token;
     conn.last_progress_ms = server::detail::network_time_ms();
     conn.next_view_request_id = 1;
@@ -176,6 +178,7 @@ void disconnect_live(LiveConnection& conn, LivePlaySession* session) noexcept
     conn.sockets = nullptr;
     conn.connection = k_HSteamNetConnection_Invalid;
     conn.greeted = false;
+    conn.requested_role = server::SimSessionRole::player;
     conn.token = {};
     conn.last_progress_ms = 0;
     conn.capabilities_request_id = 0;
@@ -195,7 +198,8 @@ void disconnect_live(LiveConnection& conn, LivePlaySession* session) noexcept
 }
 
 bool connect_live(LiveConnection& conn, LivePlaySession& session, uint16_t port,
-    const server::AccessToken& token, std::string& error)
+    const server::AccessToken& token, std::string& error,
+    server::SimSessionRole requested_role)
 {
     if (port == 0) {
         error = "Invalid live server port";
@@ -204,17 +208,18 @@ bool connect_live(LiveConnection& conn, LivePlaySession& session, uint16_t port,
     SteamNetworkingIPAddr address;
     address.Clear();
     address.SetIPv4(0x7f000001, port);
-    return connect_with_address(conn, session, address, token, error);
+    return connect_with_address(conn, session, address, token, requested_role, error);
 }
 
 bool connect_live_endpoint(LiveConnection& conn, LivePlaySession& session,
-    std::string_view endpoint, const server::AccessToken& token, std::string& error)
+    std::string_view endpoint, const server::AccessToken& token, std::string& error,
+    server::SimSessionRole requested_role)
 {
     SteamNetworkingIPAddr address;
     if (!parse_endpoint_address(endpoint, address, error)) {
         return false;
     }
-    return connect_with_address(conn, session, address, token, error);
+    return connect_with_address(conn, session, address, token, requested_role, error);
 }
 
 bool request_live_area_view(LiveConnection& conn, const LivePlaySession& session, std::string& error)
@@ -312,6 +317,9 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
             std::array<std::string, 1> encoded_tokens;
             server::encode_access_tokens(std::span{&conn.token, 1}, encoded_tokens);
             hello["token"] = encoded_tokens[0];
+        }
+        if (conn.requested_role == server::SimSessionRole::dm) {
+            hello["role"] = "dm";
         }
         if (!send_raw(conn, hello.dump())) {
             return fail("Cannot send live server greeting");
@@ -523,6 +531,7 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                     if (conn.area_view_receiver.phase == server::ViewTransferPhase::complete) {
                         if (std::holds_alternative<server::AreaViewSnapshot>(snapshot)) {
                             session.area_view = std::move(std::get<server::AreaViewSnapshot>(snapshot));
+                            session.area_view_ready = true;
                             auto applied = conn.accepted_area_view;
                             applied.op = server::ViewInterestOp::applied;
                             applied.status = server::ViewInterestStatus::ok;
@@ -616,6 +625,31 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
     }
 
     flush_sim_batches();
+
+    if (conn.phase == LiveConnectionPhase::ready
+        && session.pending_area_view_reload
+        && session.area_document_id != 0) {
+        if (conn.accepted_area_view.key.context.subscription != 0) {
+            auto close_msg = conn.accepted_area_view;
+            close_msg.op = server::ViewInterestOp::close;
+            close_msg.status = server::ViewInterestStatus::ok;
+            std::string close_wire;
+            std::string close_err;
+            if (server::encode_view_interests(
+                    std::span{&close_msg, 1}, std::span{&close_wire, 1}, close_err)) {
+                (void)send_raw(conn, close_wire);
+            }
+            conn.accepted_area_view = {};
+        }
+        session.pending_area_view_reload = false;
+        if (conn.auto_fetch_area_view && session.catalog_generation > 0) {
+            std::string view_err;
+            if (!request_live_area_view(conn, session, view_err)) {
+                conn.area_view_phase = LiveAreaViewPhase::failed;
+                conn.diagnostic = std::move(view_err);
+            }
+        }
+    }
 
     // Encode and transmit queued outbound RNSC SimCommandPackets in one batch.
     if (conn.phase == LiveConnectionPhase::ready) {

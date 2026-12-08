@@ -109,7 +109,12 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
   and **Slice 4D** periodic async frozen-cut `RNLC v1` live-world checkpoints
   (XXH3-64 checksum, single background writer thread with bounded 1-slot handoff,
   atomic temp-file + fsync + rename, `LiveCheckpointScheduler` strictly gated to
-  `RunMode::live_game`, and `rollnw-server --checkpoint-dir / --checkpoint-interval-sec / --resume-checkpoint`).
+  `RunMode::live_game`, and `rollnw-server --checkpoint-dir / --checkpoint-interval-sec / --resume-checkpoint`),
+  plus **Basic DM Mode & Cross-Area Transfer (Slices DM-A/DM-B)**: server DM role
+  negotiation, batch cross-area actor transfer (`area_changed`/`control_changed`),
+  core DM commands (`dm_jump_area`, `dm_set_paused`, `dm_possess`, `dm_set_vitals`),
+  client `--dm` mode, seamless live `AreaViewSnapshot` reload & scene hot-swap,
+  `ClientControlRole::dm` input routing, and minimal RmlUi DM HUD bar.
 - *Refs:* [server-simulation-plan.md](issues/closed/server-simulation-plan.md),
   [server-simulation-baselines.md](issues/server-simulation-baselines.md),
   [server-checkpoint-scheduling.md](issues/server-checkpoint-scheduling.md)
@@ -126,8 +131,8 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
   [server-ability-use-pipeline.md](issues/server-ability-use-pipeline.md)
 
 ### Phase 6 — Multi-Player Co-op Sessions · `Early`
-- **Done:** Session-to-actor binding, per-session command admission, and
-  multi-peer AOI replication.
+- **Done:** Session-to-actor binding, per-session command admission,
+  multi-peer AOI replication, DM role sessions, and cross-area actor transfer.
 - **Remaining:**
   - Tier 2 mutual authentication & stable Ed25519 identity.
   - Disconnected player-character policy (pause / AI / idle).

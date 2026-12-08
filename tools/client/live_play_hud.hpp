@@ -26,6 +26,15 @@ struct LivePlayHudJournalRow {
     bool operator==(const LivePlayHudJournalRow&) const = default;
 };
 
+struct LivePlayHudAreaRow {
+    uint32_t area_slot = UINT32_MAX;
+    std::string area_resref;
+    uint32_t area_document_id = 0;
+    bool is_current = false;
+
+    bool operator==(const LivePlayHudAreaRow&) const = default;
+};
+
 // Pure headless presentation snapshot for the single active live-play HUD.
 // Zero RmlUi, SDL, or GPU dependencies; DOM sync reads this flat snapshot only
 // when revision advances.
@@ -55,13 +64,22 @@ struct LivePlayHudState {
     bool journal_open = false;
     std::vector<LivePlayHudJournalRow> journal_entries;
 
+    // Minimal DM control bar (visible only when is_dm == true)
+    bool is_dm = false;
+    bool possessing = false;
+    uint32_t current_area_slot = UINT32_MAX;
+    std::vector<LivePlayHudAreaRow> dm_areas;
+    ObjectHandle selected_target{};
+    std::string selected_target_label;
+
     uint64_t revision = 0;
 };
 
 // Synchronizes the single live-play HUD snapshot from authoritative replicated
 // LivePlaySession state. Returns true and bumps hud.revision if any displayed
 // field changed. Singleton exception: one local window displays one HUD.
-bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& hud);
+bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& hud,
+    ObjectHandle selected_target = ObjectHandle{});
 
 // Queues SimCommandKind::select_conversation_reply for the active conversation.
 // Explicitly rejects when conversation is not visible, role is observer
@@ -77,5 +95,13 @@ bool abort_live_play_hud_conversation(LivePlaySession& session, const LivePlayHu
 // Toggles the live-play journal drawer visibility and bumps hud.revision.
 // Returns the updated journal_open state.
 bool toggle_live_play_hud_journal(LivePlayHudState& hud) noexcept;
+
+// Headless DM HUD actions. Each validates DM role and parameter bounds explicitly
+// before queueing an authoritative RNSC command via LivePlaySession.
+bool dm_jump_area_live_play_hud(LivePlaySession& session, uint32_t area_slot);
+bool dm_toggle_pause_live_play_hud(LivePlaySession& session);
+bool dm_possess_selected_live_play_hud(LivePlaySession& session, ObjectHandle target);
+bool dm_unpossess_live_play_hud(LivePlaySession& session);
+bool dm_set_vitals_live_play_hud(LivePlaySession& session, ObjectHandle target, int32_t hp_current);
 
 } // namespace nw::toolset
