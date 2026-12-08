@@ -288,9 +288,10 @@ bool configure_transport_run_mode(Transport& transport, RunMode mode, std::strin
 bool attach_sim_runtime(Transport& transport, SimRuntime& runtime, std::string& diagnostic);
 
 // Simulation-mode startup: matches occupied SimRuntime areas against BrowserCatalog
-// area documents, registers their already-instantiated live Area handles into
-// CatalogViews as borrowed roots (owns_root = false) so AreaViewSnapshot handles
-// match RNSP/RNSE identically, and records area_document_ids on SimRuntime.
+// area documents and records area_document_ids on SimRuntime. Live Area handles
+// are registered into CatalogViews on demand when clients open an area view
+// (and unregistered when unpinned) so modules with >view_root_limit areas scale
+// cleanly while preserving identical ObjectHandles across AreaViewSnapshot and RNSP/RNSE.
 bool bind_live_sim_areas(CatalogViews& owner, const BrowserCatalog& catalog,
     SimRuntime& runtime, std::string& diagnostic);
 

@@ -25,7 +25,7 @@ namespace nw::toolset {
 
 constexpr size_t live_max_replicated_actors = 4096;
 constexpr size_t live_max_replicated_doors = 1024;
-constexpr size_t live_max_dm_areas = 1024;
+constexpr size_t live_max_dm_areas = 4096;
 constexpr size_t live_recent_event_limit = 256;
 constexpr size_t live_pending_command_limit = 64;
 
@@ -183,6 +183,11 @@ void fail_live_session(LivePlaySession& session, std::string diagnostic);
 // Parses an enriched server `session_ready` JSON payload into session metadata.
 // Rejects malformed JSON, non-matching protocol version or world, or edit_workspace mode.
 bool apply_live_session_ready_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
+
+// Parses a paginated `dm_areas_chunk` JSON message emitted after `session_ready`
+// for DM sessions on modules with >128 areas. Appends bounded area entries into
+// session.dm_areas and resolves session.current_area_slot if not yet matched.
+bool apply_live_dm_areas_chunk_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
 
 // Dense read helpers (return nullptr if not present).
 [[nodiscard]] const LiveActorState* find_live_actor(const LivePlaySession& session, ObjectHandle actor) noexcept;

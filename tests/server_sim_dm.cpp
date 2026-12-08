@@ -1046,11 +1046,11 @@ protected:
         close_transport(transport);
     }
 
-    void start_host(RunMode mode)
+    void start_host(RunMode mode, uint32_t area_capacity = 8)
     {
         ASSERT_TRUE(initialize_world(world, 888, 2));
         if (mode != RunMode::edit_workspace) {
-            ASSERT_TRUE(initialize_sim_runtime(sim_rt, world, mode, 0xD201ULL, 0, 8));
+            ASSERT_TRUE(initialize_sim_runtime(sim_rt, world, mode, 0xD201ULL, 0, area_capacity));
         }
 
         credentials[0].fill(0x11);
@@ -1287,6 +1287,91 @@ TEST_F(SimDmLoopback, DmHandshakeListsAreasAndJumpDeliversAreaChangedAndBaseline
 
     EXPECT_TRUE(saw_area_changed);
     EXPECT_TRUE(saw_area1_baseline);
+}
+
+TEST_F(SimDmLoopback, LargeWorld650AreasStreamsChunkedDmCatalogUnderWireLimit)
+{
+    constexpr uint32_t k_area_count = 650;
+    start_host(RunMode::live_game, k_area_count);
+    auto& objects = nw::kernel::objects();
+
+    std::vector<nw::Area*> areas;
+    std::vector<SimAreaRegistration> regs;
+    areas.reserve(k_area_count);
+    regs.reserve(k_area_count);
+    for (uint32_t i = 0; i < k_area_count; ++i) {
+        auto* area = objects.make<nw::Area>();
+        ASSERT_NE(area, nullptr);
+        area->resref = nw::Resref{fmt::format("pw_area_{:03}", i)};
+        areas.push_back(area);
+        regs.push_back(SimAreaRegistration{
+            .area_handle = area->handle(),
+            .template_resref = area->resref,
+        });
+    }
+
+    std::vector<AreaInstanceId> area_ids(k_area_count);
+    std::vector<Status> reg_statuses(k_area_count, Status::invalid_input);
+    ASSERT_TRUE(register_sim_areas(sim_rt.world, regs, area_ids, reg_statuses));
+    for (uint32_t i = 0; i < k_area_count; ++i) {
+        ASSERT_EQ(reg_statuses[i], Status::ok);
+        sim_rt.area_document_ids[area_ids[i].slot] = i + 100u;
+    }
+    sim_rt.entry_area = area_ids[0];
+    sim_rt.entry_position = {1.0f, 1.0f, 0.0f};
+
+    connect_raw(0);
+    send_json(0, {{"version", protocol_version}, {"kind", "hello"}, {"token", std::string(64, '1')}, {"role", "dm"}});
+    const Json dep0 = receive_json(0);
+    ASSERT_EQ(dep0["kind"], "module_dependencies");
+    send_json(0, {{"version", protocol_version}, {"kind", "dependencies_ready"}, {"world", std::to_string(world.incarnation)}});
+
+    const Json ready0 = receive_json(0);
+    ASSERT_EQ(ready0["kind"], "session_ready");
+    EXPECT_EQ(ready0["role"], "dm");
+    ASSERT_TRUE(ready0["areas"].is_array());
+    EXPECT_LE(ready0["areas"].size(), 128u);
+    EXPECT_LT(ready0.dump().size(), max_message_bytes);
+
+    std::vector<uint32_t> received_slots;
+    received_slots.reserve(k_area_count);
+    for (const auto& entry : ready0["areas"]) {
+        received_slots.push_back(entry["area_slot"].get<uint32_t>());
+    }
+
+    size_t chunk_count = 0;
+    while (received_slots.size() < k_area_count) {
+        const Json chunk = receive_json(0);
+        ASSERT_TRUE(chunk.is_object()) << "Missing dm_areas_chunk at count=" << received_slots.size();
+        ASSERT_EQ(chunk["kind"], "dm_areas_chunk");
+        EXPECT_EQ(chunk["total"], k_area_count);
+        EXPECT_EQ(chunk["offset"], received_slots.size());
+        EXPECT_LT(chunk.dump().size(), max_message_bytes);
+        ASSERT_TRUE(chunk["areas"].is_array());
+        ASSERT_FALSE(chunk["areas"].empty());
+        for (const auto& entry : chunk["areas"]) {
+            received_slots.push_back(entry["area_slot"].get<uint32_t>());
+        }
+        ++chunk_count;
+    }
+
+    EXPECT_EQ(received_slots.size(), k_area_count);
+    EXPECT_GE(chunk_count, 4u);
+    EXPECT_EQ(received_slots.front(), area_ids.front().slot);
+    EXPECT_EQ(received_slots.back(), area_ids.back().slot);
+
+    // Jump DM avatar from slot 0 directly to slot 649 and verify transfer + lazy nav attempt.
+    const nw::ObjectHandle dm_actor = nw::ObjectHandle::from_ull(std::stoull(ready0["actor"].get<std::string>()));
+    const SimActorAreaTransfer xfer{
+        .actor = dm_actor,
+        .target_area = area_ids.back(),
+        .position = {4.0f, 5.0f, 0.0f},
+        .yaw = 0.0f,
+    };
+    Status xfer_status = Status::invalid_input;
+    ASSERT_TRUE(transfer_sim_actors_between_areas(sim_rt, std::span{&xfer, 1}, std::span{&xfer_status, 1}));
+    EXPECT_EQ(xfer_status, Status::ok);
+    EXPECT_EQ(sim_rt.area_nav_attempted[area_ids.back().slot], 1u);
 }
 
 } // namespace

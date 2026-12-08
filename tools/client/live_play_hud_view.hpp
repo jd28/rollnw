@@ -16,6 +16,8 @@ namespace nw::toolset {
 struct LivePlayHudView {
     Rml::ElementDocument* document = nullptr;
     uint64_t synced_revision = 0;
+    uint64_t synced_dm_areas_revision = 0;
+    bool synced_dm_areas_populated = false;
     bool visible = false;
 };
 

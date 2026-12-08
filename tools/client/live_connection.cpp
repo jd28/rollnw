@@ -234,6 +234,20 @@ bool request_live_area_view(LiveConnection& conn, const LivePlaySession& session
         return false;
     }
 
+    // Close any prior area view subscription before opening the new area so
+    // server view_interest_limit and view_root_limit stay bounded across jumps.
+    if (conn.accepted_area_view.key.context.world != 0
+        && conn.accepted_area_view.key.context.subscription != 0) {
+        auto close_msg = conn.accepted_area_view;
+        close_msg.op = server::ViewInterestOp::close;
+        close_msg.status = server::ViewInterestStatus::ok;
+        std::string wire;
+        std::string close_err;
+        if (server::encode_view_interests(std::span{&close_msg, 1}, std::span{&wire, 1}, close_err)) {
+            (void)send_raw(conn, wire);
+        }
+    }
+
     conn.accepted_area_view = {};
     conn.area_view_receiver = {};
 
@@ -571,6 +585,14 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                         conn.area_view_phase = LiveAreaViewPhase::failed;
                         conn.diagnostic = std::move(view_err);
                     }
+                }
+                continue;
+            }
+
+            if (kind == "dm_areas_chunk" && conn.phase == LiveConnectionPhase::ready) {
+                std::string chunk_error;
+                if (!apply_live_dm_areas_chunk_json(session, sv, chunk_error)) {
+                    return fail(std::move(chunk_error));
                 }
                 continue;
             }

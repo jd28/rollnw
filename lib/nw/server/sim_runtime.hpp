@@ -30,6 +30,7 @@ constexpr size_t sim_peer_conversation_snapshot_queue_limit = 16;
 constexpr size_t sim_tick_command_batch_limit = 2048;
 constexpr uint32_t sim_pose_replication_stride = 3; // 60 Hz / 3 = 20 Hz Lane A pose cadence
 constexpr uint32_t sim_default_pose_keyframe_slice = 8;
+constexpr size_t sim_eager_nav_area_threshold = 16;
 constexpr float sim_default_aoi_radius = 60.0f;
 constexpr float sim_default_pickup_reach = 1.5f;
 
@@ -57,11 +58,19 @@ struct SimModuleBootstrapStats {
     size_t areas_registered = 0;
     size_t areas_with_nav = 0;
     size_t areas_without_nav = 0;
+    size_t areas_nav_deferred = 0;
     size_t doors_registered = 0;
     size_t triggers_synced = 0;
     size_t actors_spawned = 0;
     size_t nav_actors_registered = 0;
     size_t spatial_areas_reindexed = 0;
+};
+
+struct SimAreaNavInitStats {
+    size_t areas_initialized = 0;
+    size_t areas_without_nav = 0;
+    size_t doors_registered = 0;
+    size_t nav_actors_registered = 0;
 };
 
 struct SimCommandAdmissionStats {
@@ -133,6 +142,7 @@ struct SimTickTimings {
 struct SimRuntime {
     SimWorld world;
     std::vector<AreaNavigationState> area_nav;   // Parallel to world.areas
+    std::vector<uint8_t> area_nav_attempted;     // Parallel to world.areas; 1 once nav build attempted
     std::vector<AreaTriggerState> area_triggers; // Parallel to world.areas
     std::vector<uint32_t> area_document_ids;     // Parallel to world.areas; CatalogViews document ID or 0
     std::vector<SimSessionInputState> sessions;
@@ -172,6 +182,14 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
 // spawns authored area creatures, and records the module entry location.
 bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
     std::string& diagnostic, SimModuleBootstrapStats* out_stats = nullptr);
+
+// Batch lazy navigation initializer for occupied areas whose Detour navmesh was
+// deferred at module startup. Attempts each requested area at most once; when
+// tile geometry yields a navmesh, registers all currently spawned actors in
+// that area into the newly built AreaNavigationState.
+bool ensure_sim_areas_nav_initialized(SimRuntime& runtime,
+    std::span<const AreaInstanceId> areas,
+    SimAreaNavInitStats* out_stats = nullptr);
 
 // Binds an admitted session to a playable actor when completing dependencies_ready
 // in live/preview mode. Preserves an existing pre-bound actor if already bound;

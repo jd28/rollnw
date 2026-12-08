@@ -19,7 +19,7 @@
 
 namespace nw::server {
 
-constexpr uint32_t sim_max_areas = 256;
+constexpr uint32_t sim_max_areas = 4096;
 constexpr uint32_t sim_max_actors_per_area = 4096;
 constexpr uint32_t sim_invalid_slot = UINT32_MAX;
 constexpr uint16_t sim_invalid_area_slot = UINT16_MAX;

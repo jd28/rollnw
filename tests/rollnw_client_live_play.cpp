@@ -186,15 +186,28 @@ TEST(LivePlayClientTest, DmHudStateSyncAndActions)
 
     ASSERT_TRUE(sync_live_play_hud_state(dm_session, hud, npc));
     EXPECT_TRUE(hud.is_dm);
+    EXPECT_FALSE(hud.dm_areas_open);
     EXPECT_FALSE(hud.paused);
     EXPECT_TRUE(hud.possessing);
     EXPECT_EQ(hud.current_area_slot, 0u);
     ASSERT_EQ(hud.dm_areas.size(), 2u);
+    EXPECT_GT(hud.dm_areas_revision, 0u);
+    const uint64_t areas_rev_before = hud.dm_areas_revision;
+    EXPECT_TRUE(toggle_live_play_hud_dm_areas(hud));
+    EXPECT_TRUE(hud.dm_areas_open);
+    EXPECT_EQ(hud.dm_areas_revision, areas_rev_before);
+    EXPECT_FALSE(toggle_live_play_hud_dm_areas(hud));
+    EXPECT_FALSE(hud.dm_areas_open);
     EXPECT_TRUE(hud.dm_areas[0].is_current);
     EXPECT_FALSE(hud.dm_areas[1].is_current);
     EXPECT_EQ(hud.dm_areas[1].area_resref, "crypt_01");
     EXPECT_EQ(hud.selected_target, npc);
     EXPECT_EQ(hud.selected_target_label, "Actor #20 (15/40 HP)");
+
+    // Non-DM HUD rejects area drawer toggle.
+    LivePlayHudState player_hud{};
+    EXPECT_FALSE(toggle_live_play_hud_dm_areas(player_hud));
+    EXPECT_FALSE(player_hud.dm_areas_open);
 
     // Invalid area slot, non-creature possess, invalid vitals are rejected.
     EXPECT_FALSE(dm_jump_area_live_play_hud(dm_session, 99u));

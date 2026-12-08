@@ -66,9 +66,11 @@ struct LivePlayHudState {
 
     // Minimal DM control bar (visible only when is_dm == true)
     bool is_dm = false;
+    bool dm_areas_open = false;
     bool possessing = false;
     uint32_t current_area_slot = UINT32_MAX;
     std::vector<LivePlayHudAreaRow> dm_areas;
+    uint64_t dm_areas_revision = 0;
     ObjectHandle selected_target{};
     std::string selected_target_label;
 
@@ -95,6 +97,10 @@ bool abort_live_play_hud_conversation(LivePlaySession& session, const LivePlayHu
 // Toggles the live-play journal drawer visibility and bumps hud.revision.
 // Returns the updated journal_open state.
 bool toggle_live_play_hud_journal(LivePlayHudState& hud) noexcept;
+
+// Toggles the DM area-picker drawer visibility and bumps hud.revision.
+// Rejects (keeps closed) when hud.is_dm is false.
+bool toggle_live_play_hud_dm_areas(LivePlayHudState& hud) noexcept;
 
 // Headless DM HUD actions. Each validates DM role and parameter bounds explicitly
 // before queueing an authoritative RNSC command via LivePlaySession.

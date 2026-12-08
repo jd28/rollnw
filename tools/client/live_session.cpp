@@ -147,6 +147,31 @@ bool parse_json_u64_handle(const nlohmann::json& value, uint64_t& out) noexcept
     return server::detail::identity(value, out);
 }
 
+bool parse_dm_area_entry_json(const nlohmann::json& entry, LiveDmAreaEntry& out, std::string& error)
+{
+    if (!entry.is_object()) {
+        error = "Invalid area entry in DM area catalog";
+        return false;
+    }
+    uint32_t slot = UINT32_MAX;
+    uint64_t raw_handle = 0;
+    uint32_t doc_id = 0;
+    if (!entry.contains("area_slot") || !server::detail::number(entry["area_slot"], slot)
+        || !entry.contains("area_handle") || !parse_json_u64_handle(entry["area_handle"], raw_handle)
+        || !entry.contains("area_resref") || !entry["area_resref"].is_string()
+        || !entry.contains("area_document_id") || !server::detail::number(entry["area_document_id"], doc_id)) {
+        error = "Malformed area entry in DM area catalog";
+        return false;
+    }
+    out = LiveDmAreaEntry{
+        .area_slot = slot,
+        .area_handle = ObjectHandle::from_ull(raw_handle),
+        .area_resref = entry["area_resref"].get<std::string>(),
+        .area_document_id = doc_id,
+    };
+    return true;
+}
+
 bool parse_run_mode(std::string_view text, server::RunMode& out) noexcept
 {
     if (text == "live") {
@@ -324,26 +349,11 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
         }
         parsed_areas.reserve(doc["areas"].size());
         for (const auto& entry : doc["areas"]) {
-            if (!entry.is_object()) {
-                error = "Invalid area entry in session_ready";
+            LiveDmAreaEntry parsed_entry{};
+            if (!parse_dm_area_entry_json(entry, parsed_entry, error)) {
                 return false;
             }
-            uint32_t slot = UINT32_MAX;
-            uint64_t raw_handle = 0;
-            uint32_t doc_id = 0;
-            if (!entry.contains("area_slot") || !server::detail::number(entry["area_slot"], slot)
-                || !entry.contains("area_handle") || !parse_json_u64_handle(entry["area_handle"], raw_handle)
-                || !entry.contains("area_resref") || !entry["area_resref"].is_string()
-                || !entry.contains("area_document_id") || !server::detail::number(entry["area_document_id"], doc_id)) {
-                error = "Malformed area entry in session_ready";
-                return false;
-            }
-            parsed_areas.push_back(LiveDmAreaEntry{
-                .area_slot = slot,
-                .area_handle = ObjectHandle::from_ull(raw_handle),
-                .area_resref = entry["area_resref"].get<std::string>(),
-                .area_document_id = doc_id,
-            });
+            parsed_areas.push_back(std::move(parsed_entry));
         }
     }
 
@@ -377,6 +387,89 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
     session.pending_area_view_reload = false;
     session.phase = LiveSessionPhase::ready;
     session.diagnostic.clear();
+    return true;
+}
+
+bool apply_live_dm_areas_chunk_json(LivePlaySession& session, std::string_view json_bytes, std::string& error)
+{
+    error.clear();
+    if (session.phase != LiveSessionPhase::ready || session.role != server::SimSessionRole::dm) {
+        error = "Unexpected dm_areas_chunk for non-DM or unready session";
+        return false;
+    }
+    nlohmann::json doc;
+    if (!server::detail::read_json(json_bytes, doc) || !doc.is_object()) {
+        error = "Invalid dm_areas_chunk JSON";
+        return false;
+    }
+    if (!doc.contains("version") || !doc["version"].is_number_unsigned()
+        || doc["version"].get<uint64_t>() != server::protocol_version) {
+        error = "Unsupported protocol version in dm_areas_chunk";
+        return false;
+    }
+    if (!doc.contains("kind") || !doc["kind"].is_string()
+        || doc["kind"].get_ref<const std::string&>() != "dm_areas_chunk") {
+        error = "Expected dm_areas_chunk message";
+        return false;
+    }
+    uint64_t parsed_world = 0;
+    if (!doc.contains("world") || !server::detail::identity(doc["world"], parsed_world)
+        || parsed_world == 0 || parsed_world != session.world) {
+        error = "World mismatch in dm_areas_chunk";
+        return false;
+    }
+    if (!doc.contains("areas") || !doc["areas"].is_array()) {
+        error = "Missing areas array in dm_areas_chunk";
+        return false;
+    }
+    const auto& areas_json = doc["areas"];
+    if (areas_json.size() > live_max_dm_areas
+        || session.dm_areas.size() > live_max_dm_areas - areas_json.size()) {
+        error = "dm_areas_chunk exceeds live_max_dm_areas";
+        return false;
+    }
+    if (doc.contains("total")) {
+        if (!doc["total"].is_number_unsigned() || doc["total"].get<uint64_t>() > live_max_dm_areas) {
+            error = "Invalid total in dm_areas_chunk";
+            return false;
+        }
+    }
+
+    std::vector<LiveDmAreaEntry> parsed;
+    parsed.reserve(areas_json.size());
+    for (const auto& entry : areas_json) {
+        LiveDmAreaEntry parsed_entry{};
+        if (!parse_dm_area_entry_json(entry, parsed_entry, error)) {
+            return false;
+        }
+        parsed.push_back(std::move(parsed_entry));
+    }
+
+    for (auto& entry : parsed) {
+        const auto existing = std::ranges::find(session.dm_areas, entry.area_slot, &LiveDmAreaEntry::area_slot);
+        if (existing != session.dm_areas.end()) {
+            *existing = std::move(entry);
+        } else {
+            session.dm_areas.push_back(std::move(entry));
+        }
+    }
+
+    if (session.current_area_slot == UINT32_MAX) {
+        for (const auto& area : session.dm_areas) {
+            if (session.area_handle != ObjectHandle{} && area.area_handle == session.area_handle) {
+                session.current_area_slot = area.area_slot;
+                break;
+            }
+        }
+    }
+    if (session.current_area_slot == UINT32_MAX && !session.area_resref.empty()) {
+        for (const auto& area : session.dm_areas) {
+            if (area.area_resref == session.area_resref) {
+                session.current_area_slot = area.area_slot;
+                break;
+            }
+        }
+    }
     return true;
 }
 

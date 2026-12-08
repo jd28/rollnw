@@ -42,7 +42,17 @@
       padding: 1dp 7dp; border: 1dp #9a7ec2; background: #2c2140; color: #e2d1fa;
       font-size: 11dp; font-weight: bold;
     }
-    #live_hud_dm_areas { display: flex; align-items: center; gap: 4dp; flex-wrap: wrap; }
+    #live_hud_dm_areas_drawer {
+      display: none; position: absolute; left: 12dp; top: 88dp; bottom: 20dp; width: 300dp;
+      max-height: 460dp; flex-direction: column; background: #171420e4; border: 1dp #9a7ec2;
+      pointer-events: auto;
+    }
+    #live_hud_dm_areas_drawer.visible { display: flex; }
+    #live_hud_dm_areas {
+      display: flex; flex-direction: column; gap: 4dp; padding: 8dp 10dp;
+      overflow-y: auto; min-height: 0dp; flex: 1;
+    }
+    .live_hud_dm_area_btn { display: block; width: 100%; text-align: left; }
     #live_hud_dm_selected { color: #d5c7e8; font-size: 11dp; }
 
     #live_hud_diagnostic {
@@ -127,7 +137,7 @@
       <div class="live_hud_group">
         <span id="live_hud_dm_badge">DM</span>
         <button id="live_hud_dm_pause" class="live_hud_button" type="button">Pause [Space]</button>
-        <div id="live_hud_dm_areas"></div>
+        <button id="live_hud_dm_areas_toggle" class="live_hud_button" type="button">Areas (0)</button>
       </div>
       <div class="live_hud_group">
         <span id="live_hud_dm_selected">Target: None</span>
@@ -135,6 +145,14 @@
         <button id="live_hud_dm_heal" class="live_hud_button" type="button">Heal</button>
         <button id="live_hud_dm_kill" class="live_hud_button" type="button">Kill</button>
       </div>
+    </div>
+
+    <div id="live_hud_dm_areas_drawer">
+      <div class="live_hud_panel_header">
+        <span id="live_hud_dm_areas_title">Areas (0)</span>
+        <button id="live_hud_dm_areas_close" class="live_hud_button" type="button">Close</button>
+      </div>
+      <div id="live_hud_dm_areas"></div>
     </div>
 
     <div id="live_hud_diagnostic"></div>

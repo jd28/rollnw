@@ -733,6 +733,70 @@ TEST(LivePlaySessionTest, DmSessionReadyAreaChangedControlChangedAndCommands)
     EXPECT_EQ(decoded, packets[0]);
 }
 
+TEST(LivePlaySessionTest, IngestsChunkedDmAreasBeyondSingleMessageCap)
+{
+    LivePlaySession session;
+    const ObjectHandle dm_avatar = make_handle(20, ObjectType::creature);
+    const ObjectHandle active_area = make_handle(650, ObjectType::area);
+
+    const std::string ver = std::to_string(server::protocol_version);
+    std::string ready_json = "{\"version\":" + ver + ",\"kind\":\"session_ready\",\"world\":\"777888\","
+                                                     "\"run_mode\":\"live\",\"role\":\"dm\",\"actor\":\""
+        + std::to_string(dm_avatar.to_ull()) + "\",\"area\":\"" + std::to_string(active_area.to_ull())
+        + "\",\"area_resref\":\"pw_area_649\",\"area_document_id\":749,\"catalog_generation\":3,"
+          "\"areas\":[";
+    for (uint32_t i = 0; i < 128; ++i) {
+        if (i > 0) {
+            ready_json += ',';
+        }
+        ready_json += "{\"area_slot\":" + std::to_string(i)
+            + ",\"area_handle\":" + std::to_string(make_handle(i + 1, ObjectType::area).to_ull())
+            + ",\"area_resref\":\"pw_area_" + std::to_string(i)
+            + "\",\"area_document_id\":" + std::to_string(i + 100) + "}";
+    }
+    ready_json += "]}";
+
+    std::string error;
+    ASSERT_TRUE(apply_live_session_ready_json(session, ready_json, error)) << error;
+    EXPECT_EQ(session.dm_areas.size(), 128u);
+    EXPECT_EQ(session.current_area_slot, UINT32_MAX);
+
+    for (uint32_t offset = 128; offset < 650; offset += 128) {
+        const uint32_t end = std::min<uint32_t>(offset + 128, 650);
+        std::string chunk = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"777888\","
+                                                    "\"offset\":"
+            + std::to_string(offset) + ",\"total\":650,\"areas\":[";
+        for (uint32_t i = offset; i < end; ++i) {
+            if (i > offset) {
+                chunk += ',';
+            }
+            const ObjectHandle h = (i == 649) ? active_area : make_handle(i + 1, ObjectType::area);
+            chunk += "{\"area_slot\":" + std::to_string(i)
+                + ",\"area_handle\":" + std::to_string(h.to_ull())
+                + ",\"area_resref\":\"pw_area_" + std::to_string(i)
+                + "\",\"area_document_id\":" + std::to_string(i + 100) + "}";
+        }
+        chunk += "]}";
+        ASSERT_TRUE(apply_live_dm_areas_chunk_json(session, chunk, error)) << error;
+    }
+
+    EXPECT_EQ(session.dm_areas.size(), 650u);
+    EXPECT_EQ(session.current_area_slot, 649u);
+
+    // Wrong world or non-DM session rejects chunk cleanly.
+    const std::string bad_world = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"999999\","
+                                                          "\"offset\":0,\"total\":1,\"areas\":[]}";
+    EXPECT_FALSE(apply_live_dm_areas_chunk_json(session, bad_world, error));
+
+    LivePlaySession player_session;
+    player_session.phase = LiveSessionPhase::ready;
+    player_session.world = 777888ULL;
+    player_session.role = server::SimSessionRole::player;
+    const std::string valid_empty = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"777888\","
+                                                            "\"offset\":0,\"total\":0,\"areas\":[]}";
+    EXPECT_FALSE(apply_live_dm_areas_chunk_json(player_session, valid_empty, error));
+}
+
 #if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)
 
 class LiveClientIntegrationTest : public ::testing::Test {

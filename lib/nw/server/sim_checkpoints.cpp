@@ -1248,6 +1248,7 @@ bool restore_live_checkpoint(SimRuntime& runtime,
         }
 
         if (!snap_area.doors.empty()) {
+            ensure_sim_areas_nav_initialized(runtime, std::span{&live_area.instance_id, 1});
             if (runtime_slot >= runtime.area_nav.size() || !runtime.area_nav[runtime_slot].initialized) {
                 diagnostic = fmt::format("Checkpoint area '{}' contains {} doors but runtime area navigation is not initialized",
                     snap_area.template_resref, snap_area.doors.size());

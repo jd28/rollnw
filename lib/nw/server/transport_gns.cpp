@@ -403,6 +403,13 @@ void process_interest(Transport& transport, uint32_t index, const ViewInterestMe
                     std::swap(slot, released);
                 }
             }
+            if (transport.sim_runtime && reply.key.kind == ViewKind::area && reply.area != ObjectHandle{}) {
+                const bool still_referenced = std::ranges::any_of(connection.subscriptions.rows,
+                    [&](const ViewSubscription& row) { return row.accepted.area == reply.area; });
+                if (!still_referenced) {
+                    std::erase(connection.subscriptions.grant.areas, reply.area);
+                }
+            }
         }
         send_interest(transport, connection, reply);
         reconcile_interests(transport, connection);
@@ -628,9 +635,38 @@ bool process_catalog_view(Transport& transport, uint32_t index, const BrowserMes
         } else if (owner && (object_request || kernel::runtime().profile_displays_available()) && !(transport.workspace && (transport.workspace->fenced() || transport.workspace->pending_sequence()))) {
             ObjectHandle object;
             std::string error;
-            bool loaded = object_request
-                ? load_catalog_objects(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error)
-                : load_catalog_areas(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+            bool loaded = false;
+            if (object_request) {
+                loaded = load_catalog_objects(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+            } else if (transport.sim_runtime) {
+                ObjectHandle live_area{};
+                const auto& doc_ids = transport.sim_runtime->area_document_ids;
+                const auto& sim_areas = transport.sim_runtime->world.areas;
+                for (size_t s = 0; s < doc_ids.size() && s < sim_areas.size(); ++s) {
+                    if (doc_ids[s] == request.resource && sim_areas[s].occupied) {
+                        live_area = sim_areas[s].area_handle;
+                        break;
+                    }
+                }
+                if (live_area != ObjectHandle{}) {
+                    if (find_catalog_area_document(*owner, live_area) == request.resource) {
+                        object = live_area;
+                        loaded = true;
+                    } else {
+                        std::string sweep_error;
+                        (void)release_catalog_views(*owner, sweep_error);
+                        const LiveCatalogAreaBinding binding{.area = live_area, .document = request.resource};
+                        if (register_live_catalog_areas(*owner, *transport.browser, {&binding, 1}, error)) {
+                            object = live_area;
+                            loaded = true;
+                        }
+                    }
+                } else {
+                    loaded = load_catalog_areas(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+                }
+            } else {
+                loaded = load_catalog_areas(*owner, *transport.browser, {&request.resource, 1}, {&object, 1}, error);
+            }
             if (loaded && object_request) { loaded = load_catalog_previews(*owner, {&object, 1}, error); }
             if (loaded) {
                 auto& grant = peer.subscriptions.grant;
@@ -937,8 +973,11 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                     }
                 }
             }
+            constexpr size_t sim_dm_areas_chunk_limit = 128;
+            std::vector<nlohmann::json> extra_dm_chunks;
             if (active_role == SimSessionRole::dm) {
-                nlohmann::json areas_json = nlohmann::json::array();
+                std::vector<nlohmann::json> all_areas;
+                all_areas.reserve(transport.sim_runtime->world.areas.size());
                 for (const auto& area : transport.sim_runtime->world.areas) {
                     if (!area.occupied) {
                         continue;
@@ -950,16 +989,41 @@ void process(Transport& transport, Connection& connection, const ClientMessage& 
                     if (doc_id == 0u && area.instance_id.slot < transport.sim_runtime->area_document_ids.size()) {
                         doc_id = transport.sim_runtime->area_document_ids[area.instance_id.slot];
                     }
-                    areas_json.push_back(nlohmann::json{
+                    all_areas.push_back(nlohmann::json{
                         {"area_slot", static_cast<uint32_t>(area.instance_id.slot)},
                         {"area_handle", area.area_handle.to_ull()},
                         {"area_resref", std::string{area.template_resref.view()}},
                         {"area_document_id", doc_id},
                     });
                 }
-                ready["areas"] = std::move(areas_json);
+                const size_t total_areas = all_areas.size();
+                const size_t first_count = std::min(total_areas, sim_dm_areas_chunk_limit);
+                nlohmann::json first_areas = nlohmann::json::array();
+                for (size_t i = 0; i < first_count; ++i) {
+                    first_areas.push_back(std::move(all_areas[i]));
+                }
+                ready["areas"] = std::move(first_areas);
+
+                for (size_t offset = first_count; offset < total_areas; offset += sim_dm_areas_chunk_limit) {
+                    const size_t end = std::min(offset + sim_dm_areas_chunk_limit, total_areas);
+                    nlohmann::json chunk_areas = nlohmann::json::array();
+                    for (size_t i = offset; i < end; ++i) {
+                        chunk_areas.push_back(std::move(all_areas[i]));
+                    }
+                    extra_dm_chunks.push_back(nlohmann::json{
+                        {"version", protocol_version},
+                        {"kind", "dm_areas_chunk"},
+                        {"world", std::to_string(world.incarnation)},
+                        {"offset", offset},
+                        {"total", total_areas},
+                        {"areas", std::move(chunk_areas)},
+                    });
+                }
             }
             send(transport, connection, ready.dump());
+            for (const auto& chunk : extra_dm_chunks) {
+                send(transport, connection, chunk.dump());
+            }
         } else if (transport.browser) {
             connection.browser_sent_revision = transport.browser->content_revision;
             connection.browser_acked_revision = transport.browser->content_revision;
@@ -2041,23 +2105,27 @@ bool bind_live_sim_areas(CatalogViews& owner, const BrowserCatalog& catalog,
     if (!match_catalog_area_documents(catalog, resrefs, documents, diagnostic)) {
         return false;
     }
-    std::vector<LiveCatalogAreaBinding> bindings;
-    bindings.reserve(handles.size());
-    for (size_t i = 0; i < handles.size(); ++i) {
-        if (documents[i] != 0u) {
-            bindings.push_back(LiveCatalogAreaBinding{
-                .area = handles[i],
-                .document = documents[i],
-            });
-        }
-    }
-    if (!bindings.empty() && !register_live_catalog_areas(owner, catalog, bindings, diagnostic)) {
-        return false;
-    }
     runtime.area_document_ids.assign(runtime.world.areas.size(), 0u);
     for (size_t i = 0; i < slots.size(); ++i) {
         if (slots[i] < runtime.area_document_ids.size()) {
             runtime.area_document_ids[slots[i]] = documents[i];
+        }
+    }
+    // Validate owner/catalog alignment by registering at most the entry area
+    // upfront when matched; all other live areas register on-demand during
+    // BrowserMessageKind::area_open and release when unpinned so modules with
+    // >view_root_limit areas scale cleanly.
+    if (runtime.entry_area.valid()
+        && runtime.entry_area.slot < runtime.area_document_ids.size()
+        && runtime.area_document_ids[runtime.entry_area.slot] != 0u) {
+        if (const auto* entry = find_sim_area(runtime.world, runtime.entry_area)) {
+            const uint32_t entry_doc = runtime.area_document_ids[runtime.entry_area.slot];
+            if (find_catalog_area_document(owner, entry->area_handle) != entry_doc) {
+                const LiveCatalogAreaBinding binding{.area = entry->area_handle, .document = entry_doc};
+                if (!register_live_catalog_areas(owner, catalog, {&binding, 1}, diagnostic)) {
+                    return false;
+                }
+            }
         }
     }
     return true;
