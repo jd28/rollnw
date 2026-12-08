@@ -83,6 +83,9 @@ void ensure_runtime_area_tables(SimRuntime& runtime)
     if (runtime.area_triggers.size() != runtime.world.areas.size()) {
         runtime.area_triggers.resize(runtime.world.areas.size());
     }
+    if (runtime.area_document_ids.size() != runtime.world.areas.size()) {
+        runtime.area_document_ids.resize(runtime.world.areas.size(), 0u);
+    }
     if (runtime.area_events.size() != runtime.world.areas.size()) {
         runtime.area_events.resize(runtime.world.areas.size());
     }
@@ -610,6 +613,125 @@ void execute_owned_script_batch(nw::smalls::Runtime& rt, const SimScriptBudget& 
     dispatch_sim_scripts(rt, budget, views, statuses, out_stats);
 }
 
+bool find_actor_in_sim_areas(SimRuntime& runtime, ObjectHandle actor, AreaInstanceId hint,
+    AreaSimState*& out_area, uint32_t& out_index) noexcept
+{
+    out_area = nullptr;
+    out_index = sim_invalid_slot;
+    if (actor == ObjectHandle{}) {
+        return false;
+    }
+    const uint64_t key = actor.to_ull();
+    if (auto* hinted = find_sim_area(runtime.world, hint)) {
+        if (const auto it = hinted->actor_index_by_handle.find(key);
+            it != hinted->actor_index_by_handle.end()) {
+            out_area = hinted;
+            out_index = it->second;
+            return true;
+        }
+    }
+    if (kernel::services().mode() == kernel::ServiceMode::game && kernel::services().generation()) {
+        if (const auto* sp = nw::kernel::objects().components().find_spatial(actor);
+            sp && sp->area != object_invalid) {
+            for (auto& area : runtime.world.areas) {
+                if (area.occupied && area.area_handle.id == sp->area) {
+                    if (const auto it = area.actor_index_by_handle.find(key);
+                        it != area.actor_index_by_handle.end()) {
+                        out_area = &area;
+                        out_index = it->second;
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    for (auto& area : runtime.world.areas) {
+        if (!area.occupied) {
+            continue;
+        }
+        if (const auto it = area.actor_index_by_handle.find(key);
+            it != area.actor_index_by_handle.end()) {
+            out_area = &area;
+            out_index = it->second;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t area_document_id_for_slot(const SimRuntime& runtime, uint16_t slot) noexcept
+{
+    return slot < runtime.area_document_ids.size() ? runtime.area_document_ids[slot] : 0u;
+}
+
+void abort_conversations_involving_actor(SimRuntime& runtime, ObjectHandle actor)
+{
+    if (actor == ObjectHandle{} || runtime.conversations.active.empty()) {
+        return;
+    }
+    struct AbortedInfo {
+        uint64_t conv_id = 0;
+        ObjectHandle listener{};
+        ObjectHandle speaker{};
+    };
+    std::vector<AbortedInfo> matched;
+    std::vector<ObjectHandle> listeners;
+    for (const auto& active : runtime.conversations.active) {
+        if (active.listener == actor || active.speaker == actor) {
+            matched.push_back(AbortedInfo{
+                .conv_id = active.conversation_id,
+                .listener = active.listener,
+                .speaker = active.speaker,
+            });
+            listeners.push_back(active.listener);
+        }
+    }
+    if (listeners.empty()) {
+        return;
+    }
+    auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>();
+    if (!rt) {
+        return;
+    }
+    SimExecutionScope scope{runtime.world};
+    std::vector<gameplay::ConversationStatus> statuses(listeners.size(),
+        gameplay::ConversationStatus::not_in_conversation);
+    const uint64_t tick = runtime.world.clock.current_tick;
+    gameplay::abort_conversations(runtime.conversations, *rt, &runtime.journal, tick,
+        listeners, statuses);
+    for (size_t i = 0; i < matched.size(); ++i) {
+        if (statuses[i] != gameplay::ConversationStatus::aborted) {
+            continue;
+        }
+        for (uint32_t s = 0; s < runtime.world.session_controls.size() && s < runtime.sessions.size(); ++s) {
+            if (runtime.world.session_controls[s].bound()
+                && runtime.world.session_controls[s].actor == matched[i].listener) {
+                push_peer_event(runtime, s, SimEventRow{
+                                                .source = matched[i].listener,
+                                                .target = matched[i].speaker,
+                                                .value0 = 1,
+                                                .value1 = -1,
+                                                .value2 = 0,
+                                                .kind = SimEventKind::conversation_ended,
+                                                .status = static_cast<uint8_t>(Status::ok),
+                                            });
+                stage_session_conversation_snapshot(runtime.sessions[s],
+                    SimConversationSnapshot{
+                        .world = runtime.world.incarnation,
+                        .tick = tick,
+                        .conversation_id = matched[i].conv_id,
+                        .listener = matched[i].listener,
+                        .speaker = matched[i].speaker,
+                        .status = static_cast<uint8_t>(gameplay::ConversationStatus::aborted),
+                        .role = static_cast<uint8_t>(SimConversationRole::controller),
+                    });
+                break;
+            }
+        }
+    }
+}
+
 } // namespace
 
 bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mode,
@@ -626,6 +748,7 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
     }
     staged.area_nav.resize(staged.world.areas.size());
     staged.area_triggers.resize(staged.world.areas.size());
+    staged.area_document_ids.resize(staged.world.areas.size(), 0u);
     staged.area_events.resize(staged.world.areas.size());
     staged.sessions.resize(staged.world.session_controls.size());
     staged.peer_events.resize(staged.world.session_controls.size());
@@ -860,6 +983,10 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     auto& session = runtime.sessions[session_index];
     const auto& existing = runtime.world.session_controls[session_index];
     if (existing.bound()) {
+        if (session.own_avatar == ObjectHandle{}) {
+            session.own_avatar = existing.actor;
+            session.own_avatar_area = existing.area;
+        }
         session.needs_pose_baseline = true;
         session.journal_snapshot_dirty = true;
         session.journal_snapshot_baseline = true;
@@ -976,6 +1103,8 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     }
 
     session.owns_spawned_actor = true;
+    session.own_avatar = actor_handle;
+    session.own_avatar_area = runtime.entry_area;
     session.needs_pose_baseline = true;
     session.journal_snapshot_dirty = true;
     session.journal_snapshot_baseline = true;
@@ -1016,44 +1145,63 @@ void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_ind
         return;
     }
     const bool owns_actor = runtime.sessions[session_index].owns_spawned_actor;
+    const ObjectHandle own_avatar = runtime.sessions[session_index].own_avatar;
+    const AreaInstanceId own_avatar_area = runtime.sessions[session_index].own_avatar_area;
     const SessionControlBinding binding = session_index < runtime.world.session_controls.size()
         ? runtime.world.session_controls[session_index]
         : SessionControlBinding{};
 
-    if (binding.bound()) {
-        // Abort any active conversation and dispatch leave hooks while binding.actor is still live.
+    const ObjectHandle avatar_to_cleanup = (own_avatar != ObjectHandle{}) ? own_avatar : binding.actor;
+
+    if (binding.bound() || avatar_to_cleanup != ObjectHandle{}) {
+        // Abort any active conversations and dispatch leave hooks while actors are still live.
         if (auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>()) {
             try {
                 SimExecutionScope scope{runtime.world};
-                gameplay::ConversationStatus abort_status = gameplay::ConversationStatus::not_in_conversation;
-                gameplay::abort_conversations(runtime.conversations, *rt, &runtime.journal,
-                    runtime.world.clock.current_tick, std::span{&binding.actor, 1},
-                    std::span{&abort_status, 1});
+                if (binding.bound()) {
+                    gameplay::ConversationStatus abort_status = gameplay::ConversationStatus::not_in_conversation;
+                    gameplay::abort_conversations(runtime.conversations, *rt, &runtime.journal,
+                        runtime.world.clock.current_tick, std::span{&binding.actor, 1},
+                        std::span{&abort_status, 1});
+                }
+                if (avatar_to_cleanup != ObjectHandle{} && avatar_to_cleanup != binding.actor) {
+                    gameplay::ConversationStatus abort_status = gameplay::ConversationStatus::not_in_conversation;
+                    gameplay::abort_conversations(runtime.conversations, *rt, &runtime.journal,
+                        runtime.world.clock.current_tick, std::span{&avatar_to_cleanup, 1},
+                        std::span{&abort_status, 1});
+                }
 
-                std::array<gameplay::GameEvent, 2> leave_events{};
-                size_t leave_count = 0;
-                if (const auto* sim_area = find_sim_area(runtime.world, binding.area);
-                    sim_area && sim_area->area_handle != ObjectHandle{}) {
-                    leave_events[leave_count++] = gameplay::GameEvent{
-                        .target = sim_area->area_handle,
-                        .actor = binding.actor,
-                        .kind = gameplay::GameEventKind::area_exit,
-                    };
-                }
-                if (runtime.module_handle != ObjectHandle{}) {
-                    leave_events[leave_count++] = gameplay::GameEvent{
-                        .target = runtime.module_handle,
-                        .actor = binding.actor,
-                        .kind = gameplay::GameEventKind::module_client_leave,
-                    };
-                }
-                if (leave_count > 0) {
-                    gameplay::ScopedJournalRuntimeBinding journal_scope{*rt, &runtime.journal, runtime.world.clock.current_tick};
-                    std::vector<OwnedScriptCall> leave_calls;
-                    append_game_events_to_script_batch(runtime, *rt,
-                        std::span{leave_events.data(), leave_count}, leave_calls);
-                    SimScriptTickStats leave_stats{};
-                    execute_owned_script_batch(*rt, runtime.script_budget, leave_calls, leave_stats);
+                if (avatar_to_cleanup != ObjectHandle{}) {
+                    AreaSimState* leave_area = nullptr;
+                    uint32_t leave_idx = sim_invalid_slot;
+                    find_actor_in_sim_areas(runtime, avatar_to_cleanup,
+                        own_avatar != ObjectHandle{} ? own_avatar_area : binding.area,
+                        leave_area, leave_idx);
+
+                    std::array<gameplay::GameEvent, 2> leave_events{};
+                    size_t leave_count = 0;
+                    if (leave_area && leave_area->area_handle != ObjectHandle{}) {
+                        leave_events[leave_count++] = gameplay::GameEvent{
+                            .target = leave_area->area_handle,
+                            .actor = avatar_to_cleanup,
+                            .kind = gameplay::GameEventKind::area_exit,
+                        };
+                    }
+                    if (runtime.module_handle != ObjectHandle{}) {
+                        leave_events[leave_count++] = gameplay::GameEvent{
+                            .target = runtime.module_handle,
+                            .actor = avatar_to_cleanup,
+                            .kind = gameplay::GameEventKind::module_client_leave,
+                        };
+                    }
+                    if (leave_count > 0) {
+                        gameplay::ScopedJournalRuntimeBinding journal_scope{*rt, &runtime.journal, runtime.world.clock.current_tick};
+                        std::vector<OwnedScriptCall> leave_calls;
+                        append_game_events_to_script_batch(runtime, *rt,
+                            std::span{leave_events.data(), leave_count}, leave_calls);
+                        SimScriptTickStats leave_stats{};
+                        execute_owned_script_batch(*rt, runtime.script_budget, leave_calls, leave_stats);
+                    }
                 }
             } catch (...) {
                 // Disconnect cleanup is noexcept; swallow any unexpected host exception.
@@ -1061,32 +1209,277 @@ void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_ind
         }
     }
 
-    if (owns_actor && binding.bound()) {
-        if (auto* sim_area = find_sim_area(runtime.world, binding.area)) {
-            if (binding.area.slot < runtime.area_nav.size()
-                && runtime.area_nav[binding.area.slot].initialized
-                && binding.actor_index < sim_area->actor_handles.size()
-                && sim_area->actor_handles[binding.actor_index] == binding.actor) {
-                release_area_nav_actors(*sim_area, runtime.area_nav[binding.area.slot],
-                    std::span{&binding.actor_index, 1});
+    // ALWAYS despawn/destroy only own_avatar when owns_spawned_actor is true,
+    // NEVER a possessed authored NPC.
+    if (owns_actor && avatar_to_cleanup != ObjectHandle{}) {
+        AreaSimState* avatar_area = nullptr;
+        uint32_t avatar_idx = sim_invalid_slot;
+        if (find_actor_in_sim_areas(runtime, avatar_to_cleanup, own_avatar_area, avatar_area, avatar_idx)) {
+            const AreaInstanceId area_id = avatar_area->instance_id;
+            if (area_id.slot < runtime.area_nav.size()
+                && runtime.area_nav[area_id.slot].initialized
+                && avatar_idx < avatar_area->actor_handles.size()
+                && avatar_area->actor_handles[avatar_idx] == avatar_to_cleanup) {
+                release_area_nav_actors(*avatar_area, runtime.area_nav[area_id.slot],
+                    std::span{&avatar_idx, 1});
             }
-            const SimActorDespawn despawn{.area = binding.area, .actor = binding.actor};
+            const SimActorDespawn despawn{.area = area_id, .actor = avatar_to_cleanup};
             Status despawn_status{};
             despawn_sim_actors(runtime.world, std::span{&despawn, 1}, std::span{&despawn_status, 1});
-            sim_area->spatial_dirty = true;
+            avatar_area->spatial_dirty = true;
 
             auto& objects = nw::kernel::objects();
-            if (auto* area_obj = objects.get<nw::Area>(sim_area->area_handle)) {
-                if (auto* cre = objects.get<nw::Creature>(binding.actor)) {
+            if (auto* area_obj = objects.get<nw::Area>(avatar_area->area_handle)) {
+                if (auto* cre = objects.get<nw::Creature>(avatar_to_cleanup)) {
                     std::erase(area_obj->creatures, cre);
                 }
             }
-            objects.destroy(binding.actor);
-            gameplay::clear_actor_journal(runtime.journal, binding.actor);
+            objects.destroy(avatar_to_cleanup);
+            gameplay::clear_actor_journal(runtime.journal, avatar_to_cleanup);
         }
     }
 
     reset_sim_session_state(runtime, session_index);
+}
+
+bool transfer_sim_actors_between_areas(SimRuntime& runtime,
+    std::span<const SimActorAreaTransfer> transfers,
+    std::span<Status> out_status)
+{
+    if (!runtime.initialized || transfers.size() != out_status.size()) {
+        return false;
+    }
+    std::fill(out_status.begin(), out_status.end(), Status::invalid_input);
+    if (kernel::services().mode() != kernel::ServiceMode::game
+        || runtime.world.service_generation != kernel::services().generation()) {
+        std::fill(out_status.begin(), out_status.end(), Status::wrong_world);
+        return true;
+    }
+    if (transfers.empty()) {
+        return true;
+    }
+
+    ensure_runtime_area_tables(runtime);
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+
+    std::vector<ObjectID> dirty_spatial_area_ids;
+    dirty_spatial_area_ids.reserve(transfers.size() * 2u);
+    std::vector<gameplay::GameEvent> transition_events;
+    transition_events.reserve(transfers.size() * 2u);
+    std::vector<uint32_t> bound_sessions;
+
+    const auto record_dirty_area = [&](ObjectID area_id) {
+        if (area_id != object_invalid
+            && std::find(dirty_spatial_area_ids.begin(), dirty_spatial_area_ids.end(), area_id)
+                == dirty_spatial_area_ids.end()) {
+            dirty_spatial_area_ids.push_back(area_id);
+        }
+    };
+
+    for (size_t i = 0; i < transfers.size(); ++i) {
+        const auto& req = transfers[i];
+        if (req.actor == ObjectHandle{}
+            || (req.actor.type != ObjectType::creature && req.actor.type != ObjectType::player)
+            || !finite_vec3(req.position)
+            || !std::isfinite(req.yaw)) {
+            out_status[i] = Status::invalid_input;
+            continue;
+        }
+        if (!objects.valid(req.actor)) {
+            out_status[i] = Status::unknown_target;
+            continue;
+        }
+        auto* target_area = find_sim_area(runtime.world, req.target_area);
+        if (!target_area) {
+            out_status[i] = Status::unknown_target;
+            continue;
+        }
+        AreaSimState* src_area = nullptr;
+        uint32_t src_idx = sim_invalid_slot;
+        if (!find_actor_in_sim_areas(runtime, req.actor, AreaInstanceId{}, src_area, src_idx)) {
+            out_status[i] = Status::unknown_target;
+            continue;
+        }
+
+        const glm::vec3 orientation{std::cos(req.yaw), std::sin(req.yaw), 0.0f};
+
+        // Same-area teleport.
+        if (src_area == target_area) {
+            const uint16_t slot = src_area->instance_id.slot;
+            src_area->actions[src_idx] = gameplay::ActorActionState{.actor = req.actor};
+            runtime.world.combat_scheduler.remove(req.actor);
+            if (slot < runtime.area_nav.size() && runtime.area_nav[slot].initialized) {
+                release_area_nav_actors(*src_area, runtime.area_nav[slot], std::span{&src_idx, 1});
+            } else {
+                src_area->routes[src_idx] = AreaRouteState{};
+            }
+
+            auto& pose = src_area->poses[src_idx];
+            pose.position = req.position;
+            pose.yaw = req.yaw;
+            pose.speed = 0.0f;
+            pose.locomotion = locomotion_idle;
+            pose.flags = static_cast<uint16_t>(pose.flags & ~pose_flag_moving);
+
+            components.set_area(req.actor, src_area->area_handle.id);
+            components.set_position(req.actor, req.position);
+            components.set_orientation(req.actor, orientation);
+            components.set_velocity(req.actor, glm::vec3{0.0f});
+
+            if (slot < runtime.area_nav.size() && runtime.area_nav[slot].initialized) {
+                nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
+                register_area_nav_actors(*src_area, runtime.area_nav[slot],
+                    std::span{&src_idx, 1}, std::span{&nav_res, 1});
+            }
+            mark_sim_actor_pose_dirty(*src_area, src_idx);
+            src_area->spatial_dirty = true;
+            record_dirty_area(src_area->area_handle.id);
+            out_status[i] = Status::ok;
+            continue;
+        }
+
+        // Cross-area transfer: validate target capacity & uniqueness before mutating source.
+        if (target_area->actor_index_by_handle.contains(req.actor.to_ull())) {
+            out_status[i] = Status::duplicate_conflict;
+            continue;
+        }
+        if (target_area->actor_handles.size() >= sim_max_actors_per_area) {
+            out_status[i] = Status::capacity;
+            continue;
+        }
+
+        const AreaInstanceId old_area_id = src_area->instance_id;
+        const ObjectHandle old_area_handle = src_area->area_handle;
+        const bool was_dead = (src_area->poses[src_idx].flags & pose_flag_dead) != 0;
+
+        bound_sessions.clear();
+        for (uint32_t s = 0; s < runtime.world.session_controls.size() && s < runtime.sessions.size(); ++s) {
+            const auto& binding = runtime.world.session_controls[s];
+            if (binding.bound() && binding.actor == req.actor) {
+                bound_sessions.push_back(s);
+            }
+        }
+
+        abort_conversations_involving_actor(runtime, req.actor);
+
+        if (old_area_id.slot < runtime.area_nav.size() && runtime.area_nav[old_area_id.slot].initialized) {
+            release_area_nav_actors(*src_area, runtime.area_nav[old_area_id.slot], std::span{&src_idx, 1});
+        }
+
+        const SimActorDespawn despawn_req{.area = old_area_id, .actor = req.actor};
+        Status despawn_status = Status::invalid_input;
+        if (!despawn_sim_actors(runtime.world, std::span{&despawn_req, 1}, std::span{&despawn_status, 1})
+            || despawn_status != Status::ok) {
+            out_status[i] = despawn_status;
+            continue;
+        }
+
+        if (auto* cre = objects.get<nw::Creature>(req.actor)) {
+            if (auto* old_area_obj = objects.get<nw::Area>(old_area_handle)) {
+                std::erase(old_area_obj->creatures, cre);
+            }
+            if (auto* new_area_obj = objects.get<nw::Area>(target_area->area_handle)) {
+                if (std::find(new_area_obj->creatures.begin(), new_area_obj->creatures.end(), cre)
+                    == new_area_obj->creatures.end()) {
+                    new_area_obj->creatures.push_back(cre);
+                }
+            }
+        }
+
+        components.set_area(req.actor, target_area->area_handle.id);
+        components.set_position(req.actor, req.position);
+        components.set_orientation(req.actor, orientation);
+        components.set_velocity(req.actor, glm::vec3{0.0f});
+
+        const SimActorSpawn spawn_req{
+            .area = req.target_area,
+            .actor = req.actor,
+            .position = req.position,
+            .yaw = req.yaw,
+        };
+        uint32_t new_idx = sim_invalid_slot;
+        Status spawn_status = Status::invalid_input;
+        if (!spawn_sim_actors(runtime.world, std::span{&spawn_req, 1},
+                std::span{&new_idx, 1}, std::span{&spawn_status, 1})
+            || spawn_status != Status::ok) {
+            out_status[i] = spawn_status;
+            continue;
+        }
+
+        if (was_dead && new_idx < target_area->poses.size()) {
+            target_area->poses[new_idx].flags |= pose_flag_dead;
+            mark_sim_actor_pose_dirty(*target_area, new_idx);
+        }
+
+        if (req.target_area.slot < runtime.area_nav.size() && runtime.area_nav[req.target_area.slot].initialized) {
+            nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
+            register_area_nav_actors(*target_area, runtime.area_nav[req.target_area.slot],
+                std::span{&new_idx, 1}, std::span{&nav_res, 1});
+        }
+
+        for (auto& sess : runtime.sessions) {
+            if (sess.own_avatar == req.actor) {
+                sess.own_avatar_area = req.target_area;
+            }
+        }
+
+        const uint32_t doc_id = area_document_id_for_slot(runtime, req.target_area.slot);
+        const glm::vec3 final_pos = target_area->poses[new_idx].position;
+        for (const uint32_t s : bound_sessions) {
+            runtime.world.session_controls[s] = SessionControlBinding{
+                .actor = req.actor,
+                .area = req.target_area,
+                .actor_index = new_idx,
+            };
+            auto& sess = runtime.sessions[s];
+            sess.needs_pose_baseline = true;
+            sess.visible_actors.clear();
+            sess.pose_keyframe_cursor = 0;
+            sess.pose_overflow_cursor = 0;
+            sess.has_coalesced_move_axis = false;
+            push_peer_event(runtime, s, SimEventRow{
+                                            .source = req.actor,
+                                            .target = target_area->area_handle,
+                                            .point = final_pos,
+                                            .value0 = static_cast<int32_t>(req.target_area.slot),
+                                            .value1 = static_cast<int32_t>(doc_id),
+                                            .value2 = 0,
+                                            .kind = SimEventKind::area_changed,
+                                            .status = static_cast<uint8_t>(Status::ok),
+                                            .flags = 0,
+                                        });
+        }
+
+        src_area->spatial_dirty = true;
+        target_area->spatial_dirty = true;
+        record_dirty_area(old_area_handle.id);
+        record_dirty_area(target_area->area_handle.id);
+
+        if (old_area_handle != ObjectHandle{}) {
+            transition_events.push_back(gameplay::GameEvent{
+                .target = old_area_handle,
+                .actor = req.actor,
+                .kind = gameplay::GameEventKind::area_exit,
+            });
+        }
+        if (target_area->area_handle != ObjectHandle{}) {
+            transition_events.push_back(gameplay::GameEvent{
+                .target = target_area->area_handle,
+                .actor = req.actor,
+                .kind = gameplay::GameEventKind::area_enter,
+            });
+        }
+        out_status[i] = Status::ok;
+    }
+
+    if (!transition_events.empty()) {
+        gameplay::enqueue_game_events(runtime.game_events, transition_events);
+    }
+    if (!dirty_spatial_area_ids.empty()) {
+        nw::reindex_area_spatials(components, dirty_spatial_area_ids);
+    }
+    return true;
 }
 
 bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
@@ -1111,8 +1504,16 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
 
     for (size_t i = 0; i < commands.size(); ++i) {
         const auto& cmd = commands[i];
+        const uint8_t raw_kind = static_cast<uint8_t>(cmd.kind);
 
-        if (runtime.world.clock.paused) {
+        if (is_dm_command_kind(cmd.kind) && session.role != SimSessionRole::dm) {
+            results[i] = Status::forbidden;
+            if (out_stats) { ++out_stats->rejected_unauthorized; }
+            push_peer_rejection(runtime, session_index, cmd, Status::forbidden);
+            continue;
+        }
+
+        if (runtime.world.clock.paused && cmd.kind != SimCommandKind::dm_set_paused) {
             results[i] = Status::rejected;
             if (out_stats) { ++out_stats->rejected_paused; }
             push_peer_rejection(runtime, session_index, cmd, Status::rejected);
@@ -1133,13 +1534,27 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
             continue;
         }
 
-        const uint8_t raw_kind = static_cast<uint8_t>(cmd.kind);
-        if (raw_kind < static_cast<uint8_t>(SimCommandKind::move_axis)
-            || raw_kind > static_cast<uint8_t>(SimCommandKind::abort_conversation)
-            || !finite_vec3(cmd.point)) {
+        if (!is_valid_command_kind(raw_kind) || !finite_vec3(cmd.point)) {
             results[i] = Status::invalid_input;
             if (out_stats) { ++out_stats->rejected_invalid; }
             push_peer_rejection(runtime, session_index, cmd, Status::invalid_input);
+            continue;
+        }
+
+        if (cmd.kind == SimCommandKind::dm_set_paused) {
+            if (cmd.param0 != 0 && cmd.param0 != 1) {
+                results[i] = Status::invalid_input;
+                if (out_stats) { ++out_stats->rejected_invalid; }
+                push_peer_rejection(runtime, session_index, cmd, Status::invalid_input);
+                continue;
+            }
+            session.last_sequence = cmd.sequence;
+            set_sim_clock_paused(runtime.world.clock, cmd.param0 != 0, 0);
+            for (auto& sess : runtime.sessions) {
+                sess.needs_pose_baseline = true;
+            }
+            results[i] = Status::ok;
+            if (out_stats) { ++out_stats->admitted; }
             continue;
         }
 
@@ -1184,6 +1599,9 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     auto& session = runtime.sessions[session_index];
     session.last_sequence = 0;
     session.pending_commands.clear();
+    session.role = SimSessionRole::player;
+    session.own_avatar = ObjectHandle{};
+    session.own_avatar_area = AreaInstanceId{};
     session.has_coalesced_move_axis = false;
     session.needs_pose_baseline = true;
     session.resync_required = false;
@@ -1243,9 +1661,297 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     runtime.last_tick_trigger_crossings.clear();
     runtime.world.combat_scheduler.recent_attacks.clear();
 
-    // S1: Drain bounded per-session commands into per-area plural batches.
+    // S1a: Execute structural DM commands (dm_jump_area, dm_possess, dm_set_vitals)
+    // before collecting dense per-area actor_index batches so swap-remove transfers
+    // never invalidate actor indices for any session in S1b.
     const auto s1_start = now_if();
     size_t drained_total = 0;
+    {
+        struct QueuedJumpMeta {
+            uint32_t session_index = UINT32_MAX;
+            SimCommand cmd{};
+        };
+        std::vector<SimActorAreaTransfer> pending_jumps;
+        std::vector<QueuedJumpMeta> pending_jump_meta;
+
+        const auto flush_pending_jumps = [&]() {
+            if (pending_jumps.empty()) {
+                return;
+            }
+            std::vector<Status> statuses(pending_jumps.size(), Status::invalid_input);
+            transfer_sim_actors_between_areas(runtime, pending_jumps, statuses);
+            for (size_t k = 0; k < statuses.size(); ++k) {
+                if (statuses[k] == Status::ok) {
+                    ++out_stats.admission.admitted;
+                } else {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, pending_jump_meta[k].session_index,
+                        pending_jump_meta[k].cmd, statuses[k]);
+                }
+            }
+            pending_jumps.clear();
+            pending_jump_meta.clear();
+        };
+
+        for (uint32_t s = 0; s < runtime.sessions.size() && drained_total < sim_tick_command_batch_limit; ++s) {
+            auto& session = runtime.sessions[s];
+            if (session.pending_commands.empty()) {
+                continue;
+            }
+            const bool has_dm = std::ranges::any_of(session.pending_commands,
+                [](const SimCommand& c) noexcept { return is_dm_command_kind(c.kind); });
+            if (!has_dm) {
+                continue;
+            }
+
+            std::deque<SimCommand> remaining;
+            while (!session.pending_commands.empty() && drained_total < sim_tick_command_batch_limit) {
+                const SimCommand cmd = session.pending_commands.front();
+                session.pending_commands.pop_front();
+                if (!is_dm_command_kind(cmd.kind)) {
+                    remaining.push_back(cmd);
+                    continue;
+                }
+                ++drained_total;
+
+                const auto& binding = runtime.world.session_controls[s];
+                if (session.role != SimSessionRole::dm || !binding.bound() || cmd.actor != binding.actor) {
+                    ++out_stats.admission.rejected_unauthorized;
+                    push_peer_rejection(runtime, s, cmd, Status::forbidden);
+                    continue;
+                }
+
+                if (cmd.kind == SimCommandKind::dm_jump_area) {
+                    if (cmd.param0 == -1 && !pending_jumps.empty()) {
+                        flush_pending_jumps();
+                    }
+                    const auto cur_binding = runtime.world.session_controls[s];
+                    const ObjectHandle subject = (cmd.target != ObjectHandle{}) ? cmd.target : cur_binding.actor;
+                    AreaInstanceId target_area{};
+                    if (cmd.param0 == -1) {
+                        AreaSimState* cur_area = nullptr;
+                        uint32_t cur_idx = sim_invalid_slot;
+                        if (!find_actor_in_sim_areas(runtime, subject,
+                                subject == cur_binding.actor ? cur_binding.area : AreaInstanceId{},
+                                cur_area, cur_idx)) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                            continue;
+                        }
+                        target_area = cur_area->instance_id;
+                    } else if (cmd.param0 >= 0
+                        && static_cast<size_t>(cmd.param0) < runtime.world.areas.size()
+                        && runtime.world.areas[static_cast<size_t>(cmd.param0)].occupied) {
+                        target_area = runtime.world.areas[static_cast<size_t>(cmd.param0)].instance_id;
+                    } else {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                        continue;
+                    }
+                    const float yaw = (cmd.param1 == -1 || cmd.param1 == 0)
+                        ? 0.0f
+                        : static_cast<float>(cmd.param1) * 0.001f;
+                    pending_jumps.push_back(SimActorAreaTransfer{
+                        .actor = subject,
+                        .target_area = target_area,
+                        .position = cmd.point,
+                        .yaw = yaw,
+                    });
+                    pending_jump_meta.push_back(QueuedJumpMeta{.session_index = s, .cmd = cmd});
+                    if (subject == cur_binding.actor) {
+                        session.has_coalesced_move_axis = false;
+                    }
+                } else if (cmd.kind == SimCommandKind::dm_possess) {
+                    flush_pending_jumps();
+                    const auto cur_binding = runtime.world.session_controls[s];
+                    if (!cur_binding.bound()) {
+                        ++out_stats.admission.rejected_unauthorized;
+                        push_peer_rejection(runtime, s, cmd, Status::forbidden);
+                        continue;
+                    }
+                    if (cmd.target == ObjectHandle{}) {
+                        if (session.own_avatar == ObjectHandle{}) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                            continue;
+                        }
+                        AreaSimState* avatar_area = nullptr;
+                        uint32_t avatar_idx = sim_invalid_slot;
+                        if (!find_actor_in_sim_areas(runtime, session.own_avatar,
+                                session.own_avatar_area, avatar_area, avatar_idx)) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                            continue;
+                        }
+                        bool controlled_by_other = false;
+                        for (uint32_t other = 0; other < runtime.world.session_controls.size(); ++other) {
+                            if (other != s && runtime.world.session_controls[other].bound()
+                                && runtime.world.session_controls[other].actor == session.own_avatar) {
+                                controlled_by_other = true;
+                                break;
+                            }
+                        }
+                        if (controlled_by_other) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::duplicate_conflict);
+                            continue;
+                        }
+                        const ObjectHandle prev_actor = cur_binding.actor;
+                        const AreaInstanceId prev_area = cur_binding.area;
+                        runtime.world.session_controls[s] = SessionControlBinding{
+                            .actor = session.own_avatar,
+                            .area = avatar_area->instance_id,
+                            .actor_index = avatar_idx,
+                        };
+                        session.own_avatar_area = avatar_area->instance_id;
+                        session.has_coalesced_move_axis = false;
+                        session.needs_pose_baseline = true;
+                        session.journal_snapshot_dirty = true;
+                        session.journal_snapshot_baseline = true;
+                        if (avatar_area->instance_id != prev_area) {
+                            session.visible_actors.clear();
+                            session.pose_keyframe_cursor = 0;
+                            session.pose_overflow_cursor = 0;
+                            push_peer_event(runtime, s, SimEventRow{
+                                                            .source = session.own_avatar,
+                                                            .target = avatar_area->area_handle,
+                                                            .point = avatar_area->poses[avatar_idx].position,
+                                                            .value0 = static_cast<int32_t>(avatar_area->instance_id.slot),
+                                                            .value1 = static_cast<int32_t>(area_document_id_for_slot(runtime, avatar_area->instance_id.slot)),
+                                                            .value2 = 0,
+                                                            .kind = SimEventKind::area_changed,
+                                                            .status = static_cast<uint8_t>(Status::ok),
+                                                            .flags = 0,
+                                                        });
+                        }
+                        push_peer_event(runtime, s, SimEventRow{
+                                                        .source = prev_actor,
+                                                        .target = session.own_avatar,
+                                                        .point = avatar_area->poses[avatar_idx].position,
+                                                        .value0 = 0,
+                                                        .value1 = 0,
+                                                        .value2 = 0,
+                                                        .kind = SimEventKind::control_changed,
+                                                        .status = static_cast<uint8_t>(Status::ok),
+                                                        .flags = 0,
+                                                    });
+                        ++out_stats.admission.admitted;
+                    } else {
+                        auto& objects = nw::kernel::objects();
+                        if (cmd.target.type != ObjectType::creature || !objects.valid(cmd.target)) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                            continue;
+                        }
+                        auto* cur_area = find_sim_area(runtime.world, cur_binding.area);
+                        if (!cur_area) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                            continue;
+                        }
+                        const auto it = cur_area->actor_index_by_handle.find(cmd.target.to_ull());
+                        if (it == cur_area->actor_index_by_handle.end()) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                            continue;
+                        }
+                        bool controlled_by_other = false;
+                        for (uint32_t other = 0; other < runtime.world.session_controls.size(); ++other) {
+                            if (other != s && runtime.world.session_controls[other].bound()
+                                && runtime.world.session_controls[other].actor == cmd.target) {
+                                controlled_by_other = true;
+                                break;
+                            }
+                        }
+                        if (controlled_by_other) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::duplicate_conflict);
+                            continue;
+                        }
+                        if (session.own_avatar == ObjectHandle{}) {
+                            session.own_avatar = cur_binding.actor;
+                            session.own_avatar_area = cur_binding.area;
+                        }
+                        const ObjectHandle prev_actor = cur_binding.actor;
+                        const uint32_t target_idx = it->second;
+                        runtime.world.session_controls[s] = SessionControlBinding{
+                            .actor = cmd.target,
+                            .area = cur_binding.area,
+                            .actor_index = target_idx,
+                        };
+                        session.has_coalesced_move_axis = false;
+                        session.needs_pose_baseline = true;
+                        session.journal_snapshot_dirty = true;
+                        session.journal_snapshot_baseline = true;
+                        const bool possessed = (cmd.target != session.own_avatar);
+                        push_peer_event(runtime, s, SimEventRow{
+                                                        .source = prev_actor,
+                                                        .target = cmd.target,
+                                                        .point = cur_area->poses[target_idx].position,
+                                                        .value0 = possessed ? 1 : 0,
+                                                        .value1 = 0,
+                                                        .value2 = 0,
+                                                        .kind = SimEventKind::control_changed,
+                                                        .status = static_cast<uint8_t>(Status::ok),
+                                                        .flags = 0,
+                                                    });
+                        ++out_stats.admission.admitted;
+                    }
+                } else if (cmd.kind == SimCommandKind::dm_set_vitals) {
+                    flush_pending_jumps();
+                    auto& objects = nw::kernel::objects();
+                    if (cmd.param0 < -1) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::invalid_input);
+                        continue;
+                    }
+                    if (cmd.target == ObjectHandle{} || !objects.valid(cmd.target)) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                        continue;
+                    }
+                    AreaSimState* target_area = nullptr;
+                    uint32_t target_idx = sim_invalid_slot;
+                    if (!find_actor_in_sim_areas(runtime, cmd.target, binding.area, target_area, target_idx)) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                        continue;
+                    }
+                    auto* vitals = objects.components().get_or_create_vitals(cmd.target);
+                    if (!vitals) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                        continue;
+                    }
+                    const int32_t hp_max = std::max<int32_t>(vitals->hp_max, 0);
+                    vitals->hp_current = (cmd.param0 == -1)
+                        ? hp_max
+                        : std::clamp<int32_t>(cmd.param0, 0, hp_max);
+                    mark_sim_actor_pose_dirty(*target_area, target_idx);
+                    push_area_event(runtime.area_events[target_area->instance_id.slot], SimEventRow{
+                                                                                            .source = cmd.actor,
+                                                                                            .target = cmd.target,
+                                                                                            .point = target_area->poses[target_idx].position,
+                                                                                            .value0 = vitals->hp_current,
+                                                                                            .value1 = vitals->hp_max,
+                                                                                            .value2 = 0,
+                                                                                            .kind = SimEventKind::vitals_changed,
+                                                                                            .status = static_cast<uint8_t>(Status::ok),
+                                                                                            .flags = 0,
+                                                                                        });
+                    ++out_stats.admission.admitted;
+                }
+            }
+            while (!session.pending_commands.empty()) {
+                remaining.push_back(session.pending_commands.front());
+                session.pending_commands.pop_front();
+            }
+            session.pending_commands = std::move(remaining);
+        }
+        flush_pending_jumps();
+    }
+
+    // S1b: Drain bounded per-session gameplay commands into per-area plural batches.
     for (uint32_t s = 0; s < runtime.sessions.size() && drained_total < sim_tick_command_batch_limit; ++s) {
         auto& session = runtime.sessions[s];
         const auto& binding = runtime.world.session_controls[s];
@@ -1630,6 +2336,10 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 break;
             }
             case SimCommandKind::move_axis:
+            case SimCommandKind::dm_jump_area:
+            case SimCommandKind::dm_set_paused:
+            case SimCommandKind::dm_possess:
+            case SimCommandKind::dm_set_vitals:
             case SimCommandKind::none:
                 break;
             }
@@ -2283,7 +2993,7 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
     const uint32_t stride = runtime.pose_publish_stride > 0
         ? runtime.pose_publish_stride
         : sim_pose_replication_stride;
-    const bool on_cadence = force_all || (tick % stride == 0);
+    const bool on_cadence = force_all || (!runtime.world.clock.paused && (tick % stride == 0));
     const auto& components = nw::kernel::objects().components();
     const float aoi_r = runtime.aoi_radius > 0.0f ? runtime.aoi_radius : sim_default_aoi_radius;
     const float aoi_r2 = aoi_r * aoi_r;

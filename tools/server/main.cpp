@@ -604,6 +604,10 @@ int main(int argc, char** argv)
                         SimPublishStats pub_stats{};
                         publish_sim_views(transport, sim_runtime, pub_stats);
                     }
+                    if (plan.paused) {
+                        SimPublishStats pub_stats{};
+                        publish_sim_views(transport, sim_runtime, pub_stats);
+                    }
                     if (checkpoint_scheduler.enabled) {
                         if (ticks_ran > 0) {
                             mark_live_checkpoint_dirty(checkpoint_scheduler);

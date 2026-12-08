@@ -21,6 +21,7 @@ struct ClientMessage {
     MessageKind kind = MessageKind::hello;
     AccessToken token{};
     uint64_t world = 0;
+    bool requested_dm_role = false;
 };
 
 // Protocol v2 requires dependency readiness before catalog/view operations.

@@ -508,7 +508,7 @@ target_link_libraries(rollnw_test PRIVATE
     GTest::gtest)
 
 if(ROLLNW_BUILD_SERVER)
-    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp)
+    target_sources(rollnw_test PRIVATE server_transport.cpp server_broker.cpp server_edit_admission.cpp server_sim_loopback.cpp server_sim_dm.cpp)
     target_link_libraries(rollnw_test PRIVATE nw-server-gns)
     set_source_files_properties(server_sim_loopback.cpp PROPERTIES
         COMPILE_DEFINITIONS "ROLLNW_TEST_SERVER_EXECUTABLE=\"$<TARGET_FILE:rollnw-server>\"")
