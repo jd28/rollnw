@@ -4,6 +4,7 @@
 #include "client_application_shell.hpp"
 #include "client_application_workspace.hpp"
 #include "play_preview_inventory.hpp"
+#include "runtime_input.hpp"
 #include <RmlUi/Core.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -381,6 +382,65 @@ void toggle_command_palette(Rml::Context* context,
             input->Focus();
         }
     }
+}
+
+void toggle_live_dm_command_palette(Rml::Context* context,
+    Rml::Context* palette_context,
+    Rml::ElementDocument* doc,
+    Rml::ElementDocument* palette_doc,
+    ClientApplicationState& state,
+    bool visible)
+{
+    if (!palette_doc) {
+        state.shell.set_command_palette_visible(false);
+        return;
+    }
+    const bool allow_open = visible
+        && state.mode == ClientMode::live_play
+        && state.live_play.session.role == nw::server::SimSessionRole::dm
+        && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready;
+    if (allow_open) {
+        state.live_play.dm_jump_targeting = false;
+        state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+        nw::toolset::reset_runtime_pending_input(state.runtime_input);
+        set_input_value(palette_doc, "command_input", "");
+        state.command_view.last_command_query.clear();
+        palette_doc->Show();
+        palette_doc->PullToFront();
+        state.shell.set_command_palette_visible(true);
+        nw::toolset::set_command_palette_visibility(state.command_view, context,
+            palette_context, doc, palette_doc, state.viewer_viewport_focused, true);
+        nw::toolset::refresh_live_dm_command_palette(palette_doc, state.command_view);
+        if (auto* input = find_el(palette_doc, "command_input")) {
+            input->Focus();
+        }
+    } else {
+        state.shell.set_command_palette_visible(false);
+        nw::toolset::set_command_palette_visibility(state.command_view, context,
+            palette_context, doc, palette_doc, state.viewer_viewport_focused, false);
+        if (palette_doc->IsVisible()) {
+            palette_doc->Hide();
+        }
+    }
+}
+
+bool execute_live_dm_palette_command(Rml::Context* context,
+    Rml::Context* palette_context,
+    Rml::ElementDocument* doc,
+    Rml::ElementDocument* palette_doc,
+    ClientApplicationState& state,
+    std::string_view command_id)
+{
+    toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+    if ((command_id == "dm.jump" || command_id == "dm_jump")
+        && state.mode == ClientMode::live_play
+        && state.live_play.session.role == nw::server::SimSessionRole::dm
+        && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready
+        && state.live_play.scene_installed) {
+        state.live_play.dm_jump_targeting = true;
+        return true;
+    }
+    return false;
 }
 
 nw::toolset::CommandContext command_context(ClientApplicationState& state, nw::toolset::CommandSource source)

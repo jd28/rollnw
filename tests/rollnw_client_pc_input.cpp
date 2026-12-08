@@ -52,7 +52,8 @@ TEST(ClientPcInput, CombinedInputsRetainBaselineClampsSignsAndMouseScaling)
     ASSERT_EQ(translate_pc_input_samples({&input, 1}, {&output, 1}), PreviewStatus::ok);
     EXPECT_EQ(output.move_axis, (glm::vec2{1, 1}));
     EXPECT_EQ(output.turn_axis, 1.0f);
-    EXPECT_NEAR(output.look_axis.x, 2.7f, 1e-6f);
+    // keyboard right (+1.0) + non-inverted RS right (-0.85) + mouse (+0.7) = +0.85
+    EXPECT_NEAR(output.look_axis.x, 0.85f, 1e-6f);
     EXPECT_NEAR(output.look_axis.y, -0.4f, 1e-6f);
     EXPECT_EQ(output.zoom_axis, 1.75f);
     EXPECT_EQ(output.zoom_delta, 2.5f);
@@ -426,5 +427,203 @@ TEST(ClientInputRoutes, RolesUseOnePcMapAndUiClaimsOnlyItsSources)
         EXPECT_FALSE(output[0].sources.keyboard);
         EXPECT_FALSE(output[0].sources.controller);
         EXPECT_FALSE(output[0].sources.pointer);
+        EXPECT_FALSE(output[0].sources.touch);
     }
+}
+
+TEST(ClientPcInput, TranslatesTouchSourceWithEligibilityGatingAndRejectsInvalidTouch)
+{
+    PcDeviceSample active{};
+    active.touch_active = true;
+    active.touch_move_axis = {0.0f, 1.0f};
+    active.touch_look_pixels = {100.0f, -50.0f};
+    active.touch_pinch_zoom = 1.5f;
+    active.mouse_sample_seconds = 0.05;
+    active.eligibility = {.keyboard = false, .controller = false, .pointer = false, .touch = true};
+
+    PcDeviceSample blocked = active;
+    blocked.eligibility.touch = false;
+
+    std::array<PcDeviceSample, 2> inputs{active, blocked};
+    std::array<PreviewInputSample, 2> outputs{};
+    ASSERT_EQ(translate_pc_input_samples(inputs, outputs), PreviewStatus::ok);
+    EXPECT_FLOAT_EQ(outputs[0].move_axis.y, 1.0f);
+    EXPECT_GT(outputs[0].look_axis.x, 0.0f);
+    EXPECT_LT(outputs[0].look_axis.y, 0.0f);
+    EXPECT_FLOAT_EQ(outputs[0].zoom_delta, 1.5f);
+    EXPECT_EQ(outputs[1].move_axis, glm::vec2{});
+    EXPECT_EQ(outputs[1].look_axis, glm::vec2{});
+    EXPECT_FLOAT_EQ(outputs[1].zoom_delta, 0.0f);
+
+    inputs[1] = active;
+    inputs[1].touch_move_axis = {2.0f, 0.0f};
+    EXPECT_EQ(translate_pc_input_samples(inputs, outputs), PreviewStatus::invalid_input);
+    EXPECT_EQ(outputs[0].move_axis, glm::vec2{});
+}
+
+TEST(ClientPcInput, StepPcFollowCamerasBatchAndSingularMatchAndRejectInvalid)
+{
+    std::array<PreviewCameraState, 2> batch_cameras{
+        PreviewCameraState{.focus = {1.0f, 2.0f, 0.0f}, .yaw = 0.5f, .pitch = -0.65f, .distance = 8.0f},
+        PreviewCameraState{.focus = {3.0f, 4.0f, 0.0f}, .yaw = -0.2f, .pitch = -0.50f, .distance = 12.0f},
+    };
+    PreviewCameraState singular_camera = batch_cameras[0];
+
+    std::array<PreviewInputSample, 2> samples{};
+    samples[0].look_axis = {1.0f, -10.0f};
+    samples[0].zoom_axis = 0.5f;
+    samples[0].zoom_delta = 100.0f;
+    samples[1].look_axis = {-0.5f, 0.25f};
+    samples[1].zoom_delta = -2.0f;
+    std::array<double, 2> dts{0.05, 0.05};
+
+    ASSERT_EQ(step_pc_follow_cameras(batch_cameras, samples, dts), PreviewStatus::ok);
+    ASSERT_EQ(step_pc_follow_camera(singular_camera, samples[0], dts[0]), PreviewStatus::ok);
+    EXPECT_FLOAT_EQ(batch_cameras[0].yaw, singular_camera.yaw);
+    EXPECT_FLOAT_EQ(batch_cameras[0].pitch, singular_camera.pitch);
+    EXPECT_FLOAT_EQ(batch_cameras[0].distance, singular_camera.distance);
+    EXPECT_FLOAT_EQ(batch_cameras[0].pitch, pc_camera_min_pitch);
+    EXPECT_FLOAT_EQ(batch_cameras[0].distance, pc_camera_min_distance);
+    EXPECT_GT(batch_cameras[1].distance, 12.0f);
+
+    const PreviewCameraState before = batch_cameras[0];
+    dts[1] = -0.01;
+    EXPECT_EQ(step_pc_follow_cameras(batch_cameras, samples, dts), PreviewStatus::invalid_input);
+    EXPECT_FLOAT_EQ(batch_cameras[0].yaw, before.yaw);
+    EXPECT_FLOAT_EQ(batch_cameras[0].pitch, before.pitch);
+    EXPECT_FLOAT_EQ(batch_cameras[0].distance, before.distance);
+}
+
+TEST(ClientPcInput, CameraRelativeStickFlagAndWorldProjection)
+{
+    PcDeviceSample gamepad_only{};
+    gamepad_only.controller_connected = true;
+    gamepad_only.left_stick = {0.0f, -1.0f}; // stick up -> forward
+
+    PcDeviceSample touch_only{};
+    touch_only.touch_active = true;
+    touch_only.touch_move_axis = {1.0f, 0.0f}; // touch right
+
+    PcDeviceSample keyboard_only{};
+    keyboard_only.keys[static_cast<size_t>(PcKey::w)] = true;
+
+    PcDeviceSample combined = gamepad_only;
+    combined.keys[static_cast<size_t>(PcKey::a)] = true;
+
+    PcDeviceSample strafe_held = gamepad_only;
+    strafe_held.left_stick = {1.0f, 0.0f};
+    strafe_held.right_stick = {1.0f, 0.0f};
+    strafe_held.left_stick_click = true;
+
+    std::array<PcDeviceSample, 5> inputs{gamepad_only, touch_only, keyboard_only, combined, strafe_held};
+    std::array<PreviewInputSample, 5> outputs{};
+    ASSERT_EQ(translate_pc_input_samples(inputs, outputs), PreviewStatus::ok);
+    EXPECT_NE(outputs[0].flags & preview_input_camera_relative_move, 0u);
+    EXPECT_NE(outputs[1].flags & preview_input_camera_relative_move, 0u);
+    EXPECT_EQ(outputs[2].flags & preview_input_camera_relative_move, 0u);
+    EXPECT_EQ(outputs[3].flags & preview_input_camera_relative_move, 0u);
+    EXPECT_EQ(outputs[4].flags & preview_input_camera_relative_move, 0u);
+    EXPECT_FLOAT_EQ(outputs[4].move_axis.x, 1.0f);
+    EXPECT_FLOAT_EQ(outputs[4].turn_axis, pc_camera_default_controller_look_speed);
+    EXPECT_FLOAT_EQ(outputs[4].look_axis.x, -pc_camera_default_controller_look_speed);
+
+    constexpr float half_pi = 1.5707963267948966f;
+    // Camera yaw = 0 (looking +X, screen right = -Y) and yaw = +pi/2 (looking +Y, screen right = +X).
+    const std::array<glm::vec2, 5> sticks{
+        glm::vec2{0.0f, 1.0f},  // up at yaw=0 -> (+1, 0)
+        glm::vec2{1.0f, 0.0f},  // right at yaw=0 -> (0, -1)
+        glm::vec2{0.0f, 1.0f},  // up at yaw=+pi/2 -> (0, +1)
+        glm::vec2{1.0f, 0.0f},  // right at yaw=+pi/2 -> (+1, 0)
+        glm::vec2{0.0f, -1.0f}, // down at yaw=+pi/2 -> (0, -1)
+    };
+    const std::array<float, 5> yaws{0.0f, 0.0f, half_pi, half_pi, half_pi};
+    std::array<glm::vec2, 5> world{};
+    ASSERT_EQ(project_camera_relative_moves(sticks, yaws, world), PreviewStatus::ok);
+    EXPECT_NEAR(world[0].x, 1.0f, 1e-5f);
+    EXPECT_NEAR(world[0].y, 0.0f, 1e-5f);
+    EXPECT_NEAR(world[1].x, 0.0f, 1e-5f);
+    EXPECT_NEAR(world[1].y, -1.0f, 1e-5f);
+    EXPECT_NEAR(world[2].x, 0.0f, 1e-5f);
+    EXPECT_NEAR(world[2].y, 1.0f, 1e-5f);
+    EXPECT_NEAR(world[3].x, 1.0f, 1e-5f);
+    EXPECT_NEAR(world[3].y, 0.0f, 1e-5f);
+    EXPECT_NEAR(world[4].x, 0.0f, 1e-5f);
+    EXPECT_NEAR(world[4].y, -1.0f, 1e-5f);
+
+    // Singular wrapper matches batch and clamps diagonal > 1 to unit length.
+    const glm::vec2 diag = project_camera_relative_move({1.0f, 1.0f}, 0.0f);
+    EXPECT_NEAR(diag.x, 0.70710678f, 1e-5f);
+    EXPECT_NEAR(diag.y, -0.70710678f, 1e-5f);
+
+    // Non-finite input produces zero; mismatched span rejects and clears outputs.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(project_camera_relative_move({nan, 1.0f}, 0.0f), glm::vec2{0.0f});
+    EXPECT_EQ(project_camera_relative_moves(sticks, std::span{yaws}.first(2), world), PreviewStatus::invalid_input);
+    EXPECT_EQ(world[0], glm::vec2{0.0f});
+}
+
+TEST(ClientPcInput, RightStickUsesNonInvertedAxesQuadraticCurveAndSpeedControls)
+{
+    PcDeviceSample full_right{};
+    full_right.controller_connected = true;
+    full_right.right_stick = {1.0f, 0.0f};
+
+    PcDeviceSample full_up{};
+    full_up.controller_connected = true;
+    full_up.right_stick = {0.0f, -1.0f}; // SDL stick up is -1
+
+    // Mid-deflection should be noticeably gentler than linear (quadratic ramp).
+    PcDeviceSample mid_right{};
+    mid_right.controller_connected = true;
+    mid_right.right_stick = {0.6f, 0.0f}; // deadzone=0.2 -> normalized 0.5 -> curved 0.25
+
+    // Custom speed, pitch ratio, inversion, and mouse/zoom multipliers.
+    PcDeviceSample tuned{};
+    tuned.controller_connected = true;
+    tuned.right_stick = {1.0f, -1.0f};
+    tuned.right_trigger = 0.5f;
+    tuned.mouse_look_pixels = {10.0f, 0.0f};
+    tuned.mouse_sample_seconds = 0.02;
+    tuned.wheel_zoom = 2.0f;
+    tuned.camera_controls = PcCameraControlSettings{
+        .controller_look_speed = 2.0f,
+        .controller_pitch_scale = 0.25f,
+        .mouse_look_speed = 1.5f,
+        .zoom_speed = 2.0f,
+        .invert_controller_x = true,
+        .invert_controller_y = true,
+    };
+
+    std::array<PcDeviceSample, 4> inputs{full_right, full_up, mid_right, tuned};
+    std::array<PreviewInputSample, 4> outputs{};
+    ASSERT_EQ(translate_pc_input_samples(inputs, outputs), PreviewStatus::ok);
+
+    // Non-inverted defaults: RS Right -> negative look_axis.x (camera looks right);
+    // RS Up -> positive look_axis.y (camera looks up) at 0.5x pitch ratio.
+    EXPECT_NEAR(outputs[0].look_axis.x, -pc_camera_default_controller_look_speed, 1e-6f);
+    EXPECT_NEAR(outputs[0].look_axis.y, 0.0f, 1e-6f);
+    EXPECT_NEAR(outputs[1].look_axis.x, 0.0f, 1e-6f);
+    EXPECT_NEAR(outputs[1].look_axis.y,
+        pc_camera_default_controller_look_speed * pc_camera_default_controller_pitch_scale, 1e-6f);
+
+    // Quadratic response: 0.5 post-deadzone deflection yields 0.25x full speed.
+    EXPECT_NEAR(outputs[2].look_axis.x, -0.25f * pc_camera_default_controller_look_speed, 1e-5f);
+
+    // Custom speed/inversion/mouse/zoom multipliers apply cleanly.
+    // Diagonal {1, -1} normalizes to unit length {0.7071, -0.7071}, mag=1.
+    const float diag = 0.70710678f;
+    // mouse: 10 * (0.0035 * 1.5) / (2.5 * 0.02) = 1.05
+    EXPECT_NEAR(outputs[3].look_axis.x, diag * 2.0f + 1.05f, 1e-5f);
+    EXPECT_NEAR(outputs[3].look_axis.y, -diag * 2.0f * 0.25f, 1e-5f);
+    EXPECT_NEAR(outputs[3].zoom_axis, 1.0f, 1e-6f);
+    EXPECT_NEAR(outputs[3].zoom_delta, 4.0f, 1e-6f);
+
+    // Out-of-range camera speed factors reject cleanly and clear outputs.
+    PcDeviceSample bad = full_right;
+    bad.camera_controls.controller_look_speed = 0.0f;
+    PreviewInputSample bad_out{};
+    bad_out.flags = preview_input_cancel;
+    EXPECT_EQ(translate_pc_input_samples({&bad, 1}, {&bad_out, 1}), PreviewStatus::invalid_input);
+    EXPECT_EQ(bad_out.flags, preview_input_none);
+    EXPECT_EQ(bad_out.look_axis, glm::vec2{0.0f});
 }

@@ -34,6 +34,39 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
     if (state.mode == ClientMode::live_play) {
+        const std::array shortcut_inputs{nw::toolset::EditorShortcutInput{
+            .key = event.key.key, .modifiers = event.key.mod, .repeat = event.key.repeat}};
+        std::array<nw::toolset::EditorShortcutAction, 1> shortcut_actions{};
+        (void)nw::toolset::resolve_editor_shortcut_actions(shortcut_inputs, shortcut_actions);
+        if (shortcut_actions.front() == nw::toolset::EditorShortcutAction::palette_toggle
+            && state.live_play.session.role == nw::server::SimSessionRole::dm
+            && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
+            toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state,
+                !state.shell.command_palette_visible);
+            system_interface.SetMouseCursor("arrow");
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (state.shell.command_palette_visible) {
+            if (event.key.key == SDLK_ESCAPE) {
+                toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+                system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
+            } else if ((event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)
+                && focused_element_has_id(palette_context, "command_input")) {
+                nw::toolset::refresh_live_dm_command_palette(palette_doc, state.command_view);
+                if (!state.command_view.commands.empty()) {
+                    const bool armed = execute_live_dm_palette_command(
+                        context, palette_context, doc, palette_doc, state,
+                        state.command_view.commands.front().id);
+                    system_interface.SetMouseCursor(armed ? "cross" : "arrow");
+                }
+            } else {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                    nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         const bool ctrl_only = (event.key.mod & SDL_KMOD_CTRL) != 0
             && (event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT)) == 0;
         const bool text_focused = nw::toolset::focused_text_input(context)
@@ -44,7 +77,54 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             dispatch.native_handled = true;
             return ClientEventFlow::finish;
         }
-        if (live_dm_left_dock_visible(state) && nw::toolset::focused_text_input(context)) {
+        if (shortcut_actions.front() == nw::toolset::EditorShortcutAction::output_toggle) {
+            toggle_output_panel(doc, state, !state.shell.output_panel_visible());
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (shortcut_actions.front() == nw::toolset::EditorShortcutAction::terminal_toggle
+            && (!text_focused || focused_element_has_id(context, "terminal_input"))) {
+            const bool next_visible = !state.shell.terminal_visible();
+            toggle_terminal(doc, state, next_visible);
+            state.shell_view.suppress_terminal_toggle_text_input = true;
+            if (next_visible) {
+                if (doc && !doc->IsVisible()) { doc->Show(); }
+                if (auto* input = find_el(doc, "terminal_input")) { input->Focus(); }
+            } else {
+                clear_rml_focus(context);
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (state.shell.terminal_visible() && focused_element_has_id(context, "terminal_input")
+            && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+            const std::string line = get_input_value(doc, "terminal_input");
+            if (!line.empty()) {
+                append_terminal(state, "cmd", std::string("> ") + line);
+                if (line == "clear" || line == "cls") {
+                    state.shell.clear_terminal();
+                } else if (line == "help") {
+                    append_terminal(state, "info",
+                        state.live_play.session.role == nw::server::SimSessionRole::dm
+                            ? "Live DM commands: dm.jump, clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+B areas, Ctrl+J output, ` console)"
+                            : "Live commands: clear, help (Shortcuts: Ctrl+J output, ` console)");
+                } else if (line == "dm.jump" || line == "dm_jump") {
+                    if (execute_live_dm_palette_command(context, palette_context, doc, palette_doc, state, "dm.jump")) {
+                        clear_rml_focus(context);
+                        system_interface.SetMouseCursor("cross");
+                        append_terminal(state, "info", "Click any ground point to jump (right-click or Esc to cancel)");
+                    } else {
+                        append_terminal(state, "warn", "dm.jump requires an active DM session");
+                    }
+                } else {
+                    append_terminal(state, "warn", std::string{"Unknown live command: "} + line);
+                }
+                set_input_value(doc, "terminal_input", "");
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (nw::toolset::focused_text_input(context)) {
             if (event.key.key == SDLK_ESCAPE) {
                 clear_rml_focus(context);
             } else {
@@ -64,7 +144,10 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             } else if (event.key.key == SDLK_J && no_cmd_mod && !text_focused) {
                 (void)nw::toolset::toggle_live_play_hud_journal(state.live_play.hud);
             } else if (event.key.key == SDLK_ESCAPE) {
-                if (state.live_play.hud.conversation_visible) {
+                if (state.live_play.dm_jump_targeting) {
+                    state.live_play.dm_jump_targeting = false;
+                    system_interface.SetMouseCursor("arrow");
+                } else if (state.live_play.hud.conversation_visible) {
                     (void)nw::toolset::abort_live_play_hud_conversation(
                         state.live_play.session, state.live_play.hud);
                 } else if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {

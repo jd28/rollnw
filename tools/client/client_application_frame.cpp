@@ -12,6 +12,7 @@
 #include "client_preferences.hpp"
 #include "client_runtime.hpp"
 #include "client_ui_action.hpp"
+#include "gameplay_input.hpp"
 #include "play_preview_inventory.hpp"
 #include "rml_managed_list.hpp"
 #include "runtime_input.hpp"
@@ -86,17 +87,27 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplication
         (void)nw::toolset::resolve_client_input_routes(facts, routes);
         const auto eligibility = routes.front().sources;
 
-        nw::toolset::PcDeviceSample physical{};
-        nw::toolset::PreviewInputSample translated{};
+        nw::toolset::PreviewInputSample frame_sample{};
         const double frame_seconds = static_cast<double>(raw_frame_delta_seconds);
-        if (nw::toolset::acquire_pc_device_sample(state.runtime_input, frame_seconds, eligibility, physical)
-                == nw::toolset::PreviewStatus::ok
-            && nw::toolset::translate_pc_input_samples(std::span{&physical, 1}, std::span{&translated, 1})
-                == nw::toolset::PreviewStatus::ok) {
-            (void)nw::toolset::update_live_follow_camera(state.live_play.camera, translated, frame_seconds);
-            (void)nw::toolset::enqueue_live_preview_inputs(state.live_play.session, std::span{&translated, 1});
+        if (nw::toolset::acquire_gameplay_frame_sample(
+                state.runtime_input, frame_seconds, eligibility, frame_sample)
+            == nw::toolset::PreviewStatus::ok) {
+            const auto fixed_stats = nw::toolset::build_gameplay_tick_batch(
+                state.runtime_input, state.live_play.fixed_step,
+                frame_seconds, frame_sample, state.live_play.tick_inputs);
+            if (fixed_stats.status == nw::toolset::PreviewStatus::ok && fixed_stats.tick_count > 0) {
+                const auto ticks = std::span{state.live_play.tick_inputs}.first(fixed_stats.tick_count);
+                for (auto& tick : ticks) {
+                    (void)nw::toolset::step_pc_follow_camera(
+                        state.live_play.camera, tick, nw::toolset::pc_fixed_step_seconds);
+                    if ((tick.flags & nw::toolset::preview_input_camera_relative_move) != 0) {
+                        tick.move_axis = nw::toolset::project_camera_relative_move(
+                            tick.move_axis, state.live_play.camera.yaw);
+                    }
+                }
+                (void)nw::toolset::enqueue_live_preview_inputs(state.live_play.session, ticks);
+            }
         }
-        nw::toolset::consume_runtime_input_edges(state.runtime_input);
     }
 
 #ifdef ROLLNW_WITH_SERVER
@@ -639,20 +650,31 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         if (state.mode == ClientMode::live_play) {
             const double now_seconds = monotonic_steady_seconds();
             pump_live_play_frame(surfaces, state, raw_frame_delta_seconds, now_seconds);
-            if (state.live_play_hud.toggle_dm_dock_requested) {
-                state.live_play_hud.toggle_dm_dock_requested = false;
-                if (state.live_play.session.role == nw::server::SimSessionRole::dm) {
-                    state.shell.set_left_dock_visible(!state.shell.left_dock_visible());
-                }
-            }
             (void)nw::toolset::sync_live_play_hud_state(
                 state.live_play.session, state.live_play.hud, state.live_play.selected_target);
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
                 state.live_play.hud.diagnostic = state.live_play.diagnostic;
                 ++state.live_play.hud.revision;
             }
+#ifdef ROLLNW_WITH_SERVER
+            if (!state.live_play.connection.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
+                state.live_play.hud.diagnostic = state.live_play.connection.diagnostic;
+                ++state.live_play.hud.revision;
+            }
+#endif
             sync_live_dm_left_dock(surfaces.doc, state, false);
+            nw::toolset::refresh_output_filter(surfaces.doc, state.shell_view, state.shell);
+            flush_log_capture(log_capture, state);
+            if (state.shell.output_dirty) {
+                refresh_output_view(surfaces.doc, state);
+                state.shell.output_dirty = false;
+            }
+            if (state.shell.terminal_dirty) {
+                refresh_terminal_view(surfaces.doc, state);
+                state.shell.terminal_dirty = false;
+            }
             const bool dm_dock_open = live_dm_left_dock_visible(state);
+            const bool bottom_dock_open = state.shell.bottom_dock_visible();
             const int left_dock_offset_dp = dm_dock_open
                 ? state.shell.docks.pane(nw::toolset::DockRegion::left).size_px
                 : 0;
@@ -662,7 +684,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             renderer.begin_frame();
             renderer.ensure_frame_color_initialized();
             const Uint64 draw_start_counter = SDL_GetPerformanceCounter();
-            if (dm_dock_open && surfaces.context) {
+            if ((dm_dock_open || bottom_dock_open) && surfaces.context) {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerUi};
                 surfaces.context->Update();
                 surfaces.context->Render();
@@ -689,7 +711,16 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
             nw::toolset::sync_live_play_hud_document(
-                state.live_play_hud, state.live_play.hud, true, left_dock_offset_dp, dm_dock_open);
+                state.live_play_hud, state.live_play.hud, true, left_dock_offset_dp);
+            if (state.shell.command_palette_visible
+                && (state.live_play.session.role != nw::server::SimSessionRole::dm
+                    || state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready)) {
+                toggle_live_dm_command_palette(surfaces.context, palette_context, surfaces.doc,
+                    surfaces.palette_doc, state, false);
+            } else {
+                nw::toolset::refresh_live_dm_command_palette_query(
+                    surfaces.palette_doc, state.command_view, state.shell.command_palette_visible);
+            }
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
                 palette_context->Update();

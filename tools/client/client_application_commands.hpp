@@ -72,6 +72,21 @@ void toggle_command_palette(Rml::Context* context,
     ClientApplicationState& state,
     bool visible);
 
+void toggle_live_dm_command_palette(Rml::Context* context,
+    Rml::Context* palette_context,
+    Rml::ElementDocument* doc,
+    Rml::ElementDocument* palette_doc,
+    ClientApplicationState& state,
+    bool visible);
+
+// Returns true when the command armed the DM jump targeting cursor ("cross").
+bool execute_live_dm_palette_command(Rml::Context* context,
+    Rml::Context* palette_context,
+    Rml::ElementDocument* doc,
+    Rml::ElementDocument* palette_doc,
+    ClientApplicationState& state,
+    std::string_view command_id);
+
 nw::toolset::CommandContext command_context(ClientApplicationState& state, nw::toolset::CommandSource source);
 
 void append_command_result(ClientApplicationState& state, const nw::toolset::CommandResult& result);

@@ -78,7 +78,7 @@ struct ClientInputRoute {
     ClientRmlRecipient rml = ClientRmlRecipient::none;
     ClientRmlForwardPhase phase = ClientRmlForwardPhase::none;
     ClientInputDisposition disposition = ClientInputDisposition::invalid_input;
-    PcSourceEligibility sources{false, false, false};
+    PcSourceEligibility sources{false, false, false, false};
 };
 
 ClientInputMap client_input_map(ClientControlRole role, bool editor_preview) noexcept;

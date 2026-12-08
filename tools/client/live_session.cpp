@@ -210,6 +210,7 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.area_handle = ObjectHandle{};
     session.run_mode = server::RunMode::live_game;
     session.role = server::SimSessionRole::player;
+    session.module_time = {};
     session.dm_areas.clear();
     session.possessing = false;
     session.area_resref.clear();
@@ -350,6 +351,56 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
         }
     }
 
+    LiveModuleTimeConfig parsed_module_time{};
+    if (doc.contains("module_time")) {
+        if (!doc["module_time"].is_object()) {
+            error = "Invalid module_time in session_ready";
+            return false;
+        }
+        const auto& time_doc = doc["module_time"];
+        auto parse_u8_field = [&](const char* field, uint8_t& out) -> bool {
+            if (!time_doc.contains(field)) {
+                return true;
+            }
+            uint32_t value = 0;
+            if (!server::detail::number(time_doc[field], value) || value > 255u) {
+                error = std::string{"Invalid module_time."} + field + " in session_ready";
+                return false;
+            }
+            out = static_cast<uint8_t>(value);
+            return true;
+        };
+        if (!parse_u8_field("start_hour", parsed_module_time.start_hour)
+            || !parse_u8_field("dawn_hour", parsed_module_time.dawn_hour)
+            || !parse_u8_field("dusk_hour", parsed_module_time.dusk_hour)
+            || !parse_u8_field("minutes_per_hour", parsed_module_time.minutes_per_hour)) {
+            return false;
+        }
+        if (time_doc.contains("ticks_per_second")) {
+            if (!time_doc["ticks_per_second"].is_number_unsigned()) {
+                error = "Invalid module_time.ticks_per_second in session_ready";
+                return false;
+            }
+            const uint64_t tps = time_doc["ticks_per_second"].get<uint64_t>();
+            if (tps < 1u || tps > 1000u) {
+                error = "Out-of-range module_time.ticks_per_second in session_ready";
+                return false;
+            }
+            parsed_module_time.ticks_per_second = tps;
+        }
+    }
+    if (parsed_module_time.start_hour >= 24u) {
+        parsed_module_time.start_hour = 13u;
+    }
+    if (parsed_module_time.dawn_hour >= 24u || parsed_module_time.dusk_hour >= 24u
+        || parsed_module_time.dawn_hour == parsed_module_time.dusk_hour) {
+        parsed_module_time.dawn_hour = 6u;
+        parsed_module_time.dusk_hour = 18u;
+    }
+    if (parsed_module_time.minutes_per_hour < 1u || parsed_module_time.minutes_per_hour > 60u) {
+        parsed_module_time.minutes_per_hour = 2u;
+    }
+
     std::vector<LiveDmAreaEntry> parsed_areas;
     if (doc.contains("areas")) {
         if (!doc["areas"].is_array() || doc["areas"].size() > live_max_dm_areas) {
@@ -385,6 +436,7 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
     session.world = parsed_world;
     session.run_mode = parsed_mode;
     session.role = parsed_role;
+    session.module_time = parsed_module_time;
     session.dm_areas = std::move(parsed_areas);
     session.possessing = false;
     session.controlled_actor = parsed_actor;
@@ -958,10 +1010,14 @@ LiveCommandBuildStats enqueue_live_preview_inputs(LivePlaySession& session,
             } else {
                 ++stats.enqueued;
             }
+            const uint8_t move_flags = (sample.flags & preview_input_camera_relative_move) != 0
+                ? server::sim_command_flag_world_move
+                : uint8_t{0};
             session.pending_move_axis = server::SimCommand{
                 .actor = session.controlled_actor,
                 .point = {clamped_move.x, clamped_move.y, clamped_turn},
                 .kind = server::SimCommandKind::move_axis,
+                .flags = move_flags,
             };
             session.last_move_axis_nonzero = nonzero;
         }

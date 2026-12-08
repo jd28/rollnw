@@ -529,6 +529,22 @@ TEST(LivePlaySessionTest, CommandBuilderTranslatesPreviewInputsActionsAndCoalesc
     const std::string_view sv = wire;
     ASSERT_TRUE(server::decode_sim_commands(std::span{&sv, 1}, std::span{&decoded, 1}, error)) << error;
     EXPECT_EQ(decoded, packets[0]);
+
+    // Camera-relative world movement sets sim_command_flag_world_move and survives RNSC v1 round-trip.
+    PreviewInputSample stick_sample{};
+    stick_sample.move_axis = {0.0f, 1.0f};
+    stick_sample.flags = preview_input_camera_relative_move;
+    const auto stick_stats = enqueue_live_preview_inputs(session, std::span{&stick_sample, 1});
+    EXPECT_EQ(stick_stats.enqueued, 1u);
+    const size_t stick_packed = drain_live_command_packets(session, packets);
+    ASSERT_EQ(stick_packed, 1u);
+    ASSERT_EQ(packets[0].commands.size(), 1u);
+    EXPECT_EQ(packets[0].commands[0].kind, server::SimCommandKind::move_axis);
+    EXPECT_EQ(packets[0].commands[0].flags, server::sim_command_flag_world_move);
+    ASSERT_TRUE(server::encode_sim_commands(std::span{packets.data(), 1}, std::span{&wire, 1}, error)) << error;
+    const std::string_view stick_sv = wire;
+    ASSERT_TRUE(server::decode_sim_commands(std::span{&stick_sv, 1}, std::span{&decoded, 1}, error)) << error;
+    EXPECT_EQ(decoded.commands[0].flags, server::sim_command_flag_world_move);
 }
 
 TEST(LivePlaySessionTest, DmSessionReadyAreaChangedControlChangedAndCommands)
@@ -795,6 +811,58 @@ TEST(LivePlaySessionTest, IngestsChunkedDmAreasBeyondSingleMessageCap)
     const std::string valid_empty = "{\"version\":" + ver + ",\"kind\":\"dm_areas_chunk\",\"world\":\"777888\","
                                                             "\"offset\":0,\"total\":0,\"areas\":[]}";
     EXPECT_FALSE(apply_live_dm_areas_chunk_json(player_session, valid_empty, error));
+}
+
+TEST(LivePlaySessionTest, SessionReadyParsesModuleTimeConfigWithDefaultsAndValidation)
+{
+    const std::string ver = std::to_string(server::protocol_version);
+    std::string error;
+
+    // Omitted module time fields fall back to standard NWN defaults.
+    LivePlaySession default_session;
+    const std::string default_json = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\"}";
+    ASSERT_TRUE(apply_live_session_ready_json(default_session, default_json, error)) << error;
+    EXPECT_EQ(default_session.module_time.start_hour, 13u);
+    EXPECT_EQ(default_session.module_time.dawn_hour, 6u);
+    EXPECT_EQ(default_session.module_time.dusk_hour, 18u);
+    EXPECT_EQ(default_session.module_time.minutes_per_hour, 2u);
+    EXPECT_EQ(default_session.module_time.ticks_per_second, 60u);
+
+    // Explicit module_time inside a full 12-field DM session_ready payload parses verbatim.
+    LivePlaySession custom_session;
+    const ObjectHandle dm_actor = make_handle(77, ObjectType::creature);
+    const ObjectHandle dm_area = make_handle(88, ObjectType::area);
+    const std::string custom_json = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\",\"role\":\"dm\""
+          ",\"catalog_generation\":3,\"actor\":\""
+        + std::to_string(dm_actor.to_ull()) + "\",\"area\":\"" + std::to_string(dm_area.to_ull())
+        + "\",\"area_resref\":\"area001\",\"area_document_id\":1,\"areas\":[]"
+          ",\"module_time\":{\"start_hour\":8,\"dawn_hour\":5,\"dusk_hour\":20,"
+          "\"minutes_per_hour\":4,\"ticks_per_second\":30}}";
+    ASSERT_TRUE(apply_live_session_ready_json(custom_session, custom_json, error)) << error;
+    EXPECT_EQ(custom_session.module_time.start_hour, 8u);
+    EXPECT_EQ(custom_session.module_time.dawn_hour, 5u);
+    EXPECT_EQ(custom_session.module_time.dusk_hour, 20u);
+    EXPECT_EQ(custom_session.module_time.minutes_per_hour, 4u);
+    EXPECT_EQ(custom_session.module_time.ticks_per_second, 30u);
+
+    // Invalid types or out-of-range ticks_per_second are rejected explicitly.
+    LivePlaySession bad_session;
+    const std::string bad_tps = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\","
+          "\"module_time\":{\"ticks_per_second\":0}}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_tps, error));
+
+    const std::string bad_hour_type = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\","
+          "\"module_time\":{\"start_hour\":\"noon\"}}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_hour_type, error));
+
+    const std::string bad_obj_type = "{\"version\":" + ver
+        + ",\"kind\":\"session_ready\",\"world\":\"42\",\"run_mode\":\"live\","
+          "\"module_time\":123}";
+    EXPECT_FALSE(apply_live_session_ready_json(bad_session, bad_obj_type, error));
 }
 
 #if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)

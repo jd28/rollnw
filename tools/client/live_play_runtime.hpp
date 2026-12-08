@@ -2,6 +2,7 @@
 
 #include "live_play_hud.hpp"
 #include "live_session.hpp"
+#include "pc_input.hpp"
 #include "preview_session.hpp"
 
 #ifdef ROLLNW_WITH_SERVER
@@ -81,6 +82,7 @@ struct LiveSceneFrameUpdates {
     std::vector<render::viewer::AreaCreatureAnimationInput> creature_animations;
     std::vector<render::viewer::AreaDoorAnimationInput> door_animations;
     absl::flat_hash_map<uint64_t, nav::NavDoorState> previous_door_states;
+    ObjectHandle camera_aligned_actor{};
     bool has_camera_focus = false;
 };
 
@@ -106,6 +108,21 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
 bool update_live_follow_camera(PreviewCameraState& camera,
     const PreviewInputSample& sample,
     double frame_seconds) noexcept;
+
+// Batch transform: maps authoritative simulation tick numbers into normalized
+// viewer day/night cycle elapsed seconds in [0, kAreaDayNightCycleSeconds)
+// using the module's start_hour, dawn_hour, dusk_hour, minutes_per_hour, and
+// ticks_per_second. Mismatched span sizes fill outputs with 0.0f and return false.
+// Out-of-range config fields fall back to NWN defaults (13h start, 6h dawn,
+// 18h dusk, 2 min/hour, 60 ticks/sec).
+bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& config,
+    std::span<const uint64_t> ticks,
+    std::span<float> out_elapsed) noexcept;
+
+// Singular wrapper (count = 1) over compute_live_day_night_elapsed_seconds_batch.
+[[nodiscard]] float compute_live_day_night_elapsed_seconds(
+    const LiveModuleTimeConfig& config,
+    uint64_t tick) noexcept;
 
 // Applies PreviewCameraState orbit parameters to a ViewerSession Camera.
 void apply_live_preview_camera(render::viewer::Camera& target,
@@ -135,16 +152,23 @@ struct LivePlayRuntime {
     LiveConnection connection;
 #endif
     PreviewCameraState camera;
+    PreviewFixedStepState fixed_step;
+    std::array<PreviewInputSample, pc_max_ticks_per_frame> tick_inputs{};
     LivePlayHudState hud;
     LiveSceneFrameUpdates frame_updates;
 
     // Installed external area scene tracking & dynamic AOI actor membership.
     bool scene_installed = false;
+    bool scene_build_failed = false;
     uint64_t installed_scene_generation = 0;
     uint64_t installed_area_switch_generation = 0;
     ObjectHandle installed_area_handle{};
     uint64_t installed_area_sequence = 0;
+    uint64_t failed_area_switch_generation = 0;
+    ObjectHandle failed_area_handle{};
+    uint64_t failed_area_sequence = 0;
     ObjectHandle selected_target{};
+    bool dm_jump_targeting = false;
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
 

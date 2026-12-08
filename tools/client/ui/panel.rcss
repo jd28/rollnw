@@ -197,8 +197,10 @@ body.live_dm_dock_mode #panel {
   bottom: 0dp;
   pointer-events: auto;
 }
-body.live_dm_dock_mode #workspace_shell,
 body.live_dm_dock_mode #bottom_dock {
+  pointer-events: auto;
+}
+body.live_dm_dock_mode #workspace_shell {
   display: none;
 }
 #left_dock_resize_grabber {

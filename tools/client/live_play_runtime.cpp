@@ -3,6 +3,8 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
+#include <nw/objects/Equips.hpp>
+#include <nw/render/viewer/area_lighting.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_world.hpp>
@@ -18,20 +20,8 @@
 namespace nw::toolset {
 namespace {
 
-constexpr float k_look_radians_per_second = 2.5f;
-constexpr float k_zoom_units_per_second = 8.0f;
-constexpr float k_zoom_units_per_wheel_step = 1.25f;
-constexpr float k_min_camera_pitch = -1.45f;
-constexpr float k_max_camera_pitch = -0.05f;
-constexpr float k_min_camera_distance = 2.0f;
-constexpr float k_max_camera_distance = 40.0f;
 constexpr size_t k_max_actor_inserts_per_frame = 16;
 constexpr size_t k_max_actor_removals_per_frame = 128;
-
-[[nodiscard]] bool finite_vec2(glm::vec2 v) noexcept
-{
-    return std::isfinite(v.x) && std::isfinite(v.y);
-}
 
 [[nodiscard]] bool finite_vec3(glm::vec3 v) noexcept
 {
@@ -218,6 +208,32 @@ bool prepare_single_view_object(const Rows& rows,
 
     const auto lights = std::span{rows.lights}.subspan(src.lights.first, src.lights.count);
     visual.lights.assign(lights.begin(), lights.end());
+
+    // Humanoid creatures require at least one resolvable body-part model row
+    // (otherwise RenderModel humanoid assembly fails and aborts the area scene).
+    if (owner.type == ObjectType::creature && creature_display && creature_display->humanoid) {
+        const bool has_body_part = std::ranges::any_of(visual.models, [&](const ObjectVisualModel& row) {
+            return row.kind == ObjectVisualModelKind::creature_model_part
+                && (row.slot == ObjectVisualModelSlot::none
+                    || row.slot == static_cast<int32_t>(EquipIndex::chest))
+                && !row.model.empty()
+                && resman.contains({row.model, ResourceType::mdl});
+        });
+        if (!has_body_part) {
+            if (creature_slot != UINT32_MAX) {
+                creatures.pop_back();
+            }
+            return false;
+        }
+    }
+    if (owner.type == ObjectType::item) {
+        const bool has_item_model = std::ranges::any_of(visual.models, [&](const ObjectVisualModel& row) {
+            return !row.model.empty() && resman.contains({row.model, ResourceType::mdl});
+        });
+        if (!has_item_model) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -419,6 +435,10 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
 
         if (pose.actor == session.controlled_actor) {
             camera.focus = pose.position + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset};
+            if (out.camera_aligned_actor != pose.actor) {
+                camera.yaw = pose.yaw;
+                out.camera_aligned_actor = pose.actor;
+            }
             out.has_camera_focus = true;
         }
     }
@@ -449,23 +469,60 @@ bool update_live_follow_camera(PreviewCameraState& camera,
     const PreviewInputSample& sample,
     double frame_seconds) noexcept
 {
-    if (!std::isfinite(frame_seconds) || frame_seconds < 0.0
-        || !finite_vec2(sample.look_axis)
-        || !std::isfinite(sample.zoom_axis)
-        || !std::isfinite(sample.zoom_delta)) {
+    return step_pc_follow_camera(camera, sample, frame_seconds) == PreviewStatus::ok;
+}
+
+bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& config,
+    std::span<const uint64_t> ticks,
+    std::span<float> out_elapsed) noexcept
+{
+    if (ticks.size() != out_elapsed.size()) {
+        std::fill(out_elapsed.begin(), out_elapsed.end(), 0.0f);
         return false;
     }
-    const float dt = static_cast<float>(std::min(frame_seconds, 0.1));
-    camera.yaw += sample.look_axis.x * k_look_radians_per_second * dt;
-    camera.pitch = std::clamp(
-        camera.pitch + sample.look_axis.y * k_look_radians_per_second * dt,
-        k_min_camera_pitch, k_max_camera_pitch);
-    camera.distance = std::clamp(
-        camera.distance
-            - sample.zoom_axis * k_zoom_units_per_second * dt
-            - sample.zoom_delta * k_zoom_units_per_wheel_step,
-        k_min_camera_distance, k_max_camera_distance);
+
+    const uint8_t start_hour = config.start_hour < 24u ? config.start_hour : uint8_t{13};
+    const bool valid_dawn_dusk = config.dawn_hour < 24u
+        && config.dusk_hour < 24u
+        && config.dawn_hour != config.dusk_hour;
+    const uint8_t dawn_hour = valid_dawn_dusk ? config.dawn_hour : uint8_t{6};
+    const uint8_t dusk_hour = valid_dawn_dusk ? config.dusk_hour : uint8_t{18};
+    const uint8_t minutes_per_hour = (config.minutes_per_hour >= 1u && config.minutes_per_hour <= 60u)
+        ? config.minutes_per_hour
+        : uint8_t{2};
+    const uint64_t ticks_per_second = (config.ticks_per_second >= 1u && config.ticks_per_second <= 1000u)
+        ? config.ticks_per_second
+        : uint64_t{60};
+
+    const double ticks_per_game_hour = static_cast<double>(ticks_per_second)
+        * static_cast<double>(minutes_per_hour) * 60.0;
+    const double day_span = static_cast<double>((static_cast<int>(dusk_hour) - static_cast<int>(dawn_hour) + 24) % 24);
+    const double night_span = 24.0 - day_span;
+
+    for (size_t i = 0; i < ticks.size(); ++i) {
+        const double elapsed_hours = static_cast<double>(ticks[i]) / ticks_per_game_hour;
+        double hour = std::fmod(static_cast<double>(start_hour) + elapsed_hours, 24.0);
+        if (!std::isfinite(hour) || hour < 0.0) {
+            hour = 0.0;
+        }
+        double since_dawn = std::fmod(hour - static_cast<double>(dawn_hour) + 24.0, 24.0);
+        if (!std::isfinite(since_dawn) || since_dawn < 0.0) {
+            since_dawn = 0.0;
+        }
+        const double cycle_t = (since_dawn < day_span)
+            ? (0.5 * since_dawn / day_span)
+            : (0.5 + 0.5 * (since_dawn - day_span) / night_span);
+        out_elapsed[i] = render::viewer::normalize_area_day_night_elapsed_seconds(
+            static_cast<float>(cycle_t) * render::viewer::kAreaDayNightCycleSeconds);
+    }
     return true;
+}
+
+float compute_live_day_night_elapsed_seconds(const LiveModuleTimeConfig& config, uint64_t tick) noexcept
+{
+    float out = 0.0f;
+    (void)compute_live_day_night_elapsed_seconds_batch(config, std::span{&tick, 1}, std::span{&out, 1});
+    return out;
 }
 
 void apply_live_preview_camera(render::viewer::Camera& target,
@@ -582,14 +639,86 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
     };
 
     std::array<std::unique_ptr<render::viewer::PreviewScene>, 1> built{};
+    constexpr render::viewer::PreviewSceneLoadOptions load_options{
+        .visual_render_mode = ObjectVisualRenderMode::game,
+        .area_object_editing = false,
+    };
     if (!render::viewer::build_area_visual_scenes(
-            resources,
-            std::span{&visual, 1},
-            built,
-            error,
-            {.visual_render_mode = ObjectVisualRenderMode::game, .area_object_editing = false})) {
-        out_installed_actors.clear();
-        return false;
+            resources, std::span{&visual, 1}, built, error, load_options)) {
+        // Cold fallback: if a single dynamic creature/item failed visual assembly
+        // (e.g., corrupt MDL or missing rig socket), filter out unbuildable
+        // creatures/items and retry so the area terrain and valid objects still render.
+        const bool has_dynamic_objects = std::ranges::any_of(prepared_objects,
+            [](const render::viewer::PreparedAreaObject& obj) {
+                return obj.visual.owner.type == ObjectType::creature
+                    || obj.visual.owner.type == ObjectType::item;
+            });
+        if (!has_dynamic_objects) {
+            out_installed_actors.clear();
+            return false;
+        }
+        LOG_F(WARNING,
+            "Live play: area visual build failed ({}); retrying without unbuildable creatures/items",
+            error);
+
+        std::vector<CreatureModelBinding> filtered_creatures;
+        std::vector<render::viewer::PreparedAreaObject> filtered_objects;
+        std::vector<ObjectHandle> filtered_actors;
+        filtered_objects.reserve(prepared_objects.size());
+        filtered_creatures.reserve(creatures.size());
+
+        for (auto& obj : prepared_objects) {
+            const auto obj_type = obj.visual.owner.type;
+            if (obj_type == ObjectType::creature && obj.creature < creatures.size()) {
+                std::array<std::unique_ptr<render::viewer::PreviewScene>, 1> probe{};
+                std::string probe_err;
+                const auto& binding = creatures[obj.creature];
+                if (!render::viewer::build_creature_visual_scenes(
+                        resources,
+                        std::span{&obj.visual, 1},
+                        std::span{&binding, 1},
+                        probe,
+                        probe_err,
+                        load_options)) {
+                    LOG_F(WARNING, "Live play: skipping unbuildable creature {} ({})",
+                        obj.visual.owner.to_ull(), probe_err);
+                    continue;
+                }
+                obj.creature = static_cast<uint32_t>(filtered_creatures.size());
+                filtered_creatures.push_back(binding);
+                filtered_actors.push_back(obj.visual.owner);
+                filtered_objects.push_back(std::move(obj));
+            } else if (obj_type == ObjectType::item) {
+                LOG_F(WARNING, "Live play: skipping ground item {} during fallback area build",
+                    obj.visual.owner.to_ull());
+                continue;
+            } else {
+                filtered_objects.push_back(std::move(obj));
+            }
+        }
+
+        const render::viewer::PreparedAreaVisual fallback_visual{
+            .width = view.width,
+            .height = view.height,
+            .flags = view.flags,
+            .weather = view.weather,
+            .tile_height = tileset.tile_height,
+            .tiles = view.tiles,
+            .tile_model_names = tile_model_names,
+            .tile_models = tile_models,
+            .objects = filtered_objects,
+            .creatures = filtered_creatures,
+            .helpers = {},
+        };
+        std::string fallback_error;
+        if (!render::viewer::build_area_visual_scenes(
+                resources, std::span{&fallback_visual, 1}, built, fallback_error, load_options)) {
+            error = std::move(fallback_error);
+            out_installed_actors.clear();
+            return false;
+        }
+        error.clear();
+        out_installed_actors = std::move(filtered_actors);
     }
 
     out_scene = std::move(built[0]);
@@ -626,15 +755,23 @@ void collect_live_door_pick_candidates(const LivePlaySession& session,
 
 void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
 {
+    runtime.fixed_step = {};
+    runtime.tick_inputs = {};
     runtime.scene_installed = false;
+    runtime.scene_build_failed = false;
     runtime.installed_scene_generation = 0;
     runtime.installed_area_switch_generation = 0;
     runtime.installed_area_handle = ObjectHandle{};
     runtime.installed_area_sequence = 0;
+    runtime.failed_area_switch_generation = 0;
+    runtime.failed_area_handle = ObjectHandle{};
+    runtime.failed_area_sequence = 0;
     runtime.selected_target = ObjectHandle{};
+    runtime.dm_jump_targeting = false;
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
     runtime.frame_updates.previous_door_states.clear();
+    runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
     runtime.door_handles_scratch.clear();
     runtime.door_indices_scratch.clear();
     runtime.requested_role = server::SimSessionRole::player;
@@ -655,10 +792,17 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_installed = false;
         runtime.installed_area_handle = ObjectHandle{};
         runtime.installed_area_sequence = 0;
+        if (runtime.scene_build_failed
+            && runtime.failed_area_switch_generation != session.area_switch_generation) {
+            runtime.scene_build_failed = false;
+            runtime.failed_area_handle = ObjectHandle{};
+            runtime.failed_area_sequence = 0;
+        }
         runtime.selected_target = ObjectHandle{};
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
         runtime.frame_updates.previous_door_states.clear();
+        runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
     }
     if (!session.area_view.has_value()) {
         runtime.scene_installed = false;
@@ -666,6 +810,13 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
     }
 
     const auto& snapshot = *session.area_view;
+    if (runtime.scene_build_failed
+        && runtime.failed_area_switch_generation == session.area_switch_generation
+        && runtime.failed_area_handle == snapshot.view.area
+        && runtime.failed_area_sequence == snapshot.context.sequence) {
+        return false;
+    }
+
     const bool needs_install = !runtime.scene_installed
         || !viewer.scene()
         || !viewer.scene()->external_object_identities
@@ -685,6 +836,10 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 runtime.diagnostic = std::move(error);
             }
             runtime.scene_installed = false;
+            runtime.scene_build_failed = true;
+            runtime.failed_area_switch_generation = session.area_switch_generation;
+            runtime.failed_area_handle = snapshot.view.area;
+            runtime.failed_area_sequence = snapshot.context.sequence;
             return false;
         }
 
@@ -693,11 +848,21 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             : session.area_resref;
         if (!viewer.install_prepared_area(scene, source)) {
             runtime.diagnostic = "Failed to install prepared live area scene";
+            LOG_F(ERROR, "Live play: {}", runtime.diagnostic);
             runtime.scene_installed = false;
+            runtime.scene_build_failed = true;
+            runtime.failed_area_switch_generation = session.area_switch_generation;
+            runtime.failed_area_handle = snapshot.view.area;
+            runtime.failed_area_sequence = snapshot.context.sequence;
             return false;
         }
 
         runtime.scene_installed = true;
+        runtime.scene_build_failed = false;
+        runtime.dm_jump_targeting = false;
+        runtime.failed_area_switch_generation = 0;
+        runtime.failed_area_handle = ObjectHandle{};
+        runtime.failed_area_sequence = 0;
         runtime.installed_scene_generation = viewer.scene_generation();
         runtime.installed_area_switch_generation = session.area_switch_generation;
         runtime.installed_area_handle = snapshot.view.area;
@@ -714,6 +879,11 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 if (obj.object == session.controlled_actor && finite_vec3(obj.position)) {
                     runtime.camera.focus = obj.position
                         + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset};
+                    if (finite_vec3(obj.orientation)
+                        && (obj.orientation.x != 0.0f || obj.orientation.y != 0.0f)) {
+                        runtime.camera.yaw = std::atan2(obj.orientation.y, obj.orientation.x);
+                        runtime.frame_updates.camera_aligned_actor = session.controlled_actor;
+                    }
                     positioned_camera = true;
                     break;
                 }
@@ -727,6 +897,9 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             };
         }
         apply_live_preview_camera(viewer.camera(), runtime.camera);
+        viewer.set_area_day_night_autoplay(false);
+        viewer.set_area_day_night_elapsed_seconds(
+            compute_live_day_night_elapsed_seconds(session.module_time, session.last_pose_tick), false);
         runtime.diagnostic.clear();
     }
 
@@ -753,11 +926,13 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
     size_t fallback_creature_index = area_objects.size();
     for (size_t i = 0; i < area_objects.size(); ++i) {
         if (area_objects[i].object.type == ObjectType::creature) {
-            if (area_objects[i].object == session.controlled_actor) {
+            const bool has_models = area_objects[i].models.count > 0;
+            if (area_objects[i].object == session.controlled_actor && has_models) {
                 fallback_creature_index = i;
                 break;
             }
-            if (fallback_creature_index == area_objects.size()) {
+            if (fallback_creature_index == area_objects.size()
+                || (has_models && area_objects[fallback_creature_index].models.count == 0)) {
                 fallback_creature_index = i;
             }
         }
@@ -852,6 +1027,10 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             }
         }
     }
+
+    viewer.set_area_day_night_autoplay(false);
+    viewer.set_area_day_night_elapsed_seconds(
+        compute_live_day_night_elapsed_seconds(session.module_time, session.last_pose_tick), false);
 
     // Sample interpolated poses & apply batch spatial + animation updates + follow camera.
     if (build_live_scene_frame_updates(session, render_time_s, runtime.camera, runtime.frame_updates)) {

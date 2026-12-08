@@ -179,6 +179,7 @@ add_executable(rollnw-client
     play_preview_inventory.cpp
     project_import.cpp
     project_resource_drag.cpp
+    gameplay_input.cpp
     runtime_input.cpp
     runtime_input_renderer.cpp
     shell_view.cpp

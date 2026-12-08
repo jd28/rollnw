@@ -38,10 +38,16 @@ ClientInputRoute resolve(const ClientInputFacts& row)
     result.disposition = ClientInputDisposition::native;
     const bool blocked = row.command_modal || row.world_input_blocked;
     if (row.map == ClientInputMap::pc && row.world_available) {
+        const bool pointer_eligible = !blocked
+            && (row.pointer_owner == ClientPointerOwner::pc
+                || (row.pointer_owner == ClientPointerOwner::none
+                    && row.target != ClientInputTarget::toolset
+                    && row.target != ClientInputTarget::command));
         result.sources = {
             !blocked && row.focus == ClientInputFocus::none,
             !blocked,
-            !blocked && (row.pointer_owner == ClientPointerOwner::pc || (row.pointer_owner == ClientPointerOwner::none && row.target != ClientInputTarget::toolset && row.target != ClientInputTarget::command)),
+            pointer_eligible,
+            pointer_eligible,
         };
     }
     if (row.category == ClientInputCategory::held) {

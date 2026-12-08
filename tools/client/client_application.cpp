@@ -148,15 +148,7 @@ int run_client_application(const char* executable, const ClientApplicationOption
         renderer.shutdown();
         state.workspace.clear();
     });
-    {
-        int gamepad_count = 0;
-        if (SDL_JoystickID* gamepads = SDL_GetGamepads(&gamepad_count)) {
-            if (gamepad_count > 0) {
-                nw::toolset::open_runtime_gamepad(state.runtime_input, gamepads[0]);
-            }
-            SDL_free(gamepads);
-        }
-    }
+    nw::toolset::open_initial_runtime_controllers(state.runtime_input);
     ObjectWorkbenchChangeListener object_workbench_change_listener{state};
     context->AddEventListener(
         "change", &object_workbench_change_listener, false);
@@ -380,12 +372,12 @@ int run_client_application(const char* executable, const ClientApplicationOption
         state.mode = ClientMode::live_play;
         doc->Hide();
         palette_doc->Hide();
+        state.shell.set_bottom_dock_visible(false);
+        doc->SetClass("live_dm_dock_mode", true);
         if (options.play_dm) {
-            state.shell.set_bottom_dock_visible(false);
             state.shell.showing_areas = true;
             state.shell.showing_project_tree = false;
             state.shell.set_left_dock_visible(true);
-            doc->SetClass("live_dm_dock_mode", true);
         }
         state.live_play.target = options.play_target;
         state.live_play.run_mode = options.play_mode;

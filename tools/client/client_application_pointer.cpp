@@ -7,6 +7,7 @@
 #include "client_application_workbench.hpp"
 #include "client_application_workspace.hpp"
 #include "editor_input.hpp"
+#include "gameplay_input.hpp"
 #include "rml_managed_list.hpp"
 #include "runtime_input.hpp"
 #include "smalls_rmlui.hpp"
@@ -150,6 +151,29 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
 
     if (state.mode == ClientMode::live_play) {
         const auto point = to_context_point(window, event.button.x, event.button.y);
+        if (state.shell.command_palette_visible) {
+            if (command_palette_contains_point(palette_doc, state, point)) {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                    nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            } else {
+                toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+                system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (state.shell.bottom_dock_visible()) {
+            if (begin_bottom_dock_resize(context, window, doc, state, event.button)) {
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (point_within_element(doc, "bottom_dock", point)) {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                    nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+        }
         if (live_dm_left_dock_visible(state)) {
             if (begin_left_dock_resize(context, window, doc, state, event.button)) {
                 dispatch.native_handled = true;
@@ -168,9 +192,9 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                 dispatch.native_handled = true;
                 return ClientEventFlow::finish;
             }
-            if (nw::toolset::focused_text_input(context)) {
-                clear_rml_focus(context);
-            }
+        }
+        if (nw::toolset::focused_text_input(context)) {
+            clear_rml_focus(context);
         }
         if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
@@ -179,23 +203,50 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
             return ClientEventFlow::finish;
         }
         const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
+        if (state.live_play.dm_jump_targeting) {
+            if (event.button.button == SDL_BUTTON_RIGHT) {
+                state.live_play.dm_jump_targeting = false;
+                system_interface.SetMouseCursor("arrow");
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (event.button.button == SDL_BUTTON_LEFT) {
+                if (const auto surface = renderer.viewer_area_surface_point(point.x, point.y, live_rect)) {
+                    const nw::toolset::LiveWorldClickInput jump_click{
+                        .kind = nw::toolset::LiveWorldClickKind::ground,
+                        .point = *surface,
+                        .dm_teleport_modifier = true,
+                    };
+                    if (const auto action = nw::toolset::build_live_world_click_command(jump_click)) {
+                        (void)nw::toolset::enqueue_live_actions(state.live_play.session, std::span{&*action, 1});
+                    }
+                    state.live_play.dm_jump_targeting = false;
+                    system_interface.SetMouseCursor("arrow");
+                } else {
+                    system_interface.SetMouseCursor("cross");
+                }
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+        }
         const auto world_route = client_world_pointer_route(event, window, context, palette_context,
             palette_doc, state, WorkspaceViewerViewportKind::area);
-        if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
-            state.viewer_viewport_last_point = point;
-            if (event.button.button == SDL_BUTTON_LEFT) {
-                const SDL_Keymod mods = SDL_GetModState();
-                const bool is_dm = state.live_play.session.role == nw::server::SimSessionRole::dm;
-                const bool dm_teleport = is_dm && (mods & SDL_KMOD_CTRL) != 0;
-                const bool hostile = is_dm
-                    ? (mods & SDL_KMOD_SHIFT) != 0
-                    : (mods & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
-                handle_live_play_world_click(renderer, state, point, live_rect, hostile, dm_teleport);
-            } else if (event.button.button == SDL_BUTTON_RIGHT || event.button.button == SDL_BUTTON_MIDDLE) {
-                state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::pc;
-                state.viewer_viewport_drag_mode = ClientViewportDragMode::look;
-                system_interface.SetMouseCursor("grabbing");
-            }
+        glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
+        const auto action = nw::toolset::handle_gameplay_pointer_down(
+            state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
+            event.button.button, {point.x, point.y}, last_point);
+        state.viewer_viewport_last_point = {last_point.x, last_point.y};
+        if (action.kind == nw::toolset::GameplayPointerActionKind::world_click) {
+            const SDL_Keymod mods = SDL_GetModState();
+            const bool is_dm = state.live_play.session.role == nw::server::SimSessionRole::dm;
+            const bool dm_teleport = is_dm && (mods & SDL_KMOD_CTRL) != 0;
+            const bool hostile = is_dm
+                ? (mods & SDL_KMOD_SHIFT) != 0
+                : (mods & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
+            handle_live_play_world_click(renderer, state, point, live_rect, hostile, dm_teleport);
+        } else if (action.kind == nw::toolset::GameplayPointerActionKind::look_drag_begin) {
+            state.viewer_viewport_drag_mode = ClientViewportDragMode::look;
+            if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
         }
         dispatch.native_handled = true;
         return ClientEventFlow::finish;
@@ -358,15 +409,19 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                         append_output(state, "warn",
                             state.play_preview.placement_diagnostic);
                     }
-                } else if (event.button.button == SDL_BUTTON_LEFT) {
-                    nw::toolset::apply_play_preview_pointer_action(renderer, state.play_preview,
-                        state.runtime_input, {point.x, point.y}, viewer_viewport->rect);
-                } else if (event.button.button == SDL_BUTTON_RIGHT
-                    || event.button.button == SDL_BUTTON_MIDDLE) {
-                    state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::pc;
-                    state.viewer_viewport_drag_mode
-                        = ClientViewportDragMode::look;
-                    system_interface.SetMouseCursor("grabbing");
+                } else {
+                    glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
+                    const auto action = nw::toolset::handle_gameplay_pointer_down(
+                        state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
+                        event.button.button, {point.x, point.y}, last_point);
+                    state.viewer_viewport_last_point = {last_point.x, last_point.y};
+                    if (action.kind == nw::toolset::GameplayPointerActionKind::world_click) {
+                        nw::toolset::apply_play_preview_pointer_action(renderer, state.play_preview,
+                            state.runtime_input, {point.x, point.y}, viewer_viewport->rect);
+                    } else if (action.kind == nw::toolset::GameplayPointerActionKind::look_drag_begin) {
+                        state.viewer_viewport_drag_mode = ClientViewportDragMode::look;
+                        if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
+                    }
                 }
                 dispatch.native_handled = true;
                 return ClientEventFlow::finish;
@@ -511,26 +566,30 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
     if (state.mode == ClientMode::live_play) {
-        if (update_left_dock_resize(doc, state, window, event.motion)) {
+        if (update_bottom_dock_resize(doc, state, window, event.motion)
+            || update_left_dock_resize(doc, state, window, event.motion)) {
             dispatch.native_handled = true;
             return ClientEventFlow::finish;
         }
         const auto point = to_context_point(window, event.motion.x, event.motion.y);
+        if (command_palette_contains_point(palette_doc, state, point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
-            const float dx = point.x - state.viewer_viewport_last_point.x;
-            const float dy = point.y - state.viewer_viewport_last_point.y;
-            state.viewer_viewport_last_point = point;
             const auto world_route = client_world_pointer_route(event, window, context, palette_context,
                 palette_doc, state, WorkspaceViewerViewportKind::area);
-            if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
-                state.runtime_input.mouse_look_pixels.x += dx;
-                state.runtime_input.mouse_look_pixels.y += dy;
-                system_interface.SetMouseCursor("grabbing");
-            } else {
-                state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
-                nw::toolset::discard_runtime_pointer_input(state.runtime_input);
-                system_interface.SetMouseCursor("arrow");
-            }
+            glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
+            const auto action = nw::toolset::handle_gameplay_pointer_motion(
+                state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
+                {point.x, point.y}, last_point);
+            state.viewer_viewport_last_point = {last_point.x, last_point.y};
+            if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
+        } else if (state.shell.bottom_dock_visible() && point_within_element(doc, "bottom_dock", point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
         } else if (live_dm_left_dock_visible(state) && point_within_element(doc, "panel", point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
                 nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
@@ -542,6 +601,18 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
             if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                     nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            } else {
+                const auto world_route = client_world_pointer_route(event, window, context, palette_context,
+                    palette_doc, state, WorkspaceViewerViewportKind::area);
+                glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
+                const auto action = nw::toolset::handle_gameplay_pointer_motion(
+                    state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
+                    {point.x, point.y}, last_point);
+                if (state.live_play.dm_jump_targeting && !state.shell.command_palette_visible) {
+                    system_interface.SetMouseCursor("cross");
+                } else {
+                    system_interface.SetMouseCursor(action.cursor ? action.cursor : "arrow");
+                }
             }
         }
         dispatch.native_handled = true;
@@ -648,6 +719,24 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
                 return ClientEventFlow::finish;
             }
         }
+        if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+            if (auto viewer_viewport = active_workspace_viewer_viewport_request(doc, state, frame_width, frame_height)) {
+                const auto world_route = client_world_pointer_route(event, window, context, palette_context,
+                    palette_doc, state, viewer_viewport->kind);
+                glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
+                const auto action = nw::toolset::handle_gameplay_pointer_motion(
+                    state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
+                    {point.x, point.y}, last_point);
+                state.viewer_viewport_last_point = {last_point.x, last_point.y};
+                if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
+            } else {
+                state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+                nw::toolset::discard_runtime_pointer_input(state.runtime_input);
+                system_interface.SetMouseCursor("arrow");
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         if (state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none) {
             const float dx = point.x - state.viewer_viewport_last_point.x;
             const float dy = point.y - state.viewer_viewport_last_point.y;
@@ -655,12 +744,7 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
             if (auto viewer_viewport = active_workspace_viewer_viewport_request(doc, state, frame_width, frame_height)) {
                 const auto world_route = client_world_pointer_route(event, window, context, palette_context,
                     palette_doc, state, viewer_viewport->kind);
-                if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
-                    if (state.play_preview.session.active()) {
-                        state.runtime_input.mouse_look_pixels.x += dx;
-                        state.runtime_input.mouse_look_pixels.y += dy;
-                    }
-                } else if (world_route.native == nw::toolset::ClientNativeRecipient::editor) {
+                if (world_route.native == nw::toolset::ClientNativeRecipient::editor) {
                     renderer.drag_viewer_viewport(
                         state.viewer_viewport_drag_mode, dx, dy,
                         viewer_viewport->rect);
@@ -671,12 +755,10 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
                     }
                 } else {
                     state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
-                    nw::toolset::discard_runtime_pointer_input(state.runtime_input);
                 }
                 system_interface.SetMouseCursor(state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none ? "grabbing" : "arrow");
             } else {
                 state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
-                nw::toolset::discard_runtime_pointer_input(state.runtime_input);
                 system_interface.SetMouseCursor("arrow");
             }
             dispatch.native_handled = true;
@@ -801,7 +883,16 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
     const int frame_height = surfaces.frame_height;
     if (state.mode == ClientMode::live_play) {
         const auto point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
-        if (live_dm_left_dock_visible(state) && point_within_element(doc, "panel", point)) {
+        if (command_palette_contains_point(palette_doc, state, point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+        } else if (state.shell.bottom_dock_visible() && point_within_element(doc, "bottom_dock", point)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            if (state.shell.output_panel_visible()) {
+                observe_output_scroll(doc, state);
+            }
+        } else if (live_dm_left_dock_visible(state) && point_within_element(doc, "panel", point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
                 nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
             (void)render_sidebar_area_window(doc, state, false);
@@ -811,9 +902,8 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
         } else if (event.wheel.y != 0.0f) {
             const auto world_route = client_world_pointer_route(event, window, context, palette_context,
                 palette_doc, state, WorkspaceViewerViewportKind::area);
-            if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
-                state.runtime_input.wheel_zoom += event.wheel.y;
-            }
+            (void)nw::toolset::handle_gameplay_pointer_wheel(
+                state.runtime_input, world_route, event.wheel.y);
         }
         dispatch.native_handled = true;
         return ClientEventFlow::finish;
@@ -876,8 +966,11 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
                 viewer_viewport && point_within_viewport(viewer_viewport->rect, point)) {
                 const auto world_route = client_world_pointer_route(event, window, context, palette_context,
                     palette_doc, state, viewer_viewport->kind);
-                if (world_route.native == nw::toolset::ClientNativeRecipient::pc && world_route.sources.pointer) {
-                    if (state.play_preview.session.active()) { state.runtime_input.wheel_zoom += event.wheel.y; }
+                if (world_route.native == nw::toolset::ClientNativeRecipient::pc) {
+                    if (state.play_preview.session.active()) {
+                        (void)nw::toolset::handle_gameplay_pointer_wheel(
+                            state.runtime_input, world_route, event.wheel.y);
+                    }
                     dispatch.native_handled = true;
                     return ClientEventFlow::finish;
                 }

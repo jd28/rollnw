@@ -8,6 +8,7 @@
 #include "client_application_workspace.hpp"
 #include "client_preferences.hpp"
 #include "editor_input.hpp"
+#include "gameplay_input.hpp"
 #include "rml_managed_list.hpp"
 #include "smalls_rmlui.hpp"
 #include "virtual_combobox.hpp"
@@ -38,11 +39,61 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
     const int frame_height = surfaces.frame_height;
 
     if (state.mode == ClientMode::live_play) {
-        if (end_left_dock_resize(state)) {
+        if (end_bottom_dock_resize(state) || end_left_dock_resize(state)) {
+            system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
             dispatch.native_handled = true;
             return ClientEventFlow::finish;
         }
         const auto point = to_context_point(window, event.button.x, event.button.y);
+        if (state.shell.command_palette_visible && command_palette_contains_point(palette_doc, state, point)) {
+            if (event.button.button == SDL_BUTTON_LEFT) {
+                auto* hit = palette_context ? palette_context->GetElementAtPoint(point) : nullptr;
+                if (auto* command_item = find_ancestor_with_class(hit, "command_item")) {
+                    const std::string command_id = command_item->GetAttribute<Rml::String>("data-key", "");
+                    const bool armed = execute_live_dm_palette_command(
+                        context, palette_context, doc, palette_doc, state, command_id);
+                    system_interface.SetMouseCursor(armed ? "cross" : "arrow");
+                    dispatch.native_handled = true;
+                    return ClientEventFlow::finish;
+                }
+            }
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+            const auto release_action = nw::toolset::handle_gameplay_pointer_up(
+                state.runtime_input, state.viewer_viewport_pointer_owner, event.button.button);
+            if (release_action.cursor) {
+                system_interface.SetMouseCursor(
+                    state.live_play.dm_jump_targeting ? "cross" : release_action.cursor);
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (state.shell.bottom_dock_visible() && point_within_element(doc, "bottom_dock", point)) {
+            if (event.button.button == SDL_BUTTON_LEFT) {
+                auto* hit = context ? context->GetElementAtPoint(point) : nullptr;
+                if (auto click = nw::toolset::capture_shell_ui_click(hit)) {
+                    if (click->kind == nw::toolset::ShellUiClickKind::dock) {
+                        if (click->value == "output") {
+                            toggle_output_panel(doc, state, true);
+                        } else if (click->value == "terminal") {
+                            toggle_terminal(doc, state, true);
+                            if (auto* input = find_el(doc, "terminal_input")) { input->Focus(); }
+                        }
+                    } else if (click->kind == nw::toolset::ShellUiClickKind::output_channel) {
+                        state.shell.toggle_output_channel(click->value);
+                        refresh_bottom_dock_view(doc, state);
+                    }
+                }
+            }
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         if (live_dm_left_dock_visible(state)
             && (state.browser.pressed_recent_index >= 0 || point_within_element(doc, "panel", point))) {
             const int pressed_index = state.browser.pressed_recent_index;
@@ -66,13 +117,8 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
             dispatch.native_handled = true;
             return ClientEventFlow::finish;
         }
-        if (state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none) {
-            state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
-            system_interface.SetMouseCursor("arrow");
-        } else {
-            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
-                nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
-        }
+        (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
+            nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
         dispatch.native_handled = true;
         return ClientEventFlow::finish;
     }
@@ -262,6 +308,16 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
             point_within_element(doc, "workspace_tabs", point) ? "pointer" : "arrow");
         dispatch.native_handled = true;
         return ClientEventFlow::finish;
+    }
+    if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+        const auto release_action = nw::toolset::handle_gameplay_pointer_up(
+            state.runtime_input, state.viewer_viewport_pointer_owner, event.button.button);
+        if (release_action.kind == nw::toolset::GameplayPointerActionKind::look_drag_end) {
+            const auto point = to_context_point(window, event.button.x, event.button.y);
+            system_interface.SetMouseCursor(point_within_element(doc, "workspace_tabs", point) ? "pointer" : "arrow");
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
     }
     if ((state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none)
         && (event.button.button == SDL_BUTTON_LEFT

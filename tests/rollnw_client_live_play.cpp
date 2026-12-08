@@ -11,6 +11,8 @@
 
 #ifdef ROLLNW_TEST_HAS_SCENE
 #include "live_play_runtime.hpp"
+
+#include <nw/render/viewer/area_lighting.hpp>
 #endif
 
 #include <array>
@@ -674,6 +676,64 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     bad_cam.zoom_delta = std::numeric_limits<float>::infinity();
     EXPECT_FALSE(update_live_follow_camera(camera, bad_cam, 0.016));
     EXPECT_FALSE(update_live_follow_camera(camera, cam_in, -0.1));
+}
+
+TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawnDusk)
+{
+    constexpr float kCycle = render::viewer::kAreaDayNightCycleSeconds;
+
+    // Default NWN cadence: 2 real minutes per game hour at 60 Hz => 7200 ticks/hour.
+    LiveModuleTimeConfig cfg{
+        .start_hour = 6,
+        .dawn_hour = 6,
+        .dusk_hour = 18,
+        .minutes_per_hour = 2,
+        .ticks_per_second = 60,
+    };
+
+    const std::array<uint64_t, 5> ticks{
+        0ULL,            // 06:00 (dawn) -> cycle_t = 0.00
+        6ULL * 7200ULL,  // 12:00 (noon) -> cycle_t = 0.25
+        12ULL * 7200ULL, // 18:00 (dusk) -> cycle_t = 0.50
+        18ULL * 7200ULL, // 00:00 (midnight) -> cycle_t = 0.75
+        24ULL * 7200ULL, // 06:00 next day -> wraps to 0.00
+    };
+    std::array<float, 5> elapsed{};
+    ASSERT_TRUE(compute_live_day_night_elapsed_seconds_batch(cfg, ticks, elapsed));
+    EXPECT_NEAR(elapsed[0], 0.0f, 1e-4f);
+    EXPECT_NEAR(elapsed[1], 0.25f * kCycle, 1e-4f);
+    EXPECT_NEAR(elapsed[2], 0.50f * kCycle, 1e-4f);
+    EXPECT_NEAR(elapsed[3], 0.75f * kCycle, 1e-4f);
+    EXPECT_NEAR(elapsed[4], 0.0f, 1e-4f);
+
+    // Singular wrapper matches batch path and respects slower minutes_per_hour.
+    LiveModuleTimeConfig slow_cfg{
+        .start_hour = 13,
+        .dawn_hour = 6,
+        .dusk_hour = 18,
+        .minutes_per_hour = 4, // 14400 ticks per game hour
+        .ticks_per_second = 60,
+    };
+    // 1 real minute (3600 ticks) advances 0.25 game hours -> 13.25h => (7.25/12)*0.5 of cycle.
+    const float expected = static_cast<float>((7.25 / 12.0) * 0.5) * kCycle;
+    EXPECT_NEAR(compute_live_day_night_elapsed_seconds(slow_cfg, 3600ULL), expected, 1e-4f);
+
+    // Invalid/zero config fields safely fall back to defaults (13h start, 6..18, 2 min/h, 60 Hz).
+    LiveModuleTimeConfig invalid_cfg{
+        .start_hour = 99,
+        .dawn_hour = 10,
+        .dusk_hour = 10,
+        .minutes_per_hour = 0,
+        .ticks_per_second = 0,
+    };
+    const float expected_default_13h = static_cast<float>((7.0 / 12.0) * 0.5) * kCycle;
+    EXPECT_NEAR(compute_live_day_night_elapsed_seconds(invalid_cfg, 0ULL), expected_default_13h, 1e-4f);
+
+    // Mismatched batch spans reject cleanly and zero outputs.
+    std::array<float, 2> short_out{9.0f, 9.0f};
+    EXPECT_FALSE(compute_live_day_night_elapsed_seconds_batch(cfg, ticks, short_out));
+    EXPECT_FLOAT_EQ(short_out[0], 0.0f);
+    EXPECT_FLOAT_EQ(short_out[1], 0.0f);
 }
 
 #endif // ROLLNW_TEST_HAS_SCENE

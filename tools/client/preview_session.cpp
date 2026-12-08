@@ -2,6 +2,7 @@
 
 #include "area_navigation.hpp"
 #include "object_edits.hpp"
+#include "pc_input.hpp"
 
 #include <nw/formats/StaticTwoDA.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -116,15 +117,9 @@ constexpr float fallback_walk_rate = 2.0f;
 constexpr float pickup_reach = 1.0f;
 constexpr float movement_axis_epsilon = 1.0e-5f;
 constexpr float turn_radians_per_second = 2.5f;
-constexpr float look_radians_per_second = 2.5f;
-constexpr float zoom_units_per_second = 8.0f;
-constexpr float zoom_units_per_wheel_step = 1.25f;
-constexpr float minimum_camera_pitch = -1.45f;
-constexpr float maximum_camera_pitch = -0.05f;
-constexpr float minimum_camera_distance = 2.0f;
-constexpr float maximum_camera_distance = 40.0f;
 constexpr uint32_t edge_input_flags = preview_input_click_target
     | preview_input_cancel | preview_input_click_door | preview_input_item_action;
+constexpr uint32_t valid_input_flags = edge_input_flags | preview_input_camera_relative_move;
 
 bool finite(const glm::vec2& value)
 {
@@ -324,7 +319,7 @@ bool valid_item_request(const PreviewItemRequest& request) noexcept
 bool valid_preview_pointer_action(const PreviewInputSample& sample) noexcept
 {
     const auto actions = sample.flags & (preview_input_click_target | preview_input_click_door | preview_input_item_action);
-    if ((sample.flags & ~edge_input_flags) != 0 || (actions & (actions - 1u)) != 0) { return false; }
+    if ((sample.flags & ~valid_input_flags) != 0 || (actions & (actions - 1u)) != 0) { return false; }
     if ((sample.flags & preview_input_click_target) != 0 && !finite(sample.click_target)) { return false; }
     if ((sample.flags & preview_input_click_door) != 0
         && (sample.door_index == UINT32_MAX || !finite(sample.door_bounds_min) || !finite(sample.door_bounds_max)
@@ -871,9 +866,9 @@ PreviewSessionStartResult start_toolset_preview(
     state.spatial = *spatial;
     state.camera = input.camera;
     state.camera.focus = state.spatial.position;
-    state.camera.pitch = std::clamp(state.camera.pitch, minimum_camera_pitch, maximum_camera_pitch);
+    state.camera.pitch = std::clamp(state.camera.pitch, pc_camera_min_pitch, pc_camera_max_pitch);
     state.camera.distance = std::clamp(
-        state.camera.distance, minimum_camera_distance, maximum_camera_distance);
+        state.camera.distance, pc_camera_min_distance, pc_camera_max_distance);
     state.walk_rate = resolve_walk_rate(
         state.actor, result.stats.walk_rate_fallback, result.stats.movement_disabled);
     result.stats.walk_rate = state.walk_rate;
@@ -1128,16 +1123,10 @@ PreviewTickStats tick_toolset_preview(
         const uint32_t prev_corner_count = sim_area->routes[0].corner_count;
         bool debug_route_changed = false;
 
-        state.camera.yaw += sample.look_axis.x * look_radians_per_second
-            * static_cast<float>(fixed_step_seconds);
-        state.camera.pitch = std::clamp(
-            state.camera.pitch + sample.look_axis.y * look_radians_per_second * static_cast<float>(fixed_step_seconds),
-            minimum_camera_pitch, maximum_camera_pitch);
-        state.camera.distance = std::clamp(
-            state.camera.distance
-                - sample.zoom_axis * zoom_units_per_second * static_cast<float>(fixed_step_seconds)
-                - sample.zoom_delta * zoom_units_per_wheel_step,
-            minimum_camera_distance, maximum_camera_distance);
+        if (step_pc_follow_camera(state.camera, sample, fixed_step_seconds) != PreviewStatus::ok) {
+            stats.status = PreviewStatus::invalid_input;
+            continue;
+        }
 
         const glm::vec2 movement_axis = clamped_movement_axis(sample.move_axis);
         const float turn_axis = std::clamp(sample.turn_axis, -1.0f, 1.0f);
@@ -1245,11 +1234,16 @@ PreviewTickStats tick_toolset_preview(
         std::array<server::AreaDirectMoveInput, 1> direct_inputs{};
         std::span<const server::AreaDirectMoveInput> direct_span{};
         if (direct_input) {
+            const bool camera_relative = (sample.flags & preview_input_camera_relative_move) != 0;
+            const glm::vec2 resolved_move = camera_relative
+                ? project_camera_relative_move(movement_axis, state.camera.yaw)
+                : movement_axis;
             direct_inputs[0] = server::AreaDirectMoveInput{
                 .actor_index = 0,
-                .move_axis = movement_axis,
-                .turn_axis = turn_axis,
+                .move_axis = resolved_move,
+                .turn_axis = camera_relative ? 0.0f : turn_axis,
                 .walk_rate = state.walk_rate,
+                .world_relative = camera_relative,
             };
             direct_span = direct_inputs;
         }

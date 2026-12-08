@@ -535,6 +535,7 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_external_workbench.cpp
         rollnw_client_received_text_panel.cpp
         rollnw_client_runtime_input.cpp
+        ../tools/client/gameplay_input.cpp
         ../tools/client/runtime_input.cpp
         ../tools/client/loading_view.cpp
         ../tools/client/browser_view.cpp
