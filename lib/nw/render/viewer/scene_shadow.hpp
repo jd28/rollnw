@@ -20,7 +20,7 @@ namespace nw::render::viewer {
 class AreaRenderFrame;
 struct PreviewPreparedModelDraws;
 
-inline constexpr uint32_t kSceneShadowMapResolution = 1024;
+inline constexpr uint32_t kSceneShadowMapResolution = 2048;
 
 struct ShadowRenderStats {
     uint32_t cascade_count = 0;
@@ -72,9 +72,12 @@ struct LocalShadowRenderStats {
 // Select the top-K shadow-casting local lights, assign each a shadow slot
 // (writing LocalLight::shadow_slot in `lights`), and compute its top-down ortho
 // world->shadow matrix. K is a cost cap (kLocalShadowCount), not an aesthetic one.
+// When `focus_position` is provided, candidates are weighted by proximity so
+// lights near the camera/player keep shadow slots steadily while moving.
 [[nodiscard]] SceneLocalShadows resolve_local_shadows(
     std::span<LocalLight> lights,
-    std::optional<std::span<const uint32_t>> candidate_light_indices = std::nullopt);
+    std::optional<std::span<const uint32_t>> candidate_light_indices = std::nullopt,
+    std::optional<glm::vec3> focus_position = std::nullopt);
 
 // Render one depth-only top-down ortho map per selected caster into the local
 // shadow atlas slots and populate `local_shadows.depth_textures`.

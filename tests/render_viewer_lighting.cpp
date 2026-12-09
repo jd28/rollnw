@@ -215,6 +215,15 @@ TEST(RenderViewerLighting, ModernAreaModelsUseAuthoredCelestialLighting)
     EXPECT_GT(night.key_intensity, 0.0f);
     EXPECT_GT(glm::length(night.ambient), 0.0f);
     EXPECT_GT(glm::length(day.key_direction - night.key_direction), 0.1f);
+
+    // Sun direction stays steady across daytime hours (NWN:EE style) so fast
+    // module clocks do not visibly creep shadows across the ground.
+    const auto morning = viewer::resolve_preview_scene_lighting(
+        scene, viewer::kAreaDayNightCycleSeconds * 0.16f, viewer::AreaLightingMode::authored);
+    const auto afternoon = viewer::resolve_preview_scene_lighting(
+        scene, viewer::kAreaDayNightCycleSeconds * 0.34f, viewer::AreaLightingMode::authored);
+    EXPECT_NEAR(glm::length(morning.key_direction - day.key_direction), 0.0f, 1.0e-5f);
+    EXPECT_NEAR(glm::length(afternoon.key_direction - day.key_direction), 0.0f, 1.0e-5f);
 }
 
 TEST(RenderViewerLighting, DirectionalShadowsFollowAuthoredDayNightFlags)
@@ -312,6 +321,63 @@ TEST(RenderViewerLighting, CascadeShadowProjectionRejectsSubTexelCameraMotion)
         EXPECT_NEAR(first_shadow.x, moved_shadow.x, kMaxProjectionDrift);
         EXPECT_NEAR(first_shadow.y, moved_shadow.y, kMaxProjectionDrift);
     }
+}
+
+TEST(RenderViewerLighting, CascadeShadowProjectionStableUnderCameraRotationAndIncludesUpwindCasters)
+{
+    namespace viewer = nw::render::viewer;
+
+    const glm::vec3 light_dir = glm::normalize(glm::vec3{0.4f, 0.6f, 0.7f});
+    const auto make_context = [&](float yaw_radians) {
+        nw::render::RenderContext ctx{};
+        ctx.camera_target = glm::vec3{0.0f, 0.0f, 1.0f};
+        ctx.camera_position = ctx.camera_target
+            + glm::vec3{std::sin(yaw_radians) * 16.0f, -std::cos(yaw_radians) * 16.0f, 12.0f};
+        ctx.camera_near_plane = 0.1f;
+        ctx.camera_far_plane = 200.0f;
+        ctx.view = glm::lookAt(
+            ctx.camera_position, ctx.camera_target, glm::vec3{0.0f, 0.0f, 1.0f});
+        ctx.projection = glm::perspective(
+            glm::radians(60.0f), 1.5f, ctx.camera_near_plane, ctx.camera_far_plane);
+        ctx.lighting_space = nw::render::LightingSpace::world_space;
+        ctx.lighting.key_direction = light_dir;
+        ctx.lighting.key_intensity = 1.0f;
+        return ctx;
+    };
+
+    const nw::render::Bounds area_bounds{
+        .min = {-100.0f, -100.0f, -5.0f},
+        .max = {100.0f, 100.0f, 45.0f},
+    };
+    const auto base = viewer::resolve_scene_shadow(make_context(0.0f), area_bounds);
+    const auto rotated = viewer::resolve_scene_shadow(make_context(0.61f), area_bounds);
+    ASSERT_TRUE(base.enabled);
+    ASSERT_TRUE(rotated.enabled);
+
+    const float half_res = static_cast<float>(viewer::kSceneShadowMapResolution) * 0.5f;
+    const glm::vec4 world_point{3.0f, 4.0f, 1.0f, 1.0f};
+    for (uint32_t cascade = 0; cascade < base.cascade_count; ++cascade) {
+        // World-space texel scale must be invariant to camera yaw rotation.
+        for (int col = 0; col < 3; ++col) {
+            EXPECT_NEAR(base.world_to_shadow[cascade][col].x,
+                rotated.world_to_shadow[cascade][col].x, 1.0e-5f);
+            EXPECT_NEAR(base.world_to_shadow[cascade][col].y,
+                rotated.world_to_shadow[cascade][col].y, 1.0e-5f);
+        }
+        // Stationary world points shift only in whole shadow texels under rotation.
+        const glm::vec2 base_tex = glm::vec2{base.world_to_shadow[cascade] * world_point} * half_res;
+        const glm::vec2 rot_tex = glm::vec2{rotated.world_to_shadow[cascade] * world_point} * half_res;
+        const glm::vec2 delta_tex = rot_tex - base_tex;
+        EXPECT_NEAR(delta_tex.x, std::round(delta_tex.x), 1.0e-3f);
+        EXPECT_NEAR(delta_tex.y, std::round(delta_tex.y), 1.0e-3f);
+    }
+
+    // A tall caster 35m upwind along light_dir must stay inside cascade 0 depth [0, 1].
+    const glm::vec4 upwind_caster{glm::vec3{0.0f, 0.0f, 1.0f} + light_dir * 35.0f, 1.0f};
+    const glm::vec4 upwind_clip = base.world_to_shadow[0] * upwind_caster;
+    const glm::vec3 upwind_ndc = glm::vec3{upwind_clip} / upwind_clip.w;
+    EXPECT_GE(upwind_ndc.z, 0.0f);
+    EXPECT_LE(upwind_ndc.z, 1.0f);
 }
 
 TEST(RenderViewerLighting, NwnRenderModelsUseStudioLighting)
@@ -964,6 +1030,28 @@ TEST(RenderViewerLighting, LocalShadowSelectionIsStableAcrossCandidateOrder)
     EXPECT_EQ(lights[2].shadow_slot, 2);
     EXPECT_EQ(lights[3].shadow_slot, 3);
     EXPECT_EQ(lights[4].shadow_slot, -1);
+}
+
+TEST(RenderViewerLighting, LocalShadowSelectionPrefersLightsNearFocusOverDistantLights)
+{
+    std::vector<nw::render::LocalLight> lights{
+        // Far bright light (would win without distance weighting)
+        nw::render::LocalLight{.position = {120.0f, 0.0f, 4.0f}, .radius = 20.0f, .intensity = 2.0f},
+        // Four torches right around the player focus at (0, 0, 1)
+        nw::render::LocalLight{.position = {2.0f, 0.0f, 3.0f}, .radius = 10.0f, .intensity = 1.0f},
+        nw::render::LocalLight{.position = {-3.0f, 2.0f, 3.0f}, .radius = 10.0f, .intensity = 1.0f},
+        nw::render::LocalLight{.position = {0.0f, -4.0f, 3.0f}, .radius = 10.0f, .intensity = 1.0f},
+        nw::render::LocalLight{.position = {4.0f, 3.0f, 3.0f}, .radius = 10.0f, .intensity = 1.0f},
+    };
+
+    const auto shadows = nw::render::viewer::resolve_local_shadows(
+        lights, std::nullopt, glm::vec3{0.0f, 0.0f, 1.0f});
+    ASSERT_EQ(shadows.count, nw::render::kLocalShadowCount);
+    EXPECT_EQ(lights[0].shadow_slot, -1);
+    EXPECT_GE(lights[1].shadow_slot, 0);
+    EXPECT_GE(lights[2].shadow_slot, 0);
+    EXPECT_GE(lights[3].shadow_slot, 0);
+    EXPECT_GE(lights[4].shadow_slot, 0);
 }
 
 TEST(RenderViewerShadow, RejectsOutOfRangePassCountsBeforeRendering)

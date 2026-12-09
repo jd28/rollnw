@@ -43,19 +43,15 @@ float scene_shadow_sample_map(uint texture_index, float2 shadow_uv, float receiv
         return 1.0;
     }
 
-    float2 texel = 1.0 / float2(shadow_size);
-    float visibility = 0.0;
-    [unroll]
-    for (int y = 0; y < 2; ++y) {
-        [unroll]
-        for (int x = 0; x < 2; ++x) {
-            float2 uv = saturate(shadow_uv + (float2(x, y) - 0.5) * texel);
-            int2 pixel = min(int2(uv * float2(shadow_size)), int2(shadow_size) - 1);
-            float shadow_depth = shadow_map.Load(int3(pixel, 0)).x;
-            visibility += (receiver_depth - bias) <= shadow_depth ? 1.0 : 0.0;
-        }
-    }
-    return visibility * 0.25;
+    const float2 texel_pos = shadow_uv * float2(shadow_size) - 0.5;
+    const int2 base = int2(floor(texel_pos));
+    const float2 f = frac(texel_pos);
+    const int2 max_pixel = int2(shadow_size) - 1;
+    const float s00 = (receiver_depth - bias) <= shadow_map.Load(int3(clamp(base + int2(0, 0), int2(0, 0), max_pixel), 0)).x ? 1.0 : 0.0;
+    const float s10 = (receiver_depth - bias) <= shadow_map.Load(int3(clamp(base + int2(1, 0), int2(0, 0), max_pixel), 0)).x ? 1.0 : 0.0;
+    const float s01 = (receiver_depth - bias) <= shadow_map.Load(int3(clamp(base + int2(0, 1), int2(0, 0), max_pixel), 0)).x ? 1.0 : 0.0;
+    const float s11 = (receiver_depth - bias) <= shadow_map.Load(int3(clamp(base + int2(1, 1), int2(0, 0), max_pixel), 0)).x ? 1.0 : 0.0;
+    return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
 }
 
 float scene_shadow_sample_map_tent(
@@ -63,7 +59,7 @@ float scene_shadow_sample_map_tent(
     float2 shadow_uv,
     float receiver_depth,
     float bias,
-    float filter_radius_texels)
+    float _filter_radius_texels)
 {
     // Re-indexing inside the unrolled loop can lose SPIR-V NonUniform decorations.
     Texture2D<float4> shadow_map = g_textures[NonUniformResourceIndex(texture_index)];
@@ -73,24 +69,27 @@ float scene_shadow_sample_map_tent(
         return 1.0;
     }
 
-    const float2 texel = 1.0 / float2(shadow_size);
-    const float radius = max(filter_radius_texels, 0.5);
+    const float2 texel_pos = shadow_uv * float2(shadow_size) - 0.5;
+    const int2 base = int2(floor(texel_pos));
+    const float2 f = frac(texel_pos);
+    const int2 max_pixel = int2(shadow_size) - 1;
+    const float wx[4] = {1.0 - f.x, 2.0 - f.x, 1.0 + f.x, f.x};
+    const float wy[4] = {1.0 - f.y, 2.0 - f.y, 1.0 + f.y, f.y};
     float visibility = 0.0;
     [unroll]
-    for (int y = -1; y <= 1; ++y) {
+    for (int iy = 0; iy < 4; ++iy) {
+        const int py = clamp(base.y + iy - 1, 0, max_pixel.y);
         [unroll]
-        for (int x = -1; x <= 1; ++x) {
-            const float weight = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
-            float2 uv = saturate(shadow_uv + float2(x, y) * texel * radius);
-            int2 pixel = min(int2(uv * float2(shadow_size)), int2(shadow_size) - 1);
-            float shadow_depth = shadow_map.Load(int3(pixel, 0)).x;
-            visibility += weight * ((receiver_depth - bias) <= shadow_depth ? 1.0 : 0.0);
+        for (int ix = 0; ix < 4; ++ix) {
+            const int px = clamp(base.x + ix - 1, 0, max_pixel.x);
+            const float shadow_depth = shadow_map.Load(int3(px, py, 0)).x;
+            visibility += (wx[ix] * wy[iy]) * ((receiver_depth - bias) <= shadow_depth ? 1.0 : 0.0);
         }
     }
     return visibility * (1.0 / 16.0);
 }
 
-float scene_shadow_sample_cascade_filtered(uint cascade, float3 world_pos, float bias, float filter_radius_texels) {
+float scene_shadow_sample_cascade_filtered(uint cascade, float3 world_pos, float bias, float _filter_radius_texels) {
     const uint shadow_texture_index = scene_shadow_texture_indices[cascade];
     if (shadow_texture_index == 0) {
         return 1.0;
@@ -107,7 +106,7 @@ float scene_shadow_sample_cascade_filtered(uint cascade, float3 world_pos, float
         return 1.0;
     }
 
-    return scene_shadow_sample_map_tent(shadow_texture_index, shadow_uv, shadow_ndc.z, bias, filter_radius_texels);
+    return scene_shadow_sample_map(shadow_texture_index, shadow_uv, shadow_ndc.z, bias);
 }
 
 float scene_shadow_directional_bias(
@@ -181,9 +180,9 @@ float scene_shadow_directional_raw_visibility(
 float scene_shadow_visibility(float3 world_pos, float3 N, float3 L, float scene_distance) {
     float visibility = scene_shadow_directional_raw_visibility(
         world_pos, N, L, scene_distance,
-        0.0015, 0.0008, 0.00035, 0.0002,
-        0.045, 0.030,
-        1.15, 0.45);
+        0.0012, 0.0006, 0.0003, 0.00018,
+        0.025, 0.020,
+        1.0, 0.0);
     return lerp(1.0 - scene_shadow_strength, 1.0, visibility);
 }
 

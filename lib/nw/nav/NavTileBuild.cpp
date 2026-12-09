@@ -589,8 +589,28 @@ NavTileBuildStats build_nav_tile_data(const NavTileBuildInput& input,
                 scratch.obstacle_areas)) {
             return stats;
         }
-        stats.rasterized_obstacle_triangle_count
-            += scratch.obstacle_areas.size() != before;
+        if (scratch.obstacle_areas.size() != before) {
+            // Flat 2D obstacle footprints (e.g. NWN PWKs at z = 0) share the
+            // floor span's smax, so Recast's addSpan merges RC_NULL_AREA with
+            // RC_WALKABLE_AREA via rcMax and erases the obstacle. Lifting flat
+            // obstacle triangles into (walkableClimb, agent_height) places a
+            // null ceiling span that rcFilterWalkableLowHeightSpans strips from
+            // the floor underneath without disturbing upper stories.
+            const size_t base = scratch.obstacle_vertices.size() - 9;
+            const float y0 = scratch.obstacle_vertices[base + 1];
+            const float y1 = scratch.obstacle_vertices[base + 4];
+            const float y2 = scratch.obstacle_vertices[base + 7];
+            const float y_span = std::max({y0, y1, y2}) - std::min({y0, y1, y2});
+            const float min_clear = config.agent_max_climb + 2.0f * config.cell_height;
+            const float max_clear = config.agent_height - 2.0f * config.cell_height;
+            if (min_clear < max_clear && y_span < min_clear) {
+                const float lift = std::clamp(config.agent_height * 0.5f, min_clear, max_clear);
+                scratch.obstacle_vertices[base + 1] += lift;
+                scratch.obstacle_vertices[base + 4] += lift;
+                scratch.obstacle_vertices[base + 7] += lift;
+            }
+            ++stats.rasterized_obstacle_triangle_count;
+        }
     }
     if (scratch.surface_areas.empty()) {
         stats.status = NavStatus::ok;

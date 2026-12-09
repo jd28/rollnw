@@ -430,10 +430,11 @@ Bounds shadow_bounds_for_scene(
     ViewerSceneKind kind,
     const AreaRenderFrame* area_frame)
 {
+    (void)area_frame;
     if (kind == ViewerSceneKind::area
-        && area_frame
-        && area_frame->has_shadow_caster_bounds()) {
-        return area_frame->shadow_caster_bounds();
+        && scene.area_render_scene
+        && scene.area_render_scene->has_scene_bounds()) {
+        return scene.area_render_scene->scene_bounds();
     }
     return render_bounds_for_scene(scene, kind);
 }
@@ -1906,14 +1907,11 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         && viewer_local_shadows_enabled()
         && (area_shadows_enabled_ || scene_kind_ != ViewerSceneKind::area);
     if (local_shadows_enabled && !scene_->render_local_lights.empty()) {
-        const bool use_area_light_candidates = scene_kind_ == ViewerSceneKind::area
-            && area_render_frame
-            && area_render_frame->uses_filtered_light_indices();
-        const std::optional<std::span<const uint32_t>> local_shadow_light_indices = use_area_light_candidates
-            ? std::optional<std::span<const uint32_t>>{area_render_frame->visible_light_indices()}
-            : std::nullopt;
+        // Score all area local lights by distance to the camera focus rather than
+        // camera-frustum-culled chunks so nearby torch/lantern shadows do not pop
+        // off when distant chunks enter or leave view.
         render_context.local_shadows = resolve_local_shadows(
-            scene_->render_local_lights, local_shadow_light_indices);
+            scene_->render_local_lights, std::nullopt, render_context.camera_target);
     }
     if (local_lights_enabled && !render_context.local_lights.empty()) {
         ForwardPlusRenderPolicy forward_plus_policy = resolve_scene_forward_plus_policy(forward_plus_policy_, scene_kind_, area_render_frame);
