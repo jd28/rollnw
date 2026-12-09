@@ -38,6 +38,28 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
 
+    if (state.mode == ClientMode::launcher) {
+        const auto point = to_context_point(window, event.button.x, event.button.y);
+        nw::toolset::LauncherAction action{};
+        if (event.button.button == SDL_BUTTON_LEFT && context) {
+            if ((state.launcher.active_pane == nw::toolset::LauncherPane::play
+                    || state.launcher.active_pane == nw::toolset::LauncherPane::direct)
+                && state.launcher.session_source == nw::toolset::LauncherSessionSource::server) {
+                nw::toolset::set_launcher_server_target(
+                    state.launcher, nw::toolset::read_launcher_server_input(state.launcher_view));
+            }
+            auto* hit = context->GetElementAtPoint(point);
+            action = nw::toolset::capture_launcher_click(hit, state.launcher, state.browser.recent_projects);
+        }
+        (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+            nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        if (action.kind != nw::toolset::LauncherActionKind::none) {
+            handle_launcher_action(surfaces, renderer, state, action);
+        }
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
+
     if (state.mode == ClientMode::live_play) {
         if (end_bottom_dock_resize(state) || end_left_dock_resize(state)) {
             system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
@@ -50,9 +72,13 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                 auto* hit = palette_context ? palette_context->GetElementAtPoint(point) : nullptr;
                 if (auto* command_item = find_ancestor_with_class(hit, "command_item")) {
                     const std::string command_id = command_item->GetAttribute<Rml::String>("data-key", "");
-                    const bool armed = execute_live_dm_palette_command(
-                        context, palette_context, doc, palette_doc, state, command_id);
-                    system_interface.SetMouseCursor(armed ? "cross" : "arrow");
+                    if (command_id == "live.launcher") {
+                        enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::direct);
+                    } else {
+                        const bool armed = execute_live_dm_palette_command(
+                            context, palette_context, doc, palette_doc, state, command_id);
+                        system_interface.SetMouseCursor(armed ? "cross" : "arrow");
+                    }
                     dispatch.native_handled = true;
                     return ClientEventFlow::finish;
                 }
@@ -362,7 +388,7 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
             if (auto* hit = element_at_mouse(palette_context, window, event.button)) {
                 if (auto* command_item = find_ancestor_with_class(hit, "command_item")) {
                     const std::string command_id = command_item->GetAttribute<Rml::String>("data-key", "");
-                    execute_palette_command(window, context, palette_context, doc, palette_doc, state, command_id);
+                    execute_palette_command(surfaces, renderer, state, command_id);
                 } else {
                     (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                         nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);

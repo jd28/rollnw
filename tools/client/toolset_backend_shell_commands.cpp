@@ -950,6 +950,21 @@ void ToolsetBackend::register_shell_commands()
         });
 
     register_native_command(CommandSpec{
+                                "client.launcher",
+                                "Return to Launcher",
+                                "Return to the Play / Build / Direct start screen",
+                                "workspace",
+                                {"launcher", "menu"},
+                                CommandScope::global,
+                                CommandFlags::none,
+                                {},
+                                "client.launcher",
+                            },
+        [](const CommandInvocation&, CommandContext&) {
+            return command_result(CommandStatus::success, "Returning to launcher");
+        });
+
+    register_native_command(CommandSpec{
                                 "toolset.open_project",
                                 "Open Project",
                                 "Open an Client project directory",

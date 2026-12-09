@@ -1268,12 +1268,14 @@ TEST_F(ClientInput, HiddenDocumentAndDmDockBodyRouteViewportToWorldAndJoystickTo
 TEST_F(ClientInput, LiveDmCommandPaletteListsAndRendersDmJumpAndBlocksWorldInputWhenOpen)
 {
     const auto all = list_live_dm_commands("");
-    ASSERT_EQ(all.size(), 1u);
+    ASSERT_EQ(all.size(), 2u);
     EXPECT_EQ(all[0].id, "dm.jump");
+    EXPECT_EQ(all[1].id, "live.launcher");
     EXPECT_EQ(list_live_dm_commands("DM.JUMP").size(), 1u);
     EXPECT_EQ(list_live_dm_commands("dm_jump").size(), 1u);
     EXPECT_EQ(list_live_dm_commands("jump").size(), 1u);
     EXPECT_EQ(list_live_dm_commands("teleport").size(), 1u);
+    EXPECT_EQ(list_live_dm_commands("launcher").size(), 1u);
     EXPECT_TRUE(list_live_dm_commands("toolset.open").empty());
     EXPECT_TRUE(list_live_dm_commands("workspace.save").empty());
 
@@ -1287,11 +1289,13 @@ TEST_F(ClientInput, LiveDmCommandPaletteListsAndRendersDmJumpAndBlocksWorldInput
     refresh_live_dm_command_palette(palette_doc, command_view);
     context->Update();
 
-    ASSERT_EQ(command_view.commands.size(), 1u);
+    ASSERT_EQ(command_view.commands.size(), 2u);
     EXPECT_EQ(command_view.commands[0].id, "dm.jump");
+    EXPECT_EQ(command_view.commands[1].id, "live.launcher");
     auto* list_items = palette_doc->GetElementById("command_list_items");
     ASSERT_NE(list_items, nullptr);
     EXPECT_NE(list_items->GetInnerRML().find("data-key=\"dm.jump\""), std::string::npos);
+    EXPECT_NE(list_items->GetInnerRML().find("data-key=\"live.launcher\""), std::string::npos);
 
     // While live DM palette is visible, held gameplay/preview input is blocked.
     const ClientInputOwnership dm_ownership{

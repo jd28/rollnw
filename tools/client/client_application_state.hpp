@@ -15,6 +15,8 @@
 #include "client_metrics.hpp"
 #include "command_view.hpp"
 #include "dialog_view.hpp"
+#include "launcher_state.hpp"
+#include "launcher_view.hpp"
 #include "live_play_hud_view.hpp"
 #include "live_play_runtime.hpp"
 #include "loading_view.hpp"
@@ -42,12 +44,15 @@
 namespace nw::toolset::client_application_detail {
 
 enum class ClientMode : uint8_t {
-    editor_workspace = 0,
-    live_play = 1,
+    launcher = 0,
+    editor_workspace = 1,
+    live_play = 2,
 };
 
 struct ClientApplicationState {
-    ClientMode mode = ClientMode::editor_workspace;
+    ClientMode mode = ClientMode::launcher;
+    nw::toolset::LauncherState launcher;
+    nw::toolset::LauncherView launcher_view;
     nw::toolset::LivePlayRuntime live_play;
     nw::toolset::LivePlayHudView live_play_hud;
     nw::toolset::LocalServer live_local_server;
@@ -76,6 +81,7 @@ struct ClientApplicationState {
     nw::ObjectHandle stale_area_viewport{};
     bool backend_ready = false;
     bool quit_requested = false;
+    bool return_to_launcher_requested = false;
     std::filesystem::path client_executable;
     nw::toolset::ClientPointerOwner viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
     bool viewer_viewport_focused = false;

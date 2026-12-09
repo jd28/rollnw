@@ -116,9 +116,11 @@ enum class LoadingDialogStatus : uint8_t {
 };
 
 [[nodiscard]] LoadingDialogStatus show_loading_module_dialog(
-    SDL_Window* window, LoadingViewState& state, bool import = false);
+    SDL_Window* window, LoadingViewState& state, bool import = false,
+    std::string_view command_override = {});
 [[nodiscard]] LoadingDialogStatus show_loading_project_dialog(
-    SDL_Window* window, LoadingViewState& state, bool import = false);
+    SDL_Window* window, LoadingViewState& state, bool import = false,
+    std::string_view command_override = {});
 void show_loading_blueprint_directory_dialog(SDL_Window* window, LoadingViewState& state,
     const std::filesystem::path& location);
 

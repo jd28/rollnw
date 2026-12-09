@@ -18,6 +18,7 @@ add_library(rollnw_client_core STATIC
     dialog_document.cpp
     dock_layout.cpp
     browser_session.cpp
+    launcher_state.cpp
     live_session.cpp
     live_play_hud.cpp
     browser_assets.cpp
@@ -167,6 +168,7 @@ add_executable(rollnw-client
     item_editor.cpp
     item_preview.cpp
     item_editor_data_model.cpp
+    launcher_view.cpp
     live_play_hud_view.cpp
     loading_view.cpp
     loading_runtime.cpp

@@ -189,7 +189,8 @@ bool queue_loading_project(LoadingViewState& state, std::string path,
     return true;
 }
 
-LoadingDialogStatus show_loading_module_dialog(SDL_Window* window, LoadingViewState& state, bool import)
+LoadingDialogStatus show_loading_module_dialog(SDL_Window* window, LoadingViewState& state, bool import,
+    std::string_view command_override)
 {
     if (state.open_module_dialog_event == 0) {
         return LoadingDialogStatus::unavailable;
@@ -214,7 +215,9 @@ LoadingDialogStatus show_loading_module_dialog(SDL_Window* window, LoadingViewSt
         ? nullptr
         : state.module_dialog_default_location.c_str();
 
-    state.module_dialog_command = import ? "import.module" : "toolset.open";
+    state.module_dialog_command = !command_override.empty()
+        ? std::string{command_override}
+        : std::string{import ? "import.module" : "toolset.open"};
     if (import) {
         state.import_status = "Choose the .mod file to import.";
     }
@@ -229,7 +232,8 @@ LoadingDialogStatus show_loading_module_dialog(SDL_Window* window, LoadingViewSt
     return LoadingDialogStatus::started;
 }
 
-LoadingDialogStatus show_loading_project_dialog(SDL_Window* window, LoadingViewState& state, bool import)
+LoadingDialogStatus show_loading_project_dialog(SDL_Window* window, LoadingViewState& state, bool import,
+    std::string_view command_override)
 {
     if (state.open_module_dialog_event == 0) {
         return LoadingDialogStatus::unavailable;
@@ -244,7 +248,9 @@ LoadingDialogStatus show_loading_project_dialog(SDL_Window* window, LoadingViewS
         ? nullptr
         : state.module_dialog_default_location.c_str();
 
-    state.module_dialog_command = import ? "import.destination" : "toolset.open_project";
+    state.module_dialog_command = !command_override.empty()
+        ? std::string{command_override}
+        : std::string{import ? "import.destination" : "toolset.open_project"};
     state.module_dialog_open = true;
     const auto props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);

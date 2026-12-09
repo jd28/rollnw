@@ -429,7 +429,7 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             cancel_area_object_drag(renderer, state);
         }
         if (state.loading.open_module_dialog_event != 0 && event.type == state.loading.open_module_dialog_event) {
-            handle_open_module_dialog_result(doc, state, event);
+            handle_open_module_dialog_result(surfaces, state, event);
             continue;
         }
         if (consume_terminal_toggle_text_input(state, event)) {
@@ -518,7 +518,7 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
 
         switch (event.type) {
         case SDL_EVENT_QUIT: {
-            if (state.mode == ClientMode::live_play) {
+            if (state.mode == ClientMode::live_play || state.mode == ClientMode::launcher) {
                 running = false;
                 break;
             }
@@ -535,7 +535,11 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             if (process_client_key_down(event, dispatch, surfaces, renderer, state) == ClientEventFlow::next) { continue; }
             break;
         case SDL_EVENT_KEY_UP:
-            if (state.mode == ClientMode::live_play) {
+            if (state.mode == ClientMode::launcher) {
+                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                    nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+                dispatch.native_handled = true;
+            } else if (state.mode == ClientMode::live_play) {
                 if (state.shell.command_palette_visible) {
                     (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                         nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
@@ -657,7 +661,11 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
         default:
             break;
         }
-        if (state.mode == ClientMode::live_play
+        if (state.mode == ClientMode::launcher
+            && nw::toolset::client_input_forwarding_pending(dispatch)) {
+            (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+                nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        } else if (state.mode == ClientMode::live_play
             && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING)
             && nw::toolset::client_input_forwarding_pending(dispatch)) {
             if (state.shell.command_palette_visible) {

@@ -1,0 +1,130 @@
+<rml>
+<head>
+  <link type="text/rcss" href="panel.rcss" />
+  <link type="text/rcss" href="launcher.rcss" />
+</head>
+<body>
+  <div id="launcher_backdrop">
+    <div id="launcher_stage">
+      <div id="launcher_hero_col">
+        <div id="launcher_hero_frame">
+          <img id="launcher_hero" src="launcher_hero.png" />
+        </div>
+        <div id="launcher_meta_row">
+          <img id="launcher_badge_logo" src="launcher_logo.png" />
+          <div id="launcher_version"></div>
+        </div>
+      </div>
+
+      <div id="launcher_control_col">
+        <div id="launcher_mode_grid">
+          <div id="launcher_card_play" class="launcher_mode_card active">
+            <div class="launcher_card_top">
+              <span class="launcher_card_kicker">PLAYER</span>
+              <span class="launcher_card_key">1</span>
+            </div>
+            <div class="launcher_card_title">Play</div>
+            <div class="launcher_card_desc">Enter a module or join a live server.</div>
+          </div>
+          <div id="launcher_card_build" class="launcher_mode_card">
+            <div class="launcher_card_top">
+              <span class="launcher_card_kicker">TOOLSET</span>
+              <span class="launcher_card_key">2</span>
+            </div>
+            <div class="launcher_card_title">Build</div>
+            <div class="launcher_card_desc">Author areas, objects, and scripts.</div>
+          </div>
+          <div id="launcher_card_direct" class="launcher_mode_card">
+            <div class="launcher_card_top">
+              <span class="launcher_card_kicker">DM</span>
+              <span class="launcher_card_key">3</span>
+            </div>
+            <div class="launcher_card_title">Direct</div>
+            <div class="launcher_card_desc">Run a live world with DM controls.</div>
+          </div>
+        </div>
+
+        <div id="launcher_panel">
+          <div id="launcher_panel_head">
+            <div id="launcher_panel_title">Play Local Module</div>
+            <div id="launcher_source_tabs" class="launcher_source_tabs visible">
+              <button id="launcher_tab_local" class="launcher_source_tab active" type="button">Local</button>
+              <button id="launcher_tab_server" class="launcher_source_tab" type="button">Join Server</button>
+            </div>
+          </div>
+
+          <div id="launcher_controls_slot">
+            <div id="launcher_local_controls" class="launcher_controls_section visible">
+              <div id="launcher_module_picker">
+                <div id="launcher_module_row">
+                  <button id="launcher_module_dropdown" class="launcher_select_field" type="button">
+                    <span id="launcher_module_label" class="launcher_select_value">Select a module...</span>
+                    <span class="launcher_select_arrow"><span class="combobox_arrow_indicator"></span></span>
+                  </button>
+                  <button id="launcher_launch_button" class="launcher_primary_button" type="button">Play</button>
+                </div>
+                <div id="launcher_module_menu" class="launcher_select_menu"></div>
+              </div>
+              <div id="launcher_live_secondary" class="launcher_secondary_actions visible">
+                <button id="launcher_browse_project" class="launcher_secondary_button" type="button">Browse Project...</button>
+                <button id="launcher_browse_module" class="launcher_secondary_button" type="button">Browse Module...</button>
+              </div>
+              <div id="launcher_build_secondary" class="launcher_secondary_actions">
+                <button id="launcher_build_open_project" class="launcher_secondary_button" type="button">Open Project...</button>
+                <button id="launcher_build_import_module" class="launcher_secondary_button" type="button">Import Module...</button>
+              </div>
+            </div>
+
+            <div id="launcher_server_controls" class="launcher_controls_section">
+              <div id="launcher_server_row">
+                <input id="launcher_server_input" type="text" value="" placeholder="127.0.0.1:5121" />
+                <button id="launcher_connect_button" class="launcher_primary_button" type="button">Connect</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="launcher_status"></div>
+
+          <div id="launcher_recent_section">
+            <div id="launcher_recent_title" class="launcher_section_title">Recent Modules</div>
+            <div id="launcher_recent_list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="launcher_import_overlay">
+    <div id="launcher_import_card">
+      <div class="launcher_modal_title">Import Module</div>
+
+      <div class="launcher_modal_field">
+        <div class="launcher_modal_label">Source (.mod)</div>
+        <div class="launcher_modal_row">
+          <div id="launcher_import_source_value" class="launcher_modal_path placeholder">Select a .mod file...</div>
+          <button id="launcher_import_browse_source" class="launcher_secondary_button" type="button">Browse...</button>
+        </div>
+      </div>
+
+      <div class="launcher_modal_field">
+        <div class="launcher_modal_label">Destination</div>
+        <div class="launcher_modal_row">
+          <div id="launcher_import_dest_value" class="launcher_modal_path placeholder">Select a destination folder...</div>
+          <button id="launcher_import_browse_dest" class="launcher_secondary_button" type="button">Browse...</button>
+        </div>
+      </div>
+
+      <div id="launcher_import_progress" class="launcher_modal_progress">
+        <div class="launcher_modal_progress_fill"></div>
+      </div>
+
+      <div id="launcher_import_status"></div>
+
+      <div class="launcher_modal_actions">
+        <button id="launcher_import_close" class="launcher_secondary_button" type="button">Cancel</button>
+        <button id="launcher_import_start" class="launcher_primary_button" type="button">Import</button>
+      </div>
+    </div>
+  </div>
+</body>
+</rml>

@@ -45,6 +45,11 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
 
     for (auto* el = target; el; el = el->GetParentNode()) {
         const auto& id = el->GetId();
+        if (id == "live_hud_return_launcher") {
+            view_.return_to_launcher_requested = true;
+            event.StopPropagation();
+            return;
+        }
         if (id == "live_hud_journal_close") {
             (void)toggle_live_play_hud_journal(hud_);
             event.StopPropagation();
@@ -99,7 +104,11 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
     }
 
     if (auto* diag = doc->GetElementById("live_hud_diagnostic")) {
-        diag->SetInnerRML(encode_rml(hud.diagnostic));
+        if (auto* text = doc->GetElementById("live_hud_diagnostic_text")) {
+            text->SetInnerRML(encode_rml(hud.diagnostic));
+        } else {
+            diag->SetInnerRML(encode_rml(hud.diagnostic));
+        }
         diag->SetClass("visible", !hud.diagnostic.empty());
     }
 
