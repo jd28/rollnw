@@ -18,6 +18,7 @@ struct LivePlayHudView {
     uint64_t synced_revision = 0;
     int synced_left_offset_dp = -1;
     bool visible = false;
+    bool return_to_launcher_requested = false;
 };
 
 // RmlUi event adapter for live_play_hud.rml. Translates HUD button/reply clicks

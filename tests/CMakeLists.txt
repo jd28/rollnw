@@ -224,6 +224,7 @@ add_executable(rollnw_test
     rollnw_client_preview.cpp
     rollnw_client_live_session.cpp
     rollnw_client_live_play.cpp
+    rollnw_client_launcher.cpp
     rollnw_client_smalls_creature_feats.cpp
     rollnw_client_workbench_catalogues.cpp
     rollnw_client_workbench_lists.cpp
@@ -520,6 +521,8 @@ if(ROLLNW_BUILD_SERVER)
 endif()
 
 if(TARGET RmlUi::RmlUi)
+    set_property(SOURCE rollnw_client_launcher.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_RMLUI=1")
     target_sources(rollnw_test PRIVATE
         rollnw_client_input.cpp
         rollnw_client_loading.cpp
@@ -536,6 +539,7 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_received_text_panel.cpp
         rollnw_client_runtime_input.cpp
         ../tools/client/gameplay_input.cpp
+        ../tools/client/launcher_view.cpp
         ../tools/client/runtime_input.cpp
         ../tools/client/loading_view.cpp
         ../tools/client/browser_view.cpp

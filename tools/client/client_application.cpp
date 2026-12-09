@@ -246,6 +246,17 @@ int run_client_application(const char* executable, const ClientApplicationOption
         return 1;
     }
     doc->Show();
+    state.launcher_view.document = rml_runtime.load_document(*context,
+        nw::Resource{nw::Resref{"ui/launcher"}, nw::ResourceType::rml});
+    if (!state.launcher_view.document) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "LoadDocument failed: ui/launcher.rml");
+        return 1;
+    }
+    state.launcher_view.document->Hide();
+    const auto launcher_doc_cleanup = create_scope_exit([&] {
+        state.launcher_view.document = nullptr;
+        state.launcher_view.visible = false;
+    });
     state.backend.bind_server_class_commands([&](const CommandInvocation& invocation, CommandContext& command_context) {
         return submit_workbench_class_commands(doc, state.workbench, state.workspace, state.backend, state.shell, invocation, command_context);
     });
@@ -369,66 +380,13 @@ int run_client_application(const char* executable, const ClientApplicationOption
         state.workbench.appearance_view.appearance_body_preview_object = nw::ObjectHandle{};
     });
     if (options.play_target && options.play_target[0] != '\0') {
-        state.mode = ClientMode::live_play;
-        doc->Hide();
-        palette_doc->Hide();
-        state.shell.set_bottom_dock_visible(false);
-        doc->SetClass("live_dm_dock_mode", true);
-        if (options.play_dm) {
-            state.shell.showing_areas = true;
-            state.shell.showing_project_tree = false;
-            state.shell.set_left_dock_visible(true);
-        }
-        state.live_play.target = options.play_target;
-        state.live_play.run_mode = options.play_mode;
-        state.live_play.requested_role = options.play_dm
+        const auto requested_role = options.play_dm
             ? server::SimSessionRole::dm
             : server::SimSessionRole::player;
-        state.live_play.target_kind = nw::toolset::classify_live_play_target(options.play_target);
-        std::string live_error;
-        if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::endpoint) {
-#ifdef ROLLNW_WITH_SERVER
-            if (!nw::toolset::connect_live_endpoint(state.live_play.connection, state.live_play.session,
-                    options.play_target, server::AccessToken{}, live_error, state.live_play.requested_role)) {
-                LOG_F(ERROR, "Live play endpoint connection failed: {}", live_error);
-                nw::toolset::fail_live_session(state.live_play.session, live_error);
-            }
-#else
-            nw::toolset::fail_live_session(state.live_play.session,
-                "Client was built without live server networking support");
-#endif
-        } else if (state.live_play.target_kind == nw::toolset::LivePlayTargetKind::module_path) {
-            const auto module_path = std::filesystem::absolute(options.play_target).lexically_normal();
-            state.live_play.connection.dependency_project_root = std::filesystem::is_directory(module_path)
-                ? module_path
-                : module_path.parent_path();
-            if (nw::kernel::resman().load_module(module_path)) {
-                nw::kernel::resman().initialize(nw::kernel::ServiceInitTime::module_post_load);
-            } else {
-                LOG_F(WARNING, "Live play: could not mount local module resources from '{}'",
-                    module_path.string());
-            }
-            const auto server_exe = nw::toolset::local_server_executable(state.client_executable);
-            const auto sessions_root = state.shell_view.preferences_path.parent_path() / "live_sessions";
-            const nw::toolset::LocalServerOptions server_options{
-                .mode = options.play_mode,
-            };
-            if (state.live_local_server.start(server_exe, module_path, sessions_root,
-                    live_error, server_options)) {
-                state.live_play.local_server_connecting = true;
-                state.live_play.session.phase = nw::toolset::LiveSessionPhase::connecting;
-            } else {
-                LOG_F(ERROR, "Live play local server start failed: {}", live_error);
-                nw::toolset::fail_live_session(state.live_play.session, live_error);
-            }
-        } else {
-            nw::toolset::fail_live_session(state.live_play.session,
-                "Invalid --play target: expected host:port or module path");
-        }
-        (void)nw::toolset::sync_live_play_hud_state(
-            state.live_play.session, state.live_play.hud, state.live_play.selected_target);
-        nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true);
-    } else {
+        (void)start_live_play_session(surfaces, renderer, state,
+            options.play_target, options.play_mode, requested_role, false);
+    } else if (options.server_connection || options.server_module) {
+        enter_editor_mode(surfaces, state);
         if (options.server_connection) {
             const auto connected = loopback_server_port(options.server_connection)
                 ? state.backend.open_recent_workspace({options.server_connection, options.server_connection, {}, RecentProjectKind::server},
@@ -442,6 +400,8 @@ int run_client_application(const char* executable, const ClientApplicationOption
                 state.client_executable, state.shell_view.preferences_path.parent_path() / "sessions");
             append_output(state, result.status == CommandStatus::rejected ? "warn" : "info", result.message);
         }
+    } else {
+        enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::play);
     }
     const int exit_code = run_client_frames(surfaces, renderer, state, object_workbench_change_listener, log_capture);
 

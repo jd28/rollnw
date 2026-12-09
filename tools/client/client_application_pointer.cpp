@@ -149,6 +149,13 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
 
+    if (state.mode == ClientMode::launcher) {
+        (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+            nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
+
     if (state.mode == ClientMode::live_play) {
         const auto point = to_context_point(window, event.button.x, event.button.y);
         if (state.shell.command_palette_visible) {
@@ -565,6 +572,12 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (state.mode == ClientMode::launcher) {
+        (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+            nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     if (state.mode == ClientMode::live_play) {
         if (update_bottom_dock_resize(doc, state, window, event.motion)
             || update_left_dock_resize(doc, state, window, event.motion)) {
@@ -881,6 +894,12 @@ ClientEventFlow process_client_pointer_wheel(SDL_Event& event, ClientInputDispat
     auto* palette_doc = surfaces.palette_doc;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (state.mode == ClientMode::launcher) {
+        (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+            nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     if (state.mode == ClientMode::live_play) {
         const auto point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
         if (command_palette_contains_point(palette_doc, state, point)) {

@@ -1370,7 +1370,43 @@ void refresh_recent_projects(std::span<RecentProjectEntry> projects)
     for (auto& project : projects) {
         project.error.clear();
         if (project.kind == RecentProjectKind::server) {
-            if (!loopback_server_port(project.path)) { project.error = "Invalid local server address"; }
+            if (!loopback_server_port(project.path)) {
+                const size_t colon = project.path.rfind(':');
+                bool valid_ipv4_endpoint = false;
+                if (colon != std::string::npos && colon > 0 && colon + 1 < project.path.size()) {
+                    const std::string_view host{project.path.data(), colon};
+                    const std::string_view port_text{project.path.data() + colon + 1, project.path.size() - colon - 1};
+                    uint16_t port = 0;
+                    const auto [end, ec] = std::from_chars(
+                        port_text.data(), port_text.data() + port_text.size(), port);
+                    if (ec == std::errc{} && end == port_text.data() + port_text.size() && port > 0) {
+                        std::string_view rem = host;
+                        valid_ipv4_endpoint = true;
+                        for (int octet = 0; octet < 4; ++octet) {
+                            const size_t dot = rem.find('.');
+                            if ((octet < 3 && dot == std::string_view::npos)
+                                || (octet == 3 && dot != std::string_view::npos)) {
+                                valid_ipv4_endpoint = false;
+                                break;
+                            }
+                            const std::string_view part = (dot == std::string_view::npos) ? rem : rem.substr(0, dot);
+                            uint32_t value = 0;
+                            const auto [oend, oec] = std::from_chars(part.data(), part.data() + part.size(), value);
+                            if (part.empty() || part.size() > 3 || oec != std::errc{}
+                                || oend != part.data() + part.size() || value > 255u) {
+                                valid_ipv4_endpoint = false;
+                                break;
+                            }
+                            if (dot != std::string_view::npos) {
+                                rem.remove_prefix(dot + 1);
+                            }
+                        }
+                    }
+                }
+                if (!valid_ipv4_endpoint) {
+                    project.error = "Invalid server address";
+                }
+            }
             continue;
         }
         if (project.path.empty() || project.path.find('\0') != std::string::npos) {

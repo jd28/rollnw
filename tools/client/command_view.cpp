@@ -494,7 +494,7 @@ void refresh_command_palette_query(Rml::ElementDocument* document,
 
 std::vector<CommandSpec> list_live_dm_commands(std::string_view query)
 {
-    static const std::array<CommandSpec, 1> k_commands{{
+    static const std::array<CommandSpec, 2> k_commands{{
         CommandSpec{
             .id = "dm.jump",
             .title = "DM: Jump to Point",
@@ -503,6 +503,15 @@ std::vector<CommandSpec> list_live_dm_commands(std::string_view query)
             .aliases = {"dm_jump", "jump", "teleport"},
             .scope = CommandScope::global,
             .usage = "dm.jump — click ground to jump; right-click or Esc cancels",
+        },
+        CommandSpec{
+            .id = "live.launcher",
+            .title = "Return to Launcher",
+            .description = "Disconnect from the current session and return to Play / Build / Direct",
+            .category = "Session",
+            .aliases = {"launcher", "menu", "disconnect", "exit"},
+            .scope = CommandScope::global,
+            .usage = "live.launcher",
         },
     }};
 

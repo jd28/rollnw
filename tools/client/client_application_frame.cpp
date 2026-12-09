@@ -15,6 +15,7 @@
 #include "gameplay_input.hpp"
 #include "play_preview_inventory.hpp"
 #include "rml_managed_list.hpp"
+#include "rollnw_tool_version.hpp"
 #include "runtime_input.hpp"
 #include "smalls_rmlui.hpp"
 #include <RmlUi/Core.h>
@@ -618,7 +619,12 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         FrameMark;
 #endif
         if (state.mode == ClientMode::editor_workspace) {
-            poll_client_jobs(surfaces, renderer, state);
+            if (state.return_to_launcher_requested) {
+                state.return_to_launcher_requested = false;
+                enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::build);
+            } else {
+                poll_client_jobs(surfaces, renderer, state);
+            }
         }
         const Uint64 frame_start_counter = SDL_GetPerformanceCounter();
         const Uint64 frame_start_ms = SDL_GetTicks();
@@ -647,7 +653,55 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             if (!edit_trace.end_frame(object_mutation_state().epoch, false, surfaces.frame_width, surfaces.frame_height)) { return 1; }
             continue;
         }
+        if (state.mode == ClientMode::launcher) {
+            if (const auto import_result = state.loading.project_import.poll()) {
+                if (import_result->ok) {
+                    nw::toolset::set_launcher_import_status(state.launcher, {}, false, false);
+                    nw::toolset::close_launcher_import_modal(state.launcher);
+                    nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks,
+                        state.browser.recent_projects, import_result->project_dir);
+                    enter_editor_mode(surfaces, state);
+                    if (ensure_backend_ready(state)) {
+                        (void)queue_project_open(state, import_result->project_dir.string(),
+                            nw::toolset::CommandSource::widget);
+                    }
+                    continue;
+                }
+                nw::toolset::set_launcher_import_status(state.launcher, import_result->message, true, false);
+            }
+            nw::toolset::sync_launcher_document(state.launcher_view, state.launcher,
+                state.browser.recent_projects, ROLLNW_TOOL_NAME " " ROLLNW_TOOL_VERSION, true);
+            renderer.begin_frame();
+            renderer.ensure_frame_color_initialized();
+            if (surfaces.context) {
+                const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerUi};
+                surfaces.context->Update();
+                surfaces.context->Render();
+            }
+            {
+                const ScopedClientEditPhase trace{ClientEditPhase::present};
+                renderer.end_frame();
+            }
+            update_client_gpu_metrics(state.metrics, renderer.last_gpu_frame_stats());
+            if (!edit_trace.end_frame(object_mutation_state().epoch, true, surfaces.frame_width, surfaces.frame_height)) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to write ROLLNW_CLIENT_EDIT_TRACE output");
+                return 1;
+            }
+            const Uint64 frame_elapsed_ms = SDL_GetTicks() - frame_start_ms;
+            if (frame_pacing_enabled && frame_elapsed_ms < 16) {
+                SDL_Delay(static_cast<Uint32>(16 - frame_elapsed_ms));
+            }
+            continue;
+        }
         if (state.mode == ClientMode::live_play) {
+            if (state.live_play_hud.return_to_launcher_requested) {
+                state.live_play_hud.return_to_launcher_requested = false;
+                const auto pane = (state.live_play.requested_role == nw::server::SimSessionRole::dm)
+                    ? nw::toolset::LauncherPane::direct
+                    : nw::toolset::LauncherPane::play;
+                enter_launcher_mode(surfaces, renderer, state, pane);
+                continue;
+            }
             const double now_seconds = monotonic_steady_seconds();
             pump_live_play_frame(surfaces, state, raw_frame_delta_seconds, now_seconds);
             (void)nw::toolset::sync_live_play_hud_state(
@@ -693,7 +747,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerViewport};
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
-                    if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, now_seconds)) {
+                    const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
+                    if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
                         (void)renderer.draw_live_area_viewport(
                             state.live_play.installed_scene_generation, live_rect, frame_delta_ms);
                     }

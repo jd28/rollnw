@@ -560,11 +560,21 @@ AreaCreatureAnimationStats update_area_creature_animations(
             stats.changed_model_count += overlay_changed;
             continue;
         }
+        const float rate_scale = (std::isfinite(input->playback_scale) && input->playback_scale > 0.0f)
+            ? std::clamp(input->playback_scale, 0.25f, 3.0f)
+            : 1.0f;
+        selection.playback_rate *= rate_scale;
+        const bool same_direction = (instance->animation.playback_rate < 0.0f) == (selection.playback_rate < 0.0f);
         if (instance->animation.enabled
             && instance->animation.clip == selection.clip
-            && instance->animation.playback_rate == selection.playback_rate
-            && instance->animation.looping == looping) {
-            stats.changed_model_count += overlay_changed;
+            && instance->animation.looping == looping
+            && same_direction) {
+            if (instance->animation.playback_rate != selection.playback_rate) {
+                instance->animation.playback_rate = selection.playback_rate;
+                ++stats.changed_model_count;
+            } else {
+                stats.changed_model_count += overlay_changed;
+            }
             continue;
         }
         if (!ensure_render_model_animation_backend(*instance, *model, model_index)) {

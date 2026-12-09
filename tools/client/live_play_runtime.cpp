@@ -425,10 +425,23 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
         });
 
         if (pose.actor.type == ObjectType::creature) {
+            const auto locomotion = resolve_live_creature_locomotion(pose);
+            float playback_scale = 1.0f;
+            if (std::isfinite(pose.speed) && pose.speed > k_live_walk_speed_threshold) {
+                if (locomotion == render::viewer::AreaCreatureLocomotion::running_forward) {
+                    playback_scale = std::clamp(pose.speed / 4.0f, 0.75f, 2.5f);
+                } else if (locomotion == render::viewer::AreaCreatureLocomotion::walking_forward
+                    || locomotion == render::viewer::AreaCreatureLocomotion::walking_backward
+                    || locomotion == render::viewer::AreaCreatureLocomotion::strafing_left
+                    || locomotion == render::viewer::AreaCreatureLocomotion::strafing_right) {
+                    playback_scale = std::clamp(pose.speed / 2.0f, 0.5f, 2.5f);
+                }
+            }
             out.creature_animations.push_back(render::viewer::AreaCreatureAnimationInput{
                 .owner = pose.actor,
-                .locomotion = resolve_live_creature_locomotion(pose),
+                .locomotion = locomotion,
                 .action_time = 0.0f,
+                .playback_scale = playback_scale,
                 .action = render::viewer::AreaCreatureActionAnimation::none,
             });
         }

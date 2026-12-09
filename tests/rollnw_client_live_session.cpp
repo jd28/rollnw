@@ -206,6 +206,74 @@ TEST(LivePlaySessionTest, PoseInterpolationHandlesLinearPositionAndYawWraparound
     EXPECT_EQ(sample_interpolated_live_poses(session, std::numeric_limits<double>::infinity(), poses), 0u);
 }
 
+TEST(LivePlaySessionTest, PoseInterpolationSmoothsJittery20HzPacketsAcrossRenderFrames)
+{
+    LivePlaySession session;
+    session.world = 88;
+    const ObjectHandle area = make_handle(1, ObjectType::area);
+    const ObjectHandle dm = make_handle(10, ObjectType::creature);
+
+    // Feed 6 consecutive 20 Hz DM Fast (11.0 m/s -> 0.55 m/50ms) packets with +-12 ms OS arrival jitter.
+    const std::array<double, 6> arrival_jitter_s{0.0, 0.011, -0.010, 0.012, -0.008, 0.006};
+    for (size_t i = 0; i < arrival_jitter_s.size(); ++i) {
+        server::SimPoseFrame frame{
+            .world = 88,
+            .tick = 600u + static_cast<uint64_t>(i) * 3u,
+            .area = area,
+            .flags = (i == 0) ? server::sim_pose_frame_flag_baseline : uint8_t{0},
+            .actors = {
+                server::SimPoseWireRow{
+                    .actor = dm,
+                    .position = {static_cast<float>(i) * 0.55f, 0.0f, 0.0f},
+                    .yaw = 0.0f,
+                    .speed = 11.0f,
+                    .locomotion = server::locomotion_walking_forward,
+                    .pose_flags = server::pose_flag_moving | server::pose_flag_grounded,
+                },
+            },
+        };
+        const double receive_s = 10.0 + static_cast<double>(i) * 0.05 + arrival_jitter_s[i];
+        ASSERT_EQ(apply_live_pose_frames(session, std::span{&frame, 1}, receive_s).applied, 1u);
+    }
+
+    // Sample at 60 Hz behind the latest arrival using live_interpolation_delay_s (75 ms).
+    // Motion must advance smoothly every 16.67 ms with near-constant per-frame displacement (~0.183 m)
+    // and zero 20 Hz freezes or 0.55 m snaps.
+    std::array<LiveActorRenderPose, 1> poses{};
+    float prev_x = -1.0f;
+    for (int f = 0; f < 10; ++f) {
+        const double now_s = 10.10 + static_cast<double>(f) / 60.0;
+        const double render_s = now_s - live_interpolation_delay_s;
+        ASSERT_EQ(sample_interpolated_live_poses(session, render_s, poses), 1u);
+        if (prev_x >= 0.0f) {
+            const float dx = poses[0].position.x - prev_x;
+            EXPECT_NEAR(dx, 11.0f / 60.0f, 0.02f) << "frame=" << f;
+        }
+        prev_x = poses[0].position.x;
+    }
+
+    // Same-area teleport (speed == 0, distance > 8 m) snaps cleanly instead of streaking.
+    server::SimPoseFrame teleport{
+        .world = 88,
+        .tick = 618u,
+        .area = area,
+        .actors = {
+            server::SimPoseWireRow{
+                .actor = dm,
+                .position = {30.0f, 12.0f, 0.0f},
+                .yaw = 0.0f,
+                .speed = 0.0f,
+                .locomotion = server::locomotion_idle,
+                .pose_flags = server::pose_flag_grounded,
+            },
+        },
+    };
+    ASSERT_EQ(apply_live_pose_frames(session, std::span{&teleport, 1}, 10.30).applied, 1u);
+    ASSERT_EQ(sample_interpolated_live_poses(session, 10.275, poses), 1u);
+    EXPECT_FLOAT_EQ(poses[0].position.x, 30.0f);
+    EXPECT_FLOAT_EQ(poses[0].position.y, 12.0f);
+}
+
 TEST(LivePlaySessionTest, PoseBaselineResetsRemovedPrunesAndStaleTicksReject)
 {
     LivePlaySession session;

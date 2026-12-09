@@ -1374,4 +1374,172 @@ TEST_F(SimDmLoopback, LargeWorld650AreasStreamsChunkedDmCatalogUnderWireLimit)
     EXPECT_EQ(sim_rt.area_nav_attempted[area_ids.back().slot], 1u);
 }
 
+TEST(SimDm, DmAvatarSpawnsAndMovesAtDmFastSpeed)
+{
+    auto& objects = nw::kernel::objects();
+    auto* area_a = objects.make<nw::Area>();
+    auto* area_b = objects.make<nw::Area>();
+    auto* npc = objects.make<nw::Creature>();
+    ASSERT_NE(area_a, nullptr);
+    ASSERT_NE(area_b, nullptr);
+    ASSERT_NE(npc, nullptr);
+    area_a->width = 4;
+    area_a->height = 4;
+    area_b->width = 4;
+    area_b->height = 4;
+    struct Cleanup {
+        nw::Area* a;
+        nw::Area* b;
+        nw::Creature* c;
+        ~Cleanup()
+        {
+            auto& obj = nw::kernel::objects();
+            if (c) { obj.destroy(c->handle()); }
+            if (b) { obj.destroy(b->handle()); }
+            if (a) { obj.destroy(a->handle()); }
+        }
+    } cleanup{area_a, area_b, npc};
+
+    auto& components = objects.components();
+    components.set_movement_rate(npc->handle(), 2.0f);
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 707, 4));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xD107ULL, 0, 8));
+
+    const std::array<SimAreaRegistration, 2> regs{{
+        {.area_handle = area_a->handle(), .template_resref = nw::Resref{"dm_spd_a"}},
+        {.area_handle = area_b->handle(), .template_resref = nw::Resref{"dm_spd_b"}},
+    }};
+    std::array<AreaInstanceId, 2> area_ids{};
+    std::array<Status, 2> reg_statuses{};
+    ASSERT_TRUE(register_sim_areas(rt.world, regs, area_ids, reg_statuses));
+    ASSERT_EQ(reg_statuses[0], Status::ok);
+    ASSERT_EQ(reg_statuses[1], Status::ok);
+
+    // Build flat walkable navmeshes for both areas.
+    nw::nav::NavTileBuildConfig nav_cfg{};
+    nav_cfg.erosion_cells = 1;
+    ASSERT_TRUE(initialize_area_navigation(rt.area_nav[area_ids[0].slot], make_flat_floor(4, 4), {}, nav_cfg, {}, 0.35f));
+    ASSERT_TRUE(initialize_area_navigation(rt.area_nav[area_ids[1].slot], make_flat_floor(4, 4), {}, nav_cfg, {}, 0.35f));
+
+    rt.entry_area = area_ids[0];
+    rt.entry_position = {5.0f, 5.0f, 0.0f};
+    rt.entry_yaw = 0.0f;
+
+    // Spawn DM session 0 and Player session 1.
+    rt.sessions[0].role = SimSessionRole::dm;
+    rt.sessions[1].role = SimSessionRole::player;
+    nw::ObjectHandle dm_actor{};
+    nw::ObjectHandle pc_actor{};
+    AreaInstanceId dm_area{};
+    AreaInstanceId pc_area{};
+    std::string diag;
+    ASSERT_TRUE(bind_sim_session_on_join(rt, 0, dm_actor, dm_area, diag)) << diag;
+    ASSERT_TRUE(bind_sim_session_on_join(rt, 1, pc_actor, pc_area, diag)) << diag;
+    struct SessionCleanup {
+        SimRuntime& runtime;
+        ~SessionCleanup()
+        {
+            release_sim_session_on_disconnect(runtime, 1);
+            release_sim_session_on_disconnect(runtime, 0);
+        }
+    } session_cleanup{rt};
+
+    ASSERT_NE(dm_actor, nw::ObjectHandle{});
+    ASSERT_NE(pc_actor, nw::ObjectHandle{});
+
+    const auto* dm_sp = components.find_spatial(dm_actor);
+    ASSERT_NE(dm_sp, nullptr);
+    EXPECT_FLOAT_EQ(dm_sp->movement_rate, sim_default_dm_walk_rate);
+
+    const auto* pc_sp = components.find_spatial(pc_actor);
+    if (pc_sp && pc_sp->movement_rate > 0.0f) {
+        EXPECT_LT(pc_sp->movement_rate, sim_default_dm_walk_rate);
+    }
+
+    // Spawn NPC at (10, 5) so we can verify possess preserves NPC speed.
+    const SimActorSpawn npc_spawn{.area = area_ids[0], .actor = npc->handle(), .position = {10.0f, 5.0f, 0.0f}};
+    uint32_t npc_idx = sim_invalid_slot;
+    Status npc_status{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, {&npc_spawn, 1}, {&npc_idx, 1}, {&npc_status, 1}));
+    ASSERT_EQ(npc_status, Status::ok);
+    nw::nav::NavStatus npc_nav_res{};
+    ASSERT_TRUE(register_area_nav_actors(*find_sim_area(rt.world, area_ids[0]), rt.area_nav[0],
+        {&npc_idx, 1}, {&npc_nav_res, 1}));
+
+    // 1. Direct move_axis on DM avatar moves at sim_default_dm_walk_rate (11.0 m/s).
+    const SimCommand dm_move{
+        .sequence = 1,
+        .actor = dm_actor,
+        .point = {0.0f, 1.0f, 0.0f},
+        .kind = SimCommandKind::move_axis,
+    };
+    Status res{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&dm_move, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    SimTickStats tick_stats{};
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    const auto* sim_a = find_sim_area(rt.world, area_ids[0]);
+    ASSERT_NE(sim_a, nullptr);
+    const uint32_t dm_idx = rt.world.session_controls[0].actor_index;
+    EXPECT_NEAR(sim_a->poses[dm_idx].speed, sim_default_dm_walk_rate, 0.25f);
+
+    // 2. Possessing the NPC uses NPC's normal speed (2.0 m/s), not DM Fast.
+    const SimCommand possess{
+        .sequence = 2,
+        .actor = dm_actor,
+        .target = npc->handle(),
+        .kind = SimCommandKind::dm_possess,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&possess, 1}, {&res, 1}));
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    ASSERT_EQ(rt.world.session_controls[0].actor, npc->handle());
+
+    const SimCommand npc_move{
+        .sequence = 3,
+        .actor = npc->handle(),
+        .point = {0.0f, 1.0f, 0.0f},
+        .kind = SimCommandKind::move_axis,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&npc_move, 1}, {&res, 1}));
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    EXPECT_NEAR(sim_a->poses[npc_idx].speed, 2.0f, 0.25f);
+
+    // 3. Unpossess and jump DM avatar to area B -> DM Fast speed persists across area jump.
+    const SimCommand unpossess{
+        .sequence = 4,
+        .actor = npc->handle(),
+        .target = nw::ObjectHandle{},
+        .kind = SimCommandKind::dm_possess,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&unpossess, 1}, {&res, 1}));
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    ASSERT_EQ(rt.world.session_controls[0].actor, dm_actor);
+
+    const SimCommand jump_b{
+        .sequence = 5,
+        .actor = dm_actor,
+        .point = {5.0f, 5.0f, 0.0f},
+        .param0 = static_cast<int32_t>(area_ids[1].slot),
+        .kind = SimCommandKind::dm_jump_area,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&jump_b, 1}, {&res, 1}));
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    ASSERT_EQ(rt.world.session_controls[0].area, area_ids[1]);
+
+    const SimCommand dm_move_b{
+        .sequence = 6,
+        .actor = dm_actor,
+        .point = {0.0f, 1.0f, 0.0f},
+        .kind = SimCommandKind::move_axis,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&dm_move_b, 1}, {&res, 1}));
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    const auto* sim_b = find_sim_area(rt.world, area_ids[1]);
+    ASSERT_NE(sim_b, nullptr);
+    EXPECT_NEAR(sim_b->poses[rt.world.session_controls[0].actor_index].speed, sim_default_dm_walk_rate, 0.25f);
+}
+
 } // namespace

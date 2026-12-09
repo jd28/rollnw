@@ -1055,6 +1055,7 @@ bool append_workspace_home_start_markup(std::string& content_markup, BrowserView
     const ToolsetBackend& backend, const LoadingViewState& loading, std::string_view version,
     std::optional<std::string_view> received_title)
 {
+    (void)loading;
     const auto project_dir = backend.current_project_dir();
     const nw::ObjectHandle module_object = received_title || backend.server_workspace() ? nw::ObjectHandle{} : backend.module_object();
     const bool project_open = !project_dir.empty();
@@ -1062,39 +1063,28 @@ bool append_workspace_home_start_markup(std::string& content_markup, BrowserView
         || (backend.server_workspace() ? backend.server_session().phase == BrowserPhase::ready : module_object.type == nw::ObjectType::module);
 
     content_markup += "<div class=\"workspace_home_surface\"><div id=\"workspace_home\">";
-    content_markup += "<div class=\"workspace_home_content\"><div id=\"workspace_home_header\">";
-    content_markup += "<div><div id=\"workspace_home_title\">";
-    if (received_title) {
-        content_markup += escape_html(*received_title);
-    } else if (backend.server_workspace()) {
-        content_markup += escape_html(backend.workspace_target().name);
-    } else if (project_open) {
-        content_markup += escape_html(nw::toolset::project_display_name(project_dir));
-    } else if (module_open) {
-        content_markup += escape_html(nw::toolset::live_object_display_name(module_object));
-    } else {
-        content_markup += "rollnw | toolset";
-    }
-    content_markup += "</div>";
-    if (project_open) {
-        content_markup += "<div id=\"workspace_home_subtitle\">";
-        content_markup += escape_html(backend.server_workspace() ? backend.workspace_target().path : project_dir.string());
-        content_markup += "</div>";
-    }
-    content_markup += "</div></div>";
-    content_markup += "<div class=\"home_app_version\">";
-    content_markup += version;
-    content_markup += "</div>";
-    nw::toolset::append_loading_home_markup(content_markup, loading);
-
-    if (!module_open) {
-        nw::toolset::refresh_recent_projects(browser.recent_projects);
-        content_markup += "<div class=\"home_section_title\">Recent Projects</div>"
-                          "<div id=\"home_project_list\">";
-        content_markup += nw::toolset::recent_projects_markup(browser.recent_projects);
-        content_markup += "</div>";
-    }
+    content_markup += "<div class=\"workspace_home_content\">";
     if (module_open) {
+        content_markup += "<div id=\"workspace_home_header\"><div><div id=\"workspace_home_title\">";
+        if (received_title) {
+            content_markup += escape_html(*received_title);
+        } else if (backend.server_workspace()) {
+            content_markup += escape_html(backend.workspace_target().name);
+        } else if (project_open) {
+            content_markup += escape_html(nw::toolset::project_display_name(project_dir));
+        } else {
+            content_markup += escape_html(nw::toolset::live_object_display_name(module_object));
+        }
+        content_markup += "</div>";
+        if (project_open) {
+            content_markup += "<div id=\"workspace_home_subtitle\">";
+            content_markup += escape_html(backend.server_workspace() ? backend.workspace_target().path : project_dir.string());
+            content_markup += "</div>";
+        }
+        content_markup += "</div></div>";
+        content_markup += "<div class=\"home_app_version\">";
+        content_markup += version;
+        content_markup += "</div>";
         content_markup += "<div id=\"home_area_browser\"><div class=\"home_area_browser_header\">";
         content_markup += "<div class=\"home_section_title\">Areas</div>";
         content_markup += "<div id=\"home_area_count\" class=\"home_area_count\">";

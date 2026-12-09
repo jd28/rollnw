@@ -33,7 +33,89 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (state.mode == ClientMode::launcher) {
+        if (state.launcher.import_modal.open) {
+            if (!event.key.repeat && event.key.key == SDLK_ESCAPE && !state.launcher.import_modal.importing) {
+                nw::toolset::close_launcher_import_modal(state.launcher);
+            }
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        const bool text_focused = nw::toolset::focused_text_input(context);
+        if (!event.key.repeat && event.key.key == SDLK_ESCAPE && state.launcher.module_dropdown_open) {
+            nw::toolset::set_launcher_module_dropdown_open(state.launcher, false);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
+        if (!event.key.repeat && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+            if (focused_element_has_id(context, "launcher_server_input")) {
+                const std::string target = nw::toolset::read_launcher_server_input(state.launcher_view);
+                handle_launcher_action(surfaces, renderer, state,
+                    {.kind = nw::toolset::LauncherActionKind::connect_server,
+                        .pane = state.launcher.active_pane,
+                        .target = target});
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (!text_focused) {
+                if ((state.launcher.active_pane == nw::toolset::LauncherPane::play
+                        || state.launcher.active_pane == nw::toolset::LauncherPane::direct)
+                    && state.launcher.session_source == nw::toolset::LauncherSessionSource::server) {
+                    const std::string target = nw::toolset::read_launcher_server_input(state.launcher_view);
+                    handle_launcher_action(surfaces, renderer, state,
+                        {.kind = nw::toolset::LauncherActionKind::connect_server,
+                            .pane = state.launcher.active_pane,
+                            .target = target});
+                } else {
+                    const auto kind = (state.launcher.active_pane == nw::toolset::LauncherPane::direct)
+                        ? nw::toolset::LauncherActionKind::launch_direct
+                        : (state.launcher.active_pane == nw::toolset::LauncherPane::build)
+                        ? nw::toolset::LauncherActionKind::launch_build
+                        : nw::toolset::LauncherActionKind::launch_play;
+                    handle_launcher_action(surfaces, renderer, state,
+                        {.kind = kind,
+                            .pane = state.launcher.active_pane,
+                            .target = std::string{nw::toolset::active_launcher_target(state.launcher)}});
+                }
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+        }
+        if (!event.key.repeat && !text_focused
+            && (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0) {
+            if (event.key.key == SDLK_1) {
+                nw::toolset::select_launcher_pane(state.launcher, nw::toolset::LauncherPane::play);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (event.key.key == SDLK_2) {
+                nw::toolset::select_launcher_pane(state.launcher, nw::toolset::LauncherPane::build);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (event.key.key == SDLK_3) {
+                nw::toolset::select_launcher_pane(state.launcher, nw::toolset::LauncherPane::direct);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+        }
+        (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
+            nw::toolset::ClientRmlForwardPhase::after_native, context, window, event);
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     if (state.mode == ClientMode::live_play) {
+        const bool ctrl_shift = (event.key.mod & SDL_KMOD_CTRL) != 0
+            && (event.key.mod & SDL_KMOD_SHIFT) != 0
+            && (event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
+        if (!event.key.repeat && ctrl_shift && event.key.key == SDLK_Q) {
+            const auto pane = (state.live_play.requested_role == nw::server::SimSessionRole::dm)
+                ? nw::toolset::LauncherPane::direct
+                : nw::toolset::LauncherPane::play;
+            enter_launcher_mode(surfaces, renderer, state, pane);
+            dispatch.native_handled = true;
+            return ClientEventFlow::finish;
+        }
         const std::array shortcut_inputs{nw::toolset::EditorShortcutInput{
             .key = event.key.key, .modifiers = event.key.mod, .repeat = event.key.repeat}};
         std::array<nw::toolset::EditorShortcutAction, 1> shortcut_actions{};
@@ -55,10 +137,14 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                 && focused_element_has_id(palette_context, "command_input")) {
                 nw::toolset::refresh_live_dm_command_palette(palette_doc, state.command_view);
                 if (!state.command_view.commands.empty()) {
-                    const bool armed = execute_live_dm_palette_command(
-                        context, palette_context, doc, palette_doc, state,
-                        state.command_view.commands.front().id);
-                    system_interface.SetMouseCursor(armed ? "cross" : "arrow");
+                    const std::string cmd_id = state.command_view.commands.front().id;
+                    if (cmd_id == "live.launcher") {
+                        enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::direct);
+                    } else {
+                        const bool armed = execute_live_dm_palette_command(
+                            context, palette_context, doc, palette_doc, state, cmd_id);
+                        system_interface.SetMouseCursor(armed ? "cross" : "arrow");
+                    }
                 }
             } else {
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
@@ -106,8 +192,16 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                 } else if (line == "help") {
                     append_terminal(state, "info",
                         state.live_play.session.role == nw::server::SimSessionRole::dm
-                            ? "Live DM commands: dm.jump, clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+B areas, Ctrl+J output, ` console)"
-                            : "Live commands: clear, help (Shortcuts: Ctrl+J output, ` console)");
+                            ? "Live DM commands: dm.jump, launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+B areas, Ctrl+J output, ` console, Ctrl+Shift+Q launcher)"
+                            : "Live commands: launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+J output, ` console, Ctrl+Shift+Q launcher)");
+                } else if (line == "launcher" || line == "menu" || line == "disconnect" || line == "live.launcher") {
+                    set_input_value(doc, "terminal_input", "");
+                    const auto pane = (state.live_play.requested_role == nw::server::SimSessionRole::dm)
+                        ? nw::toolset::LauncherPane::direct
+                        : nw::toolset::LauncherPane::play;
+                    enter_launcher_mode(surfaces, renderer, state, pane);
+                    dispatch.native_handled = true;
+                    return ClientEventFlow::finish;
                 } else if (line == "dm.jump" || line == "dm_jump") {
                     if (execute_live_dm_palette_command(context, palette_context, doc, palette_doc, state, "dm.jump")) {
                         clear_rml_focus(context);
@@ -199,7 +293,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             && focused_element_has_id(palette_context, "command_input")) {
             nw::toolset::refresh_command_palette(palette_doc, state.command_view, state.backend);
             if (!state.command_view.commands.empty()) {
-                execute_palette_command(window, context, palette_context, doc, palette_doc, state, state.command_view.commands.front().id);
+                execute_palette_command(surfaces, renderer, state, state.command_view.commands.front().id);
             }
             dispatch.native_handled = true;
             return ClientEventFlow::finish;
@@ -501,7 +595,12 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             const std::string line = get_input_value(doc, "terminal_input");
             if (!line.empty()) {
                 append_terminal(state, "cmd", std::string("> ") + line);
-                if (state.backend.is_open_module_dialog_invocation(line)) {
+                if (line == "client.launcher" || line == "launcher") {
+                    set_input_value(doc, "terminal_input", "");
+                    enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::build);
+                    dispatch.native_handled = true;
+                    return ClientEventFlow::finish;
+                } else if (state.backend.is_open_module_dialog_invocation(line)) {
                     show_open_module_dialog(window, state);
                 } else if (state.backend.is_open_project_dialog_invocation(line)) {
                     show_open_project_dialog(window, state);

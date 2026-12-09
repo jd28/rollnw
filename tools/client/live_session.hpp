@@ -12,6 +12,7 @@
 #include <absl/container/flat_hash_map.h>
 #include <glm/vec3.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -28,6 +29,8 @@ constexpr size_t live_max_replicated_doors = 1024;
 constexpr size_t live_max_dm_areas = 4096;
 constexpr size_t live_recent_event_limit = 256;
 constexpr size_t live_pending_command_limit = 64;
+constexpr size_t live_pose_history_capacity = 6;
+constexpr double live_interpolation_delay_s = 0.075;
 
 enum class LiveSessionPhase : uint8_t {
     disconnected = 0,
@@ -37,7 +40,13 @@ enum class LiveSessionPhase : uint8_t {
     failed = 4,
 };
 
-// Replicated per-actor two-snapshot buffer for 20 Hz -> render-rate interpolation.
+struct LiveActorPoseSample {
+    server::SimPoseWireRow pose{};
+    uint64_t tick = 0;
+    double time_s = 0.0;
+};
+
+// Replicated per-actor inline snapshot ring for jitter-free 20 Hz -> render-rate interpolation.
 struct LiveActorState {
     ObjectHandle actor{};
     server::SimPoseWireRow previous{};
@@ -48,6 +57,8 @@ struct LiveActorState {
     double current_time_s = 0.0;
     bool has_previous = false;
     bool has_pose_sample = false;
+    std::array<LiveActorPoseSample, live_pose_history_capacity> history{};
+    uint8_t history_count = 0;
 };
 
 // Interpolated render-ready actor pose produced by sample_interpolated_live_poses.
@@ -156,6 +167,8 @@ struct LivePlaySession {
     absl::flat_hash_map<uint64_t, uint32_t> actor_index_by_handle;
     uint64_t last_pose_tick = 0;
     bool has_pose_tick = false;
+    double pose_clock_origin_s = 0.0;
+    bool has_pose_clock_origin = false;
 
     // Replicated door states + door_index -> dense slot lookup.
     std::vector<LiveDoorState> doors;
