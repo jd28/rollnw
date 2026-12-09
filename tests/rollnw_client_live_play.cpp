@@ -5,9 +5,11 @@
 #include "live_session.hpp"
 
 #include <nw/gameplay/conversation.hpp>
+#include <nw/kernel/Kernel.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_protocol.hpp>
 #include <nw/server/sim_world.hpp>
+#include <nw/smalls/runtime.hpp>
 
 #ifdef ROLLNW_TEST_HAS_SCENE
 #include "live_play_runtime.hpp"
@@ -193,11 +195,11 @@ TEST(LivePlayClientTest, DmHudStateSyncAndActions)
     EXPECT_EQ(hud.current_area_slot, 0u);
     ASSERT_EQ(hud.dm_areas.size(), 2u);
     EXPECT_GT(hud.dm_areas_revision, 0u);
-    EXPECT_TRUE(hud.dm_areas[0].is_current);
-    EXPECT_EQ(hud.dm_areas[0].area_name, "Town Square");
-    EXPECT_FALSE(hud.dm_areas[1].is_current);
-    EXPECT_EQ(hud.dm_areas[1].area_resref, "crypt_01");
-    EXPECT_EQ(hud.dm_areas[1].area_name, "Ancient Crypt");
+    EXPECT_FALSE(hud.dm_areas[0].is_current);
+    EXPECT_EQ(hud.dm_areas[0].area_resref, "crypt_01");
+    EXPECT_EQ(hud.dm_areas[0].area_name, "Ancient Crypt");
+    EXPECT_TRUE(hud.dm_areas[1].is_current);
+    EXPECT_EQ(hud.dm_areas[1].area_name, "Town Square");
     EXPECT_EQ(hud.selected_target, npc);
     EXPECT_EQ(hud.selected_target_label, "Actor #20 (15/40 HP)");
 
@@ -221,6 +223,7 @@ TEST(LivePlayClientTest, DmHudStateSyncAndActions)
     EXPECT_EQ(packets[0].commands[0].param0, 1);
     EXPECT_EQ(packets[0].commands[1].kind, server::SimCommandKind::dm_jump_area);
     EXPECT_EQ(packets[0].commands[1].param0, 1);
+    EXPECT_EQ(packets[0].commands[1].flags, server::sim_command_flag_auto_position);
     EXPECT_EQ(packets[0].commands[2].kind, server::SimCommandKind::dm_possess);
     EXPECT_EQ(packets[0].commands[2].target, npc);
     EXPECT_EQ(packets[0].commands[3].kind, server::SimCommandKind::dm_possess);
@@ -734,6 +737,276 @@ TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawn
     EXPECT_FALSE(compute_live_day_night_elapsed_seconds_batch(cfg, ticks, short_out));
     EXPECT_FLOAT_EQ(short_out[0], 0.0f);
     EXPECT_FLOAT_EQ(short_out[1], 0.0f);
+}
+
+TEST(LivePlayClientTest, CollectLiveDoorPickCandidatesKeepsUntouchedDoorsAndSkipsOpenPortals)
+{
+    LivePlaySession session;
+    server::AreaViewSnapshot area_view{};
+    const ObjectHandle door0 = make_handle(100, ObjectType::door);
+    const ObjectHandle door1 = make_handle(101, ObjectType::door);
+    const ObjectHandle door2 = make_handle(102, ObjectType::door);
+    area_view.view.objects.emplace_back().object = door0;
+    area_view.view.objects.emplace_back().object = door1;
+    area_view.view.objects.emplace_back().object = door2;
+    session.area_view = area_view;
+
+    // Simulate opening only door0 (authoritative door_index = 7, state = open1).
+    session.doors.push_back(LiveDoorState{
+        .door = door0,
+        .door_index = 7u,
+        .state = nav::NavDoorState::open1,
+    });
+
+    std::vector<ObjectHandle> handles;
+    std::vector<uint32_t> indices;
+
+    // closed_only = true omits open door0 so clicks pass through its open doorway,
+    // while keeping untouched closed doors door1 and door2 pickable!
+    collect_live_door_pick_candidates(session, handles, indices, true);
+    ASSERT_EQ(handles.size(), 2u);
+    ASSERT_EQ(indices.size(), 2u);
+    EXPECT_EQ(handles[0], door1);
+    EXPECT_EQ(handles[1], door2);
+
+    // closed_only = false includes all 3 doors and preserves door0's authoritative index (7).
+    collect_live_door_pick_candidates(session, handles, indices, false);
+    ASSERT_EQ(handles.size(), 3u);
+    ASSERT_EQ(indices.size(), 3u);
+    EXPECT_EQ(handles[0], door0);
+    EXPECT_EQ(indices[0], 7u);
+    EXPECT_EQ(handles[1], door1);
+    EXPECT_EQ(handles[2], door2);
+
+    // Auto door side maps cleanly to param2 = -1.
+    const auto cmd = build_live_world_click_command(LiveWorldClickInput{
+        .kind = LiveWorldClickKind::door,
+        .target = door0,
+        .door_index = 7u,
+        .door_side = k_live_door_side_auto,
+    });
+    ASSERT_TRUE(cmd.has_value());
+    EXPECT_EQ(cmd->kind, server::SimCommandKind::interact_door);
+    EXPECT_EQ(cmd->target, door0);
+    EXPECT_EQ(cmd->param0, 7);
+    EXPECT_EQ(cmd->param2, -1);
+}
+
+TEST(LivePlayClientTest, ComputeLiveHoldSteerAxisNormalizesAndAppliesDeadzone)
+{
+    glm::vec2 axis{9.0f, 9.0f};
+    EXPECT_FALSE(compute_live_hold_steer_axis({10.0f, 10.0f, 0.0f}, {10.2f, 10.1f, 0.0f}, axis));
+    EXPECT_FLOAT_EQ(axis.x, 0.0f);
+    EXPECT_FLOAT_EQ(axis.y, 0.0f);
+
+    EXPECT_TRUE(compute_live_hold_steer_axis({10.0f, 10.0f, 0.0f}, {13.0f, 14.0f, 2.0f}, axis));
+    EXPECT_NEAR(axis.x, 0.6f, 1e-4f);
+    EXPECT_NEAR(axis.y, 0.8f, 1e-4f);
+
+    EXPECT_FALSE(compute_live_hold_steer_axis(
+        {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}, axis));
+}
+
+TEST(LivePlayClientTest, ResolveLiveHoverCursorInteractionFlagsAndHoldArrows)
+{
+    LivePlaySession session;
+    session.controlled_actor = make_handle(50, ObjectType::creature);
+
+    const ObjectHandle door_open = make_handle(100, ObjectType::door);
+    const ObjectHandle door_locked = make_handle(101, ObjectType::door);
+    const ObjectHandle door_trans = make_handle(102, ObjectType::door);
+    const ObjectHandle plc_carpet = make_handle(200, ObjectType::placeable);
+    const ObjectHandle plc_chest = make_handle(201, ObjectType::placeable);
+    const ObjectHandle door_trapped = make_handle(103, ObjectType::door);
+    const ObjectHandle door_locked_trans = make_handle(104, ObjectType::door);
+    const ObjectHandle plc_locked = make_handle(202, ObjectType::placeable);
+    const ObjectHandle plc_trapped = make_handle(203, ObjectType::placeable);
+    const ObjectHandle ground_item = make_handle(300, ObjectType::item);
+    const ObjectHandle npc = make_handle(400, ObjectType::creature);
+
+    server::AreaViewSnapshot snap{};
+    snap.context = {1, 1, 1};
+    snap.view.area = make_handle(1, ObjectType::area);
+    snap.view.width = 2;
+    snap.view.height = 2;
+    snap.view.tileset = "tic01";
+    snap.view.tiles.resize(4);
+    auto push_obj = [&](ObjectHandle h, uint8_t flags) {
+        auto& row = snap.view.objects.emplace_back();
+        row.object = h;
+        if (h.type == ObjectType::creature) {
+            row.appearance = 0;
+        }
+        snap.view.interaction_flags.push_back(flags);
+    };
+    push_obj(door_open, nw::object_interact_usable);
+    push_obj(door_locked, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_locked));
+    push_obj(door_trans, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_transition));
+    push_obj(door_trapped, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_trapped));
+    push_obj(door_locked_trans,
+        static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_locked | nw::object_interact_transition));
+    push_obj(plc_carpet, 0u);
+    push_obj(plc_chest, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_inventory));
+    push_obj(plc_locked, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_locked));
+    push_obj(plc_trapped, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_trapped));
+    push_obj(ground_item, nw::object_interact_usable);
+    push_obj(npc, nw::object_interact_usable);
+
+    // Wire round-trip preserves interaction_flags (including trapped bit) under header bit 4.
+    std::string wire, err;
+    const std::array<server::AreaViewSnapshot, 1> in_snaps{snap};
+    std::array<std::string, 1> out_wires;
+    ASSERT_TRUE(server::encode_area_views(in_snaps, out_wires, err)) << err;
+    std::array<std::string_view, 1> wire_views{out_wires[0]};
+    std::array<server::AreaViewSnapshot, 1> decoded;
+    ASSERT_TRUE(server::decode_area_views(wire_views, decoded, err)) << err;
+    EXPECT_EQ(decoded[0].view.interaction_flags, snap.view.interaction_flags);
+
+    session.area_view = decoded[0];
+    EXPECT_FALSE(is_live_placeable_usable(session, plc_carpet));
+    EXPECT_TRUE(is_live_placeable_usable(session, plc_chest));
+
+    const ObjectHandle none{};
+    // Closed doors always show door/lock/trap consistently — never open-doorway transition icon while closed.
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_open, none, true), "game_door");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_locked, none, true), "game_lock");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_trans, none, true), "game_door");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_locked_trans, none, true), "game_lock");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_trapped, none, true), "game_trap");
+
+    // Once opened, a transition door shows game_transition and stays in closed_only portal picks;
+    // an open non-transition door is omitted from closed_only portal picks so clicks walk through.
+    session.doors.push_back(LiveDoorState{.door = door_open, .door_index = 0u, .state = nav::NavDoorState::open1});
+    session.doors.push_back(LiveDoorState{.door = door_trans, .door_index = 2u, .state = nav::NavDoorState::open1});
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_trans, none, true), "game_transition");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, door_open, none, true), "game_door");
+    std::vector<ObjectHandle> pick_handles;
+    std::vector<uint32_t> pick_indices;
+    collect_live_door_pick_candidates(session, pick_handles, pick_indices, true);
+    EXPECT_EQ(std::ranges::find(pick_handles, door_open), pick_handles.end());
+    EXPECT_NE(std::ranges::find(pick_handles, door_trans), pick_handles.end());
+
+    // Decorative carpet falls through to ground walk cursor!
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_carpet, true), "game_walk");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_chest, true), "game_use");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_locked, true), "game_lock");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_trapped, true), "game_trap");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, ground_item, true), "game_pickup");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, npc, true, false), "game_talk");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, npc, true, true), "game_attack");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, none, true), "game_walk");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, none, false), "game_default");
+
+    // 16-direction click-and-hold navigation arrows + center deadzone.
+    const glm::vec2 center{500.0f, 400.0f};
+    EXPECT_STREQ(select_live_hold_cursor_name(center, {501.0f, 401.0f}), "game_walk");
+    EXPECT_STREQ(select_live_hold_cursor_name(center, {500.0f, 300.0f}), "game_hold_00");
+    EXPECT_STREQ(select_live_hold_cursor_name(center, {600.0f, 400.0f}), "game_hold_04");
+    EXPECT_STREQ(select_live_hold_cursor_name(center, {500.0f, 500.0f}), "game_hold_08");
+    EXPECT_STREQ(select_live_hold_cursor_name(center, {400.0f, 400.0f}), "game_hold_12");
+
+    // Active profile supplies optional cursor overrides without hardcoding in C++.
+    const std::array<std::string_view, 5> roles{"game_door", "game_trap", "game_use", "game_hold_00", "unknown_role"};
+    std::array<std::string, 5> resolved{};
+    ASSERT_TRUE(nw::kernel::runtime().profile_cursor_resources(roles, resolved));
+    EXPECT_EQ(resolved[0], "gui_mp_dooru");
+    EXPECT_EQ(resolved[1], "gui_mp_disarmu");
+    EXPECT_EQ(resolved[2], "gui_mp_useu");
+    EXPECT_EQ(resolved[3], "gui_mp_arrun00");
+    EXPECT_TRUE(resolved[4].empty());
+
+    // World-space interactive overlays paint door transitions, locked, and trapped markers.
+    const std::array<LiveInteractiveOverlayAnchor, 3> anchors{{
+        {
+            .handle = door_trans,
+            .origin = {10.0f, 10.0f, 0.0f},
+            .tangent = {1.0f, 0.0f, 0.0f},
+            .normal = {0.0f, 1.0f, 0.0f},
+            .half_width = 0.9f,
+            .height = 2.4f,
+            .flags = static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_transition),
+        },
+        {
+            .handle = door_trapped,
+            .origin = {15.0f, 10.0f, 0.0f},
+            .tangent = {1.0f, 0.0f, 0.0f},
+            .normal = {0.0f, 1.0f, 0.0f},
+            .half_width = 0.9f,
+            .height = 2.4f,
+            .flags = static_cast<uint8_t>(
+                nw::object_interact_usable | nw::object_interact_locked | nw::object_interact_trapped),
+        },
+        {
+            .handle = plc_trapped,
+            .origin = {20.0f, 10.0f, 0.0f},
+            .bounds_min = {19.5f, 9.5f, 0.0f},
+            .bounds_max = {20.5f, 10.5f, 1.0f},
+            .flags = static_cast<uint8_t>(
+                nw::object_interact_usable | nw::object_interact_locked | nw::object_interact_trapped),
+        },
+    }};
+    const std::array<uint8_t, 3> open_flags{1u, 0u, 0u};
+    const ObjectHandle trig_trans = make_handle(500, ObjectType::trigger);
+    snap.view.objects.emplace_back().object = trig_trans;
+    snap.view.interaction_flags.push_back(
+        static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_transition));
+    session.area_view = snap;
+    const std::array<LiveTriggerOverlayAnchor, 1> trig_anchors{{{
+        .handle = trig_trans,
+        .world_points = {{0.0f, 0.0f, 0.0f}, {4.0f, 0.0f, 0.0f}, {4.0f, 4.0f, 0.0f}, {0.0f, 4.0f, 0.0f}},
+        .highlight_height = 0.8f,
+        .flags = static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_transition),
+    }}};
+    EXPECT_EQ(find_live_hovered_trigger(trig_anchors, {2.0f, 2.0f, 0.0f}), trig_trans);
+    EXPECT_EQ(find_live_hovered_trigger(trig_anchors, {6.0f, 2.0f, 0.0f}), none);
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, none, true, false, trig_trans), "game_transition");
+
+    std::vector<render::viewer::DebugShapeVertex> verts;
+    std::vector<uint32_t> idxs;
+    EXPECT_FALSE(build_live_interactive_overlays(
+        anchors, std::span{open_flags}.first(2), trig_anchors, none, verts, idxs));
+    EXPECT_TRUE(verts.empty());
+    EXPECT_TRUE(idxs.empty());
+
+    // Transition trigger paints ONLY when hovered (0 verts unhovered, non-zero hovered).
+    ASSERT_TRUE(build_live_interactive_overlays({}, {}, trig_anchors, none, verts, idxs));
+    EXPECT_TRUE(verts.empty());
+    ASSERT_TRUE(build_live_interactive_overlays({}, {}, trig_anchors, trig_trans, verts, idxs));
+    EXPECT_GT(verts.size(), 0u);
+    EXPECT_EQ(idxs.size() % 3u, 0u);
+
+    ASSERT_TRUE(build_live_interactive_overlays(anchors, open_flags, trig_anchors, door_trans, verts, idxs));
+    EXPECT_GT(verts.size(), 0u);
+    EXPECT_EQ(idxs.size() % 3u, 0u);
+    for (const uint32_t idx : idxs) {
+        EXPECT_LT(idx, verts.size());
+    }
+}
+
+TEST(LivePlayClientTest, ComputeLiveContinuousTickInterpolatesSmoothlyAndFreezesOnPause)
+{
+    LivePlaySession session;
+    session.module_time.ticks_per_second = 60;
+    session.has_pose_tick = true;
+    session.last_pose_tick = 120;
+    session.has_pose_clock_origin = true;
+    session.pose_clock_origin_s = 10.0; // tick 120 corresponds to t = 12.0s.
+
+    // Sub-tick render times advance continuously without snapping to discrete packet ticks.
+    const double t0 = compute_live_continuous_tick(session, 11.95);
+    const double t1 = compute_live_continuous_tick(session, 11.975);
+    const double t2 = compute_live_continuous_tick(session, 12.0);
+    EXPECT_NEAR(t0, 117.0, 1e-6);
+    EXPECT_NEAR(t1, 118.5, 1e-6);
+    EXPECT_NEAR(t2, 120.0, 1e-6);
+
+    // Clamps runaway render_time_s within +-6 ticks of last_pose_tick.
+    EXPECT_NEAR(compute_live_continuous_tick(session, 15.0), 126.0, 1e-6);
+    EXPECT_NEAR(compute_live_continuous_tick(session, 5.0), 114.0, 1e-6);
+
+    // Paused session freezes strictly at last_pose_tick.
+    session.paused = true;
+    EXPECT_DOUBLE_EQ(compute_live_continuous_tick(session, 11.95), 120.0);
 }
 
 #endif // ROLLNW_TEST_HAS_SCENE

@@ -19,12 +19,13 @@ struct GameCursorSpec {
     bool centered_hotspot;
 };
 
-constexpr std::array<GameCursorSpec, 26> kGameCursorSpecs{{
+constexpr std::array<GameCursorSpec, 27> kGameCursorSpecs{{
     {"game_default", "arrow", false},
     {"game_walk", "arrow", true},
     {"game_nowalk", "unavailable", true},
     {"game_door", "pointer", true},
     {"game_lock", "pointer", true},
+    {"game_trap", "pointer", true},
     {"game_transition", "pointer", true},
     {"game_use", "pointer", true},
     {"game_pickup", "pointer", true},

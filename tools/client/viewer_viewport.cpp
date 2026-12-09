@@ -378,7 +378,6 @@ struct ClientViewerViewport::Impl {
         session->set_area_encounters_enabled(false);
         session->set_area_object_selection_enabled(false);
         session->clear_tile_grid_debug_geometry();
-        session->clear_transient_debug_geometry();
         update_camera_viewport(viewport);
         return session.get();
     }

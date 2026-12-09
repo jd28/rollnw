@@ -605,7 +605,11 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) { (void)end_right_dock_resize(state); }
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                (void)end_right_dock_resize(state);
+                state.live_play.lmb_ground_held = false;
+                state.live_play.lmb_hold_steering = false;
+            }
             if (state.project_blueprint_drag.active()) {
                 cancel_project_blueprint_drag(doc, state);
                 state.browser.pressed_recent_index = -1;

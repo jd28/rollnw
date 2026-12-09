@@ -3,6 +3,7 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
+#include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
 #include <nw/resources/ResourceManager.hpp>
@@ -226,11 +227,11 @@ bool prepare_single_view_object(const Rows& rows,
             return false;
         }
     }
-    if (owner.type == ObjectType::item) {
-        const bool has_item_model = std::ranges::any_of(visual.models, [&](const ObjectVisualModel& row) {
-            return !row.model.empty() && resman.contains({row.model, ResourceType::mdl});
+    if (owner.type == ObjectType::item || owner.type == ObjectType::placeable || owner.type == ObjectType::door) {
+        std::erase_if(visual.models, [&](const ObjectVisualModel& row) {
+            return row.model.empty() || !resman.contains({row.model, ResourceType::mdl});
         });
-        if (!has_item_model) {
+        if (visual.models.empty()) {
             return false;
         }
     }
@@ -296,14 +297,14 @@ bool build_live_world_click_commands(std::span<const LiveWorldClickInput> inputs
         case LiveWorldClickKind::door:
             if (in.door_index != UINT32_MAX
                 && in.door_index <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
-                && in.door_side <= 1u
+                && (in.door_side <= 1u || in.door_side == k_live_door_side_auto)
                 && (in.target == ObjectHandle{} || in.target.type == ObjectType::door)) {
                 outputs[i] = LiveActionRequest{
                     .kind = server::SimCommandKind::interact_door,
                     .target = in.target,
                     .param0 = static_cast<int32_t>(in.door_index),
                     .param1 = -1,
-                    .param2 = static_cast<int32_t>(in.door_side),
+                    .param2 = (in.door_side == k_live_door_side_auto) ? -1 : static_cast<int32_t>(in.door_side),
                 };
             }
             break;
@@ -350,6 +351,27 @@ std::optional<LiveActionRequest> build_live_world_click_command(
     std::array<std::optional<LiveActionRequest>, 1> output{};
     (void)build_live_world_click_commands(std::span{&input, 1}, output);
     return output[0];
+}
+
+bool compute_live_hold_steer_axis(const glm::vec3& actor_position,
+    const glm::vec3& cursor_ground_point,
+    glm::vec2& out_world_axis) noexcept
+{
+    out_world_axis = glm::vec2{0.0f};
+    if (!finite_vec3(actor_position) || !finite_vec3(cursor_ground_point)) {
+        return false;
+    }
+    const glm::vec2 delta{
+        cursor_ground_point.x - actor_position.x,
+        cursor_ground_point.y - actor_position.y,
+    };
+    const float dist_sq = delta.x * delta.x + delta.y * delta.y;
+    if (!std::isfinite(dist_sq) || dist_sq < k_live_hold_steer_deadzone_m * k_live_hold_steer_deadzone_m) {
+        return false;
+    }
+    const float inv_dist = 1.0f / std::sqrt(dist_sq);
+    out_world_axis = delta * inv_dist;
+    return true;
 }
 
 render::viewer::AreaCreatureLocomotion resolve_live_creature_locomotion(
@@ -485,15 +507,10 @@ bool update_live_follow_camera(PreviewCameraState& camera,
     return step_pc_follow_camera(camera, sample, frame_seconds) == PreviewStatus::ok;
 }
 
-bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& config,
-    std::span<const uint64_t> ticks,
-    std::span<float> out_elapsed) noexcept
+float compute_live_day_night_elapsed_seconds_continuous(
+    const LiveModuleTimeConfig& config,
+    double continuous_tick) noexcept
 {
-    if (ticks.size() != out_elapsed.size()) {
-        std::fill(out_elapsed.begin(), out_elapsed.end(), 0.0f);
-        return false;
-    }
-
     const uint8_t start_hour = config.start_hour < 24u ? config.start_hour : uint8_t{13};
     const bool valid_dawn_dusk = config.dawn_hour < 24u
         && config.dusk_hour < 24u
@@ -507,26 +524,42 @@ bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& co
         ? config.ticks_per_second
         : uint64_t{60};
 
+    const double clamped_tick = (std::isfinite(continuous_tick) && continuous_tick > 0.0)
+        ? continuous_tick
+        : 0.0;
     const double ticks_per_game_hour = static_cast<double>(ticks_per_second)
         * static_cast<double>(minutes_per_hour) * 60.0;
     const double day_span = static_cast<double>((static_cast<int>(dusk_hour) - static_cast<int>(dawn_hour) + 24) % 24);
     const double night_span = 24.0 - day_span;
 
+    const double elapsed_hours = clamped_tick / ticks_per_game_hour;
+    double hour = std::fmod(static_cast<double>(start_hour) + elapsed_hours, 24.0);
+    if (!std::isfinite(hour) || hour < 0.0) {
+        hour = 0.0;
+    }
+    double since_dawn = std::fmod(hour - static_cast<double>(dawn_hour) + 24.0, 24.0);
+    if (!std::isfinite(since_dawn) || since_dawn < 0.0) {
+        since_dawn = 0.0;
+    }
+    const double cycle_t = (since_dawn < day_span)
+        ? (0.5 * since_dawn / day_span)
+        : (0.5 + 0.5 * (since_dawn - day_span) / night_span);
+    return render::viewer::normalize_area_day_night_elapsed_seconds(
+        static_cast<float>(cycle_t) * render::viewer::kAreaDayNightCycleSeconds);
+}
+
+bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& config,
+    std::span<const uint64_t> ticks,
+    std::span<float> out_elapsed) noexcept
+{
+    if (ticks.size() != out_elapsed.size()) {
+        std::fill(out_elapsed.begin(), out_elapsed.end(), 0.0f);
+        return false;
+    }
+
     for (size_t i = 0; i < ticks.size(); ++i) {
-        const double elapsed_hours = static_cast<double>(ticks[i]) / ticks_per_game_hour;
-        double hour = std::fmod(static_cast<double>(start_hour) + elapsed_hours, 24.0);
-        if (!std::isfinite(hour) || hour < 0.0) {
-            hour = 0.0;
-        }
-        double since_dawn = std::fmod(hour - static_cast<double>(dawn_hour) + 24.0, 24.0);
-        if (!std::isfinite(since_dawn) || since_dawn < 0.0) {
-            since_dawn = 0.0;
-        }
-        const double cycle_t = (since_dawn < day_span)
-            ? (0.5 * since_dawn / day_span)
-            : (0.5 + 0.5 * (since_dawn - day_span) / night_span);
-        out_elapsed[i] = render::viewer::normalize_area_day_night_elapsed_seconds(
-            static_cast<float>(cycle_t) * render::viewer::kAreaDayNightCycleSeconds);
+        out_elapsed[i] = compute_live_day_night_elapsed_seconds_continuous(
+            config, static_cast<double>(ticks[i]));
     }
     return true;
 }
@@ -536,6 +569,28 @@ float compute_live_day_night_elapsed_seconds(const LiveModuleTimeConfig& config,
     float out = 0.0f;
     (void)compute_live_day_night_elapsed_seconds_batch(config, std::span{&tick, 1}, std::span{&out, 1});
     return out;
+}
+
+double compute_live_continuous_tick(const LivePlaySession& session, double render_time_s) noexcept
+{
+    if (!session.has_pose_tick) {
+        return 0.0;
+    }
+    const double last_tick = static_cast<double>(session.last_pose_tick);
+    if (session.paused || !session.has_pose_clock_origin || !std::isfinite(render_time_s)) {
+        return last_tick;
+    }
+    const uint64_t tps = (session.module_time.ticks_per_second >= 1u
+                             && session.module_time.ticks_per_second <= 1000u)
+        ? session.module_time.ticks_per_second
+        : uint64_t{60};
+    const double estimated = (render_time_s - session.pose_clock_origin_s) * static_cast<double>(tps);
+    if (!std::isfinite(estimated)) {
+        return last_tick;
+    }
+    const double min_tick = std::max(0.0, last_tick - 6.0);
+    const double max_tick = last_tick + 6.0;
+    return std::clamp(estimated, min_tick, max_tick);
 }
 
 void apply_live_preview_camera(render::viewer::Camera& target,
@@ -658,20 +713,15 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
     };
     if (!render::viewer::build_area_visual_scenes(
             resources, std::span{&visual, 1}, built, error, load_options)) {
-        // Cold fallback: if a single dynamic creature/item failed visual assembly
-        // (e.g., corrupt MDL or missing rig socket), filter out unbuildable
-        // creatures/items and retry so the area terrain and valid objects still render.
-        const bool has_dynamic_objects = std::ranges::any_of(prepared_objects,
-            [](const render::viewer::PreparedAreaObject& obj) {
-                return obj.visual.owner.type == ObjectType::creature
-                    || obj.visual.owner.type == ObjectType::item;
-            });
-        if (!has_dynamic_objects) {
+        // Cold fallback: if any dynamic or static object failed visual assembly
+        // (e.g., corrupt MDL or missing rig socket), filter out unbuildable objects
+        // so the area terrain and valid objects still render.
+        if (prepared_objects.empty()) {
             out_installed_actors.clear();
             return false;
         }
         LOG_F(WARNING,
-            "Live play: area visual build failed ({}); retrying without unbuildable creatures/items",
+            "Live play: area visual build failed ({}); retrying with object fallback",
             error);
 
         std::vector<CreatureModelBinding> filtered_creatures;
@@ -726,9 +776,30 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
         std::string fallback_error;
         if (!render::viewer::build_area_visual_scenes(
                 resources, std::span{&fallback_visual, 1}, built, fallback_error, load_options)) {
-            error = std::move(fallback_error);
-            out_installed_actors.clear();
-            return false;
+            LOG_F(WARNING,
+                "Live play: object-filtered area build still failed ({}); falling back to terrain-only scene",
+                fallback_error);
+            const render::viewer::PreparedAreaVisual terrain_only_visual{
+                .width = view.width,
+                .height = view.height,
+                .flags = view.flags,
+                .weather = view.weather,
+                .tile_height = tileset.tile_height,
+                .tiles = view.tiles,
+                .tile_model_names = tile_model_names,
+                .tile_models = tile_models,
+                .objects = {},
+                .creatures = {},
+                .helpers = {},
+            };
+            std::string terrain_error;
+            if (!render::viewer::build_area_visual_scenes(
+                    resources, std::span{&terrain_only_visual, 1}, built, terrain_error, load_options)) {
+                error = std::move(terrain_error);
+                out_installed_actors.clear();
+                return false;
+            }
+            filtered_actors.clear();
         }
         error.clear();
         out_installed_actors = std::move(filtered_actors);
@@ -740,29 +811,70 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
 
 void collect_live_door_pick_candidates(const LivePlaySession& session,
     std::vector<ObjectHandle>& out_handles,
-    std::vector<uint32_t>& out_indices)
+    std::vector<uint32_t>& out_indices,
+    bool closed_only)
 {
     out_handles.clear();
     out_indices.clear();
-    if (!session.doors.empty()) {
-        out_handles.reserve(session.doors.size());
-        out_indices.reserve(session.doors.size());
+
+    auto find_replicated_door = [&](ObjectHandle handle) -> const LiveDoorState* {
         for (const auto& door : session.doors) {
-            if (door.door.type == ObjectType::door && door.door_index != UINT32_MAX) {
+            if (door.door == handle && door.door_index != UINT32_MAX) {
+                return &door;
+            }
+        }
+        return nullptr;
+    };
+
+    if (session.area_view.has_value()) {
+        uint32_t fallback_index = 0;
+        for (const auto& obj : session.area_view->view.objects) {
+            if (obj.object.type != ObjectType::door) {
+                continue;
+            }
+            const uint32_t seq_index = fallback_index++;
+            const LiveDoorState* replicated = find_replicated_door(obj.object);
+            if (closed_only && replicated && replicated->state != nav::NavDoorState::closed) {
+                const uint8_t flags = lookup_live_object_interaction_flags(session, obj.object);
+                if ((flags & nw::object_interact_transition) == 0u) {
+                    continue;
+                }
+            }
+            out_handles.push_back(obj.object);
+            out_indices.push_back(replicated ? replicated->door_index : seq_index);
+        }
+        for (const auto& door : session.doors) {
+            if (door.door.type != ObjectType::door || door.door_index == UINT32_MAX) {
+                continue;
+            }
+            if (closed_only && door.state != nav::NavDoorState::closed) {
+                const uint8_t flags = lookup_live_object_interaction_flags(session, door.door);
+                if ((flags & nw::object_interact_transition) == 0u) {
+                    continue;
+                }
+            }
+            if (std::ranges::find(out_handles, door.door) == out_handles.end()) {
                 out_handles.push_back(door.door);
                 out_indices.push_back(door.door_index);
             }
         }
         return;
     }
-    if (session.area_view.has_value()) {
-        uint32_t door_index = 0;
-        for (const auto& obj : session.area_view->view.objects) {
-            if (obj.object.type == ObjectType::door) {
-                out_handles.push_back(obj.object);
-                out_indices.push_back(door_index++);
+
+    out_handles.reserve(session.doors.size());
+    out_indices.reserve(session.doors.size());
+    for (const auto& door : session.doors) {
+        if (door.door.type != ObjectType::door || door.door_index == UINT32_MAX) {
+            continue;
+        }
+        if (closed_only && door.state != nav::NavDoorState::closed) {
+            const uint8_t flags = lookup_live_object_interaction_flags(session, door.door);
+            if ((flags & nw::object_interact_transition) == 0u) {
+                continue;
             }
         }
+        out_handles.push_back(door.door);
+        out_indices.push_back(door.door_index);
     }
 }
 
@@ -787,6 +899,20 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
     runtime.door_handles_scratch.clear();
     runtime.door_indices_scratch.clear();
+    runtime.overlay_anchors.clear();
+    runtime.trigger_overlay_anchors.clear();
+    runtime.overlay_door_open_scratch.clear();
+    runtime.overlay_vertices_scratch.clear();
+    runtime.overlay_indices_scratch.clear();
+    runtime.hovered_overlay_target = ObjectHandle{};
+    runtime.last_overlay_state_hash = 0;
+    runtime.overlays_dirty = false;
+    runtime.lmb_ground_held = false;
+    runtime.lmb_hold_steering = false;
+    runtime.lmb_hold_start_s = 0.0;
+    runtime.lmb_hold_start_point = glm::vec2{0.0f};
+    runtime.lmb_hold_cursor_point = glm::vec2{0.0f};
+    runtime.viewport_cursor_active = false;
     runtime.requested_role = server::SimSessionRole::player;
     runtime.local_server_connecting = false;
     runtime.diagnostic.clear();
@@ -816,6 +942,11 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.skipped_actors.clear();
         runtime.frame_updates.previous_door_states.clear();
         runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
+        runtime.overlay_anchors.clear();
+        runtime.trigger_overlay_anchors.clear();
+        runtime.hovered_overlay_target = ObjectHandle{};
+        runtime.last_overlay_state_hash = 0;
+        runtime.overlays_dirty = true;
     }
     if (!session.area_view.has_value()) {
         runtime.scene_installed = false;
@@ -883,6 +1014,109 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
         runtime.frame_updates.previous_door_states.clear();
+        runtime.overlay_anchors.clear();
+        runtime.trigger_overlay_anchors.clear();
+        runtime.hovered_overlay_target = ObjectHandle{};
+        runtime.last_overlay_state_hash = 0;
+        runtime.overlays_dirty = true;
+        if (const auto* installed_scene = viewer.scene();
+            installed_scene && installed_scene->area_render_scene) {
+            const auto& area_render = *installed_scene->area_render_scene;
+            constexpr uint8_t k_overlay_flag_mask = nw::object_interact_transition
+                | nw::object_interact_locked
+                | nw::object_interact_trapped;
+            for (const auto& obj : snapshot.view.objects) {
+                if (obj.object.type != ObjectType::door && obj.object.type != ObjectType::placeable) {
+                    continue;
+                }
+                const uint8_t flags = lookup_live_object_interaction_flags(session, obj.object);
+                if ((flags & k_overlay_flag_mask) == 0u || !finite_vec3(obj.position)) {
+                    continue;
+                }
+                // NWN door transforms rotate local +X (doorway width) onto obj.orientation.xy
+                // and local +Y (doorway normal) onto (-orientation.y, orientation.x).
+                glm::vec3 tangent{obj.orientation.x, obj.orientation.y, 0.0f};
+                const float tlen = std::hypot(tangent.x, tangent.y);
+                if (std::isfinite(tlen) && tlen > 1.0e-4f) {
+                    tangent /= tlen;
+                } else {
+                    tangent = glm::vec3{1.0f, 0.0f, 0.0f};
+                }
+                const glm::vec3 normal{-tangent.y, tangent.x, 0.0f};
+
+                LiveInteractiveOverlayAnchor anchor{};
+                anchor.handle = obj.object;
+                anchor.origin = obj.position;
+                anchor.tangent = tangent;
+                anchor.normal = normal;
+                anchor.flags = flags;
+                anchor.bounds_min = obj.position - glm::vec3{0.65f, 0.65f, 0.0f};
+                anchor.bounds_max = obj.position + glm::vec3{0.65f, 0.65f, 1.4f};
+
+                const auto ob = render::viewer::collect_area_object_bounds(
+                    obj.object,
+                    area_render.bounds(),
+                    area_render.flags(),
+                    area_render.kinds(),
+                    area_render.object_handles());
+                if (ob.status == render::viewer::AreaObjectBoundsStatus::found
+                    && finite_vec3(ob.bounds.min) && finite_vec3(ob.bounds.max)) {
+                    anchor.bounds_min = ob.bounds.min;
+                    anchor.bounds_max = ob.bounds.max;
+                    if (obj.object.type == ObjectType::door) {
+                        const glm::vec3 center = (ob.bounds.min + ob.bounds.max) * 0.5f;
+                        const glm::vec3 half_ext = (ob.bounds.max - ob.bounds.min) * 0.5f;
+                        const float proj_half_w = std::abs(tangent.x) * half_ext.x + std::abs(tangent.y) * half_ext.y;
+                        anchor.half_width = std::clamp(proj_half_w, 0.65f, 2.5f);
+                        anchor.height = std::clamp(ob.bounds.max.z - ob.bounds.min.z, 1.8f, 4.5f);
+                        anchor.origin = glm::vec3{center.x, center.y, ob.bounds.min.z};
+                    }
+                }
+                runtime.overlay_anchors.push_back(anchor);
+            }
+
+            // Extract interactive trigger polygons (area transitions and traps)
+            // from the replicated ViewToolset geometry extension.
+            const auto& toolset = snapshot.view.toolset;
+            for (const auto& trow : toolset.objects) {
+                if (trow.object >= snapshot.view.objects.size() || trow.points.count < 3u) {
+                    continue;
+                }
+                const auto& obj = snapshot.view.objects[trow.object];
+                if (obj.object.type != ObjectType::trigger || !finite_vec3(obj.position)) {
+                    continue;
+                }
+                const uint8_t flags = lookup_live_object_interaction_flags(session, obj.object);
+                if ((flags & (nw::object_interact_transition | nw::object_interact_trapped)) == 0u) {
+                    continue;
+                }
+                if (trow.points.first > toolset.points.size()
+                    || trow.points.count > toolset.points.size() - trow.points.first) {
+                    continue;
+                }
+                LiveTriggerOverlayAnchor trig{};
+                trig.handle = obj.object;
+                trig.flags = flags;
+                trig.highlight_height = (std::isfinite(trow.highlight_height) && trow.highlight_height > 0.1f)
+                    ? std::clamp(trow.highlight_height, 0.35f, 2.5f)
+                    : 0.65f;
+                glm::mat4 trig_xform{1.0f};
+                if (!nw::build_area_object_world_transform(
+                        nw::AreaObjectTransformInput{obj.position, obj.orientation, obj.scale}, trig_xform)) {
+                    trig_xform = glm::translate(glm::mat4{1.0f}, obj.position);
+                }
+                trig.world_points.reserve(trow.points.count);
+                for (uint32_t k = 0; k < trow.points.count; ++k) {
+                    const glm::vec3 wp = glm::vec3(trig_xform * glm::vec4{toolset.points[trow.points.first + k], 1.0f});
+                    if (finite_vec3(wp)) {
+                        trig.world_points.push_back(wp);
+                    }
+                }
+                if (trig.world_points.size() >= 3u) {
+                    runtime.trigger_overlay_anchors.push_back(std::move(trig));
+                }
+            }
+        }
         for (const auto actor : installed_actors) {
             runtime.scene_actors.insert(actor.to_ull());
         }
@@ -912,7 +1146,13 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         apply_live_preview_camera(viewer.camera(), runtime.camera);
         viewer.set_area_day_night_autoplay(false);
         viewer.set_area_day_night_elapsed_seconds(
-            compute_live_day_night_elapsed_seconds(session.module_time, session.last_pose_tick), false);
+            compute_live_day_night_elapsed_seconds_continuous(
+                session.module_time, compute_live_continuous_tick(session, render_time_s)),
+            false);
+        LOG_F(INFO, "Live play area '{}' ready (module time: start={}h dawn={}h dusk={}h min/hr={} tps={})",
+            source, session.module_time.start_hour, session.module_time.dawn_hour,
+            session.module_time.dusk_hour, session.module_time.minutes_per_hour,
+            session.module_time.ticks_per_second);
         runtime.diagnostic.clear();
     }
 
@@ -1043,7 +1283,9 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
 
     viewer.set_area_day_night_autoplay(false);
     viewer.set_area_day_night_elapsed_seconds(
-        compute_live_day_night_elapsed_seconds(session.module_time, session.last_pose_tick), false);
+        compute_live_day_night_elapsed_seconds_continuous(
+            session.module_time, compute_live_continuous_tick(session, render_time_s)),
+        false);
 
     // Sample interpolated poses & apply batch spatial + animation updates + follow camera.
     if (build_live_scene_frame_updates(session, render_time_s, runtime.camera, runtime.frame_updates)) {
@@ -1059,7 +1301,527 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         apply_live_preview_camera(viewer.camera(), runtime.camera);
     }
 
+    // Refresh world-space interactive overlays (door transitions, locked/trapped markers)
+    // only when door open states or hover target change.
+    {
+        runtime.overlay_door_open_scratch.resize(runtime.overlay_anchors.size());
+        uint64_t state_hash = 14695981039346656037ULL;
+        const auto mix = [&](uint64_t v) noexcept {
+            state_hash ^= v;
+            state_hash *= 1099511628211ULL;
+        };
+        mix(runtime.overlay_anchors.size());
+        mix(runtime.trigger_overlay_anchors.size());
+        mix(runtime.hovered_overlay_target.to_ull());
+        for (size_t i = 0; i < runtime.overlay_anchors.size(); ++i) {
+            const uint8_t open_bit = (runtime.overlay_anchors[i].handle.type == ObjectType::door
+                                         && is_live_door_open(session, runtime.overlay_anchors[i].handle))
+                ? uint8_t{1u}
+                : uint8_t{0u};
+            runtime.overlay_door_open_scratch[i] = open_bit;
+            mix((static_cast<uint64_t>(i) << 1u) | open_bit);
+        }
+        if (runtime.overlays_dirty || state_hash != runtime.last_overlay_state_hash) {
+            runtime.last_overlay_state_hash = state_hash;
+            runtime.overlays_dirty = false;
+            if (runtime.overlay_anchors.empty() && runtime.trigger_overlay_anchors.empty()) {
+                viewer.clear_transient_debug_geometry();
+            } else if (build_live_interactive_overlays(
+                           runtime.overlay_anchors,
+                           runtime.overlay_door_open_scratch,
+                           runtime.trigger_overlay_anchors,
+                           runtime.hovered_overlay_target,
+                           runtime.overlay_vertices_scratch,
+                           runtime.overlay_indices_scratch)) {
+                if (runtime.overlay_vertices_scratch.empty()) {
+                    viewer.clear_transient_debug_geometry();
+                } else {
+                    (void)viewer.set_transient_debug_geometry(
+                        runtime.overlay_vertices_scratch,
+                        runtime.overlay_indices_scratch,
+                        true);
+                }
+            }
+        }
+    }
+
     return runtime.scene_installed;
+}
+
+uint8_t lookup_live_object_interaction_flags(
+    const LivePlaySession& session,
+    ObjectHandle handle) noexcept
+{
+    if (handle == ObjectHandle{} || !session.area_view.has_value()) {
+        return 0u;
+    }
+    const auto& view = session.area_view->view;
+    if (view.interaction_flags.size() == view.objects.size()) {
+        for (size_t i = 0; i < view.objects.size(); ++i) {
+            if (view.objects[i].object == handle) {
+                return view.interaction_flags[i];
+            }
+        }
+        if (handle.type == ObjectType::door
+            || handle.type == ObjectType::item
+            || handle.type == ObjectType::creature) {
+            return nw::object_interact_usable;
+        }
+        return 0u;
+    }
+    switch (handle.type) {
+    case ObjectType::door:
+    case ObjectType::placeable:
+    case ObjectType::item:
+    case ObjectType::creature:
+        return nw::object_interact_usable;
+    default:
+        return 0u;
+    }
+}
+
+bool is_live_door_open(
+    const LivePlaySession& session,
+    ObjectHandle handle) noexcept
+{
+    if (handle.type != ObjectType::door || handle.id == object_invalid) {
+        return false;
+    }
+    for (const auto& door : session.doors) {
+        if (door.door == handle) {
+            return door.state != nav::NavDoorState::closed;
+        }
+    }
+    return false;
+}
+
+bool is_live_placeable_usable(
+    const LivePlaySession& session,
+    ObjectHandle handle) noexcept
+{
+    return handle.type == ObjectType::placeable
+        && (lookup_live_object_interaction_flags(session, handle) & nw::object_interact_usable) != 0u;
+}
+
+ObjectHandle find_live_hovered_trigger(
+    std::span<const LiveTriggerOverlayAnchor> triggers,
+    const glm::vec3& world_point) noexcept
+{
+    if (!finite_vec3(world_point)) {
+        return ObjectHandle{};
+    }
+    const float px = world_point.x;
+    const float py = world_point.y;
+    for (const auto& trig : triggers) {
+        const size_t n = trig.world_points.size();
+        if (n < 3u) {
+            continue;
+        }
+        bool inside = false;
+        for (size_t i = 0, j = n - 1u; i < n; j = i++) {
+            const float xi = trig.world_points[i].x;
+            const float yi = trig.world_points[i].y;
+            const float xj = trig.world_points[j].x;
+            const float yj = trig.world_points[j].y;
+            const bool crosses = ((yi > py) != (yj > py))
+                && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
+            if (crosses) {
+                inside = !inside;
+            }
+        }
+        if (inside) {
+            return trig.handle;
+        }
+    }
+    return ObjectHandle{};
+}
+
+bool build_live_interactive_overlays(
+    std::span<const LiveInteractiveOverlayAnchor> anchors,
+    std::span<const uint8_t> door_open_flags,
+    std::span<const LiveTriggerOverlayAnchor> trigger_anchors,
+    ObjectHandle hovered_target,
+    std::vector<render::viewer::DebugShapeVertex>& out_vertices,
+    std::vector<uint32_t>& out_indices)
+{
+    out_vertices.clear();
+    out_indices.clear();
+    if (anchors.size() != door_open_flags.size()) {
+        return false;
+    }
+    if (anchors.empty() && trigger_anchors.empty()) {
+        return true;
+    }
+
+    auto emit_quad = [&](const glm::vec3& p0, const glm::vec3& p1,
+                         const glm::vec3& p2, const glm::vec3& p3,
+                         const glm::vec4& c0, const glm::vec4& c1,
+                         const glm::vec4& c2, const glm::vec4& c3) {
+        const uint32_t base = static_cast<uint32_t>(out_vertices.size());
+        out_vertices.push_back({p0, c0});
+        out_vertices.push_back({p1, c1});
+        out_vertices.push_back({p2, c2});
+        out_vertices.push_back({p3, c3});
+        out_indices.push_back(base + 0u);
+        out_indices.push_back(base + 1u);
+        out_indices.push_back(base + 2u);
+        out_indices.push_back(base + 0u);
+        out_indices.push_back(base + 2u);
+        out_indices.push_back(base + 3u);
+    };
+
+    auto emit_door_rect = [&](const glm::vec3& origin, const glm::vec3& tangent,
+                              const glm::vec3& normal, float n_off,
+                              float u0, float u1, float z0, float z1,
+                              const glm::vec4& c_bot, const glm::vec4& c_top) {
+        const glm::vec3 base = origin + normal * n_off;
+        const glm::vec3 p0 = base + tangent * u0 + glm::vec3{0.0f, 0.0f, z0};
+        const glm::vec3 p1 = base + tangent * u1 + glm::vec3{0.0f, 0.0f, z0};
+        const glm::vec3 p2 = base + tangent * u1 + glm::vec3{0.0f, 0.0f, z1};
+        const glm::vec3 p3 = base + tangent * u0 + glm::vec3{0.0f, 0.0f, z1};
+        emit_quad(p0, p1, p2, p3, c_bot, c_bot, c_top, c_top);
+    };
+
+    auto emit_door_frame = [&](const glm::vec3& origin, const glm::vec3& tangent,
+                               const glm::vec3& normal, float n_off,
+                               float hw, float h, float thick,
+                               const glm::vec4& col) {
+        // Left jamb, right jamb, and top lintel.
+        emit_door_rect(origin, tangent, normal, n_off, -hw, -hw + thick, 0.03f, h, col, col);
+        emit_door_rect(origin, tangent, normal, n_off, hw - thick, hw, 0.03f, h, col, col);
+        emit_door_rect(origin, tangent, normal, n_off, -hw, hw, std::max(0.03f, h - thick), h, col, col);
+    };
+
+    auto emit_ground_outline = [&](const glm::vec3& bmin, const glm::vec3& bmax,
+                                   float pad, float thick, float z_lift, const glm::vec4& col) {
+        const float z = bmin.z + z_lift;
+        const float x0 = bmin.x - pad;
+        const float x1 = bmax.x + pad;
+        const float y0 = bmin.y - pad;
+        const float y1 = bmax.y + pad;
+        emit_quad({x0, y0, z}, {x1, y0, z}, {x1, y0 + thick, z}, {x0, y0 + thick, z}, col, col, col, col);
+        emit_quad({x0, y1 - thick, z}, {x1, y1 - thick, z}, {x1, y1, z}, {x0, y1, z}, col, col, col, col);
+        emit_quad({x0, y0 + thick, z}, {x0 + thick, y0 + thick, z}, {x0 + thick, y1 - thick, z}, {x0, y1 - thick, z}, col, col, col, col);
+        emit_quad({x1 - thick, y0 + thick, z}, {x1, y0 + thick, z}, {x1, y1 - thick, z}, {x1 - thick, y1 - thick, z}, col, col, col, col);
+    };
+
+    for (size_t i = 0; i < anchors.size(); ++i) {
+        const auto& a = anchors[i];
+        if (!finite_vec3(a.origin) || !finite_vec3(a.tangent) || !finite_vec3(a.normal)) {
+            continue;
+        }
+        const bool hovered = (hovered_target != ObjectHandle{} && a.handle == hovered_target);
+        const bool is_open = door_open_flags[i] != 0u;
+        const bool is_trans = (a.flags & nw::object_interact_transition) != 0u;
+        const bool is_trapped = (a.flags & nw::object_interact_trapped) != 0u;
+        const bool is_locked = (a.flags & nw::object_interact_locked) != 0u;
+
+        if (a.handle.type == ObjectType::door) {
+            const float hw = std::clamp(a.half_width, 0.55f, 2.5f);
+            const float h = std::clamp(a.height, 1.6f, 4.5f);
+
+            // 1. NWN-style glowing cyan/blue doorway area transition:
+            //    one flat plane in the doorway centerline (same plane whether open or closed).
+            if (is_trans) {
+                const float fill_bot_a = hovered ? 0.56f : (is_open ? 0.42f : 0.30f);
+                const float fill_top_a = hovered ? 0.22f : (is_open ? 0.14f : 0.08f);
+                const float frame_a = hovered ? 0.94f : (is_open ? 0.78f : 0.62f);
+                const glm::vec4 c_bot{0.16f, 0.76f, 1.00f, fill_bot_a};
+                const glm::vec4 c_top{0.08f, 0.48f, 0.96f, fill_top_a};
+                const glm::vec4 c_frame{0.24f, 0.86f, 1.00f, frame_a};
+
+                emit_door_rect(a.origin, a.tangent, a.normal, 0.0f, -hw, hw, 0.03f, h, c_bot, c_top);
+                emit_door_frame(a.origin, a.tangent, a.normal, 0.0f, hw, h, 0.075f, c_frame);
+            }
+
+            // 2. NWN-style crimson-red trap warning: flat doorway frame + center diamond.
+            if (is_trapped) {
+                const glm::vec4 c_frame{0.98f, 0.16f, 0.16f, hovered ? 0.95f : 0.76f};
+                const glm::vec4 c_diamond{1.00f, 0.28f, 0.20f, hovered ? 0.95f : 0.80f};
+                const float pad_hw = hw + 0.04f;
+                emit_door_frame(a.origin, a.tangent, a.normal, 0.0f, pad_hw, h + 0.04f, 0.085f, c_frame);
+                if (!is_open) {
+                    const glm::vec3 dc = a.origin + glm::vec3{0.0f, 0.0f, h * 0.54f};
+                    const float dr = 0.22f;
+                    emit_quad(dc - a.tangent * dr, dc + glm::vec3{0.0f, 0.0f, -dr},
+                        dc + a.tangent * dr, dc + glm::vec3{0.0f, 0.0f, dr},
+                        c_diamond, c_diamond, c_diamond, c_diamond);
+                }
+            }
+
+            // 3. Warm amber-gold lock indicator on closed locked doors (flat doorway frame + lock bar).
+            if (is_locked && !is_open) {
+                const glm::vec4 c_lock_frame{0.98f, 0.74f, 0.18f, hovered ? 0.92f : 0.58f};
+                const glm::vec4 c_lock_bar{1.00f, 0.80f, 0.24f, hovered ? 0.96f : 0.78f};
+                if (!is_trapped) {
+                    emit_door_frame(a.origin, a.tangent, a.normal, 0.0f, hw + 0.02f, h + 0.02f, 0.075f, c_lock_frame);
+                }
+                const float bar_hw = std::clamp(hw * 0.45f, 0.25f, 0.65f);
+                const float bar_z = h * 0.40f;
+                emit_door_rect(a.origin, a.tangent, a.normal, 0.0f, -bar_hw, bar_hw,
+                    bar_z - 0.055f, bar_z + 0.055f, c_lock_bar, c_lock_bar);
+                emit_door_rect(a.origin, a.tangent, a.normal, 0.0f, -0.10f, 0.10f,
+                    bar_z - 0.13f, bar_z + 0.13f, c_lock_bar, c_lock_bar);
+            }
+        } else if (a.handle.type == ObjectType::placeable) {
+            if (!finite_vec3(a.bounds_min) || !finite_vec3(a.bounds_max)) {
+                continue;
+            }
+            if (is_trapped) {
+                const glm::vec4 c_trap{0.98f, 0.18f, 0.18f, hovered ? 0.95f : 0.74f};
+                emit_ground_outline(a.bounds_min, a.bounds_max, 0.14f, 0.10f, 0.04f, c_trap);
+                const float pillar_h = std::clamp(a.bounds_max.z - a.bounds_min.z, 0.55f, 1.8f);
+                const glm::vec4 c_pb{0.98f, 0.18f, 0.18f, hovered ? 0.65f : 0.42f};
+                const glm::vec4 c_pt{0.98f, 0.18f, 0.18f, 0.0f};
+                const float x0 = a.bounds_min.x - 0.14f;
+                const float x1 = a.bounds_max.x + 0.14f;
+                const float y0 = a.bounds_min.y - 0.14f;
+                const float y1 = a.bounds_max.y + 0.14f;
+                const float z0 = a.bounds_min.z + 0.04f;
+                const float z1 = z0 + pillar_h;
+                emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, c_pb, c_pb, c_pt, c_pt);
+                emit_quad({x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}, c_pb, c_pb, c_pt, c_pt);
+                emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, c_pb, c_pb, c_pt, c_pt);
+                emit_quad({x0, y1, z0}, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, c_pb, c_pb, c_pt, c_pt);
+            }
+            if (is_locked) {
+                const glm::vec4 c_lock{0.98f, 0.74f, 0.18f, hovered ? 0.92f : 0.56f};
+                const float pad = is_trapped ? 0.04f : 0.12f;
+                emit_ground_outline(a.bounds_min, a.bounds_max, pad, 0.08f, 0.045f, c_lock);
+            }
+        }
+    }
+
+    // Paint trigger polygons:
+    // - Area transition triggers paint ONLY on hover (NWN-style glowing cyan
+    //   ground polygon + vertical perimeter ribbon).
+    // - Trapped triggers paint a crimson ground warning polygon (brightening on hover).
+    auto emit_polygon_fill_and_ribbon = [&](std::span<const glm::vec3> pts,
+                                            float ribbon_h,
+                                            const glm::vec4& fill_col,
+                                            const glm::vec4& edge_bot,
+                                            const glm::vec4& edge_top) {
+        const size_t n = pts.size();
+        if (n < 3u) {
+            return;
+        }
+        float area2 = 0.0f;
+        for (size_t i = 0; i < n; ++i) {
+            const auto& a = pts[i];
+            const auto& b = pts[(i + 1u) % n];
+            area2 += a.x * b.y - b.x * a.y;
+        }
+        std::vector<uint32_t> poly_indices(n);
+        const uint32_t base_v = static_cast<uint32_t>(out_vertices.size());
+        for (size_t i = 0; i < n; ++i) {
+            const size_t src = area2 >= 0.0f ? i : (n - 1u - i);
+            out_vertices.push_back({pts[src] + glm::vec3{0.0f, 0.0f, 0.04f}, fill_col});
+            poly_indices[i] = base_v + static_cast<uint32_t>(i);
+        }
+        auto cross2d = [&](uint32_t ia, uint32_t ib, uint32_t ic) noexcept {
+            const auto& a = out_vertices[ia].position;
+            const auto& b = out_vertices[ib].position;
+            const auto& c = out_vertices[ic].position;
+            return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        };
+        auto point_in_tri = [&](const glm::vec3& p, uint32_t ia, uint32_t ib, uint32_t ic) noexcept {
+            const auto& a = out_vertices[ia].position;
+            const auto& b = out_vertices[ib].position;
+            const auto& c = out_vertices[ic].position;
+            const float c1 = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+            const float c2 = (c.x - b.x) * (p.y - b.y) - (c.y - b.y) * (p.x - b.x);
+            const float c3 = (a.x - c.x) * (p.y - c.y) - (a.y - c.y) * (p.x - c.x);
+            return c1 >= -1e-5f && c2 >= -1e-5f && c3 >= -1e-5f;
+        };
+        std::vector<uint32_t> ear_work = poly_indices;
+        size_t guard = ear_work.size() * ear_work.size();
+        while (ear_work.size() > 3u && guard-- > 0u) {
+            bool clipped = false;
+            const size_t m = ear_work.size();
+            for (size_t i = 0; i < m; ++i) {
+                const uint32_t prev = ear_work[(i + m - 1u) % m];
+                const uint32_t curr = ear_work[i];
+                const uint32_t next = ear_work[(i + 1u) % m];
+                if (cross2d(prev, curr, next) <= 1e-6f) {
+                    continue;
+                }
+                bool contains_other = false;
+                for (size_t k = 0; k < m; ++k) {
+                    const uint32_t cand = ear_work[k];
+                    if (cand == prev || cand == curr || cand == next) {
+                        continue;
+                    }
+                    if (point_in_tri(out_vertices[cand].position, prev, curr, next)) {
+                        contains_other = true;
+                        break;
+                    }
+                }
+                if (!contains_other) {
+                    out_indices.push_back(prev);
+                    out_indices.push_back(curr);
+                    out_indices.push_back(next);
+                    ear_work.erase(ear_work.begin() + static_cast<std::ptrdiff_t>(i));
+                    clipped = true;
+                    break;
+                }
+            }
+            if (!clipped) {
+                break;
+            }
+        }
+        if (ear_work.size() == 3u) {
+            out_indices.push_back(ear_work[0]);
+            out_indices.push_back(ear_work[1]);
+            out_indices.push_back(ear_work[2]);
+        }
+
+        for (size_t i = 0; i < n; ++i) {
+            const glm::vec3 p0 = pts[i] + glm::vec3{0.0f, 0.0f, 0.04f};
+            const glm::vec3 p1 = pts[(i + 1u) % n] + glm::vec3{0.0f, 0.0f, 0.04f};
+            emit_quad(p0, p1, p1 + glm::vec3{0.0f, 0.0f, ribbon_h}, p0 + glm::vec3{0.0f, 0.0f, ribbon_h},
+                edge_bot, edge_bot, edge_top, edge_top);
+        }
+    };
+
+    for (const auto& trig : trigger_anchors) {
+        if (trig.world_points.size() < 3u) {
+            continue;
+        }
+        const bool hovered = (hovered_target != ObjectHandle{} && trig.handle == hovered_target);
+        const bool is_trans = (trig.flags & nw::object_interact_transition) != 0u;
+        const bool is_trapped = (trig.flags & nw::object_interact_trapped) != 0u;
+
+        if (is_trans && hovered) {
+            emit_polygon_fill_and_ribbon(
+                trig.world_points,
+                std::clamp(trig.highlight_height, 0.45f, 1.8f),
+                {0.16f, 0.78f, 1.00f, 0.34f},
+                {0.24f, 0.88f, 1.00f, 0.80f},
+                {0.10f, 0.54f, 0.98f, 0.0f});
+        }
+        if (is_trapped) {
+            emit_polygon_fill_and_ribbon(
+                trig.world_points,
+                hovered ? 0.55f : 0.35f,
+                {0.96f, 0.16f, 0.16f, hovered ? 0.28f : 0.14f},
+                {0.98f, 0.20f, 0.18f, hovered ? 0.90f : 0.58f},
+                {0.98f, 0.16f, 0.16f, 0.0f});
+        }
+    }
+
+    return true;
+}
+
+const char* select_live_hold_cursor_name(
+    glm::vec2 viewport_center,
+    glm::vec2 cursor_point) noexcept
+{
+    static constexpr std::array<const char*, 16> k_hold_cursors{
+        "game_hold_00",
+        "game_hold_01",
+        "game_hold_02",
+        "game_hold_03",
+        "game_hold_04",
+        "game_hold_05",
+        "game_hold_06",
+        "game_hold_07",
+        "game_hold_08",
+        "game_hold_09",
+        "game_hold_10",
+        "game_hold_11",
+        "game_hold_12",
+        "game_hold_13",
+        "game_hold_14",
+        "game_hold_15",
+    };
+    const float dx = cursor_point.x - viewport_center.x;
+    const float dy = cursor_point.y - viewport_center.y;
+    if (!std::isfinite(dx) || !std::isfinite(dy) || (dx * dx + dy * dy) < 16.0f) {
+        return "game_walk";
+    }
+    // Screen-up (dx = 0, dy < 0) maps to 0 rad -> game_hold_00; steps clockwise in 22.5 deg sectors.
+    constexpr float k_pi = 3.14159265358979323846f;
+    constexpr float k_two_pi = 2.0f * k_pi;
+    constexpr float k_sector = k_two_pi / 16.0f;
+    float angle = std::atan2(dx, -dy);
+    if (angle < 0.0f) {
+        angle += k_two_pi;
+    }
+    const int idx = static_cast<int>(std::floor((angle + k_sector * 0.5f) / k_sector)) & 15;
+    return k_hold_cursors[static_cast<size_t>(idx)];
+}
+
+const char* resolve_live_hover_cursor_name(
+    const LivePlaySession& session,
+    ObjectHandle hovered_door,
+    ObjectHandle hovered_object,
+    bool has_ground_hit,
+    bool hostile_modifier,
+    ObjectHandle hovered_trigger) noexcept
+{
+    auto door_cursor = [&](ObjectHandle door) noexcept -> const char* {
+        const uint8_t flags = lookup_live_object_interaction_flags(session, door);
+        const bool open = is_live_door_open(session, door);
+        if (open) {
+            if ((flags & nw::object_interact_transition) != 0u) {
+                return "game_transition";
+            }
+            if ((flags & nw::object_interact_trapped) != 0u) {
+                return "game_trap";
+            }
+            return "game_door";
+        }
+        if ((flags & nw::object_interact_trapped) != 0u) {
+            return "game_trap";
+        }
+        if ((flags & nw::object_interact_locked) != 0u) {
+            return "game_lock";
+        }
+        return "game_door";
+    };
+
+    if (hovered_door != ObjectHandle{}) {
+        return door_cursor(hovered_door);
+    }
+
+    const bool is_dm = session.role == server::SimSessionRole::dm;
+    if (hovered_object != ObjectHandle{} && (is_dm || hovered_object != session.controlled_actor)) {
+        switch (hovered_object.type) {
+        case ObjectType::door:
+            return door_cursor(hovered_object);
+        case ObjectType::placeable: {
+            const uint8_t flags = lookup_live_object_interaction_flags(session, hovered_object);
+            if ((flags & nw::object_interact_usable) != 0u) {
+                if ((flags & nw::object_interact_trapped) != 0u) {
+                    return "game_trap";
+                }
+                return (flags & nw::object_interact_locked) != 0u ? "game_lock" : "game_use";
+            }
+            break;
+        }
+        case ObjectType::item:
+            return "game_pickup";
+        case ObjectType::creature:
+            if (is_dm && !hostile_modifier) {
+                return "game_default";
+            }
+            return hostile_modifier ? "game_attack" : "game_talk";
+        default:
+            break;
+        }
+    }
+
+    if (hovered_trigger != ObjectHandle{}) {
+        const uint8_t flags = lookup_live_object_interaction_flags(session, hovered_trigger);
+        if ((flags & nw::object_interact_transition) != 0u) {
+            return "game_transition";
+        }
+        if ((flags & nw::object_interact_trapped) != 0u) {
+            return "game_trap";
+        }
+    }
+
+    return has_ground_hit ? "game_walk" : "game_default";
 }
 
 } // namespace nw::toolset

@@ -351,6 +351,7 @@ bool request_live_area_view(LiveConnection& conn, const LivePlaySession& session
             .generation = session.catalog_generation,
             .request = req_id,
             .resource = session.area_document_id,
+            .toolset = (conn.view_capabilities & server::read_toolset_views) != 0,
         };
         if (!send_browser_control(conn, open_req, error)) {
             conn.area_view_phase = LiveAreaViewPhase::failed;
@@ -713,6 +714,7 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
                     .generation = session.catalog_generation,
                     .request = open_id,
                     .resource = session.area_document_id,
+                    .toolset = (conn.view_capabilities & server::read_toolset_views) != 0,
                 };
                 std::string open_err;
                 if (!send_browser_control(conn, open_req, open_err)) {

@@ -266,7 +266,7 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
 // Reject cleanly if session.role != dm, session is unbound, or parameters are out of range.
 LiveCommandBuildStats enqueue_live_dm_jump_area(LivePlaySession& session,
     ObjectHandle target_actor, int32_t target_area_slot, glm::vec3 position,
-    int32_t yaw_mrad = 0);
+    int32_t yaw_mrad = 0, bool auto_position = false);
 LiveCommandBuildStats enqueue_live_dm_set_paused(LivePlaySession& session, bool paused);
 LiveCommandBuildStats enqueue_live_dm_possess(LivePlaySession& session,
     ObjectHandle target_creature);

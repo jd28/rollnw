@@ -46,22 +46,24 @@ body {
 #launcher_hero_frame {
   display: flex;
   justify-content: center;
-  align-items: center;
+  align-items: flex-start;
   width: 452dp;
-  height: 452dp;
+  height: 400dp;
+  overflow: hidden;
   flex-shrink: 0;
 }
 
 #launcher_hero {
   width: 452dp;
   height: 452dp;
+  flex-shrink: 0;
 }
 
 #launcher_meta_row {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-top: 8dp;
+  margin-top: 10dp;
   padding: 5dp 12dp;
   background-color: #0b0e14;
   border: 1dp #222b36;
