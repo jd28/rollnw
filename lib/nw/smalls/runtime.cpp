@@ -525,6 +525,7 @@ void Runtime::load_profile_gameplay_hooks()
     profile_door_hook_type_hook_ = nullptr;
     profile_door_hook_type_for_appearance_hook_ = nullptr;
     profile_replace_sound_radius_hook_ = nullptr;
+    profile_cursor_resource_hook_ = nullptr;
     profile_script_slots_.fill(ProfileScriptFieldBinding{});
     profile_door_state_propset_type_ = invalid_type_id;
     profile_door_open_state_offset_ = UINT32_MAX;
@@ -641,6 +642,13 @@ void Runtime::load_profile_gameplay_hooks()
         throw std::runtime_error("runtime: invalid selected-profile replace_sound_radius hook");
     }
     profile_replace_sound_radius_hook_ = sound_radius_hook;
+
+    const auto* cursor_hook = profile_hook_module_->get_function("cursor_resource");
+    const std::array cursor_params{string_type()};
+    if (cursor_hook && !function_has_signature(*this, cursor_hook, cursor_params, string_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile cursor_resource hook");
+    }
+    profile_cursor_resource_hook_ = cursor_hook;
 
     const TypeID resref_type = type_id("core.types.ResRef", false);
     const auto resolve_descriptor_propset = [&](StringView hook_name) -> TypeID {
@@ -1437,6 +1445,35 @@ bool Runtime::profile_door_hook_types_for_appearances(std::span<const int32_t> a
             profile_door_hook_type_for_appearance_hook_, {Value::make_int(appearances[i])});
         if (result.ok() && result.value.type_id == int_type() && result.value.data.ival >= -1) {
             out_types[i] = result.value.data.ival;
+        }
+    }
+    return true;
+}
+
+bool Runtime::profile_cursor_resources(std::span<const std::string_view> roles,
+    std::span<std::string> out_resources)
+{
+    if (roles.size() != out_resources.size()) {
+        return false;
+    }
+    for (auto& out : out_resources) {
+        out.clear();
+    }
+    if (!profile_hook_module_ || !profile_cursor_resource_hook_) {
+        return true;
+    }
+    for (size_t i = 0; i < roles.size(); ++i) {
+        if (roles[i].empty()) {
+            continue;
+        }
+        const Value role_val = Value::make_string(alloc_string(roles[i]));
+        auto result = execute_compiled(profile_hook_module_, profile_cursor_resource_hook_, {role_val});
+        if (result.ok() && result.value.type_id == string_type()
+            && result.value.storage == ValueStorage::heap) {
+            const StringView res = get_string_view(result.value.data.hptr);
+            if (!res.empty()) {
+                out_resources[i].assign(res.data(), res.size());
+            }
         }
     }
     return true;

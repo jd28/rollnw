@@ -148,6 +148,7 @@ add_executable(rollnw-client
     client_application_release.cpp
     client_application_commands.cpp
     client_application_workspace.cpp
+    client_system_interface.cpp
     client_cli.cpp
     client_preferences.cpp
     client_runtime.cpp

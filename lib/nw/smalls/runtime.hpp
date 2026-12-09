@@ -814,6 +814,11 @@ struct Runtime : public nw::kernel::Service {
         std::span<int32_t> out_types);
     bool profile_door_hook_types_for_appearances(std::span<const int32_t> appearances,
         std::span<int32_t> out_types);
+    // Batch cursor resource resolution through optional selected-profile hook
+    // `cursor_resource(string): string`. Missing hook or unmapped roles write
+    // empty strings so callers fall back cleanly to built-in client icons.
+    bool profile_cursor_resources(std::span<const std::string_view> roles,
+        std::span<std::string> out_resources);
     // Optional selected-profile CAS mutation for sound radius editing
     // (`replace_sound_radius(Sound, float, float): bool`).
     [[nodiscard]] bool profile_replace_sound_radius(ObjectHandle sound,
@@ -1967,6 +1972,7 @@ private:
     const CompiledFunction* profile_door_hook_type_hook_ = nullptr;
     const CompiledFunction* profile_door_hook_type_for_appearance_hook_ = nullptr;
     const CompiledFunction* profile_replace_sound_radius_hook_ = nullptr;
+    const CompiledFunction* profile_cursor_resource_hook_ = nullptr;
     std::array<ProfileScriptFieldBinding, static_cast<size_t>(ObjectScriptSlot::count)> profile_script_slots_{};
     TypeID profile_door_state_propset_type_ = invalid_type_id;
     uint32_t profile_door_open_state_offset_ = UINT32_MAX;
