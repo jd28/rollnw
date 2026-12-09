@@ -12,7 +12,7 @@
     float  sc_occlusion_strength;
     float  sc_ibl_strength;
     float  sc_exposure;
-    float  sc_pad0;
+    float  sc_pad;
     float4 sc_emissive;
     uint   sc_albedo_index;
     uint   sc_normal_index;

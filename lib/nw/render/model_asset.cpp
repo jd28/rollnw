@@ -1173,6 +1173,7 @@ ModelAssetUploadResult upload_model_asset(const ModelAsset& asset, nw::gfx::Cont
         primitive.node = source.node;
         primitive.skinned = source.uses_skinned_vertices();
         primitive.casts_shadow = source.casts_shadow;
+        primitive.tile_fade = source.tile_fade;
         primitive.transform = source.transform;
         primitive.inverse_mesh_transform = glm::inverse(source.transform);
         primitive.bounds = source.bounds;

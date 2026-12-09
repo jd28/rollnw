@@ -151,6 +151,13 @@ bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& co
 void apply_live_preview_camera(render::viewer::Camera& target,
     const PreviewCameraState& source) noexcept;
 
+// Applies PreviewCameraState to a gameplay ViewerSession with occluded
+// character silhouette sightline tracking enabled. Never mutates `source`.
+void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& viewer,
+    const PreviewCameraState& source,
+    ObjectHandle controlled_actor,
+    float dt_seconds) noexcept;
+
 // Builds a gameplay-mode (nw::ObjectVisualRenderMode::game, zero editor helpers)
 // external PreviewScene from a replicated AreaViewSnapshot using local resman.
 // Gracefully skips creatures whose visual models are missing from resman.
@@ -289,6 +296,7 @@ struct LivePlayRuntime {
     uint64_t failed_area_sequence = 0;
     ObjectHandle selected_target{};
     bool dm_jump_targeting = false;
+    double last_camera_render_time_s = -1.0;
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
 

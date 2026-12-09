@@ -465,6 +465,7 @@ if(TARGET nw-render-viewer)
         render_preview_model_animation.cpp
         render_forward_plus.cpp
         render_viewer_area_selection.cpp
+        render_viewer_camera_occlusion.cpp
         render_viewer_prepared_draws.cpp
         render_viewer_prepared_exchange.cpp
         render_viewer_particles.cpp

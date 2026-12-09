@@ -14,5 +14,11 @@ namespace nw::render {
     const nw::gfx::PipelineDesc& base, nw::gfx::Handle<nw::gfx::Shader> vs);
 [[nodiscard]] nw::gfx::PipelineDesc make_pbr_shadow_pipeline_desc(
     const nw::gfx::PipelineDesc& base, nw::gfx::Handle<nw::gfx::Shader> fs);
+// High stencil bit reserved for write-once occluded character silhouettes
+// (kept orthogonal to RmlUi's stencil clip ref = 1).
+inline constexpr uint8_t kSilhouetteStencilRef = 0x80u;
+
+[[nodiscard]] nw::gfx::PipelineDesc make_silhouette_pipeline_desc(
+    const nw::gfx::PipelineDesc& base, nw::gfx::Handle<nw::gfx::Shader> fs);
 
 } // namespace nw::render

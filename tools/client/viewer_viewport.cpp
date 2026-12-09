@@ -100,15 +100,29 @@ void fit_item_preview_camera(viewer::ViewerSession& session, ClientViewportRect 
     camera.set_orbit_view(bounds.center(), distance, 135.0f, 20.0f);
 }
 
-void apply_preview_camera(
-    viewer::Camera& target,
-    const nw::toolset::PreviewCameraState& source)
+void apply_preview_camera_with_occlusion(
+    viewer::ViewerSession& session,
+    const nw::toolset::PreviewCameraState& source,
+    nw::ObjectHandle actor,
+    float dt_seconds)
 {
-    target.set_orbit_view(
+    (void)dt_seconds;
+    const float orbit_yaw_deg = glm::degrees(source.yaw) + 180.0f;
+    const float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
+    const glm::vec3 chest_focus = source.focus + glm::vec3{0.0f, 0.0f, 1.25f};
+
+    session.camera().set_orbit_view(
         source.focus,
         source.distance,
-        glm::degrees(source.yaw) + 180.0f,
-        glm::degrees(-source.pitch));
+        orbit_yaw_deg,
+        orbit_pitch_deg);
+
+    viewer::CameraOcclusionConfig occlusion{};
+    occlusion.enabled = true;
+    occlusion.focus_position = chest_focus;
+    occlusion.floor_cutoff_z = source.focus.z + 0.5f;
+    occlusion.ignored_object = actor;
+    session.set_camera_occlusion_config(occlusion);
 }
 
 void append_transient_debug_triangle(
@@ -411,7 +425,8 @@ struct ClientViewerViewport::Impl {
             std::vector<nw::ObjectHandle> valid_candidates;
             valid_candidates.reserve(candidates.size());
             for (const auto h : candidates) {
-                if (h.type == nw::ObjectType::invalid || !scene.valid_object_identity(h)) {
+                if (h.type == nw::ObjectType::invalid
+                    || !scene.valid_object_identity(h)) {
                     continue;
                 }
                 if (std::ranges::find(valid_candidates, h) == valid_candidates.end()) {
@@ -1172,7 +1187,8 @@ struct ClientViewerViewport::Impl {
         (void)session->update_area_creature_animations(
             transient_animation_inputs);
         session->set_area_object_selection_enabled(false);
-        apply_preview_camera(session->camera(), camera);
+        apply_preview_camera_with_occlusion(
+            *session, camera, objects.front(), 0.0f);
         return true;
     }
 
@@ -1293,7 +1309,8 @@ struct ClientViewerViewport::Impl {
         const auto door_stats = session->update_area_door_animations(
             transient_door_animation_inputs);
         if (door_stats.rejected_input_count != 0) return false;
-        apply_preview_camera(session->camera(), camera);
+        apply_preview_camera_with_occlusion(
+            *session, camera, transient_preview_objects.front(), 1.0f / 60.0f);
         return true;
     }
 
@@ -1891,6 +1908,7 @@ struct ClientViewerViewport::Impl {
     {
         if (session) session->clear_area_item_hover();
         if (session) session->clear_transient_debug_geometry();
+        if (session) session->clear_camera_occlusion();
         if (session) session->set_area_object_selection_enabled(true);
         transient_debug_vertices.clear();
         transient_debug_indices.clear();

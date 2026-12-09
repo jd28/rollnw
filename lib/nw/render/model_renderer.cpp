@@ -1,6 +1,7 @@
 #include "model_renderer.hpp"
 
 #include <nw/render/model_gpu_backend.hpp>
+#include <nw/render/model_pipeline_desc.hpp>
 
 #include <glm/gtc/matrix_inverse.hpp>
 
@@ -252,10 +253,25 @@ nw::gfx::CullMode model_color_cull_mode(
     return reverse ? nw::gfx::CullMode::front : nw::gfx::CullMode::back;
 }
 
+nw::gfx::CullMode model_silhouette_cull_mode(
+    const Material& material, ModelTransformWinding winding, nw::gfx::CullMode view_cull_mode)
+{
+    // NWN creature materials default to backface_culling = false; force front-face-only
+    // culling in the blended silhouette pass so hidden back faces never double-blend.
+    if (material.double_sided || material.alpha_mode == MaterialMode::water
+        || view_cull_mode == nw::gfx::CullMode::none
+        || (winding != ModelTransformWinding::regular && winding != ModelTransformWinding::mirrored)) {
+        return nw::gfx::CullMode::none;
+    }
+    const bool reverse = (winding == ModelTransformWinding::mirrored) != (view_cull_mode == nw::gfx::CullMode::front);
+    return reverse ? nw::gfx::CullMode::front : nw::gfx::CullMode::back;
+}
+
 bool render_model_material_visible_in_pass(MaterialMode mode, RenderPassSelection pass) noexcept
 {
     switch (pass) {
     case RenderPassSelection::opaque_cutout:
+    case RenderPassSelection::silhouette:
         return mode == MaterialMode::opaque || mode == MaterialMode::cutout;
     case RenderPassSelection::water:
         return mode == MaterialMode::water;
@@ -344,16 +360,22 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
     const glm::mat4& world,
     const glm::mat4& normal_matrix,
     const RenderModelSkinMatrices& skin_matrices,
-    ModelTransformWinding world_winding, nw::gfx::CullMode view_cull_mode)
+    ModelTransformWinding world_winding, nw::gfx::CullMode view_cull_mode,
+    ModelPipelinePass pipeline_pass = ModelPipelinePass::color)
 {
     const auto mesh_kind = prim.skinned ? ModelPipelineMeshKind::pbr_skinned : ModelPipelineMeshKind::pbr_static;
+    const auto cull_mode_for = [&](ModelTransformWinding winding) {
+        return pipeline_pass == ModelPipelinePass::silhouette
+            ? model_silhouette_cull_mode(material, winding, view_cull_mode)
+            : model_color_cull_mode(material, winding, view_cull_mode);
+    };
     auto pipeline = model_pipeline_for(
         render_ctx,
         mesh_kind,
         material.alpha_mode,
-        ModelPipelinePass::color,
+        pipeline_pass,
         material.lighting_model,
-        model_color_cull_mode(material, world_winding, view_cull_mode));
+        cull_mode_for(world_winding));
     uint32_t vertex_stride = sizeof(Vertex);
     nw::gfx::StorageSpan bone_span{};
     if (prim.skinned) {
@@ -368,7 +390,10 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         if (!fill_render_model_bones(bones, model, prim, skin_matrices, bone_count)) {
             return false;
         }
-        if (material.backface_culling && !material.double_sided) {
+        const bool needs_backface_cull = (pipeline_pass == ModelPipelinePass::silhouette
+                                             || material.backface_culling)
+            && !material.double_sided;
+        if (needs_backface_cull) {
             // Skin matrices include inverse_mesh_transform, which can cancel a
             // reflected mesh bind transform. Mixed bone orientations cannot select
             // one cull state for the whole draw, so keep both sides in that case.
@@ -387,8 +412,8 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
                               : ModelTransformWinding::mirrored)
                     : ModelTransformWinding::unknown;
                 pipeline = model_pipeline_for(render_ctx, mesh_kind, material.alpha_mode,
-                    ModelPipelinePass::color, material.lighting_model,
-                    model_color_cull_mode(material, winding, view_cull_mode));
+                    pipeline_pass, material.lighting_model,
+                    cull_mode_for(winding));
             }
         }
         bone_span = render_ctx.gpu->upload_bones(cmd, bones.data(), bone_count);
@@ -400,8 +425,7 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         return false;
     }
 
-    const ModelDrawConstants draw{world, normal_matrix,
-        make_render_model_surface_constants(material, ctx)};
+    const ModelDrawConstants draw{world, normal_matrix, make_render_model_surface_constants(material, ctx)};
 
     auto draw_uniforms = nw::gfx::allocate_uniform_span(render_ctx.gfx, sizeof(ModelDrawConstants));
     if (!scene_uniforms.data || !draw_uniforms.data) {
@@ -410,6 +434,9 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
     std::memcpy(draw_uniforms.data, &draw, sizeof(draw));
 
     nw::gfx::cmd_bind_pipeline(cmd, pipeline);
+    if (pipeline_pass == ModelPipelinePass::silhouette) {
+        nw::gfx::cmd_set_stencil_ref(cmd, kSilhouetteStencilRef);
+    }
     nw::gfx::cmd_bind_vertex_buffer(cmd, prim.vertices, vertex_stride);
     nw::gfx::cmd_bind_index_buffer(cmd, prim.indices, prim.index_stride);
     nw::gfx::cmd_bind_resources(cmd, pipeline, scene_uniforms,
@@ -573,6 +600,8 @@ void add_prepared_render_model_surface_submission_stats(
     case RenderPassSelection::transparent:
         add_saturating(stats.transparent_submitted_run_count, 1u);
         break;
+    case RenderPassSelection::silhouette:
+        break;
     case RenderPassSelection::all:
         add_saturating(stats.all_submitted_run_count, 1u);
         break;
@@ -667,6 +696,9 @@ void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx
     const nw::gfx::StorageSpan dummy_storage{render_ctx.gpu->dummy_storage_buffer()};
     const auto forward_plus_bindings = make_forward_plus_storage_bindings(ctx.forward_plus, dummy_storage);
     const auto view_cull_mode = model_view_cull_mode(ctx);
+    const auto pipeline_pass = pass == RenderPassSelection::silhouette
+        ? ModelPipelinePass::silhouette
+        : ModelPipelinePass::color;
 
     for (const auto& model_root : model_roots) {
         for (const auto& prim : model.primitives) {
@@ -685,7 +717,7 @@ void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx
             const glm::mat4 normal_matrix = make_normal_matrix(world);
             render_render_model_primitive(render_ctx, cmd, model, prim, material, ctx, scene_uniforms,
                 dummy_storage, forward_plus_bindings, world, normal_matrix, primitive_skin_matrices,
-                model_transform_winding(world), view_cull_mode);
+                model_transform_winding(world), view_cull_mode, pipeline_pass);
         }
     }
 }
@@ -816,6 +848,9 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
     const nw::gfx::StorageSpan dummy_storage{render_ctx.gpu->dummy_storage_buffer()};
     const auto forward_plus_bindings = make_forward_plus_storage_bindings(ctx.forward_plus, dummy_storage);
     const auto view_cull_mode = model_view_cull_mode(ctx);
+    const auto pipeline_pass = pass == RenderPassSelection::silhouette
+        ? ModelPipelinePass::silhouette
+        : ModelPipelinePass::color;
 
     uint32_t submitted_surface_count = 0;
     for (const uint32_t surface_index : packets.surface_indices) {
@@ -828,7 +863,7 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
         const RenderModelSkinMatrices skin_matrices = prepared_surface_skin_matrices(skin_table, surface);
         if (render_render_model_primitive(render_ctx, cmd, model, prim, *material, ctx, scene_uniforms,
                 dummy_storage, forward_plus_bindings, surface.world, surface.normal_matrix, skin_matrices,
-                surface.winding, view_cull_mode)) {
+                surface.winding, view_cull_mode, pipeline_pass)) {
             add_saturating(submitted_surface_count, 1u);
         }
     }
@@ -878,6 +913,7 @@ void render_prepared_render_model_surface_instances(
         || prototype.source_draw_index
             >= model.primitives.size()
         || prototype.skinned
+        || pass == RenderPassSelection::silhouette
         || is_translucent_material(prototype.material_mode)
         || !render_model_material_visible_in_pass(
             prototype.material_mode, pass)) {
@@ -996,6 +1032,7 @@ void render_prepared_render_model_surface_instances(
         || prototype.source_draw_index
             >= model.primitives.size()
         || prototype.skinned
+        || pass == RenderPassSelection::silhouette
         || is_translucent_material(prototype.material_mode)
         || !render_model_material_visible_in_pass(
             prototype.material_mode, pass)) {

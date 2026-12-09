@@ -515,6 +515,7 @@ std::span<const nw::render::PreparedModelSurfaceDraw> prepared_surface_pass_span
 {
     switch (pass) {
     case nw::render::RenderPassSelection::opaque_cutout:
+    case nw::render::RenderPassSelection::silhouette:
         return nw::render::prepared_model_surface_draws_for_pass_indices(surfaces, 0u, 2u);
     case nw::render::RenderPassSelection::water:
         return nw::render::prepared_model_surface_draws_for_pass_indices(surfaces, 2u, 3u);
@@ -532,6 +533,7 @@ bool prepared_surface_visible_in_pass(
 {
     switch (pass) {
     case nw::render::RenderPassSelection::opaque_cutout:
+    case nw::render::RenderPassSelection::silhouette:
         return mode == nw::render::MaterialMode::opaque
             || mode == nw::render::MaterialMode::cutout;
     case nw::render::RenderPassSelection::water:
@@ -617,7 +619,7 @@ void prepare_surface_batches(
     };
     const auto batch_eligible = [&](const PreparedSurfaceBatches::Run& run,
                                     const nw::render::ModelInstance& instance) {
-        if (run.begin >= run.end) {
+        if (run.begin >= run.end || pass == nw::render::RenderPassSelection::silhouette) {
             return false;
         }
         for (size_t offset = 0u;
@@ -938,6 +940,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_
     std::span<const uint32_t> indices;
     switch (pass) {
     case nw::render::RenderPassSelection::opaque_cutout:
+    case nw::render::RenderPassSelection::silhouette:
         indices = frame.visible_opaque_cutout_prepared_surface_indices();
         break;
     case nw::render::RenderPassSelection::water:

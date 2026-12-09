@@ -2874,6 +2874,7 @@ bool append_nwn_model_asset_primitive(const nwm::TrimeshNode* source,
     primitive.material = static_cast<uint32_t>(asset.materials.size());
     primitive.node = static_cast<int32_t>(source_node_index);
     primitive.casts_shadow = should_register_shadow_caster(source, mesh);
+    primitive.tile_fade = static_cast<uint8_t>(std::min<uint32_t>(source->tilefade, 255u));
     primitive.transform = asset.nodes[source_node_index].world_transform;
     primitive.bounds = transformed_vertex_bounds(primitive.vertices, primitive.transform);
     primitive.deformer = append_nwn_model_asset_deformer(mesh, source_node_index, asset, stats);

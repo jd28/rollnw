@@ -23,6 +23,7 @@ enum class ModelPipelineMeshKind : uint8_t {
 enum class ModelPipelinePass : uint8_t {
     color,
     shadow,
+    silhouette,
 };
 
 struct ModelPipelineKey {
@@ -50,6 +51,8 @@ class ModelGpuBackend {
         pbr_skinned_transparent,
         pbr_skinned_shadow,
         pbr_skinned_shadow_cutout,
+        pbr_static_silhouette,
+        pbr_skinned_silhouette,
         nwn_static_opaque,
         nwn_static_cutout,
         nwn_static_transparent,

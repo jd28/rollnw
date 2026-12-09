@@ -359,6 +359,8 @@ struct Primitive {
     bool casts_shadow = true;
     // Aliases retain direct draw handles; only the owning row releases buffers.
     bool owns_geometry = true;
+    // Source-authored occlusion fade hint (NWN MDL tilefade; 0 = normal).
+    uint8_t tile_fade = 0;
     glm::mat4 transform{1.0f};
     glm::mat4 inverse_mesh_transform{1.0f};
     Bounds bounds;

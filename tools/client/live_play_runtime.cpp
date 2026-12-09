@@ -608,6 +608,38 @@ void apply_live_preview_camera(render::viewer::Camera& target,
         glm::degrees(-source.pitch));
 }
 
+void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& viewer,
+    const PreviewCameraState& source,
+    ObjectHandle controlled_actor,
+    float dt_seconds) noexcept
+{
+    (void)dt_seconds;
+    if (!finite_vec3(source.focus) || !std::isfinite(source.distance)
+        || source.distance <= 0.0f || !std::isfinite(source.yaw)
+        || !std::isfinite(source.pitch)) {
+        return;
+    }
+
+    const float orbit_yaw_deg = glm::degrees(source.yaw) + 180.0f;
+    const float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
+    // Camera distance, yaw, and pitch remain 100% player-owned; visibility
+    // behind solid geometry is handled by the stencil-masked character silhouette.
+    viewer.camera().set_orbit_view(
+        source.focus,
+        source.distance,
+        orbit_yaw_deg,
+        orbit_pitch_deg);
+
+    render::viewer::CameraOcclusionConfig occlusion{};
+    occlusion.enabled = true;
+    occlusion.focus_position = source.focus;
+    // Focus sits at chest height (feet.z + k_live_camera_focus_height_offset);
+    // keep floors/terrain up to feet.z + 0.5m from triggering silhouettes.
+    occlusion.floor_cutoff_z = source.focus.z - k_live_camera_focus_height_offset + 0.5f;
+    occlusion.ignored_object = controlled_actor;
+    viewer.set_camera_occlusion_config(occlusion);
+}
+
 bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
     render::viewer::PreviewRenderResources& resources,
     std::unique_ptr<render::viewer::PreviewScene>& out_scene,
@@ -955,6 +987,7 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.failed_area_sequence = 0;
     runtime.selected_target = ObjectHandle{};
     runtime.dm_jump_targeting = false;
+    runtime.last_camera_render_time_s = -1.0;
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
     runtime.frame_updates.previous_door_states.clear();
@@ -1067,6 +1100,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_installed = true;
         runtime.scene_build_failed = false;
         runtime.dm_jump_targeting = false;
+        runtime.last_camera_render_time_s = -1.0;
         runtime.failed_area_switch_generation = 0;
         runtime.failed_area_handle = ObjectHandle{};
         runtime.failed_area_sequence = 0;
@@ -1206,7 +1240,9 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 k_live_camera_focus_height_offset,
             };
         }
-        apply_live_preview_camera(viewer.camera(), runtime.camera);
+        apply_live_preview_camera_with_occlusion(
+            viewer, runtime.camera, session.controlled_actor, 0.0f);
+        runtime.last_camera_render_time_s = std::isfinite(render_time_s) ? render_time_s : -1.0;
         viewer.set_area_day_night_autoplay(false);
         viewer.set_area_day_night_elapsed_seconds(
             compute_live_day_night_elapsed_seconds_continuous(
@@ -1361,7 +1397,16 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         if (!runtime.frame_updates.door_animations.empty()) {
             (void)viewer.update_area_door_animations(runtime.frame_updates.door_animations);
         }
-        apply_live_preview_camera(viewer.camera(), runtime.camera);
+        float camera_dt = 0.0f;
+        if (std::isfinite(render_time_s)) {
+            if (runtime.last_camera_render_time_s >= 0.0 && render_time_s >= runtime.last_camera_render_time_s) {
+                camera_dt = static_cast<float>(
+                    std::min(render_time_s - runtime.last_camera_render_time_s, 0.25));
+            }
+            runtime.last_camera_render_time_s = render_time_s;
+        }
+        apply_live_preview_camera_with_occlusion(
+            viewer, runtime.camera, session.controlled_actor, camera_dt);
     }
 
     // Refresh world-space interactive overlays (door transitions, locked/trapped markers)

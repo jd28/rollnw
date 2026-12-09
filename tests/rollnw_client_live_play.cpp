@@ -1108,6 +1108,42 @@ TEST(LivePlayClientTest, CollectLiveInteractivePickCandidatesFiltersNonUsablePla
     EXPECT_FALSE(has(plc_decorative));
 }
 
+TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGameplayOcclusion)
+{
+    render::viewer::PreviewRenderResources resources{nullptr};
+    render::viewer::ViewerSession session{resources};
+
+    // Default (editor/toolset) ViewerSession has camera occlusion disabled.
+    EXPECT_FALSE(session.camera_occlusion_config().enabled);
+
+    PreviewCameraState player_camera{};
+    player_camera.focus = {12.0f, 18.0f, 1.25f};
+    player_camera.yaw = 0.75f;
+    player_camera.pitch = -0.62f;
+    player_camera.distance = 11.5f;
+    const PreviewCameraState saved = player_camera;
+
+    const ObjectHandle actor = make_handle(42, ObjectType::creature);
+    apply_live_preview_camera_with_occlusion(session, player_camera, actor, 0.016f);
+
+    // Player camera controls are NEVER overwritten.
+    EXPECT_FLOAT_EQ(player_camera.yaw, saved.yaw);
+    EXPECT_FLOAT_EQ(player_camera.pitch, saved.pitch);
+    EXPECT_FLOAT_EQ(player_camera.distance, saved.distance);
+    EXPECT_FLOAT_EQ(player_camera.focus.x, saved.focus.x);
+    EXPECT_FLOAT_EQ(player_camera.focus.y, saved.focus.y);
+    EXPECT_FLOAT_EQ(player_camera.focus.z, saved.focus.z);
+
+    // Gameplay occlusion is enabled with floor protection strictly above ground (feet.z + 0.5m).
+    EXPECT_TRUE(session.camera_occlusion_config().enabled);
+    EXPECT_EQ(session.camera_occlusion_config().ignored_object, actor);
+    EXPECT_NEAR(session.camera_occlusion_config().floor_cutoff_z, 0.5f, 1e-4f);
+
+    // Clearing the session resets occlusion back to disabled (editor safe).
+    session.clear();
+    EXPECT_FALSE(session.camera_occlusion_config().enabled);
+}
+
 #endif // ROLLNW_TEST_HAS_SCENE
 
 } // namespace

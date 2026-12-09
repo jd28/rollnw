@@ -1633,9 +1633,12 @@ void ViewerSession::clear()
     area_frame_.clear();
     prepared_model_draws_.clear();
     prepared_model_surfaces_.clear();
+    silhouette_world_draws_.clear();
+    silhouette_actor_draws_.clear();
     clear_transient_debug_geometry();
     clear_tile_grid_debug_geometry();
     clear_area_visibility_mask();
+    clear_camera_occlusion();
     scene_kind_ = ViewerSceneKind::none;
     loaded_source_.clear();
     scene_time_seconds_ = 0.0f;
@@ -1897,6 +1900,16 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         accumulate_area_selected_light_stats(
             frame_stats, *area_render_scene, *area_render_frame,
             render_context.local_lights);
+        if (camera_occlusion_config_.enabled) {
+            render_context.camera_occlusion = update_area_camera_occlusion_frame(
+                area_camera_occlusion_frame_,
+                camera_occlusion_config_,
+                render_context.camera_position,
+                *area_render_scene,
+                *scene_);
+        } else {
+            area_camera_occlusion_frame_.clear();
+        }
     }
     auto& render_service = nw::render::render_service();
     // Select shadow-casting local lights and assign atlas slots before Forward+
@@ -2073,7 +2086,69 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
     {
         const ScopedGpuTimer gpu_timer{command_list, kGpuTimerOpaque};
         render_model_ctx = prepare_render_model_view(render_model_ctx, render_context);
-        render_scene_pass(render_context, nw::render::RenderPassSelection::opaque_cutout);
+        const bool silhouette_enabled = scene_kind_ == ViewerSceneKind::area
+            && camera_occlusion_config_.enabled
+            && area_camera_occlusion_frame_.occluded
+            && camera_occlusion_config_.ignored_object != nw::ObjectHandle{}
+            && !prepared_model_surfaces_.draws.empty();
+        bool partitioned_for_silhouette = false;
+        if (silhouette_enabled) {
+            silhouette_world_draws_.clear();
+            silhouette_actor_draws_.clear();
+            const nw::ObjectHandle actor = camera_occlusion_config_.ignored_object;
+            const auto& model_info = scene_->static_area_model_info;
+            for (const auto& draw : prepared_model_surfaces_.draws) {
+                if (draw.material_mode != nw::render::MaterialMode::opaque
+                    && draw.material_mode != nw::render::MaterialMode::cutout) {
+                    continue;
+                }
+                const bool is_actor = draw.instance_source_index < model_info.size()
+                    && model_info[draw.instance_source_index].object == actor;
+                if (is_actor) {
+                    silhouette_actor_draws_.push_back(draw);
+                } else {
+                    silhouette_world_draws_.push_back(draw);
+                }
+            }
+            partitioned_for_silhouette = !silhouette_actor_draws_.empty();
+        }
+
+        if (partitioned_for_silhouette) {
+            const auto* render_model_skin_table = &prepared_model_surfaces_.render_model_skins;
+            PreviewPreparedModelSurfaceSubmissionStats submission_stats{};
+            if (area_render_scene && area_render_frame) {
+                submission_stats.render_model = render_area_model_surface_draws(
+                    render_model_ctx, command_list, *scene_, *area_render_scene,
+                    *area_render_frame, render_context, nw::render::RenderPassSelection::opaque_cutout,
+                    &prepared_model_surfaces_.render_model_surface_packets);
+                add_prepared_surface_submission_stats(frame_stats, submission_stats);
+            }
+            if (!silhouette_world_draws_.empty()) {
+                submission_stats = {};
+                submission_stats.render_model = render_prepared_render_model_surface_draws(
+                    render_model_ctx, command_list, *scene_, silhouette_world_draws_,
+                    render_context, nw::render::RenderPassSelection::opaque_cutout,
+                    render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets);
+                add_prepared_surface_submission_stats(frame_stats, submission_stats);
+            }
+            // Depth-fail Fresnel silhouette renders ONLY where world depth is already in front
+            // of the controlled actor (zero self-silhouetting on visible body parts).
+            submission_stats = {};
+            submission_stats.render_model = render_prepared_render_model_surface_draws(
+                render_model_ctx, command_list, *scene_, silhouette_actor_draws_,
+                render_context, nw::render::RenderPassSelection::silhouette,
+                render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets);
+            add_prepared_surface_submission_stats(frame_stats, submission_stats);
+            // Draw visible controlled-actor pixels normally and write depth for water/transparents.
+            submission_stats = {};
+            submission_stats.render_model = render_prepared_render_model_surface_draws(
+                render_model_ctx, command_list, *scene_, silhouette_actor_draws_,
+                render_context, nw::render::RenderPassSelection::opaque_cutout,
+                render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets);
+            add_prepared_surface_submission_stats(frame_stats, submission_stats);
+        } else {
+            render_scene_pass(render_context, nw::render::RenderPassSelection::opaque_cutout);
+        }
     }
     const auto opaque_end = Clock::now();
     frame_stats.opaque_command_stats = command_stats_delta(command_stats_sample(), opaque_command_stats_start);
@@ -2378,9 +2453,12 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     area_frame_.clear();
     prepared_model_draws_.clear();
     prepared_model_surfaces_.clear();
+    silhouette_world_draws_.clear();
+    silhouette_actor_draws_.clear();
     clear_transient_debug_geometry();
     clear_tile_grid_debug_geometry();
     clear_area_visibility_mask();
+    clear_camera_occlusion();
     scene_kind_ = kind;
     loaded_source_ = std::move(source);
     if (!retain_view) {
