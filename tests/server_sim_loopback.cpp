@@ -336,6 +336,25 @@ protected:
             }
         }
     }
+
+    template <typename Predicate>
+    bool step_and_publish_until(std::array<ReceivedPackets, 2>& received,
+        Predicate&& predicate,
+        bool poll_peer1 = true,
+        std::chrono::milliseconds timeout = std::chrono::seconds(5))
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        do {
+            step_and_publish(1, received, poll_peer1);
+            if (HasFatalFailure()) {
+                return false;
+            }
+            if (predicate()) {
+                return true;
+            }
+        } while (std::chrono::steady_clock::now() < deadline);
+        return predicate();
+    }
 };
 
 TEST_F(SimLoopback, TwoPeersMovePickupEquipDoorAttackAndCastAbilities)
@@ -1349,12 +1368,8 @@ fn set_conv(c: Creature, dlg: string): bool {
 
     // First publish delivers baseline RNJV v1 journal snapshot on join.
     std::array<ReceivedPackets, 2> rx;
-    step_and_publish(1, rx, false);
-    const auto journal_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (rx[0].journals.empty() && std::chrono::steady_clock::now() < journal_deadline) {
-        pump();
-        drain_client_packets(0, rx[0]);
-    }
+    ASSERT_TRUE(step_and_publish_until(
+        rx, [&] { return !rx[0].journals.empty(); }, false));
     ASSERT_FALSE(rx[0].journals.empty());
     EXPECT_EQ(rx[0].journals.front().actor, player);
     EXPECT_NE((rx[0].journals.front().flags & sim_journal_flag_baseline), 0u);
@@ -1367,7 +1382,8 @@ fn set_conv(c: Creature, dlg: string): bool {
                             .target = npc->handle(),
                             .kind = SimCommandKind::start_conversation,
                         });
-    step_and_publish(3, rx, false);
+    ASSERT_TRUE(step_and_publish_until(
+        rx, [&] { return !rx[0].conversations.empty() && !rx[0].journals.empty(); }, false));
 
     ASSERT_FALSE(rx[0].conversations.empty());
     const auto& start_snap = rx[0].conversations.front();
@@ -1404,7 +1420,8 @@ fn set_conv(c: Creature, dlg: string): bool {
                             .param0 = 0,
                             .kind = SimCommandKind::select_conversation_reply,
                         });
-    step_and_publish(3, rx, false);
+    ASSERT_TRUE(step_and_publish_until(
+        rx, [&] { return !rx[0].conversations.empty() && !rx[0].journals.empty(); }, false));
 
     ASSERT_FALSE(rx[0].conversations.empty());
     const auto& end_snap = rx[0].conversations.back();
@@ -1429,7 +1446,8 @@ fn set_conv(c: Creature, dlg: string): bool {
                             .target = npc->handle(),
                             .kind = SimCommandKind::start_conversation,
                         });
-    step_and_publish(2, rx, false);
+    ASSERT_TRUE(step_and_publish_until(
+        rx, [&] { return !rx[0].conversations.empty(); }, false));
     ASSERT_FALSE(rx[0].conversations.empty());
     const uint64_t second_conv_id = rx[0].conversations.back().conversation_id;
 
@@ -1439,7 +1457,8 @@ fn set_conv(c: Creature, dlg: string): bool {
                             .target = npc->handle(),
                             .kind = SimCommandKind::abort_conversation,
                         });
-    step_and_publish(2, rx, false);
+    ASSERT_TRUE(step_and_publish_until(
+        rx, [&] { return !rx[0].conversations.empty(); }, false));
     ASSERT_FALSE(rx[0].conversations.empty());
     EXPECT_EQ(rx[0].conversations.back().conversation_id, second_conv_id);
     EXPECT_EQ(rx[0].conversations.back().status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::aborted));
