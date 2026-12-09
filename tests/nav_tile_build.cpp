@@ -1210,3 +1210,74 @@ TEST(NavTileBuild, FlatPwkObstacleAtFloorHeightCarvesUnwalkableHole)
     EXPECT_EQ(center_ref, 0u);
     EXPECT_NE(floor_ref, 0u);
 }
+
+TEST(NavTileBuild, ThinNonWalkTileStripBlocksPathAcrossFence)
+{
+    nw::nav::NavAreaBuildSource source;
+    source.width = 1;
+    source.height = 1;
+    source.surface_walkable = {0u, 1u, 0u, 1u, 1u, 1u, 1u, 0u};
+
+    // Two walkable Stone (mat 4) halves separated by a 0.20 m flat Nonwalk (mat 7)
+    // fence strip at x in [4.9, 5.1], matching NWN tile WOK fence borders.
+    source.surface_vertices = {
+        // Left walkable half: x in [0, 4.9]
+        {0.0f, 0.0f, 0.0f},
+        {4.9f, 0.0f, 0.0f},
+        {4.9f, 10.0f, 0.0f},
+        {0.0f, 10.0f, 0.0f},
+        // Thin Nonwalk fence strip: x in [4.9, 5.1]
+        {4.9f, 0.0f, 0.0f},
+        {5.1f, 0.0f, 0.0f},
+        {5.1f, 10.0f, 0.0f},
+        {4.9f, 10.0f, 0.0f},
+        // Right walkable half: x in [5.1, 10.0]
+        {5.1f, 0.0f, 0.0f},
+        {10.0f, 0.0f, 0.0f},
+        {10.0f, 10.0f, 0.0f},
+        {5.1f, 10.0f, 0.0f},
+    };
+    source.surface_indices = {
+        0,
+        1,
+        2,
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        4,
+        6,
+        7,
+        8,
+        9,
+        10,
+        8,
+        10,
+        11,
+    };
+    source.surface_ids = {4u, 4u, 7u, 7u, 4u, 4u};
+
+    nw::nav::NavTileBuildConfig config;
+    config.cell_size = 0.2f;
+    config.cell_height = 0.1f;
+    config.erosion_cells = 1;
+
+    nw::nav::NavWorldState world;
+    nw::nav::NavTiledWorldBuildStats build;
+    ASSERT_EQ(nw::nav::build_tiled_nav_world(source, {}, config, world, build), nw::nav::NavStatus::ok);
+
+    // Path across the thin Nonwalk fence strip must NOT succeed as an unobstructed ok path.
+    const auto path = probe_path(world, {2.0f, 5.0f, 0.0f}, {8.0f, 5.0f, 0.0f});
+    EXPECT_NE(path.status, nw::nav::NavStatus::ok);
+    EXPECT_LT(path.endpoint.x, 5.0f);
+
+    // Fence centerline itself must be off-mesh, while both walkable sides remain valid.
+    const std::array<glm::vec3, 3> checks{{{2.0f, 5.0f, 0.0f}, {5.0f, 5.0f, 0.0f}, {8.0f, 5.0f, 0.0f}}};
+    std::array<nw::nav::NavStatus, 3> statuses{};
+    nw::nav::validate_nav_positions(world, checks, statuses);
+    EXPECT_EQ(statuses[0], nw::nav::NavStatus::ok);
+    EXPECT_EQ(statuses[1], nw::nav::NavStatus::off_mesh);
+    EXPECT_EQ(statuses[2], nw::nav::NavStatus::ok);
+}

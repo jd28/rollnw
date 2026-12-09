@@ -1310,6 +1310,7 @@ TEST(RenderModelLoader, ImportsCAribethDanglyPrimitivesWithRenderableSources)
     EXPECT_TRUE(asset.texture_sources.front().resource.type == nw::ResourceType::dds
         || asset.texture_sources.front().resource.type == nw::ResourceType::tga);
     ASSERT_EQ(asset.material_texture_sources.size(), asset.materials.size());
+    size_t coplanar_culled_materials = 0;
     for (size_t i = 0; i < asset.materials.size(); ++i) {
         EXPECT_EQ(asset.materials[i].alpha_mode, nw::render::MaterialMode::opaque);
         EXPECT_FLOAT_EQ(asset.materials[i].albedo.a, 1.0f);
@@ -1322,13 +1323,16 @@ TEST(RenderModelLoader, ImportsCAribethDanglyPrimitivesWithRenderableSources)
         EXPECT_FLOAT_EQ(asset.materials[i].emissive.y, 0.0f);
         EXPECT_FLOAT_EQ(asset.materials[i].emissive.z, 0.0f);
         EXPECT_FALSE(asset.materials[i].double_sided);
-        EXPECT_FALSE(asset.materials[i].backface_culling);
+        if (asset.materials[i].backface_culling) {
+            ++coplanar_culled_materials;
+        }
         EXPECT_FALSE(asset.materials[i].material_uses_fallback);
         EXPECT_EQ(asset.material_texture_sources[i].albedo, 0u);
         EXPECT_EQ(asset.material_texture_sources[i].normal, nw::render::kInvalidModelAssetTextureSourceIndex);
         EXPECT_EQ(asset.material_texture_sources[i].metallic_roughness, nw::render::kInvalidModelAssetTextureSourceIndex);
         EXPECT_EQ(asset.material_texture_sources[i].emissive, nw::render::kInvalidModelAssetTextureSourceIndex);
     }
+    EXPECT_EQ(coplanar_culled_materials, 2u);
 
     ASSERT_EQ(asset.skeletons.size(), 1u);
     ASSERT_FALSE(asset.animations.empty());
@@ -1742,4 +1746,122 @@ TEST(RenderModelLoader, ImportsPalmFoliageLeavesAsCutoutAlpha)
     }
 
     EXPECT_GT(foliage_primitive_count, 0u);
+}
+
+TEST(RenderModelLoader, CoplanarOppositeFacesEnableBackfaceCullingWithoutAffectingSingleSidedMeshes)
+{
+    namespace nwn = nw::render::nwn;
+
+    constexpr const char* ascii_mdl = R"(
+newmodel test_double_faced_flag
+setsupermodel test_double_faced_flag NULL
+classification tile
+beginmodelgeom test_double_faced_flag
+node dummy test_double_faced_flag
+  parent NULL
+endnode
+node trimesh flag_double
+  parent test_double_faced_flag
+  bitmap NULL
+  verts 4
+    0.0 0.0 0.0
+    1.0 0.0 0.0
+    1.0 0.0 1.0
+    0.0 0.0 1.0
+  tverts 4
+    0.0 0.0 0.0
+    1.0 0.0 0.0
+    1.0 1.0 0.0
+    0.0 1.0 0.0
+  faces 4
+    0 1 2 1 0 1 2 0
+    0 2 3 1 0 2 3 0
+    0 3 1 1 0 3 1 0
+    1 3 2 1 1 3 2 0
+endnode
+node trimesh sign_front
+  parent test_double_faced_flag
+  bitmap NULL
+  verts 4
+    3.0 0.0 0.0
+    4.0 0.0 0.0
+    4.0 0.0 1.0
+    3.0 0.0 1.0
+  tverts 4
+    0.0 0.0 0.0
+    1.0 0.0 0.0
+    1.0 1.0 0.0
+    0.0 1.0 0.0
+  faces 2
+    0 1 2 1 0 1 2 0
+    0 2 3 1 0 2 3 0
+endnode
+node trimesh sign_back
+  parent test_double_faced_flag
+  bitmap NULL
+  verts 4
+    3.0 0.0 0.0
+    4.0 0.0 0.0
+    4.0 0.0 1.0
+    3.0 0.0 1.0
+  tverts 4
+    0.0 0.0 0.0
+    1.0 0.0 0.0
+    1.0 1.0 0.0
+    0.0 1.0 0.0
+  faces 2
+    0 2 1 1 0 2 1 0
+    0 3 2 1 0 3 2 0
+endnode
+node trimesh single_plane
+  parent test_double_faced_flag
+  bitmap NULL
+  verts 4
+    6.0 0.0 0.0
+    7.0 0.0 0.0
+    7.0 0.0 1.0
+    6.0 0.0 1.0
+  tverts 4
+    0.0 0.0 0.0
+    1.0 0.0 0.0
+    1.0 1.0 0.0
+    0.0 1.0 0.0
+  faces 2
+    0 1 2 1 0 1 2 0
+    0 2 3 1 0 2 3 0
+endnode
+endmodelgeom test_double_faced_flag
+donemodel test_double_faced_flag
+)";
+
+    nw::ResourceData rd;
+    rd.bytes.append(reinterpret_cast<const uint8_t*>(ascii_mdl), std::strlen(ascii_mdl));
+    nw::model::Mdl mdl{std::move(rd)};
+    ASSERT_TRUE(mdl.valid());
+
+    auto result = nwn::import_nwn_model_asset(mdl);
+    ASSERT_TRUE(result.asset);
+    const auto& asset = *result.asset;
+    ASSERT_EQ(asset.primitives.size(), 4u);
+
+    size_t double_cull_count = 0;
+    size_t sibling_cull_count = 0;
+    size_t single_uncull_count = 0;
+    for (const auto& prim : asset.primitives) {
+        ASSERT_LT(prim.material, asset.materials.size());
+        const bool cull = asset.materials[prim.material].backface_culling;
+        if (prim.bounds.min.x < 1.5f) {
+            EXPECT_TRUE(cull);
+            ++double_cull_count;
+        } else if (prim.bounds.min.x < 5.0f) {
+            EXPECT_TRUE(cull);
+            ++sibling_cull_count;
+        } else {
+            EXPECT_FALSE(cull);
+            ++single_uncull_count;
+        }
+    }
+    EXPECT_EQ(double_cull_count, 1u);
+    EXPECT_EQ(sibling_cull_count, 2u);
+    EXPECT_EQ(single_uncull_count, 1u);
 }

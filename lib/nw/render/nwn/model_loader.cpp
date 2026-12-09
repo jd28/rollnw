@@ -2604,6 +2604,206 @@ uint32_t append_nwn_model_asset_deformer(const NwnMeshImportData& mesh,
     return index;
 }
 
+void enable_nwn_coplanar_backface_culling(nw::render::ModelAsset& asset)
+{
+    if (asset.primitives.empty() || asset.materials.empty()) {
+        return;
+    }
+
+    struct QuantizedPoint {
+        int32_t x = 0;
+        int32_t y = 0;
+        int32_t z = 0;
+        bool operator==(const QuantizedPoint&) const noexcept = default;
+        auto operator<=>(const QuantizedPoint&) const noexcept = default;
+    };
+
+    struct EdgeFace {
+        QuantizedPoint q0{};
+        QuantizedPoint q1{};
+        glm::vec3 p0{0.0f};
+        glm::vec3 edge{0.0f};
+        glm::vec3 normal{0.0f};
+        glm::vec3 third{0.0f};
+        uint32_t prim_idx = 0;
+    };
+
+    auto quantize_mm = [](const glm::vec3& p, QuantizedPoint& out) noexcept -> bool {
+        if (!finite_vec3(p)) {
+            return false;
+        }
+        constexpr double k_scale = 1000.0;
+        constexpr double k_limit = 2.0e9;
+        const double sx = std::round(static_cast<double>(p.x) * k_scale);
+        const double sy = std::round(static_cast<double>(p.y) * k_scale);
+        const double sz = std::round(static_cast<double>(p.z) * k_scale);
+        if (std::abs(sx) > k_limit || std::abs(sy) > k_limit || std::abs(sz) > k_limit) {
+            return false;
+        }
+        out = {static_cast<int32_t>(sx), static_cast<int32_t>(sy), static_cast<int32_t>(sz)};
+        return true;
+    };
+
+    size_t total_triangles = 0;
+    for (size_t pi = 0; pi < asset.primitives.size(); ++pi) {
+        const auto& prim = asset.primitives[pi];
+        if (prim.uses_skinned_vertices() || prim.material >= asset.materials.size()
+            || asset.materials[prim.material].double_sided
+            || asset.materials[prim.material].backface_culling) {
+            continue;
+        }
+        const uint32_t geom_idx = nw::render::model_asset_geometry_index(asset.primitives, pi);
+        if (geom_idx < asset.primitives.size()) {
+            total_triangles += asset.primitives[geom_idx].indices.size() / 3u;
+        }
+    }
+    if (total_triangles < 2u || total_triangles > 200000u) {
+        return;
+    }
+
+    std::vector<EdgeFace> edges;
+    edges.reserve(total_triangles * 3u);
+
+    for (size_t pi = 0; pi < asset.primitives.size(); ++pi) {
+        const auto& prim = asset.primitives[pi];
+        if (prim.uses_skinned_vertices() || prim.material >= asset.materials.size()
+            || asset.materials[prim.material].double_sided
+            || asset.materials[prim.material].backface_culling) {
+            continue;
+        }
+        const uint32_t geom_idx = nw::render::model_asset_geometry_index(asset.primitives, pi);
+        if (geom_idx >= asset.primitives.size()) {
+            continue;
+        }
+        const auto& geom = asset.primitives[geom_idx];
+        const size_t tri_count = geom.indices.size() / 3u;
+        for (size_t t = 0; t < tri_count; ++t) {
+            const uint32_t i0 = geom.indices[t * 3u + 0u];
+            const uint32_t i1 = geom.indices[t * 3u + 1u];
+            const uint32_t i2 = geom.indices[t * 3u + 2u];
+            if (i0 >= geom.vertices.size() || i1 >= geom.vertices.size() || i2 >= geom.vertices.size()) {
+                continue;
+            }
+            const glm::vec3 p[3] = {
+                glm::vec3(prim.transform * glm::vec4(geom.vertices[i0].position, 1.0f)),
+                glm::vec3(prim.transform * glm::vec4(geom.vertices[i1].position, 1.0f)),
+                glm::vec3(prim.transform * glm::vec4(geom.vertices[i2].position, 1.0f)),
+            };
+            QuantizedPoint q[3]{};
+            if (!quantize_mm(p[0], q[0]) || !quantize_mm(p[1], q[1]) || !quantize_mm(p[2], q[2])) {
+                continue;
+            }
+            const glm::vec3 raw_n = glm::cross(p[1] - p[0], p[2] - p[0]);
+            const float n_len = glm::length(raw_n);
+            if (!std::isfinite(n_len) || n_len <= 1.0e-7f) {
+                continue;
+            }
+            const glm::vec3 unit_n = raw_n / n_len;
+            constexpr std::array<std::array<uint8_t, 3>, 3> k_edge_verts{{{0, 1, 2}, {1, 2, 0}, {2, 0, 1}}};
+            for (const auto& ev : k_edge_verts) {
+                QuantizedPoint qa = q[ev[0]];
+                QuantizedPoint qb = q[ev[1]];
+                glm::vec3 pa = p[ev[0]];
+                glm::vec3 pb = p[ev[1]];
+                if (qa == qb) {
+                    continue;
+                }
+                if (qb < qa) {
+                    std::swap(qa, qb);
+                    std::swap(pa, pb);
+                }
+                edges.push_back(EdgeFace{
+                    .q0 = qa,
+                    .q1 = qb,
+                    .p0 = pa,
+                    .edge = pb - pa,
+                    .normal = unit_n,
+                    .third = p[ev[2]],
+                    .prim_idx = static_cast<uint32_t>(pi),
+                });
+            }
+        }
+    }
+
+    if (edges.size() < 2u) {
+        return;
+    }
+
+    std::sort(edges.begin(), edges.end(), [](const EdgeFace& a, const EdgeFace& b) noexcept {
+        if (a.q0 != b.q0) return a.q0 < b.q0;
+        return a.q1 < b.q1;
+    });
+
+    std::vector<uint8_t> needs_cull(asset.primitives.size(), 0u);
+    bool any_found = false;
+    for (size_t i = 0; i < edges.size();) {
+        size_t j = i + 1u;
+        while (j < edges.size() && edges[j].q0 == edges[i].q0 && edges[j].q1 == edges[i].q1) {
+            ++j;
+        }
+        const size_t run_end = std::min(j, i + 8u);
+        for (size_t a = i; a < run_end; ++a) {
+            for (size_t b = a + 1u; b < run_end; ++b) {
+                if (glm::dot(edges[a].normal, edges[b].normal) > -0.95f) {
+                    continue;
+                }
+                if (std::abs(glm::dot(edges[a].normal, edges[b].third - edges[a].p0)) > 2.0e-3f) {
+                    continue;
+                }
+                const glm::vec3 side = glm::cross(edges[a].normal, edges[a].edge);
+                const float sa = glm::dot(side, edges[a].third - edges[a].p0);
+                const float sb = glm::dot(side, edges[b].third - edges[a].p0);
+                if (sa * sb > 1.0e-8f) {
+                    needs_cull[edges[a].prim_idx] = 1u;
+                    needs_cull[edges[b].prim_idx] = 1u;
+                    any_found = true;
+                }
+            }
+        }
+        i = j;
+    }
+
+    if (!any_found) {
+        return;
+    }
+
+    // Track whether a material is shared with any primitive that should stay unculled.
+    std::vector<uint8_t> material_used_unculled(asset.materials.size(), 0u);
+    for (size_t pi = 0; pi < asset.primitives.size(); ++pi) {
+        const uint32_t mat = asset.primitives[pi].material;
+        if (mat < material_used_unculled.size() && needs_cull[pi] == 0u) {
+            material_used_unculled[mat] = 1u;
+        }
+    }
+
+    std::vector<uint32_t> cloned_material_for(asset.materials.size(), UINT32_MAX);
+    for (size_t pi = 0; pi < asset.primitives.size(); ++pi) {
+        if (needs_cull[pi] == 0u) {
+            continue;
+        }
+        auto& prim = asset.primitives[pi];
+        const uint32_t mat = prim.material;
+        if (mat >= asset.materials.size() || asset.materials[mat].double_sided) {
+            continue;
+        }
+        if (material_used_unculled[mat] == 0u) {
+            asset.materials[mat].backface_culling = true;
+        } else {
+            if (cloned_material_for[mat] == UINT32_MAX) {
+                const uint32_t next_idx = static_cast<uint32_t>(asset.materials.size());
+                nw::render::Material copy = asset.materials[mat];
+                copy.backface_culling = true;
+                asset.materials.push_back(std::move(copy));
+                if (mat < asset.material_texture_sources.size()) {
+                    asset.material_texture_sources.push_back(asset.material_texture_sources[mat]);
+                }
+                cloned_material_for[mat] = next_idx;
+            }
+            prim.material = cloned_material_for[mat];
+        }
+    }
+}
+
 void merge_nwn_model_asset_bounds(nw::render::ModelAsset& asset)
 {
     bool first = true;
@@ -2955,6 +3155,7 @@ NwnModelAssetImportResult import_nwn_model_asset(const nwm::Mdl& mdl)
     append_nwn_model_asset_lights(mdl.model, *asset, result.stats);
     append_nwn_model_asset_particles(mdl, *asset, result.stats);
     append_nwn_model_asset_meshes(mdl.model, *asset, result.stats);
+    enable_nwn_coplanar_backface_culling(*asset);
     merge_nwn_model_asset_bounds(*asset);
     asset->shadow = nw::render::summarize_model_asset_shadows(*asset);
 
