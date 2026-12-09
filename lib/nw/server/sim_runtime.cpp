@@ -1157,6 +1157,9 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
         vitals->hp_max = 20;
         vitals->hp_current = 20;
     }
+    if (session.role == SimSessionRole::dm) {
+        components.set_movement_rate(actor_handle, sim_default_dm_walk_rate);
+    }
 
     const SimActorSpawn spawn_req{
         .area = runtime.entry_area,
@@ -1179,9 +1182,13 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     }
     if (runtime.entry_area.slot < runtime.area_nav.size()
         && runtime.area_nav[runtime.entry_area.slot].initialized) {
+        auto& entry_nav = runtime.area_nav[runtime.entry_area.slot];
         nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
-        register_area_nav_actors(*sim_area, runtime.area_nav[runtime.entry_area.slot],
+        register_area_nav_actors(*sim_area, entry_nav,
             std::span{&actor_index, 1}, std::span{&nav_res, 1});
+        if (session.role == SimSessionRole::dm && actor_index < entry_nav.actor_walk_rates.size()) {
+            entry_nav.actor_walk_rates[actor_index] = sim_default_dm_walk_rate;
+        }
     }
 
     const SimSessionControlRequest bind_req{
@@ -1558,6 +1565,14 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
                     register_area_nav_actors(*target_area, target_nav,
                         std::span{&new_idx, 1}, std::span{&nav_res, 1});
                     if (nav_res == nw::nav::NavStatus::ok || nav_res == nw::nav::NavStatus::clamped) {
+                        break;
+                    }
+                }
+            }
+            if (new_idx < target_nav.actor_walk_rates.size()) {
+                for (const auto& sess : runtime.sessions) {
+                    if (sess.role == SimSessionRole::dm && sess.own_avatar == req.actor) {
+                        target_nav.actor_walk_rates[new_idx] = sim_default_dm_walk_rate;
                         break;
                     }
                 }
@@ -2139,11 +2154,15 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
 
         if (session.has_coalesced_move_axis && session.move_axis_hold_ticks > 0u) {
             const auto& move_cmd = session.coalesced_move_axis;
+            const float dm_walk_rate = (session.role == SimSessionRole::dm
+                                           && binding.actor == session.own_avatar)
+                ? sim_default_dm_walk_rate
+                : -1.0f;
             per_area_direct[slot].push_back(AreaDirectMoveInput{
                 .actor_index = actor_idx,
                 .move_axis = {move_cmd.point.x, move_cmd.point.y},
                 .turn_axis = move_cmd.point.z,
-                .walk_rate = -1.0f,
+                .walk_rate = dm_walk_rate,
                 .world_relative = (move_cmd.flags & sim_command_flag_world_move) != 0,
             });
             --session.move_axis_hold_ticks;

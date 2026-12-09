@@ -586,12 +586,45 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                 session.area_handle = frame.area;
             }
             session.resync_in_progress = false;
+            session.has_pose_clock_origin = false;
         } else if (session.area_handle != ObjectHandle{}
             && frame.area != ObjectHandle{}
             && frame.area != session.area_handle) {
             ++stats.dropped_stale;
             continue;
         }
+
+        const uint64_t tps = (session.module_time.ticks_per_second >= 1u
+                                 && session.module_time.ticks_per_second <= 1000u)
+            ? session.module_time.ticks_per_second
+            : uint64_t{60};
+        const double server_time_s = static_cast<double>(frame.tick) / static_cast<double>(tps);
+        const double raw_origin_s = receive_time_s - server_time_s;
+        if (!session.has_pose_clock_origin
+            || std::abs(raw_origin_s - session.pose_clock_origin_s) > 0.035) {
+            session.pose_clock_origin_s = raw_origin_s;
+            session.has_pose_clock_origin = true;
+        } else {
+            session.pose_clock_origin_s += (raw_origin_s - session.pose_clock_origin_s) * 0.05;
+        }
+        const double sample_time_s = session.pose_clock_origin_s + server_time_s;
+
+        auto push_actor_history = [](LiveActorState& actor, const server::SimPoseWireRow& row,
+                                      uint64_t tick, double time_s) {
+            const LiveActorPoseSample sample{.pose = row, .tick = tick, .time_s = time_s};
+            if (actor.history_count > 0 && actor.history[actor.history_count - 1].tick == tick) {
+                actor.history[actor.history_count - 1] = sample;
+                return;
+            }
+            if (actor.history_count < live_pose_history_capacity) {
+                actor.history[actor.history_count++] = sample;
+            } else {
+                for (size_t k = 1; k < live_pose_history_capacity; ++k) {
+                    actor.history[k - 1] = actor.history[k];
+                }
+                actor.history[live_pose_history_capacity - 1] = sample;
+            }
+        };
 
         for (const auto& row : frame.actors) {
             if (row.actor == ObjectHandle{} || !finite_vec3(row.position)
@@ -610,26 +643,29 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                 } else {
                     state.previous = row;
                     state.previous_tick = frame.tick;
-                    state.previous_time_s = receive_time_s;
+                    state.previous_time_s = sample_time_s;
                     state.has_previous = false;
                 }
                 state.current = row;
                 state.current_tick = frame.tick;
-                state.current_time_s = receive_time_s;
+                state.current_time_s = sample_time_s;
                 state.has_pose_sample = true;
+                push_actor_history(state, row, frame.tick, sample_time_s);
             } else if (session.actors.size() < live_max_replicated_actors) {
                 const auto idx = static_cast<uint32_t>(session.actors.size());
-                session.actors.push_back(LiveActorState{
+                LiveActorState created{
                     .actor = row.actor,
                     .previous = row,
                     .current = row,
                     .previous_tick = frame.tick,
                     .current_tick = frame.tick,
-                    .previous_time_s = receive_time_s,
-                    .current_time_s = receive_time_s,
+                    .previous_time_s = sample_time_s,
+                    .current_time_s = sample_time_s,
                     .has_previous = false,
                     .has_pose_sample = true,
-                });
+                };
+                push_actor_history(created, row, frame.tick, sample_time_s);
+                session.actors.push_back(created);
                 session.actor_index_by_handle.emplace(key, idx);
             }
         }
@@ -667,6 +703,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.resync_in_progress = true;
                 session.actors.clear();
                 session.actor_index_by_handle.clear();
+                session.has_pose_clock_origin = false;
                 session.doors.clear();
                 session.door_slot_by_index.clear();
                 if (ev.target != ObjectHandle{}) {
@@ -781,6 +818,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 }
                 session.actors.clear();
                 session.actor_index_by_handle.clear();
+                session.has_pose_clock_origin = false;
                 session.doors.clear();
                 session.door_slot_by_index.clear();
                 session.area_view.reset();
@@ -861,37 +899,75 @@ size_t sample_interpolated_live_poses(const LivePlaySession& session,
     if (!std::isfinite(render_time_s)) {
         return 0;
     }
+    constexpr float k_teleport_snap_dist_sq = 64.0f;
     const size_t count = std::min(session.actors.size(), output.size());
     for (size_t i = 0; i < count; ++i) {
         const auto& actor = session.actors[i];
+        const server::SimPoseWireRow* from_pose = &actor.current;
+        const server::SimPoseWireRow* to_pose = &actor.current;
         float t = 1.0f;
-        if (actor.has_previous && actor.current_time_s > actor.previous_time_s) {
+
+        if (actor.history_count >= 2) {
+            const size_t last_idx = static_cast<size_t>(actor.history_count - 1);
+            if (render_time_s <= actor.history[0].time_s) {
+                from_pose = &actor.history[0].pose;
+                to_pose = &actor.history[0].pose;
+                t = 0.0f;
+            } else if (render_time_s >= actor.history[last_idx].time_s) {
+                from_pose = &actor.history[last_idx].pose;
+                to_pose = &actor.history[last_idx].pose;
+                t = 1.0f;
+            } else {
+                for (size_t k = 0; k < last_idx; ++k) {
+                    const auto& s0 = actor.history[k];
+                    const auto& s1 = actor.history[k + 1];
+                    if (render_time_s <= s1.time_s) {
+                        from_pose = &s0.pose;
+                        to_pose = &s1.pose;
+                        const double span = s1.time_s - s0.time_s;
+                        const glm::vec3 diff = s1.pose.position - s0.pose.position;
+                        const float dist_sq = diff.x * diff.x + diff.y * diff.y + diff.z * diff.z;
+                        if (s1.pose.speed < 0.01f && dist_sq > k_teleport_snap_dist_sq) {
+                            t = 1.0f;
+                        } else if (span > 0.0) {
+                            t = static_cast<float>(std::clamp((render_time_s - s0.time_s) / span, 0.0, 1.0));
+                        } else {
+                            t = 1.0f;
+                        }
+                        break;
+                    }
+                }
+            }
+        } else if (actor.has_previous && actor.current_time_s > actor.previous_time_s) {
+            from_pose = &actor.previous;
+            to_pose = &actor.current;
             const double alpha = (render_time_s - actor.previous_time_s)
                 / (actor.current_time_s - actor.previous_time_s);
             t = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
         }
 
-        const glm::vec3 pos = actor.has_previous
-            ? (actor.previous.position + (actor.current.position - actor.previous.position) * t)
-            : actor.current.position;
-        const float yaw = actor.has_previous
-            ? lerp_angle_shortest(actor.previous.yaw, actor.current.yaw, t)
-            : wrap_radians(actor.current.yaw);
-        const float speed = actor.has_previous
-            ? (actor.previous.speed + (actor.current.speed - actor.previous.speed) * t)
-            : actor.current.speed;
+        const bool same_sample = (from_pose == to_pose);
+        const glm::vec3 pos = same_sample
+            ? to_pose->position
+            : (from_pose->position + (to_pose->position - from_pose->position) * t);
+        const float yaw = same_sample
+            ? wrap_radians(to_pose->yaw)
+            : lerp_angle_shortest(from_pose->yaw, to_pose->yaw, t);
+        const float speed = same_sample
+            ? to_pose->speed
+            : (from_pose->speed + (to_pose->speed - from_pose->speed) * t);
 
         output[i] = LiveActorRenderPose{
             .actor = actor.actor,
             .position = pos,
             .yaw = yaw,
             .speed = speed,
-            .locomotion = actor.current.locomotion,
-            .pose_flags = actor.current.pose_flags,
-            .action_kind = actor.current.action_kind,
-            .action_phase = actor.current.action_phase,
-            .hp_current = actor.current.hp_current,
-            .hp_max = actor.current.hp_max,
+            .locomotion = to_pose->locomotion,
+            .pose_flags = to_pose->pose_flags,
+            .action_kind = to_pose->action_kind,
+            .action_phase = to_pose->action_phase,
+            .hp_current = to_pose->hp_current,
+            .hp_max = to_pose->hp_max,
         };
     }
     return count;

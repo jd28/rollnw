@@ -21,6 +21,7 @@ namespace nw::server {
 
 constexpr uint32_t sim_default_max_paths_per_area_tick = 32;
 constexpr float sim_default_walk_rate = 4.0f;
+constexpr float sim_default_dm_walk_rate = 11.0f;
 constexpr float sim_default_turn_radians_per_second = 3.0f;
 constexpr float sim_route_corner_epsilon = 0.05f;
 

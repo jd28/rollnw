@@ -38,6 +38,7 @@ struct AreaCreatureAnimationInput {
     nw::ObjectHandle owner{};
     AreaCreatureLocomotion locomotion = AreaCreatureLocomotion::idle;
     float action_time = 0.0f;
+    float playback_scale = 1.0f;
     AreaCreatureActionAnimation action = AreaCreatureActionAnimation::none;
 };
 
