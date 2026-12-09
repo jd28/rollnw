@@ -619,6 +619,7 @@ fn cursor_resource(role: string): string {
     if (role == "game_nowalk") { return "gui_mp_nowalku"; }
     if (role == "game_door") { return "gui_mp_dooru"; }
     if (role == "game_lock") { return "gui_mp_locku"; }
+    if (role == "game_trap") { return "gui_mp_disarmu"; }
     if (role == "game_transition") { return "gui_mp_transu"; }
     if (role == "game_use") { return "gui_mp_useu"; }
     if (role == "game_pickup") { return "gui_mp_pickupu"; }

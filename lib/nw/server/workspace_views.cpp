@@ -292,6 +292,11 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
     out.tiles.assign(area.tiles.begin(), area.tiles.end());
 
     capture_objects(objects, area.handle().id, out, budget, prepared, toolset);
+    if (!prepared.members.empty()) {
+        budget.reserve(out.interaction_flags, prepared.members.size());
+        out.interaction_flags.assign(prepared.members.size(), uint8_t{0});
+        (void)kernel::runtime().profile_object_interaction_flags(prepared.members, out.interaction_flags);
+    }
 }
 
 } // namespace

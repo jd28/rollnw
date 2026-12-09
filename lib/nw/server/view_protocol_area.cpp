@@ -255,6 +255,14 @@ void validate(const ViewArea& value)
     for (const auto& tile : value.tiles) {
         require_with_context(tile.id >= kAreaTileVoidId && tile.orientation >= 0 && tile.orientation <= 3, "Invalid view tile");
     }
+    if (!value.interaction_flags.empty()) {
+        require_with_context(value.interaction_flags.size() == value.objects.size(),
+            "Invalid view object interaction flags length");
+        for (const uint8_t f : value.interaction_flags) {
+            require_with_context((f & ~object_interact_mask) == 0,
+                "Invalid view object interaction flag bits");
+        }
+    }
     validate_rows(value);
 }
 
@@ -466,7 +474,8 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
     validate_tile_metadata(snapshot);
     const bool overlays = !v.toolset.objects.empty();
     const bool metadata = !snapshot.tile_fields.empty();
-    header(w, 1, (overlays ? 1 : 0) | (metadata ? 2 : 0), snapshot.context);
+    const bool interactions = !v.interaction_flags.empty();
+    header(w, 1, (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0), snapshot.context);
     w.u64(v.area.to_ull());
     w.i32(v.width);
     w.i32(v.height);
@@ -486,6 +495,12 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
             w.string(row.field, 256);
             w.i32(row.domain.minimum);
             w.i32(row.domain.maximum);
+        }
+    }
+    if (interactions) {
+        w.rows(v.interaction_flags);
+        for (const uint8_t row : v.interaction_flags) {
+            w.u8(row);
         }
     }
 }
@@ -511,6 +526,10 @@ void read(Reader& r, AreaViewSnapshot& snapshot)
             row.domain.maximum = r.i32();
         });
         require_with_context(!snapshot.tile_fields.empty(), "Empty area tile metadata extension");
+    }
+    if (flags & 4) {
+        r.rows(v.interaction_flags, view_objects_limit, 1, [&](uint8_t& row) { row = r.u8(); });
+        require_with_context(!v.interaction_flags.empty(), "Empty area interaction flags extension");
     }
     validate_tile_metadata(snapshot);
     validate(v);
