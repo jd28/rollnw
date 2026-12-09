@@ -878,6 +878,68 @@ void collect_live_door_pick_candidates(const LivePlaySession& session,
     }
 }
 
+void collect_live_interactive_pick_candidates(const LivePlaySession& session,
+    std::vector<ObjectHandle>& out_door_handles,
+    std::vector<uint32_t>& out_door_indices,
+    std::vector<ObjectHandle>& out_interactive_handles)
+{
+    collect_live_door_pick_candidates(session, out_door_handles, out_door_indices, true);
+    out_interactive_handles.clear();
+
+    absl::flat_hash_set<uint64_t> seen;
+    const size_t approx = out_door_handles.size()
+        + (session.area_view.has_value() ? session.area_view->view.objects.size() : 0u)
+        + session.actors.size();
+    seen.reserve(approx);
+    out_interactive_handles.reserve(approx);
+
+    auto append_unique = [&](ObjectHandle handle) {
+        if (handle.type == ObjectType::invalid || handle.id == object_invalid) {
+            return;
+        }
+        if (seen.insert(handle.to_ull()).second) {
+            out_interactive_handles.push_back(handle);
+        }
+    };
+
+    for (const auto door : out_door_handles) {
+        append_unique(door);
+    }
+
+    const bool is_dm = session.role == server::SimSessionRole::dm;
+    if (session.area_view.has_value()) {
+        for (const auto& obj : session.area_view->view.objects) {
+            const ObjectHandle h = obj.object;
+            switch (h.type) {
+            case ObjectType::placeable:
+                if (is_live_placeable_usable(session, h)) {
+                    append_unique(h);
+                }
+                break;
+            case ObjectType::item:
+                append_unique(h);
+                break;
+            case ObjectType::creature:
+                if (is_dm || h != session.controlled_actor) {
+                    append_unique(h);
+                }
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    for (const auto& actor : session.actors) {
+        if (actor.actor.type != ObjectType::creature) {
+            continue;
+        }
+        if (is_dm || actor.actor != session.controlled_actor) {
+            append_unique(actor.actor);
+        }
+    }
+}
+
 void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
 {
     runtime.fixed_step = {};
@@ -899,6 +961,7 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
     runtime.door_handles_scratch.clear();
     runtime.door_indices_scratch.clear();
+    runtime.interactive_handles_scratch.clear();
     runtime.overlay_anchors.clear();
     runtime.trigger_overlay_anchors.clear();
     runtime.overlay_door_open_scratch.clear();
@@ -1436,6 +1499,45 @@ ObjectHandle find_live_hovered_trigger(
     return ObjectHandle{};
 }
 
+ObjectHandle find_live_hovered_open_transition_door(
+    const LivePlaySession& session,
+    std::span<const LiveInteractiveOverlayAnchor> anchors,
+    const glm::vec3& ray_origin,
+    const glm::vec3& ray_displacement) noexcept
+{
+    if (!finite_vec3(ray_origin) || !finite_vec3(ray_displacement)) {
+        return ObjectHandle{};
+    }
+    ObjectHandle best{};
+    float best_t = 2.0f;
+    for (const auto& a : anchors) {
+        if (a.handle.type != ObjectType::door
+            || (a.flags & nw::object_interact_transition) == 0u
+            || !is_live_door_open(session, a.handle)
+            || !finite_vec3(a.origin) || !finite_vec3(a.tangent) || !finite_vec3(a.normal)) {
+            continue;
+        }
+        const float denom = glm::dot(ray_displacement, a.normal);
+        if (std::abs(denom) <= 1e-6f) {
+            continue;
+        }
+        const float t = glm::dot(a.origin - ray_origin, a.normal) / denom;
+        if (!std::isfinite(t) || t <= 0.0f || t > 1.0f || t >= best_t) {
+            continue;
+        }
+        const glm::vec3 hit = ray_origin + ray_displacement * t;
+        const glm::vec3 rel = hit - a.origin;
+        const float u = glm::dot(rel, a.tangent);
+        const float hw = std::clamp(a.half_width, 0.55f, 2.5f);
+        const float h = std::clamp(a.height, 1.6f, 4.5f);
+        if (std::abs(u) <= hw && rel.z >= 0.0f && rel.z <= h) {
+            best = a.handle;
+            best_t = t;
+        }
+    }
+    return best;
+}
+
 bool build_live_interactive_overlays(
     std::span<const LiveInteractiveOverlayAnchor> anchors,
     std::span<const uint8_t> door_open_flags,
@@ -1520,15 +1622,12 @@ bool build_live_interactive_overlays(
             const float hw = std::clamp(a.half_width, 0.55f, 2.5f);
             const float h = std::clamp(a.height, 1.6f, 4.5f);
 
-            // 1. NWN-style glowing cyan/blue doorway area transition:
-            //    one flat plane in the doorway centerline (same plane whether open or closed).
-            if (is_trans) {
-                const float fill_bot_a = hovered ? 0.56f : (is_open ? 0.42f : 0.30f);
-                const float fill_top_a = hovered ? 0.22f : (is_open ? 0.14f : 0.08f);
-                const float frame_a = hovered ? 0.94f : (is_open ? 0.78f : 0.62f);
-                const glm::vec4 c_bot{0.16f, 0.76f, 1.00f, fill_bot_a};
-                const glm::vec4 c_top{0.08f, 0.48f, 0.96f, fill_top_a};
-                const glm::vec4 c_frame{0.24f, 0.86f, 1.00f, frame_a};
+            // 1. NWN-style glowing cyan/blue doorway area transition (hover-only when open, matching NWN):
+            //    one flat plane in the doorway centerline.
+            if (is_trans && is_open && hovered) {
+                const glm::vec4 c_bot{0.16f, 0.76f, 1.00f, 0.56f};
+                const glm::vec4 c_top{0.08f, 0.48f, 0.96f, 0.22f};
+                const glm::vec4 c_frame{0.24f, 0.86f, 1.00f, 0.94f};
 
                 emit_door_rect(a.origin, a.tangent, a.normal, 0.0f, -hw, hw, 0.03f, h, c_bot, c_top);
                 emit_door_frame(a.origin, a.tangent, a.normal, 0.0f, hw, h, 0.075f, c_frame);

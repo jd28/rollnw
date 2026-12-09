@@ -162,12 +162,21 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
 
 // Collects door handles and corresponding server door indices for viewport
 // door hit-testing. Merges session.area_view doors with authoritative indices
-// and states from session.doors. When closed_only is true, omits doors known
-// to be open so clicks pass through open doorways.
+// and states from session.doors. When closed_only is true, omits non-transition
+// doors known to be open so clicks pass through open doorways.
 void collect_live_door_pick_candidates(const LivePlaySession& session,
     std::vector<ObjectHandle>& out_handles,
     std::vector<uint32_t>& out_indices,
     bool closed_only = false);
+
+// Collects all genuinely interactive live-play pick candidates (closed or
+// open-transition doors, usable non-static placeables, ground items, and
+// pickable creatures) in deterministic unique order, plus parallel door
+// handle/index lookup tables for resolving door hits in one unified raycast.
+void collect_live_interactive_pick_candidates(const LivePlaySession& session,
+    std::vector<ObjectHandle>& out_door_handles,
+    std::vector<uint32_t>& out_door_indices,
+    std::vector<ObjectHandle>& out_interactive_handles);
 
 // Resolves replicated nw::object_interact_* bitmask for an object in session.area_view.
 // When an older/synthetic snapshot omits interaction_flags, defaults doors/placeables/
@@ -215,6 +224,15 @@ struct LiveTriggerOverlayAnchor {
 [[nodiscard]] ObjectHandle find_live_hovered_trigger(
     std::span<const LiveTriggerOverlayAnchor> triggers,
     const glm::vec3& world_point) noexcept;
+
+// Intersects a viewport ray (origin + t * displacement, t in (0, 1]) against
+// the flat doorway planes of currently OPEN area-transition doors so hovering
+// or clicking the open doorway space itself activates the transition.
+[[nodiscard]] ObjectHandle find_live_hovered_open_transition_door(
+    const LivePlaySession& session,
+    std::span<const LiveInteractiveOverlayAnchor> anchors,
+    const glm::vec3& ray_origin,
+    const glm::vec3& ray_displacement) noexcept;
 
 // Batch transform: builds translucent world-space indicators for area
 // transitions (cyan/blue doorway glow + hover-painted trigger transition
@@ -274,9 +292,10 @@ struct LivePlayRuntime {
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
 
-    // Reusable scratch for door hit-testing and membership reconciliation.
+    // Reusable scratch for interactive/door hit-testing and membership reconciliation.
     std::vector<ObjectHandle> door_handles_scratch;
     std::vector<uint32_t> door_indices_scratch;
+    std::vector<ObjectHandle> interactive_handles_scratch;
 
     // Cached interactive world overlays (door transitions, trigger transitions, locked/trapped markers).
     std::vector<LiveInteractiveOverlayAnchor> overlay_anchors;

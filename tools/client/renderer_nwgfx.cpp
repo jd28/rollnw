@@ -266,10 +266,11 @@ bool ClientRendererNwgfx::draw_live_area_viewport(uint64_t expected_scene_genera
 }
 
 nw::ObjectHandle ClientRendererNwgfx::pick_live_area_object(
-    float pixel_x, float pixel_y, ClientViewportRect viewport)
+    float pixel_x, float pixel_y, ClientViewportRect viewport,
+    std::span<const nw::ObjectHandle> candidates)
 {
     return viewer_viewport_
-        ? viewer_viewport_->pick_live_area_object(pixel_x, pixel_y, viewport)
+        ? viewer_viewport_->pick_live_area_object(pixel_x, pixel_y, viewport, candidates)
         : nw::ObjectHandle{};
 }
 

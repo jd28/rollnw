@@ -1988,6 +1988,7 @@ private:
     TypeID profile_placeable_state_propset_type_ = invalid_type_id;
     uint32_t profile_placeable_useable_offset_ = UINT32_MAX;
     uint32_t profile_placeable_has_inventory_offset_ = UINT32_MAX;
+    uint32_t profile_placeable_static_offset_ = UINT32_MAX;
     uint32_t profile_placeable_locked_offset_ = UINT32_MAX;
     uint32_t profile_placeable_trapped_offset_ = UINT32_MAX;
     TypeID profile_trigger_state_propset_type_ = invalid_type_id;

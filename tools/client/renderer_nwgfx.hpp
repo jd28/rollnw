@@ -76,7 +76,8 @@ public:
     [[nodiscard]] bool draw_live_area_viewport(uint64_t expected_scene_generation,
         ClientViewportRect viewport, int32_t dt_ms);
     [[nodiscard]] nw::ObjectHandle pick_live_area_object(
-        float pixel_x, float pixel_y, ClientViewportRect viewport);
+        float pixel_x, float pixel_y, ClientViewportRect viewport,
+        std::span<const nw::ObjectHandle> candidates = {});
     [[nodiscard]] nw::render::viewer::ViewerSession* prepare_browser_object_viewport(nw::toolset::BrowserSession& session,
         nw::toolset::BrowserViews& views, nw::toolset::BrowserObjectLoading& loading,
         nw::toolset::BrowserAreaPresentation& presentation, uint64_t now_ms, ClientViewportRect viewport);

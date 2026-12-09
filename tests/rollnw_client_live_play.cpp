@@ -968,6 +968,27 @@ TEST(LivePlayClientTest, ResolveLiveHoverCursorInteractionFlagsAndHoldArrows)
     EXPECT_TRUE(verts.empty());
     EXPECT_TRUE(idxs.empty());
 
+    // Door transition paints ONLY when open AND hovered (0 verts closed or unhovered, non-zero open+hovered).
+    const std::array<uint8_t, 1> closed_flag{0u};
+    ASSERT_TRUE(build_live_interactive_overlays(
+        std::span{anchors}.first(1), closed_flag, {}, door_trans, verts, idxs));
+    EXPECT_TRUE(verts.empty());
+    ASSERT_TRUE(build_live_interactive_overlays(
+        std::span{anchors}.first(1), std::span{open_flags}.first(1), {}, none, verts, idxs));
+    EXPECT_TRUE(verts.empty());
+    ASSERT_TRUE(build_live_interactive_overlays(
+        std::span{anchors}.first(1), std::span{open_flags}.first(1), {}, door_trans, verts, idxs));
+    EXPECT_GT(verts.size(), 0u);
+    EXPECT_EQ(idxs.size() % 3u, 0u);
+
+    // Ray through the open transition doorway plane picks the open transition door even past the swung leaf.
+    EXPECT_EQ(find_live_hovered_open_transition_door(
+                  session, anchors, {10.0f, 8.0f, 1.2f}, {0.0f, 10.0f, 0.0f}),
+        door_trans);
+    EXPECT_EQ(find_live_hovered_open_transition_door(
+                  session, anchors, {10.0f, 8.0f, 4.0f}, {0.0f, 10.0f, 0.0f}),
+        none);
+
     // Transition trigger paints ONLY when hovered (0 verts unhovered, non-zero hovered).
     ASSERT_TRUE(build_live_interactive_overlays({}, {}, trig_anchors, none, verts, idxs));
     EXPECT_TRUE(verts.empty());
@@ -1007,6 +1028,84 @@ TEST(LivePlayClientTest, ComputeLiveContinuousTickInterpolatesSmoothlyAndFreezes
     // Paused session freezes strictly at last_pose_tick.
     session.paused = true;
     EXPECT_DOUBLE_EQ(compute_live_continuous_tick(session, 11.95), 120.0);
+}
+
+TEST(LivePlayClientTest, CollectLiveInteractivePickCandidatesFiltersNonUsablePlaceablesOpenDoorsAndSelf)
+{
+    LivePlaySession session;
+    session.role = server::SimSessionRole::player;
+    const ObjectHandle self_cre = make_handle(10, ObjectType::creature);
+    const ObjectHandle npc_cre = make_handle(11, ObjectType::creature);
+    const ObjectHandle dynamic_cre = make_handle(12, ObjectType::creature);
+    const ObjectHandle door_closed = make_handle(20, ObjectType::door);
+    const ObjectHandle door_open_plain = make_handle(21, ObjectType::door);
+    const ObjectHandle door_open_trans = make_handle(22, ObjectType::door);
+    const ObjectHandle plc_usable = make_handle(30, ObjectType::placeable);
+    const ObjectHandle plc_locked = make_handle(31, ObjectType::placeable);
+    const ObjectHandle plc_trapped = make_handle(32, ObjectType::placeable);
+    const ObjectHandle plc_decorative = make_handle(33, ObjectType::placeable);
+    const ObjectHandle ground_item = make_handle(40, ObjectType::item);
+    session.controlled_actor = self_cre;
+
+    server::AreaViewSnapshot snap;
+    auto add_obj = [&](ObjectHandle h, uint8_t flags) {
+        snap.view.objects.emplace_back().object = h;
+        snap.view.interaction_flags.push_back(flags);
+    };
+    add_obj(self_cre, nw::object_interact_usable);
+    add_obj(npc_cre, nw::object_interact_usable);
+    add_obj(door_closed, nw::object_interact_usable);
+    add_obj(door_open_plain, nw::object_interact_usable);
+    add_obj(door_open_trans, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_transition));
+    add_obj(plc_usable, nw::object_interact_usable);
+    add_obj(plc_locked, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_locked));
+    add_obj(plc_trapped, static_cast<uint8_t>(nw::object_interact_usable | nw::object_interact_trapped));
+    add_obj(plc_decorative, 0u);
+    add_obj(ground_item, nw::object_interact_usable);
+    session.area_view = snap;
+
+    session.doors = {
+        LiveDoorState{.door = door_closed, .door_index = 0u, .state = nav::NavDoorState::closed},
+        LiveDoorState{.door = door_open_plain, .door_index = 1u, .state = nav::NavDoorState::open1},
+        LiveDoorState{.door = door_open_trans, .door_index = 2u, .state = nav::NavDoorState::open1},
+    };
+    session.actors.push_back(LiveActorState{.actor = self_cre});
+    session.actors.push_back(LiveActorState{.actor = npc_cre});
+    session.actors.push_back(LiveActorState{.actor = dynamic_cre});
+
+    std::vector<ObjectHandle> door_handles;
+    std::vector<uint32_t> door_indices;
+    std::vector<ObjectHandle> interactive;
+    collect_live_interactive_pick_candidates(session, door_handles, door_indices, interactive);
+
+    auto has = [&](ObjectHandle h) {
+        return std::ranges::find(interactive, h) != interactive.end();
+    };
+    EXPECT_TRUE(has(door_closed));
+    EXPECT_FALSE(has(door_open_plain));
+    EXPECT_TRUE(has(door_open_trans));
+    EXPECT_TRUE(has(plc_usable));
+    EXPECT_TRUE(has(plc_locked));
+    EXPECT_TRUE(has(plc_trapped));
+    EXPECT_FALSE(has(plc_decorative));
+    EXPECT_TRUE(has(ground_item));
+    EXPECT_FALSE(has(self_cre));
+    EXPECT_TRUE(has(npc_cre));
+    EXPECT_TRUE(has(dynamic_cre));
+    EXPECT_EQ(std::ranges::count(interactive, npc_cre), 1);
+
+    // Cursor mapping for usable placeable states.
+    const ObjectHandle none{};
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_usable, true), "game_use");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_locked, true), "game_lock");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_trapped, true), "game_trap");
+    EXPECT_STREQ(resolve_live_hover_cursor_name(session, none, plc_decorative, true), "game_walk");
+
+    // DM role includes own controlled actor for DM selection while still excluding decorative placeables.
+    session.role = server::SimSessionRole::dm;
+    collect_live_interactive_pick_candidates(session, door_handles, door_indices, interactive);
+    EXPECT_TRUE(has(self_cre));
+    EXPECT_FALSE(has(plc_decorative));
 }
 
 #endif // ROLLNW_TEST_HAS_SCENE

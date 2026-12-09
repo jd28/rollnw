@@ -65,24 +65,33 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
         return;
     }
 
-    nw::toolset::collect_live_door_pick_candidates(
-        live.session, live.door_handles_scratch, live.door_indices_scratch, true);
+    nw::toolset::collect_live_interactive_pick_candidates(
+        live.session, live.door_handles_scratch, live.door_indices_scratch,
+        live.interactive_handles_scratch);
 
-    if (!live.door_handles_scratch.empty()) {
-        if (const auto door_hit = renderer.viewer_area_door_hit(
-                point.x, point.y, rect, live.door_handles_scratch);
-            door_hit && door_hit->door_index < live.door_indices_scratch.size()) {
-            click.kind = nw::toolset::LiveWorldClickKind::door;
-            click.target = door_hit->door;
-            click.door_index = live.door_indices_scratch[door_hit->door_index];
-            click.door_side = nw::toolset::k_live_door_side_auto;
+    if (!live.interactive_handles_scratch.empty()) {
+        auto picked = renderer.pick_live_area_object(
+            point.x, point.y, rect, live.interactive_handles_scratch);
+        if (picked == nw::ObjectHandle{} && !live.overlay_anchors.empty()) {
+            if (const auto ray = renderer.viewer_viewport_ray(point.x, point.y, rect)) {
+                picked = nw::toolset::find_live_hovered_open_transition_door(
+                    live.session, live.overlay_anchors, ray->origin, ray->displacement);
+            }
         }
-    }
-
-    if (click.kind == nw::toolset::LiveWorldClickKind::none) {
-        const auto picked = renderer.pick_live_area_object(point.x, point.y, rect);
         if (picked != nw::ObjectHandle{} && (is_dm || picked != live.session.controlled_actor)) {
             switch (picked.type) {
+            case nw::ObjectType::door: {
+                for (size_t i = 0; i < live.door_handles_scratch.size(); ++i) {
+                    if (live.door_handles_scratch[i] == picked && i < live.door_indices_scratch.size()) {
+                        click.kind = nw::toolset::LiveWorldClickKind::door;
+                        click.target = picked;
+                        click.door_index = live.door_indices_scratch[i];
+                        click.door_side = nw::toolset::k_live_door_side_auto;
+                        break;
+                    }
+                }
+                break;
+            }
             case nw::ObjectType::item:
                 click.kind = nw::toolset::LiveWorldClickKind::item;
                 click.target = picked;
@@ -109,20 +118,6 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                     click.hostile_modifier = hostile_modifier;
                 }
                 break;
-            case nw::ObjectType::door: {
-                nw::toolset::collect_live_door_pick_candidates(
-                    live.session, live.door_handles_scratch, live.door_indices_scratch, false);
-                for (size_t i = 0; i < live.door_handles_scratch.size(); ++i) {
-                    if (live.door_handles_scratch[i] == picked && i < live.door_indices_scratch.size()) {
-                        click.kind = nw::toolset::LiveWorldClickKind::door;
-                        click.target = picked;
-                        click.door_index = live.door_indices_scratch[i];
-                        click.door_side = nw::toolset::k_live_door_side_auto;
-                        break;
-                    }
-                }
-                break;
-            }
             default:
                 break;
             }

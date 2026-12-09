@@ -201,28 +201,29 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
         return;
     }
 
+    nw::toolset::collect_live_interactive_pick_candidates(
+        live.session, live.door_handles_scratch, live.door_indices_scratch,
+        live.interactive_handles_scratch);
+
     nw::ObjectHandle hovered_door{};
-    nw::toolset::collect_live_door_pick_candidates(
-        live.session, live.door_handles_scratch, live.door_indices_scratch, true);
-    if (!live.door_handles_scratch.empty()) {
-        if (const auto door_hit = renderer.viewer_area_door_hit(
-                point.x, point.y, live_rect, live.door_handles_scratch);
-            door_hit && door_hit->door_index < live.door_indices_scratch.size()) {
-            hovered_door = door_hit->door;
+    nw::ObjectHandle hovered_obj{};
+    if (!live.interactive_handles_scratch.empty()) {
+        const auto picked = renderer.pick_live_area_object(
+            point.x, point.y, live_rect, live.interactive_handles_scratch);
+        if (picked.type == nw::ObjectType::door) {
+            hovered_door = picked;
+        } else {
+            hovered_obj = picked;
+        }
+    }
+    if (hovered_door == nw::ObjectHandle{} && hovered_obj == nw::ObjectHandle{} && !live.overlay_anchors.empty()) {
+        if (const auto ray = renderer.viewer_viewport_ray(point.x, point.y, live_rect)) {
+            hovered_door = nw::toolset::find_live_hovered_open_transition_door(
+                live.session, live.overlay_anchors, ray->origin, ray->displacement);
         }
     }
 
-    nw::ObjectHandle hovered_obj{};
-    if (hovered_door == nw::ObjectHandle{}) {
-        hovered_obj = renderer.pick_live_area_object(point.x, point.y, live_rect);
-    }
-
-    const bool is_dm = live.session.role == nw::server::SimSessionRole::dm;
-    const bool object_claims_cursor = hovered_door != nw::ObjectHandle{}
-        || (hovered_obj != nw::ObjectHandle{}
-            && (is_dm || hovered_obj != live.session.controlled_actor)
-            && (hovered_obj.type != nw::ObjectType::placeable
-                || nw::toolset::is_live_placeable_usable(live.session, hovered_obj)));
+    const bool object_claims_cursor = hovered_door != nw::ObjectHandle{} || hovered_obj != nw::ObjectHandle{};
 
     const std::optional<glm::vec3> ground_hit = object_claims_cursor
         ? std::nullopt

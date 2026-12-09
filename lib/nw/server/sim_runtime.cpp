@@ -95,6 +95,9 @@ void ensure_runtime_area_tables(SimRuntime& runtime)
     if (runtime.area_pending_doors.size() != runtime.world.areas.size()) {
         runtime.area_pending_doors.resize(runtime.world.areas.size());
     }
+    if (runtime.area_pending_placeables.size() != runtime.world.areas.size()) {
+        runtime.area_pending_placeables.resize(runtime.world.areas.size());
+    }
 }
 
 float horizontal_dist_sq(glm::vec3 a, glm::vec3 b) noexcept
@@ -135,6 +138,88 @@ void clear_pending_door_interact(std::vector<SimPendingDoorInteract>& pending, O
     std::erase_if(pending, [&](const SimPendingDoorInteract& entry) {
         return entry.actor == actor;
     });
+}
+
+void clear_pending_placeable_interact(std::vector<SimPendingPlaceableInteract>& pending, ObjectHandle actor) noexcept
+{
+    std::erase_if(pending, [&](const SimPendingPlaceableInteract& entry) {
+        return entry.actor == actor;
+    });
+}
+
+bool within_placeable_interact_reach(glm::vec3 plc_pos, glm::vec3 approach_pos,
+    glm::vec3 actor_pos, float reach) noexcept
+{
+    const float reach_sq = reach * reach;
+    if (horizontal_dist_sq(actor_pos, plc_pos) <= reach_sq) {
+        return true;
+    }
+    constexpr float approach_arrive_sq = 0.65f * 0.65f;
+    return horizontal_dist_sq(actor_pos, approach_pos) <= approach_arrive_sq;
+}
+
+glm::vec3 resolve_placeable_approach_position(const AreaNavigationState& nav,
+    glm::vec3 plc_pos, glm::vec3 actor_pos) noexcept
+{
+    if (!nav.initialized || !finite_vec3(plc_pos) || !finite_vec3(actor_pos)) {
+        return plc_pos;
+    }
+
+    constexpr std::array<float, 4> k_ring_radii{0.85f, 1.35f, 1.90f, 2.50f};
+    constexpr size_t k_dir_count = 8u;
+    constexpr size_t k_batch_count = 1u + k_ring_radii.size() * k_dir_count;
+    constexpr float k_two_pi = 6.28318530717958647692f;
+
+    const float dx = actor_pos.x - plc_pos.x;
+    const float dy = actor_pos.y - plc_pos.y;
+    const float base_angle = (dx * dx + dy * dy > 1e-6f) ? std::atan2(dy, dx) : 0.0f;
+
+    auto search_at_z = [&](float sample_z, glm::vec3& out_best) noexcept -> bool {
+        std::array<glm::vec3, k_batch_count> samples{};
+        std::array<nav::NavStatus, k_batch_count> statuses{};
+        samples[0] = glm::vec3{plc_pos.x, plc_pos.y, sample_z};
+        size_t idx = 1u;
+        for (const float radius : k_ring_radii) {
+            for (size_t d = 0; d < k_dir_count; ++d) {
+                const float angle = base_angle + (k_two_pi * static_cast<float>(d)) / static_cast<float>(k_dir_count);
+                samples[idx++] = glm::vec3{
+                    plc_pos.x + std::cos(angle) * radius,
+                    plc_pos.y + std::sin(angle) * radius,
+                    sample_z,
+                };
+            }
+        }
+        (void)nav::validate_nav_positions(nav.nav_world, samples, statuses);
+        if (statuses[0] == nav::NavStatus::ok) {
+            out_best = samples[0];
+            return true;
+        }
+        bool found = false;
+        float best_score = std::numeric_limits<float>::infinity();
+        for (size_t i = 1u; i < k_batch_count; ++i) {
+            if (statuses[i] != nav::NavStatus::ok) {
+                continue;
+            }
+            const float dist_plc = std::sqrt(horizontal_dist_sq(samples[i], plc_pos));
+            const float dist_actor = std::sqrt(horizontal_dist_sq(samples[i], actor_pos));
+            const float score = dist_plc + 0.25f * dist_actor;
+            if (!found || score < best_score) {
+                found = true;
+                best_score = score;
+                out_best = samples[i];
+            }
+        }
+        return found;
+    };
+
+    glm::vec3 best = plc_pos;
+    if (search_at_z(plc_pos.z, best)) {
+        return best;
+    }
+    if (std::abs(plc_pos.z - actor_pos.z) > 0.2f && search_at_z(actor_pos.z, best)) {
+        return best;
+    }
+    return plc_pos;
 }
 
 struct OwnedScriptCall {
@@ -853,6 +938,7 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
     staged.area_document_ids.resize(staged.world.areas.size(), 0u);
     staged.area_events.resize(staged.world.areas.size());
     staged.area_pending_doors.resize(staged.world.areas.size());
+    staged.area_pending_placeables.resize(staged.world.areas.size());
     staged.sessions.resize(staged.world.session_controls.size());
     staged.peer_events.resize(staged.world.session_controls.size());
     staged.initialized = true;
@@ -1512,6 +1598,14 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
         if (!find_actor_in_sim_areas(runtime, req.actor, AreaInstanceId{}, src_area, src_idx)) {
             out_status[i] = Status::unknown_target;
             continue;
+        }
+
+        const uint16_t src_slot = src_area->instance_id.slot;
+        if (src_slot < runtime.area_pending_doors.size()) {
+            clear_pending_door_interact(runtime.area_pending_doors[src_slot], req.actor);
+        }
+        if (src_slot < runtime.area_pending_placeables.size()) {
+            clear_pending_placeable_interact(runtime.area_pending_placeables[src_slot], req.actor);
         }
 
         const glm::vec3 orientation{std::cos(req.yaw), std::sin(req.yaw), 0.0f};
@@ -2302,6 +2396,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             });
             if (std::abs(move_cmd.point.x) > 1e-4f || std::abs(move_cmd.point.y) > 1e-4f) {
                 clear_pending_door_interact(runtime.area_pending_doors[slot], binding.actor);
+                clear_pending_placeable_interact(runtime.area_pending_placeables[slot], binding.actor);
             }
             --session.move_axis_hold_ticks;
             if (session.move_axis_hold_ticks == 0u) {
@@ -2324,6 +2419,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
 
             if (cmd.kind != SimCommandKind::interact_door) {
                 clear_pending_door_interact(runtime.area_pending_doors[slot], cmd.actor);
+            }
+            if (cmd.kind != SimCommandKind::interact_placeable) {
+                clear_pending_placeable_interact(runtime.area_pending_placeables[slot], cmd.actor);
             }
             switch (cmd.kind) {
             case SimCommandKind::move_to:
@@ -2521,17 +2619,42 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 auto& objects = nw::kernel::objects();
                 const auto* plc = objects.get<nw::Placeable>(cmd.target);
                 const auto* plc_sp = plc ? objects.components().find_spatial(cmd.target) : nullptr;
-                if (!plc || !plc_sp || plc_sp->area != area->area_handle.id) {
+                if (!plc || !plc_sp || plc_sp->area != area->area_handle.id || !finite_vec3(plc_sp->position)) {
                     ++out_stats.admission.rejected_invalid;
                     push_peer_rejection(runtime, s, cmd, Status::unknown_target);
                     continue;
                 }
-                const gameplay::GameEvent used_ev{
-                    .target = cmd.target,
-                    .actor = cmd.actor,
-                    .kind = gameplay::GameEventKind::placeable_used,
-                };
-                gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                clear_pending_placeable_interact(runtime.area_pending_placeables[slot], cmd.actor);
+                const auto& nav = runtime.area_nav[slot];
+                const glm::vec3 actor_pos = area->poses[actor_idx].position;
+                const glm::vec3 approach = resolve_placeable_approach_position(nav, plc_sp->position, actor_pos);
+                if (!nav.initialized
+                    || within_placeable_interact_reach(
+                        plc_sp->position, approach, actor_pos, sim_default_placeable_interact_reach)) {
+                    const glm::vec3 to_plc = plc_sp->position - actor_pos;
+                    if (to_plc.x * to_plc.x + to_plc.y * to_plc.y > 1e-6f) {
+                        area->poses[actor_idx].yaw = std::atan2(to_plc.y, to_plc.x);
+                        mark_sim_actor_pose_dirty(*area, actor_idx);
+                    }
+                    const gameplay::GameEvent used_ev{
+                        .target = cmd.target,
+                        .actor = cmd.actor,
+                        .kind = gameplay::GameEventKind::placeable_used,
+                    };
+                    gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                } else {
+                    runtime.area_pending_placeables[slot].push_back(SimPendingPlaceableInteract{
+                        .actor = cmd.actor,
+                        .placeable = cmd.target,
+                        .placeable_position = plc_sp->position,
+                        .approach_position = approach,
+                    });
+                    per_area_actions[slot].push_back(gameplay::ActorActionRequest{
+                        .actor_index = actor_idx,
+                        .kind = gameplay::ActionKind::move_to,
+                        .destination = approach,
+                    });
+                }
                 break;
             }
             case SimCommandKind::start_conversation: {
@@ -2873,6 +2996,61 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         out_stats.nav.rebuilt_tile_count += arrival_stats.rebuilt_tile_count;
                         out_stats.nav.invalidated_routes += arrival_stats.invalidated_routes;
                     }
+                }
+
+                // Resolve pending approach-then-use placeable interactions once actors enter reach.
+                auto& pending_placeables = runtime.area_pending_placeables[slot];
+                if (!pending_placeables.empty()) {
+                    auto& objects = nw::kernel::objects();
+                    std::vector<SimPendingPlaceableInteract> still_pending;
+                    still_pending.reserve(pending_placeables.size());
+                    for (const auto& entry : pending_placeables) {
+                        const auto it = area.actor_index_by_handle.find(entry.actor.to_ull());
+                        if (it == area.actor_index_by_handle.end() || it->second >= actor_count) {
+                            continue;
+                        }
+                        const auto* plc = objects.get<nw::Placeable>(entry.placeable);
+                        const auto* plc_sp = plc ? objects.components().find_spatial(entry.placeable) : nullptr;
+                        if (!plc || !plc_sp || plc_sp->area != area.area_handle.id || !finite_vec3(plc_sp->position)) {
+                            continue;
+                        }
+                        const uint32_t idx = it->second;
+                        if (within_placeable_interact_reach(
+                                plc_sp->position, entry.approach_position, area.poses[idx].position,
+                                sim_default_placeable_interact_reach)) {
+                            if (idx < area.actions.size()) {
+                                area.actions[idx].kind = gameplay::ActionKind::cancel;
+                                area.actions[idx].phase = gameplay::ActionPhase::idle;
+                            }
+                            if (idx < area.routes.size()) {
+                                area.routes[idx].flags = route_flag_none;
+                                area.routes[idx].corner_count = 0;
+                                area.routes[idx].active_corner = 0;
+                            }
+                            const glm::vec3 to_plc = plc_sp->position - area.poses[idx].position;
+                            if (to_plc.x * to_plc.x + to_plc.y * to_plc.y > 1e-6f) {
+                                area.poses[idx].yaw = std::atan2(to_plc.y, to_plc.x);
+                                area.poses[idx].speed = 0.0f;
+                                area.poses[idx].locomotion = 0u;
+                                area.poses[idx].flags = static_cast<uint16_t>(area.poses[idx].flags & ~pose_flag_moving);
+                                mark_sim_actor_pose_dirty(area, idx);
+                            }
+                            const gameplay::GameEvent used_ev{
+                                .target = entry.placeable,
+                                .actor = entry.actor,
+                                .kind = gameplay::GameEventKind::placeable_used,
+                            };
+                            gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                            continue;
+                        }
+                        const bool still_moving = (idx < area.actions.size()
+                                                      && area.actions[idx].kind == gameplay::ActionKind::move_to)
+                            && (idx >= move_status.size() || move_status[idx] != gameplay::ActionMovementStatus::failed);
+                        if (still_moving) {
+                            still_pending.push_back(entry);
+                        }
+                    }
+                    pending_placeables = std::move(still_pending);
                 }
 
                 for (uint32_t d = 0; d < nav.doors.size(); ++d) {

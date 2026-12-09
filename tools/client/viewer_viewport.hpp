@@ -87,8 +87,10 @@ public:
     [[nodiscard]] bool draw_live_area(nw::gfx::CommandList* command_list,
         uint64_t expected_scene_generation, ClientViewportRect viewport, int32_t dt_ms);
     // Picks a visible area object at pixel coordinates without mutating editor selection.
+    // When candidates is non-empty, restricts picking to valid installed candidate handles.
     [[nodiscard]] nw::ObjectHandle pick_live_area_object(
-        float pixel_x, float pixel_y, ClientViewportRect viewport);
+        float pixel_x, float pixel_y, ClientViewportRect viewport,
+        std::span<const nw::ObjectHandle> candidates = {});
     [[nodiscard]] bool render_preview(nw::gfx::CommandList* command_list,
         const std::filesystem::path& project_dir,
         uint64_t module_generation,

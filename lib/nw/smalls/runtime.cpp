@@ -536,6 +536,7 @@ void Runtime::load_profile_gameplay_hooks()
     profile_placeable_state_propset_type_ = invalid_type_id;
     profile_placeable_useable_offset_ = UINT32_MAX;
     profile_placeable_has_inventory_offset_ = UINT32_MAX;
+    profile_placeable_static_offset_ = UINT32_MAX;
     profile_placeable_locked_offset_ = UINT32_MAX;
     profile_placeable_trapped_offset_ = UINT32_MAX;
     profile_trigger_state_propset_type_ = invalid_type_id;
@@ -729,6 +730,8 @@ void Runtime::load_profile_gameplay_hooks()
                     profile_placeable_useable_offset_ = f.offset;
                 } else if (f.name.view() == "has_inventory") {
                     profile_placeable_has_inventory_offset_ = f.offset;
+                } else if (f.name.view() == "static") {
+                    profile_placeable_static_offset_ = f.offset;
                 } else if (f.name.view() == "locked") {
                     profile_placeable_locked_offset_ = f.offset;
                 } else if (f.name.view() == "is_trapped") {
@@ -1543,13 +1546,19 @@ bool Runtime::profile_object_interaction_flags(std::span<const ObjectHandle> obj
                     const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
                     if (hdr->alive()) {
                         const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
-                        const bool useable = profile_placeable_useable_offset_ != UINT32_MAX
+                        const bool is_static = profile_placeable_static_offset_ != UINT32_MAX
+                            && read_i32(base, profile_placeable_static_offset_) != 0;
+                        const bool useable = !is_static
+                            && profile_placeable_useable_offset_ != UINT32_MAX
                             && read_i32(base, profile_placeable_useable_offset_) != 0;
-                        const bool has_inv = profile_placeable_has_inventory_offset_ != UINT32_MAX
+                        const bool has_inv = !is_static
+                            && profile_placeable_has_inventory_offset_ != UINT32_MAX
                             && read_i32(base, profile_placeable_has_inventory_offset_) != 0;
-                        const bool locked = profile_placeable_locked_offset_ != UINT32_MAX
+                        const bool locked = !is_static
+                            && profile_placeable_locked_offset_ != UINT32_MAX
                             && read_i32(base, profile_placeable_locked_offset_) != 0;
-                        const bool trapped = profile_placeable_trapped_offset_ != UINT32_MAX
+                        const bool trapped = !is_static
+                            && profile_placeable_trapped_offset_ != UINT32_MAX
                             && read_i32(base, profile_placeable_trapped_offset_) != 0;
                         if (useable || has_inv) { flags |= object_interact_usable; }
                         if (has_inv) { flags |= object_interact_inventory; }
