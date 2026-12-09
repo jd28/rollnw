@@ -719,11 +719,11 @@ fn count_creatures_near(a: Area, x: float, y: float, r: float): int {
     auto populate_area = [&](nw::Area* area, nw::Creature* mob, nw::Door* door, nw::Trigger* trig) {
         area->triggers.push_back(trig);
         components.set_area(mob->handle(), area->handle().id);
-        components.set_position(mob->handle(), {5.0f, 10.0f, 0.0f});
+        components.set_position(mob->handle(), {13.5f, 10.0f, 0.0f});
         components.set_area(door->handle(), area->handle().id);
         components.set_position(door->handle(), {15.0f, 10.0f, 0.0f});
         components.set_area(trig->handle(), area->handle().id);
-        components.set_position(trig->handle(), {4.0f, 9.0f, 0.0f});
+        components.set_position(trig->handle(), {12.0f, 9.0f, 0.0f});
         ASSERT_TRUE(components.set_geometry(trig->handle(), box));
     };
     populate_area(area_a, mob_a, door_a, trig_a);
@@ -771,10 +771,11 @@ fn count_creatures_near(a: Area, x: float, y: float, r: float): int {
 
     ASSERT_EQ(sync_sim_area_triggers(sim, ids), 2u);
 
-    // Spawn mob_a inside Instance A's trigger footprint (5,10); spawn mob_b OUTSIDE Instance B's trigger (25,10).
+    // Spawn mob_a inside Instance A's trigger footprint and within reach of door_a (13.5,10);
+    // spawn mob_b OUTSIDE Instance B's trigger (25,10).
     components.set_position(mob_b->handle(), {25.0f, 10.0f, 0.0f});
     const std::array<SimActorSpawn, 2> spawns = {{
-        SimActorSpawn{.area = ids[0], .actor = mob_a->handle(), .position = {5.0f, 10.0f, 0.0f}},
+        SimActorSpawn{.area = ids[0], .actor = mob_a->handle(), .position = {13.5f, 10.0f, 0.0f}},
         SimActorSpawn{.area = ids[1], .actor = mob_b->handle(), .position = {25.0f, 10.0f, 0.0f}},
     }};
     std::array<uint32_t, 2> actor_indices{};
@@ -829,8 +830,8 @@ fn count_creatures_near(a: Area, x: float, y: float, r: float): int {
     EXPECT_EQ(found_b[1], door_b->handle());
     EXPECT_EQ(found_b[2], trig_b->handle());
 
-    // 4. Smalls area-scoped tag + spatial isolation (even if mob_b moves to identical (5,10) coords!).
-    components.set_position(mob_b->handle(), {5.0f, 10.0f, 0.0f});
+    // 4. Smalls area-scoped tag + spatial isolation (even if mob_b moves to identical (13.5,10) coords!).
+    components.set_position(mob_b->handle(), {13.5f, 10.0f, 0.0f});
     advance_one_tick(sim, stats);
 
     auto make_area_arg = [&](nw::Area* a) {
@@ -857,9 +858,9 @@ fn count_creatures_near(a: Area, x: float, y: float, r: float): int {
     EXPECT_EQ(cnt_b.value.data.ival, 1);
 
     auto near_a = smalls_rt.execute_script("test.m3_multi", "count_creatures_near",
-        {make_area_arg(area_a), nw::smalls::Value::make_float(5.0f), nw::smalls::Value::make_float(10.0f), nw::smalls::Value::make_float(2.0f)});
+        {make_area_arg(area_a), nw::smalls::Value::make_float(13.5f), nw::smalls::Value::make_float(10.0f), nw::smalls::Value::make_float(2.0f)});
     auto near_b = smalls_rt.execute_script("test.m3_multi", "count_creatures_near",
-        {make_area_arg(area_b), nw::smalls::Value::make_float(5.0f), nw::smalls::Value::make_float(10.0f), nw::smalls::Value::make_float(2.0f)});
+        {make_area_arg(area_b), nw::smalls::Value::make_float(13.5f), nw::smalls::Value::make_float(10.0f), nw::smalls::Value::make_float(2.0f)});
     ASSERT_TRUE(near_a.ok());
     ASSERT_TRUE(near_b.ok());
     EXPECT_EQ(near_a.value.data.ival, 1);
