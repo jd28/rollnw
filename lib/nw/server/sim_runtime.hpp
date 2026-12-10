@@ -145,6 +145,23 @@ struct SimModuleTimeConfig {
     uint8_t minutes_per_hour = 2;
 };
 
+struct SimPendingDoorInteract {
+    ObjectHandle actor{};
+    uint32_t door_index = sim_invalid_slot;
+    nav::NavDoorState target_state = nav::NavDoorState::closed;
+    uint8_t side = 0;
+};
+
+struct SimPendingPlaceableInteract {
+    ObjectHandle actor{};
+    ObjectHandle placeable{};
+    glm::vec3 placeable_position{0.0f};
+    glm::vec3 approach_position{0.0f};
+};
+
+constexpr float sim_default_door_interact_reach = 2.25f;
+constexpr float sim_default_placeable_interact_reach = 2.25f;
+
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
 // navigation state, trigger polygons, bounded script/GC budgets, per-session
 // bounded command queues, and per-tick event/dirty staging for Lane A and Lane B.
@@ -155,8 +172,10 @@ struct SimRuntime {
     std::vector<AreaTriggerState> area_triggers; // Parallel to world.areas
     std::vector<uint32_t> area_document_ids;     // Parallel to world.areas; CatalogViews document ID or 0
     std::vector<SimSessionInputState> sessions;
-    std::vector<std::vector<SimEventRow>> area_events; // Parallel to world.areas; cleared each tick
-    std::vector<std::vector<SimEventRow>> peer_events; // Per-session targeted rejections; cleared after drain
+    std::vector<std::vector<SimEventRow>> area_events;                             // Parallel to world.areas; cleared each tick
+    std::vector<std::vector<SimPendingDoorInteract>> area_pending_doors;           // Parallel to world.areas; approach-then-toggle requests
+    std::vector<std::vector<SimPendingPlaceableInteract>> area_pending_placeables; // Parallel to world.areas; approach-then-use requests
+    std::vector<std::vector<SimEventRow>> peer_events;                             // Per-session targeted rejections; cleared after drain
     std::vector<SimTriggerCrossing> last_tick_trigger_crossings;
     gameplay::GameEventQueue game_events;
     gameplay::JournalState journal;

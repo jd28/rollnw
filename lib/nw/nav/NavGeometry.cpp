@@ -790,6 +790,14 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
 
     stats.unique_resource_count = cached_models.size();
     stats.append = append_nav_geometry_models(append_inputs, output.geometry);
+    // In NWN, every triangle in a placeable .pwk mesh is an authored non-walkable
+    // cutout polygon (walk-through placeables ship no PWK trimesh), even when
+    // exporters leave default face material ID 1 (e.g. plc_dwchair, plc_schair).
+    for (size_t t = 0; t < output.geometry.kind.size(); ++t) {
+        if (output.geometry.kind[t] == NavGeometryKind::placeable_pwk) {
+            output.geometry.surface[t] = 7u;
+        }
+    }
     for (auto& door : output.doors) {
         const std::array axes{
             door.normal,

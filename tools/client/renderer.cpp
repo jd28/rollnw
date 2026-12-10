@@ -277,16 +277,18 @@ bool ClientRenderer::draw_live_area_viewport(uint64_t expected_scene_generation,
 }
 
 nw::ObjectHandle ClientRenderer::pick_live_area_object(
-    float pixel_x, float pixel_y, ClientViewportRect viewport)
+    float pixel_x, float pixel_y, ClientViewportRect viewport,
+    std::span<const nw::ObjectHandle> candidates)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
     if (backend_ == Backend::nwgfx) {
-        return nwgfx_.pick_live_area_object(pixel_x, pixel_y, viewport);
+        return nwgfx_.pick_live_area_object(pixel_x, pixel_y, viewport, candidates);
     }
 #endif
     (void)pixel_x;
     (void)pixel_y;
     (void)viewport;
+    (void)candidates;
     return nw::ObjectHandle{};
 }
 

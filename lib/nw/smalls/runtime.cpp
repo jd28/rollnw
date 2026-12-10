@@ -525,9 +525,25 @@ void Runtime::load_profile_gameplay_hooks()
     profile_door_hook_type_hook_ = nullptr;
     profile_door_hook_type_for_appearance_hook_ = nullptr;
     profile_replace_sound_radius_hook_ = nullptr;
+    profile_cursor_resource_hook_ = nullptr;
     profile_script_slots_.fill(ProfileScriptFieldBinding{});
     profile_door_state_propset_type_ = invalid_type_id;
     profile_door_open_state_offset_ = UINT32_MAX;
+    profile_door_locked_offset_ = UINT32_MAX;
+    profile_door_trapped_offset_ = UINT32_MAX;
+    profile_door_linked_to_offset_ = UINT32_MAX;
+    profile_door_linked_to_flags_offset_ = UINT32_MAX;
+    profile_placeable_state_propset_type_ = invalid_type_id;
+    profile_placeable_useable_offset_ = UINT32_MAX;
+    profile_placeable_has_inventory_offset_ = UINT32_MAX;
+    profile_placeable_static_offset_ = UINT32_MAX;
+    profile_placeable_locked_offset_ = UINT32_MAX;
+    profile_placeable_trapped_offset_ = UINT32_MAX;
+    profile_trigger_state_propset_type_ = invalid_type_id;
+    profile_trigger_type_offset_ = UINT32_MAX;
+    profile_trigger_trapped_offset_ = UINT32_MAX;
+    profile_trigger_linked_to_offset_ = UINT32_MAX;
+    profile_trigger_linked_to_flags_offset_ = UINT32_MAX;
 
     if (!profile_hook_module_) {
         return;
@@ -642,6 +658,13 @@ void Runtime::load_profile_gameplay_hooks()
     }
     profile_replace_sound_radius_hook_ = sound_radius_hook;
 
+    const auto* cursor_hook = profile_hook_module_->get_function("cursor_resource");
+    const std::array cursor_params{string_type()};
+    if (cursor_hook && !function_has_signature(*this, cursor_hook, cursor_params, string_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile cursor_resource hook");
+    }
+    profile_cursor_resource_hook_ = cursor_hook;
+
     const TypeID resref_type = type_id("core.types.ResRef", false);
     const auto resolve_descriptor_propset = [&](StringView hook_name) -> TypeID {
         const auto* hook = profile_hook_module_->get_function(hook_name);
@@ -665,14 +688,81 @@ void Runtime::load_profile_gameplay_hooks()
     const TypeID door_type = resolve_descriptor_propset("door_state_propset");
     if (door_type != invalid_type_id) {
         if (const auto* def = get_struct_def(door_type)) {
+            profile_door_state_propset_type_ = door_type;
             for (uint32_t i = 0; i < def->field_count; ++i) {
                 const auto& f = def->fields[i];
                 if (f.name.view() == "open_state"
                     && f.type_id == int_type()
                     && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
-                    profile_door_state_propset_type_ = door_type;
                     profile_door_open_state_offset_ = f.offset;
-                    break;
+                } else if (f.name.view() == "locked"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_door_locked_offset_ = f.offset;
+                } else if (f.name.view() == "is_trapped"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_door_trapped_offset_ = f.offset;
+                } else if (f.name.view() == "linked_to"
+                    && f.type_id == string_type()
+                    && static_cast<size_t>(f.offset) + sizeof(HeapPtr) <= def->size) {
+                    profile_door_linked_to_offset_ = f.offset;
+                } else if (f.name.view() == "linked_to_flags"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_door_linked_to_flags_offset_ = f.offset;
+                }
+            }
+        }
+    }
+
+    const TypeID plc_type = resolve_descriptor_propset("placeable_scripts_propset");
+    if (plc_type != invalid_type_id) {
+        if (const auto* def = get_struct_def(plc_type)) {
+            profile_placeable_state_propset_type_ = plc_type;
+            for (uint32_t i = 0; i < def->field_count; ++i) {
+                const auto& f = def->fields[i];
+                if (f.type_id != int_type()
+                    || static_cast<size_t>(f.offset) + sizeof(int32_t) > def->size) {
+                    continue;
+                }
+                if (f.name.view() == "useable") {
+                    profile_placeable_useable_offset_ = f.offset;
+                } else if (f.name.view() == "has_inventory") {
+                    profile_placeable_has_inventory_offset_ = f.offset;
+                } else if (f.name.view() == "static") {
+                    profile_placeable_static_offset_ = f.offset;
+                } else if (f.name.view() == "locked") {
+                    profile_placeable_locked_offset_ = f.offset;
+                } else if (f.name.view() == "is_trapped") {
+                    profile_placeable_trapped_offset_ = f.offset;
+                }
+            }
+        }
+    }
+
+    const TypeID trig_type = resolve_descriptor_propset("trigger_scripts_propset");
+    if (trig_type != invalid_type_id) {
+        if (const auto* def = get_struct_def(trig_type)) {
+            profile_trigger_state_propset_type_ = trig_type;
+            for (uint32_t i = 0; i < def->field_count; ++i) {
+                const auto& f = def->fields[i];
+                if (f.name.view() == "trigger_type"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_trigger_type_offset_ = f.offset;
+                } else if (f.name.view() == "is_trapped"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_trigger_trapped_offset_ = f.offset;
+                } else if (f.name.view() == "linked_to"
+                    && f.type_id == string_type()
+                    && static_cast<size_t>(f.offset) + sizeof(HeapPtr) <= def->size) {
+                    profile_trigger_linked_to_offset_ = f.offset;
+                } else if (f.name.view() == "linked_to_flags"
+                    && f.type_id == int_type()
+                    && static_cast<size_t>(f.offset) + sizeof(int32_t) <= def->size) {
+                    profile_trigger_linked_to_flags_offset_ = f.offset;
                 }
             }
         }
@@ -1397,6 +1487,136 @@ bool Runtime::profile_door_open_states(std::span<const ObjectHandle> doors,
     return true;
 }
 
+bool Runtime::profile_object_interaction_flags(std::span<const ObjectHandle> objects,
+    std::span<uint8_t> out_flags)
+{
+    if (objects.size() != out_flags.size()) {
+        return false;
+    }
+    std::fill(out_flags.begin(), out_flags.end(), uint8_t{0});
+    auto read_i32 = [](const uint8_t* base, uint32_t offset) noexcept -> int32_t {
+        int32_t v = 0;
+        std::memcpy(&v, base + offset, sizeof(int32_t));
+        return v;
+    };
+    for (size_t i = 0; i < objects.size(); ++i) {
+        const auto handle = objects[i];
+        if (handle.id == object_invalid) { continue; }
+        switch (handle.type) {
+        case ObjectType::door: {
+            uint8_t flags = object_interact_usable;
+            if (profile_door_state_propset_type_ != invalid_type_id) {
+                const auto ref = find_propset_ref(profile_door_state_propset_type_, handle);
+                if (ref.storage == ValueStorage::propset && ref.data.propset_ptr) {
+                    const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
+                    if (hdr->alive()) {
+                        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+                        if (profile_door_locked_offset_ != UINT32_MAX
+                            && read_i32(base, profile_door_locked_offset_) != 0) {
+                            flags |= object_interact_locked;
+                        }
+                        if (profile_door_trapped_offset_ != UINT32_MAX
+                            && read_i32(base, profile_door_trapped_offset_) != 0) {
+                            flags |= object_interact_trapped;
+                        }
+                        const bool has_link_flags = profile_door_linked_to_flags_offset_ != UINT32_MAX
+                            && read_i32(base, profile_door_linked_to_flags_offset_) != 0;
+                        bool has_link_target = false;
+                        if (has_link_flags && profile_door_linked_to_offset_ != UINT32_MAX) {
+                            HeapPtr str_ptr{};
+                            std::memcpy(&str_ptr, base + profile_door_linked_to_offset_, sizeof(HeapPtr));
+                            if (str_ptr.value != 0 && !get_string_view(str_ptr).empty()) {
+                                has_link_target = true;
+                            }
+                        }
+                        if (has_link_flags && has_link_target) {
+                            flags |= object_interact_transition;
+                        }
+                    }
+                }
+            }
+            out_flags[i] = flags;
+            break;
+        }
+        case ObjectType::placeable: {
+            uint8_t flags = 0;
+            if (profile_placeable_state_propset_type_ != invalid_type_id) {
+                const auto ref = find_propset_ref(profile_placeable_state_propset_type_, handle);
+                if (ref.storage == ValueStorage::propset && ref.data.propset_ptr) {
+                    const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
+                    if (hdr->alive()) {
+                        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+                        const bool is_static = profile_placeable_static_offset_ != UINT32_MAX
+                            && read_i32(base, profile_placeable_static_offset_) != 0;
+                        const bool useable = !is_static
+                            && profile_placeable_useable_offset_ != UINT32_MAX
+                            && read_i32(base, profile_placeable_useable_offset_) != 0;
+                        const bool has_inv = !is_static
+                            && profile_placeable_has_inventory_offset_ != UINT32_MAX
+                            && read_i32(base, profile_placeable_has_inventory_offset_) != 0;
+                        const bool locked = !is_static
+                            && profile_placeable_locked_offset_ != UINT32_MAX
+                            && read_i32(base, profile_placeable_locked_offset_) != 0;
+                        const bool trapped = !is_static
+                            && profile_placeable_trapped_offset_ != UINT32_MAX
+                            && read_i32(base, profile_placeable_trapped_offset_) != 0;
+                        if (useable || has_inv) { flags |= object_interact_usable; }
+                        if (has_inv) { flags |= object_interact_inventory; }
+                        if (locked) { flags |= object_interact_locked; }
+                        if (trapped) { flags |= object_interact_trapped; }
+                    }
+                }
+            }
+            out_flags[i] = flags;
+            break;
+        }
+        case ObjectType::trigger: {
+            uint8_t flags = 0;
+            if (profile_trigger_state_propset_type_ != invalid_type_id) {
+                const auto ref = find_propset_ref(profile_trigger_state_propset_type_, handle);
+                if (ref.storage == ValueStorage::propset && ref.data.propset_ptr) {
+                    const auto* hdr = reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr);
+                    if (hdr->alive()) {
+                        const auto* base = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+                        const int32_t ttype = profile_trigger_type_offset_ != UINT32_MAX
+                            ? read_i32(base, profile_trigger_type_offset_)
+                            : 0;
+                        const bool has_link_flags = profile_trigger_linked_to_flags_offset_ != UINT32_MAX
+                            && read_i32(base, profile_trigger_linked_to_flags_offset_) != 0;
+                        bool has_link_target = false;
+                        if (has_link_flags && profile_trigger_linked_to_offset_ != UINT32_MAX) {
+                            HeapPtr str_ptr{};
+                            std::memcpy(&str_ptr, base + profile_trigger_linked_to_offset_, sizeof(HeapPtr));
+                            if (str_ptr.value != 0 && !get_string_view(str_ptr).empty()) {
+                                has_link_target = true;
+                            }
+                        }
+                        if (ttype == 1 || (has_link_flags && has_link_target)) {
+                            flags |= object_interact_usable | object_interact_transition;
+                        }
+                        const bool trapped = (profile_trigger_trapped_offset_ != UINT32_MAX
+                                                 && read_i32(base, profile_trigger_trapped_offset_) != 0)
+                            || ttype == 2;
+                        if (trapped) {
+                            flags |= object_interact_trapped;
+                        }
+                    }
+                }
+            }
+            out_flags[i] = flags;
+            break;
+        }
+        case ObjectType::item:
+        case ObjectType::creature:
+            out_flags[i] = object_interact_usable;
+            break;
+        default:
+            break;
+        }
+    }
+    return true;
+}
+
 bool Runtime::profile_door_hook_types(std::span<const ObjectHandle> doors,
     std::span<int32_t> out_types)
 {
@@ -1437,6 +1657,35 @@ bool Runtime::profile_door_hook_types_for_appearances(std::span<const int32_t> a
             profile_door_hook_type_for_appearance_hook_, {Value::make_int(appearances[i])});
         if (result.ok() && result.value.type_id == int_type() && result.value.data.ival >= -1) {
             out_types[i] = result.value.data.ival;
+        }
+    }
+    return true;
+}
+
+bool Runtime::profile_cursor_resources(std::span<const std::string_view> roles,
+    std::span<std::string> out_resources)
+{
+    if (roles.size() != out_resources.size()) {
+        return false;
+    }
+    for (auto& out : out_resources) {
+        out.clear();
+    }
+    if (!profile_hook_module_ || !profile_cursor_resource_hook_) {
+        return true;
+    }
+    for (size_t i = 0; i < roles.size(); ++i) {
+        if (roles[i].empty()) {
+            continue;
+        }
+        const Value role_val = Value::make_string(alloc_string(roles[i]));
+        auto result = execute_compiled(profile_hook_module_, profile_cursor_resource_hook_, {role_val});
+        if (result.ok() && result.value.type_id == string_type()
+            && result.value.storage == ValueStorage::heap) {
+            const StringView res = get_string_view(result.value.data.hptr);
+            if (!res.empty()) {
+                out_resources[i].assign(res.data(), res.size());
+            }
         }
     }
     return true;

@@ -29,7 +29,7 @@ uint8_t header(Reader& r, uint8_t kind, ViewContext& value)
     require_with_context(r.integer(2) == view_protocol_version && r.u8() == kind,
         "Unsupported view header version/kind");
     const auto flags = r.u8();
-    const uint8_t max_flags = kind == 1 ? 3 : (kind == 3 || kind == 18 || kind == 19 ? 1 : 0);
+    const uint8_t max_flags = kind == 1 ? 7 : (kind == 3 || kind == 18 || kind == 19 ? 1 : 0);
     require_with_context(flags <= max_flags, "Unsupported view flags");
     value = {r.u64(), r.u64(), r.u64()};
     context(value);

@@ -51,7 +51,8 @@ double monotonic_steady_seconds() noexcept
     return std::chrono::duration<double>(now).count();
 }
 
-void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplicationState& state,
+void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+    ClientApplicationState& state, const ClientViewportRect& live_rect,
     float raw_frame_delta_seconds, double now_seconds)
 {
     if (state.live_local_server.active()) {
@@ -93,6 +94,29 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplication
         if (nw::toolset::acquire_gameplay_frame_sample(
                 state.runtime_input, frame_seconds, eligibility, frame_sample)
             == nw::toolset::PreviewStatus::ok) {
+            bool hold_steer_active = false;
+            glm::vec2 hold_world_axis{0.0f};
+            const bool manual_move_active = std::abs(frame_sample.move_axis.x) > 1e-4f
+                || std::abs(frame_sample.move_axis.y) > 1e-4f;
+            if (state.live_play.lmb_ground_held && !manual_move_active
+                && state.live_play.scene_installed && !state.shell.command_palette_visible) {
+                if (!state.live_play.lmb_hold_steering
+                    && (now_seconds - state.live_play.lmb_hold_start_s) >= nw::toolset::k_live_hold_steer_delay_s) {
+                    state.live_play.lmb_hold_steering = true;
+                }
+                if (state.live_play.lmb_hold_steering) {
+                    if (const auto* actor = nw::toolset::find_live_actor(
+                            state.live_play.session, state.live_play.session.controlled_actor)) {
+                        if (const auto surface = renderer.viewer_area_surface_point(
+                                state.live_play.lmb_hold_cursor_point.x,
+                                state.live_play.lmb_hold_cursor_point.y,
+                                live_rect)) {
+                            hold_steer_active = nw::toolset::compute_live_hold_steer_axis(
+                                actor->current.position, *surface, hold_world_axis);
+                        }
+                    }
+                }
+            }
             const auto fixed_stats = nw::toolset::build_gameplay_tick_batch(
                 state.runtime_input, state.live_play.fixed_step,
                 frame_seconds, frame_sample, state.live_play.tick_inputs);
@@ -101,7 +125,10 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplication
                 for (auto& tick : ticks) {
                     (void)nw::toolset::step_pc_follow_camera(
                         state.live_play.camera, tick, nw::toolset::pc_fixed_step_seconds);
-                    if ((tick.flags & nw::toolset::preview_input_camera_relative_move) != 0) {
+                    if (hold_steer_active) {
+                        tick.move_axis = hold_world_axis;
+                        tick.flags |= nw::toolset::preview_input_camera_relative_move;
+                    } else if ((tick.flags & nw::toolset::preview_input_camera_relative_move) != 0) {
                         tick.move_axis = nw::toolset::project_camera_relative_move(
                             tick.move_axis, state.live_play.camera.yaw);
                     }
@@ -116,6 +143,101 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientApplication
 #else
     (void)now_seconds;
 #endif
+}
+
+void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+    ClientApplicationState& state, const ClientViewportRect& live_rect)
+{
+    auto& system_interface = *surfaces.system_interface;
+    auto& live = state.live_play;
+    auto clear_viewport_cursor = [&]() {
+        live.hovered_overlay_target = nw::ObjectHandle{};
+        if (live.viewport_cursor_active) {
+            live.viewport_cursor_active = false;
+            system_interface.SetMouseCursor(live.dm_jump_targeting ? "cross" : "arrow");
+        }
+    };
+
+    if (!surfaces.window
+        || SDL_GetMouseFocus() != surfaces.window
+        || state.shell.command_palette_visible
+        || state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none
+        || live.session.phase != nw::toolset::LiveSessionPhase::ready
+        || !live.scene_installed) {
+        clear_viewport_cursor();
+        return;
+    }
+
+    float mx = 0.0f;
+    float my = 0.0f;
+    (void)SDL_GetMouseState(&mx, &my);
+    const auto point = nw::toolset::to_context_point(surfaces.window, mx, my);
+
+    const bool over_ui = !point_within_viewport(live_rect, point)
+        || (state.shell.bottom_dock_visible() && point_within_element(surfaces.doc, "bottom_dock", point))
+        || (live_dm_left_dock_visible(state) && point_within_element(surfaces.doc, "panel", point))
+        || nw::toolset::live_play_hud_contains_point(state.live_play_hud, point);
+    if (over_ui && !live.lmb_hold_steering) {
+        clear_viewport_cursor();
+        return;
+    }
+
+    if (live.dm_jump_targeting) {
+        live.hovered_overlay_target = nw::ObjectHandle{};
+        live.viewport_cursor_active = true;
+        system_interface.SetMouseCursor("cross");
+        return;
+    }
+
+    if (live.lmb_hold_steering) {
+        live.hovered_overlay_target = nw::ObjectHandle{};
+        const glm::vec2 center{
+            static_cast<float>(live_rect.x) + static_cast<float>(live_rect.width) * 0.5f,
+            static_cast<float>(live_rect.y) + static_cast<float>(live_rect.height) * 0.5f,
+        };
+        live.viewport_cursor_active = true;
+        system_interface.SetMouseCursor(
+            nw::toolset::select_live_hold_cursor_name(center, glm::vec2{point.x, point.y}));
+        return;
+    }
+
+    nw::toolset::collect_live_interactive_pick_candidates(
+        live.session, live.door_handles_scratch, live.door_indices_scratch,
+        live.interactive_handles_scratch);
+
+    nw::ObjectHandle hovered_door{};
+    nw::ObjectHandle hovered_obj{};
+    if (!live.interactive_handles_scratch.empty()) {
+        const auto picked = renderer.pick_live_area_object(
+            point.x, point.y, live_rect, live.interactive_handles_scratch);
+        if (picked.type == nw::ObjectType::door) {
+            hovered_door = picked;
+        } else {
+            hovered_obj = picked;
+        }
+    }
+    if (hovered_door == nw::ObjectHandle{} && hovered_obj == nw::ObjectHandle{} && !live.overlay_anchors.empty()) {
+        if (const auto ray = renderer.viewer_viewport_ray(point.x, point.y, live_rect)) {
+            hovered_door = nw::toolset::find_live_hovered_open_transition_door(
+                live.session, live.overlay_anchors, ray->origin, ray->displacement);
+        }
+    }
+
+    const bool object_claims_cursor = hovered_door != nw::ObjectHandle{} || hovered_obj != nw::ObjectHandle{};
+
+    const std::optional<glm::vec3> ground_hit = object_claims_cursor
+        ? std::nullopt
+        : renderer.viewer_area_surface_point(point.x, point.y, live_rect);
+    const nw::ObjectHandle hovered_trigger = ground_hit.has_value()
+        ? nw::toolset::find_live_hovered_trigger(live.trigger_overlay_anchors, *ground_hit)
+        : nw::ObjectHandle{};
+    const bool hostile_modifier = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+
+    live.hovered_overlay_target = (hovered_door != nw::ObjectHandle{}) ? hovered_door
+                                                                       : (object_claims_cursor ? hovered_obj : hovered_trigger);
+    live.viewport_cursor_active = true;
+    system_interface.SetMouseCursor(nw::toolset::resolve_live_hover_cursor_name(
+        live.session, hovered_door, hovered_obj, ground_hit.has_value(), hostile_modifier, hovered_trigger));
 }
 
 void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientApplicationState& state)
@@ -703,7 +825,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 continue;
             }
             const double now_seconds = monotonic_steady_seconds();
-            pump_live_play_frame(surfaces, state, raw_frame_delta_seconds, now_seconds);
+            const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
+            pump_live_play_frame(surfaces, renderer, state, live_rect, raw_frame_delta_seconds, now_seconds);
             (void)nw::toolset::sync_live_play_hud_state(
                 state.live_play.session, state.live_play.hud, state.live_play.selected_target);
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
@@ -732,7 +855,6 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             const int left_dock_offset_dp = dm_dock_open
                 ? state.shell.docks.pane(nw::toolset::DockRegion::left).size_px
                 : 0;
-            const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
 
             const Uint64 begin_frame_start_counter = SDL_GetPerformanceCounter();
             renderer.begin_frame();
@@ -781,6 +903,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 palette_context->Update();
                 palette_context->Render();
             }
+            update_live_play_hover_cursor(surfaces, renderer, state, live_rect);
             const Uint64 palette_end_counter = SDL_GetPerformanceCounter();
             const Uint64 present_start_counter = palette_end_counter;
             {

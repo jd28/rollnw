@@ -807,6 +807,11 @@ struct Runtime : public nw::kernel::Service {
     // Missing propset or out-of-range values produce -1; valid states are 0..2.
     bool profile_door_open_states(std::span<const ObjectHandle> doors,
         std::span<int32_t> out_states);
+    // Batch interaction capability bitmask (nw::object_interact_*) using startup-
+    // validated door/placeable propsets. Out-of-range/missing propsets produce 0
+    // for placeables and type-based defaults for doors/items/creatures.
+    bool profile_object_interaction_flags(std::span<const ObjectHandle> objects,
+        std::span<uint8_t> out_flags);
     // Batch door hook-type projection through optional selected-profile hooks
     // `door_hook_type(Door): int` and `door_hook_type_for_appearance(int): int`.
     // Unavailable or invalid rows produce -2; valid hook types are >= -1.
@@ -814,6 +819,11 @@ struct Runtime : public nw::kernel::Service {
         std::span<int32_t> out_types);
     bool profile_door_hook_types_for_appearances(std::span<const int32_t> appearances,
         std::span<int32_t> out_types);
+    // Batch cursor resource resolution through optional selected-profile hook
+    // `cursor_resource(string): string`. Missing hook or unmapped roles write
+    // empty strings so callers fall back cleanly to built-in client icons.
+    bool profile_cursor_resources(std::span<const std::string_view> roles,
+        std::span<std::string> out_resources);
     // Optional selected-profile CAS mutation for sound radius editing
     // (`replace_sound_radius(Sound, float, float): bool`).
     [[nodiscard]] bool profile_replace_sound_radius(ObjectHandle sound,
@@ -1967,9 +1977,25 @@ private:
     const CompiledFunction* profile_door_hook_type_hook_ = nullptr;
     const CompiledFunction* profile_door_hook_type_for_appearance_hook_ = nullptr;
     const CompiledFunction* profile_replace_sound_radius_hook_ = nullptr;
+    const CompiledFunction* profile_cursor_resource_hook_ = nullptr;
     std::array<ProfileScriptFieldBinding, static_cast<size_t>(ObjectScriptSlot::count)> profile_script_slots_{};
     TypeID profile_door_state_propset_type_ = invalid_type_id;
     uint32_t profile_door_open_state_offset_ = UINT32_MAX;
+    uint32_t profile_door_locked_offset_ = UINT32_MAX;
+    uint32_t profile_door_trapped_offset_ = UINT32_MAX;
+    uint32_t profile_door_linked_to_offset_ = UINT32_MAX;
+    uint32_t profile_door_linked_to_flags_offset_ = UINT32_MAX;
+    TypeID profile_placeable_state_propset_type_ = invalid_type_id;
+    uint32_t profile_placeable_useable_offset_ = UINT32_MAX;
+    uint32_t profile_placeable_has_inventory_offset_ = UINT32_MAX;
+    uint32_t profile_placeable_static_offset_ = UINT32_MAX;
+    uint32_t profile_placeable_locked_offset_ = UINT32_MAX;
+    uint32_t profile_placeable_trapped_offset_ = UINT32_MAX;
+    TypeID profile_trigger_state_propset_type_ = invalid_type_id;
+    uint32_t profile_trigger_type_offset_ = UINT32_MAX;
+    uint32_t profile_trigger_trapped_offset_ = UINT32_MAX;
+    uint32_t profile_trigger_linked_to_offset_ = UINT32_MAX;
+    uint32_t profile_trigger_linked_to_flags_offset_ = UINT32_MAX;
     std::span<const std::pair<String, String>> active_script_params_;
     JournalScriptHooks journal_script_hooks_{};
     void load_profile_display_hooks();

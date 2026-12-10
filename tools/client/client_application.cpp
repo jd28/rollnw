@@ -11,6 +11,7 @@
 #include "client_preferences.hpp"
 #include "client_rml_runtime.hpp"
 #include "client_runtime.hpp"
+#include "client_system_interface.hpp"
 #include "play_preview_inventory.hpp"
 #include "rollnw_tool_version.hpp"
 #include <RmlUi/Core.h>
@@ -88,7 +89,7 @@ int run_client_application(const char* executable, const ClientApplicationOption
     }
 
     // -- RmlUI SDL system interface --
-    SystemInterface_SDL system_interface;
+    nw::toolset::ClientSystemInterface system_interface;
     system_interface.SetWindow(window);
 
     auto* rml_renderer = renderer.render_interface();
@@ -103,6 +104,7 @@ int run_client_application(const char* executable, const ClientApplicationOption
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to find rollnw client UI assets");
         return 1;
     }
+    system_interface.set_ui_dir(ui_dir);
 
     nw::toolset::ClientRmlRuntime rml_runtime{ui_dir, nw::kernel::resman()};
     if (!rml_runtime.initialize(system_interface, *rml_renderer, client_base_path(), {frame_width, frame_height})) {

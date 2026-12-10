@@ -49,6 +49,7 @@ enum class SimConversationRole : uint8_t {
 constexpr uint8_t sim_command_flag_has_point = 1u << 0;
 constexpr uint8_t sim_command_flag_hostile = 1u << 1;
 constexpr uint8_t sim_command_flag_world_move = 1u << 2;
+constexpr uint8_t sim_command_flag_auto_position = 1u << 3;
 
 // Bounded gameplay command (Client -> Server, RNSC v1).
 enum class SimCommandKind : uint8_t {
@@ -69,7 +70,7 @@ enum class SimCommandKind : uint8_t {
     start_conversation = 14,        // target = speaker (creature/door/placeable)
     select_conversation_reply = 15, // param0 = visible reply index
     abort_conversation = 16,
-    dm_jump_area = 17,  // target = actor to move (or invalid for controlled actor), param0 = target area_slot (-1 same-area teleport), point = {x,y,z}, param1 = optional yaw in milliradians (-1/0 = 0.0f)
+    dm_jump_area = 17,  // target = actor to move (or invalid for controlled actor), param0 = target area_slot (-1 same-area teleport), point = {x,y,z} (ignored when sim_command_flag_auto_position is set -> spawn near area center), param1 = optional yaw in milliradians (-1/0 = 0.0f)
     dm_set_paused = 18, // param0 = 1 pause, 0 unpause
     dm_possess = 19,    // target = live creature in current area to possess, or invalid ObjectHandle{} to unpossess back to own_avatar
     dm_set_vitals = 20, // target = live actor, param0 = target hp_current clamped to [0, hp_max] (or -1 for full heal hp_max)

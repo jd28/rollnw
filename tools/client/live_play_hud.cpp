@@ -155,6 +155,29 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
                 .is_current = is_current,
             });
         }
+        auto ascii_ci_less = [](std::string_view a, std::string_view b) noexcept -> bool {
+            const size_t n = std::min(a.size(), b.size());
+            for (size_t i = 0; i < n; ++i) {
+                const unsigned char ca = static_cast<unsigned char>(a[i]);
+                const unsigned char cb = static_cast<unsigned char>(b[i]);
+                const int la = (ca >= 'A' && ca <= 'Z') ? (ca + ('a' - 'A')) : ca;
+                const int lb = (cb >= 'A' && cb <= 'Z') ? (cb + ('a' - 'A')) : cb;
+                if (la != lb) {
+                    return la < lb;
+                }
+            }
+            return a.size() < b.size();
+        };
+        std::sort(next_dm_areas.begin(), next_dm_areas.end(),
+            [&](const LivePlayHudAreaRow& a, const LivePlayHudAreaRow& b) noexcept {
+                const std::string_view na = a.area_name.empty() ? std::string_view{a.area_resref} : std::string_view{a.area_name};
+                const std::string_view nb = b.area_name.empty() ? std::string_view{b.area_resref} : std::string_view{b.area_name};
+                if (ascii_ci_less(na, nb)) { return true; }
+                if (ascii_ci_less(nb, na)) { return false; }
+                if (ascii_ci_less(a.area_resref, b.area_resref)) { return true; }
+                if (ascii_ci_less(b.area_resref, a.area_resref)) { return false; }
+                return a.area_slot < b.area_slot;
+            });
     }
     if (hud.dm_areas != next_dm_areas) {
         hud.dm_areas = std::move(next_dm_areas);
@@ -228,7 +251,7 @@ bool dm_jump_area_live_play_hud(LivePlaySession& session, uint32_t area_slot)
         }
     }
     const auto stats = enqueue_live_dm_jump_area(
-        session, ObjectHandle{}, static_cast<int32_t>(area_slot), glm::vec3{0.0f}, 0);
+        session, ObjectHandle{}, static_cast<int32_t>(area_slot), glm::vec3{0.0f}, 0, true);
     return stats.enqueued == 1u;
 }
 

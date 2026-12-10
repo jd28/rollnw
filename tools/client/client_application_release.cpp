@@ -61,6 +61,10 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
     }
 
     if (state.mode == ClientMode::live_play) {
+        if (event.button.button == SDL_BUTTON_LEFT) {
+            state.live_play.lmb_ground_held = false;
+            state.live_play.lmb_hold_steering = false;
+        }
         if (end_bottom_dock_resize(state) || end_left_dock_resize(state)) {
             system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
             dispatch.native_handled = true;

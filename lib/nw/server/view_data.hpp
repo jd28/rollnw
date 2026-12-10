@@ -79,7 +79,8 @@ struct ViewArea {
     std::vector<ViewObject> objects;
     std::vector<ViewModel> models;
     std::vector<ObjectVisualLight> lights;
-    ViewToolset toolset; // Optional, separately requested/authorized extension.
+    std::vector<uint8_t> interaction_flags; // Optional, parallel to objects (nw::object_interact_*); empty retains v1/v2 wire bytes.
+    ViewToolset toolset;                    // Optional, separately requested/authorized extension.
 };
 
 struct WorkspaceInventorySelection {

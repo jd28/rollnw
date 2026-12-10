@@ -13,8 +13,6 @@
 namespace nw::render::viewer {
 namespace {
 
-static constexpr float kAreaViewerTwilightHoldStrength = 0.72f;
-
 glm::vec3 srgb8_to_linear(uint32_t packed)
 {
     const auto decode = [](uint8_t channel) {
@@ -84,7 +82,7 @@ float area_cycle_time(const PreviewScene& scene, float elapsed_seconds)
 
 float twilight_weighted_cycle_time(float cycle_t)
 {
-    return cycle_t - (kAreaViewerTwilightHoldStrength / (4.0f * glm::pi<float>())) * std::sin(cycle_t * 4.0f * glm::pi<float>());
+    return cycle_t;
 }
 
 struct AreaCycleWeights {
@@ -153,17 +151,32 @@ Lighting area_authored_celestial_lighting(const PreviewScene& scene, float elaps
     const bool underground = (scene.area_flags & nw::AreaFlags::underground) != nw::AreaFlags::none;
     const bool camera_relative = interior || underground;
 
+    // NWN:EE-style steady celestial angles: keep sun and moon directions fixed
+    // across day and night so fast module-time clocks (e.g. 2 min/hour = 30x
+    // real time) do not cause shadows to visibly creep across the ground.
+    // Smoothly dip directional key intensity across twilight crossover so sun
+    // shadows fade out cleanly before moon shadows fade in.
+    constexpr float kSunAzimuth = -0.65f;
+    constexpr float kSunHeight = 0.72f;
+    constexpr float kMoonAzimuth = 2.15f;
+    constexpr float kMoonHeight = 0.52f;
+
     float night_weight = 0.0f;
-    float key_azimuth = -0.65f;
-    float key_height = 0.72f;
+    float key_azimuth = kSunAzimuth;
+    float key_height = kSunHeight;
+    float twilight_fade = 1.0f;
     if (scene.area_weather.day_night_cycle != 0) {
         const auto cycle = resolve_area_cycle_weights(scene, elapsed_seconds);
         night_weight = cycle.moon_weight;
-        key_azimuth = cycle.azimuth;
-        key_height = std::max(cycle.sun_height, 0.16f);
+        const bool moon_dominant = night_weight > 0.5f;
+        key_azimuth = moon_dominant ? kMoonAzimuth : kSunAzimuth;
+        key_height = moon_dominant ? kMoonHeight : kSunHeight;
+        const float distance_from_crossover = std::abs(night_weight * 2.0f - 1.0f);
+        twilight_fade = smooth_blend(0.0f, 0.55f, distance_from_crossover);
     } else {
         night_weight = scene.area_weather.is_night != 0 ? 1.0f : 0.0f;
-        key_height = night_weight > 0.5f ? 0.45f : 0.72f;
+        key_azimuth = night_weight > 0.5f ? kMoonAzimuth : kSunAzimuth;
+        key_height = night_weight > 0.5f ? kMoonHeight : kSunHeight;
     }
 
     const glm::vec3 sun_key_color = authored_light_color(
@@ -183,12 +196,12 @@ Lighting area_authored_celestial_lighting(const PreviewScene& scene, float elaps
     }
 
     result.key_color = mix_vec3(sun_key_color, moon_key_color, night_weight);
-    result.key_intensity = glm::mix(1.00f, 0.80f, night_weight);
+    result.key_intensity = glm::mix(1.00f, 0.80f, night_weight) * twilight_fade;
     result.fill_color = mix_vec3(glm::vec3{0.34f, 0.39f, 0.48f},
         glm::vec3{0.20f, 0.24f, 0.34f}, night_weight);
     result.fill_intensity = glm::mix(0.14f, 0.055f, night_weight);
     result.rim_color = result.key_color;
-    result.rim_intensity = glm::mix(0.05f, 0.030f, night_weight);
+    result.rim_intensity = glm::mix(0.05f, 0.030f, night_weight) * twilight_fade;
 
     const float ambient_scale = glm::mix(0.75f, 1.10f, night_weight);
     result.ambient = mix_vec3(sun_ambient, moon_ambient, night_weight) * ambient_scale;

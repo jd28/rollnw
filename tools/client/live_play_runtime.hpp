@@ -33,6 +33,9 @@ namespace nw::toolset {
 constexpr float k_live_camera_focus_height_offset = 1.25f;
 constexpr float k_live_walk_speed_threshold = 0.15f;
 constexpr float k_live_run_speed_threshold = 3.5f;
+constexpr uint8_t k_live_door_side_auto = 0xffu;
+constexpr float k_live_hold_steer_deadzone_m = 0.45f;
+constexpr double k_live_hold_steer_delay_s = 0.28;
 
 enum class LivePlayTargetKind : uint8_t {
     invalid = 0,
@@ -73,6 +76,13 @@ bool build_live_world_click_commands(std::span<const LiveWorldClickInput> inputs
 // Singular event wrapper (count = 1) over build_live_world_click_commands.
 [[nodiscard]] std::optional<LiveActionRequest> build_live_world_click_command(
     const LiveWorldClickInput& input) noexcept;
+
+// Computes a normalized 2D world-space steering axis from actor_position toward
+// cursor_ground_point for LMB click-and-hold navigation. Returns false when
+// inputs are non-finite or the cursor is within k_live_hold_steer_deadzone_m.
+[[nodiscard]] bool compute_live_hold_steer_axis(const glm::vec3& actor_position,
+    const glm::vec3& cursor_ground_point,
+    glm::vec2& out_world_axis) noexcept;
 
 // Reusable per-frame render-row scratch produced from LivePlaySession without
 // touching ObjectManager. Retains allocations across frames.
@@ -124,6 +134,19 @@ bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& co
     const LiveModuleTimeConfig& config,
     uint64_t tick) noexcept;
 
+// Continuous fractional-tick variant for smooth per-frame day/night progression
+// between discrete 20 Hz server pose packets (no second-hand stepping).
+[[nodiscard]] float compute_live_day_night_elapsed_seconds_continuous(
+    const LiveModuleTimeConfig& config,
+    double continuous_tick) noexcept;
+
+// Estimates the smooth continuous server tick at render_time_s using the
+// dejittered pose_clock_origin_s, clamped within +-6 ticks of last_pose_tick
+// and frozen when paused.
+[[nodiscard]] double compute_live_continuous_tick(
+    const LivePlaySession& session,
+    double render_time_s) noexcept;
+
 // Applies PreviewCameraState orbit parameters to a ViewerSession Camera.
 void apply_live_preview_camera(render::viewer::Camera& target,
     const PreviewCameraState& source) noexcept;
@@ -138,11 +161,108 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
     std::string& error);
 
 // Collects door handles and corresponding server door indices for viewport
-// door hit-testing. Prefers authoritative session.doors, falling back to doors
-// in session.area_view before the first door state event arrives.
+// door hit-testing. Merges session.area_view doors with authoritative indices
+// and states from session.doors. When closed_only is true, omits non-transition
+// doors known to be open so clicks pass through open doorways.
 void collect_live_door_pick_candidates(const LivePlaySession& session,
     std::vector<ObjectHandle>& out_handles,
+    std::vector<uint32_t>& out_indices,
+    bool closed_only = false);
+
+// Collects all genuinely interactive live-play pick candidates (closed or
+// open-transition doors, usable non-static placeables, ground items, and
+// pickable creatures) in deterministic unique order, plus parallel door
+// handle/index lookup tables for resolving door hits in one unified raycast.
+void collect_live_interactive_pick_candidates(const LivePlaySession& session,
+    std::vector<ObjectHandle>& out_door_handles,
+    std::vector<uint32_t>& out_door_indices,
+    std::vector<ObjectHandle>& out_interactive_handles);
+
+// Resolves replicated nw::object_interact_* bitmask for an object in session.area_view.
+// When an older/synthetic snapshot omits interaction_flags, defaults doors/placeables/
+// items/creatures to nw::object_interact_usable.
+[[nodiscard]] uint8_t lookup_live_object_interaction_flags(
+    const LivePlaySession& session,
+    ObjectHandle handle) noexcept;
+
+// Returns true when a door is currently known to be open in session.doors.
+[[nodiscard]] bool is_live_door_open(
+    const LivePlaySession& session,
+    ObjectHandle handle) noexcept;
+
+// Returns true when a placed placeable is usable or has an inventory.
+[[nodiscard]] bool is_live_placeable_usable(
+    const LivePlaySession& session,
+    ObjectHandle handle) noexcept;
+
+// Cached world-space frame for a door or placeable carrying interactive visual
+// indicators (area transition, locked, trapped). Built once on area install so
+// door frames stay anchored to the doorway even after a door swings open.
+struct LiveInteractiveOverlayAnchor {
+    ObjectHandle handle{};
+    glm::vec3 origin{0.0f};
+    glm::vec3 tangent{1.0f, 0.0f, 0.0f};
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    glm::vec3 bounds_min{0.0f};
+    glm::vec3 bounds_max{0.0f};
+    float half_width = 0.85f;
+    float height = 2.4f;
+    uint8_t flags = 0u;
+};
+
+// Cached world-space polygon for a trigger carrying interactive transition or
+// trap indicators. Area transition triggers are painted on hover (like NWN).
+struct LiveTriggerOverlayAnchor {
+    ObjectHandle handle{};
+    std::vector<glm::vec3> world_points;
+    float highlight_height = 0.65f;
+    uint8_t flags = 0u;
+};
+
+// Returns the handle of the first interactive trigger polygon containing the
+// given ground world point (2D XY ray-casting), or ObjectHandle{} if none.
+[[nodiscard]] ObjectHandle find_live_hovered_trigger(
+    std::span<const LiveTriggerOverlayAnchor> triggers,
+    const glm::vec3& world_point) noexcept;
+
+// Intersects a viewport ray (origin + t * displacement, t in (0, 1]) against
+// the flat doorway planes of currently OPEN area-transition doors so hovering
+// or clicking the open doorway space itself activates the transition.
+[[nodiscard]] ObjectHandle find_live_hovered_open_transition_door(
+    const LivePlaySession& session,
+    std::span<const LiveInteractiveOverlayAnchor> anchors,
+    const glm::vec3& ray_origin,
+    const glm::vec3& ray_displacement) noexcept;
+
+// Batch transform: builds translucent world-space indicators for area
+// transitions (cyan/blue doorway glow + hover-painted trigger transition
+// polygons), trapped doors/placeables/triggers (crimson warning frame), and
+// locked doors/placeables (amber-gold lock indicator).
+// Rejects mismatched door_open_flags size by clearing outputs and returning false.
+bool build_live_interactive_overlays(
+    std::span<const LiveInteractiveOverlayAnchor> anchors,
+    std::span<const uint8_t> door_open_flags,
+    std::span<const LiveTriggerOverlayAnchor> trigger_anchors,
+    ObjectHandle hovered_target,
+    std::vector<render::viewer::DebugShapeVertex>& out_vertices,
     std::vector<uint32_t>& out_indices);
+
+// Resolves the 16-direction click-and-hold navigation semantic cursor role
+// ("game_hold_00".."game_hold_15", or "game_walk" within the center deadzone).
+[[nodiscard]] const char* select_live_hold_cursor_name(
+    glm::vec2 viewport_center,
+    glm::vec2 cursor_point) noexcept;
+
+// Resolves the semantic live-play hover cursor role ("game_door", "game_lock",
+// "game_trap", "game_transition", "game_use", "game_pickup", "game_talk",
+// "game_attack", "game_walk", or "game_default") matching click priority.
+[[nodiscard]] const char* resolve_live_hover_cursor_name(
+    const LivePlaySession& session,
+    ObjectHandle hovered_door,
+    ObjectHandle hovered_object,
+    bool has_ground_hit,
+    bool hostile_modifier = false,
+    ObjectHandle hovered_trigger = ObjectHandle{}) noexcept;
 
 // Owner of live-play client state, transport, follow camera, scene membership,
 // reusable render-row scratch, and HUD snapshot. Zero SDL or RmlUi ownership.
@@ -172,9 +292,28 @@ struct LivePlayRuntime {
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
 
-    // Reusable scratch for door hit-testing and membership reconciliation.
+    // Reusable scratch for interactive/door hit-testing and membership reconciliation.
     std::vector<ObjectHandle> door_handles_scratch;
     std::vector<uint32_t> door_indices_scratch;
+    std::vector<ObjectHandle> interactive_handles_scratch;
+
+    // Cached interactive world overlays (door transitions, trigger transitions, locked/trapped markers).
+    std::vector<LiveInteractiveOverlayAnchor> overlay_anchors;
+    std::vector<LiveTriggerOverlayAnchor> trigger_overlay_anchors;
+    std::vector<uint8_t> overlay_door_open_scratch;
+    std::vector<render::viewer::DebugShapeVertex> overlay_vertices_scratch;
+    std::vector<uint32_t> overlay_indices_scratch;
+    ObjectHandle hovered_overlay_target{};
+    uint64_t last_overlay_state_hash = 0;
+    bool overlays_dirty = false;
+
+    // LMB click-and-hold continuous world-relative steering state.
+    bool lmb_ground_held = false;
+    bool lmb_hold_steering = false;
+    double lmb_hold_start_s = 0.0;
+    glm::vec2 lmb_hold_start_point{0.0f};
+    glm::vec2 lmb_hold_cursor_point{0.0f};
+    bool viewport_cursor_active = false;
 
     // Launch/connection metadata.
     std::string target;

@@ -11,6 +11,14 @@
 
 namespace nw {
 
+// Per-object interaction capability bitmask replicated to live clients.
+constexpr uint8_t object_interact_usable = 1u << 0;     // Interactive door, usable/inventory placeable, item, or creature.
+constexpr uint8_t object_interact_inventory = 1u << 1;  // Placeable has an openable inventory.
+constexpr uint8_t object_interact_locked = 1u << 2;     // Door or placeable is currently locked.
+constexpr uint8_t object_interact_transition = 1u << 3; // Door has a linked area transition target.
+constexpr uint8_t object_interact_trapped = 1u << 4;    // Door or placeable is currently trapped.
+constexpr uint8_t object_interact_mask = 0x1Fu;
+
 // Consumer projection layouts, not profile storage. Marker diagnostics own their
 // text and model names. Sound fields describe the existing radius/elevation
 // display. Profiles resolve their own schemas/rules into these rows.

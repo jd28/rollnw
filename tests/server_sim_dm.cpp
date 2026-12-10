@@ -480,6 +480,34 @@ fn get_a1_enter(): int { return a1_enter; }
         EXPECT_EQ(read_script_int(smalls_rt, "test.dm_area_hooks", "get_a0_exit"), 2);
         EXPECT_EQ(read_script_int(smalls_rt, "test.dm_area_hooks", "get_a1_enter"), 2);
     }
+
+    // 4. DM auto-position area jump lands near the target area center (not corner 0,0,0).
+    {
+        area0->width = 2;
+        area0->height = 2;
+        const SimCommand jump_center{
+            .sequence = 4,
+            .actor = dm_actor->handle(),
+            .point = {0.0f, 0.0f, 0.0f},
+            .param0 = static_cast<int32_t>(area_ids[0].slot),
+            .param1 = 0,
+            .kind = SimCommandKind::dm_jump_area,
+            .flags = sim_command_flag_auto_position,
+        };
+        Status res{};
+        ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&jump_center, 1}, {&res, 1}));
+        ASSERT_EQ(res, Status::ok);
+
+        SimTickStats tick_stats{};
+        ASSERT_TRUE(step_sim_world(rt, tick_stats));
+
+        EXPECT_EQ(rt.world.session_controls[0].area, area_ids[0]);
+        const auto* a0 = find_sim_area(rt.world, area_ids[0]);
+        ASSERT_NE(a0, nullptr);
+        const auto& pose = a0->poses[rt.world.session_controls[0].actor_index];
+        EXPECT_NEAR(pose.position.x, 10.0f, 0.5f);
+        EXPECT_NEAR(pose.position.y, 10.0f, 0.5f);
+    }
 }
 
 TEST(SimDmRuntime, PauseAndUnpauseWorkWhileClockIsPaused)
@@ -1540,6 +1568,371 @@ TEST(SimDm, DmAvatarSpawnsAndMovesAtDmFastSpeed)
     const auto* sim_b = find_sim_area(rt.world, area_ids[1]);
     ASSERT_NE(sim_b, nullptr);
     EXPECT_NEAR(sim_b->poses[rt.world.session_controls[0].actor_index].speed, sim_default_dm_walk_rate, 0.25f);
+}
+
+TEST(SimDm, InteractDoorResolvesByHandleAndSwingsAwayFromActor)
+{
+    auto& objects = nw::kernel::objects();
+    auto* area = objects.make<nw::Area>();
+    auto* door_a = objects.make<nw::Door>();
+    auto* door_b = objects.make<nw::Door>();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(door_a, nullptr);
+    ASSERT_NE(door_b, nullptr);
+    area->width = 4;
+    area->height = 4;
+    struct Cleanup {
+        nw::Area* a;
+        nw::Door* d0;
+        nw::Door* d1;
+        ~Cleanup()
+        {
+            auto& obj = nw::kernel::objects();
+            if (d1) { obj.destroy(d1->handle()); }
+            if (d0) { obj.destroy(d0->handle()); }
+            if (a) { obj.destroy(a->handle()); }
+        }
+    } cleanup{area, door_a, door_b};
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 708, 4));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xD108ULL, 0, 8));
+
+    const SimAreaRegistration reg{.area_handle = area->handle(), .template_resref = nw::Resref{"dm_door_a"}};
+    AreaInstanceId area_id{};
+    Status reg_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&reg, 1}, {&area_id, 1}, {&reg_status, 1}));
+    ASSERT_EQ(reg_status, Status::ok);
+
+    auto nav_source = make_flat_floor(4, 4);
+    nav_source.obstacle_state_count = 2;
+    nw::Vector<uint8_t> obstacle_active{1u, 1u};
+    const std::array<AreaNavDoorSpec, 2> door_specs{{
+        {
+            .door = door_a->handle(),
+            .position = {10.0f, 10.0f, 0.0f},
+            .normal = {1.0f, 0.0f, 0.0f},
+            .bounds_min = {9.6f, 8.5f, -0.5f},
+            .bounds_max = {10.4f, 11.5f, 2.5f},
+            .approach_positions = {glm::vec3{11.5f, 10.0f, 0.0f}, glm::vec3{8.5f, 10.0f, 0.0f}},
+            .approach_valid = {1u, 1u},
+            .closed_obstacle_state = 0u,
+        },
+        {
+            .door = door_b->handle(),
+            .position = {20.0f, 10.0f, 0.0f},
+            .normal = {1.0f, 0.0f, 0.0f},
+            .bounds_min = {19.6f, 8.5f, -0.5f},
+            .bounds_max = {20.4f, 11.5f, 2.5f},
+            .approach_positions = {glm::vec3{21.5f, 10.0f, 0.0f}, glm::vec3{18.5f, 10.0f, 0.0f}},
+            .approach_valid = {1u, 1u},
+            .closed_obstacle_state = 1u,
+        },
+    }};
+    nw::nav::NavTileBuildConfig nav_cfg{};
+    nav_cfg.erosion_cells = 1;
+    ASSERT_TRUE(initialize_area_navigation(rt.area_nav[area_id.slot], std::move(nav_source),
+        std::move(obstacle_active), nav_cfg, door_specs, 0.35f));
+
+    rt.entry_area = area_id;
+    rt.entry_position = {18.0f, 10.0f, 0.0f}; // On the -normal side of door_b (20, 10).
+    rt.sessions[0].role = SimSessionRole::dm;
+    nw::ObjectHandle dm_actor{};
+    AreaInstanceId dm_area{};
+    std::string diag;
+    ASSERT_TRUE(bind_sim_session_on_join(rt, 0, dm_actor, dm_area, diag)) << diag;
+    struct SessionCleanup {
+        SimRuntime& runtime;
+        ~SessionCleanup() { release_sim_session_on_disconnect(runtime, 0); }
+    } session_cleanup{rt};
+
+    // Send interact_door targeting door_b with deliberately mismatched param0 = 0 and auto side (-1).
+    // Server must resolve door_b (index 1) by handle and open to open2 (side 1, away from actor at x=18).
+    const SimCommand open_b{
+        .sequence = 1,
+        .actor = dm_actor,
+        .target = door_b->handle(),
+        .param0 = 0,
+        .param1 = -1,
+        .param2 = -1,
+        .kind = SimCommandKind::interact_door,
+    };
+    Status res{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&open_b, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    SimTickStats tick_stats{};
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+
+    const auto& doors = rt.area_nav[area_id.slot].doors;
+    ASSERT_EQ(doors.size(), 2u);
+    EXPECT_EQ(doors[0].state, nw::nav::NavDoorState::closed);
+    EXPECT_EQ(doors[1].state, nw::nav::NavDoorState::open2);
+    EXPECT_EQ(doors[1].side, 1u);
+}
+
+TEST(SimDm, InteractDoorWalksToDoorBeforeOpeningWhenOutOfReach)
+{
+    auto& objects = nw::kernel::objects();
+    auto* area = objects.make<nw::Area>();
+    auto* door = objects.make<nw::Door>();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(door, nullptr);
+    area->width = 4;
+    area->height = 4;
+    struct Cleanup {
+        nw::Area* a;
+        nw::Door* d;
+        ~Cleanup()
+        {
+            auto& obj = nw::kernel::objects();
+            if (d) { obj.destroy(d->handle()); }
+            if (a) { obj.destroy(a->handle()); }
+        }
+    } cleanup{area, door};
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 709, 4));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xD109ULL, 0, 8));
+
+    const SimAreaRegistration reg{.area_handle = area->handle(), .template_resref = nw::Resref{"dm_door_approach"}};
+    AreaInstanceId area_id{};
+    Status reg_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&reg, 1}, {&area_id, 1}, {&reg_status, 1}));
+    ASSERT_EQ(reg_status, Status::ok);
+
+    auto nav_source = make_flat_floor(4, 4);
+    nav_source.obstacle_state_count = 1;
+    nw::Vector<uint8_t> obstacle_active{1u};
+    const std::array<AreaNavDoorSpec, 1> door_specs{{
+        {
+            .door = door->handle(),
+            .position = {20.0f, 10.0f, 0.0f},
+            .normal = {1.0f, 0.0f, 0.0f},
+            .bounds_min = {19.6f, 8.5f, -0.5f},
+            .bounds_max = {20.4f, 11.5f, 2.5f},
+            .approach_positions = {glm::vec3{21.5f, 10.0f, 0.0f}, glm::vec3{18.5f, 10.0f, 0.0f}},
+            .approach_valid = {1u, 1u},
+            .closed_obstacle_state = 0u,
+        },
+    }};
+    nw::nav::NavTileBuildConfig nav_cfg{};
+    nav_cfg.erosion_cells = 1;
+    ASSERT_TRUE(initialize_area_navigation(rt.area_nav[area_id.slot], std::move(nav_source),
+        std::move(obstacle_active), nav_cfg, door_specs, 0.35f));
+
+    // Spawn actor 10 meters away from door (well outside 2.25m reach).
+    rt.entry_area = area_id;
+    rt.entry_position = {10.0f, 10.0f, 0.0f};
+    rt.sessions[0].role = SimSessionRole::player;
+    nw::ObjectHandle player_actor{};
+    AreaInstanceId player_area{};
+    std::string diag;
+    ASSERT_TRUE(bind_sim_session_on_join(rt, 0, player_actor, player_area, diag)) << diag;
+    struct SessionCleanup {
+        SimRuntime& runtime;
+        ~SessionCleanup() { release_sim_session_on_disconnect(runtime, 0); }
+    } session_cleanup{rt};
+
+    const SimCommand open_cmd{
+        .sequence = 1,
+        .actor = player_actor,
+        .target = door->handle(),
+        .param0 = 0,
+        .param1 = -1,
+        .param2 = -1,
+        .kind = SimCommandKind::interact_door,
+    };
+    Status res{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&open_cmd, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    // Tick 1: door must NOT open from across the room!
+    SimTickStats tick_stats{};
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    EXPECT_EQ(rt.area_nav[area_id.slot].doors[0].state, nw::nav::NavDoorState::closed);
+
+    // Advance up to 240 ticks (4 seconds at ~4 m/s -> 16m max) until actor approaches and opens the door.
+    bool opened = false;
+    for (int t = 0; t < 240; ++t) {
+        ASSERT_TRUE(step_sim_world(rt, tick_stats));
+        if (rt.area_nav[area_id.slot].doors[0].state != nw::nav::NavDoorState::closed) {
+            opened = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(opened);
+    EXPECT_EQ(rt.area_nav[area_id.slot].doors[0].state, nw::nav::NavDoorState::open2);
+    EXPECT_EQ(rt.area_nav[area_id.slot].doors[0].side, 1u);
+    const auto* sim_area = find_sim_area(rt.world, area_id);
+    ASSERT_NE(sim_area, nullptr);
+    EXPECT_GT(sim_area->poses[0].position.x, 17.0f);
+}
+
+TEST(SimDmRuntime, InteractPlaceableWalksAroundPwkHoleBeforeUsingAndCancelsOnMove)
+{
+    reset_kernel();
+    auto& smalls_rt = nw::kernel::runtime();
+    ASSERT_NE(smalls_rt.load_module_from_source("test.plc_approach_hooks", R"(
+var use_count: int = 0;
+
+fn on_plc_used(plc: object, user: object) { use_count += 1; }
+fn get_use_count(): int { return use_count; }
+)"),
+        nullptr);
+    ASSERT_NE(smalls_rt.load_module_from_source("test.plc_approach_setup", R"(
+import nwn1.propsets as Props;
+import core.types as T;
+
+fn configure_plc(plc: Placeable, script: string, useable: int, is_static: int) {
+    var ps = get_propset!(Props.PlaceableState)(plc);
+    ps.on_used = T.resref(script);
+    ps.useable = useable;
+    ps.static = is_static;
+}
+)"),
+        nullptr);
+
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+    auto* area = objects.make<nw::Area>();
+    auto* plc = objects.make<nw::Placeable>();
+    auto* static_plc = objects.make<nw::Placeable>();
+    ASSERT_NE(area, nullptr);
+    ASSERT_NE(plc, nullptr);
+    ASSERT_NE(static_plc, nullptr);
+    area->width = 4;
+    area->height = 4;
+    area->placeables.push_back(plc);
+    area->placeables.push_back(static_plc);
+    components.set_area(plc->handle(), area->handle().id);
+    components.set_position(plc->handle(), {20.0f, 10.0f, 0.0f});
+    components.set_area(static_plc->handle(), area->handle().id);
+    components.set_position(static_plc->handle(), {15.0f, 10.0f, 0.0f});
+
+    smalls_rt.profile_object_instantiated(plc->handle());
+    smalls_rt.profile_object_instantiated(static_plc->handle());
+    auto configure = [&](nw::Placeable* p, const char* script, int32_t useable, int32_t is_static) {
+        auto arg = nw::smalls::Value::make_object(p->handle());
+        arg.type_id = smalls_rt.object_subtype_for_tag(nw::ObjectType::placeable);
+        const auto r = smalls_rt.execute_script("test.plc_approach_setup", "configure_plc",
+            {
+                arg,
+                nw::smalls::Value::make_string(smalls_rt.alloc_string(script)),
+                nw::smalls::Value::make_int(useable),
+                nw::smalls::Value::make_int(is_static),
+            });
+        ASSERT_TRUE(r.ok()) << r.error_message;
+    };
+    configure(plc, "test.plc_approach_hooks:on_plc_used", 1, 0);
+    configure(static_plc, "test.plc_approach_hooks:on_plc_used", 1, 1);
+
+    // Static placeables must NOT advertise object_interact_usable even if useable==1.
+    const std::array<nw::ObjectHandle, 2> flag_objs{plc->handle(), static_plc->handle()};
+    std::array<uint8_t, 2> out_flags{};
+    ASSERT_TRUE(smalls_rt.profile_object_interaction_flags(flag_objs, out_flags));
+    EXPECT_NE(out_flags[0] & nw::object_interact_usable, 0u);
+    EXPECT_EQ(out_flags[1] & nw::object_interact_usable, 0u);
+
+    auto read_uses = [&]() -> int32_t {
+        const auto r = smalls_rt.execute_script("test.plc_approach_hooks", "get_use_count", {});
+        EXPECT_TRUE(r.ok()) << r.error_message;
+        return r.value.data.ival;
+    };
+
+    World world_meta;
+    ASSERT_TRUE(initialize_world(world_meta, 710, 4));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world_meta, RunMode::live_game, 0xD110ULL, 0, 8));
+
+    const SimAreaRegistration reg{.area_handle = area->handle(), .template_resref = nw::Resref{"plc_approach"}};
+    AreaInstanceId area_id{};
+    Status reg_status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&reg, 1}, {&area_id, 1}, {&reg_status, 1}));
+    ASSERT_EQ(reg_status, Status::ok);
+
+    // Build a flat floor with a carved unwalkable PWK obstacle box centered at the placeable (20, 10).
+    auto nav_source = make_flat_floor(4, 4);
+    nav_source.obstacle_state_count = 1;
+    nw::Vector<uint8_t> obstacle_active{1u};
+    nav_source.obstacle_vertices.insert(nav_source.obstacle_vertices.end(), {
+                                                                                {19.2f, 9.2f, 0.0f},
+                                                                                {20.8f, 9.2f, 0.0f},
+                                                                                {20.8f, 10.8f, 0.0f},
+                                                                                {19.2f, 10.8f, 0.0f},
+                                                                            });
+    nav_source.obstacle_indices.insert(nav_source.obstacle_indices.end(), {0u, 1u, 2u, 0u, 2u, 3u});
+    nav_source.obstacle_surface_ids.insert(nav_source.obstacle_surface_ids.end(), {0u, 0u});
+    nav_source.obstacle_owner.insert(nav_source.obstacle_owner.end(), {0u, 0u});
+
+    nw::nav::NavTileBuildConfig nav_cfg{};
+    nav_cfg.erosion_cells = 1;
+    ASSERT_TRUE(initialize_area_navigation(rt.area_nav[area_id.slot], std::move(nav_source),
+        std::move(obstacle_active), nav_cfg, {}, 0.35f));
+
+    rt.entry_area = area_id;
+    rt.entry_position = {10.0f, 10.0f, 0.0f};
+    rt.sessions[0].role = SimSessionRole::player;
+    nw::ObjectHandle player_actor{};
+    AreaInstanceId player_area{};
+    std::string diag;
+    ASSERT_TRUE(bind_sim_session_on_join(rt, 0, player_actor, player_area, diag)) << diag;
+
+    // 1. Click distant placeable (10m away) -> must walk first and NOT fire on_used on tick 1.
+    const SimCommand use_cmd{
+        .sequence = 1,
+        .actor = player_actor,
+        .target = plc->handle(),
+        .kind = SimCommandKind::interact_placeable,
+    };
+    Status res{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&use_cmd, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    SimTickStats tick_stats{};
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    EXPECT_EQ(read_uses(), 0);
+    EXPECT_EQ(rt.area_pending_placeables[area_id.slot].size(), 1u);
+
+    // 2. Interrupt approach with a ground move_to -> cancels pending placeable use cleanly.
+    const SimCommand cancel_move{
+        .sequence = 2,
+        .actor = player_actor,
+        .point = {10.0f, 10.0f, 0.0f},
+        .kind = SimCommandKind::move_to,
+        .flags = sim_command_flag_has_point,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&cancel_move, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    ASSERT_TRUE(step_sim_world(rt, tick_stats));
+    EXPECT_TRUE(rt.area_pending_placeables[area_id.slot].empty());
+    EXPECT_EQ(read_uses(), 0);
+
+    // 3. Re-issue interact_placeable and step until actor walks around/up to the PWK edge and uses it.
+    const SimCommand use_again{
+        .sequence = 3,
+        .actor = player_actor,
+        .target = plc->handle(),
+        .kind = SimCommandKind::interact_placeable,
+    };
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&use_again, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+
+    bool used = false;
+    for (int t = 0; t < 240; ++t) {
+        ASSERT_TRUE(step_sim_world(rt, tick_stats));
+        if (read_uses() > 0) {
+            used = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(used);
+    EXPECT_EQ(read_uses(), 1);
+    EXPECT_TRUE(rt.area_pending_placeables[area_id.slot].empty());
+    const auto* sim_area = find_sim_area(rt.world, area_id);
+    ASSERT_NE(sim_area, nullptr);
+    EXPECT_GT(sim_area->poses[0].position.x, 17.0f);
 }
 
 } // namespace

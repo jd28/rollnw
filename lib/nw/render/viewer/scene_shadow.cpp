@@ -182,6 +182,102 @@ Bounds area_shadow_record_bounds(const AreaRenderScene& area_scene, uint32_t rec
     return {};
 }
 
+// Collect shadow-casting area records whose chunk (or unchunked record) can
+// contribute to at least one shadow pass matrix. Unlike AreaRenderFrame's
+// camera-visible list, this includes off-screen and behind-camera casters so
+// shadows do not pop in/out when moving or rotating the camera.
+void collect_area_shadow_caster_records_for_passes(
+    const AreaRenderScene& area_scene,
+    std::span<const glm::mat4> pass_matrices,
+    std::vector<uint32_t>& out_records,
+    uint32_t& out_no_caster_count)
+{
+    out_records.clear();
+    out_no_caster_count = 0u;
+
+    const auto flags = area_scene.flags();
+    const auto chunk_bounds = area_scene.chunk_bounds();
+    const auto chunk_has_bounds = area_scene.chunk_has_bounds();
+    const auto chunk_offsets = area_scene.chunk_offsets();
+    const auto chunk_record_indices = area_scene.chunk_record_indices();
+    const auto chunk_ids = area_scene.chunk_ids();
+    const size_t chunk_count = chunk_bounds.size();
+
+    out_records.reserve(flags.size());
+    const auto append_record = [&](uint32_t record_index) {
+        if (record_index >= flags.size()) {
+            return;
+        }
+        const uint8_t record_flags = flags[record_index];
+        if (!area_record_has_flag(record_flags, AreaRenderScene::RecordFlag::render_enabled)
+            || area_record_has_flag(record_flags, AreaRenderScene::RecordFlag::preview_suppressed)) {
+            return;
+        }
+        if (area_record_has_flag(record_flags, AreaRenderScene::RecordFlag::shadow_caster)) {
+            out_records.push_back(record_index);
+        } else {
+            ++out_no_caster_count;
+        }
+    };
+
+    if (chunk_count > 0u
+        && chunk_has_bounds.size() >= chunk_count
+        && chunk_offsets.size() > chunk_count
+        && !pass_matrices.empty()
+        && pass_matrices.size() <= 8u) {
+        std::vector<uint8_t> chunk_masks(chunk_count, 0u);
+        CHECK_F(collect_shadow_visibility_masks(chunk_bounds, pass_matrices, chunk_masks),
+            "Invalid area shadow chunk visibility batch shape");
+
+        for (size_t chunk_id = 0; chunk_id < chunk_count; ++chunk_id) {
+            if (chunk_has_bounds[chunk_id] != 0u && chunk_masks[chunk_id] == 0u) {
+                continue;
+            }
+            const uint32_t begin = chunk_offsets[chunk_id];
+            const uint32_t end = std::min<uint32_t>(
+                chunk_offsets[chunk_id + 1u], saturating_count(chunk_record_indices.size()));
+            for (uint32_t offset = begin; offset < end; ++offset) {
+                append_record(chunk_record_indices[offset]);
+            }
+        }
+
+        for (uint32_t record_index = 0; record_index < chunk_ids.size(); ++record_index) {
+            if (chunk_ids[record_index] >= chunk_count) {
+                append_record(record_index);
+            }
+        }
+        return;
+    }
+
+    for (uint32_t record_index = 0; record_index < flags.size(); ++record_index) {
+        append_record(record_index);
+    }
+}
+
+// Check whether any shadow-relevant dynamic candidate (outside the camera's
+// pre-collected frame_prepared_model_draws) intersects the shadow pass
+// matrices. Only when at least one off-screen dynamic caster is actually
+// visible to a shadow pass do we pay to collect dynamic shadow draws locally.
+bool shadow_pass_needs_local_dynamic_draws(
+    std::span<const ShadowRenderModelCandidate> candidates,
+    std::span<const glm::mat4> pass_matrices)
+{
+    std::vector<Bounds> missing_bounds;
+    for (const auto& candidate : candidates) {
+        if (candidate.prepared_draw_range_index == std::numeric_limits<uint32_t>::max()) {
+            missing_bounds.push_back(candidate.bounds);
+        }
+    }
+    if (missing_bounds.empty() || pass_matrices.empty() || pass_matrices.size() > 8u) {
+        return false;
+    }
+    std::vector<uint8_t> masks(missing_bounds.size(), 0u);
+    if (!collect_shadow_visibility_masks(missing_bounds, pass_matrices, masks)) {
+        return true;
+    }
+    return std::any_of(masks.begin(), masks.end(), [](uint8_t m) { return m != 0u; });
+}
+
 // Batch transform from area record columns to RenderModel shadow candidates.
 // Stale handles and out-of-range source indices are dropped before prepared
 // range matching or Vulkan submission. Only dynamic handles are emitted for
@@ -894,8 +990,16 @@ std::array<glm::vec3, 8> slice_frustum_corners(
     return slice;
 }
 
+bool finite_ordered_bounds(const Bounds& bounds) noexcept
+{
+    return std::isfinite(bounds.min.x) && std::isfinite(bounds.min.y) && std::isfinite(bounds.min.z)
+        && std::isfinite(bounds.max.x) && std::isfinite(bounds.max.y) && std::isfinite(bounds.max.z)
+        && bounds.min.x <= bounds.max.x && bounds.min.y <= bounds.max.y && bounds.min.z <= bounds.max.z;
+}
+
 glm::mat4 fit_shadow_matrix(
     const std::array<glm::vec3, 8>& corners,
+    const Bounds& scene_bounds,
     const glm::vec3& light_dir,
     float radius_scale,
     uint32_t shadow_map_resolution)
@@ -906,29 +1010,53 @@ glm::mat4 fit_shadow_matrix(
     }
     center /= static_cast<float>(corners.size());
 
-    const glm::vec3 eye = center + light_dir * radius_scale;
-    const glm::mat4 light_view = glm::lookAtRH(eye, center, glm::vec3{0.0f, 0.0f, 1.0f});
-
-    glm::vec3 mins{std::numeric_limits<float>::max()};
-    glm::vec3 maxs{std::numeric_limits<float>::lowest()};
+    // Use the cascade slice's bounding sphere so ortho width/height (and shadow
+    // texel size) stay invariant under camera yaw/pitch rotation. Quantizing
+    // the radius removes floating-point rotation jitter.
+    float radius = 0.0f;
     for (const auto& corner : corners) {
-        const glm::vec3 light_space = glm::vec3(light_view * glm::vec4{corner, 1.0f});
-        mins = glm::min(mins, light_space);
-        maxs = glm::max(maxs, light_space);
+        radius = std::max(radius, glm::length(corner - center));
+    }
+    radius = std::max(std::ceil(radius * 16.0f) / 16.0f, 0.5f);
+
+    // Pull the light eye and near plane upwind toward the sun so tall casters
+    // behind or above the camera frustum slice are not near-plane clipped.
+    float scene_max_proj = radius + 8.0f;
+    if (finite_ordered_bounds(scene_bounds)) {
+        float max_proj = -std::numeric_limits<float>::max();
+        for (const float z : {scene_bounds.min.z, scene_bounds.max.z}) {
+            for (const float y : {scene_bounds.min.y, scene_bounds.max.y}) {
+                for (const float x : {scene_bounds.min.x, scene_bounds.max.x}) {
+                    max_proj = std::max(max_proj, glm::dot(glm::vec3{x, y, z} - center, light_dir));
+                }
+            }
+        }
+        if (std::isfinite(max_proj)) {
+            scene_max_proj = std::max(scene_max_proj, max_proj + 2.0f);
+        }
     }
 
-    const float padding = 8.0f;
-    mins.z -= padding;
-    maxs.z += padding;
+    constexpr float kMaxUpwindCasterMargin = 120.0f;
+    constexpr float kMinCascadeZMargin = 8.0f;
+    const float upwind_extent = std::clamp(
+        scene_max_proj, radius + kMinCascadeZMargin, radius + kMaxUpwindCasterMargin);
+    const float eye_distance = std::max({radius_scale, upwind_extent + 4.0f, radius + 16.0f});
+
+    const glm::vec3 up = std::abs(light_dir.z) > 0.99f
+        ? glm::vec3{0.0f, 1.0f, 0.0f}
+        : glm::vec3{0.0f, 0.0f, 1.0f};
+    const glm::vec3 eye = center + light_dir * eye_distance;
+    const glm::mat4 light_view = glm::lookAtRH(eye, center, up);
+
+    const float z_near = std::max(2.0f, eye_distance - upwind_extent);
+    const float z_far = std::max(z_near + 1.0f, eye_distance + radius + kMinCascadeZMargin);
 
     glm::mat4 light_projection = glm::orthoRH_ZO(
-        mins.x, maxs.x, mins.y, maxs.y, -maxs.z, -mins.z);
+        -radius, radius, -radius, radius, z_near, z_far);
 
-    // The light view follows the camera slice. Snapping camera-relative bounds
-    // does not stabilize a stationary world point because the view translation
-    // still changes continuously. Quantize the completed projection's world
-    // origin instead, so camera translation advances the shadow map only in
-    // whole texels.
+    // The light view follows the camera slice. Quantize the completed
+    // projection's world origin to whole shadow texels so both camera
+    // translation and rotation advance the shadow map without sub-texel swim.
     const float half_resolution = static_cast<float>(
                                       std::max(shadow_map_resolution, 1u))
         * 0.5f;
@@ -971,7 +1099,7 @@ std::array<float, kShadowCascadeCount> split_ratios_for(uint32_t active_cascade_
     }
     return orthographic
         ? std::array<float, kShadowCascadeCount>{0.22f, 0.55f, 1.0f}
-        : std::array<float, kShadowCascadeCount>{0.10f, 0.32f, 1.0f};
+        : std::array<float, kShadowCascadeCount>{0.18f, 0.44f, 1.0f};
 }
 
 // Local-light shadow tuning. A single orthographic top-down map sized to the
@@ -980,7 +1108,9 @@ std::array<float, kShadowCascadeCount> split_ratios_for(uint32_t active_cascade_
 // the whole illuminated disk inside the frustum regardless of the light's height.
 constexpr float kLocalShadowStrength = 0.85f;
 
-float local_shadow_candidate_score(const LocalLight& light) noexcept
+float local_shadow_candidate_score(
+    const LocalLight& light,
+    const std::optional<glm::vec3>& focus_position) noexcept
 {
     float score = light.intensity * light.radius;
     if (!std::isfinite(score)) {
@@ -989,6 +1119,17 @@ float local_shadow_candidate_score(const LocalLight& light) noexcept
 
     if (light.casts_shadow) {
         score *= 4.0f; // authored shadow casters win ties over incidental lights
+    }
+    if (focus_position.has_value()
+        && std::isfinite(focus_position->x)
+        && std::isfinite(focus_position->y)
+        && std::isfinite(focus_position->z)) {
+        const glm::vec3 delta = light.position - *focus_position;
+        const float dist_sq = glm::dot(delta, delta);
+        const float norm = light.radius * light.radius + 16.0f;
+        if (std::isfinite(dist_sq) && norm > 0.0f) {
+            score /= (1.0f + dist_sq / norm);
+        }
     }
     return std::isfinite(score) ? score : 0.0f;
 }
@@ -1043,7 +1184,8 @@ SceneShadow resolve_scene_shadow(
     SceneShadow result{};
     result.enabled = true;
     result.cascade_count = std::clamp(active_cascade_count, kMinShadowCascadeCount, kShadowCascadeCount);
-    result.strength = std::clamp(0.35f + ctx.lighting.key_intensity * 0.23f, 0.35f, 0.85f);
+    const float twilight_strength_fade = std::clamp(ctx.lighting.key_intensity / 0.25f, 0.0f, 1.0f);
+    result.strength = std::clamp(0.35f + ctx.lighting.key_intensity * 0.23f, 0.35f, 0.85f) * twilight_strength_fade;
 
     const glm::mat4 inv_view_projection = glm::inverse(ctx.projection * ctx.view);
     const auto frustum_corners = frustum_corners_world(inv_view_projection);
@@ -1078,7 +1220,8 @@ SceneShadow resolve_scene_shadow(
         const float near_ratio = std::clamp(near_distance / camera_far_plane, 0.0f, shadow_ratio);
         const float far_ratio = std::clamp(far_distance / camera_far_plane, near_ratio, shadow_ratio);
         const auto corners = slice_frustum_corners(frustum_corners, near_ratio, far_ratio);
-        result.world_to_shadow[i] = fit_shadow_matrix(corners, light_dir, caster_radius, shadow_map_resolution);
+        result.world_to_shadow[i] = fit_shadow_matrix(
+            corners, bounds, light_dir, caster_radius, shadow_map_resolution);
     }
     for (size_t i = result.cascade_count; i < kShadowCascadeCount; ++i) {
         result.split_distances[i] = shadow_distance;
@@ -1109,36 +1252,18 @@ bool render_scene_shadow_maps(
         return false;
     }
 
+    const auto shadow_matrices = std::span{shadow.world_to_shadow}.first(shadow.cascade_count);
     auto& shadow_renderer = render_service.shadow_renderer();
     std::vector<ShadowRenderModelCandidate> shadow_render_models;
     std::vector<nw::render::ModelInstanceHandle> shadow_render_model_handles;
     std::vector<uint32_t> shadow_render_model_candidate_by_source;
     uint32_t no_caster_model_count = 0;
+    (void)area_frame;
     if (scene.area_render_scene) {
         const auto& area_scene = *scene.area_render_scene;
-        std::vector<uint32_t> local_shadow_caster_records;
-        std::span<const uint32_t> shadow_caster_records;
-        if (area_frame) {
-            shadow_caster_records = area_frame->shadow_caster_record_indices();
-            no_caster_model_count = area_frame->stats().visible_record_count
-                    > shadow_caster_records.size()
-                ? area_frame->stats().visible_record_count - saturating_count(shadow_caster_records.size())
-                : 0u;
-        } else {
-            const auto flags = area_scene.flags();
-            local_shadow_caster_records.reserve(flags.size());
-            for (uint32_t record_index = 0; record_index < flags.size(); ++record_index) {
-                if (!area_record_has_flag(flags[record_index], AreaRenderScene::RecordFlag::render_enabled)) {
-                    continue;
-                }
-                if (area_record_has_flag(flags[record_index], AreaRenderScene::RecordFlag::shadow_caster)) {
-                    local_shadow_caster_records.push_back(record_index);
-                } else {
-                    ++no_caster_model_count;
-                }
-            }
-            shadow_caster_records = local_shadow_caster_records;
-        }
+        std::vector<uint32_t> shadow_caster_records;
+        collect_area_shadow_caster_records_for_passes(
+            area_scene, shadow_matrices, shadow_caster_records, no_caster_model_count);
         collect_area_shadow_render_model_candidates(
             shadow_render_models,
             shadow_render_model_candidate_by_source,
@@ -1179,51 +1304,15 @@ bool render_scene_shadow_maps(
 
     PreviewPreparedModelDraws local_shadow_draws;
     nw::render::PreparedModelSurfaceDrawList local_shadow_surfaces;
-    std::vector<nw::render::ModelInstanceHandle> local_shadow_handles;
     const PreviewPreparedModelDraws* shadow_draws = frame_prepared_model_draws;
     const nw::render::PreparedModelSurfaceDrawList* shadow_surfaces = frame_prepared_model_surfaces;
-    if (!shadow_draws || !shadow_surfaces) {
-        local_shadow_handles.reserve(shadow_render_model_handles.size());
-        local_shadow_handles.insert(
-            local_shadow_handles.end(),
-            shadow_render_model_handles.begin(),
-            shadow_render_model_handles.end());
-        if (!local_shadow_handles.empty()) {
-            collect_prepared_model_draws(
-                local_shadow_draws,
-                scene,
-                std::span<const nw::render::ModelInstanceHandle>{local_shadow_handles});
-            nw::render::collect_prepared_model_surface_draws(
-                local_shadow_surfaces,
-                local_shadow_draws.common,
-                local_shadow_draws.ranges,
-                scene.model_instances);
-        }
-        shadow_draws = &local_shadow_draws;
-        shadow_surfaces = &local_shadow_surfaces;
+    if (shadow_draws && shadow_surfaces) {
+        assign_shadow_prepared_ranges(
+            shadow_render_models,
+            shadow_render_model_candidate_by_source,
+            shadow_draws->ranges,
+            ShadowPreparedDrawSource::frame);
     }
-
-    std::vector<uint8_t> frame_shadow_range_casts_shadow;
-    const auto frame_shadow_range_stats = nw::render::collect_prepared_model_surface_shadow_ranges(
-        frame_shadow_range_casts_shadow,
-        std::span<const nw::render::PreparedModelSurfaceDraw>{
-            shadow_surfaces->draws.data(),
-            shadow_surfaces->draws.size()},
-        shadow_draws->ranges.ranges.size());
-    std::vector<nw::render::PreparedModelSurfaceRangeBounds> frame_surface_range_bounds;
-    nw::render::collect_prepared_model_surface_range_bounds(
-        frame_surface_range_bounds, shadow_surfaces->draws, shadow_draws->ranges.ranges.size());
-    const ShadowPreparedDrawView frame_shadow_draws{
-        .ranges = &shadow_draws->ranges,
-        .surfaces = shadow_surfaces,
-        .range_casts_shadow = frame_shadow_range_casts_shadow,
-        .surface_range_bounds = frame_surface_range_bounds,
-    };
-    assign_shadow_prepared_ranges(
-        shadow_render_models,
-        shadow_render_model_candidate_by_source,
-        shadow_draws->ranges,
-        ShadowPreparedDrawSource::frame);
 
     nw::render::PreparedModelSurfaceShadowRangeStats area_cached_shadow_range_stats{};
     ShadowPreparedDrawView area_cached_shadow_draws;
@@ -1244,6 +1333,60 @@ bool render_scene_shadow_maps(
             ShadowPreparedDrawSource::area_cache);
     }
 
+    const bool rebuild_local_dynamic_draws = !shadow_draws || !shadow_surfaces
+        || (scene.area_render_scene
+            && !shadow_render_model_handles.empty()
+            && shadow_pass_needs_local_dynamic_draws(shadow_render_models, shadow_matrices));
+    if (rebuild_local_dynamic_draws) {
+        if (!shadow_render_model_handles.empty()) {
+            collect_prepared_model_draws(
+                local_shadow_draws,
+                scene,
+                std::span<const nw::render::ModelInstanceHandle>{shadow_render_model_handles});
+            nw::render::collect_prepared_model_surface_draws(
+                local_shadow_surfaces,
+                local_shadow_draws.common,
+                local_shadow_draws.ranges,
+                scene.model_instances);
+        }
+        shadow_draws = &local_shadow_draws;
+        shadow_surfaces = &local_shadow_surfaces;
+        for (auto& candidate : shadow_render_models) {
+            if (candidate.prepared_draw_source == ShadowPreparedDrawSource::frame) {
+                candidate.prepared_draw_range_index = std::numeric_limits<uint32_t>::max();
+            }
+        }
+        assign_shadow_prepared_ranges(
+            shadow_render_models,
+            shadow_render_model_candidate_by_source,
+            shadow_draws->ranges,
+            ShadowPreparedDrawSource::frame);
+        if (scene.area_render_scene) {
+            assign_shadow_prepared_ranges(
+                shadow_render_models,
+                shadow_render_model_candidate_by_source,
+                scene.area_render_scene->prepared_model_draw_ranges(),
+                ShadowPreparedDrawSource::area_cache);
+        }
+    }
+
+    std::vector<uint8_t> frame_shadow_range_casts_shadow;
+    const auto frame_shadow_range_stats = nw::render::collect_prepared_model_surface_shadow_ranges(
+        frame_shadow_range_casts_shadow,
+        std::span<const nw::render::PreparedModelSurfaceDraw>{
+            shadow_surfaces->draws.data(),
+            shadow_surfaces->draws.size()},
+        shadow_draws->ranges.ranges.size());
+    std::vector<nw::render::PreparedModelSurfaceRangeBounds> frame_surface_range_bounds;
+    nw::render::collect_prepared_model_surface_range_bounds(
+        frame_surface_range_bounds, shadow_surfaces->draws, shadow_draws->ranges.ranges.size());
+    const ShadowPreparedDrawView frame_shadow_draws{
+        .ranges = &shadow_draws->ranges,
+        .surfaces = shadow_surfaces,
+        .range_casts_shadow = frame_shadow_range_casts_shadow,
+        .surface_range_bounds = frame_surface_range_bounds,
+    };
+
     no_caster_model_count += drop_non_shadow_prepared_ranges(
         shadow_render_models,
         frame_shadow_draws,
@@ -1259,8 +1402,7 @@ bool render_scene_shadow_maps(
 
     local_stats.caster_model_count = saturating_count(shadow_render_models.size());
     local_stats.no_caster_model_count = no_caster_model_count;
-    const uint64_t submitted = cull_shadow_candidates(shadow_render_models,
-        std::span{shadow.world_to_shadow}.first(shadow.cascade_count));
+    const uint64_t submitted = cull_shadow_candidates(shadow_render_models, shadow_matrices);
     local_stats.submitted_model_count = saturating_count(submitted);
     local_stats.culled_model_count = saturating_count(
         shadow_render_models.size() * shadow.cascade_count - submitted);
@@ -1322,7 +1464,8 @@ bool render_scene_shadow_maps(
 
 SceneLocalShadows resolve_local_shadows(
     std::span<LocalLight> lights,
-    std::optional<std::span<const uint32_t>> candidate_light_indices)
+    std::optional<std::span<const uint32_t>> candidate_light_indices,
+    std::optional<glm::vec3> focus_position)
 {
     SceneLocalShadows result{};
     result.strength = kLocalShadowStrength;
@@ -1350,7 +1493,7 @@ SceneLocalShadows resolve_local_shadows(
         if (light.intensity <= 1.0e-4f || light.radius <= 1.0e-3f) {
             return;
         }
-        const float score = local_shadow_candidate_score(light);
+        const float score = local_shadow_candidate_score(light, focus_position);
         if (score <= 0.0f) {
             return;
         }
@@ -1431,27 +1574,18 @@ bool render_local_shadow_maps(
         return false;
     }
 
+    const auto local_shadow_matrices = std::span{local_shadows.world_to_shadow}.first(local_shadows.count);
     local_stats.caster_light_count = local_shadows.count;
     std::vector<ShadowRenderModelCandidate> render_model_casters;
     std::vector<nw::render::ModelInstanceHandle> render_model_caster_handles;
     std::vector<uint32_t> render_model_candidate_by_source;
+    (void)area_frame;
     if (scene.area_render_scene) {
         const auto& area_scene = *scene.area_render_scene;
-        std::vector<uint32_t> local_shadow_caster_records;
-        std::span<const uint32_t> shadow_caster_records;
-        if (area_frame) {
-            shadow_caster_records = area_frame->shadow_caster_record_indices();
-        } else {
-            const auto flags = area_scene.flags();
-            local_shadow_caster_records.reserve(flags.size());
-            for (uint32_t record_index = 0; record_index < flags.size(); ++record_index) {
-                if (area_record_has_flag(flags[record_index], AreaRenderScene::RecordFlag::render_enabled)
-                    && area_record_has_flag(flags[record_index], AreaRenderScene::RecordFlag::shadow_caster)) {
-                    local_shadow_caster_records.push_back(record_index);
-                }
-            }
-            shadow_caster_records = local_shadow_caster_records;
-        }
+        std::vector<uint32_t> shadow_caster_records;
+        uint32_t unused_no_caster_count = 0u;
+        collect_area_shadow_caster_records_for_passes(
+            area_scene, local_shadow_matrices, shadow_caster_records, unused_no_caster_count);
         collect_area_shadow_render_model_candidates(
             render_model_casters,
             render_model_candidate_by_source,
@@ -1488,7 +1622,36 @@ bool render_local_shadow_maps(
     nw::render::PreparedModelSurfaceDrawList local_shadow_surfaces;
     const PreviewPreparedModelDraws* shadow_draws = frame_prepared_model_draws;
     const nw::render::PreparedModelSurfaceDrawList* shadow_surfaces = frame_prepared_model_surfaces;
-    if (!shadow_draws || !shadow_surfaces) {
+    if (shadow_draws && shadow_surfaces) {
+        assign_shadow_prepared_ranges(
+            render_model_casters,
+            render_model_candidate_by_source,
+            shadow_draws->ranges,
+            ShadowPreparedDrawSource::frame);
+    }
+
+    ShadowPreparedDrawView area_cached_shadow_draws;
+    if (scene.area_render_scene) {
+        const auto& area_scene = *scene.area_render_scene;
+        const auto& cached_ranges = area_scene.prepared_model_draw_ranges();
+        const auto& cached_surfaces = area_scene.prepared_model_surface_draws();
+        area_cached_shadow_draws = {
+            .ranges = &cached_ranges,
+            .surfaces = &cached_surfaces,
+            .range_casts_shadow = area_scene.prepared_shadow_ranges(),
+        };
+        assign_shadow_prepared_ranges(
+            render_model_casters,
+            render_model_candidate_by_source,
+            cached_ranges,
+            ShadowPreparedDrawSource::area_cache);
+    }
+
+    const bool rebuild_local_dynamic_draws = !shadow_draws || !shadow_surfaces
+        || (scene.area_render_scene
+            && !render_model_caster_handles.empty()
+            && shadow_pass_needs_local_dynamic_draws(render_model_casters, local_shadow_matrices));
+    if (rebuild_local_dynamic_draws) {
         if (!render_model_caster_handles.empty()) {
             collect_prepared_model_draws(
                 local_shadow_draws,
@@ -1502,6 +1665,23 @@ bool render_local_shadow_maps(
         }
         shadow_draws = &local_shadow_draws;
         shadow_surfaces = &local_shadow_surfaces;
+        for (auto& candidate : render_model_casters) {
+            if (candidate.prepared_draw_source == ShadowPreparedDrawSource::frame) {
+                candidate.prepared_draw_range_index = std::numeric_limits<uint32_t>::max();
+            }
+        }
+        assign_shadow_prepared_ranges(
+            render_model_casters,
+            render_model_candidate_by_source,
+            shadow_draws->ranges,
+            ShadowPreparedDrawSource::frame);
+        if (scene.area_render_scene) {
+            assign_shadow_prepared_ranges(
+                render_model_casters,
+                render_model_candidate_by_source,
+                scene.area_render_scene->prepared_model_draw_ranges(),
+                ShadowPreparedDrawSource::area_cache);
+        }
     }
 
     std::vector<uint8_t> frame_shadow_range_casts_shadow;
@@ -1520,35 +1700,12 @@ bool render_local_shadow_maps(
         .range_casts_shadow = frame_shadow_range_casts_shadow,
         .surface_range_bounds = frame_surface_range_bounds,
     };
-    assign_shadow_prepared_ranges(
-        render_model_casters,
-        render_model_candidate_by_source,
-        shadow_draws->ranges,
-        ShadowPreparedDrawSource::frame);
-
-    ShadowPreparedDrawView area_cached_shadow_draws;
-    if (scene.area_render_scene) {
-        const auto& area_scene = *scene.area_render_scene;
-        const auto& cached_ranges = area_scene.prepared_model_draw_ranges();
-        const auto& cached_surfaces = area_scene.prepared_model_surface_draws();
-        area_cached_shadow_draws = {
-            .ranges = &cached_ranges,
-            .surfaces = &cached_surfaces,
-            .range_casts_shadow = area_scene.prepared_shadow_ranges(),
-        };
-        assign_shadow_prepared_ranges(
-            render_model_casters,
-            render_model_candidate_by_source,
-            cached_ranges,
-            ShadowPreparedDrawSource::area_cache);
-    }
     drop_non_shadow_prepared_ranges(
         render_model_casters,
         frame_shadow_draws,
         area_cached_shadow_draws);
 
-    const uint64_t submitted = cull_shadow_candidates(render_model_casters,
-        std::span{local_shadows.world_to_shadow}.first(local_shadows.count));
+    const uint64_t submitted = cull_shadow_candidates(render_model_casters, local_shadow_matrices);
     local_stats.submitted_model_count = saturating_count(submitted);
     local_stats.culled_model_count = saturating_count(
         render_model_casters.size() * local_shadows.count - submitted);

@@ -1,5 +1,6 @@
 #include "live_session.hpp"
 
+#include <nw/log.hpp>
 #include <nw/server/protocol.hpp>
 #include <nw/server/protocol_json.hpp>
 
@@ -437,6 +438,10 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
     session.run_mode = parsed_mode;
     session.role = parsed_role;
     session.module_time = parsed_module_time;
+    LOG_F(INFO, "Live session module time: start={}h dawn={}h dusk={}h min/hr={} tps={}",
+        parsed_module_time.start_hour, parsed_module_time.dawn_hour,
+        parsed_module_time.dusk_hour, parsed_module_time.minutes_per_hour,
+        parsed_module_time.ticks_per_second);
     session.dm_areas = std::move(parsed_areas);
     session.possessing = false;
     session.controlled_actor = parsed_actor;
@@ -1159,7 +1164,8 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
             .flags = action.flags,
         };
         if (cmd.kind == server::SimCommandKind::move_to
-            || cmd.kind == server::SimCommandKind::dm_jump_area) {
+            || (cmd.kind == server::SimCommandKind::dm_jump_area
+                && (cmd.flags & server::sim_command_flag_auto_position) == 0u)) {
             cmd.flags |= server::sim_command_flag_has_point;
         }
         enqueue_discrete_command(session, cmd, stats);
@@ -1170,7 +1176,7 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
 
 LiveCommandBuildStats enqueue_live_dm_jump_area(LivePlaySession& session,
     ObjectHandle target_actor, int32_t target_area_slot, glm::vec3 position,
-    int32_t yaw_mrad)
+    int32_t yaw_mrad, bool auto_position)
 {
     const std::array actions{LiveActionRequest{
         .kind = server::SimCommandKind::dm_jump_area,
@@ -1178,7 +1184,8 @@ LiveCommandBuildStats enqueue_live_dm_jump_area(LivePlaySession& session,
         .point = position,
         .param0 = target_area_slot,
         .param1 = yaw_mrad,
-        .flags = server::sim_command_flag_has_point,
+        .flags = auto_position ? server::sim_command_flag_auto_position
+                               : server::sim_command_flag_has_point,
     }};
     return enqueue_live_actions(session, actions);
 }

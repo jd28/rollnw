@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <nw/kernel/Kernel.hpp>
@@ -64,31 +65,42 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
         return;
     }
 
-    nw::toolset::collect_live_door_pick_candidates(
-        live.session, live.door_handles_scratch, live.door_indices_scratch);
+    nw::toolset::collect_live_interactive_pick_candidates(
+        live.session, live.door_handles_scratch, live.door_indices_scratch,
+        live.interactive_handles_scratch);
 
-    if (!live.door_handles_scratch.empty()) {
-        if (const auto door_hit = renderer.viewer_area_door_hit(
-                point.x, point.y, rect, live.door_handles_scratch);
-            door_hit && door_hit->door_index < live.door_indices_scratch.size()) {
-            click.kind = nw::toolset::LiveWorldClickKind::door;
-            click.target = door_hit->door;
-            click.door_index = live.door_indices_scratch[door_hit->door_index];
-            click.door_side = 0;
+    if (!live.interactive_handles_scratch.empty()) {
+        auto picked = renderer.pick_live_area_object(
+            point.x, point.y, rect, live.interactive_handles_scratch);
+        if (picked == nw::ObjectHandle{} && !live.overlay_anchors.empty()) {
+            if (const auto ray = renderer.viewer_viewport_ray(point.x, point.y, rect)) {
+                picked = nw::toolset::find_live_hovered_open_transition_door(
+                    live.session, live.overlay_anchors, ray->origin, ray->displacement);
+            }
         }
-    }
-
-    if (click.kind == nw::toolset::LiveWorldClickKind::none) {
-        const auto picked = renderer.pick_live_area_object(point.x, point.y, rect);
         if (picked != nw::ObjectHandle{} && (is_dm || picked != live.session.controlled_actor)) {
             switch (picked.type) {
+            case nw::ObjectType::door: {
+                for (size_t i = 0; i < live.door_handles_scratch.size(); ++i) {
+                    if (live.door_handles_scratch[i] == picked && i < live.door_indices_scratch.size()) {
+                        click.kind = nw::toolset::LiveWorldClickKind::door;
+                        click.target = picked;
+                        click.door_index = live.door_indices_scratch[i];
+                        click.door_side = nw::toolset::k_live_door_side_auto;
+                        break;
+                    }
+                }
+                break;
+            }
             case nw::ObjectType::item:
                 click.kind = nw::toolset::LiveWorldClickKind::item;
                 click.target = picked;
                 break;
             case nw::ObjectType::placeable:
-                click.kind = nw::toolset::LiveWorldClickKind::placeable;
-                click.target = picked;
+                if (nw::toolset::is_live_placeable_usable(live.session, picked)) {
+                    click.kind = nw::toolset::LiveWorldClickKind::placeable;
+                    click.target = picked;
+                }
                 break;
             case nw::ObjectType::creature:
                 if (is_dm) {
@@ -106,18 +118,6 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                     click.hostile_modifier = hostile_modifier;
                 }
                 break;
-            case nw::ObjectType::door: {
-                for (size_t i = 0; i < live.door_handles_scratch.size(); ++i) {
-                    if (live.door_handles_scratch[i] == picked && i < live.door_indices_scratch.size()) {
-                        click.kind = nw::toolset::LiveWorldClickKind::door;
-                        click.target = picked;
-                        click.door_index = live.door_indices_scratch[i];
-                        click.door_side = 0;
-                        break;
-                    }
-                }
-                break;
-            }
             default:
                 break;
             }
@@ -128,6 +128,13 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
         if (const auto surface = renderer.viewer_area_surface_point(point.x, point.y, rect)) {
             click.kind = nw::toolset::LiveWorldClickKind::ground;
             click.point = *surface;
+            live.lmb_ground_held = true;
+            live.lmb_hold_steering = false;
+            live.lmb_hold_start_s = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
+            live.lmb_hold_start_point = glm::vec2{point.x, point.y};
+            live.lmb_hold_cursor_point = live.lmb_hold_start_point;
         }
     }
 
@@ -585,6 +592,9 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
             return ClientEventFlow::finish;
         }
         const auto point = to_context_point(window, event.motion.x, event.motion.y);
+        if (state.live_play.lmb_ground_held) {
+            state.live_play.lmb_hold_cursor_point = glm::vec2{point.x, point.y};
+        }
         if (command_palette_contains_point(palette_doc, state, point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                 nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);

@@ -378,7 +378,6 @@ struct ClientViewerViewport::Impl {
         session->set_area_encounters_enabled(false);
         session->set_area_object_selection_enabled(false);
         session->clear_tile_grid_debug_geometry();
-        session->clear_transient_debug_geometry();
         update_camera_viewport(viewport);
         return session.get();
     }
@@ -398,7 +397,8 @@ struct ClientViewerViewport::Impl {
     }
 
     nw::ObjectHandle pick_live_area_object(
-        float pixel_x, float pixel_y, ClientViewportRect viewport)
+        float pixel_x, float pixel_y, ClientViewportRect viewport,
+        std::span<const nw::ObjectHandle> candidates = {})
     {
         if (!session || !viewport.valid() || !session->scene()
             || session->scene_kind() != viewer::ViewerSceneKind::area
@@ -406,6 +406,27 @@ struct ClientViewerViewport::Impl {
             return nw::ObjectHandle{};
         }
         const auto vv = to_viewer_viewport(viewport);
+        if (!candidates.empty()) {
+            const auto& scene = *session->scene();
+            std::vector<nw::ObjectHandle> valid_candidates;
+            valid_candidates.reserve(candidates.size());
+            for (const auto h : candidates) {
+                if (h.type == nw::ObjectType::invalid || !scene.valid_object_identity(h)) {
+                    continue;
+                }
+                if (std::ranges::find(valid_candidates, h) == valid_candidates.end()) {
+                    valid_candidates.push_back(h);
+                }
+            }
+            if (valid_candidates.empty()) {
+                return nw::ObjectHandle{};
+            }
+            const auto hit = session->select_area_object_candidate(
+                pixel_x, pixel_y, vv, valid_candidates);
+            return hit.status == viewer::AreaObjectSelectionStatus::hit
+                ? hit.object
+                : nw::ObjectHandle{};
+        }
         session->update_viewport(vv);
         const std::array pixels{glm::vec2{pixel_x, pixel_y}};
         std::array<viewer::AreaObjectSelection, 1> selections{};
@@ -2279,9 +2300,10 @@ bool ClientViewerViewport::draw_live_area(nw::gfx::CommandList* command_list,
 }
 
 nw::ObjectHandle ClientViewerViewport::pick_live_area_object(
-    float pixel_x, float pixel_y, ClientViewportRect viewport)
+    float pixel_x, float pixel_y, ClientViewportRect viewport,
+    std::span<const nw::ObjectHandle> candidates)
 {
-    return impl_ ? impl_->pick_live_area_object(pixel_x, pixel_y, viewport) : nw::ObjectHandle{};
+    return impl_ ? impl_->pick_live_area_object(pixel_x, pixel_y, viewport, candidates) : nw::ObjectHandle{};
 }
 
 nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_browser_object(

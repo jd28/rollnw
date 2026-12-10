@@ -162,6 +162,27 @@ bool apply_area_membership_deltas(std::span<const AreaMembershipDelta> input,
     if (!prepare_area_membership_deltas(input, output, std::span{staged}.first(input.size()), error)) { return false; }
     for (size_t i = 0; i < output.size(); ++i) {
         auto& view = output[i].view;
+        if (!view.interaction_flags.empty() && view.interaction_flags.size() == view.objects.size()) {
+            std::vector<uint8_t> next_flags;
+            next_flags.reserve(staged[i].objects.size());
+            for (const auto& row : staged[i].objects) {
+                const auto it = std::ranges::find(view.objects, row.object, &ViewObject::object);
+                if (it != view.objects.end()) {
+                    const size_t prior_index = static_cast<size_t>(it - view.objects.begin());
+                    next_flags.push_back(view.interaction_flags[prior_index]);
+                } else {
+                    const uint8_t def = (row.object.type == ObjectType::door
+                                            || row.object.type == ObjectType::item
+                                            || row.object.type == ObjectType::creature)
+                        ? object_interact_usable
+                        : uint8_t{0};
+                    next_flags.push_back(def);
+                }
+            }
+            view.interaction_flags.swap(next_flags);
+        } else {
+            view.interaction_flags.clear();
+        }
         view.objects.swap(staged[i].objects);
         view.models.swap(staged[i].models);
         view.lights.swap(staged[i].lights);

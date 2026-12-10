@@ -2,6 +2,7 @@
 
 #include "../kernel/Kernel.hpp"
 #include "../kernel/Strings.hpp"
+#include "../log.hpp"
 #include "../objects/Module.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../objects/Store.hpp"
@@ -870,7 +871,11 @@ bool open_view_subscriptions(ViewAuthority& authority, std::span<ViewSubscriptio
                 } else if (request.key.kind == ViewKind::area) {
                     std::vector<WorkspaceAreaView> areas;
                     const WorkspaceAreaSource source{root.source.object, root.source.document, root.source.revision, request.toolset};
-                    if (!capture_workspace_areas(kernel::objects(), authority.world, std::span{&source, 1}, areas, error)) { continue; }
+                    if (!capture_workspace_areas(kernel::objects(), authority.world, std::span{&source, 1}, areas, error)) {
+                        LOG_F(WARNING, "Area view capture failed (document={}, area={}): {}",
+                            root.source.document, root.source.object.to_ull(), error);
+                        continue;
+                    }
                     AreaViewSnapshot snapshot{context, std::move(areas[0].view)};
                     if (request.toolset && !authority.tile_bindings.fields().empty()) {
                         if (!current_tile_bindings(kernel::runtime(), authority.tile_bindings, error)) { continue; }

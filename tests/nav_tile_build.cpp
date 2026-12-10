@@ -1126,3 +1126,158 @@ TEST(NavTileBuild, RejectsUnrepresentableTileCoordinate)
         nw::nav::NavStatus::rejected);
     EXPECT_TRUE(tile_data.empty());
 }
+
+TEST(NavTileBuild, FlatPwkObstacleAtFloorHeightCarvesUnwalkableHole)
+{
+    nw::nav::NavGeometry floor;
+    floor.vertices = {
+        {0.0f, 0.0f, 0.0f},
+        {10.0f, 0.0f, 0.0f},
+        {10.0f, 10.0f, 0.0f},
+        {0.0f, 10.0f, 0.0f},
+    };
+    floor.indices = {0, 1, 2, 0, 2, 3};
+    floor.surface.assign(2, 1u);
+
+    // Flat 2D quad at z = 0.0 (matching NWN chair/furniture .pwk footprints).
+    nw::nav::NavGeometry flat_chair;
+    flat_chair.vertices = {
+        {4.0f, 4.0f, 0.0f},
+        {6.0f, 4.0f, 0.0f},
+        {6.0f, 6.0f, 0.0f},
+        {4.0f, 6.0f, 0.0f},
+    };
+    flat_chair.indices = {0, 1, 2, 0, 2, 3};
+    flat_chair.surface.assign(2, 7u);
+
+    nw::nav::NavTileBuildConfig config;
+    config.cell_size = 0.25f;
+    config.cell_height = 0.1f;
+    config.erosion_cells = 1;
+    const std::array<uint32_t, 2> floor_tris{0u, 1u};
+    const std::array<uint32_t, 2> obs_tris{0u, 1u};
+    const std::array<uint32_t, 2> obs_owners{0u, 0u};
+    const std::array<uint8_t, 8> walkable{0u, 1u, 0u, 1u, 1u, 1u, 1u, 0u};
+    const std::array<uint8_t, 1> active{1u};
+
+    nw::nav::NavTileData tile_data;
+    const nw::nav::NavTileBuildInput input{
+        .surface_vertices = floor.vertices,
+        .surface_indices = floor.indices,
+        .surface_ids = floor.surface,
+        .surface_triangles = floor_tris,
+        .surface_walkable = walkable,
+        .obstacle_vertices = flat_chair.vertices,
+        .obstacle_indices = flat_chair.indices,
+        .obstacle_surface_ids = flat_chair.surface,
+        .obstacle_owner = obs_owners,
+        .obstacle_triangles = obs_tris,
+        .obstacle_active = active,
+        .tile = {0, 0},
+    };
+    const auto build = nw::nav::build_nav_tile_data(input, config, tile_data);
+    ASSERT_EQ(build.status, nw::nav::NavStatus::ok);
+    ASSERT_EQ(build.rasterized_obstacle_triangle_count, 2u);
+    ASSERT_FALSE(tile_data.empty());
+
+    std::unique_ptr<dtNavMesh, decltype(&dtFreeNavMesh)> mesh{dtAllocNavMesh(), dtFreeNavMesh};
+    ASSERT_NE(mesh, nullptr);
+    dtNavMeshParams params{};
+    params.tileWidth = nw::nav::nav_tile_size;
+    params.tileHeight = nw::nav::nav_tile_size;
+    params.maxTiles = 1;
+    params.maxPolys = 64;
+    ASSERT_TRUE(dtStatusSucceed(mesh->init(&params)));
+    const int payload_size = tile_data.size();
+    unsigned char* payload = tile_data.release();
+    if (dtStatusFailed(mesh->addTile(payload, payload_size, DT_TILE_FREE_DATA, 0, nullptr))) {
+        dtFree(payload);
+        FAIL() << "failed to add flat PWK test tile";
+    }
+
+    std::unique_ptr<dtNavMeshQuery, decltype(&dtFreeNavMeshQuery)> query{
+        dtAllocNavMeshQuery(), dtFreeNavMeshQuery};
+    ASSERT_TRUE(dtStatusSucceed(query->init(mesh.get(), 64)));
+    dtQueryFilter filter;
+    const float half_extents[3]{0.2f, 2.0f, 0.2f};
+    const float chair_center[3]{5.0f, 0.0f, 5.0f};
+    const float open_floor[3]{2.0f, 0.0f, 2.0f};
+    dtPolyRef center_ref = 0;
+    dtPolyRef floor_ref = 0;
+    float nearest[3]{};
+    ASSERT_TRUE(dtStatusSucceed(query->findNearestPoly(chair_center, half_extents, &filter, &center_ref, nearest)));
+    ASSERT_TRUE(dtStatusSucceed(query->findNearestPoly(open_floor, half_extents, &filter, &floor_ref, nearest)));
+    EXPECT_EQ(center_ref, 0u);
+    EXPECT_NE(floor_ref, 0u);
+}
+
+TEST(NavTileBuild, ThinNonWalkTileStripBlocksPathAcrossFence)
+{
+    nw::nav::NavAreaBuildSource source;
+    source.width = 1;
+    source.height = 1;
+    source.surface_walkable = {0u, 1u, 0u, 1u, 1u, 1u, 1u, 0u};
+
+    // Two walkable Stone (mat 4) halves separated by a 0.20 m flat Nonwalk (mat 7)
+    // fence strip at x in [4.9, 5.1], matching NWN tile WOK fence borders.
+    source.surface_vertices = {
+        // Left walkable half: x in [0, 4.9]
+        {0.0f, 0.0f, 0.0f},
+        {4.9f, 0.0f, 0.0f},
+        {4.9f, 10.0f, 0.0f},
+        {0.0f, 10.0f, 0.0f},
+        // Thin Nonwalk fence strip: x in [4.9, 5.1]
+        {4.9f, 0.0f, 0.0f},
+        {5.1f, 0.0f, 0.0f},
+        {5.1f, 10.0f, 0.0f},
+        {4.9f, 10.0f, 0.0f},
+        // Right walkable half: x in [5.1, 10.0]
+        {5.1f, 0.0f, 0.0f},
+        {10.0f, 0.0f, 0.0f},
+        {10.0f, 10.0f, 0.0f},
+        {5.1f, 10.0f, 0.0f},
+    };
+    source.surface_indices = {
+        0,
+        1,
+        2,
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        4,
+        6,
+        7,
+        8,
+        9,
+        10,
+        8,
+        10,
+        11,
+    };
+    source.surface_ids = {4u, 4u, 7u, 7u, 4u, 4u};
+
+    nw::nav::NavTileBuildConfig config;
+    config.cell_size = 0.2f;
+    config.cell_height = 0.1f;
+    config.erosion_cells = 1;
+
+    nw::nav::NavWorldState world;
+    nw::nav::NavTiledWorldBuildStats build;
+    ASSERT_EQ(nw::nav::build_tiled_nav_world(source, {}, config, world, build), nw::nav::NavStatus::ok);
+
+    // Path across the thin Nonwalk fence strip must NOT succeed as an unobstructed ok path.
+    const auto path = probe_path(world, {2.0f, 5.0f, 0.0f}, {8.0f, 5.0f, 0.0f});
+    EXPECT_NE(path.status, nw::nav::NavStatus::ok);
+    EXPECT_LT(path.endpoint.x, 5.0f);
+
+    // Fence centerline itself must be off-mesh, while both walkable sides remain valid.
+    const std::array<glm::vec3, 3> checks{{{2.0f, 5.0f, 0.0f}, {5.0f, 5.0f, 0.0f}, {8.0f, 5.0f, 0.0f}}};
+    std::array<nw::nav::NavStatus, 3> statuses{};
+    nw::nav::validate_nav_positions(world, checks, statuses);
+    EXPECT_EQ(statuses[0], nw::nav::NavStatus::ok);
+    EXPECT_EQ(statuses[1], nw::nav::NavStatus::off_mesh);
+    EXPECT_EQ(statuses[2], nw::nav::NavStatus::ok);
+}

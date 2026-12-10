@@ -613,6 +613,37 @@ fn replace_sound_radius(sound: Sound, expected: float, replacement: float): bool
     return ToolsetVisual.replace_sound_distance_max(sound, expected, replacement);
 }
 
+fn cursor_resource(role: string): string {
+    if (role == "game_default") { return "gui_mp_defaultu"; }
+    if (role == "game_walk") { return "gui_mp_walku"; }
+    if (role == "game_nowalk") { return "gui_mp_nowalku"; }
+    if (role == "game_door") { return "gui_mp_dooru"; }
+    if (role == "game_lock") { return "gui_mp_locku"; }
+    if (role == "game_trap") { return "gui_mp_disarmu"; }
+    if (role == "game_transition") { return "gui_mp_transu"; }
+    if (role == "game_use") { return "gui_mp_useu"; }
+    if (role == "game_pickup") { return "gui_mp_pickupu"; }
+    if (role == "game_talk") { return "gui_mp_talku"; }
+    if (role == "game_attack") { return "gui_mp_attacku"; }
+    if (role == "game_hold_00") { return "gui_mp_arrun00"; }
+    if (role == "game_hold_01") { return "gui_mp_arrun01"; }
+    if (role == "game_hold_02") { return "gui_mp_arrun02"; }
+    if (role == "game_hold_03") { return "gui_mp_arrun03"; }
+    if (role == "game_hold_04") { return "gui_mp_arrun04"; }
+    if (role == "game_hold_05") { return "gui_mp_arrun05"; }
+    if (role == "game_hold_06") { return "gui_mp_arrun06"; }
+    if (role == "game_hold_07") { return "gui_mp_arrun07"; }
+    if (role == "game_hold_08") { return "gui_mp_arrun08"; }
+    if (role == "game_hold_09") { return "gui_mp_arrun09"; }
+    if (role == "game_hold_10") { return "gui_mp_arrun10"; }
+    if (role == "game_hold_11") { return "gui_mp_arrun11"; }
+    if (role == "game_hold_12") { return "gui_mp_arrun12"; }
+    if (role == "game_hold_13") { return "gui_mp_arrun13"; }
+    if (role == "game_hold_14") { return "gui_mp_arrun14"; }
+    if (role == "game_hold_15") { return "gui_mp_arrun15"; }
+    return "";
+}
+
 fn prepare_items(objects: array!(object)): bool {
     var count = Array.len(objects);
     for (var i = 0; i < count; i += 1) {

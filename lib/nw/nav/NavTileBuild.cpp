@@ -555,11 +555,58 @@ NavTileBuildStats build_nav_tile_data(const NavTileBuildInput& input,
         static_cast<float>(input.tile.y + 1) * nav_tile_size + border,
     };
 
+    const float min_clear = config.agent_max_climb + 2.0f * config.cell_height;
+    const float max_clear = config.agent_height - 2.0f * config.cell_height;
+    const float flat_lift = (min_clear < max_clear)
+        ? std::clamp(config.agent_height * 0.5f, min_clear, max_clear)
+        : 0.0f;
+
+    // Flat 2D obstacle/non-walkable triangles (e.g. NWN PWKs at z = 0 or thin
+    // tile WOK Nonwalk fence/curb strips) share the floor span's smax, so
+    // Recast's addSpan merges RC_NULL_AREA with RC_WALKABLE_AREA via rcMax and
+    // erases the barrier. Lifting flat blocking triangles into
+    // (walkableClimb, agent_height) places a null ceiling span that
+    // rcFilterWalkableLowHeightSpans strips from the floor underneath without
+    // disturbing upper stories.
+    auto append_blocking_triangle = [&](std::span<const glm::vec3> vertices,
+                                        std::span<const uint32_t> indices,
+                                        uint32_t triangle,
+                                        bool& appended) -> bool {
+        appended = false;
+        const size_t before = scratch.obstacle_areas.size();
+        if (!append_triangle(vertices, indices, triangle, minimum, maximum, RC_NULL_AREA,
+                scratch.obstacle_vertices, scratch.obstacle_indices,
+                scratch.obstacle_areas)) {
+            return false;
+        }
+        if (scratch.obstacle_areas.size() != before) {
+            appended = true;
+            if (flat_lift > 0.0f) {
+                const size_t base = scratch.obstacle_vertices.size() - 9;
+                const float y0 = scratch.obstacle_vertices[base + 1];
+                const float y1 = scratch.obstacle_vertices[base + 4];
+                const float y2 = scratch.obstacle_vertices[base + 7];
+                const float y_span = std::max({y0, y1, y2}) - std::min({y0, y1, y2});
+                if (y_span < min_clear) {
+                    scratch.obstacle_vertices[base + 1] += flat_lift;
+                    scratch.obstacle_vertices[base + 4] += flat_lift;
+                    scratch.obstacle_vertices[base + 7] += flat_lift;
+                }
+            }
+        }
+        return true;
+    };
+
     for (uint32_t triangle : input.surface_triangles) {
         if (triangle >= input.surface_ids.size()) return stats;
         const uint32_t surface = input.surface_ids[triangle];
         if (surface >= input.surface_walkable.size()
             || input.surface_walkable[surface] == 0) {
+            bool appended = false;
+            if (!append_blocking_triangle(input.surface_vertices, input.surface_indices,
+                    triangle, appended)) {
+                return stats;
+            }
             continue;
         }
         const size_t before = scratch.surface_areas.size();
@@ -582,15 +629,14 @@ NavTileBuildStats build_nav_tile_data(const NavTileBuildInput& input,
                 && input.surface_walkable[surface] != 0)) {
             continue;
         }
-        const size_t before = scratch.obstacle_areas.size();
-        if (!append_triangle(input.obstacle_vertices, input.obstacle_indices,
-                triangle, minimum, maximum, RC_NULL_AREA,
-                scratch.obstacle_vertices, scratch.obstacle_indices,
-                scratch.obstacle_areas)) {
+        bool appended = false;
+        if (!append_blocking_triangle(input.obstacle_vertices, input.obstacle_indices,
+                triangle, appended)) {
             return stats;
         }
-        stats.rasterized_obstacle_triangle_count
-            += scratch.obstacle_areas.size() != before;
+        if (appended) {
+            ++stats.rasterized_obstacle_triangle_count;
+        }
     }
     if (scratch.surface_areas.empty()) {
         stats.status = NavStatus::ok;
