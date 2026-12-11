@@ -43,7 +43,9 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
     std::span<const uint8_t> surface_walkable,
     const nav::NavObjectObstacleSnapshot* obstacles,
     const NwnPhysicsHullConfig& config,
-    NwnAreaPhysicsHulls& output)
+    NwnAreaPhysicsHulls& output,
+    std::span<const uint8_t> surface_obscuring,
+    std::span<const float> tile_max_z)
 {
     output.clear();
     NwnPhysicsHullStats stats{};
@@ -69,7 +71,9 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
         output.terrain_vertices.push_back(v);
     }
 
+    const bool use_obscuring_surfaces = !surface_obscuring.empty();
     Vector<uint8_t> tri_walkable(tri_count, 0u);
+    Vector<uint8_t> tri_obscuring(tri_count, 0u);
     output.terrain_indices.reserve(tile_geometry.indices.size());
     for (size_t t = 0; t < tri_count; ++t) {
         const uint32_t i0 = tile_geometry.indices[t * 3u + 0u];
@@ -82,31 +86,73 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
             ++stats.rejected_triangle_count;
             continue;
         }
-        output.terrain_indices.push_back(i0);
-        output.terrain_indices.push_back(i1);
-        output.terrain_indices.push_back(i2);
-        ++stats.terrain_triangle_count;
-
         const uint32_t surface_id = tile_geometry.surface[t];
         if (surface_id < surface_walkable.size() && surface_walkable[surface_id] != 0u) {
             tri_walkable[t] = 1u;
         }
+        const bool is_obscuring = use_obscuring_surfaces
+            && surface_id < surface_obscuring.size()
+            && surface_obscuring[surface_id] != 0u;
+        if (is_obscuring) {
+            tri_obscuring[t] = 1u;
+            if (config.include_obscuring_surfaces) {
+                const uint32_t base = static_cast<uint32_t>(output.structural_wall_vertices.size());
+                output.structural_wall_vertices.push_back(tile_geometry.vertices[i0]);
+                output.structural_wall_vertices.push_back(tile_geometry.vertices[i1]);
+                output.structural_wall_vertices.push_back(tile_geometry.vertices[i2]);
+                output.structural_wall_indices.push_back(base + 0u);
+                output.structural_wall_indices.push_back(base + 1u);
+                output.structural_wall_indices.push_back(base + 2u);
+                ++stats.obscuring_triangle_count;
+                ++stats.structural_wall_triangle_count;
+                if (config.double_sided_walls) {
+                    output.structural_wall_indices.push_back(base + 0u);
+                    output.structural_wall_indices.push_back(base + 2u);
+                    output.structural_wall_indices.push_back(base + 1u);
+                    ++stats.obscuring_triangle_count;
+                    ++stats.structural_wall_triangle_count;
+                }
+            }
+            continue;
+        }
+
+        output.terrain_indices.push_back(i0);
+        output.terrain_indices.push_back(i1);
+        output.terrain_indices.push_back(i2);
+        ++stats.terrain_triangle_count;
     }
 
-    // Extrude vertical structural wall quads along every edge separating a walkable
-    // triangle from a non-walkable triangle or void boundary.
+    // Extrude vertical structural wall quads along structural perimeter edges:
+    // - With surface_obscuring: non-obscuring edges bordering Obscuring surfaces
+    //   (buildings/room walls) plus walkable edges bordering area void.
+    // - Without surface_obscuring: walkable edges bordering non-walkable or void.
     const float min_edge_sq = config.min_boundary_edge_length * config.min_boundary_edge_length;
     for (size_t t = 0; t < tri_count; ++t) {
-        if (tri_walkable[t] == 0u) continue;
+        if (use_obscuring_surfaces) {
+            if (tri_obscuring[t] != 0u) continue;
+        } else {
+            if (tri_walkable[t] == 0u) continue;
+        }
         for (size_t e = 0; e < 3u; ++e) {
             const size_t edge_slot = t * 3u + e;
             const int32_t adj = (edge_slot < tile_geometry.adjacency.size())
                 ? tile_geometry.adjacency[edge_slot]
                 : -1;
-            const bool neighbor_walkable = adj >= 0
-                && static_cast<size_t>(adj) < tri_count
-                && tri_walkable[static_cast<size_t>(adj)] != 0u;
-            if (neighbor_walkable) continue;
+            bool should_extrude = false;
+            if (use_obscuring_surfaces) {
+                if (adj >= 0 && static_cast<size_t>(adj) < tri_count) {
+                    should_extrude = tri_obscuring[static_cast<size_t>(adj)] != 0u;
+                } else {
+                    should_extrude = config.extrude_void_boundaries && tri_walkable[t] != 0u;
+                }
+            } else {
+                const bool neighbor_walkable = adj >= 0
+                    && static_cast<size_t>(adj) < tri_count
+                    && tri_walkable[static_cast<size_t>(adj)] != 0u;
+                should_extrude = !neighbor_walkable
+                    && (adj >= 0 || config.extrude_void_boundaries);
+            }
+            if (!should_extrude) continue;
 
             const uint32_t idx0 = tile_geometry.indices[t * 3u + e];
             const uint32_t idx1 = tile_geometry.indices[t * 3u + ((e + 1u) % 3u)];
@@ -119,11 +165,29 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
             const float dy = v1.y - v0.y;
             if (dx * dx + dy * dy < min_edge_sq) continue;
 
+            float top_z = std::max(v0.z, v1.z) + config.structural_wall_height;
+            if (!tile_max_z.empty()) {
+                const auto apply_tile_top = [&](size_t tri_idx) {
+                    if (tri_idx < tile_geometry.owner.size()) {
+                        const uint32_t owner_tile = tile_geometry.owner[tri_idx];
+                        if (owner_tile < tile_max_z.size()
+                            && is_finite(tile_max_z[owner_tile])
+                            && tile_max_z[owner_tile] > -1.0e8f) {
+                            top_z = std::max(top_z, tile_max_z[owner_tile] + 1.0f);
+                        }
+                    }
+                };
+                apply_tile_top(t);
+                if (adj >= 0 && static_cast<size_t>(adj) < tri_count) {
+                    apply_tile_top(static_cast<size_t>(adj));
+                }
+            }
+
             const uint32_t base = static_cast<uint32_t>(output.structural_wall_vertices.size());
             output.structural_wall_vertices.push_back(v0);
             output.structural_wall_vertices.push_back(v1);
-            output.structural_wall_vertices.push_back({v1.x, v1.y, v1.z + config.structural_wall_height});
-            output.structural_wall_vertices.push_back({v0.x, v0.y, v0.z + config.structural_wall_height});
+            output.structural_wall_vertices.push_back({v1.x, v1.y, top_z});
+            output.structural_wall_vertices.push_back({v0.x, v0.y, top_z});
 
             output.structural_wall_indices.push_back(base + 0u);
             output.structural_wall_indices.push_back(base + 1u);

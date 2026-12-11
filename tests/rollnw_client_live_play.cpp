@@ -1144,6 +1144,38 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
     EXPECT_FALSE(session.camera_occlusion_config().enabled);
 }
 
+TEST(LivePlayClientTest, WallClampedCameraBlocksOutwardZoomDebtAndZoomsInImmediately)
+{
+    PreviewCameraState cam{};
+    cam.distance = 12.0f;
+
+    physics::PhysicsCameraState clamped{};
+    clamped.current_distance = 4.0f;
+    clamped.collided = true;
+    clamped.initialized = true;
+
+    // 1. Scrolling OUT while wall-clamped MUST NOT silently bank outward zoom debt!
+    PreviewInputSample zoom_out{};
+    zoom_out.zoom_delta = -5.0f; // 5 wheel notches outward
+    ASSERT_TRUE(update_live_follow_camera(cam, zoom_out, pc_fixed_step_seconds, &clamped));
+    EXPECT_FLOAT_EQ(cam.distance, 12.0f);
+
+    // 2. Scrolling IN while wall-clamped snaps from the clamped distance (4.0m)
+    //    so the very first scroll click responds immediately with zero dead zone.
+    PreviewInputSample zoom_in{};
+    zoom_in.zoom_delta = 1.0f; // 1 wheel notch inward
+    ASSERT_TRUE(update_live_follow_camera(cam, zoom_in, pc_fixed_step_seconds, &clamped));
+    EXPECT_NEAR(cam.distance, 4.0f - pc_camera_zoom_units_per_wheel_step, 1e-4f);
+
+    // 3. Once clear of the wall (!collided), zooming out works normally.
+    clamped.collided = false;
+    PreviewInputSample zoom_out_clear{};
+    zoom_out_clear.zoom_delta = -2.0f;
+    const float before_clear = cam.distance;
+    ASSERT_TRUE(update_live_follow_camera(cam, zoom_out_clear, pc_fixed_step_seconds, &clamped));
+    EXPECT_NEAR(cam.distance, before_clear + 2.0f * pc_camera_zoom_units_per_wheel_step, 1e-4f);
+}
+
 #endif // ROLLNW_TEST_HAS_SCENE
 
 } // namespace

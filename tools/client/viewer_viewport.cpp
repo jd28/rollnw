@@ -14,9 +14,14 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/gfx/gfx.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/TwoDACache.hpp>
 #include <nw/log.hpp>
+#include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/physics/PhysicsCamera.hpp>
+#include <nw/physics/PhysicsNwnGeometry.hpp>
+#include <nw/physics/PhysicsWorld.hpp>
 #include <nw/render/area_tile_grid.hpp>
 #include <nw/render/viewer/device.hpp>
 #include <nw/resources/assets.hpp>
@@ -104,16 +109,50 @@ void apply_preview_camera_with_occlusion(
     viewer::ViewerSession& session,
     const nw::toolset::PreviewCameraState& source,
     nw::ObjectHandle actor,
-    float dt_seconds)
+    float dt_seconds,
+    const nw::physics::PhysicsWorldState* physics_world = nullptr,
+    nw::physics::PhysicsCameraState* camera_physics_state = nullptr,
+    bool reset_smoothing = false)
 {
-    (void)dt_seconds;
     const float orbit_yaw_deg = glm::degrees(source.yaw) + 180.0f;
-    const float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
+    float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
     const glm::vec3 chest_focus = source.focus + glm::vec3{0.0f, 0.0f, 1.25f};
+    float resolved_distance = source.distance;
+
+    if (physics_world && physics_world->valid() && camera_physics_state
+        && std::isfinite(source.distance) && source.distance > 0.0f) {
+        const float yaw_rad = glm::radians(orbit_yaw_deg);
+        const float pitch_rad = glm::radians(orbit_pitch_deg);
+        const float cos_pitch = std::cos(pitch_rad);
+        const glm::vec3 desired_eye{
+            source.focus.x + source.distance * cos_pitch * std::cos(yaw_rad),
+            source.focus.y + source.distance * cos_pitch * std::sin(yaw_rad),
+            source.focus.z + source.distance * std::sin(pitch_rad),
+        };
+        nw::physics::PhysicsCameraConfig cam_cfg{};
+        cam_cfg.mode = nw::physics::PhysicsCameraMode::crpg_free;
+        cam_cfg.probe_radius = 0.35f;
+        cam_cfg.wall_skin_width = 0.25f;
+        const nw::physics::PhysicsCameraInput cam_in{
+            .focus = source.focus,
+            .desired_eye = desired_eye,
+            .desired_distance = source.distance,
+            .dt_seconds = std::max(dt_seconds, 0.0f),
+            .reset_smoothing = reset_smoothing,
+        };
+        const auto cam_res = nw::physics::resolve_physics_camera(
+            *physics_world, cam_cfg, cam_in, *camera_physics_state);
+        if (cam_res.status == nw::physics::PhysicsStatus::ok
+            && std::isfinite(cam_res.resolved_distance)
+            && std::isfinite(cam_res.resolved_pitch_rad)) {
+            resolved_distance = cam_res.resolved_distance;
+            orbit_pitch_deg = std::clamp(glm::degrees(cam_res.resolved_pitch_rad), -85.0f, 85.0f);
+        }
+    }
 
     session.camera().set_orbit_view(
         source.focus,
-        source.distance,
+        resolved_distance,
         orbit_yaw_deg,
         orbit_pitch_deg);
 
@@ -1188,8 +1227,70 @@ struct ClientViewerViewport::Impl {
         (void)session->update_area_creature_animations(
             transient_animation_inputs);
         session->set_area_object_selection_enabled(false);
+        preview_physics_world = {};
+        preview_physics_handles.clear();
+        preview_camera_physics_state = {};
+        preview_physics_ready = false;
+        if (const auto* area = nw::kernel::objects().get<nw::Area>(items.area)) {
+            nw::nav::NavGeometry tile_geom;
+            (void)nw::nav::build_area_tile_nav_geometry(*area, nw::kernel::resman(), tile_geom);
+            if (tile_geom.valid() && tile_geom.triangle_count() > 0u) {
+                nw::Vector<uint8_t> surface_walkable;
+                nw::Vector<uint8_t> surface_obscuring;
+                if (const auto* surfacemat = nw::kernel::twodas().get("surfacemat")) {
+                    (void)nw::nav::build_nav_surface_walkability(*surfacemat, surface_walkable);
+                    (void)nw::nav::build_nav_surface_obscuring(*surfacemat, surface_obscuring);
+                }
+                nw::Vector<float> tile_max_z;
+                if (const auto* active_scene = session->scene();
+                    active_scene && active_scene->area_render_scene
+                    && area->width > 0 && area->height > 0) {
+                    const auto& area_render = *active_scene->area_render_scene;
+                    const auto bounds = area_render.bounds();
+                    const auto txs = area_render.tile_xs();
+                    const auto tys = area_render.tile_ys();
+                    const size_t count = std::min({bounds.size(), txs.size(), tys.size()});
+                    tile_max_z.assign(
+                        static_cast<size_t>(area->width) * static_cast<size_t>(area->height),
+                        -1.0e9f);
+                    for (size_t r = 0; r < count; ++r) {
+                        const int16_t tx = txs[r];
+                        const int16_t ty = tys[r];
+                        if (tx >= 0 && tx < area->width && ty >= 0 && ty < area->height
+                            && std::isfinite(bounds[r].max.z)) {
+                            const size_t tile_idx = static_cast<size_t>(ty) * static_cast<size_t>(area->width)
+                                + static_cast<size_t>(tx);
+                            tile_max_z[tile_idx] = std::max(tile_max_z[tile_idx], bounds[r].max.z);
+                        }
+                    }
+                }
+                nw::physics::NwnAreaPhysicsHulls hulls;
+                const nw::physics::NwnPhysicsHullConfig hull_cfg{};
+                const auto hull_stats = nw::physics::build_nwn_area_physics_hulls(
+                    tile_geom, surface_walkable, nullptr, hull_cfg, hulls, surface_obscuring, tile_max_z);
+                nw::physics::PhysicsWorldConfig world_cfg{};
+                world_cfg.query_only = true;
+                world_cfg.max_bodies = 256u;
+                world_cfg.max_body_pairs = 512u;
+                world_cfg.max_contact_constraints = 256u;
+                if (hull_stats.status == nw::physics::PhysicsStatus::ok
+                    && nw::physics::initialize_physics_world(preview_physics_world, world_cfg)
+                        == nw::physics::PhysicsStatus::ok
+                    && nw::physics::populate_nwn_area_physics_world(
+                           preview_physics_world, hulls, preview_physics_handles)
+                        == nw::physics::PhysicsStatus::ok) {
+                    preview_physics_ready = true;
+                }
+            }
+        }
         apply_preview_camera_with_occlusion(
-            *session, camera, objects.front(), 0.0f);
+            *session,
+            camera,
+            objects.front(),
+            0.0f,
+            preview_physics_ready ? &preview_physics_world : nullptr,
+            &preview_camera_physics_state,
+            true);
         return true;
     }
 
@@ -1311,7 +1412,13 @@ struct ClientViewerViewport::Impl {
             transient_door_animation_inputs);
         if (door_stats.rejected_input_count != 0) return false;
         apply_preview_camera_with_occlusion(
-            *session, camera, transient_preview_objects.front(), 1.0f / 60.0f);
+            *session,
+            camera,
+            transient_preview_objects.front(),
+            1.0f / 60.0f,
+            preview_physics_ready ? &preview_physics_world : nullptr,
+            &preview_camera_physics_state,
+            false);
         return true;
     }
 
@@ -1911,6 +2018,10 @@ struct ClientViewerViewport::Impl {
         if (session) session->clear_transient_debug_geometry();
         if (session) session->clear_camera_occlusion();
         if (session) session->set_area_object_selection_enabled(true);
+        preview_physics_world = {};
+        preview_physics_handles.clear();
+        preview_camera_physics_state = {};
+        preview_physics_ready = false;
         transient_debug_vertices.clear();
         transient_debug_indices.clear();
         applied_navigation_debug_revision = std::numeric_limits<uint64_t>::max();
@@ -2254,6 +2365,10 @@ struct ClientViewerViewport::Impl {
     uint64_t applied_area_time_generation = 0;
     uint64_t applied_area_reload_generation = 0;
     uint64_t applied_navigation_debug_revision = std::numeric_limits<uint64_t>::max();
+    nw::physics::PhysicsWorldState preview_physics_world;
+    nw::physics::NwnAreaPhysicsHandles preview_physics_handles;
+    nw::physics::PhysicsCameraState preview_camera_physics_state;
+    bool preview_physics_ready = false;
     bool tile_grid_enabled = false;
     bool tile_grid_failure_reported = false;
 };

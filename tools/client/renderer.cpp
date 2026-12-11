@@ -1,6 +1,8 @@
 #include "renderer.hpp"
 #include "client_edit_trace.hpp"
 
+#include <nw/physics/PhysicsWorld.hpp>
+
 bool ClientRenderer::initialize(SDL_Window* window)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
@@ -12,7 +14,10 @@ bool ClientRenderer::initialize(SDL_Window* window)
         return false;
     }
     backend_ = Backend::nwgfx;
+    const auto phys_backend = nw::physics::physics_backend_name();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "rollnw client renderer backend: nw::gfx");
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "rollnw client physics backend: %.*s",
+        static_cast<int>(phys_backend.size()), phys_backend.data());
     return true;
 #endif
 

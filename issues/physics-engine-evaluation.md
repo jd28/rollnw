@@ -79,3 +79,9 @@ Both server and client operate strictly in **right-handed Z-up** world coordinat
    - Plural batch transforms (`cast_rays`, `cast_spheres`, `overlap_shapes`, `toggle_bodies`, `move_characters`, `step_worlds`) with explicit out-of-range rejection and zero backend headers in public `lib/nw/physics/*.hpp`.
 2. **Start with Jolt Physics `v5.7.0`** as the initial backend in `external/JoltPhysics` (safe production foundation for server simulation, `CharacterVirtual`, camera swept-spheres, and future next-gen features), while keeping the `nw::physics` boundary clean enough that swapping or adding Box3D once it reaches `v1.0` requires touching only the backend `.cpp` implementation.
 3. For NWN camera-vs-building collision, remember that **neither engine fixes hollow/mixed-winding visual tile meshes** — pair `nw::physics` with watertight extruded non-walkable structural hulls on the `camera_structural` layer (verified in this spike at ~0.65 µs per camera cast on a 16×16 city area).
+
+## Decision (recorded after Slice 1 + Slice 2 parity verification)
+
+- **Selected engine:** **Jolt Physics `v5.7.0`** as the single active backend behind the backend-neutral `lib/nw/physics` contract.
+- **Rationale:** Both Jolt `v5.7.0` and Box3D `v0.1.0` passed full Slice 1 + Slice 2 parity (`70/70` physics/camera/client tests), confirming the `nw::physics` boundary is cleanly engine-agnostic. Jolt is selected for production because it provides built-in `CharacterVirtual`, ragdolls/constraints, heightfields, CCD, and native double-sided mesh casts (`EBackFaceMode::CollideWithBackFaces`) needed for next-gen 3D targets (desktop + ARM64 tablet) without maintaining alpha workarounds.
+- **Cleanup:** Removed the vendored `external/box3d-0.1.0/` spike and `PhysicsWorldBox3D.cpp` so only one backend is built and maintained. Public headers in `lib/nw/physics/` remain strictly backend-neutral so revisiting another backend later remains isolated to `PhysicsWorld*.cpp`.

@@ -98,7 +98,7 @@ endif()
 
 if(TARGET rollnw_client_nwn AND TARGET nw-render-viewer)
     add_library(rollnw_client_scene STATIC nwn_object_scene.cpp nwn_item_scene.cpp nwn_body_scene.cpp nwn_area_scene.cpp browser_area_presentation.cpp browser_area_loading.cpp browser_membership_assets.cpp browser_preview_assets.cpp browser_object_loading.cpp browser_body_preview.cpp live_play_runtime.cpp viewer_viewport.cpp)
-    target_link_libraries(rollnw_client_scene PUBLIC rollnw_client_nwn nw-render-viewer)
+    target_link_libraries(rollnw_client_scene PUBLIC rollnw_client_nwn nw-render-viewer nw-physics)
     set_project_warnings(rollnw_client_scene OWN_SOURCES)
 endif()
 

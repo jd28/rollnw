@@ -6,6 +6,7 @@
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Module.hpp>
+#include <nw/physics/PhysicsCamera.hpp>
 #include <nw/physics/PhysicsNwnGeometry.hpp>
 #include <nw/physics/PhysicsWorld.hpp>
 
@@ -377,8 +378,10 @@ TEST(PhysicsNwnGeometry, ExtrudesWatertightStructuralWallsOnlyOnWalkableBoundari
     (void)nw::nav::build_nav_geometry_adjacency(geom);
 
     const std::array<uint8_t, 2> surface_walkable{0u, 1u};
+    NwnPhysicsHullConfig synth_cfg{};
+    synth_cfg.extrude_void_boundaries = true;
     NwnAreaPhysicsHulls hulls;
-    const auto hull_stats = build_nwn_area_physics_hulls(geom, surface_walkable, nullptr, {}, hulls);
+    const auto hull_stats = build_nwn_area_physics_hulls(geom, surface_walkable, nullptr, synth_cfg, hulls);
     ASSERT_EQ(hull_stats.status, PhysicsStatus::ok);
     EXPECT_EQ(hull_stats.terrain_triangle_count, 4u);
     // 4 outer edges of the walkable quad (including the shared edge at y=5 against non-walkable building),
@@ -460,6 +463,459 @@ TEST(PhysicsNwnGeometry, ExtrudesWatertightStructuralWallsOnlyOnWalkableBoundari
     ASSERT_EQ(cast_rays(real_world, std::span{&down_ray, 1u}, std::span{&down_hit, 1u}).output_count, 1u);
     EXPECT_TRUE(down_hit.hit);
     EXPECT_EQ(down_hit.layer, PhysicsLayer::world_static);
+
+    // 3. Verify tile-span overload parity and Obscuring-only wall extrusion on real area.
+    ASSERT_NE(area->tileset, nullptr);
+    nw::nav::NavGeometry span_tiles;
+    const auto span_stats = nw::nav::build_area_tile_nav_geometry(
+        area->width, area->height, *area->tileset, area->tiles, nw::kernel::resman(), span_tiles);
+    EXPECT_EQ(span_stats.wok_tile_count, real_tile_stats.wok_tile_count);
+    EXPECT_EQ(span_tiles.triangle_count(), real_tiles.triangle_count());
+
+    nw::Vector<uint8_t> real_obscuring;
+    const auto obs_stats = nw::nav::build_nav_surface_obscuring(*surfacemat, real_obscuring);
+    ASSERT_GT(obs_stats.obscuring_count, 0u);
+    EXPECT_EQ(real_obscuring[2], 1u);  // Obscuring
+    EXPECT_EQ(real_obscuring[7], 0u);  // Nonwalk (curbs/ledges)
+    EXPECT_EQ(real_obscuring[8], 0u);  // Transparent (fences)
+    EXPECT_EQ(real_obscuring[17], 0u); // DeepWater (fountains/canals)
+
+    NwnAreaPhysicsHulls obs_hulls;
+    const auto obs_hull_stats = build_nwn_area_physics_hulls(
+        real_tiles, real_walkable, nullptr, {}, obs_hulls, real_obscuring);
+    ASSERT_EQ(obs_hull_stats.status, PhysicsStatus::ok);
+    EXPECT_GT(obs_hull_stats.obscuring_triangle_count, 0u);
+    EXPECT_GT(obs_hull_stats.structural_wall_triangle_count, obs_hull_stats.obscuring_triangle_count);
+}
+
+TEST(PhysicsWorld, NwnObscuringHullsExcludeWaterCurbsAndFences)
+{
+    // Build a 3-strip synthetic walkmesh:
+    //   y in [0, 5]: walkable Stone (surf 4)
+    //   y in [5, 10], x in [0, 5]: DeepWater / Nonwalk fountain (surf 17, non-obscuring)
+    //   y in [5, 10], x in [5, 10]: Obscuring building footprint (surf 2, obscuring)
+    nw::nav::NavGeometry geom;
+    geom.vertices = {
+        {0.0f, 0.0f, 0.0f},
+        {5.0f, 0.0f, 0.0f},
+        {10.0f, 0.0f, 0.0f},
+        {0.0f, 5.0f, 0.0f},
+        {5.0f, 5.0f, 0.0f},
+        {10.0f, 5.0f, 0.0f},
+        {0.0f, 10.0f, 0.0f},
+        {5.0f, 10.0f, 0.0f},
+        {10.0f, 10.0f, 0.0f},
+    };
+    auto add_quad = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t surf) {
+        geom.indices.insert(geom.indices.end(), {a, b, c, a, c, d});
+        for (int k = 0; k < 2; ++k) {
+            geom.surface.push_back(surf);
+            geom.kind.push_back(nw::nav::NavGeometryKind::tile_wok);
+            geom.owner.push_back(0u);
+        }
+    };
+    add_quad(0, 1, 4, 3, 4u);  // Stone (walkable)
+    add_quad(1, 2, 5, 4, 4u);  // Stone (walkable)
+    add_quad(3, 4, 7, 6, 17u); // DeepWater (non-walkable, NOT obscuring)
+    add_quad(4, 5, 8, 7, 2u);  // Obscuring building
+    (void)nw::nav::build_nav_geometry_adjacency(geom);
+
+    nw::Vector<uint8_t> walkable(20, 0u);
+    walkable[4] = 1u;
+    nw::Vector<uint8_t> obscuring(20, 0u);
+    obscuring[2] = 1u;
+
+    // Verify default config (extrude_void_boundaries = false) creates ZERO phantom
+    // walls on unwelded open-street tile-seam T-junctions (adj < 0).
+    NwnAreaPhysicsHulls open_street_hulls;
+    const auto default_obs_stats = build_nwn_area_physics_hulls(geom, walkable, nullptr, {}, open_street_hulls, obscuring);
+    ASSERT_EQ(default_obs_stats.status, PhysicsStatus::ok);
+    EXPECT_EQ(default_obs_stats.boundary_edge_count, 2u); // ONLY the 2 edges touching Obscuring (y=5 and x=5)
+
+    NwnAreaPhysicsHulls hulls;
+    const auto stats = build_nwn_area_physics_hulls(geom, walkable, nullptr, {}, hulls, obscuring);
+    ASSERT_EQ(stats.status, PhysicsStatus::ok);
+    EXPECT_GT(stats.obscuring_triangle_count, 0u);
+    EXPECT_GT(stats.structural_wall_triangle_count, 0u);
+
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    NwnAreaPhysicsHandles handles;
+    ASSERT_EQ(populate_nwn_area_physics_world(world, hulls, handles), PhysicsStatus::ok);
+
+    // Cast across the fountain (x = 2.5, y = 2 -> 9, z = 2.0): must NOT hit camera_structural!
+    // Cast into the Obscuring building (x = 7.5, y = 2 -> 9, z = 2.0): MUST hit wall at y = 5!
+    const std::array<PhysicsSphereCastInput, 2> casts{{
+        {
+            .origin = {2.5f, 2.0f, 2.0f},
+            .displacement = {0.0f, 7.0f, 0.0f},
+            .radius = 0.22f,
+            .layer_mask = PhysicsLayer::camera_structural,
+        },
+        {
+            .origin = {7.5f, 2.0f, 2.0f},
+            .displacement = {0.0f, 7.0f, 0.0f},
+            .radius = 0.22f,
+            .layer_mask = PhysicsLayer::camera_structural,
+        },
+    }};
+    std::array<PhysicsSphereCastHit, 2> hits{};
+    ASSERT_EQ(cast_spheres(world, casts, hits).output_count, 2u);
+    EXPECT_FALSE(hits[0].hit);
+    EXPECT_TRUE(hits[1].hit);
+    EXPECT_EQ(hits[1].layer, PhysicsLayer::camera_structural);
+    EXPECT_NEAR(hits[1].center_at_hit.y, 4.78f, 0.05f);
+}
+
+TEST(PhysicsWorld, CameraBoomCollisionDampingAndInitialOverlapParity)
+{
+    // Rejection checks on uninitialized world, bad config, and non-finite rows.
+    PhysicsWorldState uninit;
+    PhysicsCameraState state{};
+    const PhysicsCameraConfig cfg{};
+    const PhysicsCameraInput valid_in{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -6.0f, 3.0f},
+        .desired_distance = 6.0f,
+        .dt_seconds = 1.0f / 60.0f,
+    };
+    EXPECT_EQ(resolve_physics_camera(uninit, cfg, valid_in, state).status, PhysicsStatus::rejected);
+
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+
+    // Build:
+    //  - Ground plane at z = 0 on world_static
+    //  - Structural wall at y = 5.0 (x in [-10, 10], z in [0, 8]) on camera_structural
+    //  - Decorative pillar box at (0, -3.0, 2.0) on placeable (must be IGNORED by camera!)
+    const std::array<PhysicsPrimitiveShapeInput, 3> shapes_in{{
+        {.kind = PhysicsShapeKind::box, .half_extents = {20.0f, 20.0f, 0.5f}},
+        {.kind = PhysicsShapeKind::box, .half_extents = {10.0f, 0.25f, 4.0f}},
+        {.kind = PhysicsShapeKind::box, .half_extents = {0.4f, 0.4f, 2.0f}},
+    }};
+    std::array<PhysicsShapeResult, 3> shapes_out{};
+    ASSERT_EQ(create_primitive_shapes(world, shapes_in, shapes_out).output_count, 3u);
+
+    const std::array<PhysicsBodyCreateInput, 3> bodies_in{{
+        {
+            .shape = shapes_out[0].id,
+            .position = {0.0f, 0.0f, -0.5f},
+            .motion = PhysicsMotionType::static_body,
+            .layer = PhysicsLayer::world_static,
+        },
+        {
+            .shape = shapes_out[1].id,
+            .position = {0.0f, 5.25f, 4.0f}, // front face at y = 5.0
+            .motion = PhysicsMotionType::static_body,
+            .layer = PhysicsLayer::camera_structural,
+        },
+        {
+            .shape = shapes_out[2].id,
+            .position = {0.0f, -3.0f, 2.0f},
+            .motion = PhysicsMotionType::static_body,
+            .layer = PhysicsLayer::placeable,
+        },
+    }};
+    std::array<PhysicsBodyCreateResult, 3> bodies_out{};
+    ASSERT_EQ(create_bodies(world, bodies_in, bodies_out).output_count, 3u);
+
+    // Reject invalid config and non-finite input explicitly.
+    PhysicsCameraConfig bad_cfg = cfg;
+    bad_cfg.probe_radius = 0.0f;
+    EXPECT_EQ(resolve_physics_camera(world, bad_cfg, valid_in, state).status, PhysicsStatus::rejected);
+    PhysicsCameraInput nan_in = valid_in;
+    nan_in.desired_distance = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(resolve_physics_camera(world, cfg, nan_in, state).status, PhysicsStatus::rejected);
+
+    // 1. Open space with decorative placeable pillar right in the sightline -> ZERO hit!
+    PhysicsCameraState cam_state{};
+    const PhysicsCameraInput through_pillar{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -8.0f, 1.5f},
+        .desired_distance = 8.0f,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_pillar = resolve_physics_camera(world, cfg, through_pillar, cam_state);
+    ASSERT_EQ(r_pillar.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_pillar.collided);
+    EXPECT_NEAR(r_pillar.resolved_distance, 8.0f, 1.0e-3f);
+
+    // 2. Swing into solid structural wall at y = 5.0 -> INSTANT push-in!
+    const PhysicsCameraInput into_wall{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, 10.0f, 1.5f},
+        .desired_distance = 10.0f,
+        .dt_seconds = 1.0f / 60.0f,
+    };
+    const auto r_wall = resolve_physics_camera(world, cfg, into_wall, cam_state);
+    ASSERT_EQ(r_wall.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_wall.collided);
+    EXPECT_EQ(r_wall.hit_layer, PhysicsLayer::camera_structural);
+    // Wall face is at y=5.0, probe_radius=0.22, skin=0.08 -> resolved ~ 4.70m (< 5.0m!).
+    EXPECT_LT(r_wall.resolved_eye.y, 4.85f);
+    EXPECT_NEAR(r_wall.resolved_distance, 4.70f, 0.06f);
+
+    // 3. Swing back to open space -> holds briefly during corner hysteresis,
+    //    then eases out smoothly and monotonically (NOT instant snap!).
+    EXPECT_TRUE(cam_state.collided);
+    const PhysicsCameraInput clear_open{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -10.0f, 1.5f},
+        .desired_distance = 10.0f,
+        .dt_seconds = 1.0f / 60.0f,
+    };
+    const auto r_hold = resolve_physics_camera(world, cfg, clear_open, cam_state);
+    ASSERT_EQ(r_hold.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_hold.collided);
+    EXPECT_FALSE(cam_state.collided);
+    EXPECT_NEAR(r_hold.resolved_distance, r_wall.resolved_distance, 1.0e-4f);
+
+    float prev_dist = r_hold.resolved_distance;
+    bool moved_after_delay = false;
+    for (int f = 0; f < 100; ++f) {
+        const auto rf = resolve_physics_camera(world, cfg, clear_open, cam_state);
+        ASSERT_EQ(rf.status, PhysicsStatus::ok);
+        EXPECT_GE(rf.resolved_distance, prev_dist);
+        if (f == 12 && rf.resolved_distance > r_wall.resolved_distance + 0.05f) {
+            moved_after_delay = true;
+            EXPECT_LT(rf.resolved_distance, 8.0f);
+        }
+        prev_dist = rf.resolved_distance;
+    }
+    EXPECT_TRUE(moved_after_delay);
+    EXPECT_NEAR(prev_dist, 10.0f, 0.05f);
+
+    // 4. Initial-overlap disambiguation (focus 0.12m from wall at y = 5.0, probe_radius = 0.22m):
+    //    4a) Casting INTO the wall (+Y): must clamp immediately to min_collision_distance!
+    //    4b) Casting AWAY from the rear wall (-Y into open space): must NOT clamp!
+    PhysicsCameraState overlap_in_state{};
+    const PhysicsCameraInput overlap_into_wall{
+        .focus = {0.0f, 4.88f, 1.5f},
+        .desired_eye = {0.0f, 10.88f, 1.5f},
+        .desired_distance = 6.0f,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_into = resolve_physics_camera(world, cfg, overlap_into_wall, overlap_in_state);
+    ASSERT_EQ(r_into.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_into.collided);
+    EXPECT_NEAR(r_into.resolved_distance, cfg.min_collision_distance, 0.05f);
+
+    PhysicsCameraState overlap_away_state{};
+    const PhysicsCameraInput overlap_away_from_wall{
+        .focus = {0.0f, 4.88f, 1.5f},
+        .desired_eye = {0.0f, -1.12f, 1.5f},
+        .desired_distance = 6.0f,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_away = resolve_physics_camera(world, cfg, overlap_away_from_wall, overlap_away_state);
+    ASSERT_EQ(r_away.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_away.collided);
+    EXPECT_NEAR(r_away.resolved_distance, 6.0f, 1.0e-3f);
+
+    // 5. Ground clearance: camera pitching below z=0 stops cleanly above floor.
+    PhysicsCameraState ground_state{};
+    const PhysicsCameraInput below_ground{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -4.0f, -2.5f},
+        .desired_distance = std::sqrt(4.0f * 4.0f + 4.0f * 4.0f),
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_ground = resolve_physics_camera(world, cfg, below_ground, ground_state);
+    ASSERT_EQ(r_ground.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_ground.collided);
+    EXPECT_EQ(r_ground.hit_layer, PhysicsLayer::world_static);
+    EXPECT_GT(r_ground.resolved_eye.z, 0.15f);
+
+    // 6. Batch transform parity (3 simultaneous cameras).
+    const std::array<PhysicsCameraInput, 3> batch_in{through_pillar, into_wall, overlap_away_from_wall};
+    std::array<PhysicsCameraState, 3> batch_states{};
+    std::array<PhysicsCameraResult, 3> batch_out{};
+    const auto batch_stats = resolve_physics_cameras(world, cfg, batch_in, batch_states, batch_out);
+    EXPECT_EQ(batch_stats.output_count, 3u);
+    EXPECT_EQ(batch_stats.rejected_count, 0u);
+    EXPECT_FALSE(batch_out[0].collided);
+    EXPECT_TRUE(batch_out[1].collided);
+    EXPECT_FALSE(batch_out[2].collided);
+
+    // 7. Dragon Age: Origins style CRPG mode:
+    //    - Zoom distance is 100% player-owned (smoothly glides, never wall-yanked).
+    //    - Zoom-coupled pitch floor raises far zoom naturally over rooftops while
+    //      close zoom allows eye-level angles.
+    //    - Horizontal eye-altitude roof check lifts gently just above the 8m roof
+    //      (~37 deg, NOT 75 deg!) and does NOT trigger at all when eye is already
+    //      above the roofline.
+    PhysicsCameraConfig dao_cfg{};
+    dao_cfg.mode = PhysicsCameraMode::dao_crpg;
+    PhysicsCameraState dao_state{};
+
+    // 7a. Already above the 8m wall (distance = 12m, pitch = 42 deg -> eye.z = 9.5m):
+    //     horizontal sweep at z = 9.5m clears the 8m wall -> ZERO collision!
+    const float dao_dist = 12.0f;
+    const float above_roof_pitch = 0.733f; // ~42 degrees -> eye.z ~ 9.53m (> 8.0m wall!)
+    const PhysicsCameraInput dao_above_roof{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, dao_dist * std::cos(above_roof_pitch), 1.5f + dao_dist * std::sin(above_roof_pitch)},
+        .desired_distance = dao_dist,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_above = resolve_physics_camera(world, dao_cfg, dao_above_roof, dao_state);
+    ASSERT_EQ(r_above.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_above.collided);
+    EXPECT_NEAR(r_above.resolved_distance, dao_dist, 1.0e-3f);
+    EXPECT_NEAR(r_above.resolved_pitch_rad, above_roof_pitch, 1.0e-3f);
+
+    // 7b. Low pitch (20 deg -> eye.z = 5.6m, inside/behind the 8m wall):
+    //     keeps distance 100% unchanged and lifts gently just above 8m (~36-42 deg, NOT 75 deg!).
+    PhysicsCameraState dao_wall_state{};
+    const float low_pitch = 0.35f; // ~20 degrees
+    const PhysicsCameraInput dao_into_wall{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, dao_dist * std::cos(low_pitch), 1.5f + dao_dist * std::sin(low_pitch)},
+        .desired_distance = dao_dist,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_dao_wall = resolve_physics_camera(world, dao_cfg, dao_into_wall, dao_wall_state);
+    ASSERT_EQ(r_dao_wall.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_dao_wall.collided);
+    EXPECT_EQ(r_dao_wall.hit_layer, PhysicsLayer::camera_structural);
+    EXPECT_NEAR(r_dao_wall.resolved_distance, dao_dist, 1.0e-3f);
+    EXPECT_GT(r_dao_wall.resolved_eye.z, 8.0f);
+    EXPECT_LT(r_dao_wall.resolved_pitch_rad, 0.80f); // gentle roofline pitch, NOT straight overhead!
+
+    // 7c. Zoom-coupled minimum pitch floor: far zoom (20m) in open space automatically
+    //     elevates pitch to dao_far_min_pitch_rad (~45 deg); close zoom (4m) allows low pitch!
+    PhysicsCameraState dao_far_state{};
+    const PhysicsCameraInput dao_far_open{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -20.0f * std::cos(0.20f), 1.5f + 20.0f * std::sin(0.20f)},
+        .desired_distance = 20.0f,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_dao_far = resolve_physics_camera(world, dao_cfg, dao_far_open, dao_far_state);
+    ASSERT_EQ(r_dao_far.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_dao_far.collided);
+    EXPECT_NEAR(r_dao_far.resolved_pitch_rad, dao_cfg.dao_far_min_pitch_rad, 1.0e-3f);
+
+    PhysicsCameraState dao_close_state{};
+    const PhysicsCameraInput dao_close_open{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -4.0f * std::cos(0.20f), 1.5f + 4.0f * std::sin(0.20f)},
+        .desired_distance = 4.0f,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_dao_close = resolve_physics_camera(world, dao_cfg, dao_close_open, dao_close_state);
+    ASSERT_EQ(r_dao_close.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_dao_close.collided);
+    EXPECT_NEAR(r_dao_close.resolved_pitch_rad, 0.20f, 1.0e-3f);
+
+    // 7d. Ground clearance over a rising hill: add a static hill plateau at z = 4.0m
+    //     on world_static behind the character; DA:O pitch floor alone puts eye at ~2.7m,
+    //     so ground clearance lifts eye smoothly above z = 4.0 + ground_clearance without
+    //     changing desired_distance!
+    const PhysicsPrimitiveShapeInput hill_shape_in{
+        .kind = PhysicsShapeKind::box,
+        .half_extents = {4.0f, 4.0f, 2.0f},
+    };
+    PhysicsShapeResult hill_shape_out{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&hill_shape_in, 1u}, std::span{&hill_shape_out, 1u}).output_count, 1u);
+    const PhysicsBodyCreateInput hill_body_in{
+        .shape = hill_shape_out.id,
+        .position = {0.0f, -6.0f, 2.0f}, // top surface at z = 4.0m
+        .motion = PhysicsMotionType::static_body,
+        .layer = PhysicsLayer::world_static,
+    };
+    PhysicsBodyCreateResult hill_body_out{};
+    ASSERT_EQ(create_bodies(world, std::span{&hill_body_in, 1u}, std::span{&hill_body_out, 1u}).output_count, 1u);
+
+    PhysicsCameraState dao_ground_state{};
+    const float hill_dist = 7.0f;
+    const PhysicsCameraInput dao_into_hill{
+        .focus = {0.0f, 0.0f, 1.5f},
+        .desired_eye = {0.0f, -hill_dist * std::cos(0.18f), 1.5f + hill_dist * std::sin(0.18f)},
+        .desired_distance = hill_dist,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_dao_ground = resolve_physics_camera(world, dao_cfg, dao_into_hill, dao_ground_state);
+    ASSERT_EQ(r_dao_ground.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_dao_ground.collided);
+    EXPECT_EQ(r_dao_ground.hit_layer, PhysicsLayer::world_static);
+    EXPECT_NEAR(r_dao_ground.resolved_distance, hill_dist, 1.0e-3f);
+    EXPECT_GE(r_dao_ground.resolved_eye.z, 4.0f + dao_cfg.ground_clearance - 0.1f);
+
+    // 7e. Tall-tower safety net: standing 0.6m from a 24m tall building wall at
+    //     distance = 10m cannot clear the roof even at max pitch (83 deg); the
+    //     anti-clip safety net must keep resolved_eye strictly on the street side
+    //     of the wall (y < 5.0m) — NEVER inside the hollow building!
+    const PhysicsPrimitiveShapeInput tower_shape_in{
+        .kind = PhysicsShapeKind::box,
+        .half_extents = {10.0f, 0.25f, 12.0f},
+    };
+    PhysicsShapeResult tower_shape_out{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&tower_shape_in, 1u}, std::span{&tower_shape_out, 1u}).output_count, 1u);
+    const PhysicsBodyCreateInput tower_body_in{
+        .shape = tower_shape_out.id,
+        .position = {0.0f, 5.25f, 12.0f}, // front face at y = 5.0, z in [0, 24]
+        .motion = PhysicsMotionType::static_body,
+        .layer = PhysicsLayer::camera_structural,
+    };
+    PhysicsBodyCreateResult tower_body_out{};
+    ASSERT_EQ(create_bodies(world, std::span{&tower_body_in, 1u}, std::span{&tower_body_out, 1u}).output_count, 1u);
+
+    PhysicsCameraState dao_tower_state{};
+    const PhysicsCameraInput dao_into_tower{
+        .focus = {0.0f, 4.4f, 1.5f},
+        .desired_eye = {0.0f, 4.4f + 10.0f * std::cos(0.4f), 1.5f + 10.0f * std::sin(0.4f)},
+        .desired_distance = 10.0f,
+        .dt_seconds = 1.0f / 60.0f,
+        .reset_smoothing = true,
+    };
+    const auto r_dao_tower = resolve_physics_camera(world, dao_cfg, dao_into_tower, dao_tower_state);
+    ASSERT_EQ(r_dao_tower.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_dao_tower.collided);
+    EXPECT_LT(r_dao_tower.resolved_eye.y, 4.95f);
+
+    // 8. Zero-spring CRPG mode (crpg_free):
+    //    - Zoom distance & pitch are 100% player-owned even right next to a 24m
+    //      building wall (NEVER auto-zoomed or pitch-pushed by buildings).
+    //    - Terrain ground clearance still protects against dipping underground
+    //      on world_static hills/slopes.
+    PhysicsCameraConfig free_cfg{};
+    free_cfg.mode = PhysicsCameraMode::crpg_free;
+    PhysicsCameraState free_state{};
+
+    const auto r_free_wall = resolve_physics_camera(world, free_cfg, dao_into_tower, free_state);
+    ASSERT_EQ(r_free_wall.status, PhysicsStatus::ok);
+    EXPECT_FALSE(r_free_wall.collided);
+    EXPECT_NEAR(r_free_wall.resolved_distance, 10.0f, 1.0e-3f);
+    EXPECT_NEAR(r_free_wall.resolved_pitch_rad, 0.4f, 1.0e-3f);
+
+    // Wheel zoom out smoothly glides toward desired_distance without jumping.
+    PhysicsCameraInput free_zoom = dao_into_tower;
+    free_zoom.desired_distance = 16.0f;
+    free_zoom.desired_eye = {0.0f, 4.4f + 16.0f * std::cos(0.4f), 1.5f + 16.0f * std::sin(0.4f)};
+    free_zoom.reset_smoothing = false;
+    const auto r_free_glide = resolve_physics_camera(world, free_cfg, free_zoom, free_state);
+    ASSERT_EQ(r_free_glide.status, PhysicsStatus::ok);
+    EXPECT_GT(r_free_glide.resolved_distance, 10.0f);
+    EXPECT_LT(r_free_glide.resolved_distance, 16.0f);
+
+    // Terrain hill (world_static at z = 4.0m) still prevents underground clipping.
+    PhysicsCameraState free_hill_state{};
+    const auto r_free_hill = resolve_physics_camera(world, free_cfg, dao_into_hill, free_hill_state);
+    ASSERT_EQ(r_free_hill.status, PhysicsStatus::ok);
+    EXPECT_TRUE(r_free_hill.collided);
+    EXPECT_EQ(r_free_hill.hit_layer, PhysicsLayer::world_static);
+    EXPECT_NEAR(r_free_hill.resolved_distance, hill_dist, 1.0e-3f);
+    EXPECT_GE(r_free_hill.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.1f);
 }
 
 } // namespace
