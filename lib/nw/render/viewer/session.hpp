@@ -411,12 +411,14 @@ public:
         camera_occlusion_config_ = config;
         if (!camera_occlusion_config_.enabled) {
             area_camera_occlusion_frame_.clear();
+            pending_camera_occlusion_dt_seconds_ = 0.0f;
         }
     }
     void clear_camera_occlusion() noexcept
     {
         camera_occlusion_config_ = {};
         area_camera_occlusion_frame_.clear();
+        pending_camera_occlusion_dt_seconds_ = 0.0f;
     }
     [[nodiscard]] const CameraOcclusionConfig& camera_occlusion_config() const noexcept
     {
@@ -579,6 +581,7 @@ private:
     bool playing_ = true;
     CameraOcclusionConfig camera_occlusion_config_{};
     AreaCameraOcclusionFrame area_camera_occlusion_frame_{};
+    float pending_camera_occlusion_dt_seconds_ = 0.0f;
     // Retained scratch buffers for partitioning controlled-actor draws so the
     // occluded silhouette pass runs after world depth write and before actor depth write.
     std::vector<nw::render::PreparedModelSurfaceDraw> silhouette_world_draws_;

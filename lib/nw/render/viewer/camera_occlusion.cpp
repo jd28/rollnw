@@ -21,7 +21,39 @@ constexpr float kRayEpsilon = 1.0e-7f;
 constexpr float kFocusGuardDistance = 0.20f;
 constexpr float kCameraNearGuardDistance = 0.05f;
 constexpr float kMinTransparentOccluderAlpha = 0.2f;
+constexpr float kActiveFadeEpsilon = 0.001f;
+constexpr float kMaxFadeStepDtSeconds = 0.25f;
 constexpr size_t kSightlineRayCount = 5u;
+
+struct RecordSightlineHit {
+    bool solid = false;
+    bool fadeable = false;
+};
+
+struct TileCoord {
+    int16_t x = -1;
+    int16_t y = -1;
+};
+
+[[nodiscard]] bool model_has_tile_fade_flag(
+    uint32_t model_index,
+    const PreviewScene& scene,
+    uint8_t required_flag) noexcept
+{
+    if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
+        return false;
+    }
+    const auto& model = *scene.static_models[model_index];
+    for (const auto& primitive : model.primitives) {
+        if (primitive.skinned) {
+            continue;
+        }
+        if (primitive.tile_fade == required_flag) {
+            return true;
+        }
+    }
+    return false;
+}
 
 [[nodiscard]] bool finite_vec3(const glm::vec3& v) noexcept
 {
@@ -164,7 +196,9 @@ struct SegmentRay {
         && records.kinds().size() == count
         && records.object_handles().size() == count
         && records.model_indices().size() == count
-        && records.model_instance_handles().size() == count;
+        && records.model_instance_handles().size() == count
+        && records.tile_xs().size() == count
+        && records.tile_ys().size() == count;
 }
 
 [[nodiscard]] nw::render::Bounds primitive_world_bounds(
@@ -307,7 +341,7 @@ template <typename Index>
     return false;
 }
 
-[[nodiscard]] bool record_blocks_sightline(
+[[nodiscard]] RecordSightlineHit classify_record_sightline_occlusion(
     const std::array<SegmentRay, kSightlineRayCount>& world_rays,
     uint32_t ray_count,
     uint32_t model_index,
@@ -315,17 +349,22 @@ template <typename Index>
     const PreviewScene& scene,
     float floor_cutoff_z) noexcept
 {
+    RecordSightlineHit hit{};
     if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
-        return false;
+        return hit;
     }
     const auto* instance = scene.model_instances.get(instance_handle);
     if (!instance || instance->render_model_index != model_index) {
-        return false;
+        return hit;
     }
 
     const auto& model = *scene.static_models[model_index];
     for (const auto& primitive : model.primitives) {
         if (primitive.skinned) {
+            continue;
+        }
+        const bool is_fadeable = nw::render::tile_fade_is_fadeable(primitive.tile_fade);
+        if ((is_fadeable && hit.fadeable) || (!is_fadeable && hit.solid)) {
             continue;
         }
         if (primitive.material < model.materials.size()) {
@@ -362,56 +401,61 @@ template <typename Index>
             continue;
         }
 
+        bool blocked = false;
         if (!primitive.vertices.valid() || !primitive.indices.valid()
             || primitive.vertex_count == 0u || primitive.index_count < 3u) {
-            if (aabb_hit_above_floor) {
-                return true;
+            blocked = aabb_hit_above_floor;
+        } else {
+            const float det = glm::determinant(glm::mat3{world});
+            if (!std::isfinite(det) || std::abs(det) <= 1.0e-10f) {
+                continue;
             }
-            continue;
+            const glm::mat4 inv_world = glm::inverse(world);
+            std::array<SegmentRay, kSightlineRayCount> local_rays{};
+            for (uint32_t r = 0u; r < ray_count; ++r) {
+                local_rays[r] = SegmentRay{
+                    .origin = glm::vec3(inv_world * glm::vec4(world_rays[r].origin, 1.0f)),
+                    .direction = glm::vec3(inv_world * glm::vec4(world_rays[r].direction, 0.0f)),
+                    .t_min = world_rays[r].t_min,
+                    .t_max = world_rays[r].t_max,
+                };
+            }
+
+            const auto* vertices = static_cast<const nw::render::Vertex*>(nw::gfx::map_buffer(primitive.vertices));
+            const auto* indices = nw::gfx::map_buffer(primitive.indices);
+            if (vertices && indices) {
+                if (primitive.index_stride == sizeof(uint16_t)) {
+                    blocked = indexed_triangles_block_sightline(
+                        local_rays, ray_count, vertices, primitive.vertex_count,
+                        static_cast<const uint16_t*>(indices), primitive.index_count,
+                        world, floor_cutoff_z);
+                } else if (primitive.index_stride == sizeof(uint32_t)) {
+                    blocked = indexed_triangles_block_sightline(
+                        local_rays, ray_count, vertices, primitive.vertex_count,
+                        static_cast<const uint32_t*>(indices), primitive.index_count,
+                        world, floor_cutoff_z);
+                }
+            }
+            if (vertices) {
+                nw::gfx::unmap_buffer(primitive.vertices);
+            }
+            if (indices) {
+                nw::gfx::unmap_buffer(primitive.indices);
+            }
         }
 
-        const float det = glm::determinant(glm::mat3{world});
-        if (!std::isfinite(det) || std::abs(det) <= 1.0e-10f) {
-            continue;
-        }
-        const glm::mat4 inv_world = glm::inverse(world);
-        std::array<SegmentRay, kSightlineRayCount> local_rays{};
-        for (uint32_t r = 0u; r < ray_count; ++r) {
-            local_rays[r] = SegmentRay{
-                .origin = glm::vec3(inv_world * glm::vec4(world_rays[r].origin, 1.0f)),
-                .direction = glm::vec3(inv_world * glm::vec4(world_rays[r].direction, 0.0f)),
-                .t_min = world_rays[r].t_min,
-                .t_max = world_rays[r].t_max,
-            };
-        }
-
-        const auto* vertices = static_cast<const nw::render::Vertex*>(nw::gfx::map_buffer(primitive.vertices));
-        const auto* indices = nw::gfx::map_buffer(primitive.indices);
-        bool blocked = false;
-        if (vertices && indices) {
-            if (primitive.index_stride == sizeof(uint16_t)) {
-                blocked = indexed_triangles_block_sightline(
-                    local_rays, ray_count, vertices, primitive.vertex_count,
-                    static_cast<const uint16_t*>(indices), primitive.index_count,
-                    world, floor_cutoff_z);
-            } else if (primitive.index_stride == sizeof(uint32_t)) {
-                blocked = indexed_triangles_block_sightline(
-                    local_rays, ray_count, vertices, primitive.vertex_count,
-                    static_cast<const uint32_t*>(indices), primitive.index_count,
-                    world, floor_cutoff_z);
-            }
-        }
-        if (vertices) {
-            nw::gfx::unmap_buffer(primitive.vertices);
-        }
-        if (indices) {
-            nw::gfx::unmap_buffer(primitive.indices);
-        }
         if (blocked) {
-            return true;
+            if (is_fadeable) {
+                hit.fadeable = true;
+            } else {
+                hit.solid = true;
+            }
+            if (hit.solid && hit.fadeable) {
+                return hit;
+            }
         }
     }
-    return false;
+    return hit;
 }
 
 } // namespace
@@ -420,8 +464,12 @@ bool evaluate_area_camera_occlusion_queries(
     std::span<const CameraOcclusionQuery> queries,
     const AreaRenderScene& records,
     const PreviewScene& scene,
-    std::span<CameraOcclusionQueryResult> out_results) noexcept
+    std::span<CameraOcclusionQueryResult> out_results,
+    std::vector<uint32_t>* out_faded_record_indices) noexcept
 {
+    if (out_faded_record_indices) {
+        out_faded_record_indices->clear();
+    }
     if (queries.size() != out_results.size() || !valid_records_layout(records)) {
         std::fill(out_results.begin(), out_results.end(), CameraOcclusionQueryResult{});
         return false;
@@ -435,7 +483,12 @@ bool evaluate_area_camera_occlusion_queries(
     const auto objects = records.object_handles();
     const auto model_indices = records.model_indices();
     const auto instance_handles = records.model_instance_handles();
+    const auto tile_xs = records.tile_xs();
+    const auto tile_ys = records.tile_ys();
     const size_t record_count = bounds.size();
+
+    std::vector<uint32_t> query_faded_records;
+    std::vector<TileCoord> query_faded_tiles;
 
     for (size_t q = 0u; q < queries.size(); ++q) {
         const auto& query = queries[q];
@@ -452,6 +505,21 @@ bool evaluate_area_camera_occlusion_queries(
         if (ray_count == 0u) {
             continue;
         }
+
+        query_faded_records.clear();
+        query_faded_tiles.clear();
+        const auto add_faded_record = [&](uint32_t record_index) {
+            if (std::find(query_faded_records.begin(), query_faded_records.end(), record_index)
+                != query_faded_records.end()) {
+                return;
+            }
+            query_faded_records.push_back(record_index);
+            if (kinds[record_index] == nw::ObjectType::tile
+                && tile_xs[record_index] >= 0
+                && tile_ys[record_index] >= 0) {
+                query_faded_tiles.push_back({tile_xs[record_index], tile_ys[record_index]});
+            }
+        };
 
         for (size_t r = 0u; r < record_count; ++r) {
             if (!record_is_occluder_candidate(flags[r], kinds[r], objects[r], query.ignored_object)) {
@@ -478,11 +546,56 @@ bool evaluate_area_camera_occlusion_queries(
             }
             ++result.bounds_hit_record_count;
 
-            if (record_blocks_sightline(rays, ray_count, model_indices[r],
-                    instance_handles[r], scene, query.floor_cutoff_z)) {
+            const RecordSightlineHit hit = classify_record_sightline_occlusion(
+                rays, ray_count, model_indices[r], instance_handles[r], scene, query.floor_cutoff_z);
+            if (hit.solid) {
                 result.occluded = true;
-                break;
             }
+            if (hit.fadeable) {
+                add_faded_record(static_cast<uint32_t>(r));
+            }
+        }
+
+        // Propagate tile_fade == 4 (neighbor-fade) to 8-connected adjacent tiles.
+        if (!query_faded_tiles.empty()) {
+            const size_t direct_tile_count = query_faded_tiles.size();
+            for (size_t r = 0u; r < record_count; ++r) {
+                if (kinds[r] != nw::ObjectType::tile
+                    || tile_xs[r] < 0
+                    || tile_ys[r] < 0
+                    || !record_is_occluder_candidate(flags[r], kinds[r], objects[r], query.ignored_object)) {
+                    continue;
+                }
+                const uint32_t rec_idx = static_cast<uint32_t>(r);
+                if (std::find(query_faded_records.begin(), query_faded_records.end(), rec_idx)
+                    != query_faded_records.end()) {
+                    continue;
+                }
+                bool adjacent = false;
+                for (size_t t = 0u; t < direct_tile_count; ++t) {
+                    const int dx = static_cast<int>(tile_xs[r]) - static_cast<int>(query_faded_tiles[t].x);
+                    const int dy = static_cast<int>(tile_ys[r]) - static_cast<int>(query_faded_tiles[t].y);
+                    if (std::abs(dx) <= 1 && std::abs(dy) <= 1) {
+                        adjacent = true;
+                        break;
+                    }
+                }
+                if (adjacent && model_has_tile_fade_flag(model_indices[r], scene, nw::render::kTileFadeNeighbor)) {
+                    query_faded_records.push_back(rec_idx);
+                }
+            }
+        }
+
+        result.fade_occluded = !query_faded_records.empty();
+        if (out_faded_record_indices) {
+            result.faded_record_begin = static_cast<uint32_t>(out_faded_record_indices->size());
+            result.faded_record_count = static_cast<uint32_t>(query_faded_records.size());
+            out_faded_record_indices->insert(
+                out_faded_record_indices->end(),
+                query_faded_records.begin(),
+                query_faded_records.end());
+        } else {
+            result.faded_record_count = static_cast<uint32_t>(query_faded_records.size());
         }
     }
 
@@ -494,7 +607,8 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
     const CameraOcclusionConfig& config,
     const glm::vec3& camera_position,
     const AreaRenderScene& records,
-    const PreviewScene& scene) noexcept
+    const PreviewScene& scene,
+    float dt_seconds) noexcept
 {
     if (!config.enabled || !valid_records_layout(records)
         || !finite_vec3(camera_position) || !finite_vec3(config.focus_position)
@@ -512,12 +626,56 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
     };
     CameraOcclusionQueryResult query_result{};
     if (!evaluate_area_camera_occlusion_queries(
-            std::span{&query, 1u}, records, scene, std::span{&query_result, 1u})) {
+            std::span{&query, 1u}, records, scene, std::span{&query_result, 1u},
+            &frame.faded_record_indices)) {
         frame.clear();
         return {};
     }
 
+    const size_t model_count = scene.static_models.size();
+    frame.model_fade_amounts.resize(model_count, 0.0f);
+    frame.target_model_faded.assign(model_count, 0u);
+    const auto model_indices = records.model_indices();
+    for (const uint32_t record_index : frame.faded_record_indices) {
+        if (record_index < model_indices.size()) {
+            const uint32_t model_index = model_indices[record_index];
+            if (model_index < model_count) {
+                frame.target_model_faded[model_index] = 1u;
+            }
+        }
+    }
+
+    const float clamped_dt = std::isfinite(dt_seconds)
+        ? std::clamp(dt_seconds, 0.0f, kMaxFadeStepDtSeconds)
+        : 0.0f;
+    const float fade_out_s = std::isfinite(config.fade_out_seconds) ? config.fade_out_seconds : 0.0f;
+    const float fade_in_s = std::isfinite(config.fade_in_seconds) ? config.fade_in_seconds : 0.0f;
+    const bool snap = clamped_dt <= 0.0f;
+    const float fade_out_step = (!snap && fade_out_s > 1.0e-4f) ? (clamped_dt / fade_out_s) : 1.0f;
+    const float fade_in_step = (!snap && fade_in_s > 1.0e-4f) ? (clamped_dt / fade_in_s) : 1.0f;
+
+    bool any_active_fade = false;
+    for (size_t m = 0u; m < model_count; ++m) {
+        float value = frame.model_fade_amounts[m];
+        if (!std::isfinite(value)) {
+            value = 0.0f;
+        }
+        if (frame.target_model_faded[m] != 0u) {
+            value = std::min(1.0f, value + fade_out_step);
+        } else if (value > 0.0f) {
+            value = std::max(0.0f, value - fade_in_step);
+        }
+        if (value <= kActiveFadeEpsilon) {
+            value = 0.0f;
+        } else {
+            any_active_fade = true;
+        }
+        frame.model_fade_amounts[m] = value;
+    }
+
     frame.occluded = query_result.occluded;
+    frame.fade_occluded = query_result.fade_occluded;
+    frame.has_active_fades = any_active_fade;
     frame.active = true;
 
     return nw::render::SceneCameraOcclusion{

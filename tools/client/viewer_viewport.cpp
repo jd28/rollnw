@@ -456,6 +456,7 @@ struct ClientViewerViewport::Impl {
                 .target = viewer::AreaObjectSelectionTarget::object,
                 .triggers_enabled = false,
                 .encounters_enabled = false,
+                .model_fade_amounts = session->area_camera_occlusion_frame().active_model_fade_amounts(),
             });
         return selections[0].status == viewer::AreaObjectSelectionStatus::hit
             ? selections[0].object

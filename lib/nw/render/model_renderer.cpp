@@ -322,7 +322,7 @@ Lighting render_model_lighting(const RenderContext& ctx)
 }
 
 SurfaceConstants make_render_model_surface_constants(
-    const Material& material, const RenderContext& ctx) noexcept
+    const Material& material, const RenderContext& ctx, float fade_amount = 0.0f) noexcept
 {
     SurfaceConstants surf{};
     surf.albedo = material.albedo;
@@ -335,6 +335,7 @@ SurfaceConstants make_render_model_surface_constants(
         = ctx.static_pbr_ibl_strength * material.ibl_strength;
     surf.exposure
         = ctx.static_pbr_exposure * material.exposure;
+    surf.fade_amount = std::isfinite(fade_amount) ? std::clamp(fade_amount, 0.0f, 1.0f) : 0.0f;
     surf.emissive = glm::vec4(material.emissive, 0.0f);
     surf.albedo_index = material.albedo_index;
     surf.normal_index = material.normal_index;
@@ -361,7 +362,8 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
     const glm::mat4& normal_matrix,
     const RenderModelSkinMatrices& skin_matrices,
     ModelTransformWinding world_winding, nw::gfx::CullMode view_cull_mode,
-    ModelPipelinePass pipeline_pass = ModelPipelinePass::color)
+    ModelPipelinePass pipeline_pass = ModelPipelinePass::color,
+    float surface_fade_amount = 0.0f)
 {
     const auto mesh_kind = prim.skinned ? ModelPipelineMeshKind::pbr_skinned : ModelPipelineMeshKind::pbr_static;
     const auto cull_mode_for = [&](ModelTransformWinding winding) {
@@ -425,7 +427,8 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         return false;
     }
 
-    const ModelDrawConstants draw{world, normal_matrix, make_render_model_surface_constants(material, ctx)};
+    const ModelDrawConstants draw{
+        world, normal_matrix, make_render_model_surface_constants(material, ctx, surface_fade_amount)};
 
     auto draw_uniforms = nw::gfx::allocate_uniform_span(render_ctx.gfx, sizeof(ModelDrawConstants));
     if (!scene_uniforms.data || !draw_uniforms.data) {
@@ -806,7 +809,8 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
     RenderPassSelection pass, const PreparedRenderModelSkinTable* skin_table,
     const ModelMaterialOverrideStore* material_overrides,
     PreparedRenderModelSurfaceSubmissionStats* stats,
-    PreparedRenderModelSurfacePacketList* packet_scratch)
+    PreparedRenderModelSurfacePacketList* packet_scratch,
+    float surface_fade_amount)
 {
     if (surfaces.empty()) {
         return;
@@ -863,7 +867,7 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
         const RenderModelSkinMatrices skin_matrices = prepared_surface_skin_matrices(skin_table, surface);
         if (render_render_model_primitive(render_ctx, cmd, model, prim, *material, ctx, scene_uniforms,
                 dummy_storage, forward_plus_bindings, surface.world, surface.normal_matrix, skin_matrices,
-                surface.winding, view_cull_mode, pipeline_pass)) {
+                surface.winding, view_cull_mode, pipeline_pass, surface_fade_amount)) {
             add_saturating(submitted_surface_count, 1u);
         }
     }

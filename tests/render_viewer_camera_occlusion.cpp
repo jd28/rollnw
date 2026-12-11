@@ -494,7 +494,82 @@ TEST(RenderViewerCameraOcclusion, GpuStencilSilhouetteIsUnifiedWithoutDoubleBlen
             EXPECT_GT(vis_center[0], 150u);
             EXPECT_LE(vis_center[2], static_cast<uint32_t>(occ_wall[2]) + 2u);
 
+            // 5. Whole-mesh tile_fade rendering: fadeable (tile_fade = 1) green foreground wall
+            //    in front of red actor dissolves via 4x4 Bayer dither at fade = 0.5 (both red & green
+            //    pixels present across a 4x4 block) and is completely skipped at fade = 1.0 (pure red!),
+            //    while a tile_fade = 0 solid wall stays opaque even when its model fade is 1.0.
+            auto fadeable_wall = make_gpu_quad_model(ctx, service, -2.5f, 2.5f, 0.0f, -1.5f, 2.6f,
+                {0.05f, 1.0f, 0.05f}, {0.0f, -1.0f, 0.0f}, 1u, lighting, false);
+            auto render_with_wall_fade = [&](const std::shared_ptr<RenderModel>& wall_model,
+                                             float wall_fade, const char* filename) {
+                PreviewScene fade_scene;
+                fade_scene.is_area = true;
+                fade_scene.area_width = 1;
+                fade_scene.area_height = 1;
+                fade_scene.add(wall_model);
+                fade_scene.static_area_model_info.back() = {
+                    .kind = nw::ObjectType::tile,
+                    .tile_x = 0,
+                    .tile_y = 0,
+                    .static_candidate = true,
+                };
+                fade_scene.add(actor_torso_behind);
+                fade_scene.static_area_model_info.back() = {
+                    .kind = nw::ObjectType::creature,
+                    .object = make_handle(10, nw::ObjectType::creature),
+                    .tile_x = 0,
+                    .tile_y = 0,
+                    .static_candidate = false,
+                };
+                PreviewPreparedModelDraws fade_prepared;
+                PreparedModelSurfaceDrawList fade_surfaces;
+                collect_prepared_model_surface_draws(fade_prepared, fade_surfaces, fade_scene);
+                const std::array<float, 2> model_fades{wall_fade, 0.0f};
+
+                auto* cmd = nw::gfx::begin_frame(ctx);
+                EXPECT_NE(cmd, nullptr);
+                nw::gfx::cmd_begin_render(cmd, {}, nw::gfx::RenderLoadOp::clear);
+                nw::gfx::cmd_set_viewport(cmd, 0, 0, 64, 64, 0, 1);
+                nw::gfx::cmd_set_scissor(cmd, 0, 0, 64, 64);
+                const auto view_ctx = prepare_render_model_view(service.model_render_context(), render);
+                render_prepared_render_model_surface_draws(view_ctx, cmd, fade_scene, fade_surfaces.draws,
+                    render, RenderPassSelection::opaque_cutout, &fade_surfaces.render_model_skins,
+                    nullptr, model_fades);
+                nw::gfx::cmd_end_render(cmd);
+
+                const auto png = temp_dir / filename;
+                EXPECT_TRUE(nw::gfx::capture_screenshot(ctx, cmd, png.c_str()));
+                return nw::Image{png};
+            };
+
+            const nw::Image dither_img = render_with_wall_fade(fadeable_wall, 0.5f, "tilefade_half.png");
+            ASSERT_TRUE(dither_img.valid());
+            uint32_t red_pixels = 0;
+            uint32_t green_pixels = 0;
+            for (uint32_t py = 28u; py < 36u; ++py) {
+                for (uint32_t px = 28u; px < 36u; ++px) {
+                    const uint8_t* p = dither_img.data() + (py * dither_img.width() + px) * 4u;
+                    if (p[0] > 140u && p[1] < 80u) ++red_pixels;
+                    if (p[1] > 140u && p[0] < 80u) ++green_pixels;
+                }
+            }
+            EXPECT_GT(red_pixels, 0u);
+            EXPECT_GT(green_pixels, 0u);
+
+            const nw::Image full_fade_img = render_with_wall_fade(fadeable_wall, 1.0f, "tilefade_full.png");
+            ASSERT_TRUE(full_fade_img.valid());
+            const uint8_t* ff_center = full_fade_img.data() + (32u * full_fade_img.width() + 32u) * 4u;
+            EXPECT_GT(ff_center[0], 150u);
+            EXPECT_LT(ff_center[1], 70u);
+
+            const nw::Image solid_stays_img = render_with_wall_fade(solid_wall, 1.0f, "tilefade_solid_stays.png");
+            ASSERT_TRUE(solid_stays_img.valid());
+            const uint8_t* ss_center = solid_stays_img.data() + (32u * solid_stays_img.width() + 32u) * 4u;
+            EXPECT_GT(ss_center[1], 140u);
+            EXPECT_LT(ss_center[0], 70u);
+
             nw::gfx::wait_idle(ctx);
+            fadeable_wall->release_gpu_resources();
             solid_wall->release_gpu_resources();
             actor_torso_behind->release_gpu_resources();
             actor_arm_behind->release_gpu_resources();
@@ -512,6 +587,146 @@ TEST(RenderViewerCameraOcclusion, GpuStencilSilhouetteIsUnifiedWithoutDoubleBlen
     if (owns_video) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
+}
+
+TEST(RenderViewerCameraOcclusion, TileFadeClassifiesFadeableVsSolidNeighborPropagationAndSmoothFade)
+{
+    PreviewScene scene;
+    scene.is_area = true;
+    scene.area_width = 3;
+    scene.area_height = 2;
+
+    const nw::ObjectHandle pc_handle = make_handle(100, nw::ObjectType::creature);
+
+    // 0: Tile (0,0) — building upper wall tagged tile_fade = 1 in y in [2.5, 3.0], z in [0, 6].
+    add_area_record(scene,
+        make_synthetic_box_model({{3.0f, 2.5f, 0.0f}, {7.0f, 3.0f, 6.0f}}, 1u),
+        nw::ObjectType::tile, nw::ObjectHandle{}, 0, 0);
+    // 1: Tile (1,0) — adjacent neighbor tile tagged tile_fade = 4 (neighbor fade, off to the side).
+    add_area_record(scene,
+        make_synthetic_box_model({{12.0f, 2.5f, 0.0f}, {17.0f, 3.0f, 6.0f}}, 4u),
+        nw::ObjectType::tile, nw::ObjectHandle{}, 1, 0);
+    // 2: Tile (2,0) — distant tile tagged tile_fade = 4 (not 8-connected to (0,0), must NOT fade).
+    add_area_record(scene,
+        make_synthetic_box_model({{22.0f, 2.5f, 0.0f}, {27.0f, 3.0f, 6.0f}}, 4u),
+        nw::ObjectType::tile, nw::ObjectHandle{}, 2, 0);
+    // 3: Tile (0,1) — camera-enclosing fadeable roof box around (5, 14, 4) tagged tile_fade = 1.
+    add_area_record(scene,
+        make_synthetic_box_model({{1.0f, 11.0f, 1.0f}, {9.0f, 19.0f, 8.0f}}, 1u),
+        nw::ObjectType::tile, nw::ObjectHandle{}, 0, 1);
+    // 4: Tile (1,1) — base cutaway cap tagged tile_fade = 2 (MUST stay solid, never neighbor-fade!).
+    add_area_record(scene,
+        make_synthetic_box_model({{12.0f, 12.5f, 0.0f}, {17.0f, 13.0f, 3.0f}}, 2u),
+        nw::ObjectType::tile, nw::ObjectHandle{}, 1, 1);
+
+    AreaRenderScene area_scene;
+    area_scene.rebuild(scene);
+    ASSERT_EQ(area_scene.bounds().size(), 5u);
+
+    // Query 0: sightline passes through tile (0,0) (tile_fade = 1) ONLY — no solid tile_fade = 0/2!
+    // Must fade tile (0,0) AND 8-connected neighbor tile (1,0) (tile_fade = 4), NOT distant (2,0)
+    // and NOT adjacent base-only tile (1,1) (tile_fade = 2), and must NOT trigger solid silhouette.
+    const CameraOcclusionQuery q_fade_only{
+        .camera_position = {5.0f, -2.0f, 2.5f},
+        .focus_position = {5.0f, 5.0f, 1.25f},
+        .floor_cutoff_z = 0.5f,
+        .probe_radius = 0.35f,
+        .ignored_object = pc_handle,
+    };
+    std::array<CameraOcclusionQueryResult, 1> results{};
+    std::vector<uint32_t> faded_records;
+    ASSERT_TRUE(evaluate_area_camera_occlusion_queries(
+        std::span{&q_fade_only, 1u}, area_scene, scene, results, &faded_records));
+    EXPECT_TRUE(results[0].valid);
+    EXPECT_FALSE(results[0].occluded);
+    EXPECT_TRUE(results[0].fade_occluded);
+    EXPECT_EQ(results[0].faded_record_count, 2u);
+    EXPECT_NE(std::find(faded_records.begin(), faded_records.end(), 0u), faded_records.end());
+    EXPECT_NE(std::find(faded_records.begin(), faded_records.end(), 1u), faded_records.end());
+    EXPECT_EQ(std::find(faded_records.begin(), faded_records.end(), 2u), faded_records.end());
+    EXPECT_EQ(std::find(faded_records.begin(), faded_records.end(), 4u), faded_records.end());
+
+    // Smooth fade transition over time: fade out at dt = 0.08s (half of 0.16s -> ~0.5),
+    // then clear sightline fades smoothly back toward 0.0.
+    AreaCameraOcclusionFrame frame;
+    CameraOcclusionConfig cfg{};
+    cfg.enabled = true;
+    cfg.focus_position = {5.0f, 5.0f, 1.25f};
+    cfg.floor_cutoff_z = 0.5f;
+    cfg.ignored_object = pc_handle;
+    cfg.fade_out_seconds = 0.16f;
+    cfg.fade_in_seconds = 0.20f;
+
+    (void)update_area_camera_occlusion_frame(frame, cfg, {5.0f, -2.0f, 2.5f}, area_scene, scene, 0.08f);
+    ASSERT_TRUE(frame.active);
+    ASSERT_TRUE(frame.has_active_fades);
+    ASSERT_EQ(frame.model_fade_amounts.size(), 5u);
+    EXPECT_NEAR(frame.model_fade_amounts[0], 0.5f, 1.0e-3f);
+    EXPECT_NEAR(frame.model_fade_amounts[1], 0.5f, 1.0e-3f);
+    EXPECT_FLOAT_EQ(frame.model_fade_amounts[2], 0.0f);
+    EXPECT_FLOAT_EQ(frame.model_fade_amounts[4], 0.0f);
+
+    (void)update_area_camera_occlusion_frame(frame, cfg, {5.0f, -2.0f, 2.5f}, area_scene, scene, 0.10f);
+    EXPECT_FLOAT_EQ(frame.model_fade_amounts[0], 1.0f);
+
+    // Move camera into open air next to tile (0,1) looking away from all buildings:
+    // tile (0,1) must NOT fade because nothing obstructs sightline, while tile (0,0) eases back in.
+    cfg.focus_position = {5.0f, 25.0f, 1.25f};
+    (void)update_area_camera_occlusion_frame(frame, cfg, {5.0f, 20.5f, 4.0f}, area_scene, scene, 0.10f);
+    EXPECT_FLOAT_EQ(frame.model_fade_amounts[3], 0.0f);
+    EXPECT_NEAR(frame.model_fade_amounts[0], 0.5f, 1.0e-3f);
+
+    // Move camera inside tile (0,1)'s hollow wall looking out through its far face toward focus:
+    // double-sided sightline intersection fades tile (0,1) cleanly!
+    (void)update_area_camera_occlusion_frame(frame, cfg, {5.0f, 14.0f, 4.0f}, area_scene, scene, 0.10f);
+    EXPECT_GT(frame.model_fade_amounts[3], 0.5f);
+}
+
+TEST(RenderViewerCameraOcclusion, ClickThroughPassesThroughFadedRoofAndCanopyOntoGroundAndObjects)
+{
+    // Verify AreaSurfaceRange click-through: solid street at z = 0 (first 2 tris),
+    // fadeable roof at z = 6 (trailing 2 tris, fadeable_triangle_count = 2).
+    const std::array<AreaSurfaceTriangle, 4> tris{{
+        // Solid street quad at z = 0
+        {{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {10.0f, 10.0f, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {10.0f, 10.0f, 0.0f}, {0.0f, 10.0f, 0.0f}},
+        // Fadeable roof quad at z = 6
+        {{0.0f, 0.0f, 6.0f}, {10.0f, 0.0f, 6.0f}, {10.0f, 10.0f, 6.0f}},
+        {{0.0f, 0.0f, 6.0f}, {10.0f, 10.0f, 6.0f}, {0.0f, 10.0f, 6.0f}},
+    }};
+    const std::array<AreaSurfaceRange, 1> ranges{{
+        {
+            .bounds = {{0.0f, 0.0f, 0.0f}, {10.0f, 10.0f, 6.0f}},
+            .first_triangle = 0u,
+            .triangle_count = 4u,
+            .fadeable_triangle_count = 2u,
+        },
+    }};
+    const std::array<AreaSurfaceInstance, 1> instances{{
+        {
+            .bounds = {{0.0f, 0.0f, 0.0f}, {10.0f, 10.0f, 6.0f}},
+            .root = glm::mat4{1.0f},
+            .inverse_root = glm::mat4{1.0f},
+            .geometry_index = 0u,
+        },
+    }};
+    const ViewerRay down_ray{.origin = {5.0f, 5.0f, 12.0f}, .direction = {0.0f, 0.0f, -1.0f}};
+
+    // Opaque tile (fade = 0.0): ray hits roof at z = 6.
+    AreaSurfaceHit opaque_hit{};
+    const std::array<float, 1> opaque_fade{0.0f};
+    trace_area_surface_instances(
+        std::span{&down_ray, 1u}, ranges, tris, instances, std::span{&opaque_hit, 1u}, opaque_fade);
+    ASSERT_EQ(opaque_hit.status, AreaSurfaceHitStatus::hit);
+    EXPECT_NEAR(opaque_hit.position.z, 6.0f, 1.0e-3f);
+
+    // Faded tile (fade = 0.8): ray passes straight through roof onto street at z = 0!
+    AreaSurfaceHit faded_hit{};
+    const std::array<float, 1> active_fade{0.8f};
+    trace_area_surface_instances(
+        std::span{&down_ray, 1u}, ranges, tris, instances, std::span{&faded_hit, 1u}, active_fade);
+    ASSERT_EQ(faded_hit.status, AreaSurfaceHitStatus::hit);
+    EXPECT_NEAR(faded_hit.position.z, 0.0f, 1.0e-3f);
 }
 
 } // namespace

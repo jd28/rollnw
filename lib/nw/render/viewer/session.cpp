@@ -1195,7 +1195,8 @@ AreaObjectCandidateSelection ViewerSession::select_area_object_candidate(
 
     const auto& records = *scene_->area_render_scene;
     return nw::render::viewer::select_area_object_candidate(
-        *ray, candidates, records, *scene_);
+        *ray, candidates, records, *scene_,
+        area_camera_occlusion_frame_.active_model_fade_amounts());
 }
 
 nw::ObjectHandle ViewerSession::update_area_item_hover(
@@ -1208,7 +1209,12 @@ nw::ObjectHandle ViewerSession::update_area_item_hover(
         const std::array pixels{*pixel};
         std::array<AreaObjectSelection, 1> hits;
         select_area_pointer_objects(pixels, camera_, viewport, *scene_->area_render_scene,
-            *scene_, hits, {.triggers_enabled = false, .encounters_enabled = false});
+            *scene_, hits,
+            {
+                .triggers_enabled = false,
+                .encounters_enabled = false,
+                .model_fade_amounts = area_camera_occlusion_frame_.active_model_fade_amounts(),
+            });
         if (hits[0].status == AreaObjectSelectionStatus::hit && hits[0].kind == nw::ObjectType::item) {
             item = hits[0].object;
         }
@@ -1376,7 +1382,8 @@ std::optional<glm::vec3> ViewerSession::area_surface_point(
     if (!ray) {
         return std::nullopt;
     }
-    const auto hit = scene_->area_render_scene->trace_surface(*ray);
+    const auto hit = scene_->area_render_scene->trace_surface(
+        *ray, area_camera_occlusion_frame_.active_model_fade_amounts());
     return hit.status == AreaSurfaceHitStatus::hit
         ? std::optional<glm::vec3>{hit.position}
         : std::nullopt;
@@ -1653,6 +1660,8 @@ void ViewerSession::tick(int32_t dt_ms)
     }
 
     camera_.update(static_cast<float>(dt_ms) * 0.001f);
+    pending_camera_occlusion_dt_seconds_ = std::min(
+        pending_camera_occlusion_dt_seconds_ + static_cast<float>(dt_ms) * 0.001f, 0.25f);
     if (playing_ && scene_) {
         const float dt = static_cast<float>(dt_ms) * 0.001f;
         scene_time_seconds_ += dt;
@@ -1901,14 +1910,18 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             frame_stats, *area_render_scene, *area_render_frame,
             render_context.local_lights);
         if (camera_occlusion_config_.enabled) {
+            const float occlusion_dt = pending_camera_occlusion_dt_seconds_;
+            pending_camera_occlusion_dt_seconds_ = 0.0f;
             render_context.camera_occlusion = update_area_camera_occlusion_frame(
                 area_camera_occlusion_frame_,
                 camera_occlusion_config_,
                 render_context.camera_position,
                 *area_render_scene,
-                *scene_);
+                *scene_,
+                occlusion_dt);
         } else {
             area_camera_occlusion_frame_.clear();
+            pending_camera_occlusion_dt_seconds_ = 0.0f;
         }
     }
     auto& render_service = nw::render::render_service();
@@ -2041,6 +2054,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         frame_stats.local_shadow_static_batch_draw_count = local_shadow_stats.static_batch_draw_count;
     }
 
+    const auto active_model_fades = area_camera_occlusion_frame_.active_model_fade_amounts();
     const auto render_scene_pass = [&](const nw::render::RenderContext& pass_context,
                                        nw::render::RenderPassSelection pass) {
         const std::span<const nw::render::PreparedModelSurfaceDraw> dynamic_surfaces{
@@ -2052,7 +2066,8 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             submission_stats.render_model = render_area_model_surface_draws(
                 render_model_ctx, command_list, *scene_, *area_render_scene,
                 *area_render_frame, pass_context, pass,
-                &prepared_model_surfaces_.render_model_surface_packets);
+                &prepared_model_surfaces_.render_model_surface_packets,
+                active_model_fades);
             add_prepared_surface_submission_stats(
                 frame_stats, submission_stats);
         }
@@ -2066,7 +2081,8 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                 pass_context,
                 pass,
                 render_model_skin_table,
-                &prepared_model_surfaces_.render_model_surface_packets);
+                &prepared_model_surfaces_.render_model_surface_packets,
+                active_model_fades);
         add_prepared_surface_submission_stats(frame_stats, submission_stats);
     };
 
@@ -2120,7 +2136,8 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                 submission_stats.render_model = render_area_model_surface_draws(
                     render_model_ctx, command_list, *scene_, *area_render_scene,
                     *area_render_frame, render_context, nw::render::RenderPassSelection::opaque_cutout,
-                    &prepared_model_surfaces_.render_model_surface_packets);
+                    &prepared_model_surfaces_.render_model_surface_packets,
+                    active_model_fades);
                 add_prepared_surface_submission_stats(frame_stats, submission_stats);
             }
             if (!silhouette_world_draws_.empty()) {
@@ -2128,7 +2145,8 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                 submission_stats.render_model = render_prepared_render_model_surface_draws(
                     render_model_ctx, command_list, *scene_, silhouette_world_draws_,
                     render_context, nw::render::RenderPassSelection::opaque_cutout,
-                    render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets);
+                    render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets,
+                    active_model_fades);
                 add_prepared_surface_submission_stats(frame_stats, submission_stats);
             }
             // Depth-fail Fresnel silhouette renders ONLY where world depth is already in front

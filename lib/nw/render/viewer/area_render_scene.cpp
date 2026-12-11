@@ -208,62 +208,75 @@ bool append_tile_surface_range(
     const size_t triangle_begin = triangles.size();
     nw::render::Bounds bounds{};
     bool has_bounds = false;
-    for (const auto& primitive : model.primitives) {
-        if (primitive.skinned || primitive.vertex_count == 0u || primitive.index_count < 3u) {
-            continue;
+    size_t solid_triangle_end = triangle_begin;
+    // Partition solid (tile_fade 0 / 2 base cap) triangles first and fadeable
+    // (tile_fade 1 / 4) triangles second so faded tiles can click-through in O(1)
+    // without per-triangle flags.
+    for (int fade_pass = 0; fade_pass < 2; ++fade_pass) {
+        if (fade_pass == 1) {
+            solid_triangle_end = triangles.size();
         }
-        if (primitive.material < model.materials.size()) {
-            const auto& mat = model.materials[primitive.material];
-            if (mat.alpha_mode == nw::render::MaterialMode::cutout
-                || mat.alpha_mode == nw::render::MaterialMode::transparent
-                || mat.double_sided) {
+        for (const auto& primitive : model.primitives) {
+            const bool is_fadeable = nw::render::tile_fade_is_fadeable(primitive.tile_fade);
+            if ((fade_pass == 0 && is_fadeable) || (fade_pass == 1 && !is_fadeable)) {
                 continue;
             }
-        }
-        if (!primitive.vertices.valid() || !primitive.indices.valid()) {
-            triangles.resize(triangle_begin);
-            return false;
-        }
-
-        const auto* vertices = static_cast<const nw::render::Vertex*>(nw::gfx::map_buffer(primitive.vertices));
-        const auto* indices = nw::gfx::map_buffer(primitive.indices);
-        if (!vertices || !indices) {
-            if (vertices) {
-                nw::gfx::unmap_buffer(primitive.vertices);
+            if (primitive.skinned || primitive.vertex_count == 0u || primitive.index_count < 3u) {
+                continue;
             }
-            if (indices) {
-                nw::gfx::unmap_buffer(primitive.indices);
+            if (primitive.material < model.materials.size()) {
+                const auto& mat = model.materials[primitive.material];
+                if (mat.alpha_mode == nw::render::MaterialMode::cutout
+                    || mat.alpha_mode == nw::render::MaterialMode::transparent
+                    || mat.double_sided) {
+                    continue;
+                }
             }
-            triangles.resize(triangle_begin);
-            return false;
-        }
+            if (!primitive.vertices.valid() || !primitive.indices.valid()) {
+                triangles.resize(triangle_begin);
+                return false;
+            }
 
-        const glm::mat4 world = output_from_world
-            * nw::render::model_instance_primitive_world_transform(
-                instance, root, primitive);
-        bool appended = false;
-        if (primitive.index_stride == sizeof(uint16_t)) {
-            appended = append_upward_surface_triangles(
-                std::span{vertices, primitive.vertex_count},
-                std::span{static_cast<const uint16_t*>(indices), primitive.index_count},
-                world,
-                triangles,
-                bounds,
-                has_bounds);
-        } else if (primitive.index_stride == sizeof(uint32_t)) {
-            appended = append_upward_surface_triangles(
-                std::span{vertices, primitive.vertex_count},
-                std::span{static_cast<const uint32_t*>(indices), primitive.index_count},
-                world,
-                triangles,
-                bounds,
-                has_bounds);
-        }
-        nw::gfx::unmap_buffer(primitive.vertices);
-        nw::gfx::unmap_buffer(primitive.indices);
-        if (!appended) {
-            triangles.resize(triangle_begin);
-            return false;
+            const auto* vertices = static_cast<const nw::render::Vertex*>(nw::gfx::map_buffer(primitive.vertices));
+            const auto* indices = nw::gfx::map_buffer(primitive.indices);
+            if (!vertices || !indices) {
+                if (vertices) {
+                    nw::gfx::unmap_buffer(primitive.vertices);
+                }
+                if (indices) {
+                    nw::gfx::unmap_buffer(primitive.indices);
+                }
+                triangles.resize(triangle_begin);
+                return false;
+            }
+
+            const glm::mat4 world = output_from_world
+                * nw::render::model_instance_primitive_world_transform(
+                    instance, root, primitive);
+            bool appended = false;
+            if (primitive.index_stride == sizeof(uint16_t)) {
+                appended = append_upward_surface_triangles(
+                    std::span{vertices, primitive.vertex_count},
+                    std::span{static_cast<const uint16_t*>(indices), primitive.index_count},
+                    world,
+                    triangles,
+                    bounds,
+                    has_bounds);
+            } else if (primitive.index_stride == sizeof(uint32_t)) {
+                appended = append_upward_surface_triangles(
+                    std::span{vertices, primitive.vertex_count},
+                    std::span{static_cast<const uint32_t*>(indices), primitive.index_count},
+                    world,
+                    triangles,
+                    bounds,
+                    has_bounds);
+            }
+            nw::gfx::unmap_buffer(primitive.vertices);
+            nw::gfx::unmap_buffer(primitive.indices);
+            if (!appended) {
+                triangles.resize(triangle_begin);
+                return false;
+            }
         }
     }
 
@@ -274,6 +287,7 @@ bool append_tile_surface_range(
         .bounds = bounds,
         .first_triangle = static_cast<uint32_t>(triangle_begin),
         .triangle_count = static_cast<uint32_t>(triangles.size() - triangle_begin),
+        .fadeable_triangle_count = static_cast<uint32_t>(triangles.size() - solid_triangle_end),
     });
     return true;
 }
@@ -794,12 +808,26 @@ bool build_render_model_selection_bones(
         matrix_count);
 }
 
+constexpr float kClickThroughFadeThreshold = 0.05f;
+
+[[nodiscard]] bool model_is_faded_for_picking(
+    std::span<const float> model_fade_amounts,
+    size_t model_index) noexcept
+{
+    if (model_index >= model_fade_amounts.size()) {
+        return false;
+    }
+    const float value = model_fade_amounts[model_index];
+    return std::isfinite(value) && value > kClickThroughFadeThreshold;
+}
+
 void trace_render_model_record(
     const ViewerRay& ray,
     uint32_t model_index,
     const nw::render::ModelInstanceHandle instance_handle,
     const PreviewScene& scene,
-    float& nearest_distance) noexcept
+    float& nearest_distance,
+    bool skip_fadeable_primitives = false) noexcept
 {
     if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
         return;
@@ -811,6 +839,9 @@ void trace_render_model_record(
 
     const auto& model = *scene.static_models[model_index];
     for (const auto& primitive : model.primitives) {
+        if (skip_fadeable_primitives && nw::render::tile_fade_is_fadeable(primitive.tile_fade)) {
+            continue;
+        }
         if (primitive.vertex_count == 0u || primitive.index_count == 0u
             || !primitive.vertices.valid() || !primitive.indices.valid()) {
             continue;
@@ -1058,12 +1089,15 @@ AreaObjectSelection select_area_object_geometry(
         if (kinds[record_index] == nw::ObjectType::sound) {
             record_distance = *bounds_distance;
         } else {
+            const bool skip_fadeable = model_is_faded_for_picking(
+                options.model_fade_amounts, model_indices[record_index]);
             trace_render_model_record(
                 *normalized_ray,
                 model_indices[record_index],
                 instance_handles[record_index],
                 scene,
-                record_distance);
+                record_distance,
+                skip_fadeable);
         }
         if (record_distance >= nearest_distance) {
             continue;
@@ -1176,7 +1210,8 @@ bool valid_area_surface_geometry_protocol(
 
     uint64_t triangle_offset = 0u;
     for (const auto& geometry : geometries) {
-        if (geometry.first_triangle != triangle_offset) {
+        if (geometry.first_triangle != triangle_offset
+            || geometry.fadeable_triangle_count > geometry.triangle_count) {
             return false;
         }
         triangle_offset += geometry.triangle_count;
@@ -1300,7 +1335,8 @@ void trace_area_surface_instances(
     std::span<const AreaSurfaceRange> geometries,
     std::span<const AreaSurfaceTriangle> triangles,
     std::span<const AreaSurfaceInstance> instances,
-    std::span<AreaSurfaceHit> hits) noexcept
+    std::span<AreaSurfaceHit> hits,
+    std::span<const float> model_fade_amounts) noexcept
 {
     std::fill(hits.begin(), hits.end(), AreaSurfaceHit{});
     if (rays.size() != hits.size()
@@ -1328,7 +1364,8 @@ void trace_area_surface_instances(
         };
         result.status = AreaSurfaceHitStatus::miss;
         float nearest_distance = std::numeric_limits<float>::infinity();
-        for (const auto& instance : instances) {
+        for (size_t instance_index = 0u; instance_index < instances.size(); ++instance_index) {
+            const auto& instance = instances[instance_index];
             if (instance.geometry_index
                     == kInvalidAreaRenderRecordIndex
                 || !ray_bounds_intersection(world_ray, instance.bounds)) {
@@ -1337,7 +1374,11 @@ void trace_area_surface_instances(
 
             const auto& geometry
                 = geometries[instance.geometry_index];
-            if (geometry.triangle_count == 0u) {
+            const bool skip_fadeable = model_is_faded_for_picking(model_fade_amounts, instance_index);
+            const uint32_t active_triangle_count = skip_fadeable
+                ? (geometry.triangle_count - geometry.fadeable_triangle_count)
+                : geometry.triangle_count;
+            if (active_triangle_count == 0u) {
                 continue;
             }
             const ViewerRay local_ray{
@@ -1347,7 +1388,7 @@ void trace_area_surface_instances(
                     * glm::vec4(world_ray.direction, 0.0f)),
             };
             const uint32_t triangle_end
-                = geometry.first_triangle + geometry.triangle_count;
+                = geometry.first_triangle + active_triangle_count;
             for (uint32_t triangle_index = geometry.first_triangle;
                 triangle_index < triangle_end; ++triangle_index) {
                 const auto distance = ray_triangle_intersection(
@@ -1381,14 +1422,16 @@ void trace_area_surface_instances(
 }
 
 AreaSurfaceHit AreaRenderScene::trace_surface(
-    const ViewerRay& ray) const noexcept
+    const ViewerRay& ray,
+    std::span<const float> model_fade_amounts) const noexcept
 {
     AreaSurfaceHit result;
     trace_area_surface_instances(
         std::span<const ViewerRay>{&ray, 1u},
         surface_geometry_ranges_, surface_geometry_triangles_,
         surface_instances_,
-        std::span<AreaSurfaceHit>{&result, 1u});
+        std::span<AreaSurfaceHit>{&result, 1u},
+        model_fade_amounts);
     return result;
 }
 
@@ -1520,7 +1563,8 @@ void select_area_object_candidates(
     std::span<const nw::ObjectHandle> candidates,
     const AreaRenderScene& records,
     const PreviewScene& scene,
-    std::span<AreaObjectCandidateSelection> selections)
+    std::span<AreaObjectCandidateSelection> selections,
+    std::span<const float> model_fade_amounts)
 {
     std::fill(selections.begin(), selections.end(), AreaObjectCandidateSelection{});
     if (rays.size() != selections.size()
@@ -1555,6 +1599,7 @@ void select_area_object_candidates(
                 .target = AreaObjectSelectionTarget::object,
                 .triggers_enabled = false,
                 .encounters_enabled = false,
+                .model_fade_amounts = model_fade_amounts,
             },
             candidates);
         auto& selection = selections[ray_index];
@@ -1589,12 +1634,14 @@ AreaObjectCandidateSelection select_area_object_candidate(
     const ViewerRay& ray,
     std::span<const nw::ObjectHandle> candidates,
     const AreaRenderScene& records,
-    const PreviewScene& scene)
+    const PreviewScene& scene,
+    std::span<const float> model_fade_amounts)
 {
     AreaObjectCandidateSelection result;
     select_area_object_candidates(
         std::span<const ViewerRay>{&ray, 1u}, candidates, records, scene,
-        std::span<AreaObjectCandidateSelection>{&result, 1u});
+        std::span<AreaObjectCandidateSelection>{&result, 1u},
+        model_fade_amounts);
     return result;
 }
 
