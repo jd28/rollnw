@@ -347,7 +347,7 @@ template <typename Index>
     uint32_t model_index,
     nw::render::ModelInstanceHandle instance_handle,
     const PreviewScene& scene,
-    float floor_cutoff_z) noexcept
+    float floor_cutoff_z, bool test_solid) noexcept
 {
     RecordSightlineHit hit{};
     if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
@@ -364,7 +364,7 @@ template <typename Index>
             continue;
         }
         const bool is_fadeable = nw::render::tile_fade_is_fadeable(primitive.tile_fade);
-        if ((is_fadeable && hit.fadeable) || (!is_fadeable && hit.solid)) {
+        if ((is_fadeable && hit.fadeable) || (!is_fadeable && (!test_solid || hit.solid))) {
             continue;
         }
         if (primitive.material < model.materials.size()) {
@@ -450,7 +450,7 @@ template <typename Index>
             } else {
                 hit.solid = true;
             }
-            if (hit.solid && hit.fadeable) {
+            if ((hit.solid || !test_solid) && hit.fadeable) {
                 return hit;
             }
         }
@@ -547,7 +547,7 @@ bool evaluate_area_camera_occlusion_queries(
             ++result.bounds_hit_record_count;
 
             const RecordSightlineHit hit = classify_record_sightline_occlusion(
-                rays, ray_count, model_indices[r], instance_handles[r], scene, query.floor_cutoff_z);
+                rays, ray_count, model_indices[r], instance_handles[r], scene, query.floor_cutoff_z, query.test_solid);
             if (hit.solid) {
                 result.occluded = true;
             }
@@ -556,6 +556,7 @@ bool evaluate_area_camera_occlusion_queries(
             }
         }
 
+        result.direct_record_count = static_cast<uint32_t>(query_faded_records.size());
         // Propagate tile_fade == 4 (neighbor-fade) to 8-connected adjacent tiles.
         if (!query_faded_tiles.empty()) {
             const size_t direct_tile_count = query_faded_tiles.size();
@@ -623,6 +624,7 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
         .floor_cutoff_z = config.floor_cutoff_z,
         .probe_radius = config.probe_radius,
         .ignored_object = config.ignored_object,
+        .test_solid = config.character_silhouette,
     };
     CameraOcclusionQueryResult query_result{};
     if (!evaluate_area_camera_occlusion_queries(
@@ -633,14 +635,15 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
     }
 
     const size_t model_count = scene.static_models.size();
-    frame.model_fade_amounts.resize(model_count, 0.0f);
+    frame.model_fade_amounts.resize(model_count);
     frame.target_model_faded.assign(model_count, 0u);
     const auto model_indices = records.model_indices();
-    for (const uint32_t record_index : frame.faded_record_indices) {
+    for (size_t i = 0; i < frame.faded_record_indices.size(); ++i) {
+        const uint32_t record_index = frame.faded_record_indices[i];
         if (record_index < model_indices.size()) {
             const uint32_t model_index = model_indices[record_index];
             if (model_index < model_count) {
-                frame.target_model_faded[model_index] = 1u;
+                frame.target_model_faded[model_index] |= i < query_result.direct_record_count ? 3u : 2u;
             }
         }
     }
@@ -654,23 +657,17 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
     const float fade_out_step = (!snap && fade_out_s > 1.0e-4f) ? (clamped_dt / fade_out_s) : 1.0f;
     const float fade_in_step = (!snap && fade_in_s > 1.0e-4f) ? (clamped_dt / fade_in_s) : 1.0f;
 
+    const auto advance = [&](float value, bool fade) {
+        const float next = fade ? std::min(1.0f, value + fade_out_step) : std::max(0.0f, value - fade_in_step);
+        return next > kActiveFadeEpsilon ? next : 0.0f;
+    };
     bool any_active_fade = false;
-    for (size_t m = 0u; m < model_count; ++m) {
-        float value = frame.model_fade_amounts[m];
-        if (!std::isfinite(value)) {
-            value = 0.0f;
-        }
-        if (frame.target_model_faded[m] != 0u) {
-            value = std::min(1.0f, value + fade_out_step);
-        } else if (value > 0.0f) {
-            value = std::max(0.0f, value - fade_in_step);
-        }
-        if (value <= kActiveFadeEpsilon) {
-            value = 0.0f;
-        } else {
-            any_active_fade = true;
-        }
-        frame.model_fade_amounts[m] = value;
+    for (size_t m = 0; m < model_count; ++m) {
+        auto& fade = frame.model_fade_amounts[m];
+        const auto target = frame.target_model_faded[m];
+        fade.direct = advance(fade.direct, target & 1u);
+        fade.neighbor = advance(fade.neighbor, target & 2u);
+        any_active_fade |= fade.neighbor > 0.0f;
     }
 
     frame.occluded = query_result.occluded;

@@ -57,6 +57,8 @@ struct PreviewInputSample {
     uint32_t door_index = UINT32_MAX;
     uint32_t flags = preview_input_none;
     PreviewItemRequest item_action;
+    glm::vec2 pan_axis{0.0f}; // screen right, forward
+    bool recenter_camera = false;
 };
 
 /// Pointer actions are singular SDL events. Each setter replaces any pending
@@ -78,8 +80,14 @@ struct PreviewCameraState {
     glm::vec3 focus{0.0f};
     // Radians. (cos(yaw), sin(yaw)) is the horizontal view direction.
     float yaw = 0.0f;
-    float pitch = -0.65f;
-    float distance = 8.0f;
+    float pitch = -0.65f;        // player pitch at the standard 8 m orbit
+    float distance = 8.0f;       // requested zoom
+    float orbit_distance = 0.0f; // zero until the first input tick
+    glm::vec2 pan_offset{0.0f};  // world XY relative to the followed actor
+
+    [[nodiscard]] glm::vec3 orbit_focus() const noexcept { return focus + glm::vec3{pan_offset, 0.0f}; }
+    [[nodiscard]] float view_pitch() const noexcept;
+    [[nodiscard]] float view_distance() const noexcept { return orbit_distance > 0.0f ? orbit_distance : distance; }
 };
 
 struct PreviewFixedStepState {

@@ -6,6 +6,7 @@
 #include "browser_object_loading.hpp"
 #include "client_edit_trace.hpp"
 
+#include "live_play_runtime.hpp"
 #include "object_document.hpp"
 
 #include "preview_session.hpp"
@@ -114,54 +115,10 @@ void apply_preview_camera_with_occlusion(
     nw::physics::PhysicsCameraState* camera_physics_state = nullptr,
     bool reset_smoothing = false)
 {
-    const float orbit_yaw_deg = glm::degrees(source.yaw) + 180.0f;
-    float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
-    const glm::vec3 chest_focus = source.focus + glm::vec3{0.0f, 0.0f, 1.25f};
-    float resolved_distance = source.distance;
-
-    if (physics_world && physics_world->valid() && camera_physics_state
-        && std::isfinite(source.distance) && source.distance > 0.0f) {
-        const float yaw_rad = glm::radians(orbit_yaw_deg);
-        const float pitch_rad = glm::radians(orbit_pitch_deg);
-        const float cos_pitch = std::cos(pitch_rad);
-        const glm::vec3 desired_eye{
-            source.focus.x + source.distance * cos_pitch * std::cos(yaw_rad),
-            source.focus.y + source.distance * cos_pitch * std::sin(yaw_rad),
-            source.focus.z + source.distance * std::sin(pitch_rad),
-        };
-        nw::physics::PhysicsCameraConfig cam_cfg{};
-        cam_cfg.mode = nw::physics::PhysicsCameraMode::crpg_free;
-        cam_cfg.probe_radius = 0.35f;
-        cam_cfg.wall_skin_width = 0.25f;
-        const nw::physics::PhysicsCameraInput cam_in{
-            .focus = source.focus,
-            .desired_eye = desired_eye,
-            .desired_distance = source.distance,
-            .dt_seconds = std::max(dt_seconds, 0.0f),
-            .reset_smoothing = reset_smoothing,
-        };
-        const auto cam_res = nw::physics::resolve_physics_camera(
-            *physics_world, cam_cfg, cam_in, *camera_physics_state);
-        if (cam_res.status == nw::physics::PhysicsStatus::ok
-            && std::isfinite(cam_res.resolved_distance)
-            && std::isfinite(cam_res.resolved_pitch_rad)) {
-            resolved_distance = cam_res.resolved_distance;
-            orbit_pitch_deg = std::clamp(glm::degrees(cam_res.resolved_pitch_rad), -85.0f, 85.0f);
-        }
-    }
-
-    session.camera().set_orbit_view(
-        source.focus,
-        resolved_distance,
-        orbit_yaw_deg,
-        orbit_pitch_deg);
-
-    viewer::CameraOcclusionConfig occlusion{};
-    occlusion.enabled = true;
-    occlusion.focus_position = chest_focus;
-    occlusion.floor_cutoff_z = source.focus.z + 0.5f;
-    occlusion.ignored_object = actor;
-    session.set_camera_occlusion_config(occlusion);
+    auto camera = source;
+    camera.focus.z += nw::toolset::k_live_camera_focus_height_offset;
+    nw::toolset::apply_live_preview_camera_with_occlusion(session, camera, actor, dt_seconds,
+        physics_world, camera_physics_state, reset_smoothing);
 }
 
 void append_transient_debug_triangle(

@@ -2104,6 +2104,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         render_model_ctx = prepare_render_model_view(render_model_ctx, render_context);
         const bool silhouette_enabled = scene_kind_ == ViewerSceneKind::area
             && camera_occlusion_config_.enabled
+            && camera_occlusion_config_.character_silhouette
             && area_camera_occlusion_frame_.occluded
             && camera_occlusion_config_.ignored_object != nw::ObjectHandle{}
             && !prepared_model_surfaces_.draws.empty();

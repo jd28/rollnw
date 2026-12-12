@@ -730,17 +730,6 @@ void retain_root_instances(PreparedSurfaceBatches& batches, const PreviewScene& 
     }
 }
 
-[[nodiscard]] float model_fade_amount_for(
-    std::span<const float> fade_amounts,
-    uint32_t model_index) noexcept
-{
-    if (model_index >= fade_amounts.size()) {
-        return 0.0f;
-    }
-    const float value = fade_amounts[model_index];
-    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
-}
-
 nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     const nw::render::ModelRenderContext& render_model_ctx,
     nw::gfx::CommandList* cmd,
@@ -751,7 +740,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     nw::render::RenderPassSelection pass,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
     nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
-    std::span<const float> model_fade_amounts = {})
+    std::span<const TileCutaway> model_fade_amounts = {})
 {
     constexpr float kActiveFadeEpsilon = 0.001f;
     constexpr float kFullyFadedSkipThreshold = 0.99f;
@@ -777,7 +766,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
         std::span<const uint32_t> batch_run_indices = group.run_indices;
         if (!model_fade_amounts.empty()) {
             for (const uint32_t run_index : group.run_indices) {
-                if (model_fade_amount_for(model_fade_amounts, runs[run_index].instance_source_index)
+                if (tile_cutaway_at(model_fade_amounts, runs[run_index].instance_source_index).amount(kTileFadeNeighbor)
                     > kActiveFadeEpsilon) {
                     split_for_fade = true;
                     break;
@@ -787,7 +776,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
                 active_group_runs.clear();
                 active_group_runs.reserve(group.run_indices.size());
                 for (const uint32_t run_index : group.run_indices) {
-                    if (model_fade_amount_for(model_fade_amounts, runs[run_index].instance_source_index)
+                    if (tile_cutaway_at(model_fade_amounts, runs[run_index].instance_source_index).amount(kTileFadeNeighbor)
                         > kActiveFadeEpsilon) {
                         fallback_runs.push_back(run_index);
                     } else {
@@ -881,7 +870,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     std::vector<nw::render::PreparedModelSurfaceDraw>
         fallback_surfaces;
     std::vector<nw::render::PreparedModelSurfaceDraw>
-        faded_surfaces;
+        faded_surfaces, neighbor_surfaces;
     for (const uint32_t run_index : fallback_runs) {
         const auto& run = runs[run_index];
         const auto& model
@@ -891,12 +880,12 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
                 saturating_count(run.end - run.begin));
             continue;
         }
-        const float run_fade = pass == nw::render::RenderPassSelection::silhouette
-            ? 0.0f
-            : model_fade_amount_for(model_fade_amounts, run.instance_source_index);
+        const TileCutaway fade = pass == nw::render::RenderPassSelection::silhouette
+            ? TileCutaway{}
+            : tile_cutaway_at(model_fade_amounts, run.instance_source_index);
         fallback_surfaces.clear();
         fallback_surfaces.reserve(run.end - run.begin);
-        if (run_fade <= kActiveFadeEpsilon) {
+        if (fade.amount(kTileFadeNeighbor) <= kActiveFadeEpsilon) {
             for (size_t offset = 0u;
                 offset < run.end - run.begin; ++offset) {
                 fallback_surfaces.push_back(surface_at(run, offset));
@@ -908,33 +897,31 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
             continue;
         }
 
-        // Partition solid (tile_fade 0 / 2 base cap) vs fadeable (tile_fade 1 / 4)
-        // surfaces so streets, floors, and cutaway base caps stay solid while
-        // roofs/canopies dissolve without leaving holes in the map.
+        // Keep the solid base, direct cuts and neighboring cuts in distinct submissions.
         faded_surfaces.clear();
-        for (size_t offset = 0u;
-            offset < run.end - run.begin; ++offset) {
+        neighbor_surfaces.clear();
+        for (size_t offset = 0; offset < run.end - run.begin; ++offset) {
             const auto& surface = surface_at(run, offset);
-            const bool is_fadeable = surface.source_draw_index < model->primitives.size()
-                && nw::render::tile_fade_is_fadeable(model->primitives[surface.source_draw_index].tile_fade);
-            if (is_fadeable) {
+            const auto flag = surface.source_draw_index < model->primitives.size()
+                ? model->primitives[surface.source_draw_index].tile_fade
+                : kTileFadeNone;
+            if (flag == kTileFadeNeighbor) {
+                neighbor_surfaces.push_back(surface);
+            } else if (flag == kTileFadeFadeable) {
                 faded_surfaces.push_back(surface);
             } else {
                 fallback_surfaces.push_back(surface);
             }
         }
-        if (!fallback_surfaces.empty()) {
-            nw::render::render_prepared_render_model_surfaces(
-                render_model_ctx, cmd, *model,
-                fallback_surfaces, ctx, pass, skin_table,
-                &scene.material_overrides, &stats, packet_scratch, 0.0f);
-        }
-        if (run_fade < kFullyFadedSkipThreshold && !faded_surfaces.empty()) {
-            nw::render::render_prepared_render_model_surfaces(
-                render_model_ctx, cmd, *model,
-                faded_surfaces, ctx, pass, skin_table,
-                &scene.material_overrides, &stats, packet_scratch, run_fade);
-        }
+        const auto submit = [&](const auto& draws, float amount) {
+            if (!draws.empty() && amount < kFullyFadedSkipThreshold) {
+                nw::render::render_prepared_render_model_surfaces(render_model_ctx, cmd, *model,
+                    draws, ctx, pass, skin_table, &scene.material_overrides, &stats, packet_scratch, amount);
+            }
+        };
+        submit(fallback_surfaces, 0.0f);
+        submit(faded_surfaces, fade.direct);
+        submit(neighbor_surfaces, fade.amount(kTileFadeNeighbor));
     }
 
     return stats;
@@ -951,7 +938,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     const AreaRenderFrame* visibility_filter,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
     nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
-    std::span<const float> model_fade_amounts = {})
+    std::span<const TileCutaway> model_fade_amounts = {})
 {
     PreparedSurfaceBatches batches;
     prepare_surface_batches(batches, scene, surfaces, surface_indices, pass, visibility_filter);
@@ -970,7 +957,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     nw::render::RenderPassSelection pass,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
     nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
-    std::span<const float> model_fade_amounts)
+    std::span<const TileCutaway> model_fade_amounts)
 {
     const auto pass_surfaces
         = prepared_surface_pass_span(surfaces, pass);
@@ -1003,7 +990,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     const AreaRenderFrame* visibility_filter,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
     nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
-    std::span<const float> model_fade_amounts)
+    std::span<const TileCutaway> model_fade_amounts)
 {
     return render_prepared_render_model_surface_draw_indices_for_pass(
         render_model_ctx, cmd, scene, surfaces,
@@ -1020,7 +1007,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_
     const nw::render::RenderContext& ctx,
     nw::render::RenderPassSelection pass,
     nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
-    std::span<const float> model_fade_amounts)
+    std::span<const TileCutaway> model_fade_amounts)
 {
     const auto& surfaces = area_scene.prepared_model_surface_draws();
     std::span<const uint32_t> indices;

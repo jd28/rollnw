@@ -16,10 +16,10 @@ TEST(ClientPcInput, PhysicalKeysUseOneMovementTurnAndLookMap)
         inputs[index].keys[index] = true;
     }
     ASSERT_EQ(translate_pc_input_samples(inputs, outputs), PreviewStatus::ok);
-    const std::array expected_move{glm::vec2{0, 1}, glm::vec2{0, -1}, glm::vec2{-1, 0}, glm::vec2{1, 0},
+    const std::array<glm::vec2, inputs.size()> expected_move{glm::vec2{0, 1}, glm::vec2{0, -1}, glm::vec2{-1, 0}, glm::vec2{1, 0},
         glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}};
-    const std::array expected_turn{0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    const std::array expected_look{glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{},
+    const std::array<float, inputs.size()> expected_turn{0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const std::array<glm::vec2, inputs.size()> expected_look{glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{}, glm::vec2{},
         glm::vec2{-1, 0}, glm::vec2{1, 0}, glm::vec2{0, -1}, glm::vec2{0, 1}};
     for (size_t index = 0; index < inputs.size(); ++index) {
         EXPECT_EQ(outputs[index].move_axis, expected_move[index]);
@@ -482,7 +482,7 @@ TEST(ClientPcInput, StepPcFollowCamerasBatchAndSingularMatchAndRejectInvalid)
     EXPECT_FLOAT_EQ(batch_cameras[0].yaw, singular_camera.yaw);
     EXPECT_FLOAT_EQ(batch_cameras[0].pitch, singular_camera.pitch);
     EXPECT_FLOAT_EQ(batch_cameras[0].distance, singular_camera.distance);
-    EXPECT_FLOAT_EQ(batch_cameras[0].pitch, pc_camera_min_pitch);
+    EXPECT_NEAR(batch_cameras[0].view_pitch(), pc_camera_min_pitch, 0.00001f);
     EXPECT_FLOAT_EQ(batch_cameras[0].distance, pc_camera_min_distance);
     EXPECT_GT(batch_cameras[1].distance, 12.0f);
 
@@ -492,6 +492,59 @@ TEST(ClientPcInput, StepPcFollowCamerasBatchAndSingularMatchAndRejectInvalid)
     EXPECT_FLOAT_EQ(batch_cameras[0].yaw, before.yaw);
     EXPECT_FLOAT_EQ(batch_cameras[0].pitch, before.pitch);
     EXPECT_FLOAT_EQ(batch_cameras[0].distance, before.distance);
+}
+
+TEST(ClientPcInput, TacticalPanIsRelativeToViewAndRecenterPreservesOrbit)
+{
+    PcDeviceSample keys;
+    keys.keys[static_cast<size_t>(PcKey::left_shift)] = true;
+    keys.keys[static_cast<size_t>(PcKey::up)] = true;
+    PreviewInputSample input;
+    ASSERT_EQ(translate_pc_input_samples(std::span{&keys, 1}, std::span{&input, 1}), PreviewStatus::ok);
+    ASSERT_EQ(input.pan_axis, glm::vec2(0, 1));
+    EXPECT_EQ(input.look_axis, glm::vec2(0));
+    EXPECT_EQ(input.move_axis, glm::vec2(0));
+    PreviewCameraState camera{.focus = {2, 3, 4}, .yaw = glm::radians(90.0f)};
+    for (int tick = 0; tick < 300; ++tick) {
+        ASSERT_EQ(step_pc_follow_camera(camera, input, pc_fixed_step_seconds), PreviewStatus::ok);
+    }
+    EXPECT_NEAR(camera.orbit_focus().x, 2.0f, 0.001f);
+    EXPECT_NEAR(camera.orbit_focus().y, 18.0f, 0.001f);
+    EXPECT_EQ(camera.focus, glm::vec3(2, 3, 4));
+    keys.keys[static_cast<size_t>(PcKey::home)] = true;
+    keys.eligibility.keyboard = false;
+    ASSERT_EQ(translate_pc_input_samples(std::span{&keys, 1}, std::span{&input, 1}), PreviewStatus::ok);
+    EXPECT_FALSE(input.recenter_camera);
+    EXPECT_EQ(input.pan_axis, glm::vec2(0));
+    keys.eligibility.keyboard = true;
+    ASSERT_EQ(translate_pc_input_samples(std::span{&keys, 1}, std::span{&input, 1}), PreviewStatus::ok);
+    ASSERT_EQ(step_pc_follow_camera(camera, input, pc_fixed_step_seconds), PreviewStatus::ok);
+    EXPECT_EQ(camera.focus, camera.orbit_focus());
+    EXPECT_FLOAT_EQ(camera.yaw, glm::radians(90.0f));
+}
+
+TEST(ClientPcInput, TacticalZoomGlidesAndRestoresManualPitchOnRoundTrip)
+{
+    PreviewCameraState camera;
+    camera.pitch = -0.51f;
+    PreviewInputSample input;
+    input.zoom_delta = -8.0f;
+    ASSERT_EQ(step_pc_follow_camera(camera, input, pc_fixed_step_seconds), PreviewStatus::ok);
+    EXPECT_GT(camera.view_distance(), 8.0f);
+    EXPECT_LT(camera.view_distance(), camera.distance);
+    EXPECT_LT(camera.view_pitch(), -0.51f);
+    for (int i = 0; i < 90; ++i) {
+        ASSERT_EQ(step_pc_follow_camera(camera, {}, pc_fixed_step_seconds), PreviewStatus::ok);
+    }
+    EXPECT_FLOAT_EQ(camera.view_distance(), 18.0f);
+    EXPECT_LT(camera.view_pitch(), -1.0f);
+    input.zoom_delta = 8.0f;
+    ASSERT_EQ(step_pc_follow_camera(camera, input, pc_fixed_step_seconds), PreviewStatus::ok);
+    for (int i = 0; i < 90; ++i) {
+        ASSERT_EQ(step_pc_follow_camera(camera, {}, pc_fixed_step_seconds), PreviewStatus::ok);
+    }
+    EXPECT_FLOAT_EQ(camera.view_distance(), 8.0f);
+    EXPECT_NEAR(camera.view_pitch(), -0.51f, 0.0001f);
 }
 
 TEST(ClientPcInput, CameraRelativeStickFlagAndWorldProjection)

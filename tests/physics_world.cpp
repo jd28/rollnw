@@ -898,6 +898,17 @@ TEST(PhysicsWorld, CameraBoomCollisionDampingAndInitialOverlapParity)
     EXPECT_NEAR(r_free_wall.resolved_distance, 10.0f, 1.0e-3f);
     EXPECT_NEAR(r_free_wall.resolved_pitch_rad, 0.4f, 1.0e-3f);
 
+    PhysicsCameraInput near_wall = dao_into_tower;
+    near_wall.focus = {0.0f, 0.0f, 1.5f};
+    near_wall.desired_eye = {0.0f, 5.05f, 2.5f};
+    near_wall.desired_distance = glm::distance(near_wall.focus, near_wall.desired_eye);
+    PhysicsCameraState wall_state{};
+    const auto contact_wall = resolve_physics_camera(world, free_cfg, near_wall, wall_state);
+    ASSERT_TRUE(contact_wall.collided);
+    EXPECT_EQ(contact_wall.hit_layer, PhysicsLayer::camera_structural);
+    EXPECT_LT(contact_wall.resolved_eye.y, 5.0f - free_cfg.probe_radius);
+    EXPECT_FLOAT_EQ(wall_state.current_distance, near_wall.desired_distance);
+
     // Wheel zoom out smoothly glides toward desired_distance without jumping.
     PhysicsCameraInput free_zoom = dao_into_tower;
     free_zoom.desired_distance = 16.0f;
@@ -914,7 +925,18 @@ TEST(PhysicsWorld, CameraBoomCollisionDampingAndInitialOverlapParity)
     ASSERT_EQ(r_free_hill.status, PhysicsStatus::ok);
     EXPECT_TRUE(r_free_hill.collided);
     EXPECT_EQ(r_free_hill.hit_layer, PhysicsLayer::world_static);
-    EXPECT_NEAR(r_free_hill.resolved_distance, hill_dist, 1.0e-3f);
+    EXPECT_FLOAT_EQ(free_hill_state.current_distance, hill_dist);
+    EXPECT_NEAR(r_free_hill.resolved_eye.y, dao_into_hill.desired_eye.y, 1.0e-4f);
+    auto clear = dao_into_hill;
+    clear.desired_eye.y *= -1.0f;
+    ASSERT_FALSE(resolve_physics_camera(world, free_cfg, clear, free_hill_state).collided);
+    auto entry = dao_into_hill;
+    entry.reset_smoothing = false;
+    const auto contact = resolve_physics_camera(world, free_cfg, entry, free_hill_state);
+    ASSERT_TRUE(contact.collided);
+    EXPECT_GE(contact.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.001f);
+    clear.reset_smoothing = false;
+    EXPECT_GT(resolve_physics_camera(world, free_cfg, clear, free_hill_state).resolved_eye.z, clear.desired_eye.z);
     EXPECT_GE(r_free_hill.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.1f);
 }
 

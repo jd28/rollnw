@@ -473,9 +473,9 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
 
         if (pose.actor == session.controlled_actor) {
             camera.focus = pose.position + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset};
-            if (out.camera_aligned_actor != pose.actor) {
+            if (!out.has_camera_heading) {
                 camera.yaw = pose.yaw;
-                out.camera_aligned_actor = pose.actor;
+                out.has_camera_heading = true;
             }
             out.has_camera_focus = true;
         }
@@ -501,48 +501,6 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
     }
 
     return true;
-}
-
-bool update_live_follow_camera(PreviewCameraState& camera,
-    const PreviewInputSample& sample,
-    double frame_seconds,
-    const physics::PhysicsCameraState* physics_state) noexcept
-{
-    PreviewInputSample adjusted = sample;
-    if (physics_state && physics_state->initialized && physics_state->collided
-        && std::isfinite(frame_seconds) && frame_seconds >= 0.0) {
-        const float dt = static_cast<float>(std::min(frame_seconds, pc_camera_max_dt_seconds));
-        if (std::isfinite(physics_state->current_distance)
-            && physics_state->current_distance + 0.05f < camera.distance
-            && std::isfinite(sample.zoom_axis) && std::isfinite(sample.zoom_delta)) {
-            const float zoom_in_delta = sample.zoom_axis * pc_camera_zoom_units_per_second * dt
-                + sample.zoom_delta * pc_camera_zoom_units_per_wheel_step;
-            if (zoom_in_delta > 0.0f) {
-                // Snap desired distance to the actual wall-clamped distance so the
-                // very first scroll click inward visibly pulls the camera closer.
-                camera.distance = std::clamp(
-                    physics_state->current_distance, pc_camera_min_distance, pc_camera_max_distance);
-            } else if (zoom_in_delta < 0.0f) {
-                // Do not silently bank outward zoom debt while pressed against a wall.
-                adjusted.zoom_axis = 0.0f;
-                adjusted.zoom_delta = 0.0f;
-            }
-        }
-        // In pitch-lift mode, avoid banking invisible downward pitch debt into a
-        // roof/hill, and snap upward pitch immediately from the lifted angle.
-        if (std::isfinite(physics_state->current_pitch_rad)
-            && std::isfinite(sample.look_axis.y)) {
-            const float lifted_cam_pitch = -physics_state->current_pitch_rad;
-            if (lifted_cam_pitch + 0.01f < camera.pitch) {
-                if (sample.look_axis.y < 0.0f) {
-                    camera.pitch = std::clamp(lifted_cam_pitch, pc_camera_min_pitch, pc_camera_max_pitch);
-                } else if (sample.look_axis.y > 0.0f) {
-                    adjusted.look_axis.y = 0.0f;
-                }
-            }
-        }
-    }
-    return step_pc_follow_camera(camera, adjusted, frame_seconds) == PreviewStatus::ok;
 }
 
 float compute_live_day_night_elapsed_seconds_continuous(
@@ -634,16 +592,18 @@ double compute_live_continuous_tick(const LivePlaySession& session, double rende
 void apply_live_preview_camera(render::viewer::Camera& target,
     const PreviewCameraState& source) noexcept
 {
-    if (!finite_vec3(source.focus) || !std::isfinite(source.distance)
-        || source.distance <= 0.0f || !std::isfinite(source.yaw)
+    const auto focus = source.orbit_focus();
+    const float distance = source.view_distance();
+    if (!finite_vec3(focus) || !std::isfinite(distance)
+        || distance <= 0.0f || !std::isfinite(source.yaw)
         || !std::isfinite(source.pitch)) {
         return;
     }
     target.set_orbit_view(
-        source.focus,
-        source.distance,
+        focus,
+        distance,
         glm::degrees(source.yaw) + 180.0f,
-        glm::degrees(-source.pitch));
+        glm::degrees(-source.view_pitch()));
 }
 
 void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& viewer,
@@ -654,62 +614,52 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     physics::PhysicsCameraState* camera_physics_state,
     bool reset_camera_smoothing) noexcept
 {
-    if (!finite_vec3(source.focus) || !std::isfinite(source.distance)
-        || source.distance <= 0.0f || !std::isfinite(source.yaw)
+    const auto focus = source.orbit_focus();
+    const float distance = source.view_distance();
+    if (!finite_vec3(focus) || !std::isfinite(distance)
+        || distance <= 0.0f || !std::isfinite(source.yaw)
         || !std::isfinite(source.pitch)) {
         return;
     }
 
     const float orbit_yaw_deg = glm::degrees(source.yaw) + 180.0f;
-    float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
-    float resolved_distance = source.distance;
+    const float orbit_pitch_deg = std::clamp(glm::degrees(-source.view_pitch()), -85.0f, 85.0f);
 
+    const float yaw_rad = glm::radians(orbit_yaw_deg);
+    const float pitch_rad = glm::radians(orbit_pitch_deg);
+    const float cos_pitch = std::cos(pitch_rad);
+    const glm::vec3 desired_eye{
+        focus.x + distance * cos_pitch * std::cos(yaw_rad),
+        focus.y + distance * cos_pitch * std::sin(yaw_rad),
+        focus.z + distance * std::sin(pitch_rad),
+    };
+
+    glm::vec3 eye = desired_eye;
     if (physics_world && physics_world->valid() && camera_physics_state) {
-        const float yaw_rad = glm::radians(orbit_yaw_deg);
-        const float pitch_rad = glm::radians(orbit_pitch_deg);
-        const float cos_pitch = std::cos(pitch_rad);
-        const glm::vec3 desired_eye{
-            source.focus.x + source.distance * cos_pitch * std::cos(yaw_rad),
-            source.focus.y + source.distance * cos_pitch * std::sin(yaw_rad),
-            source.focus.z + source.distance * std::sin(pitch_rad),
-        };
-
         physics::PhysicsCameraConfig cam_cfg{};
         cam_cfg.mode = physics::PhysicsCameraMode::crpg_free;
-        cam_cfg.probe_radius = 0.35f;
-        cam_cfg.wall_skin_width = 0.25f;
+        cam_cfg.zoom_tau_s = 0.0f; // zoom already glides in the shared input step
         const physics::PhysicsCameraInput cam_in{
-            .focus = source.focus,
+            .focus = focus,
             .desired_eye = desired_eye,
-            .desired_distance = source.distance,
+            .desired_distance = distance,
             .dt_seconds = std::max(dt_seconds, 0.0f),
             .reset_smoothing = reset_camera_smoothing,
         };
         const auto cam_res = physics::resolve_physics_camera(
             *physics_world, cam_cfg, cam_in, *camera_physics_state);
-        if (cam_res.status == physics::PhysicsStatus::ok
-            && std::isfinite(cam_res.resolved_distance)
-            && std::isfinite(cam_res.resolved_pitch_rad)) {
-            resolved_distance = cam_res.resolved_distance;
-            orbit_pitch_deg = std::clamp(glm::degrees(cam_res.resolved_pitch_rad), -85.0f, 85.0f);
+        if (cam_res.status == physics::PhysicsStatus::ok && finite_vec3(cam_res.resolved_eye)) {
+            eye = cam_res.resolved_eye;
         }
     }
-
-    // CRPG camera keeps zoom distance 100% player-owned (`source` is never
-    // mutated), lifts pitch smoothly over terrain so the eye never clips
-    // underground, and relies on stencil silhouettes for building/prop occlusion.
-    viewer.camera().set_orbit_view(
-        source.focus,
-        resolved_distance,
-        orbit_yaw_deg,
-        orbit_pitch_deg);
+    viewer.camera().set_free_view(eye, focus);
 
     render::viewer::CameraOcclusionConfig occlusion{};
     occlusion.enabled = true;
-    occlusion.focus_position = source.focus;
-    // Focus sits at chest height (feet.z + k_live_camera_focus_height_offset);
-    // keep floors/terrain up to feet.z + 0.5m from triggering silhouettes.
-    occlusion.floor_cutoff_z = source.focus.z - k_live_camera_focus_height_offset + 0.5f;
+    occlusion.character_silhouette = false;
+    occlusion.focus_position = focus;
+    // Floors below the focus should remain pickable during a cutaway.
+    occlusion.floor_cutoff_z = focus.z - k_live_camera_focus_height_offset + 0.5f;
     occlusion.ignored_object = controlled_actor;
     viewer.set_camera_occlusion_config(occlusion);
 }
@@ -1132,7 +1082,8 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
     runtime.frame_updates.previous_door_states.clear();
-    runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
+    runtime.frame_updates.has_camera_heading = false;
+    runtime.camera.pan_offset = {};
     runtime.door_handles_scratch.clear();
     runtime.door_indices_scratch.clear();
     runtime.interactive_handles_scratch.clear();
@@ -1182,7 +1133,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
         runtime.frame_updates.previous_door_states.clear();
-        runtime.frame_updates.camera_aligned_actor = ObjectHandle{};
+        runtime.camera.pan_offset = {};
         runtime.overlay_anchors.clear();
         runtime.trigger_overlay_anchors.clear();
         runtime.hovered_overlay_target = ObjectHandle{};
@@ -1372,10 +1323,11 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 if (obj.object == session.controlled_actor && finite_vec3(obj.position)) {
                     runtime.camera.focus = obj.position
                         + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset};
-                    if (finite_vec3(obj.orientation)
+                    if (!runtime.frame_updates.has_camera_heading
+                        && finite_vec3(obj.orientation)
                         && (obj.orientation.x != 0.0f || obj.orientation.y != 0.0f)) {
                         runtime.camera.yaw = std::atan2(obj.orientation.y, obj.orientation.x);
-                        runtime.frame_updates.camera_aligned_actor = session.controlled_actor;
+                        runtime.frame_updates.has_camera_heading = true;
                     }
                     positioned_camera = true;
                     break;

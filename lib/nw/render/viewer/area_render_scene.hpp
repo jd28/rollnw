@@ -58,10 +58,9 @@ struct AreaSurfaceRange {
     nw::render::Bounds bounds{};
     uint32_t first_triangle = 0;
     uint32_t triangle_count = 0;
-    // Trailing triangles in [first_triangle + triangle_count - fadeable_triangle_count,
-    // first_triangle + triangle_count) belong to tile_fade != 0 primitives and are
-    // skipped during click-through tracing while that tile instance is faded.
-    uint32_t fadeable_triangle_count = 0;
+    // Triangles are packed as solid, direct-cut, then neighbor-cut.
+    uint32_t fadeable_triangle_count = 0; // both cut groups
+    uint32_t neighbor_triangle_count = 0; // suffix of the fadeable group
 };
 
 struct AreaSurfaceInstance {
@@ -111,7 +110,7 @@ void trace_area_surface_instances(
     std::span<const AreaSurfaceTriangle> triangles,
     std::span<const AreaSurfaceInstance> instances,
     std::span<AreaSurfaceHit> hits,
-    std::span<const float> model_fade_amounts = {}) noexcept;
+    std::span<const TileCutaway> model_fade_amounts = {}) noexcept;
 
 enum class AreaObjectSelectionStatus : uint8_t {
     hit,
@@ -137,7 +136,7 @@ struct AreaObjectSelectionOptions {
     // Optional dense per-model fade factor span indexed by PreviewScene::static_models.
     // Models with fade > 0.05 skip their tile_fade != 0 primitives so pointer clicks
     // pass through faded roofs and canopies onto objects behind them.
-    std::span<const float> model_fade_amounts{};
+    std::span<const TileCutaway> model_fade_amounts{};
 };
 
 struct AreaObjectSelection {
@@ -223,7 +222,7 @@ void select_area_object_candidates(
     const AreaRenderScene& records,
     const PreviewScene& scene,
     std::span<AreaObjectCandidateSelection> selections,
-    std::span<const float> model_fade_amounts = {});
+    std::span<const TileCutaway> model_fade_amounts = {});
 
 // A pointer click is genuinely singular input. Keep it as a count-one wrapper
 // over the batch transform so candidate selection has one implementation.
@@ -232,7 +231,7 @@ void select_area_object_candidates(
     std::span<const nw::ObjectHandle> candidates,
     const AreaRenderScene& records,
     const PreviewScene& scene,
-    std::span<const float> model_fade_amounts = {});
+    std::span<const TileCutaway> model_fade_amounts = {});
 
 struct AreaRenderSceneStats {
     uint32_t record_count = 0;
@@ -459,7 +458,7 @@ public:
     [[nodiscard]] std::span<const AreaSurfaceInstance> surface_instances() const noexcept { return surface_instances_; }
     [[nodiscard]] AreaSurfaceHit trace_surface(
         const ViewerRay& ray,
-        std::span<const float> model_fade_amounts = {}) const noexcept;
+        std::span<const TileCutaway> model_fade_amounts = {}) const noexcept;
     [[nodiscard]] const nw::render::PreparedModelDrawList& prepared_model_draw_list() const noexcept
     {
         return prepared_model_draws_;

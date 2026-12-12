@@ -1,10 +1,13 @@
 #pragma once
 
 #include <nw/objects/ObjectHandle.hpp>
+#include <nw/render/model.hpp>
 #include <nw/render/render_context.hpp>
 
 #include <glm/vec3.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -16,6 +19,7 @@ struct PreviewScene;
 
 struct CameraOcclusionConfig {
     bool enabled = false;
+    bool character_silhouette = true;
     glm::vec3 focus_position{0.0f};
     // Strictly protects floors/terrain at or below this world Z from triggering
     // character silhouettes or foreground tile fade.
@@ -34,6 +38,7 @@ struct CameraOcclusionQuery {
     float floor_cutoff_z = 0.5f;
     float probe_radius = 0.35f;
     nw::ObjectHandle ignored_object{};
+    bool test_solid = true;
 };
 
 struct CameraOcclusionQueryResult {
@@ -41,6 +46,7 @@ struct CameraOcclusionQueryResult {
     uint32_t bounds_hit_record_count = 0;
     uint32_t faded_record_begin = 0;
     uint32_t faded_record_count = 0;
+    uint32_t direct_record_count = 0; // prefix before adjacent tiles
     // True when any solid (non-fadeable: tile_fade 0 or 2 base cap) geometry
     // blocks sightline above floor_cutoff_z (gates the depth-fail character
     // silhouette pass).
@@ -51,6 +57,26 @@ struct CameraOcclusionQueryResult {
     bool valid = false;
 };
 
+// Direct hits dissolve authored 1 and 4 meshes. Adjacency dissolves only 4.
+// Both channels are finite opacity reductions in [0, 1].
+struct TileCutaway {
+    float direct = 0.0f;
+    float neighbor = 0.0f;
+
+    [[nodiscard]] float amount(uint8_t tile_fade) const noexcept
+    {
+        if (tile_fade == kTileFadeNeighbor) { return std::max(direct, neighbor); }
+        return tile_fade == kTileFadeFadeable ? direct : 0.0f;
+    }
+};
+
+[[nodiscard]] inline TileCutaway tile_cutaway_at(std::span<const TileCutaway> fades, size_t model) noexcept
+{
+    if (model >= fades.size()) { return {}; }
+    const auto bounded = [](float amount) { return std::isfinite(amount) ? std::clamp(amount, 0.0f, 1.0f) : 0.0f; };
+    return {bounded(fades[model].direct), bounded(fades[model].neighbor)};
+}
+
 // Retained per-session sightline occlusion state used to gate the depth-fail
 // occluded character silhouette pass and smooth whole-mesh tile_fade opacity.
 struct AreaCameraOcclusionFrame {
@@ -60,16 +86,16 @@ struct AreaCameraOcclusionFrame {
     bool has_active_fades = false;
     // Dense per-model fade factor indexed by PreviewScene::static_models index.
     // Value in [0.0, 1.0]: 0.0 = opaque, 1.0 = completely faded.
-    std::vector<float> model_fade_amounts;
+    std::vector<TileCutaway> model_fade_amounts;
     // Scratch buffers retained across frames to avoid per-frame allocations.
     std::vector<uint32_t> faded_record_indices;
     std::vector<uint8_t> target_model_faded;
 
-    [[nodiscard]] std::span<const float> active_model_fade_amounts() const noexcept
+    [[nodiscard]] std::span<const TileCutaway> active_model_fade_amounts() const noexcept
     {
         return (active && has_active_fades)
-            ? std::span<const float>{model_fade_amounts}
-            : std::span<const float>{};
+            ? std::span<const TileCutaway>{model_fade_amounts}
+            : std::span<const TileCutaway>{};
     }
 
     void clear() noexcept

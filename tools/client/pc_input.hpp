@@ -19,6 +19,9 @@ enum class PcKey : uint8_t { w,
     right,
     up,
     down,
+    left_shift,
+    right_shift,
+    home,
     count };
 
 // Authoritative gameplay/preview follow-camera parameters shared across

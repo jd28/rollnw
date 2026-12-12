@@ -656,6 +656,12 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     ASSERT_EQ(updates.door_animations.size(), 1u);
     EXPECT_EQ(updates.door_animations[0].phase, render::viewer::AreaDoorAnimationPhase::hold);
 
+    camera.yaw = 1.83f;
+    session.controlled_actor = runner;
+    ASSERT_TRUE(build_live_scene_frame_updates(session, 10.15, camera, updates));
+    EXPECT_FLOAT_EQ(camera.yaw, 1.83f);
+    EXPECT_NEAR(camera.focus.x, 10.0f, 0.001f);
+
     // Non-finite render time rejects cleanly without corrupting camera.
     const glm::vec3 saved_focus = camera.focus;
     EXPECT_FALSE(build_live_scene_frame_updates(
@@ -669,16 +675,16 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     PreviewInputSample cam_in{};
     cam_in.look_axis = {1.0f, -10.0f};
     cam_in.zoom_delta = 100.0f;
-    ASSERT_TRUE(update_live_follow_camera(camera, cam_in, 0.05));
-    EXPECT_GE(camera.pitch, -1.45f);
-    EXPECT_LE(camera.pitch, -0.05f);
+    ASSERT_EQ(step_pc_follow_camera(camera, cam_in, 0.05), PreviewStatus::ok);
+    EXPECT_GE(camera.view_pitch(), -1.45f);
+    EXPECT_LE(camera.view_pitch(), -0.05f);
     EXPECT_GE(camera.distance, 2.0f);
     EXPECT_LE(camera.distance, 40.0f);
 
     PreviewInputSample bad_cam{};
     bad_cam.zoom_delta = std::numeric_limits<float>::infinity();
-    EXPECT_FALSE(update_live_follow_camera(camera, bad_cam, 0.016));
-    EXPECT_FALSE(update_live_follow_camera(camera, cam_in, -0.1));
+    EXPECT_EQ(step_pc_follow_camera(camera, bad_cam, 0.016), PreviewStatus::invalid_input);
+    EXPECT_EQ(step_pc_follow_camera(camera, cam_in, -0.1), PreviewStatus::invalid_input);
 }
 
 TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawnDusk)
@@ -1121,6 +1127,7 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
     player_camera.yaw = 0.75f;
     player_camera.pitch = -0.62f;
     player_camera.distance = 11.5f;
+    player_camera.pan_offset = {3.0f, -4.0f};
     const PreviewCameraState saved = player_camera;
 
     const ObjectHandle actor = make_handle(42, ObjectType::creature);
@@ -1136,6 +1143,10 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
 
     // Gameplay occlusion is enabled with floor protection strictly above ground (feet.z + 0.5m).
     EXPECT_TRUE(session.camera_occlusion_config().enabled);
+    EXPECT_FALSE(session.camera_occlusion_config().character_silhouette);
+    EXPECT_EQ(session.camera_occlusion_config().focus_position, player_camera.orbit_focus());
+    EXPECT_EQ(session.camera().get_target(), player_camera.orbit_focus());
+    EXPECT_NEAR(glm::distance(session.camera().get_position(), session.camera().get_target()), 11.5f, 0.001f);
     EXPECT_EQ(session.camera_occlusion_config().ignored_object, actor);
     EXPECT_NEAR(session.camera_occlusion_config().floor_cutoff_z, 0.5f, 1e-4f);
 
@@ -1144,37 +1155,6 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
     EXPECT_FALSE(session.camera_occlusion_config().enabled);
 }
 
-TEST(LivePlayClientTest, WallClampedCameraBlocksOutwardZoomDebtAndZoomsInImmediately)
-{
-    PreviewCameraState cam{};
-    cam.distance = 12.0f;
-
-    physics::PhysicsCameraState clamped{};
-    clamped.current_distance = 4.0f;
-    clamped.collided = true;
-    clamped.initialized = true;
-
-    // 1. Scrolling OUT while wall-clamped MUST NOT silently bank outward zoom debt!
-    PreviewInputSample zoom_out{};
-    zoom_out.zoom_delta = -5.0f; // 5 wheel notches outward
-    ASSERT_TRUE(update_live_follow_camera(cam, zoom_out, pc_fixed_step_seconds, &clamped));
-    EXPECT_FLOAT_EQ(cam.distance, 12.0f);
-
-    // 2. Scrolling IN while wall-clamped snaps from the clamped distance (4.0m)
-    //    so the very first scroll click responds immediately with zero dead zone.
-    PreviewInputSample zoom_in{};
-    zoom_in.zoom_delta = 1.0f; // 1 wheel notch inward
-    ASSERT_TRUE(update_live_follow_camera(cam, zoom_in, pc_fixed_step_seconds, &clamped));
-    EXPECT_NEAR(cam.distance, 4.0f - pc_camera_zoom_units_per_wheel_step, 1e-4f);
-
-    // 3. Once clear of the wall (!collided), zooming out works normally.
-    clamped.collided = false;
-    PreviewInputSample zoom_out_clear{};
-    zoom_out_clear.zoom_delta = -2.0f;
-    const float before_clear = cam.distance;
-    ASSERT_TRUE(update_live_follow_camera(cam, zoom_out_clear, pc_fixed_step_seconds, &clamped));
-    EXPECT_NEAR(cam.distance, before_clear + 2.0f * pc_camera_zoom_units_per_wheel_step, 1e-4f);
-}
 
 #endif // ROLLNW_TEST_HAS_SCENE
 

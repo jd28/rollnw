@@ -202,6 +202,9 @@ for that project. Preview movement and item interactions do not modify the autho
 
 Move with WASD or the controller's left stick, orbit with the right mouse button
 or right stick, and zoom with the wheel, triggers, or shoulder buttons.
+Pulling back gradually steepens the view. Hold **Shift + arrow keys** to pan
+around the followed character and press **Home** to center the view again.
+These camera controls also work in live play.
 Hover over a visible ground item to highlight it. The highlight follows camera
 movement and clears when the pointer leaves the item or an overlay captures input.
 Click the item to approach and pick it up. Keyboard/controller movement or a new

@@ -414,6 +414,7 @@ PhysicsBatchStats resolve_crpg_free_cameras(
         if (!(seg_len > 1.0e-5f)) {
             states[i].current_distance = in.desired_distance;
             states[i].current_pitch_rad = 0.0f;
+            states[i].ground_lift = 0.0f;
             states[i].clear_elapsed_s = 0.0f;
             states[i].collided = false;
             states[i].initialized = true;
@@ -446,33 +447,38 @@ PhysicsBatchStats resolve_crpg_free_cameras(
         }
 
         const float smooth_dist = std::max(state.current_distance, 0.25f);
-        const float orbit_len = seg_len * (smooth_dist / in.desired_distance);
-        const float raw_pitch = std::clamp(
-            std::asin(std::clamp(displacement.z / seg_len, -1.0f, 1.0f)),
-            -k_max_pitch_lift_rad,
-            k_max_pitch_lift_rad);
-
-        const float horiz_len = std::hypot(displacement.x, displacement.y);
-        const glm::vec2 horiz_dir = (horiz_len > 1.0e-5f)
-            ? glm::vec2{displacement.x / horiz_len, displacement.y / horiz_len}
-            : glm::vec2{1.0f, 0.0f};
-
-        const auto eye_at_pitch = [&](float pitch_rad) -> glm::vec3 {
-            const float cos_p = std::cos(pitch_rad);
-            return {
-                in.focus.x + orbit_len * cos_p * horiz_dir.x,
-                in.focus.y + orbit_len * cos_p * horiz_dir.y,
-                in.focus.z + orbit_len * std::sin(pitch_rad),
-            };
-        };
-
-        // 2. Terrain-only ground clearance probe against ground_mask so the eye
-        //    cannot clip underground on flat streets, hills, or stairs.
-        const glm::vec3 desired_smoothed_eye = eye_at_pitch(raw_pitch);
-        float target_pitch = raw_pitch;
+        glm::vec3 desired_smoothed_eye = in.focus + displacement * (smooth_dist / in.desired_distance);
+        float required_lift = 0.0f;
         uint32_t hit_layer = PhysicsLayer::none;
         glm::vec3 hit_normal{0.0f};
         bool collided = false;
+
+        // Probe only the last few centimetres of the eye's approach to a wall.
+        // A post crossing the middle of the sightline does not move the camera.
+        const uint32_t wall_mask = config.collision_mask & ~config.ground_mask;
+        const glm::vec2 planar = glm::vec2{desired_smoothed_eye - in.focus};
+        const float planar_distance = glm::length(planar);
+        if (wall_mask && planar_distance > 1.0e-4f) {
+            const glm::vec3 outward{planar / planar_distance, 0.0f};
+            const float reach = std::min(planar_distance, 2.0f * config.probe_radius + config.wall_skin_width);
+            const glm::vec3 travel = outward * reach;
+            const PhysicsSphereCastInput cast{
+                .origin = desired_smoothed_eye - travel,
+                .displacement = travel,
+                .radius = config.probe_radius,
+                .layer_mask = wall_mask,
+                .back_face_mode = config.back_face_mode,
+                .ignored_body = in.ignored_body,
+            };
+            PhysicsSphereCastHit wall{};
+            (void)cast_spheres(world, std::span{&cast, 1u}, std::span{&wall, 1u});
+            if (wall.status == PhysicsStatus::ok && wall.hit && glm::dot(wall.normal, outward) < 0.0f) {
+                desired_smoothed_eye = cast.origin + outward * std::max(0.0f, reach * wall.fraction - config.wall_skin_width);
+                hit_layer = wall.layer;
+                hit_normal = wall.normal;
+                collided = true;
+            }
+        }
 
         if (config.ground_mask != PhysicsLayer::none && config.ground_clearance > 0.0f) {
             const float probe_top_z = std::max(in.focus.z + 4.0f, desired_smoothed_eye.z + 2.0f);
@@ -489,56 +495,32 @@ PhysicsBatchStats resolve_crpg_free_cameras(
             if (ground_hit.status == PhysicsStatus::ok && ground_hit.hit) {
                 const float min_eye_z = ground_hit.position.z + config.ground_clearance;
                 if (desired_smoothed_eye.z < min_eye_z) {
-                    const float req_sin = std::clamp((min_eye_z - in.focus.z) / orbit_len, -1.0f, 1.0f);
-                    const float req_pitch = std::clamp(std::asin(req_sin), raw_pitch, k_max_pitch_lift_rad);
-                    if (req_pitch > raw_pitch + 1.0e-4f) {
-                        target_pitch = req_pitch;
-                        hit_layer = ground_hit.layer;
-                        hit_normal = ground_hit.normal;
-                        collided = true;
-                    }
+                    required_lift = min_eye_z - desired_smoothed_eye.z;
+                    hit_layer = ground_hit.layer;
+                    hit_normal = ground_hit.normal;
+                    collided = true;
                 }
             }
         }
 
-        // 3. Player pitch responds immediately; only ground-floor recovery smooths gently.
-        state.collided = collided;
-        if (!state.initialized || in.reset_smoothing || !is_finite(state.current_pitch_rad)) {
-            state.current_pitch_rad = target_pitch;
-            state.clear_elapsed_s = 0.0f;
-            state.initialized = true;
-        } else if (collided) {
-            state.clear_elapsed_s = 0.0f;
-            if (target_pitch > state.current_pitch_rad) {
-                if (config.pitch_up_tau_s <= 1.0e-5f || in.dt_seconds <= 0.0f) {
-                    state.current_pitch_rad = target_pitch;
-                } else {
-                    const float alpha = 1.0f - std::exp(-in.dt_seconds / config.pitch_up_tau_s);
-                    state.current_pitch_rad += (target_pitch - state.current_pitch_rad) * alpha;
-                }
-            } else {
-                state.current_pitch_rad = target_pitch;
-            }
-        } else if (state.current_pitch_rad > target_pitch + 0.002f && in.dt_seconds > 0.0f
-            && config.ease_out_tau_s > 1.0e-5f && state.clear_elapsed_s < 1.0f) {
-            // Smoothly settle back down after a ground lift without fighting manual drags.
-            const float alpha = 1.0f - std::exp(-in.dt_seconds / config.ease_out_tau_s);
-            state.current_pitch_rad += (target_pitch - state.current_pitch_rad) * alpha;
-            if (state.current_pitch_rad - target_pitch <= 0.002f) {
-                state.current_pitch_rad = target_pitch;
-                state.clear_elapsed_s = 1.0f;
-            }
+        // Keep the eye above the sampled point, including the first contact frame.
+        // Ease only the excess vertical clearance on the way off the terrain.
+        if (!state.initialized || in.reset_smoothing || config.ease_out_tau_s <= 1.0e-5f
+            || !(state.ground_lift > required_lift)) {
+            state.ground_lift = required_lift;
         } else {
-            state.current_pitch_rad = target_pitch;
-            state.clear_elapsed_s = 1.0f;
+            state.ground_lift = required_lift + (state.ground_lift - required_lift) * std::exp(-in.dt_seconds / config.ease_out_tau_s);
+            if (state.ground_lift - required_lift < 0.001f) { state.ground_lift = required_lift; }
         }
-
-        const float resolved_pitch = std::clamp(
-            state.current_pitch_rad, -k_max_pitch_lift_rad, k_max_pitch_lift_rad);
+        const glm::vec3 eye = desired_smoothed_eye + glm::vec3{0.0f, 0.0f, state.ground_lift};
+        const glm::vec3 offset = eye - in.focus;
+        state.current_pitch_rad = std::atan2(offset.z, std::hypot(offset.x, offset.y));
+        state.collided = collided;
+        state.initialized = true;
         results[i] = {
-            .resolved_eye = eye_at_pitch(resolved_pitch),
-            .resolved_distance = smooth_dist,
-            .resolved_pitch_rad = resolved_pitch,
+            .resolved_eye = eye,
+            .resolved_distance = glm::length(offset),
+            .resolved_pitch_rad = state.current_pitch_rad,
             .hit_normal = hit_normal,
             .hit_layer = hit_layer,
             .collided = collided,
