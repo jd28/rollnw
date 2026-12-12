@@ -24,6 +24,8 @@
 
 namespace nw::toolset {
 
+inline constexpr float live_teleport_distance_squared = 64.0f;
+
 constexpr size_t live_max_replicated_actors = 4096;
 constexpr size_t live_max_replicated_doors = 1024;
 constexpr size_t live_max_dm_areas = 4096;

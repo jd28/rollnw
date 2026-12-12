@@ -656,7 +656,9 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
 
     render::viewer::CameraOcclusionConfig occlusion{};
     occlusion.enabled = true;
-    occlusion.character_silhouette = false;
+    if (source.pan_offset != glm::vec2{0.0f}) {
+        occlusion.actor_focus = source.focus;
+    }
     occlusion.focus_position = focus;
     // Floors below the focus should remain pickable during a cutaway.
     occlusion.floor_cutoff_z = focus.z - k_live_camera_focus_height_offset + 0.5f;
@@ -1549,6 +1551,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         false);
 
     // Sample interpolated poses & apply batch spatial + animation updates + follow camera.
+    const glm::vec3 previous_focus = runtime.camera.focus;
     if (build_live_scene_frame_updates(session, render_time_s, runtime.camera, runtime.frame_updates)) {
         if (!runtime.frame_updates.spatial_rows.empty()) {
             (void)viewer.update_area_object_spatial_states(runtime.frame_updates.spatial_rows);
@@ -1567,6 +1570,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             }
             runtime.last_camera_render_time_s = render_time_s;
         }
+        const glm::vec3 focus_step = runtime.camera.focus - previous_focus;
         apply_live_preview_camera_with_occlusion(
             viewer,
             runtime.camera,
@@ -1574,7 +1578,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             camera_dt,
             runtime.physics_world_ready ? &runtime.physics_world : nullptr,
             &runtime.camera_physics_state,
-            false);
+            glm::dot(focus_step, focus_step) > live_teleport_distance_squared);
     }
 
     // Refresh world-space interactive overlays (door transitions, locked/trapped markers)

@@ -26,7 +26,7 @@ enum class PhysicsCameraMode : uint8_t {
     ///   the camera never enters hollow tiles or underground without violently
     ///   snapping overhead when already above rooftops.
     dao_crpg,
-    /// Tactical orbit. Obstructions near the eye can shorten its final approach.
+    /// Tactical orbit. Sweep the moving eye against structural geometry.
     /// Ground contact lifts the eye immediately and residual lift eases away.
     /// Geometry farther down the sightline leaves the requested framing intact.
     crpg_free,
@@ -88,6 +88,8 @@ struct PhysicsCameraState {
     float clear_elapsed_s = 0.0f;
     bool collided = false;
     bool initialized = false;
+    glm::vec3 previous_eye{0.0f}; // previous resolved tactical eye in world space
+    glm::vec3 wall_offset{0.0f};  // residual wall clearance in world space (metres)
     float ground_lift = 0.0f; // residual eye elevation in crpg_free (metres)
 };
 

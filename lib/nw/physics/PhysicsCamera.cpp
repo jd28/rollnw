@@ -415,6 +415,8 @@ PhysicsBatchStats resolve_crpg_free_cameras(
             states[i].current_distance = in.desired_distance;
             states[i].current_pitch_rad = 0.0f;
             states[i].ground_lift = 0.0f;
+            states[i].wall_offset = {};
+            states[i].previous_eye = in.desired_eye;
             states[i].clear_elapsed_s = 0.0f;
             states[i].collided = false;
             states[i].initialized = true;
@@ -453,31 +455,67 @@ PhysicsBatchStats resolve_crpg_free_cameras(
         glm::vec3 hit_normal{0.0f};
         bool collided = false;
 
-        // Probe only the last few centimetres of the eye's approach to a wall.
-        // A post crossing the middle of the sightline does not move the camera.
         const uint32_t wall_mask = config.collision_mask & ~config.ground_mask;
-        const glm::vec2 planar = glm::vec2{desired_smoothed_eye - in.focus};
-        const float planar_distance = glm::length(planar);
-        if (wall_mask && planar_distance > 1.0e-4f) {
-            const glm::vec3 outward{planar / planar_distance, 0.0f};
-            const float reach = std::min(planar_distance, 2.0f * config.probe_radius + config.wall_skin_width);
-            const glm::vec3 travel = outward * reach;
-            const PhysicsSphereCastInput cast{
-                .origin = desired_smoothed_eye - travel,
-                .displacement = travel,
-                .radius = config.probe_radius,
-                .layer_mask = wall_mask,
-                .back_face_mode = config.back_face_mode,
-                .ignored_body = in.ignored_body,
-            };
-            PhysicsSphereCastHit wall{};
-            (void)cast_spheres(world, std::span{&cast, 1u}, std::span{&wall, 1u});
-            if (wall.status == PhysicsStatus::ok && wall.hit && glm::dot(wall.normal, outward) < 0.0f) {
-                desired_smoothed_eye = cast.origin + outward * std::max(0.0f, reach * wall.fraction - config.wall_skin_width);
+        const bool reset = !state.initialized || in.reset_smoothing;
+        if (wall_mask) {
+            // Start at the actual eye between frames. Only a cut or first frame
+            // lacks a path, so seed that probe locally on the focus side.
+            const float previous_lift = reset ? 0.0f : state.ground_lift;
+            const glm::vec3 requested = desired_smoothed_eye + glm::vec3{0.0f, 0.0f, previous_lift};
+            glm::vec3 start = state.previous_eye;
+            if (reset) {
+                const glm::vec2 planar{requested - in.focus};
+                const float length = glm::length(planar);
+                const float reach = 2.0f * config.probe_radius + config.wall_skin_width;
+                start = requested - glm::vec3{planar * std::min(1.0f, reach / std::max(length, 1.0e-5f)), 0.0f};
+                state.wall_offset = {};
+            } else if (state.wall_offset != glm::vec3{0.0f}) {
+                // Critically damped return from rest at the last contact. Ratios
+                // of the decay curve compose across variable-length frames.
+                const float tau = config.ease_out_tau_s;
+                const float retain = tau > 1.0e-5f
+                    ? (1.0f + in.dt_seconds / (tau + state.clear_elapsed_s)) * std::exp(-in.dt_seconds / tau)
+                    : 0.0f;
+                state.wall_offset *= retain;
+                if (glm::dot(state.wall_offset, state.wall_offset) < 1.0e-6f) { state.wall_offset = {}; }
+            }
+            glm::vec3 target = requested + state.wall_offset;
+            // Slide along the first face. If the slide meets a second face,
+            // stop at that contact so the projection cannot cut through a corner.
+            for (int pass = 0; pass < 2; ++pass) {
+                const glm::vec3 travel = target - start;
+                if (glm::dot(travel, travel) <= 1.0e-10f) { break; }
+                const PhysicsSphereCastInput cast{
+                    .origin = start,
+                    .displacement = travel,
+                    .radius = config.probe_radius + config.wall_skin_width,
+                    .layer_mask = wall_mask,
+                    .back_face_mode = config.back_face_mode,
+                    .ignored_body = in.ignored_body,
+                };
+                PhysicsSphereCastHit wall{};
+                (void)cast_spheres(world, std::span{&cast, 1u}, std::span{&wall, 1u});
+                if (!wall.hit || glm::dot(travel, wall.normal) >= 0.0f) { break; }
                 hit_layer = wall.layer;
                 hit_normal = wall.normal;
                 collided = true;
+                // Leave a millimetre between the cast sphere and the surface so
+                // the next tangential sweep starts outside the contact plane.
+                const float separation = glm::dot(wall.center_at_hit - wall.contact_point, wall.normal);
+                start = wall.center_at_hit + wall.normal * std::max(0.0f, cast.radius + 0.001f - separation);
+                if (pass == 0) {
+                    target += wall.normal * std::max(0.0f, glm::dot(start - target, wall.normal));
+                } else {
+                    target = start;
+                }
             }
+            state.wall_offset = target - requested;
+            state.clear_elapsed_s = (collided || reset || state.wall_offset == glm::vec3{0.0f})
+                ? 0.0f
+                : state.clear_elapsed_s + in.dt_seconds;
+            desired_smoothed_eye += state.wall_offset;
+        } else {
+            state.wall_offset = {};
         }
 
         if (config.ground_mask != PhysicsLayer::none && config.ground_clearance > 0.0f) {
@@ -505,7 +543,7 @@ PhysicsBatchStats resolve_crpg_free_cameras(
 
         // Keep the eye above the sampled point, including the first contact frame.
         // Ease only the excess vertical clearance on the way off the terrain.
-        if (!state.initialized || in.reset_smoothing || config.ease_out_tau_s <= 1.0e-5f
+        if (reset || config.ease_out_tau_s <= 1.0e-5f
             || !(state.ground_lift > required_lift)) {
             state.ground_lift = required_lift;
         } else {
@@ -513,6 +551,7 @@ PhysicsBatchStats resolve_crpg_free_cameras(
             if (state.ground_lift - required_lift < 0.001f) { state.ground_lift = required_lift; }
         }
         const glm::vec3 eye = desired_smoothed_eye + glm::vec3{0.0f, 0.0f, state.ground_lift};
+        state.previous_eye = eye;
         const glm::vec3 offset = eye - in.focus;
         state.current_pitch_rad = std::atan2(offset.z, std::hypot(offset.x, offset.y));
         state.collided = collided;

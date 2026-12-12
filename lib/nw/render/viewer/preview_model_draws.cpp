@@ -766,8 +766,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
         std::span<const uint32_t> batch_run_indices = group.run_indices;
         if (!model_fade_amounts.empty()) {
             for (const uint32_t run_index : group.run_indices) {
-                if (tile_cutaway_at(model_fade_amounts, runs[run_index].instance_source_index).amount(kTileFadeNeighbor)
-                    > kActiveFadeEpsilon) {
+                if (tile_cutaway_at(model_fade_amounts, runs[run_index].instance_source_index).active(kActiveFadeEpsilon)) {
                     split_for_fade = true;
                     break;
                 }
@@ -776,8 +775,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
                 active_group_runs.clear();
                 active_group_runs.reserve(group.run_indices.size());
                 for (const uint32_t run_index : group.run_indices) {
-                    if (tile_cutaway_at(model_fade_amounts, runs[run_index].instance_source_index).amount(kTileFadeNeighbor)
-                        > kActiveFadeEpsilon) {
+                    if (tile_cutaway_at(model_fade_amounts, runs[run_index].instance_source_index).active(kActiveFadeEpsilon)) {
                         fallback_runs.push_back(run_index);
                     } else {
                         active_group_runs.push_back(run_index);
@@ -885,7 +883,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
             : tile_cutaway_at(model_fade_amounts, run.instance_source_index);
         fallback_surfaces.clear();
         fallback_surfaces.reserve(run.end - run.begin);
-        if (fade.amount(kTileFadeNeighbor) <= kActiveFadeEpsilon) {
+        if (!fade.active(kActiveFadeEpsilon)) {
             for (size_t offset = 0u;
                 offset < run.end - run.begin; ++offset) {
                 fallback_surfaces.push_back(surface_at(run, offset));

@@ -904,7 +904,6 @@ size_t sample_interpolated_live_poses(const LivePlaySession& session,
     if (!std::isfinite(render_time_s)) {
         return 0;
     }
-    constexpr float k_teleport_snap_dist_sq = 64.0f;
     const size_t count = std::min(session.actors.size(), output.size());
     for (size_t i = 0; i < count; ++i) {
         const auto& actor = session.actors[i];
@@ -932,7 +931,7 @@ size_t sample_interpolated_live_poses(const LivePlaySession& session,
                         const double span = s1.time_s - s0.time_s;
                         const glm::vec3 diff = s1.pose.position - s0.pose.position;
                         const float dist_sq = diff.x * diff.x + diff.y * diff.y + diff.z * diff.z;
-                        if (s1.pose.speed < 0.01f && dist_sq > k_teleport_snap_dist_sq) {
+                        if (s1.pose.speed < 0.01f && dist_sq > live_teleport_distance_squared) {
                             t = 1.0f;
                         } else if (span > 0.0) {
                             t = static_cast<float>(std::clamp((render_time_s - s0.time_s) / span, 0.0, 1.0));

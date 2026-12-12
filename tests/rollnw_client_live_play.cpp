@@ -1143,7 +1143,8 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
 
     // Gameplay occlusion is enabled with floor protection strictly above ground (feet.z + 0.5m).
     EXPECT_TRUE(session.camera_occlusion_config().enabled);
-    EXPECT_FALSE(session.camera_occlusion_config().character_silhouette);
+    EXPECT_TRUE(session.camera_occlusion_config().character_silhouette);
+    EXPECT_EQ(session.camera_occlusion_config().actor_focus, player_camera.focus);
     EXPECT_EQ(session.camera_occlusion_config().focus_position, player_camera.orbit_focus());
     EXPECT_EQ(session.camera().get_target(), player_camera.orbit_focus());
     EXPECT_NEAR(glm::distance(session.camera().get_position(), session.camera().get_target()), 11.5f, 0.001f);

@@ -618,18 +618,25 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
         return {};
     }
 
-    const CameraOcclusionQuery query{
+    const bool panned = config.actor_focus && finite_vec3(*config.actor_focus)
+        && *config.actor_focus != config.focus_position;
+    const CameraOcclusionQuery primary{
         .camera_position = camera_position,
         .focus_position = config.focus_position,
         .floor_cutoff_z = config.floor_cutoff_z,
         .probe_radius = config.probe_radius,
         .ignored_object = config.ignored_object,
-        .test_solid = config.character_silhouette,
+        .test_solid = !panned && config.character_silhouette,
     };
-    CameraOcclusionQueryResult query_result{};
-    if (!evaluate_area_camera_occlusion_queries(
-            std::span{&query, 1u}, records, scene, std::span{&query_result, 1u},
-            &frame.faded_record_indices)) {
+    std::array queries{primary, primary};
+    const size_t count = panned ? 2u : 1u;
+    if (panned) {
+        queries[1].focus_position = *config.actor_focus;
+        queries[1].test_solid = config.character_silhouette;
+    }
+    std::array<CameraOcclusionQueryResult, 2> results{};
+    if (!evaluate_area_camera_occlusion_queries(std::span{queries}.first(count), records, scene,
+            std::span{results}.first(count), &frame.faded_record_indices)) {
         frame.clear();
         return {};
     }
@@ -638,12 +645,14 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
     frame.model_fade_amounts.resize(model_count);
     frame.target_model_faded.assign(model_count, 0u);
     const auto model_indices = records.model_indices();
-    for (size_t i = 0; i < frame.faded_record_indices.size(); ++i) {
-        const uint32_t record_index = frame.faded_record_indices[i];
-        if (record_index < model_indices.size()) {
-            const uint32_t model_index = model_indices[record_index];
-            if (model_index < model_count) {
-                frame.target_model_faded[model_index] |= i < query_result.direct_record_count ? 3u : 2u;
+    frame.fade_occluded = false;
+    for (const auto& result : std::span{results}.first(count)) {
+        frame.fade_occluded |= result.fade_occluded;
+        const auto faded = std::span{frame.faded_record_indices}.subspan(result.faded_record_begin, result.faded_record_count);
+        for (size_t i = 0; i < faded.size(); ++i) {
+            const uint32_t model = model_indices[faded[i]];
+            if (model < model_count) {
+                frame.target_model_faded[model] |= i < result.direct_record_count ? 3u : 2u;
             }
         }
     }
@@ -667,11 +676,10 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
         const auto target = frame.target_model_faded[m];
         fade.direct = advance(fade.direct, target & 1u);
         fade.neighbor = advance(fade.neighbor, target & 2u);
-        any_active_fade |= fade.neighbor > 0.0f;
+        any_active_fade |= fade.active(0.0f);
     }
 
-    frame.occluded = query_result.occluded;
-    frame.fade_occluded = query_result.fade_occluded;
+    frame.occluded = results[count - 1].occluded;
     frame.has_active_fades = any_active_fade;
     frame.active = true;
 

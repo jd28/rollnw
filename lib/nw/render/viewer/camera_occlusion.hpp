@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -30,6 +31,8 @@ struct CameraOcclusionConfig {
     // primitives. Zero or negative snaps immediately.
     float fade_out_seconds = 0.16f;
     float fade_in_seconds = 0.22f;
+    // While panned, keep the actor's sightline as well as the view's cutaway.
+    std::optional<glm::vec3> actor_focus;
 };
 
 struct CameraOcclusionQuery {
@@ -62,6 +65,8 @@ struct CameraOcclusionQueryResult {
 struct TileCutaway {
     float direct = 0.0f;
     float neighbor = 0.0f;
+
+    [[nodiscard]] bool active(float threshold) const noexcept { return direct > threshold || neighbor > threshold; }
 
     [[nodiscard]] float amount(uint8_t tile_fade) const noexcept
     {

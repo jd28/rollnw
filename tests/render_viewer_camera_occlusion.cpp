@@ -236,6 +236,19 @@ TEST(RenderViewerCameraOcclusion, SightlineQueryDetectsSolidTilesAndPlaceablesAn
     area_scene.rebuild(scene);
     ASSERT_EQ(area_scene.bounds().size(), 5u);
 
+    CameraOcclusionConfig panned{};
+    panned.enabled = true;
+    panned.ignored_object = pc_handle;
+    panned.focus_position = {12.0f, 5.0f, 1.25f};
+    panned.actor_focus = glm::vec3{5.0f, 5.0f, 1.25f};
+    const glm::vec3 eye{5.0f, -2.0f, 2.5f};
+    AreaCameraOcclusionFrame frame;
+    (void)update_area_camera_occlusion_frame(frame, panned, eye, area_scene, scene);
+    EXPECT_TRUE(frame.occluded);
+    std::swap(*panned.actor_focus, panned.focus_position);
+    (void)update_area_camera_occlusion_frame(frame, panned, eye, area_scene, scene);
+    EXPECT_FALSE(frame.occluded);
+
     const std::array<CameraOcclusionQuery, 4> queries{{
         // 0: Blocked by solid building tile wall.
         {
@@ -338,26 +351,32 @@ TEST(RenderViewerCameraOcclusion, GpuStencilSilhouetteIsUnifiedWithoutDoubleBlen
         ASSERT_TRUE(service.ensure_initialized());
 
         {
-            // A two-sided floor still supplies walk/click geometry.
-            auto floor = make_gpu_quad_model(ctx, service, 0, 4, 0, 0, 4,
-                {1, 1, 1}, {0, -1, 0}, kTileFadeNone, MaterialLightingModel::nwn_diffuse, true);
-            auto& primitive = floor->primitives.front();
-            auto* vertices = static_cast<Vertex*>(nw::gfx::map_buffer(primitive.vertices));
-            ASSERT_NE(vertices, nullptr);
-            for (size_t i = 0; i < 4; ++i) {
-                vertices[i].position = {vertices[i].position.x, vertices[i].position.z, 2.0f};
-            }
-            nw::gfx::unmap_buffer(primitive.vertices);
-            primitive.bounds = floor->bounds = {{0, 0, 1.99f}, {4, 4, 2.01f}};
             PreviewScene scene;
             scene.is_area = true;
             scene.area_width = scene.area_height = 1;
-            add_area_record(scene, floor, nw::ObjectType::tile, nw::ObjectHandle{}, 0, 0);
+            const auto add_surface = [&](float height, MaterialMode mode, bool double_sided) {
+                auto model = make_gpu_quad_model(ctx, service, 0, 4, 0, 0, 4, {1, 1, 1}, {0, -1, 0});
+                model->materials.front().alpha_mode = mode;
+                model->materials.front().double_sided = double_sided;
+                auto& primitive = model->primitives.front();
+                auto* vertices = static_cast<Vertex*>(nw::gfx::map_buffer(primitive.vertices));
+                ASSERT_NE(vertices, nullptr);
+                for (size_t i = 0; i < 4; ++i) {
+                    vertices[i].position = {vertices[i].position.x, vertices[i].position.z, height};
+                }
+                nw::gfx::unmap_buffer(primitive.vertices);
+                primitive.bounds = model->bounds = {{0, 0, height - 0.01f}, {4, 4, height + 0.01f}};
+                add_area_record(scene, model, nw::ObjectType::tile, nw::ObjectHandle{}, 0, 0);
+            };
+            add_surface(0.0f, MaterialMode::opaque, false);
+            add_surface(1.0f, MaterialMode::cutout, false);
+            add_surface(2.0f, MaterialMode::transparent, false);
+            add_surface(3.0f, MaterialMode::opaque, true);
             AreaRenderScene records;
             records.rebuild(scene);
             const auto hit = records.trace_surface({{2, 2, 5}, {0, 0, -1}});
             EXPECT_EQ(hit.status, AreaSurfaceHitStatus::hit);
-            EXPECT_NEAR(hit.position.z, 2.0f, 0.001f);
+            EXPECT_NEAR(hit.position.z, 0.0f, 0.001f);
         }
         for (const auto lighting : {MaterialLightingModel::pbr, MaterialLightingModel::nwn_diffuse}) {
             SCOPED_TRACE(lighting == MaterialLightingModel::pbr ? "pbr" : "nwn_diffuse");
@@ -712,6 +731,14 @@ TEST(RenderViewerCameraOcclusion, TileFadeClassifiesFadeableVsSolidNeighborPropa
     // double-sided sightline intersection fades tile (0,1) cleanly!
     (void)update_area_camera_occlusion_frame(frame, cfg, {5.0f, 14.0f, 4.0f}, area_scene, scene, 0.10f);
     EXPECT_GT(frame.model_fade_amounts[3].direct, 0.5f);
+
+    // A direct-only fade still reaches picking and drawing while it eases in.
+    frame.model_fade_amounts.assign(5, {});
+    frame.model_fade_amounts[0].direct = 0.8f;
+    (void)update_area_camera_occlusion_frame(frame, cfg, cfg.focus_position, area_scene, scene, 0.01f);
+    ASSERT_EQ(frame.active_model_fade_amounts().size(), 5u);
+    EXPECT_GT(frame.model_fade_amounts[0].direct, 0.0f);
+    EXPECT_FLOAT_EQ(frame.model_fade_amounts[0].neighbor, 0.0f);
 }
 
 TEST(RenderViewerCameraOcclusion, ClickThroughPassesThroughFadedRoofAndCanopyOntoGroundAndObjects)

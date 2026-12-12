@@ -219,6 +219,13 @@ bool append_tile_surface_range(
             if (primitive.skinned || primitive.vertex_count == 0u || primitive.index_count < 3u) {
                 continue;
             }
+            if (primitive.material < model.materials.size()) {
+                const auto& material = model.materials[primitive.material];
+                if (material.alpha_mode == MaterialMode::cutout || material.alpha_mode == MaterialMode::transparent
+                    || material.double_sided) {
+                    continue;
+                }
+            }
             if (!primitive.vertices.valid() || !primitive.indices.valid()) {
                 triangles.resize(triangle_begin);
                 return false;
