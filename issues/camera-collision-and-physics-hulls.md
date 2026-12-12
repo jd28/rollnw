@@ -1,5 +1,11 @@
 # Camera collision and shared structural physics hulls
 
+## Tactical camera follow-up for spawns and teleports
+
+During play the tactical camera sweeps from its last resolved eye. With the default settings, a hard reset starts the sweep up to 0.52 m toward the focus at the eye's altitude. If the seed and the requested eye both land deep inside a hollow shell, the sweep can miss the wall entirely.
+
+If this occurs in a module, record the entry or teleport position, yaw, pitch, and zoom. Check any longer reset sweep against both that spawn and a clear eye with a freestanding pillar halfway to the actor. The pillar case should preserve the requested framing.
+
 ## Context
 
 Live play currently keeps the player's camera 100% manual (no automatic spring-arm zoom or shift) and renders a unified stencil-masked depth-fail silhouette (`lib/nw/render/shaders/render_silhouette.ps.hlsl`) whenever the controlled actor is occluded by tiles, placeables, or doors.

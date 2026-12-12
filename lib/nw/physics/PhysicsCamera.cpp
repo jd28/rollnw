@@ -482,7 +482,8 @@ PhysicsBatchStats resolve_crpg_free_cameras(
                     : 0.0f;
                 const float length = glm::length(state.wall_offset);
                 const float release = length * retain < 0.001f ? length : length * (1.0f - retain);
-                state.wall_offset *= 1.0f - std::min(release, requested_step) / length;
+                const float step = std::min(release, requested_step);
+                state.wall_offset = step < length ? state.wall_offset * (1.0f - step / length) : glm::vec3{0.0f};
             }
             glm::vec3 target = requested_eye + state.wall_offset;
             target.z += previous_lift;

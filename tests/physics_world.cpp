@@ -1048,6 +1048,26 @@ TEST(PhysicsWorld, TacticalOrbitReleasesWallContactContinuously)
     EXPECT_GT(stopped.resolved_eye.x, 4.5f);
 }
 
+TEST(PhysicsWorld, TacticalOrbitClearsWallOffsetWhenItsLengthUnderflows)
+{
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    PhysicsCameraConfig config{};
+    config.mode = PhysicsCameraMode::crpg_free;
+    PhysicsCameraInput input{.desired_eye = {0.0f, 4.0f, 0.0f}, .desired_distance = 4.0f, .dt_seconds = 1.0f / 60.0f};
+    PhysicsCameraState state{};
+    ASSERT_EQ(resolve_physics_camera(world, config, input, state).status, PhysicsStatus::ok);
+
+    // The component is a normal float, but its square rounds to zero.
+    state.wall_offset.x = std::numeric_limits<float>::min();
+    input.focus.x += 1.0f;
+    input.desired_eye.x += 1.0f;
+    const auto result = resolve_physics_camera(world, config, input, state);
+    ASSERT_EQ(result.status, PhysicsStatus::ok);
+    EXPECT_EQ(state.wall_offset, glm::vec3{0.0f});
+    EXPECT_EQ(result.resolved_eye, input.desired_eye);
+}
+
 TEST(PhysicsWorld, TacticalFollowPassesUnderAnOverheadFloor)
 {
     PhysicsWorldState world;
