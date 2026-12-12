@@ -89,4 +89,25 @@ nw::gfx::PipelineDesc make_pbr_shadow_pipeline_desc(
     return desc;
 }
 
+nw::gfx::PipelineDesc make_silhouette_pipeline_desc(
+    const nw::gfx::PipelineDesc& base, nw::gfx::Handle<nw::gfx::Shader> fs)
+{
+    auto desc = base;
+    desc.fs = fs;
+    desc.depth_test = true;
+    desc.depth_write = false;
+    desc.depth_compare = nw::gfx::CompareOp::Greater;
+    desc.blend_mode = nw::gfx::BlendMode::premultiplied_alpha;
+    // Write-once stencil mask prevents overlapping multi-part NWN body meshes
+    // (arms, torso, head, weapons, cloaks) from double-blending behind walls.
+    desc.stencil_test = true;
+    desc.stencil_ref = kSilhouetteStencilRef;
+    desc.stencil_mask = kSilhouetteStencilRef;
+    desc.stencil_compare = nw::gfx::CompareOp::NotEqual;
+    desc.stencil_fail = nw::gfx::StencilOp::Keep;
+    desc.stencil_depth_fail = nw::gfx::StencilOp::Keep;
+    desc.stencil_pass = nw::gfx::StencilOp::Replace;
+    return desc;
+}
+
 } // namespace nw::render

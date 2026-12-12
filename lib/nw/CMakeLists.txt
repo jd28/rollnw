@@ -308,5 +308,6 @@ enable_sanitizers(nw-core)
 enable_sanitizers(nw-compat-nwn1)
 
 add_subdirectory(nav)
+add_subdirectory(physics)
 add_subdirectory(gameplay)
 add_subdirectory(server)

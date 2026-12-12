@@ -11,8 +11,10 @@
 
 namespace nw {
 struct Area;
+struct AreaTile;
 struct ResourceManager;
 struct StaticTwoDA;
+struct Tileset;
 
 namespace model {
 struct Model;
@@ -106,6 +108,14 @@ struct NavAreaGeometryStats {
 /// empty WOK is authoritative and contributes no triangles; only an absent WOK
 /// falls back to the tile MDL's AABB sidecar.
 NavAreaGeometryStats build_area_tile_nav_geometry(
+    int32_t width,
+    int32_t height,
+    const Tileset& tileset,
+    std::span<const AreaTile> tiles,
+    const ResourceManager& resources,
+    NavGeometry& output);
+
+NavAreaGeometryStats build_area_tile_nav_geometry(
     const Area& area,
     const ResourceManager& resources,
     NavGeometry& output);
@@ -179,6 +189,19 @@ struct NavSurfaceCatalogStats {
 
 /// Builds a dense row-indexed walkability table from surfacemat.2da.
 NavSurfaceCatalogStats build_nav_surface_walkability(
+    const StaticTwoDA& surfaces,
+    Vector<uint8_t>& output);
+
+struct NavSurfaceObscuringStats {
+    size_t row_count = 0;
+    size_t obscuring_count = 0;
+    size_t invalid_count = 0;
+};
+
+/// Builds a dense row-indexed obscuring-surface table from surfacemat.2da.
+/// Marks rows with Walk == 0, WalkCheck == 0, and LineOfSight == 1 (solid
+/// building/room obscuring hulls, excluding water, curbs, and fences).
+NavSurfaceObscuringStats build_nav_surface_obscuring(
     const StaticTwoDA& surfaces,
     Vector<uint8_t>& output);
 

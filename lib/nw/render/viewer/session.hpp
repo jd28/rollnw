@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera.hpp"
+#include "camera_occlusion.hpp"
 #include "forward_plus.hpp"
 #include "preview_model_animation.hpp"
 #include "preview_model_draws.hpp"
@@ -403,6 +404,30 @@ public:
     }
     [[nodiscard]] bool playing() const noexcept { return playing_; }
     void set_playing(bool playing) noexcept { playing_ = playing; }
+    // Gameplay camera line-of-sight silhouette occlusion.
+    // Disabled by default so editor/toolset/preview views remain untouched.
+    void set_camera_occlusion_config(const CameraOcclusionConfig& config) noexcept
+    {
+        camera_occlusion_config_ = config;
+        if (!camera_occlusion_config_.enabled) {
+            area_camera_occlusion_frame_.clear();
+            pending_camera_occlusion_dt_seconds_ = 0.0f;
+        }
+    }
+    void clear_camera_occlusion() noexcept
+    {
+        camera_occlusion_config_ = {};
+        area_camera_occlusion_frame_.clear();
+        pending_camera_occlusion_dt_seconds_ = 0.0f;
+    }
+    [[nodiscard]] const CameraOcclusionConfig& camera_occlusion_config() const noexcept
+    {
+        return camera_occlusion_config_;
+    }
+    [[nodiscard]] const AreaCameraOcclusionFrame& area_camera_occlusion_frame() const noexcept
+    {
+        return area_camera_occlusion_frame_;
+    }
     // Diagnostic-only: two extra timestamp queries per render. Results retire asynchronously.
     void set_gpu_scene_timing_enabled(bool enabled) noexcept { gpu_scene_timing_enabled_ = enabled; }
     [[nodiscard]] PreviewSceneLoadOptions preview_scene_load_options() const noexcept
@@ -554,6 +579,13 @@ private:
     bool area_visibility_mask_enabled_ = false;
     bool static_pbr_ibl_enabled_ = false;
     bool playing_ = true;
+    CameraOcclusionConfig camera_occlusion_config_{};
+    AreaCameraOcclusionFrame area_camera_occlusion_frame_{};
+    float pending_camera_occlusion_dt_seconds_ = 0.0f;
+    // Retained scratch buffers for partitioning controlled-actor draws so the
+    // occluded silhouette pass runs after world depth write and before actor depth write.
+    std::vector<nw::render::PreparedModelSurfaceDraw> silhouette_world_draws_;
+    std::vector<nw::render::PreparedModelSurfaceDraw> silhouette_actor_draws_;
 };
 
 } // namespace nw::render::viewer

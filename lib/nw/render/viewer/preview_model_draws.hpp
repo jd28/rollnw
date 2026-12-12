@@ -123,7 +123,8 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     const nw::render::RenderContext& ctx,
     nw::render::RenderPassSelection pass,
     const nw::render::PreparedRenderModelSkinTable* skin_table = nullptr,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch = nullptr);
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch = nullptr,
+    std::span<const float> model_fade_amounts = {});
 // Submits a caller-owned flat batch of indices into stable prepared surfaces.
 // The index stream is pass ordered and may contain many instances of a shared
 // RenderModel. Invalid indices and source rows are dropped and counted; input
@@ -139,7 +140,8 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     nw::render::RenderPassSelection pass,
     const AreaRenderFrame* visibility_filter,
     const nw::render::PreparedRenderModelSkinTable* skin_table = nullptr,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch = nullptr);
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch = nullptr,
+    std::span<const float> model_fade_amounts = {});
 // Consumes a frame prepared from area_scene. Retains complete static opaque /
 // cutout groups; partial visibility and other passes use fresh preparation.
 nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_draws(
@@ -150,7 +152,8 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_
     const AreaRenderFrame& frame,
     const nw::render::RenderContext& ctx,
     nw::render::RenderPassSelection pass,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch = nullptr);
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch = nullptr,
+    std::span<const float> model_fade_amounts = {});
 PreviewPreparedModelDrawValidation validate_prepared_model_draws(
     const PreviewScene& scene,
     const PreviewPreparedModelDraws& prepared,

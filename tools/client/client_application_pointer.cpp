@@ -260,6 +260,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
             handle_live_play_world_click(renderer, state, point, live_rect, hostile, dm_teleport);
         } else if (action.kind == nw::toolset::GameplayPointerActionKind::look_drag_begin) {
             state.viewer_viewport_drag_mode = ClientViewportDragMode::look;
+            (void)SDL_CaptureMouse(true);
             if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
         }
         dispatch.native_handled = true;
@@ -434,6 +435,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                             state.runtime_input, {point.x, point.y}, viewer_viewport->rect);
                     } else if (action.kind == nw::toolset::GameplayPointerActionKind::look_drag_begin) {
                         state.viewer_viewport_drag_mode = ClientViewportDragMode::look;
+                        (void)SDL_CaptureMouse(true);
                         if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
                     }
                 }
@@ -609,6 +611,9 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
                 state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
                 {point.x, point.y}, last_point);
             state.viewer_viewport_last_point = {last_point.x, last_point.y};
+            if (action.kind == nw::toolset::GameplayPointerActionKind::drag_cancelled) {
+                (void)SDL_CaptureMouse(false);
+            }
             if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
         } else if (state.shell.bottom_dock_visible() && point_within_element(doc, "bottom_dock", point)) {
             (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::toolset,
@@ -751,9 +756,13 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
                     state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
                     {point.x, point.y}, last_point);
                 state.viewer_viewport_last_point = {last_point.x, last_point.y};
+                if (action.kind == nw::toolset::GameplayPointerActionKind::drag_cancelled) {
+                    (void)SDL_CaptureMouse(false);
+                }
                 if (action.cursor) { system_interface.SetMouseCursor(action.cursor); }
             } else {
                 state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+                (void)SDL_CaptureMouse(false);
                 nw::toolset::discard_runtime_pointer_input(state.runtime_input);
                 system_interface.SetMouseCursor("arrow");
             }

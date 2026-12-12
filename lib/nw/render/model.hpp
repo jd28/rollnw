@@ -263,7 +263,7 @@ struct SurfaceConstants {
     float occlusion_strength = 1.0f;
     float ibl_strength = 1.0f;
     float exposure = 1.0f;
-    float _pad0 = 0.0f;
+    float fade_amount = 0.0f;
     glm::vec4 emissive{0.0f};
     uint32_t albedo_index = 0;
     uint32_t normal_index = 0;
@@ -289,6 +289,16 @@ struct Node {
 };
 
 inline constexpr uint32_t kInvalidModelNodeIndex = std::numeric_limits<uint32_t>::max();
+
+inline constexpr uint8_t kTileFadeNone = 0u;
+inline constexpr uint8_t kTileFadeFadeable = 1u;
+inline constexpr uint8_t kTileFadeBase = 2u;
+inline constexpr uint8_t kTileFadeNeighbor = 4u;
+
+[[nodiscard]] inline constexpr bool tile_fade_is_fadeable(uint8_t tile_fade) noexcept
+{
+    return tile_fade == kTileFadeFadeable || tile_fade == kTileFadeNeighbor;
+}
 
 struct ModelSocket {
     // Stable node index in the source/runtime asset. The bridge uses NWN
@@ -359,6 +369,12 @@ struct Primitive {
     bool casts_shadow = true;
     // Aliases retain direct draw handles; only the owning row releases buffers.
     bool owns_geometry = true;
+    // Source-authored occlusion fade hint (NWN MDL tilefade):
+    //   0 = none (solid, never fades)
+    //   1 = fadeable (fades when blocking camera sightline)
+    //   2 = base (foundational/cutaway cap — stays solid to prevent map holes)
+    //   4 = neighbor (fades with this tile or an 8-connected fading neighbor)
+    uint8_t tile_fade = 0;
     glm::mat4 transform{1.0f};
     glm::mat4 inverse_mesh_transform{1.0f};
     Bounds bounds;

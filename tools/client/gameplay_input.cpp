@@ -125,8 +125,7 @@ GameplayPointerAction handle_gameplay_pointer_up(
     if (pointer_owner != ClientPointerOwner::pc) {
         return {};
     }
-    if (sdl_button == SDL_BUTTON_RIGHT || sdl_button == SDL_BUTTON_MIDDLE
-        || sdl_button == SDL_BUTTON_LEFT) {
+    if (sdl_button == SDL_BUTTON_RIGHT || sdl_button == SDL_BUTTON_MIDDLE) {
         pointer_owner = ClientPointerOwner::none;
         return GameplayPointerAction{
             .kind = GameplayPointerActionKind::look_drag_end,

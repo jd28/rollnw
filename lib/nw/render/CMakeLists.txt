@@ -156,6 +156,7 @@ add_library(nw-render-viewer STATIC
     viewer/area_render_scene.cpp
     viewer/area_lighting.cpp
     viewer/camera.cpp
+    viewer/camera_occlusion.cpp
     viewer/device.cpp
     viewer/preview_object.cpp
     viewer/preview_plt.cpp

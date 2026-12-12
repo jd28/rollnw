@@ -356,16 +356,19 @@ NavAdjacencyStats build_nav_geometry_adjacency(
 }
 
 NavAreaGeometryStats build_area_tile_nav_geometry(
-    const Area& area,
+    int32_t width,
+    int32_t height,
+    const Tileset& tileset,
+    std::span<const AreaTile> tiles,
     const ResourceManager& resources,
     NavGeometry& output)
 {
     NavAreaGeometryStats stats;
     output.clear();
-    if (!area.tileset || area.width <= 0 || area.height <= 0
-        || !std::isfinite(area.tileset->tile_height)
-        || area.tileset->tile_height <= 0.0f
-        || static_cast<size_t>(area.height) > std::numeric_limits<size_t>::max() / static_cast<size_t>(area.width)) {
+    if (width <= 0 || height <= 0
+        || !std::isfinite(tileset.tile_height)
+        || tileset.tile_height <= 0.0f
+        || static_cast<size_t>(height) > std::numeric_limits<size_t>::max() / static_cast<size_t>(width)) {
         return stats;
     }
 
@@ -377,30 +380,30 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
     };
 
     Vector<TileRow> tile_rows;
-    const size_t declared_tile_count = static_cast<size_t>(area.width) * static_cast<size_t>(area.height);
-    tile_rows.reserve(std::min(declared_tile_count, area.tiles.size()));
-    stats.tile_count = std::min(declared_tile_count, area.tiles.size());
+    const size_t declared_tile_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    tile_rows.reserve(std::min(declared_tile_count, tiles.size()));
+    stats.tile_count = std::min(declared_tile_count, tiles.size());
 
-    for (int32_t y = 0; y < area.height; ++y) {
-        for (int32_t x = 0; x < area.width; ++x) {
-            const size_t tile_index = static_cast<size_t>(y) * static_cast<size_t>(area.width)
+    for (int32_t y = 0; y < height; ++y) {
+        for (int32_t x = 0; x < width; ++x) {
+            const size_t tile_index = static_cast<size_t>(y) * static_cast<size_t>(width)
                 + static_cast<size_t>(x);
-            if (tile_index >= area.tiles.size()
+            if (tile_index >= tiles.size()
                 || tile_index > std::numeric_limits<uint32_t>::max()) {
                 ++stats.rejected_tile_count;
                 continue;
             }
 
-            const auto& tile = area.tiles[tile_index];
+            const auto& tile = tiles[tile_index];
             if (area_tile_is_void(tile)) {
                 ++stats.void_tile_count;
                 continue;
             }
-            if (tile.id < 0 || static_cast<size_t>(tile.id) >= area.tileset->tiles.size()) {
+            if (tile.id < 0 || static_cast<size_t>(tile.id) >= tileset.tiles.size()) {
                 ++stats.rejected_tile_count;
                 continue;
             }
-            const auto& definition = area.tileset->tiles[static_cast<size_t>(tile.id)];
+            const auto& definition = tileset.tiles[static_cast<size_t>(tile.id)];
             if (definition.model.empty()) {
                 ++stats.rejected_tile_count;
                 continue;
@@ -434,7 +437,7 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
     for (const auto& row : tile_rows)
         transform_inputs.push_back(row.transform);
     const auto transform_stats = build_area_tile_world_transforms(
-        area.tileset->tile_height, transform_inputs, transforms);
+        tileset.tile_height, transform_inputs, transforms);
     stats.rejected_tile_count += transform_stats.rejected_count;
 
     struct CachedModel {
@@ -486,6 +489,19 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
     stats.append = append_nav_geometry_models(append_inputs, output);
     stats.adjacency = build_nav_geometry_adjacency(output);
     return stats;
+}
+
+NavAreaGeometryStats build_area_tile_nav_geometry(
+    const Area& area,
+    const ResourceManager& resources,
+    NavGeometry& output)
+{
+    if (!area.tileset) {
+        output.clear();
+        return {};
+    }
+    return build_area_tile_nav_geometry(
+        area.width, area.height, *area.tileset, area.tiles, resources, output);
 }
 
 NavObjectGeometryStats build_area_object_nav_geometry(
@@ -857,6 +873,35 @@ NavSurfaceCatalogStats build_nav_surface_walkability(
         }
         output[row] = static_cast<uint8_t>(walk);
         stats.walkable_count += static_cast<size_t>(walk);
+    }
+    return stats;
+}
+
+NavSurfaceObscuringStats build_nav_surface_obscuring(
+    const StaticTwoDA& surfaces,
+    Vector<uint8_t>& output)
+{
+    NavSurfaceObscuringStats stats;
+    stats.row_count = surfaces.rows();
+    output.assign(stats.row_count, 0);
+
+    for (size_t row = 0; row < stats.row_count; ++row) {
+        int32_t walk = 0;
+        int32_t walk_check = 0;
+        int32_t line_of_sight = 0;
+        if (!surfaces.get_to(row, "Walk", walk, false)
+            || !surfaces.get_to(row, "WalkCheck", walk_check, false)
+            || !surfaces.get_to(row, "LineOfSight", line_of_sight, false)
+            || (walk != 0 && walk != 1)
+            || (walk_check != 0 && walk_check != 1)
+            || (line_of_sight != 0 && line_of_sight != 1)) {
+            ++stats.invalid_count;
+            continue;
+        }
+        if (walk == 0 && walk_check == 0 && line_of_sight == 1) {
+            output[row] = 1u;
+            ++stats.obscuring_count;
+        }
     }
     return stats;
 }

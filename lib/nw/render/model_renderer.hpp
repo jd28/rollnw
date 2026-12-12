@@ -67,7 +67,8 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
     const PreparedRenderModelSkinTable* skin_table = nullptr,
     const ModelMaterialOverrideStore* material_overrides = nullptr,
     PreparedRenderModelSurfaceSubmissionStats* stats = nullptr,
-    PreparedRenderModelSurfacePacketList* packet_scratch = nullptr);
+    PreparedRenderModelSurfacePacketList* packet_scratch = nullptr,
+    float surface_fade_amount = 0.0f);
 // Submits a batch of unskinned surface poses for one validated model primitive
 // and material. prototype supplies the immutable primitive/material payload;
 // instances is caller-owned transient frame data. Empty, translucent, skinned,
