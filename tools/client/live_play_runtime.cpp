@@ -628,13 +628,12 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     const float yaw_rad = glm::radians(orbit_yaw_deg);
     const float pitch_rad = glm::radians(orbit_pitch_deg);
     const float cos_pitch = std::cos(pitch_rad);
-    const glm::vec3 desired_eye{
-        focus.x + distance * cos_pitch * std::cos(yaw_rad),
-        focus.y + distance * cos_pitch * std::sin(yaw_rad),
-        focus.z + distance * std::sin(pitch_rad),
-    };
+    const glm::vec2 bearing{-std::cos(yaw_rad), -std::sin(yaw_rad)};
+    const glm::vec3 forward{bearing * cos_pitch, -std::sin(pitch_rad)};
+    const glm::vec3 desired_eye = focus - distance * forward;
 
     glm::vec3 eye = desired_eye;
+    glm::vec3 target = focus;
     if (physics_world && physics_world->valid() && camera_physics_state) {
         physics::PhysicsCameraConfig cam_cfg{};
         cam_cfg.mode = physics::PhysicsCameraMode::crpg_free;
@@ -650,9 +649,23 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
             *physics_world, cam_cfg, cam_in, *camera_physics_state);
         if (cam_res.status == physics::PhysicsStatus::ok && finite_vec3(cam_res.resolved_eye)) {
             eye = cam_res.resolved_eye;
+            if (camera_physics_state->wall_offset != glm::vec3{0.0f} || camera_physics_state->ground_lift > 0.0f) {
+                // Leave the heading alone while the actor is inside the middle
+                // of the frame. Look past the shoulder if it reaches the eye.
+                const glm::vec3 to_actor = focus - eye;
+                const float along = glm::dot(glm::vec2{to_actor}, bearing) / cos_pitch;
+                const float lead = std::max(0.0f, k_live_camera_focus_height_offset - along);
+                const glm::vec3 aim = to_actor + forward * lead;
+                const float depth = std::max(cam_cfg.probe_radius, glm::dot(aim, forward));
+                const glm::vec3 off_axis = aim - forward * depth;
+                const float slack = depth * std::tan(glm::radians(viewer.camera().fov_degrees() * 0.25f));
+                const float width = glm::length(off_axis);
+                target = eye + forward * depth;
+                if (width > slack) { target += off_axis * (1.0f - slack / width); }
+            }
         }
     }
-    viewer.camera().set_free_view(eye, focus);
+    viewer.camera().set_free_view(eye, target);
 
     render::viewer::CameraOcclusionConfig occlusion{};
     occlusion.enabled = true;

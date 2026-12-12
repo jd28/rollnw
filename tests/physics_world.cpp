@@ -1008,6 +1008,11 @@ TEST(PhysicsWorld, TacticalOrbitReleasesWallContactContinuously)
                 // At most one frame of exponential release, not the whole offset.
                 const float limit = glm::length(last_offset) * (1.0f - std::exp(-dt / config.ease_out_tau_s)) + 0.001f;
                 EXPECT_LE(glm::distance(offset, last_offset), limit);
+                auto held = state;
+                for (int tick = 0; tick < 2 * hz; ++tick) {
+                    const auto stopped = resolve_physics_camera(world, config, input, held);
+                    ASSERT_LT(glm::distance(stopped.resolved_eye, result.resolved_eye), 1.0e-5f);
+                }
                 auto fresh = state;
                 auto reset_input = input;
                 reset_input.reset_smoothing = true;
@@ -1041,6 +1046,30 @@ TEST(PhysicsWorld, TacticalOrbitReleasesWallContactContinuously)
     EXPECT_LE(stopped.resolved_eye.x, 5.0f - config.probe_radius);
     EXPECT_LE(stopped.resolved_eye.y, 5.0f - config.probe_radius);
     EXPECT_GT(stopped.resolved_eye.x, 4.5f);
+}
+
+TEST(PhysicsWorld, TacticalFollowPassesUnderAnOverheadFloor)
+{
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    const PhysicsPrimitiveShapeInput slab{.kind = PhysicsShapeKind::box, .half_extents = {1.0f, 2.0f, 0.05f}};
+    PhysicsShapeResult shape{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&slab, 1}, std::span{&shape, 1}).output_count, 1u);
+    const PhysicsBodyCreateInput overhead{.shape = shape.id, .position = {0.0f, 0.0f, 3.0f}, .layer = PhysicsLayer::world_static};
+    PhysicsBodyCreateResult body{};
+    ASSERT_EQ(create_bodies(world, std::span{&overhead, 1}, std::span{&body, 1}).output_count, 1u);
+
+    PhysicsCameraConfig config{};
+    config.mode = PhysicsCameraMode::crpg_free;
+    PhysicsCameraState state{};
+    for (int frame = 0; frame <= 90; ++frame) {
+        const glm::vec3 eye{-1.5f + static_cast<float>(frame) / 30.0f, 0.0f, 1.75f};
+        const glm::vec3 focus = eye + glm::vec3{0.0f, 4.0f, -0.5f};
+        const PhysicsCameraInput input{.focus = focus, .desired_eye = eye, .desired_distance = glm::distance(eye, focus), .dt_seconds = 1.0f / 60.0f};
+        const auto result = resolve_physics_camera(world, config, input, state);
+        ASSERT_EQ(result.status, PhysicsStatus::ok);
+        EXPECT_NEAR(result.resolved_eye.z, eye.z, 0.0001f);
+    }
 }
 
 } // namespace

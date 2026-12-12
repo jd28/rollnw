@@ -1156,6 +1156,42 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
     EXPECT_FALSE(session.camera_occlusion_config().enabled);
 }
 
+TEST(LivePlayClientTest, LowFollowCameraKeepsItsHeadingAsTheActorApproachesAWall)
+{
+    using namespace nw::physics;
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    const PhysicsPrimitiveShapeInput wall{.kind = PhysicsShapeKind::box, .half_extents = {0.01f, 6.0f, 3.0f}};
+    PhysicsShapeResult shape{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&wall, 1}, std::span{&shape, 1}).output_count, 1u);
+    const PhysicsBodyCreateInput solid{.shape = shape.id, .position = {0.0f, 0.0f, 3.0f}, .layer = PhysicsLayer::camera_structural};
+    PhysicsBodyCreateResult body{};
+    ASSERT_EQ(create_bodies(world, std::span{&solid, 1}, std::span{&body, 1}).output_count, 1u);
+
+    render::viewer::PreviewRenderResources resources{nullptr};
+    render::viewer::ViewerSession viewer{resources};
+    for (int hz : {30, 60, 120}) {
+        for (float heading : {0.0f, glm::radians(30.0f)}) {
+            PhysicsCameraState state{};
+            PreviewCameraState camera{};
+            camera.distance = 3.0f;
+            camera.pitch += -0.1f - camera.view_pitch();
+            camera.yaw = heading;
+            for (int frame = 0; frame <= 2 * hz; ++frame) {
+                // The actor walks to within 15 cm of the face. The camera sphere
+                // stops first, and the actor passes its center on the final steps.
+                camera.focus = {4.15f - 2.0f * static_cast<float>(frame) / static_cast<float>(hz), 0.0f, 1.25f};
+                apply_live_preview_camera_with_occlusion(viewer, camera, ObjectHandle{}, 1.0f / static_cast<float>(hz), &world, &state, frame == 0);
+                const auto forward = viewer.camera().get_forward();
+                ASSERT_NEAR(std::atan2(forward.y, forward.x), heading, 0.01f);
+                ASSERT_NEAR(forward.z, -std::sin(0.1f), 0.01f);
+                ASSERT_GE(viewer.camera().get_position().x, 0.3f);
+                EXPECT_EQ(viewer.camera_occlusion_config().focus_position, camera.focus);
+            }
+            EXPECT_GT(glm::length(state.wall_offset), 2.0f);
+        }
+    }
+}
 
 #endif // ROLLNW_TEST_HAS_SCENE
 
