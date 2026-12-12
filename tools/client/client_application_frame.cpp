@@ -123,8 +123,13 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
             if (fixed_stats.status == nw::toolset::PreviewStatus::ok && fixed_stats.tick_count > 0) {
                 const auto ticks = std::span{state.live_play.tick_inputs}.first(fixed_stats.tick_count);
                 for (auto& tick : ticks) {
-                    (void)nw::toolset::step_pc_follow_camera(
-                        state.live_play.camera, tick, nw::toolset::pc_fixed_step_seconds);
+                    (void)nw::toolset::update_live_follow_camera(
+                        state.live_play.camera,
+                        tick,
+                        nw::toolset::pc_fixed_step_seconds,
+                        state.live_play.physics_world_ready
+                            ? &state.live_play.camera_physics_state
+                            : nullptr);
                     if (hold_steer_active) {
                         tick.move_axis = hold_world_axis;
                         tick.flags |= nw::toolset::preview_input_camera_relative_move;

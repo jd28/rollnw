@@ -95,6 +95,9 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
         if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
             const auto release_action = nw::toolset::handle_gameplay_pointer_up(
                 state.runtime_input, state.viewer_viewport_pointer_owner, event.button.button);
+            if (release_action.kind == nw::toolset::GameplayPointerActionKind::look_drag_end) {
+                (void)SDL_CaptureMouse(false);
+            }
             if (release_action.cursor) {
                 system_interface.SetMouseCursor(
                     state.live_play.dm_jump_targeting ? "cross" : release_action.cursor);
@@ -343,6 +346,7 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
         const auto release_action = nw::toolset::handle_gameplay_pointer_up(
             state.runtime_input, state.viewer_viewport_pointer_owner, event.button.button);
         if (release_action.kind == nw::toolset::GameplayPointerActionKind::look_drag_end) {
+            (void)SDL_CaptureMouse(false);
             const auto point = to_context_point(window, event.button.x, event.button.y);
             system_interface.SetMouseCursor(point_within_element(doc, "workspace_tabs", point) ? "pointer" : "arrow");
             dispatch.native_handled = true;

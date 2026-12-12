@@ -12,6 +12,7 @@
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/physics/PhysicsWorld.hpp>
 #include <nw/serialization/Gff.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/server/sim_runtime.hpp>
@@ -258,6 +259,11 @@ TEST_F(CoreIsolationFixture, CoreBootsAndRunsWithoutNwn1Linked)
     ASSERT_TRUE(nw::server::initialize_sim_runtime(sim, world, nw::server::RunMode::live_game, 12345u, 0u));
     nw::server::SimTickStats stats{};
     EXPECT_TRUE(nw::server::step_sim_world(sim, stats));
+
+    // 7. Physics world initializes and steps cleanly without NWN1 compat linked.
+    nw::physics::PhysicsWorldState physics;
+    ASSERT_EQ(nw::physics::initialize_physics_world(physics), nw::physics::PhysicsStatus::ok);
+    EXPECT_EQ(nw::physics::step_physics_world(physics, 1.0f / 60.0f), nw::physics::PhysicsStatus::ok);
 }
 
 TEST_F(CoreIsolationFixture, LifecycleEventsJournalAndConversationsRunWithoutNwn1)

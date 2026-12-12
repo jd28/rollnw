@@ -2,7 +2,9 @@
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/TwoDACache.hpp>
 #include <nw/log.hpp>
+#include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
@@ -14,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -502,9 +505,44 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
 
 bool update_live_follow_camera(PreviewCameraState& camera,
     const PreviewInputSample& sample,
-    double frame_seconds) noexcept
+    double frame_seconds,
+    const physics::PhysicsCameraState* physics_state) noexcept
 {
-    return step_pc_follow_camera(camera, sample, frame_seconds) == PreviewStatus::ok;
+    PreviewInputSample adjusted = sample;
+    if (physics_state && physics_state->initialized && physics_state->collided
+        && std::isfinite(frame_seconds) && frame_seconds >= 0.0) {
+        const float dt = static_cast<float>(std::min(frame_seconds, pc_camera_max_dt_seconds));
+        if (std::isfinite(physics_state->current_distance)
+            && physics_state->current_distance + 0.05f < camera.distance
+            && std::isfinite(sample.zoom_axis) && std::isfinite(sample.zoom_delta)) {
+            const float zoom_in_delta = sample.zoom_axis * pc_camera_zoom_units_per_second * dt
+                + sample.zoom_delta * pc_camera_zoom_units_per_wheel_step;
+            if (zoom_in_delta > 0.0f) {
+                // Snap desired distance to the actual wall-clamped distance so the
+                // very first scroll click inward visibly pulls the camera closer.
+                camera.distance = std::clamp(
+                    physics_state->current_distance, pc_camera_min_distance, pc_camera_max_distance);
+            } else if (zoom_in_delta < 0.0f) {
+                // Do not silently bank outward zoom debt while pressed against a wall.
+                adjusted.zoom_axis = 0.0f;
+                adjusted.zoom_delta = 0.0f;
+            }
+        }
+        // In pitch-lift mode, avoid banking invisible downward pitch debt into a
+        // roof/hill, and snap upward pitch immediately from the lifted angle.
+        if (std::isfinite(physics_state->current_pitch_rad)
+            && std::isfinite(sample.look_axis.y)) {
+            const float lifted_cam_pitch = -physics_state->current_pitch_rad;
+            if (lifted_cam_pitch + 0.01f < camera.pitch) {
+                if (sample.look_axis.y < 0.0f) {
+                    camera.pitch = std::clamp(lifted_cam_pitch, pc_camera_min_pitch, pc_camera_max_pitch);
+                } else if (sample.look_axis.y > 0.0f) {
+                    adjusted.look_axis.y = 0.0f;
+                }
+            }
+        }
+    }
+    return step_pc_follow_camera(camera, adjusted, frame_seconds) == PreviewStatus::ok;
 }
 
 float compute_live_day_night_elapsed_seconds_continuous(
@@ -606,6 +644,141 @@ void apply_live_preview_camera(render::viewer::Camera& target,
         source.distance,
         glm::degrees(source.yaw) + 180.0f,
         glm::degrees(-source.pitch));
+}
+
+void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& viewer,
+    const PreviewCameraState& source,
+    ObjectHandle controlled_actor,
+    float dt_seconds,
+    const physics::PhysicsWorldState* physics_world,
+    physics::PhysicsCameraState* camera_physics_state,
+    bool reset_camera_smoothing) noexcept
+{
+    if (!finite_vec3(source.focus) || !std::isfinite(source.distance)
+        || source.distance <= 0.0f || !std::isfinite(source.yaw)
+        || !std::isfinite(source.pitch)) {
+        return;
+    }
+
+    const float orbit_yaw_deg = glm::degrees(source.yaw) + 180.0f;
+    float orbit_pitch_deg = std::clamp(glm::degrees(-source.pitch), -85.0f, 85.0f);
+    float resolved_distance = source.distance;
+
+    if (physics_world && physics_world->valid() && camera_physics_state) {
+        const float yaw_rad = glm::radians(orbit_yaw_deg);
+        const float pitch_rad = glm::radians(orbit_pitch_deg);
+        const float cos_pitch = std::cos(pitch_rad);
+        const glm::vec3 desired_eye{
+            source.focus.x + source.distance * cos_pitch * std::cos(yaw_rad),
+            source.focus.y + source.distance * cos_pitch * std::sin(yaw_rad),
+            source.focus.z + source.distance * std::sin(pitch_rad),
+        };
+
+        physics::PhysicsCameraConfig cam_cfg{};
+        cam_cfg.mode = physics::PhysicsCameraMode::crpg_free;
+        cam_cfg.probe_radius = 0.35f;
+        cam_cfg.wall_skin_width = 0.25f;
+        const physics::PhysicsCameraInput cam_in{
+            .focus = source.focus,
+            .desired_eye = desired_eye,
+            .desired_distance = source.distance,
+            .dt_seconds = std::max(dt_seconds, 0.0f),
+            .reset_smoothing = reset_camera_smoothing,
+        };
+        const auto cam_res = physics::resolve_physics_camera(
+            *physics_world, cam_cfg, cam_in, *camera_physics_state);
+        if (cam_res.status == physics::PhysicsStatus::ok
+            && std::isfinite(cam_res.resolved_distance)
+            && std::isfinite(cam_res.resolved_pitch_rad)) {
+            resolved_distance = cam_res.resolved_distance;
+            orbit_pitch_deg = std::clamp(glm::degrees(cam_res.resolved_pitch_rad), -85.0f, 85.0f);
+        }
+    }
+
+    // CRPG camera keeps zoom distance 100% player-owned (`source` is never
+    // mutated), lifts pitch smoothly over terrain so the eye never clips
+    // underground, and relies on stencil silhouettes for building/prop occlusion.
+    viewer.camera().set_orbit_view(
+        source.focus,
+        resolved_distance,
+        orbit_yaw_deg,
+        orbit_pitch_deg);
+
+    render::viewer::CameraOcclusionConfig occlusion{};
+    occlusion.enabled = true;
+    occlusion.focus_position = source.focus;
+    // Focus sits at chest height (feet.z + k_live_camera_focus_height_offset);
+    // keep floors/terrain up to feet.z + 0.5m from triggering silhouettes.
+    occlusion.floor_cutoff_z = source.focus.z - k_live_camera_focus_height_offset + 0.5f;
+    occlusion.ignored_object = controlled_actor;
+    viewer.set_camera_occlusion_config(occlusion);
+}
+
+bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
+    physics::PhysicsWorldState& out_world,
+    physics::NwnAreaPhysicsHandles& out_handles,
+    physics::NwnPhysicsHullStats& out_stats,
+    std::span<const float> tile_max_z)
+{
+    out_world = {};
+    out_handles.clear();
+    out_stats = {};
+
+    const auto& view = snapshot.view;
+    if (view.width <= 0 || view.height <= 0 || view.tiles.empty() || view.tileset.empty()) {
+        return false;
+    }
+
+    auto& resman = kernel::resman();
+    const Resource set_key{view.tileset, ResourceType::set};
+    ResourceData set_data = resman.demand(set_key);
+    if (set_data.bytes.size() == 0) {
+        return false;
+    }
+    Tileset tileset;
+    std::string decode_error;
+    if (!decode_tilesets(std::span{&set_data, 1}, std::span{&tileset, 1}, decode_error)) {
+        return false;
+    }
+
+    nav::NavGeometry tile_geom;
+    (void)nav::build_area_tile_nav_geometry(
+        view.width, view.height, tileset, view.tiles, resman, tile_geom);
+    if (!tile_geom.valid() || tile_geom.triangle_count() == 0u) {
+        return false;
+    }
+
+    Vector<uint8_t> surface_walkable;
+    Vector<uint8_t> surface_obscuring;
+    if (const auto* surfacemat = kernel::twodas().get("surfacemat")) {
+        (void)nav::build_nav_surface_walkability(*surfacemat, surface_walkable);
+        (void)nav::build_nav_surface_obscuring(*surfacemat, surface_obscuring);
+    }
+
+    physics::NwnPhysicsHullConfig hull_cfg{};
+    physics::NwnAreaPhysicsHulls hulls;
+    out_stats = physics::build_nwn_area_physics_hulls(
+        tile_geom, surface_walkable, nullptr, hull_cfg, hulls, surface_obscuring, tile_max_z);
+    if (out_stats.status != physics::PhysicsStatus::ok) {
+        return false;
+    }
+
+    physics::PhysicsWorldConfig world_cfg{};
+    world_cfg.query_only = true;
+    world_cfg.max_bodies = 256u;
+    world_cfg.max_body_pairs = 512u;
+    world_cfg.max_contact_constraints = 256u;
+    if (physics::initialize_physics_world(out_world, world_cfg) != physics::PhysicsStatus::ok) {
+        out_world = {};
+        return false;
+    }
+    if (physics::populate_nwn_area_physics_world(out_world, hulls, out_handles)
+        != physics::PhysicsStatus::ok) {
+        out_world = {};
+        out_handles.clear();
+        return false;
+    }
+    return true;
 }
 
 bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
@@ -955,6 +1128,7 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.failed_area_sequence = 0;
     runtime.selected_target = ObjectHandle{};
     runtime.dm_jump_targeting = false;
+    runtime.last_camera_render_time_s = -1.0;
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
     runtime.frame_updates.previous_door_states.clear();
@@ -976,6 +1150,10 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.lmb_hold_start_point = glm::vec2{0.0f};
     runtime.lmb_hold_cursor_point = glm::vec2{0.0f};
     runtime.viewport_cursor_active = false;
+    runtime.physics_world = {};
+    runtime.physics_handles.clear();
+    runtime.camera_physics_state = {};
+    runtime.physics_world_ready = false;
     runtime.requested_role = server::SimSessionRole::player;
     runtime.local_server_connecting = false;
     runtime.diagnostic.clear();
@@ -1010,6 +1188,10 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.hovered_overlay_target = ObjectHandle{};
         runtime.last_overlay_state_hash = 0;
         runtime.overlays_dirty = true;
+        runtime.physics_world = {};
+        runtime.physics_handles.clear();
+        runtime.camera_physics_state = {};
+        runtime.physics_world_ready = false;
     }
     if (!session.area_view.has_value()) {
         runtime.scene_installed = false;
@@ -1067,6 +1249,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_installed = true;
         runtime.scene_build_failed = false;
         runtime.dm_jump_targeting = false;
+        runtime.last_camera_render_time_s = -1.0;
         runtime.failed_area_switch_generation = 0;
         runtime.failed_area_handle = ObjectHandle{};
         runtime.failed_area_sequence = 0;
@@ -1206,7 +1389,70 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 k_live_camera_focus_height_offset,
             };
         }
-        apply_live_preview_camera(viewer.camera(), runtime.camera);
+        runtime.physics_world = {};
+        runtime.physics_handles.clear();
+        runtime.camera_physics_state = {};
+        runtime.physics_world_ready = false;
+        {
+            const auto phys_start = std::chrono::steady_clock::now();
+            Vector<float> tile_max_z;
+            float max_roof_z = 0.0f;
+            if (const auto* installed_scene = viewer.scene();
+                installed_scene && installed_scene->area_render_scene
+                && snapshot.view.width > 0 && snapshot.view.height > 0) {
+                const auto& area_render = *installed_scene->area_render_scene;
+                const auto bounds = area_render.bounds();
+                const auto txs = area_render.tile_xs();
+                const auto tys = area_render.tile_ys();
+                const size_t count = std::min({bounds.size(), txs.size(), tys.size()});
+                tile_max_z.assign(
+                    static_cast<size_t>(snapshot.view.width) * static_cast<size_t>(snapshot.view.height),
+                    -1.0e9f);
+                for (size_t r = 0; r < count; ++r) {
+                    const int16_t tx = txs[r];
+                    const int16_t ty = tys[r];
+                    if (tx >= 0 && tx < snapshot.view.width
+                        && ty >= 0 && ty < snapshot.view.height
+                        && std::isfinite(bounds[r].max.z)) {
+                        const size_t tile_idx = static_cast<size_t>(ty) * static_cast<size_t>(snapshot.view.width)
+                            + static_cast<size_t>(tx);
+                        tile_max_z[tile_idx] = std::max(tile_max_z[tile_idx], bounds[r].max.z);
+                        max_roof_z = std::max(max_roof_z, bounds[r].max.z);
+                    }
+                }
+            }
+            physics::NwnPhysicsHullStats hull_stats{};
+            runtime.physics_world_ready = build_live_area_physics_world(
+                snapshot, runtime.physics_world, runtime.physics_handles, hull_stats, tile_max_z);
+            const double phys_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - phys_start)
+                                       .count();
+            if (runtime.physics_world_ready) {
+                LOG_F(INFO,
+                    "Live play physics [{}] ready in {:.2f}ms (terrain_tris={} obscuring_tris={} structural_tris={} boundary_edges={} max_roof_z={:.1f}m)",
+                    physics::physics_backend_name(),
+                    phys_ms,
+                    hull_stats.terrain_triangle_count,
+                    hull_stats.obscuring_triangle_count,
+                    hull_stats.structural_wall_triangle_count,
+                    hull_stats.boundary_edge_count,
+                    max_roof_z);
+            } else {
+                LOG_F(WARNING,
+                    "Live play physics [{}]: unavailable for area '{}' (camera collision disabled)",
+                    physics::physics_backend_name(),
+                    source);
+            }
+        }
+        apply_live_preview_camera_with_occlusion(
+            viewer,
+            runtime.camera,
+            session.controlled_actor,
+            0.0f,
+            runtime.physics_world_ready ? &runtime.physics_world : nullptr,
+            &runtime.camera_physics_state,
+            true);
+        runtime.last_camera_render_time_s = std::isfinite(render_time_s) ? render_time_s : -1.0;
         viewer.set_area_day_night_autoplay(false);
         viewer.set_area_day_night_elapsed_seconds(
             compute_live_day_night_elapsed_seconds_continuous(
@@ -1361,7 +1607,22 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         if (!runtime.frame_updates.door_animations.empty()) {
             (void)viewer.update_area_door_animations(runtime.frame_updates.door_animations);
         }
-        apply_live_preview_camera(viewer.camera(), runtime.camera);
+        float camera_dt = 0.0f;
+        if (std::isfinite(render_time_s)) {
+            if (runtime.last_camera_render_time_s >= 0.0 && render_time_s >= runtime.last_camera_render_time_s) {
+                camera_dt = static_cast<float>(
+                    std::min(render_time_s - runtime.last_camera_render_time_s, 0.25));
+            }
+            runtime.last_camera_render_time_s = render_time_s;
+        }
+        apply_live_preview_camera_with_occlusion(
+            viewer,
+            runtime.camera,
+            session.controlled_actor,
+            camera_dt,
+            runtime.physics_world_ready ? &runtime.physics_world : nullptr,
+            &runtime.camera_physics_state,
+            false);
     }
 
     // Refresh world-space interactive overlays (door transitions, locked/trapped markers)

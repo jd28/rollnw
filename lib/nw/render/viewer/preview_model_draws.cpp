@@ -515,6 +515,7 @@ std::span<const nw::render::PreparedModelSurfaceDraw> prepared_surface_pass_span
 {
     switch (pass) {
     case nw::render::RenderPassSelection::opaque_cutout:
+    case nw::render::RenderPassSelection::silhouette:
         return nw::render::prepared_model_surface_draws_for_pass_indices(surfaces, 0u, 2u);
     case nw::render::RenderPassSelection::water:
         return nw::render::prepared_model_surface_draws_for_pass_indices(surfaces, 2u, 3u);
@@ -532,6 +533,7 @@ bool prepared_surface_visible_in_pass(
 {
     switch (pass) {
     case nw::render::RenderPassSelection::opaque_cutout:
+    case nw::render::RenderPassSelection::silhouette:
         return mode == nw::render::MaterialMode::opaque
             || mode == nw::render::MaterialMode::cutout;
     case nw::render::RenderPassSelection::water:
@@ -617,7 +619,7 @@ void prepare_surface_batches(
     };
     const auto batch_eligible = [&](const PreparedSurfaceBatches::Run& run,
                                     const nw::render::ModelInstance& instance) {
-        if (run.begin >= run.end) {
+        if (run.begin >= run.end || pass == nw::render::RenderPassSelection::silhouette) {
             return false;
         }
         for (size_t offset = 0u;
@@ -728,6 +730,17 @@ void retain_root_instances(PreparedSurfaceBatches& batches, const PreviewScene& 
     }
 }
 
+[[nodiscard]] float model_fade_amount_for(
+    std::span<const float> fade_amounts,
+    uint32_t model_index) noexcept
+{
+    if (model_index >= fade_amounts.size()) {
+        return 0.0f;
+    }
+    const float value = fade_amounts[model_index];
+    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+}
+
 nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     const nw::render::ModelRenderContext& render_model_ctx,
     nw::gfx::CommandList* cmd,
@@ -737,8 +750,12 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     const nw::render::RenderContext& ctx,
     nw::render::RenderPassSelection pass,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch)
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
+    std::span<const float> model_fade_amounts = {})
 {
+    constexpr float kActiveFadeEpsilon = 0.001f;
+    constexpr float kFullyFadedSkipThreshold = 0.99f;
+
     nw::render::PreparedRenderModelSurfaceSubmissionStats stats{};
     stats.dropped_invalid_surface_count = batches.dropped_invalid_surface_count;
     const auto& runs = batches.runs;
@@ -750,17 +767,48 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
         -> const nw::render::PreparedModelSurfaceDraw& {
         return surfaces[batches.surface_indices[run.begin + offset]];
     };
+    std::vector<uint32_t> active_group_runs;
     for (const auto& group : batch_groups) {
         if (group.run_indices.size() < 2u) {
             fallback_runs.push_back(group.representative_run);
             continue;
         }
+        bool split_for_fade = false;
+        std::span<const uint32_t> batch_run_indices = group.run_indices;
+        if (!model_fade_amounts.empty()) {
+            for (const uint32_t run_index : group.run_indices) {
+                if (model_fade_amount_for(model_fade_amounts, runs[run_index].instance_source_index)
+                    > kActiveFadeEpsilon) {
+                    split_for_fade = true;
+                    break;
+                }
+            }
+            if (split_for_fade) {
+                active_group_runs.clear();
+                active_group_runs.reserve(group.run_indices.size());
+                for (const uint32_t run_index : group.run_indices) {
+                    if (model_fade_amount_for(model_fade_amounts, runs[run_index].instance_source_index)
+                        > kActiveFadeEpsilon) {
+                        fallback_runs.push_back(run_index);
+                    } else {
+                        active_group_runs.push_back(run_index);
+                    }
+                }
+                if (active_group_runs.size() < 2u) {
+                    if (active_group_runs.size() == 1u) {
+                        fallback_runs.push_back(active_group_runs[0]);
+                    }
+                    continue;
+                }
+                batch_run_indices = active_group_runs;
+            }
+        }
         const auto& representative
-            = runs[group.representative_run];
+            = runs[split_for_fade ? batch_run_indices[0] : group.representative_run];
         const auto& model = scene.static_models[representative.instance_source_index];
         const size_t surface_count
             = representative.end - representative.begin;
-        const size_t instance_count = group.run_indices.size();
+        const size_t instance_count = batch_run_indices.size();
         const bool world_space = group.space
             == nw::render::PreparedModelSurfaceInstanceSpace::primitive_world;
         const size_t slice_count = world_space ? surface_count : 1u;
@@ -769,7 +817,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
         if (!render_model_ctx.gpu
             || instance_count > max_rows / slice_count) {
             fallback_runs.insert(fallback_runs.end(),
-                group.run_indices.begin(), group.run_indices.end());
+                batch_run_indices.begin(), batch_run_indices.end());
             continue;
         }
         const uint32_t instance_bytes
@@ -781,7 +829,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
         if (!mapped_instances.span.buffer.valid()
             || !mapped_instances.data) {
             fallback_runs.insert(fallback_runs.end(),
-                group.run_indices.begin(), group.run_indices.end());
+                batch_run_indices.begin(), batch_run_indices.end());
             continue;
         }
         auto* surface_instances = static_cast<
@@ -790,21 +838,21 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
         if (world_space) {
             for (size_t surface_offset = 0; surface_offset < surface_count; ++surface_offset) {
                 for (size_t instance_offset = 0; instance_offset < instance_count; ++instance_offset) {
-                    const auto& surface = surface_at(runs[group.run_indices[instance_offset]], surface_offset);
+                    const auto& surface = surface_at(runs[batch_run_indices[instance_offset]], surface_offset);
                     surface_instances[surface_offset * instance_count + instance_offset] = {
                         .root = surface.world,
                         .root_normal_matrix = surface.normal_matrix,
                     };
                 }
             }
-        } else if (group.root_instances.size() == instance_count) {
+        } else if (!split_for_fade && group.root_instances.size() == instance_count) {
             std::copy(group.root_instances.begin(), group.root_instances.end(), surface_instances);
         } else {
             for (size_t instance_offset = 0u;
                 instance_offset < instance_count;
                 ++instance_offset) {
                 const uint32_t run_index
-                    = group.run_indices[instance_offset];
+                    = batch_run_indices[instance_offset];
                 const auto* instance = scene.static_model_instance(
                     runs[run_index].instance_source_index);
                 surface_instances[instance_offset] = {
@@ -832,6 +880,8 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     std::sort(fallback_runs.begin(), fallback_runs.end());
     std::vector<nw::render::PreparedModelSurfaceDraw>
         fallback_surfaces;
+    std::vector<nw::render::PreparedModelSurfaceDraw>
+        faded_surfaces;
     for (const uint32_t run_index : fallback_runs) {
         const auto& run = runs[run_index];
         const auto& model
@@ -841,16 +891,50 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
                 saturating_count(run.end - run.begin));
             continue;
         }
+        const float run_fade = pass == nw::render::RenderPassSelection::silhouette
+            ? 0.0f
+            : model_fade_amount_for(model_fade_amounts, run.instance_source_index);
         fallback_surfaces.clear();
         fallback_surfaces.reserve(run.end - run.begin);
+        if (run_fade <= kActiveFadeEpsilon) {
+            for (size_t offset = 0u;
+                offset < run.end - run.begin; ++offset) {
+                fallback_surfaces.push_back(surface_at(run, offset));
+            }
+            nw::render::render_prepared_render_model_surfaces(
+                render_model_ctx, cmd, *model,
+                fallback_surfaces, ctx, pass, skin_table,
+                &scene.material_overrides, &stats, packet_scratch);
+            continue;
+        }
+
+        // Partition solid (tile_fade 0 / 2 base cap) vs fadeable (tile_fade 1 / 4)
+        // surfaces so streets, floors, and cutaway base caps stay solid while
+        // roofs/canopies dissolve without leaving holes in the map.
+        faded_surfaces.clear();
         for (size_t offset = 0u;
             offset < run.end - run.begin; ++offset) {
-            fallback_surfaces.push_back(surface_at(run, offset));
+            const auto& surface = surface_at(run, offset);
+            const bool is_fadeable = surface.source_draw_index < model->primitives.size()
+                && nw::render::tile_fade_is_fadeable(model->primitives[surface.source_draw_index].tile_fade);
+            if (is_fadeable) {
+                faded_surfaces.push_back(surface);
+            } else {
+                fallback_surfaces.push_back(surface);
+            }
         }
-        nw::render::render_prepared_render_model_surfaces(
-            render_model_ctx, cmd, *model,
-            fallback_surfaces, ctx, pass, skin_table,
-            &scene.material_overrides, &stats, packet_scratch);
+        if (!fallback_surfaces.empty()) {
+            nw::render::render_prepared_render_model_surfaces(
+                render_model_ctx, cmd, *model,
+                fallback_surfaces, ctx, pass, skin_table,
+                &scene.material_overrides, &stats, packet_scratch, 0.0f);
+        }
+        if (run_fade < kFullyFadedSkipThreshold && !faded_surfaces.empty()) {
+            nw::render::render_prepared_render_model_surfaces(
+                render_model_ctx, cmd, *model,
+                faded_surfaces, ctx, pass, skin_table,
+                &scene.material_overrides, &stats, packet_scratch, run_fade);
+        }
     }
 
     return stats;
@@ -866,12 +950,13 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     nw::render::RenderPassSelection pass,
     const AreaRenderFrame* visibility_filter,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch)
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
+    std::span<const float> model_fade_amounts = {})
 {
     PreparedSurfaceBatches batches;
     prepare_surface_batches(batches, scene, surfaces, surface_indices, pass, visibility_filter);
     return render_surface_batches(render_model_ctx, cmd, scene, surfaces, batches,
-        ctx, pass, skin_table, packet_scratch);
+        ctx, pass, skin_table, packet_scratch, model_fade_amounts);
 }
 
 } // namespace
@@ -884,7 +969,8 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     const nw::render::RenderContext& ctx,
     nw::render::RenderPassSelection pass,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch)
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
+    std::span<const float> model_fade_amounts)
 {
     const auto pass_surfaces
         = prepared_surface_pass_span(surfaces, pass);
@@ -903,7 +989,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     return render_prepared_render_model_surface_draw_indices_for_pass(
         render_model_ctx, cmd, scene, pass_surfaces,
         surface_indices, ctx, pass, nullptr, skin_table,
-        packet_scratch);
+        packet_scratch, model_fade_amounts);
 }
 
 nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_model_surface_draw_indices(
@@ -916,12 +1002,13 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_prepared_render_mod
     nw::render::RenderPassSelection pass,
     const AreaRenderFrame* visibility_filter,
     const nw::render::PreparedRenderModelSkinTable* skin_table,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch)
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
+    std::span<const float> model_fade_amounts)
 {
     return render_prepared_render_model_surface_draw_indices_for_pass(
         render_model_ctx, cmd, scene, surfaces,
         surface_indices, ctx, pass, visibility_filter, skin_table,
-        packet_scratch);
+        packet_scratch, model_fade_amounts);
 }
 
 nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_draws(
@@ -932,12 +1019,14 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_
     const AreaRenderFrame& frame,
     const nw::render::RenderContext& ctx,
     nw::render::RenderPassSelection pass,
-    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch)
+    nw::render::PreparedRenderModelSurfacePacketList* packet_scratch,
+    std::span<const float> model_fade_amounts)
 {
     const auto& surfaces = area_scene.prepared_model_surface_draws();
     std::span<const uint32_t> indices;
     switch (pass) {
     case nw::render::RenderPassSelection::opaque_cutout:
+    case nw::render::RenderPassSelection::silhouette:
         indices = frame.visible_opaque_cutout_prepared_surface_indices();
         break;
     case nw::render::RenderPassSelection::water:
@@ -965,12 +1054,13 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_
             ++cache.rebuild_count;
         }
         return render_surface_batches(render_model_ctx, cmd, scene, surfaces.draws,
-            cache.batches, ctx, pass, &surfaces.render_model_skins, packet_scratch);
+            cache.batches, ctx, pass, &surfaces.render_model_skins, packet_scratch,
+            model_fade_amounts);
     }
     return render_prepared_render_model_surface_draw_indices_for_pass(
         render_model_ctx, cmd, scene, surfaces.draws, indices, ctx, pass,
         frame.filters_cached_draw_records() ? &frame : nullptr,
-        &surfaces.render_model_skins, packet_scratch);
+        &surfaces.render_model_skins, packet_scratch, model_fade_amounts);
 }
 
 PreviewPreparedModelDrawValidation validate_prepared_model_draws(

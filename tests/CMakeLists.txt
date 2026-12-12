@@ -268,6 +268,7 @@ add_executable(rollnw_test
     nav_geometry.cpp
     nav_tile_build.cpp
     nav_world.cpp
+    physics_world.cpp
     ../tools/mudl/benchmark_report.cpp
     ../tools/mudl/mudl_cli.cpp
     ../tools/ui/smalls_property_tree.cpp
@@ -465,6 +466,7 @@ if(TARGET nw-render-viewer)
         render_preview_model_animation.cpp
         render_forward_plus.cpp
         render_viewer_area_selection.cpp
+        render_viewer_camera_occlusion.cpp
         render_viewer_prepared_draws.cpp
         render_viewer_prepared_exchange.cpp
         render_viewer_particles.cpp
@@ -503,6 +505,7 @@ target_link_libraries(rollnw_test PRIVATE
     rollnw_client_core
     nw-server
     nw-nav
+    nw-physics
     nw
     RecastNavigation::Detour
     Threads::Threads
@@ -797,7 +800,7 @@ if(ROLLNW_BUILD_SERVER)
     # nw-server) with zero NWN1 compatibility library linked.
     add_executable(nw_core_isolation_test core_nwn1_isolation.cpp)
     target_compile_definitions(nw_core_isolation_test PRIVATE ROLLNW_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-    target_link_libraries(nw_core_isolation_test PRIVATE nw-core nw-nav nw-gameplay nw-server GTest::gtest_main)
+    target_link_libraries(nw_core_isolation_test PRIVATE nw-core nw-nav nw-physics nw-gameplay nw-server GTest::gtest_main)
     set_project_warnings(nw_core_isolation_test OWN_SOURCES)
     add_test(NAME core_nwn1_isolation_contracts COMMAND nw_core_isolation_test)
 

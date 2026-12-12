@@ -27,6 +27,7 @@ enum class RenderPassSelection {
     opaque_cutout,
     water,
     transparent,
+    silhouette,
     all,
 };
 
@@ -168,12 +169,20 @@ struct SceneConstants {
     glm::uvec4 scene_local_shadow_texture_indices{0u};
     // x = strength, y = active count, zw = pad.
     glm::vec4 scene_local_shadow_params{0.0f};
+    // Camera line-of-sight occlusion fade (gameplay mode only).
+    // focus_floor: xyz = focus world position, w = floor cutoff Z.
+    // params0: x = enabled (>0.5), y = corridor_radius, z = corridor_softness, w = max_fade.
+    // params1: x = focus_clear_distance, y = floor_fade_band, z = camera_clear_distance, w = corridor_strength.
+    glm::vec4 camera_occlusion_focus_floor{0.0f};
+    glm::vec4 camera_occlusion_params0{0.0f};
+    glm::vec4 camera_occlusion_params1{0.0f};
 };
 
 static_assert(std::is_standard_layout_v<SceneConstants>);
 static_assert(offsetof(SceneConstants, plt_colors0) % 16 == 0);
 static_assert(offsetof(SceneConstants, environment_wind) % 16 == 0);
 static_assert(offsetof(SceneConstants, forward_plus_cluster_dims) % 16 == 0);
+static_assert(offsetof(SceneConstants, camera_occlusion_focus_floor) % 16 == 0);
 static_assert(sizeof(SceneConstants) % 16 == 0);
 
 [[nodiscard]] inline bool forward_plus_resources_ready(const ForwardPlusResources* forward_plus) noexcept
@@ -340,6 +349,15 @@ struct SceneEnvironment {
     float water_quality = 1.0f;
 };
 
+// Gameplay camera occlusion state passed to the occluded character silhouette
+// shader (floor_cutoff_z in camera_occlusion_focus_floor.w). Disabled by default
+// so editor/toolset/preview views remain completely untouched.
+struct SceneCameraOcclusion {
+    bool enabled = false;
+    glm::vec3 focus_position{0.0f};
+    float floor_cutoff_z = 0.0f;
+};
+
 struct ShadowConstants {
     std::array<glm::mat4, kShadowCascadeCount> world_to_shadow{};
     glm::uvec4 shadow_texture_indices{0u};
@@ -382,6 +400,7 @@ struct RenderContext {
     SceneShadow shadow{};
     SceneLocalShadows local_shadows{};
     SceneEnvironment environment{};
+    SceneCameraOcclusion camera_occlusion{};
     std::span<const LocalLight> local_lights;
     ForwardPlusResources forward_plus{};
     ForwardPlusDebugMode forward_plus_debug_mode = ForwardPlusDebugMode::off;
@@ -465,6 +484,15 @@ struct RenderContext {
     constants.ibl_brdf_lut_texture_index = ctx.static_pbr_ibl_enabled
         ? ctx.static_pbr_brdf_lut_texture_index
         : nw::gfx::kInvalidBindlessTextureIndex;
+    const auto& occ = ctx.camera_occlusion;
+    if (occ.enabled
+        && std::isfinite(occ.focus_position.x)
+        && std::isfinite(occ.focus_position.y)
+        && std::isfinite(occ.focus_position.z)
+        && std::isfinite(occ.floor_cutoff_z)) {
+        constants.camera_occlusion_focus_floor = glm::vec4(occ.focus_position, occ.floor_cutoff_z);
+        constants.camera_occlusion_params0 = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
     return constants;
 }
 

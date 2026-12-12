@@ -191,6 +191,19 @@ nw::gfx::Handle<nw::gfx::Pipeline> ModelGpuBackend::pipeline(ModelPipelineKey ke
             return key.material == MaterialMode::cutout ? pipeline(PipelineSlot::pbr_skinned_shadow_cutout, key.cull_mode) : pipeline(PipelineSlot::pbr_skinned_shadow, key.cull_mode);
         }
         return {};
+    case ModelPipelinePass::silhouette:
+        if (translucent) {
+            return {};
+        }
+        switch (key.mesh) {
+        case ModelPipelineMeshKind::pbr_static:
+            return pipeline(PipelineSlot::pbr_static_silhouette, key.cull_mode);
+        case ModelPipelineMeshKind::pbr_static_instanced:
+            return {};
+        case ModelPipelineMeshKind::pbr_skinned:
+            return pipeline(PipelineSlot::pbr_skinned_silhouette, key.cull_mode);
+        }
+        return {};
     case ModelPipelinePass::color:
         if (key.material == MaterialMode::water) {
             return key.mesh == ModelPipelineMeshKind::pbr_static
@@ -264,10 +277,11 @@ bool ModelGpuBackend::initialize_render_model_pbr_resources(nw::render::ShaderPr
     auto vs_water = shader_provider.get_shader("render_water.vs.hlsl");
     auto ps_water = shader_provider.get_shader("render_water.ps.hlsl");
     auto ps_pbr_shadow = shader_provider.get_shader("render_pbr_shadow.ps.hlsl");
+    auto ps_silhouette = shader_provider.get_shader("render_silhouette.ps.hlsl");
     // Every shipped model pass is required. Missing passes would silently drop
     // geometry or shadows; there is no rendering fallback for these failures.
     const std::array shaders{vs_pbr, vs_pbr_instanced, vs_pbr_skinned,
-        ps_pbr, ps_nwn, vs_water, ps_water, ps_pbr_shadow};
+        ps_pbr, ps_nwn, vs_water, ps_water, ps_pbr_shadow, ps_silhouette};
     if (std::any_of(shaders.begin(), shaders.end(), [](auto shader) { return !shader.valid(); })) {
         LOG_F(ERROR, "Failed to load required model shaders");
         return false;
@@ -300,6 +314,11 @@ bool ModelGpuBackend::initialize_render_model_pbr_resources(nw::render::ShaderPr
     const auto pbr_skinned_shadow_desc = nw::render::make_pbr_shadow_pipeline_desc(pbr_skinned_desc, ps_pbr_shadow);
     create_pipeline_slot(PipelineSlot::pbr_skinned_shadow, pbr_skinned_shadow_desc);
     create_pipeline_slot(PipelineSlot::pbr_skinned_shadow_cutout, pbr_skinned_shadow_desc);
+
+    const auto pbr_static_silhouette_desc = nw::render::make_silhouette_pipeline_desc(pbr_desc, ps_silhouette);
+    create_pipeline_slot(PipelineSlot::pbr_static_silhouette, pbr_static_silhouette_desc);
+    const auto pbr_skinned_silhouette_desc = nw::render::make_silhouette_pipeline_desc(pbr_skinned_desc, ps_silhouette);
+    create_pipeline_slot(PipelineSlot::pbr_skinned_silhouette, pbr_skinned_silhouette_desc);
 
     const auto nwn_desc = nw::render::make_shader_variant_pipeline_desc(pbr_desc, vs_pbr, ps_nwn);
     create_pipeline_slot(PipelineSlot::nwn_static_opaque, nwn_desc);

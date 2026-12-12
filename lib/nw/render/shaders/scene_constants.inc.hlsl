@@ -59,6 +59,9 @@
     float4x4 scene_local_shadow_world_to_shadow[4];
     uint4 scene_local_shadow_texture_indices;
     float4 scene_local_shadow_params;
+    float4 camera_occlusion_focus_floor;
+    float4 camera_occlusion_params0;
+    float4 camera_occlusion_params1;
 };
 
 // Normalized wind direction from environment_wind, with a stable fallback

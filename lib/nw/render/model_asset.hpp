@@ -73,6 +73,10 @@ struct ModelAssetPrimitive {
     int32_t node = -1;
     bool skinned = false;
     bool casts_shadow = true;
+    // Source-authored occlusion fade hint (e.g., NWN MDL trimesh tilefade).
+    // 0 means un-tagged/normal; non-zero indicates an authored fadeable sub-mesh
+    // (roof, canopy, overhang).
+    uint8_t tile_fade = 0;
     glm::mat4 transform{1.0f};
     Bounds bounds{};
 
