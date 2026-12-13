@@ -528,6 +528,135 @@ TEST_F(ClientObjectWorkbench, NativeDetailsClickUsesLiveMetadataAndRejectsReplac
     EXPECT_EQ(current.rows[index].edit_value, before);
 }
 
+TEST(ClientColorPicker, HexUsesLowByteRedAndRejectsIncompleteOrExcessInput)
+{
+    EXPECT_EQ(color_hex(0x0000ff), "#FF0000");
+    EXPECT_EQ(color_hex(0xff0000), "#0000FF");
+    EXPECT_EQ(color_hex(0x917e68), "#687E91");
+    EXPECT_EQ(parse_color_hex("687e91"), 0x917e68);
+    for (const auto color : {0, 0xffffff, 0x643232, 0xc86464, 0x917e68, 0x010203}) {
+        EXPECT_EQ(parse_color_hex(color_hex(color)), color);
+    }
+    for (const auto* invalid : {"", "#fff", "-12345", "#1234xy", "#1234567", "0x123456", "112233 "}) {
+        EXPECT_FALSE(parse_color_hex(invalid)) << invalid;
+    }
+}
+
+TEST_F(ClientObjectWorkbench, AreaColorPickerPreviewsCancelsAndAppliesOneUndo)
+{
+    auto* area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(area, nullptr);
+    area->weather.color_sun_fog = 0x917e68;
+    area->weather.color_sun_diffuse = 0xffffff;
+    activate(area->handle());
+    ASSERT_EQ(view.object_details.status, ObjectDetailsStatus::ready) << view.object_details.diagnostic;
+    ASSERT_EQ(std::ranges::count(view.object_details.rows, ObjectDetailsEditorKind::area_color, &ObjectDetailsRow::editor), 6);
+    auto* content = document->GetElementById("workspace_content");
+    ASSERT_NE(content, nullptr);
+    content->SetInnerRML("<div id='property_tree_rows' style='width:500px;height:1000px;overflow:auto;'></div>");
+    context->Update();
+    ASSERT_TRUE(sync_object_details_window(document, view, workspace, true));
+    context->Update();
+    Listener listener{*this};
+    const std::array events{"click", "change", "mousedown", "mousemove", "mouseup"};
+    for (const auto* name : events) {
+        context->AddEventListener(name, &listener);
+    }
+    const auto remove = create_scope_exit([&] {
+        for (const auto* name : events) {
+            context->RemoveEventListener(name, &listener);
+        }
+    });
+    auto* swatch = document->QuerySelector(".object_details_color[data-current='9535080']");
+    ASSERT_NE(swatch, nullptr);
+    ASSERT_NE(swatch->GetChild(0), nullptr);
+    EXPECT_GE(swatch->GetChild(0)->GetClientWidth(), 24);
+    swatch->Click();
+    context->Update();
+    ASSERT_TRUE(view.color_picker);
+    const auto get = [&](const char* id) { return document->GetElementById(id); };
+    const auto field = [&](const char* id) { return rmlui_dynamic_cast<Rml::ElementFormControlInput*>(get(id)); };
+    for (auto* name : {"color_hex", "color_r", "color_g", "color_b"}) {
+        ASSERT_NE(field(name), nullptr);
+    }
+    EXPECT_EQ(field("color_hex")->GetValue(), "#687E91");
+    EXPECT_EQ(field("color_r")->GetValue(), "104");
+    EXPECT_EQ(field("color_g")->GetValue(), "126");
+    EXPECT_EQ(field("color_b")->GetValue(), "145");
+    const auto change = [&](const char* id, const char* text) {
+        auto* control = field(id);
+        ASSERT_NE(control, nullptr);
+        control->SetValue(text);
+        control->DispatchEvent("change", {});
+    };
+    change("color_hex", "1234");
+    EXPECT_TRUE(get("color_apply")->HasAttribute("disabled"));
+    EXPECT_EQ(view.color_picker->draft.value, 0x917e68);
+    change("color_hex", "#ffffff");
+    change("color_r", "256");
+    EXPECT_FALSE(view.color_picker->draft.valid);
+    change("color_r", "0");
+    EXPECT_EQ(field("color_hex")->GetValue(), "#00FFFF");
+    change("color_hex", "#ffffff");
+
+    // Choosing a hue while white must still affect the next saturation drag.
+    auto* hue = get("color_hue");
+    auto* square = get("color_sv");
+    ASSERT_TRUE(square->IsVisible());
+    EXPECT_EQ(get("color_shade")->GetClientHeight(), square->GetClientHeight());
+    EXPECT_EQ(hue->GetChild(0)->GetClientHeight() * 6, hue->GetClientHeight());
+    EXPECT_GT(hue->GetChild(0)->GetClientWidth(), 0);
+    const auto press = [&](Rml::Element* surface, int x, int y) {
+        context->ProcessMouseMove(int(surface->GetAbsoluteLeft()) + x, int(surface->GetAbsoluteTop()) + y, 0);
+        context->ProcessMouseButtonDown(0, 0);
+    };
+    press(hue, 5, 10);
+    ASSERT_EQ(view.color_picker->draft.drag, ColorPicker::Drag::hue);
+    context->ProcessMouseMove(int(hue->GetAbsoluteLeft()) + 5, int(hue->GetAbsoluteTop()) - 1, 0);
+    context->ProcessMouseButtonUp(0, 0);
+    EXPECT_FLOAT_EQ(view.color_picker->draft.hsv.x, 0);
+    press(square, 20, 20);
+    context->ProcessMouseMove(int(square->GetAbsoluteLeft() + square->GetClientWidth()) + 1, int(square->GetAbsoluteTop()) - 1, 0);
+    context->ProcessMouseButtonUp(0, 0);
+    ASSERT_TRUE(view.color_picker);
+    EXPECT_EQ(view.color_picker->draft.value, 0x0000ff);
+    EXPECT_EQ(field("color_hex")->GetValue(), "#FF0000");
+    EXPECT_EQ(area->weather.color_sun_fog, 0x917e68u);
+    EXPECT_EQ(workspace.undo_count(), 0);
+    get("color_original")->Click();
+    EXPECT_EQ(field("color_hex")->GetValue(), "#687E91");
+    change("color_hex", "#abcdef");
+    get("color_cancel")->Click();
+    EXPECT_FALSE(view.color_picker);
+    EXPECT_EQ(area->weather.color_sun_fog, 0x917e68u);
+    EXPECT_EQ(workspace.undo_count(), 0);
+
+    swatch->Click();
+    change("color_hex", "123456");
+    change("color_b", "255");
+    get("color_apply")->Click();
+    EXPECT_FALSE(view.color_picker);
+    EXPECT_EQ(area->weather.color_sun_fog, 0xff3412u);
+    EXPECT_EQ(object_mutation_state().kind, ObjectMutationKind::area_lighting);
+    ASSERT_EQ(workspace.undo_count(), 1);
+    ASSERT_TRUE(workspace.undo(command).ok());
+    EXPECT_EQ(area->weather.color_sun_fog, 0x917e68u);
+    ASSERT_TRUE(workspace.redo(command).ok());
+    EXPECT_EQ(area->weather.color_sun_fog, 0xff3412u);
+    ASSERT_TRUE(workspace.undo(command).ok());
+
+    swatch->Click();
+    ASSERT_TRUE(view.color_picker);
+    change("color_hex", "abcdef");
+    auto* other = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(other, nullptr);
+    activate(other->handle());
+    sync_area_color_picker(document, view, workspace);
+    EXPECT_FALSE(view.color_picker);
+    EXPECT_FALSE(get("color_picker_layer")->IsClassSet("open"));
+    EXPECT_EQ(workspace.undo_count(), 0);
+}
+
 TEST_F(ClientObjectWorkbench, NativeAreaLightingClickUsesTheBooleanControlAndUndo)
 {
     auto* area = nw::kernel::objects().make<nw::Area>();

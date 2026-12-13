@@ -126,6 +126,7 @@ void release_client_browser_area(ClientRenderer& renderer, ClientApplicationStat
 {
     if (state.area_object_placement.active()) { cancel_area_object_placement(renderer, state); }
     if (state.browser_drag_selection) { cancel_area_object_drag(renderer, state); }
+    if (!retain_scene) { state.browser_color_preview = {}; }
     if (state.area_tile_editor.stroke.active || (!retain_scene && state.browser_tile_preview)) { cancel_area_tile_stroke(renderer, state); }
     if (auto* authoring = state.backend.server_authoring()) {
         authoring->spatial_edit.reset();
@@ -516,6 +517,15 @@ bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRend
         && (standalone ? state.browser_object_loading.phase == BrowserObjectLoadingPhase::installed
                        : state.browser_area_loading.phase == BrowserAreaLoadingPhase::installed);
     if (loading_changed && !seamless_install) { refresh = true; }
+    if (state.browser_color_preview.area.type == ObjectType::area) {
+        const auto* authoring = state.backend.server_authoring();
+        if (loading_changed || !authoring || authoring->phase == BrowserAuthoringPhase::failed
+            || authoring->phase == BrowserAuthoringPhase::disconnected
+            || (!authoring->integer_edit && !authoring->pending
+                && (!authoring->outcome || authoring->outcome->outcome.status != server::WorkspaceOutcomeStatus::committed))) {
+            state.browser_color_preview = {};
+        }
+    }
     if (state.browser_workbench.details.phase == BrowserDetailsPhase::suspended
         && (session.phase != BrowserPhase::ready || state.browser_area_loading.phase == BrowserAreaLoadingPhase::failed
             || state.browser_area_loading.phase == BrowserAreaLoadingPhase::reset_required
@@ -879,7 +889,7 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
         if (standalone) {
             (void)renderer.draw_browser_object_viewport(session, *views, state.browser_object_loading, state.browser_area, viewport->rect, dt_ms);
         } else {
-            (void)renderer.draw_browser_area_viewport(session, *views, state.browser_area, viewport->rect, dt_ms);
+            (void)renderer.draw_browser_area_viewport(session, *views, state.browser_area_loading, state.browser_area, viewport->rect, dt_ms);
         }
     }
     return true;

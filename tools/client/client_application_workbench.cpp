@@ -276,11 +276,24 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ClientApplicationStat
                 || current_creature_class_edits(edit, widget.creature_view, object_workbench_target(widget, state.workspace))
                 || (edit.dependencies.empty() && active_object_details_matches_tab(widget, state.workspace)
                     && current_workbench_integer_edits(edit, widget.object_details, widget.object_details_publication));
+            // Keep the submitted color visible through capture, commit and the
+            // replacement Area receipt. The scene still owns the server value.
+            if (current && edit.rows.size() == 1 && widget.object_details.object.type == ObjectType::area) {
+                const auto& assignment = edit.rows.front();
+                for (const auto& row : widget.object_details.rows) {
+                    if (row.editor == ObjectDetailsEditorKind::area_color
+                        && row.authored_schema == assignment.target.schema && row.authored_member == assignment.target.field) {
+                        state.browser_color_preview = {assignment.target.owner, row.field_index, uint32_t(assignment.desired)};
+                        break;
+                    }
+                }
+            }
             std::string error;
             if (auto* views = state.backend.server_views()) {
                 if (!advance_browser_integer_candidates(state.backend.server_session(), *views, *authoring, current, now, error)) { append_output(state, "error", error); }
             }
             if (!advance_browser_integer_edits(*authoring, current, now, error)) { append_output(state, "error", error); }
+            if (!authoring->integer_edit && !authoring->pending) { state.browser_color_preview = {}; }
         } else if (!authoring->member_edit && !authoring->tile_edit && !authoring->spatial_edit && !state.area_object_drag.active && !state.area_object_drag.awaiting_authority) {
             advance_object_workbench_authoring(state.workbench, state.workspace, *authoring, now);
         }

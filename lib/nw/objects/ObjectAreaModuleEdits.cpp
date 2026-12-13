@@ -64,22 +64,12 @@ ObjectNativeScalarValue read_area_field(const Area& area, ObjectAreaField field)
         value.integer = static_cast<int32_t>(area.weather.lighting_scheme);
         break;
     case ObjectAreaField::color_sun_ambient:
-        value.integer = static_cast<int32_t>(area.weather.color_sun_ambient & 0xFFFFFFu);
-        break;
     case ObjectAreaField::color_sun_diffuse:
-        value.integer = static_cast<int32_t>(area.weather.color_sun_diffuse & 0xFFFFFFu);
-        break;
     case ObjectAreaField::color_sun_fog:
-        value.integer = static_cast<int32_t>(area.weather.color_sun_fog & 0xFFFFFFu);
-        break;
     case ObjectAreaField::color_moon_ambient:
-        value.integer = static_cast<int32_t>(area.weather.color_moon_ambient & 0xFFFFFFu);
-        break;
     case ObjectAreaField::color_moon_diffuse:
-        value.integer = static_cast<int32_t>(area.weather.color_moon_diffuse & 0xFFFFFFu);
-        break;
     case ObjectAreaField::color_moon_fog:
-        value.integer = static_cast<int32_t>(area.weather.color_moon_fog & 0xFFFFFFu);
+        value.integer = static_cast<int32_t>((area.weather.*object_area_color_member(static_cast<uint32_t>(field))) & 0xFFFFFFu);
         break;
     case ObjectAreaField::no_rest:
         value.integer = static_cast<int32_t>(area.no_rest);
@@ -164,22 +154,12 @@ void write_area_field(Area& area, ObjectAreaField field, const ObjectNativeScala
         area.weather.lighting_scheme = static_cast<uint8_t>(value.integer);
         return;
     case ObjectAreaField::color_sun_ambient:
-        area.weather.color_sun_ambient = static_cast<uint32_t>(value.integer);
-        return;
     case ObjectAreaField::color_sun_diffuse:
-        area.weather.color_sun_diffuse = static_cast<uint32_t>(value.integer);
-        return;
     case ObjectAreaField::color_sun_fog:
-        area.weather.color_sun_fog = static_cast<uint32_t>(value.integer);
-        return;
     case ObjectAreaField::color_moon_ambient:
-        area.weather.color_moon_ambient = static_cast<uint32_t>(value.integer);
-        return;
     case ObjectAreaField::color_moon_diffuse:
-        area.weather.color_moon_diffuse = static_cast<uint32_t>(value.integer);
-        return;
     case ObjectAreaField::color_moon_fog:
-        area.weather.color_moon_fog = static_cast<uint32_t>(value.integer);
+        area.weather.*object_area_color_member(static_cast<uint32_t>(field)) = static_cast<uint32_t>(value.integer);
         return;
     case ObjectAreaField::no_rest:
         area.no_rest = static_cast<uint8_t>(value.integer);
@@ -356,6 +336,27 @@ void check_targets(std::span<const ObjectAreaModuleTarget> targets, FieldEditFai
 }
 
 } // namespace
+
+AreaColorMember object_area_color_member(uint32_t field) noexcept
+{
+    if (field >= kObjectAreaFieldSpecs.size()) { return nullptr; }
+    switch (static_cast<ObjectAreaField>(field)) {
+    case ObjectAreaField::color_sun_ambient:
+        return &AreaWeather::color_sun_ambient;
+    case ObjectAreaField::color_sun_diffuse:
+        return &AreaWeather::color_sun_diffuse;
+    case ObjectAreaField::color_sun_fog:
+        return &AreaWeather::color_sun_fog;
+    case ObjectAreaField::color_moon_ambient:
+        return &AreaWeather::color_moon_ambient;
+    case ObjectAreaField::color_moon_diffuse:
+        return &AreaWeather::color_moon_diffuse;
+    case ObjectAreaField::color_moon_fog:
+        return &AreaWeather::color_moon_fog;
+    default:
+        return nullptr;
+    }
+}
 
 bool find_object_area_field(std::string_view name, ObjectAreaField& out) noexcept
 {

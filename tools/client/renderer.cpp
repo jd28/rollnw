@@ -240,16 +240,17 @@ nw::render::viewer::ViewerSession* ClientRenderer::prepare_browser_area_viewport
 }
 
 bool ClientRenderer::draw_browser_area_viewport(const nw::toolset::BrowserSession& session,
-    const nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaPresentation& presentation,
+    const nw::toolset::BrowserViews& views, const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
     ClientViewportRect viewport, int32_t dt_ms)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
     if (backend_ == Backend::nwgfx) {
-        return nwgfx_.draw_browser_area_viewport(session, views, presentation, viewport, dt_ms);
+        return nwgfx_.draw_browser_area_viewport(session, views, loading, presentation, viewport, dt_ms);
     }
 #endif
     (void)session;
     (void)views;
+    (void)loading;
     (void)presentation;
     (void)viewport;
     (void)dt_ms;

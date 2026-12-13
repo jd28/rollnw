@@ -144,7 +144,7 @@ BrowserAreaLoadingPhase advance_browser_area_loading(BrowserSession& session, Br
                     return loading.phase;
                 }
                 require_with_context(error.empty(), error);
-                if (browser_area_scene_current(session, *row, retained, viewer)) {
+                if (browser_area_scene_current(session, row->resource, retained, viewer)) {
                     const server::AreaViewSnapshot previous{retained.context, retained.source};
                     BrowserAreaChanges changes;
                     require_with_context(compare_browser_area_views({&previous, 1}, {snapshot, 1}, {&changes, 1}, error), error);
@@ -170,7 +170,7 @@ BrowserAreaLoadingPhase advance_browser_area_loading(BrowserSession& session, Br
                 }
             }
             if (loading.refreshing) {
-                require_with_context(browser_area_scene_current(session, *row, retained, viewer)
+                require_with_context(browser_area_scene_current(session, row->resource, retained, viewer)
                         && viewer.prepared_visual_publication() == loading.visual_publication,
                     "Area visual refresh lost its displayed scene or resource generation");
                 if (loading.next_object < loading.changed_objects.size()) {

@@ -202,7 +202,7 @@ public:
             if (read_only_ && row.editor != nw::toolset::ObjectDetailsEditorKind::locstring
                 && !(snapshot_.external && row.editor == ObjectDetailsEditorKind::integer_choice && row.authored_choice_source && row.authored_choice_property > 0)
                 && !(snapshot_.external && row.editor == ObjectDetailsEditorKind::plain_string && !snapshot_.text_view(row.authored_assignment).empty())
-                && !(snapshot_.external && row.authored_schema && row.authored_member && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state || row.editor == ObjectDetailsEditorKind::floating))) {
+                && !(snapshot_.external && row.authored_schema && row.authored_member && (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer || row.editor == ObjectDetailsEditorKind::area_color || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state || row.editor == ObjectDetailsEditorKind::floating))) {
                 markup += "<span title=\"Read only — this field cannot be edited\">" + escape_html(value) + "</span>";
             } else if (row.editor == ObjectDetailsEditorKind::plain_string && snapshot_.external) {
                 markup += "<input class=\"object_details_plain_string\" type=\"text\" data-row=\"";
@@ -236,6 +236,11 @@ public:
                 markup += "</span><span class=\"object_details_boolean_text\">";
                 markup += escape_html(value);
                 markup += "</span></span>";
+            } else if (row.editor == ObjectDetailsEditorKind::area_color) {
+                const auto hex = color_hex(row.edit_value);
+                markup += "<button type=\"button\" class=\"object_details_color\" data-row=\"" + std::to_string(index)
+                    + "\" data-publication=\"" + std::to_string(publication_) + "\" data-current=\"" + std::to_string(row.edit_value)
+                    + "\" title=\"Edit color\"><span style=\"background-color:" + hex + ";\"></span><span>" + hex + "</span></button>";
             } else if (row.editor == nw::toolset::ObjectDetailsEditorKind::integer) {
                 markup += "<span class=\"object_details_integer_spinner\"><button type=\"button\" "
                           "class=\"object_details_integer_step\" data-row=\"";
@@ -725,7 +730,7 @@ bool queue_received_integer_edit(const ObjectWorkbenchViewState& state, const Wo
         || index >= state.object_details.rows.size()) { return false; }
     const auto& row = state.object_details.rows[index];
     if (!row.authored_schema || !row.authored_member || row.edit_value != expected
-        || (row.editor != ObjectDetailsEditorKind::boolean && row.editor != ObjectDetailsEditorKind::integer && row.editor != ObjectDetailsEditorKind::sound_volume && row.editor != ObjectDetailsEditorKind::door_state)) { return false; }
+        || (row.editor != ObjectDetailsEditorKind::boolean && row.editor != ObjectDetailsEditorKind::integer && row.editor != ObjectDetailsEditorKind::area_color && row.editor != ObjectDetailsEditorKind::sound_volume && row.editor != ObjectDetailsEditorKind::door_state)) { return false; }
     const auto minimum = row.editor == ObjectDetailsEditorKind::boolean ? 0 : row.edit_min;
     const auto maximum = row.editor == ObjectDetailsEditorKind::boolean ? 1 : row.edit_max;
     if (desired < minimum || desired > maximum) { return false; }
@@ -2722,6 +2727,10 @@ bool commit_object_details_locstring_source(Rml::ElementDocument* doc,
 void process_object_workbench_change(Rml::Event& event, ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
     ToolsetBackend& backend, ShellController& shell, const CommandContext& context)
 {
+    if (state.color_picker || (event.GetId() == Rml::EventId::Click && find_ancestor_with_class(event.GetTargetElement(), "object_details_color"))) {
+        process_area_color_event(event, state, workspace, backend, shell, context);
+        return;
+    }
     ObjectWorkbenchChangeHandler{state, workspace, backend, shell, context}.process_event(event);
 }
 bool commit_object_workbench_sound_volume(ObjectWorkbenchViewState& state, const WorkspaceState& workspace,

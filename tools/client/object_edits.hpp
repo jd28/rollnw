@@ -34,6 +34,7 @@ enum class ObjectEditKind : uint8_t {
     propset_int,
     propset_int_element,
     area_weather_boolean,
+    area_color,
     creature_feat,
     creature_body_part,
     creature_color,

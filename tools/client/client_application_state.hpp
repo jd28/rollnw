@@ -110,6 +110,7 @@ struct ClientApplicationState {
     std::optional<BrowserCreationSelection> browser_creation_selection;
     std::optional<BrowserAreaSelection> browser_tile_selection;
     std::optional<BrowserTilePreview> browser_tile_preview;
+    ClientAreaColorPreview browser_color_preview;
     std::optional<BrowserAreaSelection> browser_area_refresh_selection;
     std::optional<BrowserTextSelection> browser_area_refresh_text;
     std::optional<BrowserWorkbenchRestore> browser_workbench_restore;

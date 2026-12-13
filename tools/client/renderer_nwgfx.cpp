@@ -236,13 +236,13 @@ nw::render::viewer::ViewerSession* ClientRendererNwgfx::prepare_browser_area_vie
 }
 
 bool ClientRendererNwgfx::draw_browser_area_viewport(const nw::toolset::BrowserSession& session,
-    const nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaPresentation& presentation,
+    const nw::toolset::BrowserViews& views, const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
     ClientViewportRect viewport, int32_t dt_ms)
 {
     if (!rml_ready_ || !context_ || !viewport.valid() || !viewer_viewport_) { return false; }
     renderer_.finish_render_pass();
     auto* command_list = renderer_.command_list();
-    return command_list && viewer_viewport_->draw_browser_area(command_list, session, views, presentation, viewport, dt_ms);
+    return command_list && viewer_viewport_->draw_browser_area(command_list, session, views, loading, presentation, viewport, dt_ms);
 }
 
 nw::render::viewer::ViewerSession* ClientRendererNwgfx::prepare_live_area_viewport(ClientViewportRect viewport)

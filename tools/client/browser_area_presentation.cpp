@@ -3,6 +3,7 @@
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/render/viewer/area_lighting.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/util/error_context.hpp>
@@ -147,7 +148,8 @@ bool compare_browser_area_views(std::span<const server::AreaViewSnapshot> previo
             const auto& b = after.view;
             auto& changes = staged[batch];
             changes.structural = a.width != b.width || a.height != b.height || a.flags != b.flags
-                || a.weather != b.weather || a.tileset != b.tileset || a.tiles != b.tiles
+                || render::viewer::with_area_colors(a.weather, b.weather) != b.weather
+                || a.tileset != b.tileset || a.tiles != b.tiles
                 || a.objects.size() != b.objects.size();
             if (!changes.structural) {
                 for (size_t i = 0; i < a.objects.size(); ++i) {
@@ -684,15 +686,15 @@ bool install_browser_area_presentation(const BrowserSession& session, BrowserVie
     }
 }
 
-bool browser_area_scene_current(const BrowserSession& session, const BrowserView& row,
+bool browser_area_scene_current(const BrowserSession& session, uint32_t resource,
     const BrowserAreaSceneReuse& retained, const render::viewer::ViewerSession& viewer)
 {
     return retained.world == session.dependencies.world && retained.catalog_generation == session.generation
-        && retained.service_generation == kernel::services().generation() && retained.resource == row.resource
+        && retained.service_generation == kernel::services().generation() && retained.resource == resource
         && retained.session_directory == session.directory && viewer.scene() && viewer.scene()->external_object_identities
         && viewer.scene_generation() == retained.scene_generation && kernel::resman().generation() == retained.resource_generation
-        && !session.revision_update && row.resource && row.resource <= session.catalog.size()
-        && viewer.loaded_source() == session.catalog[row.resource - 1].path;
+        && !session.revision_update && resource && resource <= session.catalog.size()
+        && viewer.loaded_source() == session.catalog[resource - 1].path;
 }
 
 bool reuse_browser_area_scene(const BrowserSession& session, BrowserViews& views,
@@ -705,10 +707,21 @@ bool reuse_browser_area_scene(const BrowserSession& session, BrowserViews& views
         if (!views.outgoing.empty()) { return false; }
         const auto* snapshot = std::get_if<server::AreaViewSnapshot>(&row.snapshot);
         if (!snapshot || snapshot->context != row.accepted.key.context || snapshot->view.area != row.accepted.area
-            || !browser_area_scene_current(session, row, retained, viewer)
-            || snapshot->view != retained.source) { return false; }
+            || snapshot->context.sequence < retained.context.sequence
+            || !browser_area_scene_current(session, row.resource, retained, viewer)) { return false; }
+
+        // Compare against the new colors without copying tile, object or model arrays.
+        // Keep the retained baseline intact until the replacement is accepted.
+        const auto weather = retained.source.weather;
+        retained.source.weather = render::viewer::with_area_colors(weather, snapshot->view.weather);
+        const bool matches = snapshot->view == retained.source;
+        retained.source.weather = weather;
+        if (!matches) { return false; }
         BrowserAreaPresentation next{.area_request = request, .context = snapshot->context, .catalog_generation = session.generation, .service_generation = kernel::services().generation(), .scene_generation = viewer.scene_generation(), .session_directory = session.directory, .area = snapshot->view.area};
         require(install_browser_views(views, {&request, 1}, now, error), error);
+        auto& displayed = viewer.scene()->area_weather;
+        displayed = render::viewer::with_area_colors(displayed, snapshot->view.weather);
+        retained.source.weather = snapshot->view.weather;
         retained.context = snapshot->context;
         next.scene_source = std::move(retained);
         output = std::move(next);

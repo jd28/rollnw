@@ -774,6 +774,28 @@ TEST(BrowserAreaChanges, SoundAndPolygonPayloadsAreVisualChanges)
     EXPECT_EQ(changes.objects, (std::vector<BrowserAreaObjectChange>{{0, false, true}, {1, false, true}}));
 }
 
+TEST(BrowserAreaChanges, ColorEditsKeepGeometryAndOtherWeatherStillRequiresReplacement)
+{
+    const auto before = view_test::area();
+    auto after = before;
+    ++after.context.sequence;
+    auto& weather = after.view.weather;
+    weather.color_sun_ambient = 0x010203;
+    weather.color_sun_diffuse = 0x040506;
+    weather.color_sun_fog = 0x070809;
+    weather.color_moon_ambient = 0x101112;
+    weather.color_moon_diffuse = 0x131415;
+    weather.color_moon_fog = 0x161718;
+    BrowserAreaChanges changes;
+    std::string error;
+    ASSERT_TRUE(compare_browser_area_views({&before, 1}, {&after, 1}, {&changes, 1}, error)) << error;
+    EXPECT_FALSE(changes.structural);
+    EXPECT_TRUE(changes.objects.empty());
+    weather.is_night = !weather.is_night;
+    ASSERT_TRUE(compare_browser_area_views({&before, 1}, {&after, 1}, {&changes, 1}, error)) << error;
+    EXPECT_TRUE(changes.structural);
+}
+
 TEST(BrowserAreaChanges, StructuralChangesAndInvalidBatchesRemainDistinct)
 {
     const auto before = view_test::area();
@@ -2263,7 +2285,7 @@ TEST_F(BrowserAreaPresentations, RetainedScenesRejectChangedRenderingAndLifetime
     auto* scene = viewport.scene();
     ++snapshot.context.sequence;
     const auto replacement = area(13);
-    for (int changed = 0; changed < 13; ++changed) {
+    for (int changed = 0; changed < 14; ++changed) {
         SCOPED_TRACE(changed);
         auto candidate = retained;
         switch (changed) {
@@ -2305,6 +2327,10 @@ TEST_F(BrowserAreaPresentations, RetainedScenesRejectChangedRenderingAndLifetime
             break;
         case 12:
             candidate.source.toolset.points.push_back({1, 2, 3});
+            break;
+        case 13:
+            candidate.context.sequence = replacement.key.context.sequence + 1;
+            candidate.source.weather.color_sun_fog ^= 0xFF;
             break;
         }
         EXPECT_FALSE(reuse_browser_area_scene(session, views, replacement.request, candidate, viewport, presentation, now, error));
@@ -3793,13 +3819,77 @@ protected:
         }
         const bool drawn = combined
             ? client->render_browser_area(commands, session, views, loading, presentation, ++now, rectangle, 0)
-            : client->draw_browser_area(commands, session, views, presentation, rectangle, 0);
+            : client->draw_browser_area(commands, session, views, loading, presentation, rectangle, 0);
         gfx::end_frame(gfx.context);
         gfx::wait_idle(gfx.context);
         return drawn;
     }
 };
 } // namespace
+
+TEST_F(BrowserClientViewport, ColorApplyAndUndoDrawThroughResyncWithoutReplacingTheScene)
+{
+    prepare_loading();
+    snapshot.view.weather.color_sun_ambient = 0x643232;
+    snapshot.view.weather.color_moon_fog = 0x917e68;
+    auto installed = load_receipt();
+    auto* prepared = finish_client_loading();
+    ASSERT_NE(prepared, nullptr);
+    applied(installed);
+
+    const auto generation = prepared->scene_generation();
+    const auto publication = prepared->prepared_visual_publication();
+    auto* scene = prepared->scene();
+    ASSERT_NE(scene, nullptr);
+    prepared->camera().set_position({21, 22, 23});
+    const auto camera = prepared->camera().get_view_matrix();
+    const auto original = snapshot.view.weather;
+    auto edited = original;
+    edited.color_sun_ambient = 0x9ecd39;
+    edited.color_moon_fog = 0x123456;
+    for (const auto& weather : {edited, original}) {
+        ASSERT_TRUE(presentation.scene_source);
+        auto retained = std::move(presentation.scene_source);
+        auto stale = installed;
+        stale.op = ViewInterestOp::resync;
+        stale.status = ViewInterestStatus::stale;
+        receive(stale);
+        presentation.area = ObjectHandle{};
+        ASSERT_TRUE(close_browser_area_presentation(views, *prepared, presentation, now, error)) << error;
+        (void)drain();
+        auto closed = installed;
+        closed.op = ViewInterestOp::closed;
+        receive(closed);
+        ++snapshot.context.sequence;
+        snapshot.view.weather = weather;
+        const auto replacement = load_receipt(installed.key.context.subscription + 1, false);
+        loading.retained_scene = std::move(retained);
+
+        // A detached scene can still draw but must not expose the old authoring binding.
+        EXPECT_EQ(prepare_client(), nullptr);
+        EXPECT_TRUE(draw_client());
+        EXPECT_TRUE(draw_client(true));
+        EXPECT_EQ(presentation.area_request, 0u);
+        ++loading.retained_scene->scene_generation;
+        EXPECT_FALSE(draw_client());
+        --loading.retained_scene->scene_generation;
+        download(replacement, snapshot);
+        ASSERT_EQ(prepare_client(), prepared) << loading.diagnostic;
+        ASSERT_TRUE(draw_client());
+        EXPECT_EQ(prepared->scene(), scene);
+        EXPECT_EQ(prepared->scene_generation(), generation);
+        EXPECT_EQ(prepared->prepared_visual_publication(), publication);
+        EXPECT_EQ(prepared->camera().get_view_matrix(), camera);
+        EXPECT_EQ(scene->area_weather.color_sun_ambient, weather.color_sun_ambient);
+        EXPECT_EQ(scene->area_weather.color_moon_fog, weather.color_moon_fog);
+        ASSERT_TRUE(presentation.scene_source);
+        EXPECT_EQ(presentation.scene_source->source.weather, weather);
+        EXPECT_EQ(loading.assets.tiles.phase, NwnTileAssetPhase::idle);
+        EXPECT_TRUE(session.queued.empty());
+        applied(replacement);
+        installed = replacement;
+    }
+}
 
 TEST_F(BrowserClientViewport, PreparesWithoutCommandsThenExchangesVisualsBeforeDrawing)
 {
@@ -3948,10 +4038,10 @@ TEST_F(BrowserClientViewport, InvalidInputsDoNotStartAcquisitionOrChangeAnInstal
     ASSERT_NE(prepared, nullptr);
     applied(accepted);
     auto* retained = prepared->scene();
-    EXPECT_FALSE(client->draw_browser_area(nullptr, session, views, presentation, rectangle, 0));
+    EXPECT_FALSE(client->draw_browser_area(nullptr, session, views, loading, presentation, rectangle, 0));
     auto* commands = gfx::begin_frame(gfx.context);
     ASSERT_NE(commands, nullptr);
-    EXPECT_FALSE(client->draw_browser_area(commands, session, views, presentation, {}, 0));
+    EXPECT_FALSE(client->draw_browser_area(commands, session, views, loading, presentation, {}, 0));
     gfx::end_frame(gfx.context);
     gfx::wait_idle(gfx.context);
     EXPECT_EQ(prepared->scene(), retained);

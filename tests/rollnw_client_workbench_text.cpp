@@ -1,7 +1,9 @@
+#include "workbench_choices.hpp"
 #include "workbench_text.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/serialization/GffBuilder.hpp>
 #include <nw/server/workspace_views.hpp>
@@ -172,6 +174,42 @@ TEST_F(WorkbenchText, OptionalAssignmentMetadataPreservesLayoutAndOwnsItsText)
     EXPECT_TRUE(result.text_view(result.rows[2].authored_assignment).empty());
     EXPECT_EQ(result.text_view(result.rows[4].authored_assignment), "alternate_description");
     EXPECT_EQ(result.rows[1].locstring_storage, ObjectTextStorage::none);
+}
+
+TEST_F(WorkbenchText, AreaColorUsesNativeIdentityAndKeepsReceivedIntegerAssignment)
+{
+    owner = area;
+    ASSERT_NO_FATAL_FAILURE(details());
+    bindings[0].columns.insert(bindings[0].columns.end(), {"destination", "schema", "member", "integer", "minimum", "maximum"});
+    auto& columns = manifest.views[0].records.columns;
+    for (const auto name : {"destination", "schema", "member"}) {
+        columns.push_back({name, "string", "string", DataValueType::string});
+    }
+    for (const auto name : {"integer", "minimum", "maximum"}) {
+        columns.push_back({name, "int", "int", DataValueType::integer});
+    }
+    manifest.schemas = {{"core.area.AreaFields", ObjectType::area,
+        {{"color_sun_fog", smalls::PropsetPrimitive::integer, smalls::PropsetFieldShape::scalar, 1, 1,
+            {{PropsetTypeKind::primitive, "int"}}}}}};
+    auto& page = input.results[0].pages[0];
+    page.strings.insert(page.strings.end(), {"", "", "", "", "core.area.AreaFields", "", "", "color_sun_fog", ""});
+    page.integers.insert(page.integers.end(), {0, 0x917e68, 0, 0, 0, 0, 0, 0xffffff, 0});
+    ObjectDetailsSnapshot result;
+    ASSERT_TRUE(build_workbench_text_details(bindings, manifest, request, input, {&result, 1}, error)) << error;
+    ASSERT_EQ(result.rows.size(), 5u);
+    const auto& row = result.rows[2];
+    EXPECT_EQ(row.editor, ObjectDetailsEditorKind::area_color);
+    EXPECT_EQ(row.field_index, uint32_t(ObjectAreaField::color_sun_fog));
+    EXPECT_EQ(row.edit_value, 0x917e68);
+    const BrowserIntegerEdit edit{{{{owner, 1, 1}, 0x917e68, 0x563412}}, 42, 0};
+    EXPECT_TRUE(current_workbench_integer_edits(edit, result, 42));
+    EXPECT_FALSE(current_workbench_integer_edits(edit, result, 43));
+
+    // Bounds and a similar member name alone do not grant color semantics.
+    manifest.schemas[0].name = "alternate.Area";
+    page.strings[19] = "alternate.Area";
+    ASSERT_TRUE(build_workbench_text_details(bindings, manifest, request, input, {&result, 1}, error)) << error;
+    EXPECT_EQ(result.rows[2].editor, ObjectDetailsEditorKind::integer);
 }
 
 TEST_F(WorkbenchText, ScalarMetadataResolvesAlternateProfileAndRejectsUnknownFields)

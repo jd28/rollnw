@@ -82,5 +82,40 @@ from toolset.rmlui import { refresh_creature_sheet_model };
     </div>
   </div>
   <div id="object_variable_warning_tooltip"></div>
+  <div id="color_picker_layer">
+    <div id="color_picker">
+      <div id="color_title"></div>
+      <div class="color_row">
+        <div id="color_sv" title="Saturation and brightness">
+          <div id="color_shade"></div>
+          <div id="color_cursor"><span></span></div>
+        </div>
+        <div id="color_hue" title="Hue">
+          <div style="decorator: vertical-gradient(#ff0000 #ffff00);"></div>
+          <div style="decorator: vertical-gradient(#ffff00 #00ff00);"></div>
+          <div style="decorator: vertical-gradient(#00ff00 #00ffff);"></div>
+          <div style="decorator: vertical-gradient(#00ffff #0000ff);"></div>
+          <div style="decorator: vertical-gradient(#0000ff #ff00ff);"></div>
+          <div style="decorator: vertical-gradient(#ff00ff #ff0000);"></div>
+          <span id="color_hue_cursor"></span>
+        </div>
+      </div>
+      <div class="color_row color_compare">
+        <div>Original<button type="button" id="color_original" title="Restore original color"></button></div>
+        <div>New<div id="color_new"></div></div>
+      </div>
+      <div class="color_row color_values">
+        <div class="color_code">Hex<input id="color_hex" class="color_input" type="text" maxlength="8"/></div>
+        <div>R<input id="color_r" class="color_input" type="text" maxlength="4"/></div>
+        <div>G<input id="color_g" class="color_input" type="text" maxlength="4"/></div>
+        <div>B<input id="color_b" class="color_input" type="text" maxlength="4"/></div>
+      </div>
+      <div id="color_hint"></div>
+      <div class="color_row color_actions">
+        <button type="button" id="color_cancel">Cancel</button>
+        <button type="button" id="color_apply" class="active">Apply</button>
+      </div>
+    </div>
+  </div>
 </body>
 </rml>

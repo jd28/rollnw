@@ -3,6 +3,7 @@
 #include "object_edits.hpp"
 #include "workbench_choices.hpp"
 
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/error_context.hpp>
@@ -453,6 +454,17 @@ bool build_workbench_text_details(std::span<const WorkbenchTextBinding> bindings
                     row.element_index = scalar.element;
                     row.edit_real = scalar.real;
                     row.authored_dynamic_array = scalar.dynamic_array;
+                    if (staged[i].object.type == ObjectType::area && row.editor == ObjectDetailsEditorKind::integer
+                        && row.element_index == -1 && row.edit_min == 0 && row.edit_max == 0xFFFFFF) {
+                        const auto& schema = manifest.schemas[scalar.schema - 1];
+                        smalls::PropsetFieldRequest native;
+                        if (smalls::resolve_native_propset_field(schema.name, schema.fields[scalar.field - 1].name, native)
+                            && native.native_storage == smalls::PropsetNativeStorage::area_fields && object_area_color_member(native.field)) {
+                            // Presentation only. Submission still uses the received schema and member IDs.
+                            row.editor = ObjectDetailsEditorKind::area_color;
+                            row.field_index = native.field;
+                        }
+                    }
                 }
                 if (!assignment.empty()) {
                     require_with_context(staged[i].text.size() <= UINT32_MAX - assignment.size(), "Details assignment text exceeds offset range");

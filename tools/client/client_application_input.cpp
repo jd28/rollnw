@@ -461,6 +461,45 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             continue;
         }
 
+        if (state.workbench.color_picker) {
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                state.workbench.color_picker->draft.drag = ColorPicker::Drag::none;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_TAB) {
+                // Keep keyboard edits in the popup, including when Apply is disabled.
+                constexpr std::array controls{"color_hex", "color_r", "color_g", "color_b", "color_cancel", "color_apply", "color_original"};
+                const bool reverse = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                const auto focus = std::ranges::find_if(controls, [&](auto id) { return focused_element_has_id(context, id); });
+                size_t index = focus == controls.end() ? (reverse ? 0 : controls.size() - 1) : size_t(focus - controls.begin());
+                for (size_t i = 0; i < controls.size(); ++i) {
+                    index = (index + (reverse ? controls.size() - 1 : 1)) % controls.size();
+                    if (auto* control = doc->GetElementById(controls[index]); control && !control->HasAttribute("disabled")) {
+                        control->Focus(true);
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+                const auto* action = event.key.key == SDLK_ESCAPE || focused_element_has_id(context, "color_cancel")
+                    ? "color_cancel"
+                    : focused_element_has_id(context, "color_original") ? "color_original"
+                                                                        : "color_apply";
+                if (auto* button = doc->GetElementById(action); !event.key.repeat && button && !button->HasAttribute("disabled")) {
+                    button->Click();
+                }
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP
+                || event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING
+                || event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN
+                || event.type == SDL_EVENT_MOUSE_BUTTON_UP || event.type == SDL_EVENT_MOUSE_WHEEL) {
+                (void)forward_client_input(dispatch, ClientRmlRecipient::toolset,
+                    ClientRmlForwardPhase::after_native, context, window, event);
+                continue;
+            }
+        }
+
         if (state.play_preview.inventory_visible) {
             std::array<EditorShortcutAction, 1> shortcuts{};
             if (event.type == SDL_EVENT_KEY_DOWN) {

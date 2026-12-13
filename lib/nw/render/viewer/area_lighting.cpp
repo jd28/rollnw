@@ -211,6 +211,17 @@ Lighting area_authored_celestial_lighting(const PreviewScene& scene, float elaps
 
 } // namespace
 
+AreaWeather with_area_colors(AreaWeather weather, const AreaWeather& colors) noexcept
+{
+    weather.color_sun_ambient = colors.color_sun_ambient;
+    weather.color_sun_diffuse = colors.color_sun_diffuse;
+    weather.color_sun_fog = colors.color_sun_fog;
+    weather.color_moon_ambient = colors.color_moon_ambient;
+    weather.color_moon_diffuse = colors.color_moon_diffuse;
+    weather.color_moon_fog = colors.color_moon_fog;
+    return weather;
+}
+
 bool supports_area_day_night_cycle(const PreviewScene& scene) noexcept
 {
     return scene.is_area

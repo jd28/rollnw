@@ -3,6 +3,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Strings.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -295,12 +296,24 @@ void build_details_snapshot(smalls::Runtime& runtime,
             if (smalls::resolve_native_propset_field(propset_name, field_name, native_field_request)
                 && (native_field_request.native_storage == smalls::PropsetNativeStorage::area_fields
                     || native_field_request.native_storage == smalls::PropsetNativeStorage::module_fields)) {
-                // Server-authored native Area/Module fields have no local native mutation route.
-                editor_kind = ObjectDetailsEditorKind::read_only;
-                element_index = -1;
-                edit_value = 0;
-                edit_min = 0;
-                edit_max = 0;
+                const auto color = native_field_request.native_storage == smalls::PropsetNativeStorage::area_fields
+                    ? object_area_color_member(native_field_request.field)
+                    : nullptr;
+                if (color && editor == static_cast<int32_t>(ObjectDetailsEditorKind::integer)
+                    && element_index == -1 && locstring_storage_value == 0 && edit_min == 0 && edit_max == 0xFFFFFF) {
+                    const auto* area = kernel::objects().get<Area>(active_object);
+                    if (!area || edit_value != static_cast<int32_t>((area->weather.*color) & 0xFFFFFFu)) {
+                        invalidate_details_snapshot(active_object, presentation, " area color is stale", output);
+                        return;
+                    }
+                    editor_kind = ObjectDetailsEditorKind::area_color;
+                    field_index = native_field_request.field;
+                } else {
+                    // Other native Area/Module integers are authored on the server only.
+                    editor_kind = ObjectDetailsEditorKind::read_only;
+                    element_index = -1;
+                    edit_value = edit_min = edit_max = 0;
+                }
             } else {
                 propset_type = runtime.type_id(propset_name, false);
                 const auto* definition = runtime.get_struct_def(propset_type);
@@ -721,8 +734,9 @@ std::optional<ObjectDetailsValueEdit> prepare_object_details_integer_edit(
     if (row.kind != ObjectDetailsRowKind::value
         || (row.editor != ObjectDetailsEditorKind::integer
             && row.editor != ObjectDetailsEditorKind::door_state
-            && row.editor != ObjectDetailsEditorKind::sound_volume)
-        || row.propset_type == smalls::invalid_type_id
+            && row.editor != ObjectDetailsEditorKind::sound_volume
+            && row.editor != ObjectDetailsEditorKind::area_color)
+        || (row.editor != ObjectDetailsEditorKind::area_color && row.propset_type == smalls::invalid_type_id)
         || row.field_index == UINT32_MAX) {
         diagnostic = "Object Details row is not an editable integer";
         return std::nullopt;
