@@ -49,6 +49,7 @@ struct CameraOcclusionQueryResult {
     uint32_t bounds_hit_record_count = 0;
     uint32_t faded_record_begin = 0;
     uint32_t faded_record_count = 0;
+    uint32_t eye_record_count = 0;    // prefix of direct hits intersecting the eye probe
     uint32_t direct_record_count = 0; // prefix before adjacent tiles
     // True when any solid (non-fadeable: tile_fade 0 or 2 base cap) geometry
     // blocks sightline above floor_cutoff_z (gates the depth-fail character
@@ -114,6 +115,11 @@ struct AreaCameraOcclusionFrame {
         target_model_faded.clear();
     }
 };
+
+// Distance to the nearest authored cutaway surface in units of the probe
+// radius, clamped to [0, 1]. Missing geometry and invalid inputs return 1.
+void measure_camera_tile_clearances(std::span<const CameraOcclusionQuery> queries,
+    const AreaRenderScene& records, const PreviewScene& scene, std::span<float> clearances) noexcept;
 
 // Batch transform: evaluates N camera-to-focus sightline queries against
 // AreaRenderScene. Sets out_results[i].occluded = true when any solid

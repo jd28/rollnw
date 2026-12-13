@@ -232,6 +232,94 @@ struct SegmentRay {
     return true;
 }
 
+bool occluding_material(const RenderModel& model, const Primitive& primitive) noexcept
+{
+    if (primitive.material >= model.materials.size()) { return true; }
+    const auto& material = model.materials[primitive.material];
+    return material.alpha_mode != MaterialMode::water
+        && !(material.alpha_mode == MaterialMode::transparent && material.albedo.a < kMinTransparentOccluderAlpha);
+}
+
+// Squared distance to the closest face or edge. All three points are relative
+// to the eye in world metres, including for rotated or scaled tile instances.
+float eye_triangle_distance_sq(glm::vec3 a, glm::vec3 b, glm::vec3 c) noexcept
+{
+    const auto ab = b - a;
+    const auto bc = c - b;
+    const auto ca = a - c;
+    const auto normal = glm::cross(ab, c - a);
+    const float area_sq = glm::dot(normal, normal);
+    if (area_sq > 1.0e-12f
+        && glm::dot(glm::cross(ab, normal), a) >= 0.0f
+        && glm::dot(glm::cross(bc, normal), b) >= 0.0f
+        && glm::dot(glm::cross(ca, normal), c) >= 0.0f) {
+        const float height = glm::dot(a, normal);
+        return height * height / area_sq;
+    }
+
+    const auto edge_sq = [](glm::vec3 point, glm::vec3 edge) {
+        const float length_sq = glm::dot(edge, edge);
+        const float t = length_sq > 0.0f ? std::clamp(-glm::dot(point, edge) / length_sq, 0.0f, 1.0f) : 0.0f;
+        const auto closest = point + edge * t;
+        return glm::dot(closest, closest);
+    };
+    return std::min({edge_sq(a, ab), edge_sq(b, bc), edge_sq(c, ca)});
+}
+
+template <typename Index>
+float eye_mesh_distance_sq(const nw::render::Vertex* vertices, uint32_t vertex_count,
+    const Index* indices, uint32_t index_count, const glm::mat4& from_mesh,
+    float floor_z, float best_sq) noexcept
+{
+    for (uint32_t i = 0; i < index_count - index_count % 3u; i += 3) {
+        const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+        if (a >= vertex_count || b >= vertex_count || c >= vertex_count) { continue; }
+        const glm::vec3 p{from_mesh * glm::vec4{vertices[a].position, 1.0f}};
+        const glm::vec3 q{from_mesh * glm::vec4{vertices[b].position, 1.0f}};
+        const glm::vec3 r{from_mesh * glm::vec4{vertices[c].position, 1.0f}};
+        if (std::max({p.z, q.z, r.z}) <= floor_z) { continue; }
+        best_sq = std::min(best_sq, eye_triangle_distance_sq(p, q, r));
+    }
+    return best_sq;
+}
+
+float tile_eye_distance_sq(const PreviewScene& scene, const AreaRenderScene& records,
+    size_t row, glm::vec3 eye, float floor_z, float best_sq) noexcept
+{
+    const auto model = records.model_indices()[row];
+    if (model >= scene.static_models.size() || !scene.static_models[model]) { return best_sq; }
+    const auto* instance = scene.model_instances.get(records.model_instance_handles()[row]);
+    if (!instance || instance->render_model_index != model) { return best_sq; }
+
+    const auto& asset = *scene.static_models[model];
+    for (const auto& prim : asset.primitives) {
+        if (prim.skinned || !tile_fade_is_fadeable(prim.tile_fade)
+            || !prim.vertices.valid() || !prim.indices.valid() || !occluding_material(asset, prim)) {
+            continue;
+        }
+        auto transform = model_instance_primitive_world_transform(instance, instance->root_transform, prim);
+        const auto bounds = primitive_world_bounds(prim, transform);
+        if (!finite_ordered_bounds(bounds) || bounds.max.z <= floor_z) { continue; }
+        const auto delta = eye - glm::clamp(eye, bounds.min, bounds.max);
+        if (glm::dot(delta, delta) >= best_sq) { continue; }
+        transform[3] -= glm::vec4{eye, 0.0f};
+        const auto* vertices = static_cast<const Vertex*>(gfx::map_buffer(prim.vertices));
+        const auto* indices = gfx::map_buffer(prim.indices);
+        if (vertices && indices) {
+            if (prim.index_stride == sizeof(uint16_t)) {
+                best_sq = eye_mesh_distance_sq(vertices, prim.vertex_count, static_cast<const uint16_t*>(indices),
+                    prim.index_count, transform, floor_z - eye.z, best_sq);
+            } else if (prim.index_stride == sizeof(uint32_t)) {
+                best_sq = eye_mesh_distance_sq(vertices, prim.vertex_count, static_cast<const uint32_t*>(indices),
+                    prim.index_count, transform, floor_z - eye.z, best_sq);
+            }
+        }
+        if (vertices) { gfx::unmap_buffer(prim.vertices); }
+        if (indices) { gfx::unmap_buffer(prim.indices); }
+    }
+    return best_sq;
+}
+
 [[nodiscard]] bool valid_occlusion_query(const CameraOcclusionQuery& query) noexcept
 {
     return finite_vec3(query.camera_position)
@@ -347,9 +435,9 @@ template <typename Index>
     uint32_t model_index,
     nw::render::ModelInstanceHandle instance_handle,
     const PreviewScene& scene,
-    float floor_cutoff_z, bool test_solid) noexcept
+    float floor_cutoff_z, bool test_solid, bool near_eye) noexcept
 {
-    RecordSightlineHit hit{};
+    RecordSightlineHit hit{.fadeable = near_eye};
     if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
         return hit;
     }
@@ -367,14 +455,7 @@ template <typename Index>
         if ((is_fadeable && hit.fadeable) || (!is_fadeable && (!test_solid || hit.solid))) {
             continue;
         }
-        if (primitive.material < model.materials.size()) {
-            const auto& mat = model.materials[primitive.material];
-            if (mat.alpha_mode == nw::render::MaterialMode::water
-                || (mat.alpha_mode == nw::render::MaterialMode::transparent
-                    && mat.albedo.a < kMinTransparentOccluderAlpha)) {
-                continue;
-            }
-        }
+        if (!occluding_material(model, primitive)) { continue; }
 
         const glm::mat4 world = nw::render::model_instance_primitive_world_transform(
             instance, instance->root_transform, primitive);
@@ -460,6 +541,30 @@ template <typename Index>
 
 } // namespace
 
+void measure_camera_tile_clearances(std::span<const CameraOcclusionQuery> queries,
+    const AreaRenderScene& records, const PreviewScene& scene, std::span<float> clearances) noexcept
+{
+    std::fill(clearances.begin(), clearances.end(), 1.0f);
+    if (queries.size() != clearances.size() || !valid_records_layout(records)) { return; }
+    const auto bounds = records.bounds();
+    for (size_t i = 0; i < queries.size(); ++i) {
+        const auto& query = queries[i];
+        if (!valid_occlusion_query(query) || query.probe_radius <= 0.0f) { continue; }
+        const auto eye = query.camera_position;
+        float best_sq = query.probe_radius * query.probe_radius;
+        for (size_t r = 0; r < bounds.size(); ++r) {
+            if (records.kinds()[r] != ObjectType::tile || bounds[r].max.z <= query.floor_cutoff_z
+                || !record_is_occluder_candidate(records.flags()[r], records.kinds()[r], records.object_handles()[r], query.ignored_object)
+                || !finite_ordered_bounds(bounds[r])) { continue; }
+            const auto delta = eye - glm::clamp(eye, bounds[r].min, bounds[r].max);
+            if (glm::dot(delta, delta) < best_sq) {
+                best_sq = tile_eye_distance_sq(scene, records, r, eye, query.floor_cutoff_z, best_sq);
+            }
+        }
+        clearances[i] = std::sqrt(best_sq) / query.probe_radius;
+    }
+}
+
 bool evaluate_area_camera_occlusion_queries(
     std::span<const CameraOcclusionQuery> queries,
     const AreaRenderScene& records,
@@ -506,13 +611,15 @@ bool evaluate_area_camera_occlusion_queries(
             continue;
         }
 
+        // Start the fade before the wall crosses the near plane. The sightline
+        // alone cannot see a wall alongside or just behind the moving eye.
+        const float reach = 2.0f * query.probe_radius;
+        const Bounds eye_bounds{query.camera_position - reach, query.camera_position + reach};
+        bundle_bounds.min = glm::min(bundle_bounds.min, eye_bounds.min);
+        bundle_bounds.max = glm::max(bundle_bounds.max, eye_bounds.max);
         query_faded_records.clear();
         query_faded_tiles.clear();
         const auto add_faded_record = [&](uint32_t record_index) {
-            if (std::find(query_faded_records.begin(), query_faded_records.end(), record_index)
-                != query_faded_records.end()) {
-                return;
-            }
             query_faded_records.push_back(record_index);
             if (kinds[record_index] == nw::ObjectType::tile
                 && tile_xs[record_index] >= 0
@@ -541,18 +648,28 @@ bool evaluate_area_camera_occlusion_queries(
                     break;
                 }
             }
-            if (!hits_record_bounds) {
+            const float eye_sq = reach > 0.0f && kinds[r] == ObjectType::tile && bounds_overlap(bounds[r], eye_bounds)
+                ? tile_eye_distance_sq(scene, records, r, query.camera_position, query.floor_cutoff_z, reach * reach)
+                : reach * reach;
+            const bool near_eye = eye_sq < reach * reach;
+            if (!hits_record_bounds && !near_eye) {
                 continue;
             }
             ++result.bounds_hit_record_count;
 
-            const RecordSightlineHit hit = classify_record_sightline_occlusion(
-                rays, ray_count, model_indices[r], instance_handles[r], scene, query.floor_cutoff_z, query.test_solid);
+            RecordSightlineHit hit{.fadeable = near_eye};
+            if (hits_record_bounds && (!near_eye || query.test_solid)) {
+                hit = classify_record_sightline_occlusion(
+                    rays, ray_count, model_indices[r], instance_handles[r], scene, query.floor_cutoff_z, query.test_solid, near_eye);
+            }
             if (hit.solid) {
                 result.occluded = true;
             }
             if (hit.fadeable) {
                 add_faded_record(static_cast<uint32_t>(r));
+                if (eye_sq < query.probe_radius * query.probe_radius) {
+                    std::swap(query_faded_records[result.eye_record_count++], query_faded_records.back());
+                }
             }
         }
 
@@ -653,6 +770,7 @@ nw::render::SceneCameraOcclusion update_area_camera_occlusion_frame(
             const uint32_t model = model_indices[faded[i]];
             if (model < model_count) {
                 frame.target_model_faded[model] |= i < result.direct_record_count ? 3u : 2u;
+                if (i < result.eye_record_count) { frame.model_fade_amounts[model] = {1.0f, 1.0f}; }
             }
         }
     }

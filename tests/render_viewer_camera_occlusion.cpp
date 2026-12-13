@@ -351,6 +351,49 @@ TEST(RenderViewerCameraOcclusion, GpuStencilSilhouetteIsUnifiedWithoutDoubleBlen
         ASSERT_TRUE(service.ensure_initialized());
 
         {
+            // Walk backwards through a facade, looking away from it. The
+            // sightline rays cannot see this face until the eye is inside.
+            PreviewScene scene;
+            scene.is_area = true;
+            scene.area_width = scene.area_height = 1;
+            auto wall = make_gpu_quad_model(ctx, service, -2, 2, 0, 0, 8, {1, 1, 1}, {0, -1, 0}, kTileFadeFadeable);
+            add_area_record(scene, wall, nw::ObjectType::tile, nw::ObjectHandle{}, 0, 0);
+            AreaRenderScene records;
+            records.rebuild(scene);
+            CameraOcclusionConfig config{};
+            config.enabled = true;
+            config.focus_position = {0, 6, 1.25f};
+            AreaCameraOcclusionFrame frame;
+            for (int step = 0; step <= 60; ++step) {
+                const float y = 1.0f - static_cast<float>(step) / 30.0f;
+                (void)update_area_camera_occlusion_frame(frame, config, {0, y, 6}, records, scene, 1.0f / 60.0f);
+                const float fade = frame.model_fade_amounts[0].direct;
+                if (step == 0) { EXPECT_FLOAT_EQ(fade, 0.0f); }
+                if (step == 15) {
+                    EXPECT_GT(fade, 0.0f);
+                    EXPECT_LT(fade, 1.0f);
+                }
+                if (std::abs(y) < 0.25f) { EXPECT_FLOAT_EQ(fade, 1.0f) << step; }
+            }
+            // A fast cut must protect the near plane on its very first frame.
+            frame.clear();
+            (void)update_area_camera_occlusion_frame(frame, config, {0, 0.01f, 6}, records, scene, 1.0f / 60.0f);
+            EXPECT_FLOAT_EQ(frame.model_fade_amounts[0].direct, 1.0f);
+            const std::array probes{
+                CameraOcclusionQuery{.camera_position = {0, 0.5f, 6}, .probe_radius = 1.0f},
+                CameraOcclusionQuery{.camera_position = {2.3f, 0.4f, 6}, .probe_radius = 1.0f},
+                CameraOcclusionQuery{.camera_position = {2.9f, 0.9f, 6}, .probe_radius = 1.0f},
+                CameraOcclusionQuery{.camera_position = {0, 0.1f, 6}, .floor_cutoff_z = 8.5f, .probe_radius = 1.0f},
+            };
+            std::array<float, probes.size()> clearance{};
+            measure_camera_tile_clearances(probes, records, scene, clearance);
+            EXPECT_NEAR(clearance[0], 0.5f, 0.001f);
+            EXPECT_NEAR(clearance[1], 0.5f, 0.001f);
+            EXPECT_FLOAT_EQ(clearance[2], 1.0f);
+            EXPECT_FLOAT_EQ(clearance[3], 1.0f);
+        }
+
+        {
             PreviewScene scene;
             scene.is_area = true;
             scene.area_width = scene.area_height = 1;

@@ -626,18 +626,34 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     const float orbit_pitch_deg = std::clamp(glm::degrees(-source.view_pitch()), -85.0f, 85.0f);
 
     const float yaw_rad = glm::radians(orbit_yaw_deg);
-    const float pitch_rad = glm::radians(orbit_pitch_deg);
-    const float cos_pitch = std::cos(pitch_rad);
+    float pitch_rad = glm::radians(orbit_pitch_deg);
+    const float floor_cutoff = focus.z - k_live_camera_focus_height_offset + 0.5f;
     const glm::vec2 bearing{-std::cos(yaw_rad), -std::sin(yaw_rad)};
+    const physics::PhysicsCameraConfig cam_cfg{.mode = physics::PhysicsCameraMode::crpg_free, .zoom_tau_s = 0.0f};
+    if (const auto* scene = viewer.scene(); scene && scene->area_render_scene) {
+        // Sample the player's orbit, never the displaced eye. A nearby facade
+        // lifts the view by at most one probe radius without accumulating lag.
+        constexpr float approach_distance = 1.25f;
+        const glm::vec3 axis{bearing * std::cos(pitch_rad), -std::sin(pitch_rad)};
+        const render::viewer::CameraOcclusionQuery contact{
+            .camera_position = focus - distance * axis,
+            .focus_position = focus,
+            .floor_cutoff_z = floor_cutoff,
+            .probe_radius = approach_distance,
+        };
+        float clearance = 1.0f;
+        render::viewer::measure_camera_tile_clearances(std::span{&contact, 1}, *scene->area_render_scene,
+            *scene, std::span{&clearance, 1});
+        const float lift = cam_cfg.probe_radius * (1.0f - glm::smoothstep(0.0f, 1.0f, clearance));
+        pitch_rad = std::min(glm::radians(85.0f), pitch_rad + lift / distance);
+    }
+    const float cos_pitch = std::cos(pitch_rad);
     const glm::vec3 forward{bearing * cos_pitch, -std::sin(pitch_rad)};
     const glm::vec3 desired_eye = focus - distance * forward;
 
     glm::vec3 eye = desired_eye;
     glm::vec3 target = focus;
     if (physics_world && physics_world->valid() && camera_physics_state) {
-        physics::PhysicsCameraConfig cam_cfg{};
-        cam_cfg.mode = physics::PhysicsCameraMode::crpg_free;
-        cam_cfg.zoom_tau_s = 0.0f; // zoom already glides in the shared input step
         const physics::PhysicsCameraInput cam_in{
             .focus = focus,
             .desired_eye = desired_eye,
@@ -677,7 +693,7 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     }
     occlusion.focus_position = focus;
     // Floors below the focus should remain pickable during a cutaway.
-    occlusion.floor_cutoff_z = focus.z - k_live_camera_focus_height_offset + 0.5f;
+    occlusion.floor_cutoff_z = floor_cutoff;
     occlusion.ignored_object = controlled_actor;
     viewer.set_camera_occlusion_config(occlusion);
 }
