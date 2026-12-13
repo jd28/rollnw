@@ -1,16 +1,31 @@
 # Camera collision and shared structural physics hulls
 
+## How much should the camera move near a building?
+
+The earlier camera leaned farther around buildings while the character walked.
+That motion gave the walls a sense of weight. Other players may find the same
+movement distracting when they haven't touched the camera controls.
+
+Keep the current gentle lift as the baseline. It starts within 1.25 m of a
+cutaway surface and moves the eye up to 22 cm along the orbit. A stronger
+response is worth playtesting before changing the default or adding a setting.
+
+Compare both versions on the [street and gate walks](../tools/client/README.md#replaying-camera-regressions)
+at 5 m and 8 m zoom. Walk beside a wall, round the corner and stop with the
+camera controls untouched. Ask which feels better. In either version, follow
+should stop with the character and a full turn should leave the camera free.
+
 ## Tactical camera follow-up for spawns and teleports
 
 During play the tactical camera sweeps from its last resolved eye. With the default settings, a hard reset starts the sweep up to 0.52 m toward the focus at the eye's altitude. If the seed and the requested eye both land deep inside a hollow shell, the sweep can miss the wall entirely.
 
 If this occurs in a module, record the entry or teleport position, yaw, pitch, and zoom. Check any longer reset sweep against both that spawn and a clear eye with a freestanding pillar halfway to the actor. The pillar case should preserve the requested framing.
 
-## Context
+## Original problem before the tactical camera prototype
 
-Live play currently keeps the player's camera 100% manual (no automatic spring-arm zoom or shift) and renders a unified stencil-masked depth-fail silhouette (`lib/nw/render/shaders/render_silhouette.ps.hlsl`) whenever the controlled actor is occluded by tiles, placeables, or doors.
+Live play originally kept the player's camera fully manual and rendered a unified stencil-masked depth-fail silhouette (`lib/nw/render/shaders/render_silhouette.ps.hlsl`) whenever tiles, placeables or doors obscured the controlled actor.
 
-Two related collision gaps remain open:
+The original investigation identified two collision gaps.
 
 1. **Camera-vs-building clipping:** Because the camera has no collision hull query, the player can orbit or walk the camera eye directly inside hollow NWN building shells or outside interior room walls into the black void.
 2. **Character-vs-placeable / prop collision:** Walkmesh navigation does not currently collide against solid non-walkmesh decorative hulls (fences, tables, chairs, props) in a unified physics layer.

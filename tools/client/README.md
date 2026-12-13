@@ -248,6 +248,9 @@ The tests generate two playable 3×3 city blocks using the stock NWN tileset.
 The street checks a full turn above the buildings. The gate checks wall
 contact, recentering and a low orbit.
 
+For a playtest with the camera controls untouched, see the
+[camera movement design note](../../issues/camera-collision-and-physics-hulls.md#how-much-should-the-camera-move-near-a-building).
+
 ```sh
 (cd build/tests && ./rollnw_test --gtest_filter='GameplayCameraTest.*')
 ./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/camera_street --play-mode preview
