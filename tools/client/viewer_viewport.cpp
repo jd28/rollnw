@@ -15,7 +15,6 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/gfx/gfx.hpp>
 #include <nw/kernel/Kernel.hpp>
-#include <nw/kernel/TwoDACache.hpp>
 #include <nw/log.hpp>
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/Area.hpp>
@@ -1191,54 +1190,9 @@ struct ClientViewerViewport::Impl {
         if (const auto* area = nw::kernel::objects().get<nw::Area>(items.area)) {
             nw::nav::NavGeometry tile_geom;
             (void)nw::nav::build_area_tile_nav_geometry(*area, nw::kernel::resman(), tile_geom);
-            if (tile_geom.valid() && tile_geom.triangle_count() > 0u) {
-                nw::Vector<uint8_t> surface_walkable;
-                nw::Vector<uint8_t> surface_obscuring;
-                if (const auto* surfacemat = nw::kernel::twodas().get("surfacemat")) {
-                    (void)nw::nav::build_nav_surface_walkability(*surfacemat, surface_walkable);
-                    (void)nw::nav::build_nav_surface_obscuring(*surfacemat, surface_obscuring);
-                }
-                nw::Vector<float> tile_max_z;
-                if (const auto* active_scene = session->scene();
-                    active_scene && active_scene->area_render_scene
-                    && area->width > 0 && area->height > 0) {
-                    const auto& area_render = *active_scene->area_render_scene;
-                    const auto bounds = area_render.bounds();
-                    const auto txs = area_render.tile_xs();
-                    const auto tys = area_render.tile_ys();
-                    const size_t count = std::min({bounds.size(), txs.size(), tys.size()});
-                    tile_max_z.assign(
-                        static_cast<size_t>(area->width) * static_cast<size_t>(area->height),
-                        -1.0e9f);
-                    for (size_t r = 0; r < count; ++r) {
-                        const int16_t tx = txs[r];
-                        const int16_t ty = tys[r];
-                        if (tx >= 0 && tx < area->width && ty >= 0 && ty < area->height
-                            && std::isfinite(bounds[r].max.z)) {
-                            const size_t tile_idx = static_cast<size_t>(ty) * static_cast<size_t>(area->width)
-                                + static_cast<size_t>(tx);
-                            tile_max_z[tile_idx] = std::max(tile_max_z[tile_idx], bounds[r].max.z);
-                        }
-                    }
-                }
-                nw::physics::NwnAreaPhysicsHulls hulls;
-                const nw::physics::NwnPhysicsHullConfig hull_cfg{};
-                const auto hull_stats = nw::physics::build_nwn_area_physics_hulls(
-                    tile_geom, surface_walkable, nullptr, hull_cfg, hulls, surface_obscuring, tile_max_z);
-                nw::physics::PhysicsWorldConfig world_cfg{};
-                world_cfg.query_only = true;
-                world_cfg.max_bodies = 256u;
-                world_cfg.max_body_pairs = 512u;
-                world_cfg.max_contact_constraints = 256u;
-                if (hull_stats.status == nw::physics::PhysicsStatus::ok
-                    && nw::physics::initialize_physics_world(preview_physics_world, world_cfg)
-                        == nw::physics::PhysicsStatus::ok
-                    && nw::physics::populate_nwn_area_physics_world(
-                           preview_physics_world, hulls, preview_physics_handles)
-                        == nw::physics::PhysicsStatus::ok) {
-                    preview_physics_ready = true;
-                }
-            }
+            nw::physics::NwnPhysicsHullStats stats{};
+            preview_physics_ready = nw::toolset::build_gameplay_camera_world(
+                tile_geom, preview_physics_world, preview_physics_handles, stats);
         }
         apply_preview_camera_with_occlusion(
             *session,

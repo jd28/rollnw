@@ -940,6 +940,8 @@ TEST(PhysicsWorld, CameraBoomCollisionDampingAndInitialOverlapParity)
     EXPECT_GE(contact.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.001f);
     clear.reset_smoothing = false;
     EXPECT_GT(resolve_physics_camera(world, free_cfg, clear, free_hill_state).resolved_eye.z, clear.desired_eye.z);
+    clear.recenter = true;
+    EXPECT_NEAR(resolve_physics_camera(world, free_cfg, clear, free_hill_state).resolved_eye.z, clear.desired_eye.z, 0.001f);
     EXPECT_GE(r_free_hill.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.1f);
 }
 
@@ -979,6 +981,24 @@ TEST(PhysicsWorld, TacticalOrbitReleasesWallContactContinuously)
         ASSERT_EQ(result.status, PhysicsStatus::ok);
         EXPECT_LE(result.resolved_eye.y, 5.0f - config.probe_radius + 0.001f);
     }
+    // Home must keep sweeping from the near side, even when the requested
+    // position is farther through the wall than the initial local probe.
+    PhysicsCameraInput home{
+        .focus = focus,
+        .desired_eye = {0.0f, 6.2f, 2.5f},
+        .desired_distance = glm::distance(focus, glm::vec3{0.0f, 6.2f, 2.5f}),
+        .dt_seconds = 1.0f / 60.0f,
+        .recenter = true,
+    };
+    for (int tick = 0; tick < 3; ++tick) {
+        const auto blocked = resolve_physics_camera(world, config, home, crossing);
+        ASSERT_TRUE(blocked.collided);
+        EXPECT_LE(blocked.resolved_eye.y, 5.0f - config.probe_radius);
+    }
+    home.desired_eye.y = 4.0f;
+    home.desired_distance = glm::distance(home.desired_eye, focus);
+    EXPECT_LT(glm::distance(resolve_physics_camera(world, config, home, crossing).resolved_eye, home.desired_eye), 0.001f);
+
     for (int hz : {30, 60, 120}) {
         SCOPED_TRACE(hz);
         PhysicsCameraState state{};

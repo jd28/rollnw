@@ -157,14 +157,16 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     physics::PhysicsCameraState* camera_physics_state = nullptr,
     bool reset_camera_smoothing = false) noexcept;
 
-// Builds a query-only PhysicsWorldState for a replicated live AreaViewSnapshot
-// (terrain on world_static + watertight Obscuring/perimeter walls on
-// camera_structural) using local resman and surfacemat.2da.
+// Live and preview cameras share the same query-only WOK terrain and walls.
+bool build_gameplay_camera_world(const nav::NavGeometry& tile_geom,
+    physics::PhysicsWorldState& out_world,
+    physics::NwnAreaPhysicsHandles& out_handles,
+    physics::NwnPhysicsHullStats& out_stats);
+
 bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
-    physics::NwnPhysicsHullStats& out_stats,
-    std::span<const float> tile_max_z = {});
+    physics::NwnPhysicsHullStats& out_stats);
 
 // Builds a gameplay-mode (nw::ObjectVisualRenderMode::game, zero editor helpers)
 // external PreviewScene from a replicated AreaViewSnapshot using local resman.

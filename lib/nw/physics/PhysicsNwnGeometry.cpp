@@ -72,8 +72,9 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
     }
 
     const bool use_obscuring_surfaces = !surface_obscuring.empty();
-    Vector<uint8_t> tri_walkable(tri_count, 0u);
-    Vector<uint8_t> tri_obscuring(tri_count, 0u);
+    const size_t boundary_count = config.extrude_boundaries ? tri_count : 0u;
+    Vector<uint8_t> tri_walkable(boundary_count, 0u);
+    Vector<uint8_t> tri_obscuring(boundary_count, 0u);
     output.terrain_indices.reserve(tile_geometry.indices.size());
     for (size_t t = 0; t < tri_count; ++t) {
         const uint32_t i0 = tile_geometry.indices[t * 3u + 0u];
@@ -87,14 +88,14 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
             continue;
         }
         const uint32_t surface_id = tile_geometry.surface[t];
-        if (surface_id < surface_walkable.size() && surface_walkable[surface_id] != 0u) {
+        if (config.extrude_boundaries && surface_id < surface_walkable.size() && surface_walkable[surface_id] != 0u) {
             tri_walkable[t] = 1u;
         }
         const bool is_obscuring = use_obscuring_surfaces
             && surface_id < surface_obscuring.size()
             && surface_obscuring[surface_id] != 0u;
         if (is_obscuring) {
-            tri_obscuring[t] = 1u;
+            if (config.extrude_boundaries) { tri_obscuring[t] = 1u; }
             if (config.include_obscuring_surfaces) {
                 const uint32_t base = static_cast<uint32_t>(output.structural_wall_vertices.size());
                 output.structural_wall_vertices.push_back(tile_geometry.vertices[i0]);
@@ -127,7 +128,7 @@ NwnPhysicsHullStats build_nwn_area_physics_hulls(
     //   (buildings/room walls) plus walkable edges bordering area void.
     // - Without surface_obscuring: walkable edges bordering non-walkable or void.
     const float min_edge_sq = config.min_boundary_edge_length * config.min_boundary_edge_length;
-    for (size_t t = 0; t < tri_count; ++t) {
+    for (size_t t = 0; t < boundary_count; ++t) {
         if (use_obscuring_surfaces) {
             if (tri_obscuring[t] != 0u) continue;
         } else {

@@ -249,7 +249,8 @@ PreviewStatus step_pc_follow_cameras(
                             pc_camera_min_pitch, pc_camera_max_pitch)
                 - zoom_offset;
         }
-        if (sample.recenter_camera) {
+        cam.recenter_camera = sample.recenter_camera;
+        if (cam.recenter_camera) {
             cam.pan_offset = {};
         } else if (sample.pan_axis != glm::vec2{0.0f}) {
             cam.pan_offset += project_camera_relative_move(sample.pan_axis, cam.yaw)

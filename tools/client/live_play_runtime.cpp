@@ -644,17 +644,20 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
             .desired_distance = distance,
             .dt_seconds = std::max(dt_seconds, 0.0f),
             .reset_smoothing = reset_camera_smoothing,
+            .recenter = source.recenter_camera,
         };
         const auto cam_res = physics::resolve_physics_camera(
             *physics_world, cam_cfg, cam_in, *camera_physics_state);
         if (cam_res.status == physics::PhysicsStatus::ok && finite_vec3(cam_res.resolved_eye)) {
             eye = cam_res.resolved_eye;
             if (camera_physics_state->wall_offset != glm::vec3{0.0f} || camera_physics_state->ground_lift > 0.0f) {
-                // Leave the heading alone while the actor is inside the middle
-                // of the frame. Look past the shoulder if it reaches the eye.
+                // Preserve the heading when a low eye reaches the shoulder.
+                // From above, looking past it can turn the actor out of frame.
                 const glm::vec3 to_actor = focus - eye;
                 const float along = glm::dot(glm::vec2{to_actor}, bearing) / cos_pitch;
-                const float lead = std::max(0.0f, k_live_camera_focus_height_offset - along);
+                const float overhead = glm::smoothstep(0.5f * k_live_camera_focus_height_offset,
+                    k_live_camera_focus_height_offset, std::abs(to_actor.z));
+                const float lead = (1.0f - overhead) * std::max(0.0f, k_live_camera_focus_height_offset - along);
                 const glm::vec3 aim = to_actor + forward * lead;
                 const float depth = std::max(cam_cfg.probe_radius, glm::dot(aim, forward));
                 const glm::vec3 off_axis = aim - forward * depth;
@@ -682,8 +685,7 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
 bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
-    physics::NwnPhysicsHullStats& out_stats,
-    std::span<const float> tile_max_z)
+    physics::NwnPhysicsHullStats& out_stats)
 {
     out_world = {};
     out_handles.clear();
@@ -709,21 +711,37 @@ bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     nav::NavGeometry tile_geom;
     (void)nav::build_area_tile_nav_geometry(
         view.width, view.height, tileset, view.tiles, resman, tile_geom);
+    return build_gameplay_camera_world(tile_geom, out_world, out_handles, out_stats);
+}
+
+bool build_gameplay_camera_world(const nav::NavGeometry& tile_geom,
+    physics::PhysicsWorldState& out_world,
+    physics::NwnAreaPhysicsHandles& out_handles,
+    physics::NwnPhysicsHullStats& out_stats)
+{
+    out_world = {};
+    out_handles.clear();
+    out_stats = {};
     if (!tile_geom.valid() || tile_geom.triangle_count() == 0u) {
         return false;
     }
 
+    // The renderer cuts away roofs. Raising the WOK walls to the roof line
+    // traps the eye behind buildings even when it has cleared the wall.
     Vector<uint8_t> surface_walkable;
     Vector<uint8_t> surface_obscuring;
     if (const auto* surfacemat = kernel::twodas().get("surfacemat")) {
-        (void)nav::build_nav_surface_walkability(*surfacemat, surface_walkable);
-        (void)nav::build_nav_surface_obscuring(*surfacemat, surface_obscuring);
+        const auto surfaces = nav::build_nav_surface_obscuring(*surfacemat, surface_obscuring);
+        if (surfaces.obscuring_count == 0u) {
+            surface_obscuring.clear();
+            (void)nav::build_nav_surface_walkability(*surfacemat, surface_walkable);
+        }
     }
 
-    physics::NwnPhysicsHullConfig hull_cfg{};
+    const physics::NwnPhysicsHullConfig hull_cfg{.extrude_boundaries = surface_obscuring.empty()};
     physics::NwnAreaPhysicsHulls hulls;
     out_stats = physics::build_nwn_area_physics_hulls(
-        tile_geom, surface_walkable, nullptr, hull_cfg, hulls, surface_obscuring, tile_max_z);
+        tile_geom, surface_walkable, nullptr, hull_cfg, hulls, surface_obscuring);
     if (out_stats.status != physics::PhysicsStatus::ok) {
         return false;
     }
@@ -1362,48 +1380,21 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.physics_world_ready = false;
         {
             const auto phys_start = std::chrono::steady_clock::now();
-            Vector<float> tile_max_z;
-            float max_roof_z = 0.0f;
-            if (const auto* installed_scene = viewer.scene();
-                installed_scene && installed_scene->area_render_scene
-                && snapshot.view.width > 0 && snapshot.view.height > 0) {
-                const auto& area_render = *installed_scene->area_render_scene;
-                const auto bounds = area_render.bounds();
-                const auto txs = area_render.tile_xs();
-                const auto tys = area_render.tile_ys();
-                const size_t count = std::min({bounds.size(), txs.size(), tys.size()});
-                tile_max_z.assign(
-                    static_cast<size_t>(snapshot.view.width) * static_cast<size_t>(snapshot.view.height),
-                    -1.0e9f);
-                for (size_t r = 0; r < count; ++r) {
-                    const int16_t tx = txs[r];
-                    const int16_t ty = tys[r];
-                    if (tx >= 0 && tx < snapshot.view.width
-                        && ty >= 0 && ty < snapshot.view.height
-                        && std::isfinite(bounds[r].max.z)) {
-                        const size_t tile_idx = static_cast<size_t>(ty) * static_cast<size_t>(snapshot.view.width)
-                            + static_cast<size_t>(tx);
-                        tile_max_z[tile_idx] = std::max(tile_max_z[tile_idx], bounds[r].max.z);
-                        max_roof_z = std::max(max_roof_z, bounds[r].max.z);
-                    }
-                }
-            }
             physics::NwnPhysicsHullStats hull_stats{};
             runtime.physics_world_ready = build_live_area_physics_world(
-                snapshot, runtime.physics_world, runtime.physics_handles, hull_stats, tile_max_z);
+                snapshot, runtime.physics_world, runtime.physics_handles, hull_stats);
             const double phys_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - phys_start)
                                        .count();
             if (runtime.physics_world_ready) {
                 LOG_F(INFO,
-                    "Live play physics [{}] ready in {:.2f}ms (terrain_tris={} obscuring_tris={} structural_tris={} boundary_edges={} max_roof_z={:.1f}m)",
+                    "Live play physics [{}] ready in {:.2f}ms (terrain_tris={} obscuring_tris={} structural_tris={} boundary_edges={})",
                     physics::physics_backend_name(),
                     phys_ms,
                     hull_stats.terrain_triangle_count,
                     hull_stats.obscuring_triangle_count,
                     hull_stats.structural_wall_triangle_count,
-                    hull_stats.boundary_edge_count,
-                    max_roof_z);
+                    hull_stats.boundary_edge_count);
             } else {
                 LOG_F(WARNING,
                     "Live play physics [{}]: unavailable for area '{}' (camera collision disabled)",

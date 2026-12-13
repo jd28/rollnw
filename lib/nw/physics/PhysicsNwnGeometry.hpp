@@ -28,6 +28,8 @@ struct NwnPhysicsHullConfig {
     /// T-junctions in open streets also have `adj < 0` and would otherwise
     /// create invisible mid-street walls.
     bool extrude_void_boundaries = false;
+    /// Disable for tactical views that can pass over the authored walls.
+    bool extrude_boundaries = true;
 };
 
 struct NwnObstacleHull {
@@ -67,7 +69,7 @@ struct NwnPhysicsHullStats {
 /// Builds backend-neutral terrain, extruded structural camera-wall hulls, and
 /// toggleable placeable/door obstacle meshes from NWN navigation geometry.
 /// When surface_obscuring is non-empty, camera_structural uses authored
-/// Obscuring surfaces + extruded non-obscuring/obscuring/void perimeter walls
+/// Obscuring surfaces + optional extruded perimeter walls
 /// (excluding Nonwalk curbs, DeepWater fountains, and Transparent fences).
 /// When surface_obscuring is empty, falls back to walkable/non-walkable edges.
 /// Rejects invalid geometry or non-positive config without partial output.

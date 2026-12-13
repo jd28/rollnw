@@ -84,6 +84,7 @@ struct PreviewCameraState {
     float distance = 8.0f;       // requested zoom
     float orbit_distance = 0.0f; // zero until the first input tick
     glm::vec2 pan_offset{0.0f};  // world XY relative to the followed actor
+    bool recenter_camera = false; // Home also requests release of collision offsets
 
     [[nodiscard]] glm::vec3 orbit_focus() const noexcept { return focus + glm::vec3{pan_offset, 0.0f}; }
     [[nodiscard]] float view_pitch() const noexcept;
