@@ -296,6 +296,10 @@ choose a Creature blueprint from the project tree; the choice is remembered
 for that project. Preview movement and item interactions do not modify the authored area.</p>
 <p>Move with WASD or the controller's left stick, orbit with the right mouse button
 or right stick, and zoom with the wheel, triggers, or shoulder buttons.
+Pulling back gradually steepens the view. Hold <strong>Shift + arrow keys</strong> to pan
+around the followed character and press <strong>Home</strong> to center the view again.
+Home clears any leftover camera offset and stops at a solid wall if the
+return path is blocked. These camera controls also work in live play.
 Hover over a visible ground item to highlight it. The highlight follows camera
 movement and clears when the pointer leaves the item or an overlay captures input.
 Click the item to approach and pick it up. Keyboard/controller movement or a new
@@ -329,6 +333,21 @@ Movement or another action
 can interrupt it, preserving the equipment state already committed. Other slots
 and creatures without draw clips change immediately. Combat,
 encounters, general gameplay scripts, and gameplay persistence are not included.</p>
+<h3 id="replaying-camera-regressions">Replaying camera regressions</h3>
+<p>With the client and tests built, run the following from the repository root.
+The tests generate two playable 3×3 city blocks using the stock NWN tileset.
+The street checks a full turn above the buildings. The gate checks wall
+contact, recentering and a low orbit.</p>
+<p>For a playtest with the camera controls untouched, see the
+<a href="https://github.com/jd28/rollnw/blob/main/issues/camera-collision-and-physics-hulls.md#how-much-should-the-camera-move-near-a-building">camera movement design note</a>.</p>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span><span class="s1">'GameplayCameraTest.*'</span><span class="o">)</span>
+./build/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build/tests/tmp/gameplay/camera_street<span class="w"> </span>--play-mode<span class="w"> </span>preview
+./build/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build/tests/tmp/gameplay/camera_gate<span class="w"> </span>--play-mode<span class="w"> </span>preview
+</code></pre></div>
+
+<p>To add a scene, pass an area and a spawn position to <code>write_gameplay_module</code>
+in <code>tests/gameplay_module.hpp</code>. Use a unique directory under <code>tmp/gameplay</code>.
+The test rewrites the project resources on each run.</p>
 <h2 id="command-line-import">Command-line import</h2>
 <div class="codehilite"><pre><span></span><code>rollnw-client<span class="w"> </span>import<span class="w"> </span><span class="s2">"/path/to/example.mod"</span><span class="w"> </span>./example-project
 </code></pre></div>
