@@ -202,6 +202,10 @@ for that project. Preview movement and item interactions do not modify the autho
 
 Move with WASD or the controller's left stick, orbit with the right mouse button
 or right stick, and zoom with the wheel, triggers, or shoulder buttons.
+Pulling back gradually steepens the view. Hold **Shift + arrow keys** to pan
+around the followed character and press **Home** to center the view again.
+Home clears any leftover camera offset and stops at a solid wall if the
+return path is blocked. These camera controls also work in live play.
 Hover over a visible ground item to highlight it. The highlight follows camera
 movement and clears when the pointer leaves the item or an overlay captures input.
 Click the item to approach and pick it up. Keyboard/controller movement or a new
@@ -236,6 +240,26 @@ Movement or another action
 can interrupt it, preserving the equipment state already committed. Other slots
 and creatures without draw clips change immediately. Combat,
 encounters, general gameplay scripts, and gameplay persistence are not included.
+
+### Replaying camera regressions
+
+With the client and tests built, run the following from the repository root.
+The tests generate two playable 3×3 city blocks using the stock NWN tileset.
+The street checks a full turn above the buildings. The gate checks wall
+contact, recentering and a low orbit.
+
+For a playtest with the camera controls untouched, see the
+[camera movement design note](../../issues/camera-collision-and-physics-hulls.md#how-much-should-the-camera-move-near-a-building).
+
+```sh
+(cd build/tests && ./rollnw_test --gtest_filter='GameplayCameraTest.*')
+./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/camera_street --play-mode preview
+./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/camera_gate --play-mode preview
+```
+
+To add a scene, pass an area and a spawn position to `write_gameplay_module`
+in `tests/gameplay_module.hpp`. Use a unique directory under `tmp/gameplay`.
+The test rewrites the project resources on each run.
 
 ## Command-line import
 

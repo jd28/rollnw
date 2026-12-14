@@ -139,7 +139,8 @@ float horizontal_distance_squared(const glm::vec3& lhs, const glm::vec3& rhs)
 
 bool valid_camera(const PreviewCameraState& camera)
 {
-    return finite(camera.focus)
+    return finite(camera.focus) && finite(camera.pan_offset)
+        && std::isfinite(camera.orbit_distance) && camera.orbit_distance >= 0.0f
         && std::isfinite(camera.yaw)
         && std::isfinite(camera.pitch)
         && std::isfinite(camera.distance)
@@ -522,6 +523,7 @@ PreviewFixedStepStats build_preview_tick_samples(
     if (!std::isfinite(elapsed_seconds) || elapsed_seconds < 0.0
         || !finite(frame_sample.move_axis)
         || !std::isfinite(frame_sample.turn_axis)
+        || !finite(frame_sample.pan_axis) || glm::any(glm::greaterThan(glm::abs(frame_sample.pan_axis), glm::vec2{1.0f}))
         || !finite(frame_sample.look_axis)
         || !std::isfinite(frame_sample.zoom_axis)
         || !std::isfinite(frame_sample.zoom_delta)

@@ -898,6 +898,17 @@ TEST(PhysicsWorld, CameraBoomCollisionDampingAndInitialOverlapParity)
     EXPECT_NEAR(r_free_wall.resolved_distance, 10.0f, 1.0e-3f);
     EXPECT_NEAR(r_free_wall.resolved_pitch_rad, 0.4f, 1.0e-3f);
 
+    PhysicsCameraInput near_wall = dao_into_tower;
+    near_wall.focus = {0.0f, 0.0f, 1.5f};
+    near_wall.desired_eye = {0.0f, 5.05f, 2.5f};
+    near_wall.desired_distance = glm::distance(near_wall.focus, near_wall.desired_eye);
+    PhysicsCameraState wall_state{};
+    const auto contact_wall = resolve_physics_camera(world, free_cfg, near_wall, wall_state);
+    ASSERT_TRUE(contact_wall.collided);
+    EXPECT_EQ(contact_wall.hit_layer, PhysicsLayer::camera_structural);
+    EXPECT_LT(contact_wall.resolved_eye.y, 5.0f - free_cfg.probe_radius);
+    EXPECT_FLOAT_EQ(wall_state.current_distance, near_wall.desired_distance);
+
     // Wheel zoom out smoothly glides toward desired_distance without jumping.
     PhysicsCameraInput free_zoom = dao_into_tower;
     free_zoom.desired_distance = 16.0f;
@@ -914,8 +925,191 @@ TEST(PhysicsWorld, CameraBoomCollisionDampingAndInitialOverlapParity)
     ASSERT_EQ(r_free_hill.status, PhysicsStatus::ok);
     EXPECT_TRUE(r_free_hill.collided);
     EXPECT_EQ(r_free_hill.hit_layer, PhysicsLayer::world_static);
-    EXPECT_NEAR(r_free_hill.resolved_distance, hill_dist, 1.0e-3f);
+    EXPECT_FLOAT_EQ(free_hill_state.current_distance, hill_dist);
+    EXPECT_NEAR(r_free_hill.resolved_eye.y, dao_into_hill.desired_eye.y, 1.0e-4f);
+    auto clear = dao_into_hill;
+    // Start east of the hill. Starting north would sweep through the tower
+    // at y = 5 before the eye could reach the terrain being tested.
+    clear.desired_eye.x = -clear.desired_eye.y;
+    clear.desired_eye.y = 0.0f;
+    ASSERT_FALSE(resolve_physics_camera(world, free_cfg, clear, free_hill_state).collided);
+    auto entry = dao_into_hill;
+    entry.reset_smoothing = false;
+    const auto contact = resolve_physics_camera(world, free_cfg, entry, free_hill_state);
+    ASSERT_TRUE(contact.collided);
+    EXPECT_GE(contact.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.001f);
+    clear.reset_smoothing = false;
+    EXPECT_GT(resolve_physics_camera(world, free_cfg, clear, free_hill_state).resolved_eye.z, clear.desired_eye.z);
+    clear.recenter = true;
+    EXPECT_NEAR(resolve_physics_camera(world, free_cfg, clear, free_hill_state).resolved_eye.z, clear.desired_eye.z, 0.001f);
     EXPECT_GE(r_free_hill.resolved_eye.z, 4.0f + free_cfg.ground_clearance - 0.1f);
+}
+
+TEST(PhysicsWorld, TacticalOrbitReleasesWallContactContinuously)
+{
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    const PhysicsPrimitiveShapeInput wall{
+        .kind = PhysicsShapeKind::box,
+        .half_extents = {10.0f, 0.01f, 5.0f},
+    };
+    PhysicsShapeResult shape{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&wall, 1u}, std::span{&shape, 1u}).output_count, 1u);
+    const PhysicsBodyCreateInput place_wall{
+        .shape = shape.id,
+        .position = {0.0f, 5.01f, 5.0f},
+        .layer = PhysicsLayer::camera_structural,
+    };
+    PhysicsBodyCreateResult body{};
+    ASSERT_EQ(create_bodies(world, std::span{&place_wall, 1u}, std::span{&body, 1u}).output_count, 1u);
+
+    PhysicsCameraConfig config{};
+    config.mode = PhysicsCameraMode::crpg_free;
+    config.zoom_tau_s = 0.0f;
+    const glm::vec3 focus{0.0f, 0.0f, 1.25f};
+    // Step the requested eye beyond both faces and beyond the local probe reach.
+    PhysicsCameraState crossing{};
+    for (float y : {4.4f, 4.7f, 5.0f, 5.3f, 5.6f, 6.2f, 6.2f}) {
+        const glm::vec3 eye{0.0f, y, 2.5f};
+        const auto result = resolve_physics_camera(world, config, {
+                                                                      .focus = focus,
+                                                                      .desired_eye = eye,
+                                                                      .desired_distance = glm::distance(eye, focus),
+                                                                      .dt_seconds = 1.0f / 60.0f,
+                                                                  },
+            crossing);
+        ASSERT_EQ(result.status, PhysicsStatus::ok);
+        EXPECT_LE(result.resolved_eye.y, 5.0f - config.probe_radius + 0.001f);
+    }
+    // Home must keep sweeping from the near side, even when the requested
+    // position is farther through the wall than the initial local probe.
+    PhysicsCameraInput home{
+        .focus = focus,
+        .desired_eye = {0.0f, 6.2f, 2.5f},
+        .desired_distance = glm::distance(focus, glm::vec3{0.0f, 6.2f, 2.5f}),
+        .dt_seconds = 1.0f / 60.0f,
+        .recenter = true,
+    };
+    for (int tick = 0; tick < 3; ++tick) {
+        const auto blocked = resolve_physics_camera(world, config, home, crossing);
+        ASSERT_TRUE(blocked.collided);
+        EXPECT_LE(blocked.resolved_eye.y, 5.0f - config.probe_radius);
+    }
+    home.desired_eye.y = 4.0f;
+    home.desired_distance = glm::distance(home.desired_eye, focus);
+    EXPECT_LT(glm::distance(resolve_physics_camera(world, config, home, crossing).resolved_eye, home.desired_eye), 0.001f);
+
+    for (int hz : {30, 60, 120}) {
+        SCOPED_TRACE(hz);
+        PhysicsCameraState state{};
+        const float dt = 1.0f / static_cast<float>(hz);
+        glm::vec3 last_offset{};
+        bool was_touching = false;
+        int releases = 0;
+        // A twelve-second orbit. Compare the collision correction between frames
+        // so the angular motion commanded by the player does not count as jitter.
+        for (int frame = 0; frame <= 12 * hz; ++frame) {
+            const float yaw = glm::radians(30.0f) * static_cast<float>(frame) * dt;
+            const glm::vec3 eye = focus + 8.0f * glm::vec3{std::cos(0.65f) * std::cos(yaw), std::cos(0.65f) * std::sin(yaw), std::sin(0.65f)};
+            const PhysicsCameraInput input{
+                .focus = focus,
+                .desired_eye = eye,
+                .desired_distance = 8.0f,
+                .dt_seconds = dt,
+            };
+            const auto result = resolve_physics_camera(world, config, input, state);
+            ASSERT_EQ(result.status, PhysicsStatus::ok);
+            const auto offset = result.resolved_eye - eye;
+            if (result.collided && eye.y < 5.0f) {
+                EXPECT_LE(result.resolved_eye.y, 5.0f - config.probe_radius + 0.001f);
+            }
+            if (was_touching && !result.collided) {
+                ++releases;
+                // At most one frame of exponential release, not the whole offset.
+                const float limit = glm::length(last_offset) * (1.0f - std::exp(-dt / config.ease_out_tau_s)) + 0.001f;
+                EXPECT_LE(glm::distance(offset, last_offset), limit);
+                auto held = state;
+                for (int tick = 0; tick < 2 * hz; ++tick) {
+                    const auto stopped = resolve_physics_camera(world, config, input, held);
+                    ASSERT_LT(glm::distance(stopped.resolved_eye, result.resolved_eye), 1.0e-5f);
+                }
+                auto fresh = state;
+                auto reset_input = input;
+                reset_input.reset_smoothing = true;
+                EXPECT_LT(glm::distance(resolve_physics_camera(world, config, reset_input, fresh).resolved_eye, eye), 0.001f);
+            }
+            was_touching = result.collided;
+            last_offset = offset;
+        }
+        EXPECT_GT(releases, 0);
+        EXPECT_LT(glm::length(last_offset), 0.001f);
+    }
+
+    // A fast diagonal step can cross two thin faces at once. The slide along
+    // the first wall must collide with the second one before entering the corner.
+    PhysicsBodyCreateInput cross_wall = place_wall;
+    cross_wall.position = {5.01f, 0.0f, 5.0f};
+    cross_wall.rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3{0.0f, 0.0f, 1.0f});
+    ASSERT_EQ(create_bodies(world, std::span{&cross_wall, 1u}, std::span{&body, 1u}).output_count, 1u);
+    PhysicsCameraState corner{};
+    PhysicsCameraInput diagonal{
+        .focus = focus,
+        .desired_eye = {4.0f, 4.0f, 2.5f},
+        .dt_seconds = 1.0f / 60.0f,
+    };
+    diagonal.desired_distance = glm::distance(focus, diagonal.desired_eye);
+    ASSERT_FALSE(resolve_physics_camera(world, config, diagonal, corner).collided);
+    diagonal.desired_eye = {6.5f, 7.0f, 2.5f};
+    diagonal.desired_distance = glm::distance(focus, diagonal.desired_eye);
+    const auto stopped = resolve_physics_camera(world, config, diagonal, corner);
+    EXPECT_TRUE(stopped.collided);
+    EXPECT_LE(stopped.resolved_eye.x, 5.0f - config.probe_radius);
+    EXPECT_LE(stopped.resolved_eye.y, 5.0f - config.probe_radius);
+    EXPECT_GT(stopped.resolved_eye.x, 4.5f);
+}
+
+TEST(PhysicsWorld, TacticalOrbitClearsWallOffsetWhenItsLengthUnderflows)
+{
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    PhysicsCameraConfig config{};
+    config.mode = PhysicsCameraMode::crpg_free;
+    PhysicsCameraInput input{.desired_eye = {0.0f, 4.0f, 0.0f}, .desired_distance = 4.0f, .dt_seconds = 1.0f / 60.0f};
+    PhysicsCameraState state{};
+    ASSERT_EQ(resolve_physics_camera(world, config, input, state).status, PhysicsStatus::ok);
+
+    // The component is a normal float, but its square rounds to zero.
+    state.wall_offset.x = std::numeric_limits<float>::min();
+    input.focus.x += 1.0f;
+    input.desired_eye.x += 1.0f;
+    const auto result = resolve_physics_camera(world, config, input, state);
+    ASSERT_EQ(result.status, PhysicsStatus::ok);
+    EXPECT_EQ(state.wall_offset, glm::vec3{0.0f});
+    EXPECT_EQ(result.resolved_eye, input.desired_eye);
+}
+
+TEST(PhysicsWorld, TacticalFollowPassesUnderAnOverheadFloor)
+{
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    const PhysicsPrimitiveShapeInput slab{.kind = PhysicsShapeKind::box, .half_extents = {1.0f, 2.0f, 0.05f}};
+    PhysicsShapeResult shape{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&slab, 1}, std::span{&shape, 1}).output_count, 1u);
+    const PhysicsBodyCreateInput overhead{.shape = shape.id, .position = {0.0f, 0.0f, 3.0f}, .layer = PhysicsLayer::world_static};
+    PhysicsBodyCreateResult body{};
+    ASSERT_EQ(create_bodies(world, std::span{&overhead, 1}, std::span{&body, 1}).output_count, 1u);
+
+    PhysicsCameraConfig config{};
+    config.mode = PhysicsCameraMode::crpg_free;
+    PhysicsCameraState state{};
+    for (int frame = 0; frame <= 90; ++frame) {
+        const glm::vec3 eye{-1.5f + static_cast<float>(frame) / 30.0f, 0.0f, 1.75f};
+        const glm::vec3 focus = eye + glm::vec3{0.0f, 4.0f, -0.5f};
+        const PhysicsCameraInput input{.focus = focus, .desired_eye = eye, .desired_distance = glm::distance(eye, focus), .dt_seconds = 1.0f / 60.0f};
+        const auto result = resolve_physics_camera(world, config, input, state);
+        ASSERT_EQ(result.status, PhysicsStatus::ok);
+        EXPECT_NEAR(result.resolved_eye.z, eye.z, 0.0001f);
+    }
 }
 
 } // namespace

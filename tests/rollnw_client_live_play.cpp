@@ -12,8 +12,10 @@
 #include <nw/smalls/runtime.hpp>
 
 #ifdef ROLLNW_TEST_HAS_SCENE
+#include "gameplay_module.hpp"
 #include "live_play_runtime.hpp"
 
+#include <nw/objects/ObjectManager.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
 #endif
 
@@ -656,6 +658,12 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     ASSERT_EQ(updates.door_animations.size(), 1u);
     EXPECT_EQ(updates.door_animations[0].phase, render::viewer::AreaDoorAnimationPhase::hold);
 
+    camera.yaw = 1.83f;
+    session.controlled_actor = runner;
+    ASSERT_TRUE(build_live_scene_frame_updates(session, 10.15, camera, updates));
+    EXPECT_FLOAT_EQ(camera.yaw, 1.83f);
+    EXPECT_NEAR(camera.focus.x, 10.0f, 0.001f);
+
     // Non-finite render time rejects cleanly without corrupting camera.
     const glm::vec3 saved_focus = camera.focus;
     EXPECT_FALSE(build_live_scene_frame_updates(
@@ -669,16 +677,16 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     PreviewInputSample cam_in{};
     cam_in.look_axis = {1.0f, -10.0f};
     cam_in.zoom_delta = 100.0f;
-    ASSERT_TRUE(update_live_follow_camera(camera, cam_in, 0.05));
-    EXPECT_GE(camera.pitch, -1.45f);
-    EXPECT_LE(camera.pitch, -0.05f);
+    ASSERT_EQ(step_pc_follow_camera(camera, cam_in, 0.05), PreviewStatus::ok);
+    EXPECT_GE(camera.view_pitch(), -1.45f);
+    EXPECT_LE(camera.view_pitch(), -0.05f);
     EXPECT_GE(camera.distance, 2.0f);
     EXPECT_LE(camera.distance, 40.0f);
 
     PreviewInputSample bad_cam{};
     bad_cam.zoom_delta = std::numeric_limits<float>::infinity();
-    EXPECT_FALSE(update_live_follow_camera(camera, bad_cam, 0.016));
-    EXPECT_FALSE(update_live_follow_camera(camera, cam_in, -0.1));
+    EXPECT_EQ(step_pc_follow_camera(camera, bad_cam, 0.016), PreviewStatus::invalid_input);
+    EXPECT_EQ(step_pc_follow_camera(camera, cam_in, -0.1), PreviewStatus::invalid_input);
 }
 
 TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawnDusk)
@@ -1121,6 +1129,7 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
     player_camera.yaw = 0.75f;
     player_camera.pitch = -0.62f;
     player_camera.distance = 11.5f;
+    player_camera.pan_offset = {3.0f, -4.0f};
     const PreviewCameraState saved = player_camera;
 
     const ObjectHandle actor = make_handle(42, ObjectType::creature);
@@ -1136,6 +1145,11 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
 
     // Gameplay occlusion is enabled with floor protection strictly above ground (feet.z + 0.5m).
     EXPECT_TRUE(session.camera_occlusion_config().enabled);
+    EXPECT_TRUE(session.camera_occlusion_config().character_silhouette);
+    EXPECT_EQ(session.camera_occlusion_config().actor_focus, player_camera.focus);
+    EXPECT_EQ(session.camera_occlusion_config().focus_position, player_camera.orbit_focus());
+    EXPECT_EQ(session.camera().get_target(), player_camera.orbit_focus());
+    EXPECT_NEAR(glm::distance(session.camera().get_position(), session.camera().get_target()), 11.5f, 0.001f);
     EXPECT_EQ(session.camera_occlusion_config().ignored_object, actor);
     EXPECT_NEAR(session.camera_occlusion_config().floor_cutoff_z, 0.5f, 1e-4f);
 
@@ -1144,36 +1158,176 @@ TEST(LivePlayClientTest, LiveCameraOcclusionPreservesPlayerControlsAndEnablesGam
     EXPECT_FALSE(session.camera_occlusion_config().enabled);
 }
 
-TEST(LivePlayClientTest, WallClampedCameraBlocksOutwardZoomDebtAndZoomsInImmediately)
+struct GameplayCameraTest : testing::Test {
+    static constexpr float dt = 1.0f / 60.0f;
+    physics::PhysicsWorldState world;
+    physics::NwnAreaPhysicsHandles handles;
+    physics::PhysicsCameraState state{};
+    render::viewer::PreviewRenderResources resources{nullptr};
+    render::viewer::ViewerSession viewer{resources};
+    PreviewCameraState camera{};
+
+    void load_city_block(const char* name, const std::array<AreaTile, 9>& tiles, glm::vec3 entry)
+    {
+        const auto path = std::filesystem::path{"tmp/gameplay"} / name;
+        auto* block = kernel::objects().make<Area>();
+        ASSERT_NE(block, nullptr);
+        block->resref = Resref{name};
+        block->name.add(LanguageID::english, name);
+        block->tileset_resref = Resref{"tcn01"};
+        block->width = block->height = 3;
+        block->tiles.assign(tiles.begin(), tiles.end());
+        ASSERT_NO_FATAL_FAILURE(test::write_gameplay_module(path, *block, entry));
+        auto* module = kernel::load_module(path);
+        ASSERT_NE(module, nullptr);
+        auto* area = module->get_area(0);
+        ASSERT_NE(area, nullptr);
+
+        server::AreaViewSnapshot snapshot{};
+        auto& view = snapshot.view;
+        view.tileset = area->tileset_resref.view();
+        view.width = area->width;
+        view.height = area->height;
+        view.tiles.assign(area->tiles.begin(), area->tiles.end());
+        physics::NwnPhysicsHullStats stats{};
+        ASSERT_TRUE(build_live_area_physics_world(snapshot, world, handles, stats));
+        ASSERT_GT(stats.obscuring_triangle_count, 0u);
+        camera.focus = module->entry_position + glm::vec3{0, 0, k_live_camera_focus_height_offset};
+    }
+
+    glm::vec3 tick(PreviewInputSample input = {})
+    {
+        EXPECT_EQ(step_pc_follow_camera(camera, input, dt), PreviewStatus::ok);
+        apply_live_preview_camera_with_occlusion(viewer, camera, ObjectHandle{}, dt, &world, &state);
+        return viewer.camera().get_position();
+    }
+};
+
+TEST_F(GameplayCameraTest, OrbitsAboveCityWallsInBothDirections)
 {
-    PreviewCameraState cam{};
-    cam.distance = 12.0f;
+    // Stock city tiles around Archer's Mart in ms_4city, local origin (80, 70).
+    const std::array<AreaTile, 9> tiles{{
+        {281, 0, 0},
+        {207, 0, 2},
+        {207, 0, 1},
+        {280, 0, 0},
+        {204, 0, 3},
+        {207, 0, 0},
+        {208, 0, 3},
+        {17, 0, 1},
+        {202, 0, 1},
+    }};
+    ASSERT_NO_FATAL_FAILURE(load_city_block("camera_street", tiles, {13.277f, 17.20f, 0.2f}));
+    const auto start = tick();
+    for (float direction : {-1.0f, 1.0f}) {
+        PreviewInputSample turn{};
+        turn.look_axis.x = direction * glm::radians(360.0f) / (3.0f * pc_camera_look_radians_per_second);
+        for (int frame = 0; frame < 180; ++frame) {
+            ASSERT_NEAR(glm::distance(tick(turn), camera.focus), camera.distance, 0.05f) << frame;
+        }
+        EXPECT_LT(glm::distance(tick(), start), 0.05f);
+    }
+}
 
-    physics::PhysicsCameraState clamped{};
-    clamped.current_distance = 4.0f;
-    clamped.collided = true;
-    clamped.initialized = true;
+TEST_F(GameplayCameraTest, LowOrbitRecoversAtCityGate)
+{
+    // Northern gate in ms_4city, local origin (60, 130).
+    const std::array<AreaTile, 9> tiles{{
+        {316, 0, 1},
+        {44, 0, 2},
+        {316, 0, 3},
+        {0, 0, 1},
+        {262, 0, 2},
+        {237, 0, 2},
+        {219, 0, 3},
+        {240, 0, 2},
+        {239, 0, 2},
+    }};
+    ASSERT_NO_FATAL_FAILURE(load_city_block("camera_gate", tiles, {13.626f, 12.343f, 0.0f}));
+    camera.distance = 5.0f;
+    const auto start = tick();
+    PreviewInputSample pan{};
+    pan.pan_axis.x = -1.0f;
+    for (int frame = 0; frame < 60; ++frame) {
+        tick(pan);
+    }
+    ASSERT_GT(glm::length(state.wall_offset), 0.5f);
+    PreviewInputSample home{};
+    home.recenter_camera = true;
+    EXPECT_LT(glm::distance(tick(home), start), 0.05f);
+    EXPECT_LT(glm::distance(tick(), start), 0.05f);
 
-    // 1. Scrolling OUT while wall-clamped MUST NOT silently bank outward zoom debt!
-    PreviewInputSample zoom_out{};
-    zoom_out.zoom_delta = -5.0f; // 5 wheel notches outward
-    ASSERT_TRUE(update_live_follow_camera(cam, zoom_out, pc_fixed_step_seconds, &clamped));
-    EXPECT_FLOAT_EQ(cam.distance, 12.0f);
+    const auto check_turn = [&]() {
+        SCOPED_TRACE(camera.distance);
+        const auto initial = tick();
+        PreviewInputSample turn{};
+        turn.look_axis.x = glm::radians(360.0f) / (2.5f * pc_camera_look_radians_per_second);
+        for (int frame = 0; frame < 270; ++frame) {
+            if (frame == 150) { turn = {}; }
+            tick(turn);
+            const auto& view = viewer.camera();
+            const auto clip = view.get_projection_matrix() * view.get_view_matrix() * glm::vec4{camera.focus, 1.0f};
+            ASSERT_LT(std::max(std::abs(clip.x), std::abs(clip.y)), clip.w) << frame;
+        }
+        EXPECT_LT(glm::distance(viewer.camera().get_position(), initial), 0.05f);
+    };
+    check_turn();
 
-    // 2. Scrolling IN while wall-clamped snaps from the clamped distance (4.0m)
-    //    so the very first scroll click responds immediately with zero dead zone.
-    PreviewInputSample zoom_in{};
-    zoom_in.zoom_delta = 1.0f; // 1 wheel notch inward
-    ASSERT_TRUE(update_live_follow_camera(cam, zoom_in, pc_fixed_step_seconds, &clamped));
-    EXPECT_NEAR(cam.distance, 4.0f - pc_camera_zoom_units_per_wheel_step, 1e-4f);
+    // Beside the eastern tower a wall can hold the eye on the opposite
+    // side of the actor during a turn at the default zoom.
+    state = {};
+    camera = {};
+    camera.focus = {26.397f, 12.474f, k_live_camera_focus_height_offset};
+    camera.yaw = glm::radians(67.5f);
+    check_turn();
+}
 
-    // 3. Once clear of the wall (!collided), zooming out works normally.
-    clamped.collided = false;
-    PreviewInputSample zoom_out_clear{};
-    zoom_out_clear.zoom_delta = -2.0f;
-    const float before_clear = cam.distance;
-    ASSERT_TRUE(update_live_follow_camera(cam, zoom_out_clear, pc_fixed_step_seconds, &clamped));
-    EXPECT_NEAR(cam.distance, before_clear + 2.0f * pc_camera_zoom_units_per_wheel_step, 1e-4f);
+TEST(LivePlayClientTest, LowFollowCameraKeepsItsHeadingAsTheActorApproachesAWall)
+{
+    using namespace nw::physics;
+    PhysicsWorldState world;
+    ASSERT_EQ(initialize_physics_world(world, {.query_only = true}), PhysicsStatus::ok);
+    const PhysicsPrimitiveShapeInput wall{.kind = PhysicsShapeKind::box, .half_extents = {0.01f, 6.0f, 3.0f}};
+    PhysicsShapeResult shape{};
+    ASSERT_EQ(create_primitive_shapes(world, std::span{&wall, 1}, std::span{&shape, 1}).output_count, 1u);
+    const PhysicsBodyCreateInput solid{.shape = shape.id, .position = {0.0f, 0.0f, 3.0f}, .layer = PhysicsLayer::camera_structural};
+    PhysicsBodyCreateResult body{};
+    ASSERT_EQ(create_bodies(world, std::span{&solid, 1}, std::span{&body, 1}).output_count, 1u);
+
+    render::viewer::PreviewRenderResources resources{nullptr};
+    render::viewer::ViewerSession viewer{resources};
+    for (int hz : {30, 60, 120}) {
+        for (float heading : {0.0f, glm::radians(30.0f)}) {
+            PhysicsCameraState state{};
+            PreviewCameraState camera{};
+            camera.distance = 3.0f;
+            camera.pitch += -0.1f - camera.view_pitch();
+            camera.yaw = heading;
+            for (int frame = 0; frame <= 2 * hz; ++frame) {
+                // The actor walks to within 15 cm of the face. The camera sphere
+                // stops first, and the actor passes its center on the final steps.
+                camera.focus = {4.15f - 2.0f * static_cast<float>(frame) / static_cast<float>(hz), 0.0f, 1.25f};
+                apply_live_preview_camera_with_occlusion(viewer, camera, ObjectHandle{}, 1.0f / static_cast<float>(hz), &world, &state, frame == 0);
+                const auto forward = viewer.camera().get_forward();
+                ASSERT_NEAR(std::atan2(forward.y, forward.x), heading, 0.01f);
+                ASSERT_NEAR(forward.z, -std::sin(0.1f), 0.01f);
+                ASSERT_GE(viewer.camera().get_position().x, 0.3f);
+                EXPECT_EQ(viewer.camera_occlusion_config().focus_position, camera.focus);
+            }
+            EXPECT_GT(glm::length(state.wall_offset), 2.0f);
+            // Walk back into open space and stop before the offset has eased
+            // away. A turn can finish settling, but follow stops with the actor.
+            camera.focus.x = 4.15f;
+            const float dt = 1.0f / static_cast<float>(hz);
+            apply_live_preview_camera_with_occlusion(viewer, camera, ObjectHandle{}, dt, &world, &state);
+            const auto stopped = viewer.camera().get_position();
+            ASSERT_GT(glm::length(state.wall_offset), 0.5f);
+            for (int frame = 0; frame < hz; ++frame) {
+                apply_live_preview_camera_with_occlusion(viewer, camera, ObjectHandle{}, dt, &world, &state);
+                ASSERT_LT(glm::distance(viewer.camera().get_position(), stopped), 1.0e-5f);
+            }
+        }
+    }
 }
 
 #endif // ROLLNW_TEST_HAS_SCENE

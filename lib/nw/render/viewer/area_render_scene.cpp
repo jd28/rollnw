@@ -209,26 +209,20 @@ bool append_tile_surface_range(
     nw::render::Bounds bounds{};
     bool has_bounds = false;
     size_t solid_triangle_end = triangle_begin;
-    // Partition solid (tile_fade 0 / 2 base cap) triangles first and fadeable
-    // (tile_fade 1 / 4) triangles second so faded tiles can click-through in O(1)
-    // without per-triangle flags.
-    for (int fade_pass = 0; fade_pass < 2; ++fade_pass) {
-        if (fade_pass == 1) {
-            solid_triangle_end = triangles.size();
-        }
+    size_t neighbor_triangle_begin = triangle_begin;
+    for (const auto group : {kTileFadeNone, kTileFadeFadeable, kTileFadeNeighbor}) {
+        if (group == kTileFadeFadeable) { solid_triangle_end = triangles.size(); }
+        if (group == kTileFadeNeighbor) { neighbor_triangle_begin = triangles.size(); }
         for (const auto& primitive : model.primitives) {
-            const bool is_fadeable = nw::render::tile_fade_is_fadeable(primitive.tile_fade);
-            if ((fade_pass == 0 && is_fadeable) || (fade_pass == 1 && !is_fadeable)) {
-                continue;
-            }
+            const auto flag = tile_fade_is_fadeable(primitive.tile_fade) ? primitive.tile_fade : kTileFadeNone;
+            if (flag != group) { continue; }
             if (primitive.skinned || primitive.vertex_count == 0u || primitive.index_count < 3u) {
                 continue;
             }
             if (primitive.material < model.materials.size()) {
-                const auto& mat = model.materials[primitive.material];
-                if (mat.alpha_mode == nw::render::MaterialMode::cutout
-                    || mat.alpha_mode == nw::render::MaterialMode::transparent
-                    || mat.double_sided) {
+                const auto& material = model.materials[primitive.material];
+                if (material.alpha_mode == MaterialMode::cutout || material.alpha_mode == MaterialMode::transparent
+                    || material.double_sided) {
                     continue;
                 }
             }
@@ -288,6 +282,7 @@ bool append_tile_surface_range(
         .first_triangle = static_cast<uint32_t>(triangle_begin),
         .triangle_count = static_cast<uint32_t>(triangles.size() - triangle_begin),
         .fadeable_triangle_count = static_cast<uint32_t>(triangles.size() - solid_triangle_end),
+        .neighbor_triangle_count = static_cast<uint32_t>(triangles.size() - neighbor_triangle_begin),
     });
     return true;
 }
@@ -810,24 +805,13 @@ bool build_render_model_selection_bones(
 
 constexpr float kClickThroughFadeThreshold = 0.05f;
 
-[[nodiscard]] bool model_is_faded_for_picking(
-    std::span<const float> model_fade_amounts,
-    size_t model_index) noexcept
-{
-    if (model_index >= model_fade_amounts.size()) {
-        return false;
-    }
-    const float value = model_fade_amounts[model_index];
-    return std::isfinite(value) && value > kClickThroughFadeThreshold;
-}
-
 void trace_render_model_record(
     const ViewerRay& ray,
     uint32_t model_index,
     const nw::render::ModelInstanceHandle instance_handle,
     const PreviewScene& scene,
     float& nearest_distance,
-    bool skip_fadeable_primitives = false) noexcept
+    TileCutaway fade = {}) noexcept
 {
     if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
         return;
@@ -839,7 +823,7 @@ void trace_render_model_record(
 
     const auto& model = *scene.static_models[model_index];
     for (const auto& primitive : model.primitives) {
-        if (skip_fadeable_primitives && nw::render::tile_fade_is_fadeable(primitive.tile_fade)) {
+        if (fade.amount(primitive.tile_fade) > kClickThroughFadeThreshold) {
             continue;
         }
         if (primitive.vertex_count == 0u || primitive.index_count == 0u
@@ -1089,15 +1073,15 @@ AreaObjectSelection select_area_object_geometry(
         if (kinds[record_index] == nw::ObjectType::sound) {
             record_distance = *bounds_distance;
         } else {
-            const bool skip_fadeable = model_is_faded_for_picking(
-                options.model_fade_amounts, model_indices[record_index]);
+            const auto model = model_indices[record_index];
+            const auto fade = tile_cutaway_at(options.model_fade_amounts, model);
             trace_render_model_record(
                 *normalized_ray,
                 model_indices[record_index],
                 instance_handles[record_index],
                 scene,
                 record_distance,
-                skip_fadeable);
+                fade);
         }
         if (record_distance >= nearest_distance) {
             continue;
@@ -1211,7 +1195,8 @@ bool valid_area_surface_geometry_protocol(
     uint64_t triangle_offset = 0u;
     for (const auto& geometry : geometries) {
         if (geometry.first_triangle != triangle_offset
-            || geometry.fadeable_triangle_count > geometry.triangle_count) {
+            || geometry.fadeable_triangle_count > geometry.triangle_count
+            || geometry.neighbor_triangle_count > geometry.fadeable_triangle_count) {
             return false;
         }
         triangle_offset += geometry.triangle_count;
@@ -1336,7 +1321,7 @@ void trace_area_surface_instances(
     std::span<const AreaSurfaceTriangle> triangles,
     std::span<const AreaSurfaceInstance> instances,
     std::span<AreaSurfaceHit> hits,
-    std::span<const float> model_fade_amounts) noexcept
+    std::span<const TileCutaway> model_fade_amounts) noexcept
 {
     std::fill(hits.begin(), hits.end(), AreaSurfaceHit{});
     if (rays.size() != hits.size()
@@ -1374,10 +1359,13 @@ void trace_area_surface_instances(
 
             const auto& geometry
                 = geometries[instance.geometry_index];
-            const bool skip_fadeable = model_is_faded_for_picking(model_fade_amounts, instance_index);
-            const uint32_t active_triangle_count = skip_fadeable
-                ? (geometry.triangle_count - geometry.fadeable_triangle_count)
-                : geometry.triangle_count;
+            const auto fade = tile_cutaway_at(model_fade_amounts, instance_index);
+            uint32_t active_triangle_count = geometry.triangle_count;
+            if (fade.direct > kClickThroughFadeThreshold) {
+                active_triangle_count -= geometry.fadeable_triangle_count;
+            } else if (fade.neighbor > kClickThroughFadeThreshold) {
+                active_triangle_count -= geometry.neighbor_triangle_count;
+            }
             if (active_triangle_count == 0u) {
                 continue;
             }
@@ -1423,7 +1411,7 @@ void trace_area_surface_instances(
 
 AreaSurfaceHit AreaRenderScene::trace_surface(
     const ViewerRay& ray,
-    std::span<const float> model_fade_amounts) const noexcept
+    std::span<const TileCutaway> model_fade_amounts) const noexcept
 {
     AreaSurfaceHit result;
     trace_area_surface_instances(
@@ -1564,7 +1552,7 @@ void select_area_object_candidates(
     const AreaRenderScene& records,
     const PreviewScene& scene,
     std::span<AreaObjectCandidateSelection> selections,
-    std::span<const float> model_fade_amounts)
+    std::span<const TileCutaway> model_fade_amounts)
 {
     std::fill(selections.begin(), selections.end(), AreaObjectCandidateSelection{});
     if (rays.size() != selections.size()
@@ -1635,7 +1623,7 @@ AreaObjectCandidateSelection select_area_object_candidate(
     std::span<const nw::ObjectHandle> candidates,
     const AreaRenderScene& records,
     const PreviewScene& scene,
-    std::span<const float> model_fade_amounts)
+    std::span<const TileCutaway> model_fade_amounts)
 {
     AreaObjectCandidateSelection result;
     select_area_object_candidates(

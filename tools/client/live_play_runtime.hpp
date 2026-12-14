@@ -95,7 +95,7 @@ struct LiveSceneFrameUpdates {
     std::vector<render::viewer::AreaCreatureAnimationInput> creature_animations;
     std::vector<render::viewer::AreaDoorAnimationInput> door_animations;
     absl::flat_hash_map<uint64_t, nav::NavDoorState> previous_door_states;
-    ObjectHandle camera_aligned_actor{};
+    bool has_camera_heading = false;
     bool has_camera_focus = false;
 };
 
@@ -114,17 +114,6 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
     double render_time_s,
     PreviewCameraState& camera,
     LiveSceneFrameUpdates& out);
-
-// Applies look_axis, zoom_axis, and zoom_delta from a translated PreviewInputSample
-// onto the follow camera with explicit pitch and distance clamping. When
-// physics_state indicates the camera is currently wall-clamped, blocks invisible
-// outward zoom debt and snaps inward zoom from the live clamped distance so the
-// first scroll click inward responds immediately. Rejects non-finite inputs
-// without mutating camera.
-bool update_live_follow_camera(PreviewCameraState& camera,
-    const PreviewInputSample& sample,
-    double frame_seconds,
-    const physics::PhysicsCameraState* physics_state = nullptr) noexcept;
 
 // Batch transform: maps authoritative simulation tick numbers into normalized
 // viewer day/night cycle elapsed seconds in [0, kAreaDayNightCycleSeconds)
@@ -158,9 +147,8 @@ bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& co
 void apply_live_preview_camera(render::viewer::Camera& target,
     const PreviewCameraState& source) noexcept;
 
-// Applies PreviewCameraState to a gameplay ViewerSession with occluded
-// character silhouette sightline tracking and optional backend-neutral
-// physics swept-sphere camera collision. Never mutates `source`.
+// Applies the gameplay orbit and its authored cutaway sightline. An available
+// physics world protects clearance at the eye. The requested orbit is read-only.
 void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& viewer,
     const PreviewCameraState& source,
     ObjectHandle controlled_actor,
@@ -169,14 +157,16 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     physics::PhysicsCameraState* camera_physics_state = nullptr,
     bool reset_camera_smoothing = false) noexcept;
 
-// Builds a query-only PhysicsWorldState for a replicated live AreaViewSnapshot
-// (terrain on world_static + watertight Obscuring/perimeter walls on
-// camera_structural) using local resman and surfacemat.2da.
+// Live and preview cameras share the same query-only WOK terrain and walls.
+bool build_gameplay_camera_world(const nav::NavGeometry& tile_geom,
+    physics::PhysicsWorldState& out_world,
+    physics::NwnAreaPhysicsHandles& out_handles,
+    physics::NwnPhysicsHullStats& out_stats);
+
 bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
-    physics::NwnPhysicsHullStats& out_stats,
-    std::span<const float> tile_max_z = {});
+    physics::NwnPhysicsHullStats& out_stats);
 
 // Builds a gameplay-mode (nw::ObjectVisualRenderMode::game, zero editor helpers)
 // external PreviewScene from a replicated AreaViewSnapshot using local resman.

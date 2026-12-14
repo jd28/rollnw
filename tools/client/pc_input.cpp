@@ -13,6 +13,12 @@ bool finite(glm::vec2 value) noexcept
     return std::isfinite(value.x) && std::isfinite(value.y);
 }
 
+float zoom_pitch_offset(float distance) noexcept
+{
+    constexpr float standard_distance = 8.0f;
+    return -0.85f * (glm::smoothstep(2.0f, 18.0f, distance) - glm::smoothstep(2.0f, 18.0f, standard_distance));
+}
+
 bool normalized_axis(float value) noexcept
 {
     return std::isfinite(value) && value >= -1.0f && value <= 1.0f;
@@ -113,7 +119,10 @@ PreviewStatus translate_pc_input_samples(std::span<const PcDeviceSample> inputs,
         } else {
             sample.flags &= ~preview_input_camera_relative_move;
         }
-        sample.look_axis = keyboard_look + gamepad_look;
+        const bool panning = key(PcKey::left_shift) || key(PcKey::right_shift);
+        sample.pan_axis = panning ? glm::vec2{keyboard_look.x, -keyboard_look.y} : glm::vec2{0.0f};
+        sample.recenter_camera = key(PcKey::home) != 0.0f;
+        sample.look_axis = gamepad_look + (panning ? glm::vec2{0.0f} : keyboard_look);
         constexpr float mouse_radians_per_pixel = 0.0035f;
         if (input.mouse_sample_seconds > 0.0) {
             const float look_scale = (mouse_radians_per_pixel * controls.mouse_look_speed)
@@ -188,6 +197,11 @@ PreviewStatus apply_pc_controller_button_edges(std::span<const PcControllerButto
     return PreviewStatus::ok;
 }
 
+float PreviewCameraState::view_pitch() const noexcept
+{
+    return std::clamp(pitch + zoom_pitch_offset(view_distance()), pc_camera_min_pitch, pc_camera_max_pitch);
+}
+
 PreviewStatus step_pc_follow_cameras(
     std::span<PreviewCameraState> cameras,
     std::span<const PreviewInputSample> samples,
@@ -203,6 +217,8 @@ PreviewStatus step_pc_follow_cameras(
         if (!std::isfinite(cam.focus.x) || !std::isfinite(cam.focus.y) || !std::isfinite(cam.focus.z)
             || !std::isfinite(cam.yaw) || !std::isfinite(cam.pitch) || !std::isfinite(cam.distance)
             || !std::isfinite(dt_raw) || dt_raw < 0.0
+            || !std::isfinite(cam.orbit_distance) || cam.orbit_distance < 0.0f || !finite(cam.pan_offset)
+            || !normalized_axis(sample.pan_axis.x) || !normalized_axis(sample.pan_axis.y)
             || !finite(sample.look_axis)
             || !std::isfinite(sample.zoom_axis)
             || !std::isfinite(sample.zoom_delta)) {
@@ -214,14 +230,37 @@ PreviewStatus step_pc_follow_cameras(
         const auto& sample = samples[i];
         const float dt = static_cast<float>(std::min(dt_seconds[i], pc_camera_max_dt_seconds));
         cam.yaw += sample.look_axis.x * pc_camera_look_radians_per_second * dt;
-        cam.pitch = std::clamp(
-            cam.pitch + sample.look_axis.y * pc_camera_look_radians_per_second * dt,
-            pc_camera_min_pitch, pc_camera_max_pitch);
+        const float previous_distance = std::clamp(cam.view_distance(), pc_camera_min_distance, pc_camera_max_distance);
         cam.distance = std::clamp(
             cam.distance
                 - sample.zoom_axis * pc_camera_zoom_units_per_second * dt
                 - sample.zoom_delta * pc_camera_zoom_units_per_wheel_step,
             pc_camera_min_distance, pc_camera_max_distance);
+        cam.orbit_distance = cam.distance;
+        if (previous_distance != cam.distance) {
+            constexpr float zoom_time_seconds = 0.08f;
+            const float remaining = (previous_distance - cam.distance) * std::exp(-dt / zoom_time_seconds);
+            if (std::abs(remaining) >= 0.001f) { cam.orbit_distance += remaining; }
+        }
+        if (sample.look_axis.y != 0.0f && dt > 0.0f) {
+            const float zoom_offset = zoom_pitch_offset(cam.view_distance());
+            const float current = std::clamp(cam.pitch + zoom_offset, pc_camera_min_pitch, pc_camera_max_pitch);
+            cam.pitch = std::clamp(current + sample.look_axis.y * pc_camera_look_radians_per_second * dt,
+                            pc_camera_min_pitch, pc_camera_max_pitch)
+                - zoom_offset;
+        }
+        cam.recenter_camera = sample.recenter_camera;
+        if (cam.recenter_camera) {
+            cam.pan_offset = {};
+        } else if (sample.pan_axis != glm::vec2{0.0f}) {
+            cam.pan_offset += project_camera_relative_move(sample.pan_axis, cam.yaw)
+                * (0.8f * cam.orbit_distance * dt);
+            constexpr float max_pan_metres = 15.0f;
+            const float length = glm::length(cam.pan_offset);
+            if (length > max_pan_metres) {
+                cam.pan_offset *= max_pan_metres / length;
+            }
+        }
     }
     return PreviewStatus::ok;
 }

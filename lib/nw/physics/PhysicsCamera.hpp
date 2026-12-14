@@ -26,12 +26,10 @@ enum class PhysicsCameraMode : uint8_t {
     ///   the camera never enters hollow tiles or underground without violently
     ///   snapping overhead when already above rooftops.
     dao_crpg,
-    /// Zero-spring CRPG camera (classic NWN / BG3 style):
-    /// - Smooth wheel zoom glide (100% player-owned zoom, never altered by walls).
-    /// - 100% player-owned pitch (never pushed by buildings/pillars; relies on
-    ///   source-authored tile_fade + character silhouettes for wall occlusion).
-    /// - Terrain-only ground clearance probe against ground_mask so the eye
-    ///   cannot dip underground on slopes or stairs, with smooth recovery.
+    /// Tactical orbit. Sweep the moving eye against structural geometry.
+    /// Ground contact lifts the eye immediately. Follow stops with the actor.
+    /// An orbit or zoom can ease back to its requested framing on a clear path.
+    /// Geometry farther down the sightline leaves the requested framing intact.
     crpg_free,
 };
 
@@ -83,6 +81,7 @@ struct PhysicsCameraInput {
     float dt_seconds = 0.0f;
     PhysicsBodyId ignored_body{};
     bool reset_smoothing = false;
+    bool recenter = false; // tactical view: sweep from the current eye to the requested orbit
 };
 
 struct PhysicsCameraState {
@@ -91,6 +90,11 @@ struct PhysicsCameraState {
     float clear_elapsed_s = 0.0f;
     bool collided = false;
     bool initialized = false;
+    bool settling_orbit = false;            // finish a clear return after turning or zooming, never after walking
+    glm::vec3 previous_requested_eye{0.0f}; // tactical eye before wall and terrain clearance
+    glm::vec3 previous_focus{0.0f}; // follow distance available for sliding toward the viewing ray
+    glm::vec3 wall_offset{0.0f};  // residual wall clearance in world space (metres)
+    float ground_lift = 0.0f; // residual eye elevation in crpg_free (metres)
 };
 
 struct PhysicsCameraResult {
