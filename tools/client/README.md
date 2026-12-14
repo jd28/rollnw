@@ -97,6 +97,18 @@ undo/redo. Tile edits update changed tiles in the live area. Sound playback
 settings do not reset viewport visuals. Opening another area or using Reload
 starts a new scene.
 
+### Lighting colors
+
+Open an area's **Properties** tab and click a color swatch under **Lighting**.
+Drag the hue strip and the saturation and brightness square, or enter RGB
+values from 0 to 255 or a six-digit hex color such as `#687E91`. Click
+**Original** to restore the starting color. **Apply** records one edit.
+**Cancel**, Escape, or clicking outside discards the preview.
+
+The viewport uses the current hour and fog settings. Use **Set Area Time**
+to check sun or moon colors and **Toggle Area Fog** to see authored fog.
+A stored value of `#000000` uses the viewer's fallback for that field.
+
 ### Terrain and tiles
 
 Open the **Tiles** tab to paint terrain, features, tileset groups, elevation,

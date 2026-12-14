@@ -158,6 +158,7 @@ add_executable(rollnw-client
     client_input.cpp
     client_metrics.cpp
     creature_body_part_editor.cpp
+    color_picker.cpp
     creature_workbench_view.cpp
     inventory_drag.cpp
     inventory_workbench_view.cpp

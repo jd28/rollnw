@@ -16,6 +16,7 @@
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/ObjectText.hpp>
@@ -131,6 +132,7 @@ ObjectEditApplyResult validate_batch_shape(const ObjectEditBatch& batch)
     if (batch.kind != ObjectEditKind::propset_int
         && batch.kind != ObjectEditKind::propset_int_element
         && batch.kind != ObjectEditKind::area_weather_boolean
+        && batch.kind != ObjectEditKind::area_color
         && batch.kind != ObjectEditKind::creature_feat
         && batch.kind != ObjectEditKind::creature_body_part
         && batch.kind != ObjectEditKind::creature_color
@@ -163,7 +165,7 @@ ObjectEditApplyResult validate_batch_shape(const ObjectEditBatch& batch)
     return edit_result(ObjectEditStatus::success);
 }
 
-ObjectEditApplyResult validate_area_weather_booleans(
+ObjectEditApplyResult validate_area_weather_edits(
     const ObjectEditBatch& batch, ObjectEditDirection direction)
 {
     auto* area = kernel::objects().get<Area>(batch.patches.front().object);
@@ -172,17 +174,20 @@ ObjectEditApplyResult validate_area_weather_booleans(
             "Area-weather edit target is invalid or stale");
     }
     for (const auto& patch : batch.patches) {
-        auto* field = area_weather_boolean_field(area->weather, patch.key);
-        if (!field || patch.element_index != -1
-            || (patch.before != 0 && patch.before != 1)
-            || (patch.after != 0 && patch.after != 1)
-            || patch.before == patch.after) {
+        const bool color = batch.kind == ObjectEditKind::area_color;
+        const auto maximum = color ? 0xFFFFFF : 1;
+        const auto member = color ? object_area_color_member(patch.key) : nullptr;
+        const auto* flag = color ? nullptr : area_weather_boolean_field(area->weather, patch.key);
+        if ((!member && !flag) || patch.element_index != -1
+            || patch.before < 0 || patch.before > maximum
+            || patch.after < 0 || patch.after > maximum || patch.before == patch.after) {
             return edit_result(ObjectEditStatus::invalid_batch,
-                "Area-weather boolean patch has invalid metadata");
+                "Area-weather patch has invalid metadata");
         }
-        if (*field != patch_values(patch, direction).expected) {
+        const int32_t current = member ? static_cast<int32_t>((area->weather.*member) & 0xFFFFFFu) : *flag;
+        if (current != patch_values(patch, direction).expected) {
             return edit_result(ObjectEditStatus::stale_value,
-                "Area-weather boolean changed before the edit was applied");
+                "Area-weather value changed before the edit was applied");
         }
     }
     return edit_result(ObjectEditStatus::success);
@@ -723,6 +728,13 @@ bool write_patch(smalls::Runtime& runtime,
         return write_propset_int(runtime, patch, replacement);
     case ObjectEditKind::propset_int_element:
         return write_propset_int_element(runtime, patch, replacement);
+    case ObjectEditKind::area_color: {
+        auto* area = kernel::objects().get<Area>(patch.object);
+        const auto member = object_area_color_member(patch.key);
+        if (!area || !member || replacement < 0 || replacement > 0xFFFFFF) { return false; }
+        area->weather.*member = static_cast<uint32_t>(replacement);
+        return true;
+    }
     case ObjectEditKind::area_weather_boolean: {
         auto* area = kernel::objects().get<Area>(patch.object);
         auto* field = area
@@ -876,7 +888,8 @@ ObjectEditApplyResult apply_object_edits(
         validation = validate_propset_int_elements(runtime, batch, direction);
         break;
     case ObjectEditKind::area_weather_boolean:
-        validation = validate_area_weather_booleans(batch, direction);
+    case ObjectEditKind::area_color:
+        validation = validate_area_weather_edits(batch, direction);
         break;
     case ObjectEditKind::creature_feat:
         validation = validate_creature_feats(runtime, batch, direction);
@@ -977,7 +990,8 @@ ObjectEditApplyResult apply_object_edits(
         || batch.kind == ObjectEditKind::item_model_part
         || batch.kind == ObjectEditKind::item_color;
     ++g_mutation_state.epoch;
-    g_mutation_state.kind = batch.kind == ObjectEditKind::area_weather_boolean
+    const bool lighting = batch.kind == ObjectEditKind::area_weather_boolean || batch.kind == ObjectEditKind::area_color;
+    g_mutation_state.kind = lighting
         ? ObjectMutationKind::area_lighting
         : sound_visual || detail_visual
         ? ObjectMutationKind::visual
@@ -988,7 +1002,7 @@ ObjectEditApplyResult apply_object_edits(
         ? ObjectVisualMutationKind::detail
         : ObjectVisualMutationKind::none;
     g_mutation_state.object = batch.patches.front().object;
-    g_mutation_state.area = batch.kind == ObjectEditKind::area_weather_boolean
+    g_mutation_state.area = lighting
         ? batch.patches.front().object
         : ObjectHandle{};
     return {ObjectEditStatus::success, applied_count, {}};

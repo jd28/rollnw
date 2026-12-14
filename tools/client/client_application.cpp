@@ -247,6 +247,11 @@ int run_client_application(const char* executable, const ClientApplicationOption
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "LoadDocument failed: ui/panel.rml");
         return 1;
     }
+    if (auto* layer = doc->GetElementById("color_picker_layer")) {
+        for (const auto* event : {"mousedown", "mousemove", "mouseup"}) {
+            layer->AddEventListener(event, &object_workbench_change_listener);
+        }
+    }
     doc->Show();
     state.launcher_view.document = rml_runtime.load_document(*context,
         nw::Resource{nw::Resref{"ui/launcher"}, nw::ResourceType::rml});

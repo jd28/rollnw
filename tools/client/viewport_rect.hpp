@@ -68,7 +68,14 @@ struct ClientGpuFrameStats {
     nw::gfx::CommandStats command_stats;
 };
 
+struct ClientAreaColorPreview {
+    nw::ObjectHandle area{};
+    uint32_t field = UINT32_MAX;
+    uint32_t color = 0;
+};
+
 struct ClientAreaViewerOptions {
+    ClientAreaColorPreview color_preview;
     bool lights_enabled = true;
     bool debug_enabled = true;
     bool triggers_enabled = true;

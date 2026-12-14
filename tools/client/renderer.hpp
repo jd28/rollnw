@@ -84,7 +84,7 @@ public:
         nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
         nw::toolset::BrowserAreaPresentation& presentation, uint64_t now_ms, ClientViewportRect viewport);
     [[nodiscard]] bool draw_browser_area_viewport(const nw::toolset::BrowserSession& session,
-        const nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaPresentation& presentation,
+        const nw::toolset::BrowserViews& views, const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
         ClientViewportRect viewport, int32_t dt_ms);
     [[nodiscard]] nw::render::viewer::ViewerSession* prepare_live_area_viewport(ClientViewportRect viewport);
     [[nodiscard]] bool draw_live_area_viewport(uint64_t expected_scene_generation,

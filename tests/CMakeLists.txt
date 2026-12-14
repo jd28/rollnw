@@ -596,6 +596,7 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/editor_input.cpp
         ../external/RmlUi-6.2/Backends/RmlUi_Platform_SDL.cpp
         ../tools/client/creature_body_part_editor.cpp
+        ../tools/client/color_picker.cpp
         ../tools/client/creature_workbench_view.cpp
         ../tools/client/inventory_drag.cpp
         ../tools/client/inventory_workbench_view.cpp

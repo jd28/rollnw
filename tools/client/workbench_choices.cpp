@@ -38,7 +38,7 @@ bool current_workbench_integer_edits(const BrowserIntegerEdit& edit,
                     && std::bit_cast<uint32_t>(row.edit_real) == std::bit_cast<uint32_t>(assignment.expected_real);
             }
             return (row.editor == ObjectDetailsEditorKind::boolean || row.editor == ObjectDetailsEditorKind::integer
-                       || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state)
+                       || row.editor == ObjectDetailsEditorKind::area_color || row.editor == ObjectDetailsEditorKind::sound_volume || row.editor == ObjectDetailsEditorKind::door_state)
                 && !row.authored_dynamic_array
                 && row.edit_value == assignment.expected;
         });

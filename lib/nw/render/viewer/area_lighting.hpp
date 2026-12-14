@@ -11,6 +11,8 @@ enum class AreaLightingMode {
     inspection_daylight,
 };
 
+// Copy only authored RGB inputs. The viewer owns the current day/night phase.
+[[nodiscard]] AreaWeather with_area_colors(AreaWeather weather, const AreaWeather& colors) noexcept;
 [[nodiscard]] bool supports_area_day_night_cycle(const PreviewScene& scene) noexcept;
 [[nodiscard]] bool area_directional_shadows_enabled(
     const PreviewScene& scene) noexcept;

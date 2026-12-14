@@ -946,6 +946,16 @@ bool ViewerSession::refresh_live_area_weather(nw::ObjectHandle area)
         return false;
     }
 
+    // Color edits only change inputs to frame lighting and fog. Keep the simulated
+    // hour, local lights and prepared draws when no other weather fields changed.
+    const auto colors = with_area_colors(scene_->area_weather, live_area->weather);
+    auto authored = live_area->weather;
+    if (supports_area_day_night_cycle(*scene_)) { authored.is_night = scene_->area_weather.is_night; }
+    if (colors != scene_->area_weather && colors == authored) {
+        scene_->area_weather = colors;
+        return true;
+    }
+
     scene_->area_weather = live_area->weather;
     area_day_night_elapsed_seconds_ = supports_area_day_night_cycle(*scene_)
         ? initial_area_day_night_elapsed_seconds(*scene_)

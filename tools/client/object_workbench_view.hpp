@@ -3,6 +3,7 @@
 #include "appearance_view.hpp"
 #include "browser_authoring.hpp"
 #include "client_input_routes.hpp"
+#include "color_picker.hpp"
 #include "creature_workbench_view.hpp"
 #include "inventory_workbench_view.hpp"
 #include "item_preview.hpp"
@@ -245,6 +246,7 @@ struct ObjectWorkbenchViewState {
     AppearanceViewState appearance_view;
     ManagedListRenderState managed_lists;
     nw::toolset::ObjectDetailsSnapshot object_details;
+    std::optional<AreaColorPicker> color_picker;
     uint64_t object_details_publication = 0; // External publishers; persists across clear, never wraps.
     std::string object_title;                // Owned external name; never inferred from Details labels.
     std::string object_resource;             // External tab detail: Area/Preview tabs reuse their IDs.

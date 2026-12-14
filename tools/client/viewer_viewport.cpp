@@ -18,6 +18,7 @@
 #include <nw/log.hpp>
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/physics/PhysicsCamera.hpp>
 #include <nw/physics/PhysicsNwnGeometry.hpp>
@@ -25,6 +26,7 @@
 #include <nw/render/area_tile_grid.hpp>
 #include <nw/render/viewer/device.hpp>
 #include <nw/resources/assets.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <SDL3/SDL_filesystem.h>
 
@@ -317,8 +319,8 @@ struct ClientViewerViewport::Impl {
         uint64_t now, ClientViewportRect viewport, int32_t dt_ms)
     {
         if (!command_list || !viewport.valid()) { return false; }
-        return prepare_browser_area(browser, views, loading, presentation, now, viewport)
-            && draw_browser_area(command_list, browser, views, presentation, viewport, dt_ms);
+        (void)prepare_browser_area(browser, views, loading, presentation, now, viewport);
+        return draw_browser_area(command_list, browser, views, loading, presentation, viewport, dt_ms);
     }
 
     viewer::ViewerSession* prepare_browser_area(
@@ -360,15 +362,25 @@ struct ClientViewerViewport::Impl {
 
     bool draw_browser_area(nw::gfx::CommandList* command_list,
         const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
-        nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
+        const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
     {
-        if (!context || !command_list || !viewport.valid() || !session || !presentation.area_request
-            || !session->scene() || !session->scene()->external_object_identities
+        if (!context || !command_list || !viewport.valid() || !session) { return false; }
+        // Retained geometry is display-only while a replacement is in flight.
+        // No old selection or authoring authority is republished.
+        if (!presentation.area_request && loading.phase == nw::toolset::BrowserAreaLoadingPhase::loading
+            && loading.retained_scene && browser.phase == nw::toolset::BrowserPhase::ready
+            && views.world == loading.world && views.generation == loading.catalog_generation
+            && nw::toolset::browser_area_scene_current(browser, loading.resource, *loading.retained_scene, *session)) {
+            update_camera_viewport(viewport);
+            draw(command_list, viewport, dt_ms, loading.retained_scene->source.area);
+            return true;
+        }
+        if (!presentation.area_request || !session->scene() || !session->scene()->external_object_identities
             || session->scene_generation() != presentation.scene_generation) { return false; }
         (void)nw::toolset::reconcile_browser_area_presentation(browser, views, *session, presentation);
         if (!presentation.area_request || !session->scene()) { return false; }
         update_camera_viewport(viewport);
-        draw(command_list, viewport, dt_ms);
+        draw(command_list, viewport, dt_ms, presentation.area);
         return true;
     }
 
@@ -2232,13 +2244,28 @@ struct ClientViewerViewport::Impl {
         applied_area_time_generation = 0;
     }
 
-    void draw(nw::gfx::CommandList* command_list, ClientViewportRect viewport, int32_t dt_ms)
+    void draw(nw::gfx::CommandList* command_list, ClientViewportRect viewport, int32_t dt_ms,
+        nw::ObjectHandle external_area = nw::ObjectHandle{})
     {
         if (!session) {
             return;
         }
 
         session->tick(dt_ms);
+        const auto& preview = area_options.color_preview;
+        auto* scene = session->scene();
+        if (preview.area.type == nw::ObjectType::area && scene && scene->is_area
+            && preview.area == (scene->external_object_identities ? external_area : scene->root_object)) {
+            if (const auto member = nw::object_area_color_member(preview.field)) {
+                // Only the frame sees the draft. Keep the scene's clock and authored weather intact.
+                auto& color = scene->area_weather.*member;
+                const auto original = color;
+                const auto restore = create_scope_exit([&] { color = original; });
+                color = preview.color;
+                session->render(command_list, to_viewer_viewport(viewport));
+                return;
+            }
+        }
         session->render(command_list, to_viewer_viewport(viewport));
     }
 
@@ -2328,9 +2355,9 @@ nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_browser_area(
 
 bool ClientViewerViewport::draw_browser_area(nw::gfx::CommandList* command_list,
     const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
-    nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
+    const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
 {
-    return impl_ && impl_->draw_browser_area(command_list, browser, views, presentation, viewport, dt_ms);
+    return impl_ && impl_->draw_browser_area(command_list, browser, views, loading, presentation, viewport, dt_ms);
 }
 
 nw::render::viewer::ViewerSession* ClientViewerViewport::prepare_live_area(ClientViewportRect viewport)

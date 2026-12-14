@@ -79,7 +79,7 @@ public:
     // step or native fallback. Caller must finish visual changes before this call.
     [[nodiscard]] bool draw_browser_area(nw::gfx::CommandList* command_list,
         const nw::toolset::BrowserSession& browser, const nw::toolset::BrowserViews& views,
-        nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms);
+        const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms);
     // Live-play external area entry points. Ensure ViewerDevice/ViewerSession exist
     // without requiring a local project mount; apply gameplay render policy (no editor
     // helpers/gizmos/tile grid). Borrow is frame-scoped and invalidated by clear/shutdown.

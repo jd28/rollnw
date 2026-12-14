@@ -1964,6 +1964,16 @@ TEST(RenderViewerPreparedDraws, LiveAreaWeatherRefreshPreservesSceneRows)
     EXPECT_EQ(session->scene()->area_weather.moon_shadows, 1u);
     EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(),
         viewer::kAreaDayNightCycleSeconds * 0.75f);
+
+    session->set_area_day_night_elapsed_seconds(6.0f);
+    const auto hour = session->area_day_night_elapsed_seconds();
+    const auto night = scene->area_weather.is_night;
+    area->weather.color_moon_fog = 0x123456;
+    ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
+    EXPECT_EQ(scene->area_weather.color_moon_fog, 0x123456u);
+    EXPECT_EQ(scene->area_weather.is_night, night);
+    EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), hour);
+    EXPECT_EQ(scene->static_models, scene_models);
 }
 
 TEST(RenderViewerPreparedDraws, ItemPlacementPreviewsUseGroundModelsAndPreserveLiveObjects)

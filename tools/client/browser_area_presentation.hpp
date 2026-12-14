@@ -30,7 +30,7 @@ struct BrowserAreaChanges {
 // <=16 paired snapshots from one world/area, monotonically increasing sequence.
 // Pure display-data comparison: no native lookup or asset acquisition. Packed
 // offsets are not identity; compare their payloads. Changed membership/order,
-// tiles or environment require structural replacement. Atomic owned outputs;
+// tiles or non-color weather require structural replacement. Atomic owned outputs;
 // malformed/stale inputs reject without changing any output.
 bool compare_browser_area_views(std::span<const server::AreaViewSnapshot> previous,
     std::span<const server::AreaViewSnapshot> replacement,
@@ -61,9 +61,9 @@ struct BrowserAreaPresentation {
     std::optional<BrowserAreaSceneReuse> scene_source;
 };
 
-// Rebind a ready, render-identical replacement without acquiring assets or
+// Rebind a ready, identical or color-only replacement without acquiring assets or
 // replacing its scene. False with empty error means ordinary rebuilding is needed.
-bool browser_area_scene_current(const BrowserSession& session, const BrowserView& row,
+bool browser_area_scene_current(const BrowserSession& session, uint32_t resource,
     const BrowserAreaSceneReuse& retained, const render::viewer::ViewerSession& viewer);
 bool reuse_browser_area_scene(const BrowserSession& session, BrowserViews& views,
     uint64_t request, BrowserAreaSceneReuse& retained, render::viewer::ViewerSession& viewer,

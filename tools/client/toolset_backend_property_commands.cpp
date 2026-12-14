@@ -274,7 +274,9 @@ void ToolsetBackend::register_property_commands()
             }
 
             ObjectEditBatch batch;
-            batch.kind = edit->element_index == -1
+            batch.kind = edit->editor == ObjectDetailsEditorKind::area_color
+                ? ObjectEditKind::area_color
+                : edit->element_index == -1
                 ? ObjectEditKind::propset_int
                 : ObjectEditKind::propset_int_element;
             batch.patches.push_back({

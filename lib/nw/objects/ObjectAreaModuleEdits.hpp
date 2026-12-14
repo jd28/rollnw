@@ -126,6 +126,11 @@ constexpr std::array<ObjectNativeFieldSpec, static_cast<size_t>(ObjectModuleFiel
     {"entry_orientation", true, 2, 0, 0, false, 0},
 }};
 
+struct AreaWeather;
+using AreaColorMember = uint32_t AreaWeather::*;
+// Only the six packed RGB fields have a color member. Reject invalid IDs before narrowing.
+AreaColorMember object_area_color_member(uint32_t field) noexcept;
+
 bool find_object_area_field(std::string_view name, ObjectAreaField& out) noexcept;
 bool find_object_module_field(std::string_view name, ObjectModuleField& out) noexcept;
 const ObjectNativeFieldSpec* object_native_field_spec(ObjectNativeFieldKind kind, uint32_t field) noexcept;
