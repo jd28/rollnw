@@ -47,6 +47,7 @@ add_library(nw-core STATIC
     # Objects
     objects/equipment_changes.cpp
     objects/Area.cpp
+    objects/Weather.cpp
     objects/AreaDoorHooks.cpp
     objects/AreaDuplication.cpp
     objects/AreaMembership.cpp

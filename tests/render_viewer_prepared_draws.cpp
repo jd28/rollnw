@@ -1973,7 +1973,31 @@ TEST(RenderViewerPreparedDraws, LiveAreaWeatherRefreshPreservesSceneRows)
     EXPECT_EQ(scene->area_weather.color_moon_fog, 0x123456u);
     EXPECT_EQ(scene->area_weather.is_night, night);
     EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), hour);
+    area->weather_track = {{5, {}}, {5, {.rain = 0.4f}}, {5, {.rain = 1, .snow = 0.3f}}};
+    ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
+    EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), hour);
     EXPECT_EQ(scene->static_models, scene_models);
+
+    // Seek in both directions with the day/night preview stopped. The mixed
+    // frame must submit two independent batches without rebuilding the area.
+    session->set_area_day_night_autoplay(false);
+    const auto generation = session->scene_generation();
+    uint64_t dry_draws = 0;
+    for (int sample : {0, 2, 1, 0}) {
+        session->set_weather_time(sample * 5);
+        auto* commands = nw::gfx::begin_frame(gfx.context);
+        ASSERT_NE(commands, nullptr);
+        nw::gfx::cmd_begin_render(commands, {}, nw::gfx::RenderLoadOp::clear);
+        nw::gfx::cmd_end_render(commands);
+        session->render(commands, {0, 0, 64, 64});
+        nw::gfx::end_frame(gfx.context);
+        const auto& stats = session->last_frame_stats().particle_command_stats;
+        if (sample == 0) { dry_draws = stats.draw_count; }
+        EXPECT_EQ(stats.draw_count, dry_draws + sample);
+        EXPECT_EQ(stats.dropped_draw_count, 0u);
+        EXPECT_EQ(session->scene_generation(), generation);
+        EXPECT_EQ(scene->static_models, scene_models);
+    }
 }
 
 TEST(RenderViewerPreparedDraws, ItemPlacementPreviewsUseGroundModelsAndPreserveLiveObjects)

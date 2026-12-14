@@ -2,9 +2,11 @@
 
 #include "dock_layout.hpp"
 
+#include <nw/objects/Weather.hpp>
 #include <nw/render/forward_plus_debug_mode.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +29,7 @@ public:
     uint32_t viewer_forward_plus_depth_slices = 8;
     uint32_t viewer_forward_plus_max_lights_per_cluster = 128;
     nw::render::ForwardPlusDebugMode viewer_forward_plus_debug_mode = nw::render::ForwardPlusDebugMode::off;
+    std::optional<WeatherState> viewer_area_weather;
     bool viewer_area_fog_enabled = false;
     bool viewer_area_shadows_enabled = true;
     bool viewer_area_day_night_autoplay = true;

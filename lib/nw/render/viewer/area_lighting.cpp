@@ -6,7 +6,11 @@
 #include <nw/objects/Area.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
 
 #include <glm/gtc/constants.hpp>
 
@@ -211,14 +215,21 @@ Lighting area_authored_celestial_lighting(const PreviewScene& scene, float elaps
 
 } // namespace
 
-AreaWeather with_area_colors(AreaWeather weather, const AreaWeather& colors) noexcept
+AreaWeather with_area_frame_inputs(AreaWeather weather, const AreaWeather& inputs) noexcept
 {
-    weather.color_sun_ambient = colors.color_sun_ambient;
-    weather.color_sun_diffuse = colors.color_sun_diffuse;
-    weather.color_sun_fog = colors.color_sun_fog;
-    weather.color_moon_ambient = colors.color_moon_ambient;
-    weather.color_moon_diffuse = colors.color_moon_diffuse;
-    weather.color_moon_fog = colors.color_moon_fog;
+    weather.color_sun_ambient = inputs.color_sun_ambient;
+    weather.color_sun_diffuse = inputs.color_sun_diffuse;
+    weather.color_sun_fog = inputs.color_sun_fog;
+    weather.color_moon_ambient = inputs.color_moon_ambient;
+    weather.color_moon_diffuse = inputs.color_moon_diffuse;
+    weather.color_moon_fog = inputs.color_moon_fog;
+    weather.chance_rain = inputs.chance_rain;
+    weather.chance_snow = inputs.chance_snow;
+    weather.chance_lightning = inputs.chance_lightning;
+    weather.wind_power = inputs.wind_power;
+    weather.fog_sun_amount = inputs.fog_sun_amount;
+    weather.fog_moon_amount = inputs.fog_moon_amount;
+    weather.fog_clip_distance = inputs.fog_clip_distance;
     return weather;
 }
 
@@ -344,55 +355,158 @@ SceneFog resolve_preview_scene_fog(
     return result;
 }
 
-SceneEnvironment resolve_preview_scene_environment(
-    const PreviewScene& scene, float area_day_night_elapsed_seconds) noexcept
+namespace {
+
+// Stable per-period samples. Looking up an instant never consumes game RNG.
+float weather_sample(uint32_t n) noexcept
 {
-    SceneEnvironment result{};
-    if (!scene.is_area) {
-        return result;
+    n ^= n >> 16;
+    n *= 0x7feb352du;
+    n ^= n >> 15;
+    n *= 0x846ca68bu;
+    n ^= n >> 16;
+    return static_cast<float>(n >> 8) * (1.0f / 16777216.0f);
+}
+
+WeatherState storm(float rain, float snow, float wind, glm::vec2 direction) noexcept
+{
+    const float strength = std::max(rain, snow);
+    const glm::vec2 velocity = direction * glm::mix(wind, 1.0f, strength * strength);
+    return {rain, snow, velocity.x, velocity.y, std::sqrt(strength),
+        saturate(rain * 0.68f + snow), 0.0f, rain};
+}
+
+float lightning_flash(double seconds, float activity) noexcept
+{
+    if (activity <= 0) { return 0; }
+    if (!std::isfinite(seconds) || seconds <= 0) { return 0; }
+    const auto interval = static_cast<uint32_t>(std::fmod(seconds / 12.0, 4294967296.0));
+    if (weather_sample(interval + 37) >= activity) { return 0; }
+    const float t = static_cast<float>(std::fmod(seconds, 12.0)) - 2.0f - weather_sample(interval + 17) * 7.0f;
+    return smooth_blend(0, 0.12f, t) * (1 - smooth_blend(0.12f, 0.85f, t));
+}
+
+} // namespace
+
+WeatherState resolve_area_weather(const PreviewScene& scene, double seconds) noexcept
+{
+    if (!scene.is_area) { return {}; }
+    if (!scene.weather_track.empty()) { return sample_weather_keys(scene.weather_track, seconds); }
+    if ((scene.area_flags & AreaFlags::interior) != AreaFlags::none) { return {}; }
+
+    const auto& w = scene.area_weather;
+    const auto probability = [](int32_t x) { return static_cast<float>(std::clamp(x, 0, 100)) * 0.01f; };
+    const float wind = static_cast<float>(std::clamp(w.wind_power, 0, 2)) * 0.5f;
+    if (!wind && w.chance_rain <= 0 && w.chance_snow <= 0 && w.chance_lightning <= 0) { return {}; }
+    const uint32_t seed = uint32_t(scene.area_width) * 37u + uint32_t(scene.area_height) * 17u;
+    const glm::vec2 direction = direction_from_angle(weather_sample(seed) * glm::two_pi<float>());
+    if (w.chance_rain <= 0 && w.chance_snow <= 0) {
+        return {.wind_x = wind * direction.x, .wind_y = wind * direction.y, .lightning = probability(w.chance_lightning)};
     }
 
-    const auto& weather = scene.area_weather;
-    const bool interior = (scene.area_flags & nw::AreaFlags::interior) != nw::AreaFlags::none;
-    const bool underground = (scene.area_flags & nw::AreaFlags::underground) != nw::AreaFlags::none;
-    const float shelter_scale = interior ? 0.18f : underground ? 0.42f
-                                                               : 1.0f;
+    // Two-minute forecasts. Cloud arrives first, moisture recedes last.
+    // Only wrap the integer hash input, never the day/night preview clock.
+    const double time = std::isfinite(seconds) && seconds > 0 ? std::fmod(seconds, 120.0 * 0x100000000ULL) : 0;
+    const auto period = static_cast<uint32_t>(time / 120.0);
+    const auto forecast = [&](uint32_t index) {
+        const uint32_t id = seed + index * 3u;
+        const float intensity = 0.10f + 0.90f * weather_sample(id + 3);
+        return storm(weather_sample(id + 1) < probability(w.chance_rain) ? intensity : 0,
+            weather_sample(id + 2) < probability(w.chance_snow) ? intensity : 0, wind, direction);
+    };
+    const auto a = forecast(period);
+    const auto b = forecast(period + 1);
+    const float t = static_cast<float>(std::fmod(time, 120.0));
+    const float blend = smooth_blend(80, 105, t);
+    auto result = storm(glm::mix(a.rain, b.rain, blend), glm::mix(a.snow, b.snow, blend), wind, direction);
+    const float cloud_blend = b.cloud_cover > a.cloud_cover ? smooth_blend(55, 95, t) : smooth_blend(85, 120, t);
+    result.cloud_cover = glm::mix(a.cloud_cover, b.cloud_cover, cloud_blend);
+    result.wetness = glm::mix(a.wetness, b.wetness, b.wetness > a.wetness ? blend : smooth_blend(95, 120, t));
+    result.lightning = probability(w.chance_lightning);
+    return result;
+}
 
-    const int32_t rain_chance = std::clamp(weather.chance_rain, int32_t{0}, int32_t{100});
-    const int32_t snow_chance = std::clamp(weather.chance_snow, int32_t{0}, int32_t{100});
-    const int32_t dominant_weather = std::max(rain_chance, snow_chance);
-    const bool snow = snow_chance > rain_chance;
-    result.weather_density = shelter_scale * (static_cast<float>(dominant_weather) / 100.0f);
-    result.weather_type = dominant_weather == 0
-        ? SceneWeatherType::clear
-        : snow ? SceneWeatherType::snow
-               : SceneWeatherType::rain;
+std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept
+{
+    if (arg == "clear") { return WeatherState{}; }
+    if (!arg.starts_with("rain:") && !arg.starts_with("snow:")) { return {}; }
+    const auto end = arg.data() + arg.size();
+    float amount = 0;
+    const auto parsed = std::from_chars(arg.data() + 5, end, amount);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !(amount >= 0 && amount <= 1)) { return {}; }
+    const bool rain = arg.front() == 'r';
+    return storm(rain ? amount : 0, rain ? 0 : amount, 0, {0.8f, 0.6f});
+}
+
+static std::optional<WeatherState> preview_weather_override() noexcept
+{
+    static const auto value = []() -> std::optional<WeatherState> {
+        const char* env = std::getenv("ROLLNW_VIEWER_WEATHER");
+        if (!env) { return {}; }
+        const auto parsed = parse_weather_preset(env);
+        if (!parsed) { LOG_F(WARNING, "Ignoring invalid ROLLNW_VIEWER_WEATHER (expected clear, rain:0..1 or snow:0..1)"); }
+        return parsed;
+    }();
+    return value;
+}
+
+void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double seconds,
+    const std::optional<WeatherState>& weather_override) noexcept
+{
+    if (!scene.is_area) { return; }
+    const auto manual = weather_override ? weather_override : preview_weather_override();
+    WeatherState state;
+    if (manual && valid_weather_keys(std::array{WeatherKey{1, *manual}})) {
+        state = *manual;
+    } else {
+        state = resolve_area_weather(scene, seconds);
+    }
+    auto& result = frame.environment;
     result.area_flags = static_cast<uint32_t>(scene.area_flags);
-
-    const float authored_wind = std::clamp(static_cast<float>(weather.wind_power) / 10.0f, 0.0f, 1.0f);
-    result.wind_strength = std::clamp((0.05f + authored_wind * 0.82f + result.weather_density * 0.24f) * shelter_scale,
-        0.025f, 1.0f);
+    result.rain = state.rain;
+    result.snow = state.snow;
+    result.cloud_cover = state.cloud_cover;
+    result.wetness = state.wetness;
+    result.weather_density = std::max(state.rain, state.snow);
+    result.weather_type = result.weather_density == 0 ? SceneWeatherType::clear
+        : state.snow > state.rain                     ? SceneWeatherType::snow
+                                                      : SceneWeatherType::rain;
+    const glm::vec2 wind{state.wind_x, state.wind_y};
+    const float speed = glm::length(wind);
+    if (speed > 1.0e-6f) { result.wind_direction = wind / speed; }
+    result.wind_strength = saturate(speed);
     result.wind_speed = 0.72f + result.wind_strength * 1.45f;
-
-    const float seed = static_cast<float>(
-        scene.area_width * 37 + scene.area_height * 17 + weather.wind_power * 11 + dominant_weather * 3);
-    const float base_angle = 0.73f + std::fmod(seed * 0.61803398875f, glm::two_pi<float>());
-    const float cycle_t = normalize_area_day_night_elapsed_seconds(area_day_night_elapsed_seconds)
-        / kAreaDayNightCycleSeconds;
-    const float slow_drift = std::sin(cycle_t * glm::two_pi<float>()) * (0.05f + authored_wind * 0.10f);
-    result.wind_direction = direction_from_angle(base_angle + slow_drift);
-
     static const float water_quality = [] {
         const char* env = std::getenv("ROLLNW_VIEWER_WATER_QUALITY");
-        if (!env) {
-            return 1.0f;
-        }
+        if (!env) { return 1.0f; }
         const float value = std::strtof(env, nullptr);
-        return std::clamp(value, 0.0f, 3.0f);
+        return std::isfinite(value) ? std::clamp(value, 0.0f, 3.0f) : 1.0f;
     }();
     result.water_quality = water_quality;
 
-    return result;
+    if (state.cloud_cover == 0 && state.haze == 0 && state.lightning == 0) { return; }
+    auto& light = frame.lighting;
+    const float flash = lightning_flash(seconds, state.lightning);
+    const float daylight = saturate(light.key_intensity * light.key_color.r + light.ambient.r);
+    light.key_intensity *= 1.0f - 0.72f * state.cloud_cover;
+    light.ambient *= glm::mix(glm::vec3{1}, glm::vec3{0.76f, 0.86f, 0.98f}, state.cloud_cover);
+    light.ambient += flash * glm::vec3{0.38f, 0.45f, 0.58f};
+    light.fill_intensity += flash * 0.80f;
+
+    // Weather haze exists even when authored distance fog is disabled.
+    if (state.haze > 0) {
+        auto& fog = frame.fog;
+        const float h = state.haze;
+        const float end = 62.0f / std::max(h, 1.0e-5f);
+        const float start = 7.0f / std::max(h, 1.0e-5f);
+        const glm::vec3 sky = mix_vec3({0.042f, 0.062f, 0.105f}, mix_vec3({0.22f, 0.29f, 0.36f}, {0.52f, 0.60f, 0.69f}, state.snow), daylight)
+            + flash * glm::vec3{0.52f, 0.60f, 0.75f};
+        fog.color = fog.enabled ? mix_vec3(fog.color, sky, h) : sky;
+        fog.start_distance = fog.enabled ? std::min(fog.start_distance, start) : start;
+        fog.end_distance = fog.enabled ? std::min(fog.end_distance, end) : end;
+        fog.amount = std::max(fog.amount, h * 0.72f);
+        fog.enabled = true;
+    }
 }
 
 } // namespace nw::render::viewer

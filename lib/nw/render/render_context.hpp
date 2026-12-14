@@ -142,8 +142,10 @@ struct SceneConstants {
 
     // xy = normalized wind direction, z = force, w = speed multiplier.
     glm::vec4 environment_wind{0.70710677f, 0.70710677f, 0.05f, 1.0f};
-    // x = weather density, y = weather type, z = area flags, w = reserved.
+    // x = weather density, y = weather type, z = area flags, w = water quality.
     glm::vec4 environment_weather{0.0f};
+    // Cloud cover, wetness, rain and snow, each in [0, 1].
+    glm::vec4 environment_atmosphere{0.0f};
 
     glm::uvec4 forward_plus_cluster_dims{0u};
     glm::uvec4 forward_plus_params{0u};
@@ -344,6 +346,8 @@ struct SceneEnvironment {
     float wind_strength = 0.05f;
     float wind_speed = 1.0f;
     float weather_density = 0.0f;
+    float cloud_cover = 0.0f, wetness = 0.0f;
+    float rain = 0.0f, snow = 0.0f;
     SceneWeatherType weather_type = SceneWeatherType::clear;
     uint32_t area_flags = 0;
     float water_quality = 1.0f;
@@ -469,6 +473,8 @@ struct RenderContext {
         ctx.environment.wind_direction,
         ctx.environment.wind_strength,
         ctx.environment.wind_speed);
+    constants.environment_atmosphere = glm::vec4(ctx.environment.cloud_cover, ctx.environment.wetness,
+        ctx.environment.rain, ctx.environment.snow);
     constants.environment_weather = glm::vec4(
         ctx.environment.weather_density,
         static_cast<float>(ctx.environment.weather_type),

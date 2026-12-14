@@ -274,7 +274,7 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
     require_with_context(!area.tileset_resref.empty() && area.tileset
             && std::isfinite(area.tileset->tile_height) && area.tileset->tile_height > 0,
         "Workspace area tileset is not prepared");
-    require_with_context((static_cast<uint32_t>(area.flags) & ~7u) == 0 && std::isfinite(area.weather.fog_clip_distance),
+    require_with_context((static_cast<uint32_t>(area.flags) & ~7u) == 0 && std::isfinite(area.weather.fog_clip_distance) && valid_weather_keys(area.weather_track),
         "Workspace area environment is invalid");
     for (size_t i = 0; i < area.tiles.size(); ++i) {
         const auto& tile = area.tiles[i];
@@ -286,7 +286,8 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
     out.width = area.width;
     out.height = area.height;
     out.flags = area.flags;
-    out.weather = area.weather; // Integer weather fields retain native renderer semantics.
+    out.weather = area.weather;
+    out.weather_track = area.weather_track;
     budget.copy(out.tileset, area.tileset_resref.view());
     budget.reserve(out.tiles, cells);
     out.tiles.assign(area.tiles.begin(), area.tiles.end());

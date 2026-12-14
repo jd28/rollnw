@@ -69,6 +69,7 @@ struct PreparedAreaVisual {
     std::span<const PreparedAreaObject> objects;
     std::span<const CreatureModelBinding> creatures;
     std::span<const ToolsetModelDisplay> helpers;
+    std::span<const WeatherKey> weather_track{};
 };
 
 // Call-borrowed standalone helper values. Model placement is neutral as in live
@@ -495,6 +496,7 @@ struct PreviewScene {
     float area_overlay_z = 0.0f;
     nw::AreaFlags area_flags = nw::AreaFlags::none;
     nw::AreaWeather area_weather{};
+    std::vector<WeatherKey> weather_track;
     bool has_water = false;
     // Scene-level model provenance. glTF previews are authored with their own
     // lighting baked into the asset and render unlit; NWN and native content

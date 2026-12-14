@@ -1820,6 +1820,30 @@ TEST_F(ClientShellView, EditorResizeClampsAndCancelsInvalidOrStaleDrags)
     EXPECT_EQ(shell.docks.pane(DockRegion::right).size_px, 580);
 }
 
+TEST_F(ClientShellView, WeatherTerminalPreviewsAreLocalAndRejectInvalidStrength)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    CommandContext command{.source = CommandSource::terminal, .workspace = &workspace};
+    ASSERT_TRUE(backend.console_execute("area.weather rain:0.15", command).ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    EXPECT_FALSE(backend.console_execute("area.weather snow:2", command).ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    ASSERT_TRUE(backend.console_execute("area.weather snow:1", command).ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 1);
+    ASSERT_TRUE(backend.console_execute("area.weather clear", command).ok());
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.console_execute("area.weather auto", command).ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
+}
+
 TEST_F(ClientShellView, EditorCommandUsesSharedVisibilityForPaletteShortcutAndTerminal)
 {
     ShellController shell;

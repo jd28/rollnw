@@ -269,6 +269,7 @@ ParticleRenderStats render_scene_particles(
             resources,
             frustum);
     }
+    service.particle_renderer().render_precipitation(cmd, ctx);
     return stats;
 }
 

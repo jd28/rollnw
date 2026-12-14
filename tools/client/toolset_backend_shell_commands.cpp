@@ -769,6 +769,32 @@ void ToolsetBackend::register_shell_commands()
         &ShellController::viewer_area_day_night_autoplay, "Area time cycle playing", "Area time cycle paused");
 
     register_native_command(CommandSpec{
+                                "area.weather",
+                                "Preview Area Weather",
+                                "Preview clear skies, rain or snow at a strength from 0 to 1, or restore area weather",
+                                "viewer",
+                                {},
+                                CommandScope::global,
+                                CommandFlags::none,
+                                {},
+                                "area.weather auto|clear|rain:0.5|snow:1",
+                            },
+        [this](const CommandInvocation& invocation, CommandContext&) {
+            if (!shell_) {
+                return command_result(CommandStatus::failed, "Shell unavailable", CommandOutputChannel::error);
+            }
+            const auto arg = command_arg_string(invocation.args, 0);
+            const auto weather = render::viewer::parse_weather_preset(arg);
+            if (invocation.args.size() != 1 || (!weather && arg != "auto")) {
+                return command_result(CommandStatus::rejected,
+                    "Usage: area.weather auto|clear|rain:0..1|snow:0..1", CommandOutputChannel::warn);
+            }
+            shell_->viewer_area_weather = weather;
+            return command_result(CommandStatus::success,
+                std::string{"Area weather preview "} + arg, CommandOutputChannel::info);
+        });
+
+    register_native_command(CommandSpec{
                                 "area.set_time",
                                 "Set Area Time",
                                 "Set the area day-night cycle hour and pause autoplay",

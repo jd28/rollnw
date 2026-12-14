@@ -181,8 +181,13 @@ TEST(Area, JsonSerializesSubobjectsAsPropsetsComponents)
     };
     EXPECT_GT(count_json_comments(j), 0);
 
+    EXPECT_FALSE(j.contains("weather_track"));
+    ent->weather_track = {{4, {.cloud_cover = 0.7f}},
+        {15, {.rain = 0.8f, .wind_y = -1, .haze = 0.55f, .wetness = 1}}};
+    nw::serialize(ent, j);
     auto roundtrip = new nw::Area;
     ASSERT_TRUE(nw::deserialize(roundtrip, j));
+    EXPECT_EQ(roundtrip->weather_track, ent->weather_track);
     ASSERT_FALSE(roundtrip->creatures.empty());
     EXPECT_EQ(roundtrip->creatures[0]->resref, "test_creature");
 

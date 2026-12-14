@@ -2540,6 +2540,7 @@ std::unique_ptr<PreviewScene> build_area_scene_impl(
     scene->area_objects = area_object_handles(*loaded_area);
     scene->area_flags = loaded_area->flags;
     scene->area_weather = loaded_area->weather;
+    scene->weather_track = loaded_area->weather_track;
     const float height_step = loaded_area->tileset->tile_height;
     float min_x = std::numeric_limits<float>::max();
     float max_x = std::numeric_limits<float>::lowest();

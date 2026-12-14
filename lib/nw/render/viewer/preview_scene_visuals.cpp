@@ -584,7 +584,7 @@ bool build_area_visual_scenes(PreviewRenderResources& resources,
                     && std::isfinite(area.tile_height) && area.tile_height > 0
                     && area.objects.size() <= 4096
                     && (static_cast<uint32_t>(area.flags) & ~static_cast<uint32_t>(AreaFlags::interior | AreaFlags::underground | AreaFlags::natural)) == 0
-                    && std::isfinite(area.weather.fog_clip_distance),
+                    && std::isfinite(area.weather.fog_clip_distance) && valid_weather_keys(area.weather_track),
                 "Invalid prepared area dimensions or columns");
             for (size_t i = 0; i < area.tiles.size(); ++i) {
                 const auto& tile = area.tiles[i];
@@ -608,6 +608,7 @@ bool build_area_visual_scenes(PreviewRenderResources& resources,
             scene->area_height = area.height;
             scene->area_flags = area.flags;
             scene->area_weather = area.weather;
+            scene->weather_track.assign(area.weather_track.begin(), area.weather_track.end());
             scene->area_tiles.assign(area.tiles.begin(), area.tiles.end());
             scene->area_tile_model_indices.assign(area.tiles.size(), kInvalidModelInstanceIndex);
             resources.prepare_area_static_models(nw::kernel::resman().generation());

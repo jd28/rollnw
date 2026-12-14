@@ -154,6 +154,7 @@ struct AppState {
     bool area_navigation = false;
     bool area_day_night_autoplay = true;
     float area_day_night_elapsed = 0.0f;
+    std::optional<nw::WeatherState> weather_override;
     bool show_authored_area_fog = false;
     uint32_t shadow_debug_mode = 0;
     float static_pbr_ibl_strength = 1.0f;

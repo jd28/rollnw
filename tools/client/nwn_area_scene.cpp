@@ -148,7 +148,7 @@ bool build_nwn_area_scenes(const BrowserSession& session, const NwnAreaAssets& a
             require(bound.objects.size() == view.objects.size(), "Full area acquisition has a partial object selection");
             convert_area_objects(view, snapshot.context, view.area, bound, converted);
             prepared.push_back({view.width, view.height, view.flags, view.weather, tiles.tile_height,
-                view.tiles, assets.tiles.model_names, tiles.models, converted, bound.creatures, bound.helpers});
+                view.tiles, assets.tiles.model_names, tiles.models, converted, bound.creatures, bound.helpers, view.weather_track});
         }
         // Toolset objects receive live spatial edits. Keep their models out of
         // static batches, just as the local editor viewport does; tiles retain

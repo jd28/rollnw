@@ -311,21 +311,22 @@ float4 main(PSInput input) : SV_Target {
         albedo_texel.a = 1.0;
     }
     float4 albedo_sample = albedo_texel * sc_albedo;
-    float3 albedo_lin = albedo_sample.rgb;
+    const float wet = surface_wetness(geom_N.z);
+    float3 albedo_lin = albedo_sample.rgb * (1.0 - 0.30 * wet);
 
     float4 surface_sample = g_textures[NonUniformResourceIndex(sc_surface_index)].Sample(g_sampler, input.texcoord);
     float occlusion = lerp(1.0, surface_sample.r, saturate(sc_occlusion_strength));
-    float roughness = clamp(sc_roughness * surface_sample.g, 0.05, 1.0);
+    float roughness = clamp(sc_roughness * surface_sample.g * (1.0 - 0.68 * wet), 0.05, 1.0);
     float a = roughness * roughness;
     float m = sc_metallic * surface_sample.b;
     float3 emissive_sample = g_textures[NonUniformResourceIndex(sc_emissive_index)].Sample(g_sampler, input.texcoord).rgb;
     float scene_distance = length(input.view_dir);
 
-    float dielectric_f0 = 0.04 * saturate(sc_specular_strength);
+    float dielectric_f0 = lerp(0.04 * saturate(sc_specular_strength), 0.035, wet);
     float3 F0 = lerp(float3(dielectric_f0, dielectric_f0, dielectric_f0), albedo_lin, m);
     float3 Lo = (float3)0;
     float3 L_key = normalize(-key_dir_intensity.xyz);
-    float key_shadow = scene_shadow_visibility(input.world_pos, N, L_key, scene_distance);
+    float key_shadow = scene_shadow_visibility(input.world_pos, N, L_key, scene_distance) * cloud_visibility(input.world_pos);
     Lo += eval_light(N, V, L_key, key_color.xyz, key_dir_intensity.w * key_shadow, albedo_lin, F0, a, m);
     Lo += eval_light(N, V, normalize(-fill_dir_intensity.xyz), fill_color.xyz, fill_dir_intensity.w, albedo_lin, F0, a, m);
     Lo += eval_light(N, V, normalize(-rim_dir_intensity.xyz), rim_color.xyz, rim_dir_intensity.w, albedo_lin, F0, a, m);

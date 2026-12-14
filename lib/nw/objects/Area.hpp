@@ -5,6 +5,9 @@
 #include "../serialization/Serialization.hpp"
 #include "../util/enum_flags.hpp"
 #include "AreaMembership.hpp"
+#include "Weather.hpp"
+
+#include <vector>
 
 namespace nw {
 
@@ -109,6 +112,7 @@ struct Area : public ObjectBase {
     static String get_name_from_file(const std::filesystem::path& path);
     AreaScripts scripts;
     AreaWeather weather;
+    std::vector<WeatherKey> weather_track;
 
     // [TODO] will maybe need to merge later on.
     Vector<Creature*> creatures;

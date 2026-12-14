@@ -100,6 +100,20 @@ protected:
     }
 };
 
+TEST_F(NwnAreaScenes, NativeWeatherSurvivesDetachedAreaPreparation)
+{
+    snapshot.view.weather_track = {{10, {.snow = 0.25f}}, {30, {.snow = 1, .haze = 0.8f}}};
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(finish());
+    ASSERT_NO_FATAL_FAILURE(publish());
+    viewer::PreviewRenderResources render{nullptr};
+    ASSERT_TRUE(build(render)) << error;
+    ASSERT_NE(scenes[0], nullptr);
+    EXPECT_EQ(scenes[0]->weather_track, snapshot.view.weather_track);
+    snapshot.view.weather_track.clear();
+    EXPECT_FLOAT_EQ(sample_weather_keys(scenes[0]->weather_track, 10).snow, 1);
+}
+
 TEST_F(NwnAreaScenes, AuthoredDoorPoseIsSampledBeforeAreaCompositionWithoutGraphics)
 {
     auto data = model("zz_door_pose");
@@ -774,7 +788,7 @@ TEST(BrowserAreaChanges, SoundAndPolygonPayloadsAreVisualChanges)
     EXPECT_EQ(changes.objects, (std::vector<BrowserAreaObjectChange>{{0, false, true}, {1, false, true}}));
 }
 
-TEST(BrowserAreaChanges, ColorEditsKeepGeometryAndOtherWeatherStillRequiresReplacement)
+TEST(BrowserAreaChanges, WeatherAndColorEditsKeepGeometryAndDayNightChangesRequireReplacement)
 {
     const auto before = view_test::area();
     auto after = before;
@@ -786,6 +800,10 @@ TEST(BrowserAreaChanges, ColorEditsKeepGeometryAndOtherWeatherStillRequiresRepla
     weather.color_moon_ambient = 0x101112;
     weather.color_moon_diffuse = 0x131415;
     weather.color_moon_fog = 0x161718;
+    weather.chance_snow = 70;
+    weather.chance_rain = 25;
+    weather.chance_lightning = 10;
+    weather.wind_power = 2;
     BrowserAreaChanges changes;
     std::string error;
     ASSERT_TRUE(compare_browser_area_views({&before, 1}, {&after, 1}, {&changes, 1}, error)) << error;
@@ -2314,7 +2332,7 @@ TEST_F(BrowserAreaPresentations, RetainedScenesRejectChangedRenderingAndLifetime
             ++candidate.source.tiles[0].orientation;
             break;
         case 8:
-            ++candidate.source.weather.chance_rain;
+            candidate.source.weather.day_night_cycle ^= 1;
             break;
         case 9:
             candidate.source.objects.push_back({});
@@ -3847,6 +3865,8 @@ TEST_F(BrowserClientViewport, ColorApplyAndUndoDrawThroughResyncWithoutReplacing
     auto edited = original;
     edited.color_sun_ambient = 0x9ecd39;
     edited.color_moon_fog = 0x123456;
+    edited.chance_rain = 100;
+    edited.wind_power = 2;
     for (const auto& weather : {edited, original}) {
         ASSERT_TRUE(presentation.scene_source);
         auto retained = std::move(presentation.scene_source);
@@ -3882,6 +3902,8 @@ TEST_F(BrowserClientViewport, ColorApplyAndUndoDrawThroughResyncWithoutReplacing
         EXPECT_EQ(prepared->camera().get_view_matrix(), camera);
         EXPECT_EQ(scene->area_weather.color_sun_ambient, weather.color_sun_ambient);
         EXPECT_EQ(scene->area_weather.color_moon_fog, weather.color_moon_fog);
+        EXPECT_EQ(scene->area_weather.chance_rain, weather.chance_rain);
+        EXPECT_EQ(scene->area_weather.wind_power, weather.wind_power);
         ASSERT_TRUE(presentation.scene_source);
         EXPECT_EQ(presentation.scene_source->source.weather, weather);
         EXPECT_EQ(loading.assets.tiles.phase, NwnTileAssetPhase::idle);

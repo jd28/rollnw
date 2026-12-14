@@ -27,6 +27,12 @@ namespace {
 constexpr size_t k_max_actor_inserts_per_frame = 16;
 constexpr size_t k_max_actor_removals_per_frame = 128;
 
+[[nodiscard]] double live_ticks_per_second(const LiveModuleTimeConfig& config) noexcept
+{
+    const auto rate = config.ticks_per_second;
+    return rate >= 1 && rate <= 1000 ? static_cast<double>(rate) : 60.0;
+}
+
 [[nodiscard]] bool finite_vec3(glm::vec3 v) noexcept
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -516,14 +522,11 @@ float compute_live_day_night_elapsed_seconds_continuous(
     const uint8_t minutes_per_hour = (config.minutes_per_hour >= 1u && config.minutes_per_hour <= 60u)
         ? config.minutes_per_hour
         : uint8_t{2};
-    const uint64_t ticks_per_second = (config.ticks_per_second >= 1u && config.ticks_per_second <= 1000u)
-        ? config.ticks_per_second
-        : uint64_t{60};
 
     const double clamped_tick = (std::isfinite(continuous_tick) && continuous_tick > 0.0)
         ? continuous_tick
         : 0.0;
-    const double ticks_per_game_hour = static_cast<double>(ticks_per_second)
+    const double ticks_per_game_hour = live_ticks_per_second(config)
         * static_cast<double>(minutes_per_hour) * 60.0;
     const double day_span = static_cast<double>((static_cast<int>(dusk_hour) - static_cast<int>(dawn_hour) + 24) % 24);
     const double night_span = 24.0 - day_span;
@@ -576,11 +579,7 @@ double compute_live_continuous_tick(const LivePlaySession& session, double rende
     if (session.paused || !session.has_pose_clock_origin || !std::isfinite(render_time_s)) {
         return last_tick;
     }
-    const uint64_t tps = (session.module_time.ticks_per_second >= 1u
-                             && session.module_time.ticks_per_second <= 1000u)
-        ? session.module_time.ticks_per_second
-        : uint64_t{60};
-    const double estimated = (render_time_s - session.pose_clock_origin_s) * static_cast<double>(tps);
+    const double estimated = (render_time_s - session.pose_clock_origin_s) * live_ticks_per_second(session.module_time);
     if (!std::isfinite(estimated)) {
         return last_tick;
     }
@@ -876,6 +875,7 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
         .objects = prepared_objects,
         .creatures = creatures,
         .helpers = {},
+        .weather_track = view.weather_track,
     };
 
     std::array<std::unique_ptr<render::viewer::PreviewScene>, 1> built{};
@@ -944,6 +944,7 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
             .objects = filtered_objects,
             .creatures = filtered_creatures,
             .helpers = {},
+            .weather_track = view.weather_track,
         };
         std::string fallback_error;
         if (!render::viewer::build_area_visual_scenes(
@@ -963,6 +964,7 @@ bool build_live_area_preview_scene(const server::AreaViewSnapshot& snapshot,
                 .objects = {},
                 .creatures = {},
                 .helpers = {},
+                .weather_track = view.weather_track,
             };
             std::string terrain_error;
             if (!render::viewer::build_area_visual_scenes(
@@ -1427,11 +1429,6 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             &runtime.camera_physics_state,
             true);
         runtime.last_camera_render_time_s = std::isfinite(render_time_s) ? render_time_s : -1.0;
-        viewer.set_area_day_night_autoplay(false);
-        viewer.set_area_day_night_elapsed_seconds(
-            compute_live_day_night_elapsed_seconds_continuous(
-                session.module_time, compute_live_continuous_tick(session, render_time_s)),
-            false);
         LOG_F(INFO, "Live play area '{}' ready (module time: start={}h dawn={}h dusk={}h min/hr={} tps={})",
             source, session.module_time.start_hour, session.module_time.dawn_hour,
             session.module_time.dusk_hour, session.module_time.minutes_per_hour,
@@ -1564,11 +1561,11 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         }
     }
 
+    const double tick = compute_live_continuous_tick(session, render_time_s);
+    viewer.set_weather_time(tick / live_ticks_per_second(session.module_time));
     viewer.set_area_day_night_autoplay(false);
     viewer.set_area_day_night_elapsed_seconds(
-        compute_live_day_night_elapsed_seconds_continuous(
-            session.module_time, compute_live_continuous_tick(session, render_time_s)),
-        false);
+        compute_live_day_night_elapsed_seconds_continuous(session.module_time, tick), false);
 
     // Sample interpolated poses & apply batch spatial + animation updates + follow camera.
     const glm::vec3 previous_focus = runtime.camera.focus;

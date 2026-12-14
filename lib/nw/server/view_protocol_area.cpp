@@ -255,6 +255,7 @@ void validate(const ViewArea& value)
     for (const auto& tile : value.tiles) {
         require_with_context(tile.id >= kAreaTileVoidId && tile.orientation >= 0 && tile.orientation <= 3, "Invalid view tile");
     }
+    require_with_context(valid_weather_keys(value.weather_track), "Invalid area weather track");
     if (!value.interaction_flags.empty()) {
         require_with_context(value.interaction_flags.size() == value.objects.size(),
             "Invalid view object interaction flags length");
@@ -475,12 +476,26 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
     const bool overlays = !v.toolset.objects.empty();
     const bool metadata = !snapshot.tile_fields.empty();
     const bool interactions = !v.interaction_flags.empty();
-    header(w, 1, (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0), snapshot.context);
+    header(w, 1, (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0) | (v.weather_track.empty() ? 0 : 8), snapshot.context);
     w.u64(v.area.to_ull());
     w.i32(v.width);
     w.i32(v.height);
     w.u32(static_cast<uint32_t>(v.flags));
     weather(w, v.weather);
+    if (!v.weather_track.empty()) {
+        w.rows(v.weather_track);
+        for (const auto& [seconds, s] : v.weather_track) {
+            w.f32(seconds);
+            w.f32(s.rain);
+            w.f32(s.snow);
+            w.f32(s.wind_x);
+            w.f32(s.wind_y);
+            w.f32(s.cloud_cover);
+            w.f32(s.haze);
+            w.f32(s.lightning);
+            w.f32(s.wetness);
+        }
+    }
     w.string(v.tileset);
     w.rows(v.tiles);
     for (const auto& row : v.tiles) {
@@ -514,6 +529,13 @@ void read(Reader& r, AreaViewSnapshot& snapshot)
     v.height = r.i32();
     v.flags = static_cast<AreaFlags>(r.u32());
     weather(r, v.weather);
+    if (flags & 8) {
+        r.rows(v.weather_track, max_weather_keys, 36, [&](WeatherKey& key) {
+            key.seconds = r.f32();
+            key.state = {r.f32(), r.f32(), r.f32(), r.f32(), r.f32(), r.f32(), r.f32(), r.f32()};
+        });
+        require_with_context(!v.weather_track.empty(), "Empty area weather track extension");
+    }
     r.string(v.tileset);
     r.rows(v.tiles, view_cells_limit, 19, [&](auto& row) { tile(r, row); });
     read_object_rows(r, v, flags & 1, view_objects_limit);

@@ -207,16 +207,18 @@ float4 main(PSInput input) : SV_Target
     }
 
     const float4 albedo_sample = texel * sc_albedo;
-    const float3 albedo = albedo_sample.rgb;
+    const float wet = surface_wetness(geom_normal.z);
+    const float3 albedo = albedo_sample.rgb * (1.0 - 0.30 * wet);
+    const float specular = lerp(sc_specular_strength, max(0.68, sc_specular_strength), wet);
     const float4 surface_sample = g_textures[NonUniformResourceIndex(sc_surface_index)].Sample(
         g_sampler, input.texcoord);
-    const float roughness = clamp(sc_roughness * surface_sample.g, 0.05, 1.0);
+    const float roughness = clamp(sc_roughness * surface_sample.g * (1.0 - 0.68 * wet), 0.05, 1.0);
     const float scene_distance = length(input.view_dir);
 
     float3 lighting = float3(0.0, 0.0, 0.0);
     const float3 key_direction = normalize(-key_dir_intensity.xyz);
     const float key_shadow = scene_shadow_visibility(
-        input.world_pos, normal, key_direction, scene_distance);
+        input.world_pos, normal, key_direction, scene_distance) * cloud_visibility(input.world_pos);
     lighting += lambert(normal, key_direction, key_color.xyz)
         * key_dir_intensity.w * key_shadow;
     lighting += blinn_phong(
@@ -225,7 +227,7 @@ float4 main(PSInput input) : SV_Target
         view_direction,
         key_color.xyz,
         roughness,
-        sc_specular_strength) * key_dir_intensity.w * key_shadow;
+        specular) * key_dir_intensity.w * key_shadow;
 
     const float3 fill_direction = normalize(-fill_dir_intensity.xyz);
     lighting += lambert(normal, fill_direction, fill_color.xyz) * fill_dir_intensity.w;
@@ -250,7 +252,7 @@ float4 main(PSInput input) : SV_Target
                 normal,
                 view_direction,
                 roughness,
-                sc_specular_strength,
+                specular,
                 light.position_radius,
                 light.color_intensity,
                 light.params);
@@ -258,6 +260,8 @@ float4 main(PSInput input) : SV_Target
     }
 
     float3 final_color = albedo * (ambient.xyz + lighting);
+    const float grazing = 1.0 - saturate(dot(normal, view_direction));
+    final_color += ambient.rgb * (0.64 * wet * grazing * grazing);
     const float3 emissive_sample = g_textures[NonUniformResourceIndex(sc_emissive_index)].Sample(
         g_sampler, input.texcoord).rgb;
     final_color += emissive_sample * sc_emissive.rgb;

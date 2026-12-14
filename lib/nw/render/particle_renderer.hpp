@@ -34,6 +34,7 @@ public:
     ~ParticleRenderer();
 
     [[nodiscard]] bool initialize(ShaderProvider& shader_provider);
+    void render_precipitation(nw::gfx::CommandList* cmd, const RenderContext& ctx);
     void render(nw::gfx::CommandList* cmd, const ParticleSystemInstance& system,
         std::span<const ParticleMaterialDef> source_materials, const RenderContext& ctx,
         ParticleResourceProvider& resources, const Frustum& frustum);
@@ -49,6 +50,7 @@ private:
     nw::gfx::Handle<nw::gfx::Pipeline> additive_pipeline_;
     nw::gfx::Handle<nw::gfx::Pipeline> cutout_pipeline_;
     nw::gfx::Handle<nw::gfx::Pipeline> transparent_pipeline_;
+    nw::gfx::Handle<nw::gfx::Pipeline> precipitation_pipeline_;
     nw::gfx::Handle<nw::gfx::Buffer> billboard_vertices_;
     std::array<FrameStorageArena, nw::gfx::kFramesInFlight> instance_arenas_{};
     std::vector<ParticleVertex> vertices_;

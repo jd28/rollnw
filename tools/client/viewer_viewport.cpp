@@ -2219,6 +2219,7 @@ struct ClientViewerViewport::Impl {
         };
         forward_plus_policy.debug_mode = area_options.forward_plus_debug_mode;
         session->set_forward_plus_policy(forward_plus_policy);
+        session->set_weather_override(area_options.weather_override);
         session->set_authored_area_fog_enabled(area_options.fog_enabled);
         session->set_area_shadows_enabled(area_options.shadows_enabled);
         session->set_area_day_night_autoplay(area_options.day_night_autoplay);

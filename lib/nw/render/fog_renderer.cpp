@@ -35,6 +35,7 @@ FogRenderer::~FogRenderer()
     if (render_target_.valid()) nw::gfx::destroy_render_target(ctx_, render_target_);
     if (vertices_.valid()) nw::gfx::destroy_buffer(vertices_);
     if (pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, pipeline_);
+    if (sky_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, sky_pipeline_);
 }
 
 bool FogRenderer::initialize(ShaderProvider& shader_provider)
@@ -67,6 +68,17 @@ bool FogRenderer::initialize(ShaderProvider& shader_provider)
         LOG_F(ERROR, "Failed to create fog composite pipeline");
         return false;
     }
+
+    desc.vs = shader_provider.get_shader("render_sky.vs.hlsl");
+    desc.fs = shader_provider.get_shader("render_sky.ps.hlsl");
+    desc.uses_bindless_sampled_textures = false;
+    desc.depth_test = true;
+    desc.depth_compare = nw::gfx::CompareOp::Equal;
+    desc.vertex_attributes.resize(1);
+    if (desc.vs.valid() && desc.fs.valid()) {
+        sky_pipeline_ = nw::gfx::create_pipeline(ctx_, desc);
+    }
+    if (!sky_pipeline_.valid()) { LOG_F(WARNING, "Sky pipeline unavailable"); }
 
     constexpr std::array<FogCompositeVertex, 3> kFullscreenTriangle{{
         {{-1.0f, -1.0f}, {0.0f, 0.0f}},
@@ -152,6 +164,19 @@ bool FogRenderer::ensure_resources(uint32_t width, uint32_t height)
     target_width_ = width;
     target_height_ = height;
     return true;
+}
+
+void FogRenderer::render_sky(nw::gfx::CommandList* cmd, const RenderContext& ctx)
+{
+    if (!cmd || !sky_pipeline_.valid() || !vertices_.valid()) { return; }
+    auto uniforms = nw::gfx::allocate_uniform_span(ctx_, sizeof(SceneConstants));
+    if (!uniforms.data) { return; }
+    const auto constants = make_scene_constants(ctx);
+    std::memcpy(uniforms.data, &constants, sizeof(constants));
+    nw::gfx::cmd_bind_pipeline(cmd, sky_pipeline_);
+    nw::gfx::cmd_bind_vertex_buffer(cmd, vertices_, sizeof(FogCompositeVertex));
+    nw::gfx::cmd_bind_resources(cmd, sky_pipeline_, uniforms);
+    nw::gfx::cmd_draw(cmd, 3);
 }
 
 void FogRenderer::render_composite(nw::gfx::CommandList* cmd, const RenderContext& ctx, const SceneFog& fog)

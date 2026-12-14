@@ -446,6 +446,8 @@ public:
     [[nodiscard]] float area_day_night_elapsed_seconds() const noexcept { return area_day_night_elapsed_seconds_; }
     void set_area_day_night_elapsed_seconds(float elapsed_seconds, bool log_transition = false);
     void reset_area_day_night_cycle();
+    void set_weather_time(double seconds) noexcept { weather_time_ = seconds; }
+    void set_weather_override(std::optional<WeatherState> weather) noexcept { weather_override_ = weather; }
     [[nodiscard]] bool authored_area_fog_enabled() const noexcept { return authored_area_fog_enabled_; }
     void set_authored_area_fog_enabled(bool enabled) noexcept { authored_area_fog_enabled_ = enabled; }
     [[nodiscard]] bool area_lights_enabled() const noexcept { return area_lights_enabled_; }
@@ -526,6 +528,8 @@ private:
     uint64_t prepared_visual_publication_ = 0;
     float scene_time_seconds_ = 0.0f;
     float area_day_night_elapsed_seconds_ = 0.0f;
+    std::optional<double> weather_time_;
+    std::optional<WeatherState> weather_override_;
     float last_tick_seconds_ = 0.0f;
     float static_pbr_ibl_strength_ = 1.0f;
     float static_pbr_exposure_ = 1.0f;

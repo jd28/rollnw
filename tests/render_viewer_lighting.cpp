@@ -161,6 +161,125 @@ std::unique_ptr<nw::render::RenderModel> make_shadow_render_model(
 
 } // namespace
 
+TEST(RenderViewerLighting, NativeWeatherInterpolatesIndependentChannelsAcrossTheLoop)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_weather.chance_rain = 100;
+    scene.weather_track = {{10, {.wind_x = -1, .cloud_cover = 0.75f}},
+        {20, {1, 0.5f, 1, 0, 1, 0.8f, 0, 1}}, {10, {.wetness = 1}}};
+    ASSERT_TRUE(nw::valid_weather_keys(scene.weather_track));
+    EXPECT_EQ(viewer::resolve_area_weather(scene, -1), scene.weather_track[0].state);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, INFINITY), scene.weather_track[0].state);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 10), scene.weather_track[1].state);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 40000010), scene.weather_track[1].state);
+    const auto middle = viewer::resolve_area_weather(scene, 5);
+    EXPECT_FLOAT_EQ(middle.rain, 0.5f);
+    EXPECT_FLOAT_EQ(middle.snow, 0.25f);
+    EXPECT_FLOAT_EQ(middle.wind_x, 0);
+    EXPECT_FLOAT_EQ(middle.cloud_cover, 0.875f);
+    EXPECT_FLOAT_EQ(viewer::resolve_area_weather(scene, 30).rain, 0);
+    EXPECT_FLOAT_EQ(viewer::resolve_area_weather(scene, 35).wetness, 0.5f);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 40), scene.weather_track[0].state);
+    scene.weather_track[1].state.wind_y = 1;
+    EXPECT_FALSE(nw::valid_weather_keys(scene.weather_track));
+    scene.weather_track[1].state = {.rain = NAN};
+    EXPECT_FALSE(nw::valid_weather_keys(scene.weather_track));
+    scene.weather_track[1] = {0, {}};
+    EXPECT_FALSE(nw::valid_weather_keys(scene.weather_track));
+}
+
+TEST(RenderViewerLighting, LegacyForecastUsesChanceIndependentlyOfIntensityAndDaylight)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_width = 12;
+    scene.area_height = 8;
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 75), nw::WeatherState{});
+    scene.area_weather.wind_power = 1;
+    auto w = viewer::resolve_area_weather(scene, 0);
+    EXPECT_NEAR(std::hypot(w.wind_x, w.wind_y), 0.5f, 1.0e-5f);
+    scene.area_weather.chance_rain = 20;
+    scene.area_weather.chance_snow = -1;
+    int wet = 0;
+    float peak = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const auto sample = viewer::resolve_area_weather(scene, i * 120.0);
+        EXPECT_EQ(sample.snow, 0);
+        wet += sample.rain > 0;
+        peak = std::max(peak, sample.rain);
+    }
+    EXPECT_GT(wet, 150);
+    EXPECT_LT(wet, 250);
+    EXPECT_GT(peak, 0.9f);
+    const auto initial = viewer::resolve_area_weather(scene, 92);
+    scene.area_weather.is_night = 1;
+    scene.area_weather.day_night_cycle = 1;
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 92), initial);
+    scene.area_flags = nw::AreaFlags::interior;
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 0), nw::WeatherState{});
+    scene.area_flags = nw::AreaFlags::underground;
+    scene.area_weather.chance_snow = 101;
+    for (int i = 1; i <= 16; ++i) {
+        const auto next = viewer::resolve_area_weather(scene, 120 * i);
+        EXPECT_GT(next.snow, 0);
+        EXPECT_EQ(viewer::resolve_area_weather(scene, 120 * i - 0.001).snow, next.snow);
+    }
+}
+
+TEST(RenderViewerLighting, WeatherPresetsCoverTheSpectrumAndRejectBadInputs)
+{
+    using nw::render::viewer::parse_weather_preset;
+    EXPECT_EQ(parse_weather_preset("clear"), nw::WeatherState{});
+    for (const auto bad : {"", "rain:", "snow", "snow:-1", "snow:nan", "rain:inf", "rain:1.1", "rain:0.5x"}) {
+        EXPECT_FALSE(parse_weather_preset(bad).has_value()) << bad;
+    }
+    const auto drizzle = parse_weather_preset("rain:0.1");
+    const auto rain = parse_weather_preset("rain:1");
+    const auto snow = parse_weather_preset("snow:1");
+    ASSERT_TRUE(drizzle && rain && snow);
+    EXPECT_FLOAT_EQ(drizzle->rain, 0.1f);
+    EXPECT_LT(drizzle->cloud_cover, rain->cloud_cover);
+    EXPECT_LT(drizzle->wind_x, rain->wind_x);
+    EXPECT_EQ(snow->rain, 0);
+    EXPECT_EQ(snow->haze, 1);
+    EXPECT_EQ(snow->wetness, 0);
+}
+
+TEST(RenderViewerLighting, StormAffectsFrameAndWaterWithoutChangingAuthoredInputs)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    const auto original = scene.area_weather;
+    const nw::WeatherState storm{0.8f, 1, -0.6f, 0.8f, 0.9f, 1, 0, 0.65f};
+    viewer::RenderContext frame{};
+    const auto clear = frame;
+    viewer::apply_scene_weather(frame, scene, 0, storm);
+    EXPECT_EQ(scene.area_weather, original);
+    EXPECT_LT(frame.lighting.key_intensity, clear.lighting.key_intensity);
+    EXPECT_TRUE(frame.fog.enabled);
+    EXPECT_GE(frame.fog.start_distance, 5.0f);
+    EXPECT_GT(frame.fog.end_distance, frame.fog.start_distance);
+    const auto constants = nw::render::make_scene_constants(frame);
+    EXPECT_EQ(constants.environment_atmosphere, glm::vec4(0.9f, 0.65f, 0.8f, 1));
+    EXPECT_NEAR(constants.environment_wind.z, 1, 1.0e-6f);
+    EXPECT_EQ(constants.environment_weather.y, 2);
+    viewer::RenderContext invalid = clear;
+    viewer::apply_scene_weather(invalid, scene, 0, nw::WeatherState{.snow = NAN});
+    EXPECT_FALSE(invalid.fog.enabled);
+    EXPECT_EQ(invalid.lighting.key_intensity, clear.lighting.key_intensity);
+    float peak = 0;
+    for (int i = 0; i < 120; ++i) {
+        auto flash = clear;
+        viewer::apply_scene_weather(flash, scene, i / 10.0, nw::WeatherState{.lightning = 1});
+        peak = std::max(peak, flash.lighting.ambient.b);
+    }
+    EXPECT_GT(peak, clear.lighting.ambient.b + 0.4f);
+}
+
 TEST(RenderViewerLighting, DayNightTransitionRetunesAreaLocalLights)
 {
     nw::render::viewer::PreviewScene scene;
