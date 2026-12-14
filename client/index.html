@@ -166,6 +166,15 @@ blueprint instance updates preserve unrelated particles and animations, includin
 undo/redo. Tile edits update changed tiles in the live area. Sound playback
 settings do not reset viewport visuals. Opening another area or using Reload
 starts a new scene.</p>
+<h3 id="lighting-colors">Lighting colors</h3>
+<p>Open an area's <strong>Properties</strong> tab and click a color swatch under <strong>Lighting</strong>.
+Drag the hue strip and the saturation and brightness square, or enter RGB
+values from 0 to 255 or a six-digit hex color such as <code>#687E91</code>. Click
+<strong>Original</strong> to restore the starting color. <strong>Apply</strong> records one edit.
+<strong>Cancel</strong>, Escape, or clicking outside discards the preview.</p>
+<p>The viewport uses the current hour and fog settings. Use <strong>Set Area Time</strong>
+to check sun or moon colors and <strong>Toggle Area Fog</strong> to see authored fog.
+A stored value of <code>#000000</code> uses the viewer's fallback for that field.</p>
 <h3 id="terrain-and-tiles">Terrain and tiles</h3>
 <p>Open the <strong>Tiles</strong> tab to paint terrain, features, tileset groups, elevation,
 and crossers. The preview shows the proposed placement before you commit it.
