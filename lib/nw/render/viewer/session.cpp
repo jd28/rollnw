@@ -1659,6 +1659,7 @@ void ViewerSession::clear()
     loaded_source_.clear();
     scene_time_seconds_ = 0.0f;
     weather_time_.reset();
+    area_weather_frame_ = {};
     area_day_night_elapsed_seconds_ = 0.0f;
 }
 
@@ -2496,6 +2497,7 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     if (!retain_view) {
         scene_time_seconds_ = 0.0f;
         weather_time_.reset();
+        area_weather_frame_ = {};
         area_day_night_elapsed_seconds_ = 0.0f;
     }
     area_starts_at_night_ = scene_->area_weather.is_night != 0;
@@ -2525,7 +2527,7 @@ void ViewerSession::fit_loaded_scene()
     }
 }
 
-nw::render::RenderContext ViewerSession::make_render_context() const
+nw::render::RenderContext ViewerSession::make_render_context()
 {
     nw::render::RenderContext result{};
     result.view = camera_.get_view_matrix();
@@ -2552,7 +2554,7 @@ nw::render::RenderContext ViewerSession::make_render_context() const
         result.lighting_space = resolve_preview_scene_lighting_space(*scene_, lighting_mode);
         result.unlit_preview_key_light_enabled = !scene_->is_area && scene_->has_gltf_models;
         result.fog = resolve_preview_scene_fog(*scene_, area_day_night_elapsed_seconds_, authored_area_fog_enabled_);
-        apply_scene_weather(result, *scene_, weather_time_.value_or(scene_time_seconds_),
+        apply_scene_weather(result, area_weather_frame_, *scene_, weather_time_.value_or(scene_time_seconds_),
             weather_override_, wind_override_);
         result.forward_plus_debug_mode = forward_plus_policy_.debug_mode;
         if (scene_forward_plus_lights_enabled(scene_kind_, area_lights_enabled_, forward_plus_policy_)) {

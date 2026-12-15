@@ -1,5 +1,7 @@
 #include "rollnw_client_browser_workspace_fixtures.hpp"
 
+#include <nw/render/viewer/area_lighting.hpp>
+
 TEST_F(ClientBrowserWorkspace, DisplayScaleKeepsShellGeometryAndTreeScrollAligned)
 {
     ShellController shell;
@@ -2014,6 +2016,58 @@ TEST_F(ClientShellView, WeatherCommandsWorkWithoutPaletteArgumentsAndResumeExact
     EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
 }
 
+TEST_F(ClientShellView, WeatherReadoutSeparatesForecastFromLocalPreviews)
+{
+    std::string markup;
+    append_area_weather_controls(markup);
+    document->GetElementById("workspace_content")->SetInnerRML(markup);
+    auto* label = document->GetElementById("area_weather_source");
+    auto* current = document->GetElementById("area_weather_current");
+    auto* forecast = document->GetElementById("area_weather_forecast");
+    auto* slider = document->GetElementById("area_weather_slider");
+    ASSERT_TRUE(label && current && forecast && slider);
+
+    WeatherReadout previous;
+    nw::render::viewer::AreaWeatherFrame weather;
+    weather.forecast = {.rain = 0.41f, .snow = 0.1f, .wind_x = -0.3f, .wind_y = 0.4f};
+    weather.displayed = weather.forecast;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Forecast now");
+    EXPECT_EQ(current->GetInnerRML(), "Rain 41% · Snow 10% · Wind 50%");
+    EXPECT_NE(forecast->GetInnerRML().find("intensity"), std::string::npos);
+    const auto* unchanged = current->GetFirstChild();
+    weather.forecast.rain = weather.displayed.rain = 0.411f;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(current->GetFirstChild(), unchanged);
+
+    weather.weather_overridden = true;
+    weather.displayed = {};
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Manual preview");
+    EXPECT_EQ(current->GetInnerRML(), "Dry · Wind 0%");
+    EXPECT_NE(forecast->GetInnerRML().find("Rain 41% · Snow 10% · Wind 50%"), std::string::npos);
+    weather.displayed = {.snow = 0.75f, .wind_x = 0.75f};
+    weather.forecast = {.cloud_cover = 0.45f};
+    sync_area_weather_conditions(document, previous, &weather, true);
+    EXPECT_EQ(label->GetInnerRML(), "Chance preview");
+    EXPECT_EQ(current->GetInnerRML(), "Snow 75% · Wind 75%");
+    EXPECT_NE(forecast->GetInnerRML().find("Clouds 45%"), std::string::npos);
+    weather.weather_overridden = false;
+    weather.wind_overridden = true;
+    weather.displayed = {.wind_y = -1, .cloud_cover = 0.45f};
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Wind preview");
+    EXPECT_EQ(current->GetInnerRML(), "Clouds 45% · Wind 100%");
+    weather.wind_overridden = false;
+    weather.displayed = weather.forecast;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Forecast now");
+    EXPECT_EQ(current->GetInnerRML(), "Clouds 45% · Wind 0%");
+    sync_area_weather_conditions(document, previous, nullptr, false);
+    EXPECT_EQ(current->GetInnerRML(), "Unavailable");
+    EXPECT_EQ(document->GetElementById("area_weather_slider"), slider);
+}
+
 TEST_F(ClientShellView, WeatherTabChangesIntensityWithoutRebuildingTheArea)
 {
     ShellController shell;
@@ -2080,7 +2134,19 @@ TEST_F(ClientShellView, WeatherTabChangesIntensityWithoutRebuildingTheArea)
     auto* rain = document->GetElementById("area.weather.rain");
     auto* clear = document->GetElementById("area.weather.toggle");
     ASSERT_TRUE(viewport && panel && slider && rain && clear);
-    ASSERT_NE(panel->QuerySelector("#area_weather_preview"), nullptr);
+    auto* preview = panel->QuerySelector("#area_weather_preview");
+    ASSERT_NE(preview, nullptr);
+    WeatherReadout previous;
+    nw::render::viewer::AreaWeatherFrame weather;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    context->Update();
+    const auto height = preview->GetOffsetHeight();
+    EXPECT_GT(document->GetElementById("area_weather_hint")->GetOffsetHeight(), 0);
+    weather.weather_overridden = true;
+    weather.displayed.snow = 0.75f;
+    sync_area_weather_conditions(document, previous, &weather, true);
+    context->Update();
+    EXPECT_EQ(preview->GetOffsetHeight(), height);
     EXPECT_TRUE(document->GetElementById("area.weather.auto")->IsClassSet("active"));
     const auto clear_left = clear->GetAbsoluteLeft();
     EXPECT_FALSE(slider->IsVisible(true));

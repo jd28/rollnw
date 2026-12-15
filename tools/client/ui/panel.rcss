@@ -1313,7 +1313,9 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   border-bottom: 1dp #303943;
 }
 .area_weather_heading {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   color: #eef2f5;
   font-size: 14dp;
   font-weight: 700;
@@ -1356,10 +1358,19 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   color: #d5be91;
   font-weight: 700;
 }
-.area_weather_hint {
+#area_weather_conditions {
   display: block;
-  margin-top: 10dp;
+  margin-top: 8dp;
+  line-height: 18dp;
+}
+#area_weather_current {
+  color: #d5be91;
+  font-weight: 700;
+}
+.area_weather_hint,
+#area_weather_forecast {
   color: #aebcc7;
+  font-weight: 400;
   font-size: 12dp;
   line-height: 18dp;
 }

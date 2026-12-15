@@ -38,7 +38,18 @@ bool sync_area_day_night_state(PreviewScene& scene, float elapsed_seconds, bool 
 // Reject non-precipitation types or intensities outside [0, 1].
 [[nodiscard]] std::optional<WeatherState> precipitation_preset(SceneWeatherType type, float amount) noexcept;
 [[nodiscard]] std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept;
-void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double seconds,
+// One per viewport. Keep across in-place edits and clear with the scene clock.
+// The forecast uses weather time. Visual drift follows local animation time.
+struct AreaWeatherFrame {
+    WeatherState forecast;
+    WeatherState displayed;
+    glm::dvec2 cloud_offset{0.0};
+    float scene_seconds = 0;
+    bool weather_overridden = false;
+    bool wind_overridden = false;
+};
+
+void apply_scene_weather(RenderContext& frame, AreaWeatherFrame& weather, const PreviewScene& scene, double seconds,
     const std::optional<WeatherState>& weather_override = {},
     const std::optional<glm::vec2>& wind_override = {}) noexcept;
 

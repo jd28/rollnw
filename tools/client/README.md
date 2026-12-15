@@ -72,6 +72,12 @@ clear skies. Click it again to restore the previous preview. **Auto** follows
 the area's forecast. Switching tabs preserves your preview. These controls
 leave the saved area and undo history unchanged.
 
+**Forecast now** shows current rain and snow intensity and wind strength.
+During a local preview, the top line shows what you see in the viewport.
+The forecast continues underneath. **Chance preview** means a changed draft
+is temporarily driving the effect. Wind strength includes any storm boost or
+local wind override.
+
 Below **Local preview**, the saved settings include rain, snow and lightning
 chances, wind power, day/night, lighting, shadows, fog and colors. **Wind
 Power** sets the NWN forecast's base wind to None, Weak or Strong. Storms

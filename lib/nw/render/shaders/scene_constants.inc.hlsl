@@ -21,7 +21,7 @@
     float2 color_key_rg;
     float color_key_b;
     float color_key_threshold;
-    float4 pad_alpha;
+    float4 scene_motion; // Reserved, scene seconds, cloud displacement XY.
     float4 camera_pos;
     float4 ambient;
     float4 key_dir_intensity;
@@ -79,7 +79,7 @@ float cloud_visibility(float3 world_pos) {
     const float cover = environment_atmosphere.x;
     if (cover <= 0.0) return 1.0;
     const float2 plane = world_pos.xy - world_pos.z * key_dir_intensity.xy / max(abs(key_dir_intensity.z), 0.25);
-    const float2 p = plane * 0.12 - pad_alpha.y * float2(0.09, 0.045);
+    const float2 p = plane * 0.12 - 2.0 * scene_motion.zw;
     const float banks = 0.5 + 0.20 * sin(p.x + sin(p.y)) + 0.18 * cos(1.4 * p.y - 0.7 * p.x)
         + 0.12 * sin(2.4 * p.x + 1.3 * p.y);
     return 1.0 - 0.52 * smoothstep(banks, banks + 0.32, cover);

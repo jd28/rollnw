@@ -39,6 +39,12 @@ This override feeds the same wind input as the native track. It persists
 across changes to precipitation, including temporary chance previews.
 `area.weather.wind auto` releases only wind. `area.weather.auto` clears both overrides.
 
+Clouds and cloud shadows move with the displayed wind. Setting both components
+to zero holds them in place. Reversing direction moves them back from their
+current position. Displacement follows the local animation clock, so clients
+can share a forecast and see different cloud positions after joining at
+different times. Changing the day/night phase leaves that displacement intact.
+
 Only your viewport changes. The area clock keeps running, so `auto`
 returns to the current point in the forecast. In `mudl area`, open
 **Weather** and check **Override area weather** to vary individual channels.

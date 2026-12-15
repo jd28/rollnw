@@ -1665,6 +1665,7 @@ void load_model(AppState& state, std::string_view resref)
     state.loaded_scene_source = std::string{resref};
     state.loaded_vfx_sequence.reset();
     state.scene_time_seconds = 0.0f;
+    state.area_weather_frame = {};
     state.render_model_animation_report_logged = false;
 
     release_current_scene_and_cached_assets(state);
@@ -1732,6 +1733,7 @@ void load_vfx_sequence(AppState& state, const VfxSequence& sequence)
     state.loaded_scene_source.clear();
     state.loaded_vfx_sequence = sequence;
     state.scene_time_seconds = 0.0f;
+    state.area_weather_frame = {};
 
     release_current_scene_and_cached_assets(state);
 
@@ -1805,6 +1807,7 @@ void load_area(AppState& state, std::string_view resref)
     state.loaded_scene_source = std::string{resref};
     state.loaded_vfx_sequence.reset();
     state.scene_time_seconds = 0.0f;
+    state.area_weather_frame = {};
 
     release_current_scene_and_cached_assets(state);
     auto scene = nw::render::viewer::load_area_scene(*state.preview_resources, resref, state.preview_scene_load_options);
@@ -2236,7 +2239,7 @@ void render_frame(AppState& state)
         ctx.local_lights = state.current_scene->render_local_lights;
 
         ctx.fog = resolve_scene_fog(state, *state.current_scene);
-        nw::render::viewer::apply_scene_weather(ctx, *state.current_scene, state.scene_time_seconds,
+        nw::render::viewer::apply_scene_weather(ctx, state.area_weather_frame, *state.current_scene, state.scene_time_seconds,
             state.weather_override);
         const uint32_t shadow_resolution = nw::render::viewer::viewer_shadow_map_resolution();
         const uint32_t shadow_cascade_count = nw::render::viewer::viewer_shadow_cascade_count();

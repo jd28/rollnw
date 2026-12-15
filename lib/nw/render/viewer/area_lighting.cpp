@@ -424,19 +424,33 @@ static std::optional<WeatherState> preview_weather_override() noexcept
     return value;
 }
 
-void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double seconds,
+void apply_scene_weather(RenderContext& frame, AreaWeatherFrame& weather, const PreviewScene& scene, double seconds,
     const std::optional<WeatherState>& weather_override,
     const std::optional<glm::vec2>& wind_override) noexcept
 {
     if (!scene.is_area) { return; }
     const auto manual = weather_override ? weather_override : preview_weather_override();
-    WeatherState state;
-    if (manual && valid_weather_keys(std::array{WeatherKey{1, *manual}})) {
-        state = *manual;
-    } else {
-        state = resolve_area_weather(scene, seconds);
+    weather.forecast = resolve_area_weather(scene, seconds);
+    weather.weather_overridden = manual && valid_weather_keys(std::array{WeatherKey{1, *manual}});
+    auto& state = weather.displayed;
+    state = weather.weather_overridden ? *manual : weather.forecast;
+    weather.wind_overridden = wind_override && glm::dot(*wind_override, *wind_override) <= 1.000001f;
+    if (weather.wind_overridden) {
+        state.wind_x = wind_override->x;
+        state.wind_y = wind_override->y;
+    }
+
+    // Integrate only the current interval. Multiplying a changed wind by total
+    // uptime would move both the sky and its shadows discontinuously.
+    const glm::vec2 wind{state.wind_x, state.wind_y};
+    if (std::isfinite(frame.time_seconds) && frame.time_seconds >= 0) {
+        if (frame.time_seconds < weather.scene_seconds) { weather.cloud_offset = {}; }
+        const double dt = frame.time_seconds - weather.scene_seconds;
+        if (dt > 0) { weather.cloud_offset += glm::dvec2(wind) * (0.05 * dt); }
+        weather.scene_seconds = frame.time_seconds;
     }
     auto& result = frame.environment;
+    result.cloud_offset = glm::vec2(weather.cloud_offset);
     result.area_flags = static_cast<uint32_t>(scene.area_flags);
     result.rain = state.rain;
     result.snow = state.snow;
@@ -446,9 +460,6 @@ void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double
     result.weather_type = result.weather_density == 0 ? SceneWeatherType::clear
         : state.snow > state.rain                     ? SceneWeatherType::snow
                                                       : SceneWeatherType::rain;
-    const glm::vec2 wind = wind_override && glm::dot(*wind_override, *wind_override) <= 1.000001f
-        ? *wind_override
-        : glm::vec2{state.wind_x, state.wind_y};
     const float speed = glm::length(wind);
     if (speed > 1.0e-6f) { result.wind_direction = wind / speed; }
     result.wind_strength = saturate(speed);

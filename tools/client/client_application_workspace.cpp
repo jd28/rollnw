@@ -358,6 +358,7 @@ void refresh_workspace_content_impl(Rml::ElementDocument* doc, ClientApplication
 
     if (auto* content = doc->GetElementById("workspace_content")) {
         content->SetInnerRML(content_markup);
+        state.workspace_view.weather_readout = {};
         if (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::weather) {
             sync_area_weather_controls(doc, state.shell);
         }

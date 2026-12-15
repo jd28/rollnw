@@ -21,6 +21,7 @@
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/render/viewer/area_lighting.hpp>
 
 #include <algorithm>
 #include <array>
@@ -320,7 +321,7 @@ void append_workspace_object_workbench_markup(std::string& content_markup,
 void append_area_weather_controls(std::string& markup)
 {
     markup += R"(<div id="area_weather_preview">
-        <div class="area_weather_heading">Local preview</div>
+        <div class="area_weather_heading"><span>Local preview</span><span class="area_weather_hint">Previews are never saved.</span></div>
         <div class="area_weather_controls">)";
     for (const auto& button : weather_buttons) {
         markup += fmt::format(R"(<button type="button" class="area_weather_button" id="{}" title="{}">{}</button>)",
@@ -331,9 +332,58 @@ void append_area_weather_controls(std::string& markup)
             <div class="area_weather_readout"><span>Intensity</span><span id="area_weather_percent"></span></div>
             <input type="range" min="1" max="100" step="1" id="area_weather_slider" title="Precipitation intensity"/>
         </div>
-        <div class="area_weather_hint">Auto follows the area forecast. Previews are never saved.</div>
+        <div id="area_weather_conditions">
+            <div class="area_weather_readout"><span id="area_weather_source">In view</span><span id="area_weather_current">Unavailable</span></div>
+            <div id="area_weather_forecast" class="area_weather_readout">
+                <span id="area_weather_hint"></span>
+                <span id="area_weather_expected"></span>
+            </div>
+        </div>
         <div id="area_weather_wind" class="area_weather_readout"></div>
     </div>)";
+}
+
+void sync_area_weather_conditions(Rml::ElementDocument* doc, WeatherReadout& previous,
+    const render::viewer::AreaWeatherFrame* weather, bool editing_chance)
+{
+    const auto conditions = [](const WeatherState& sample) {
+        const auto percent = [](float value) { return static_cast<int>(std::lround(value * 100)); };
+        const int rain = percent(sample.rain);
+        const int snow = percent(sample.snow);
+        return WeatherReadout::Conditions{rain, snow, percent(std::hypot(sample.wind_x, sample.wind_y)),
+            rain || snow ? 0 : percent(sample.cloud_cover)};
+    };
+    WeatherReadout next{};
+    const bool preview = weather && (weather->weather_overridden || weather->wind_overridden);
+    if (weather) {
+        next.displayed = conditions(weather->displayed);
+        next.source = !preview            ? "Forecast now"
+            : editing_chance              ? "Chance preview"
+            : weather->weather_overridden ? "Manual preview"
+                                          : "Wind preview";
+        if (preview) { next.forecast = conditions(weather->forecast); }
+    }
+    if (next == previous) { return; }
+    auto* rows = find_el(doc, "area_weather_conditions");
+    if (!rows) { return; }
+    const auto describe = [](const WeatherReadout::Conditions& c) {
+        std::string result;
+        if (c.rain) { result = fmt::format("Rain {}%", c.rain); }
+        if (c.snow) { result += fmt::format("{}Snow {}%", c.rain ? " · " : "", c.snow); }
+        if (result.empty()) { result = c.clouds ? fmt::format("Clouds {}%", c.clouds) : "Dry"; }
+        return result + fmt::format(" · Wind {}%", c.wind);
+    };
+    if (next.source != previous.source) {
+        rows->GetElementById("area_weather_source")->SetInnerRML(weather ? std::string(next.source) : "In view");
+        rows->GetElementById("area_weather_hint")->SetInnerRML(preview ? "Forecast now" : "Chances set likelihood. The forecast shows intensity.");
+    }
+    if (next.displayed != previous.displayed || next.source.empty() != previous.source.empty()) {
+        rows->GetElementById("area_weather_current")->SetInnerRML(weather ? describe(next.displayed) : "Unavailable");
+    }
+    if (next.forecast != previous.forecast || next.source != previous.source) {
+        rows->GetElementById("area_weather_expected")->SetInnerRML(preview ? describe(next.forecast) : "");
+    }
+    previous = next;
 }
 
 void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController& shell)

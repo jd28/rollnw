@@ -181,7 +181,7 @@ void accumulate_water_forward_plus_lights(
 }
 
 float4 main(PSInput input) : SV_Target {
-    const float t = pad_alpha.y;
+    const float t = scene_motion.y;
     const float wind = saturate(environment_wind.z);
     const float2 direction = safe_wind_direction();
     const float rain = saturate(environment_atmosphere.z);

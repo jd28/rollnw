@@ -1,5 +1,6 @@
 #pragma once
 
+#include "area_lighting.hpp"
 #include "camera.hpp"
 #include "camera_occlusion.hpp"
 #include "forward_plus.hpp"
@@ -446,6 +447,7 @@ public:
     [[nodiscard]] float area_day_night_elapsed_seconds() const noexcept { return area_day_night_elapsed_seconds_; }
     void set_area_day_night_elapsed_seconds(float elapsed_seconds, bool log_transition = false);
     void reset_area_day_night_cycle();
+    [[nodiscard]] const AreaWeatherFrame& area_weather_frame() const noexcept { return area_weather_frame_; }
     void set_weather_time(double seconds) noexcept { weather_time_ = seconds; }
     void set_weather_override(std::optional<WeatherState> weather, std::optional<glm::vec2> wind = {}) noexcept
     {
@@ -519,7 +521,7 @@ private:
         std::span<const ObjectHandle> removed, std::span<std::unique_ptr<PreviewScene>> scenes);
     bool set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKind kind, std::string source, bool retain_view = false);
     void fit_loaded_scene();
-    [[nodiscard]] nw::render::RenderContext make_render_context() const;
+    [[nodiscard]] nw::render::RenderContext make_render_context();
 
     PreviewRenderResources* preview_resources_ = nullptr;
     SceneDebugRenderer* debug_renderer_ = nullptr;
@@ -533,6 +535,7 @@ private:
     float scene_time_seconds_ = 0.0f;
     float area_day_night_elapsed_seconds_ = 0.0f;
     bool area_starts_at_night_ = false; // The scene's is_night follows the running clock.
+    AreaWeatherFrame area_weather_frame_;
     std::optional<double> weather_time_;
     std::optional<WeatherState> weather_override_;
     std::optional<glm::vec2> wind_override_;

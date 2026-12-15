@@ -111,7 +111,7 @@ struct SceneConstants {
     glm::vec2 color_key_rg{0.0f};
     float color_key_b = 0.0f;
     float color_key_threshold = 0.0f;
-    glm::vec4 pad_alpha{0.0f};
+    glm::vec4 scene_motion{0.0f}; // Reserved, scene seconds, cloud displacement XY.
 
     glm::vec4 camera_pos{0.0f};
 
@@ -351,6 +351,7 @@ struct SceneEnvironment {
     SceneWeatherType weather_type = SceneWeatherType::clear;
     uint32_t area_flags = 0;
     float water_quality = 1.0f;
+    glm::vec2 cloud_offset{0.0f};
 };
 
 // Gameplay camera occlusion state passed to the occluded character silhouette
@@ -468,7 +469,7 @@ struct RenderContext {
     constants.fog_range = glm::vec2(ctx.fog.start_distance, ctx.fog.end_distance);
     constants.fog_amount = ctx.fog.amount;
     constants.fog_enabled = ctx.fog.enabled ? 1u : 0u;
-    constants.pad_alpha.y = ctx.time_seconds;
+    constants.scene_motion = glm::vec4(0.0f, ctx.time_seconds, ctx.environment.cloud_offset);
     constants.environment_wind = glm::vec4(
         ctx.environment.wind_direction,
         ctx.environment.wind_strength,

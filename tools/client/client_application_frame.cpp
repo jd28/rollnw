@@ -625,8 +625,12 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                         viewer_tab->detail, viewer_tab->document);
             }
         }
-        if (!viewer_ready) {
-            // The viewport renderer logs specific load/render failures; keep the UI frame intact.
+        if (viewer_kind == WorkspaceViewerViewportKind::area
+            && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::weather) {
+            const auto* viewer = viewer_ready ? renderer.browser_viewer_session() : nullptr;
+            sync_area_weather_conditions(doc, state.workspace_view.weather_readout,
+                viewer ? &viewer->area_weather_frame() : nullptr,
+                state.workbench.precipitation_preview && !state.play_preview.session.active());
         }
 
         if (viewer_ready) {

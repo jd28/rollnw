@@ -2,6 +2,7 @@
 
 #include "mudl_commands.hpp"
 
+#include <nw/render/viewer/area_lighting.hpp>
 #include <nw/render/viewer/camera.hpp>
 #include <nw/render/viewer/forward_plus.hpp>
 #include <nw/render/viewer/preview_model_animation.hpp>
@@ -139,6 +140,7 @@ struct AppState {
     bool renderer_reload_requested = false;
     bool scene_playing = true;
     float scene_time_seconds = 0.0f;
+    nw::render::viewer::AreaWeatherFrame area_weather_frame;
 
     // Turntable
     bool turntable_mode = false;

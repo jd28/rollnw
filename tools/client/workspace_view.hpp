@@ -22,6 +22,10 @@ class ElementDocument;
 class Event;
 }
 
+namespace nw::render::viewer {
+struct AreaWeatherFrame;
+}
+
 namespace nw::toolset {
 
 struct LoadedAreaEntry;
@@ -37,6 +41,18 @@ class ShellController;
 class ToolsetBackend;
 class WorkspaceState;
 
+// Rounded values for the mounted Weather tab. Keep the saved property controls
+// untouched while forecast intensity changes.
+struct WeatherReadout {
+    struct Conditions {
+        int rain, snow, wind, clouds;
+        bool operator==(const Conditions&) const = default;
+    };
+    Conditions displayed{}, forecast{};
+    std::string_view source;
+    bool operator==(const WeatherReadout&) const = default;
+};
+
 // One displayed tab strip's scroll and captured drag. The actual tab batch and
 // its document owners remain WorkspaceState; no DOM pointer is retained here.
 struct WorkspaceViewState {
@@ -46,6 +62,7 @@ struct WorkspaceViewState {
     float workspace_tab_drag_start_y = 0.0f;
     std::string workspace_tab_drag_id;
     bool workspace_tab_dragging = false;
+    WeatherReadout weather_readout;
 };
 
 struct TabScrollStrip {
@@ -112,6 +129,8 @@ struct AreaWorkspaceSurfaceClick {
 std::optional<AreaWorkspaceSurfaceClick> capture_area_workspace_surface_click(Rml::Element* hit);
 
 void append_area_weather_controls(std::string& markup);
+void sync_area_weather_conditions(Rml::ElementDocument* doc, WeatherReadout& previous,
+    const render::viewer::AreaWeatherFrame* weather, bool editing_chance);
 void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController& shell);
 bool process_area_weather_control(Rml::Event& event, ToolsetBackend& backend, ShellController& shell);
 
