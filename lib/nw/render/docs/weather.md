@@ -131,5 +131,36 @@ gusts and waves animate in local scene time.
 Wetness uses surface orientation as an exposure estimate. The depth test
 hides precipitation behind visible geometry. A roof in an exterior area
 does not block the generation of drops beneath it. Snow does not build up,
-and lightning currently affects lighting only. Water approximates the sky
-and direct light without a reflected scene render.
+and lightning currently affects lighting only.
+
+## Water
+
+Water keeps the authored mesh. Wave slopes use world coordinates so
+adjacent tiles can have different orientations and triangle counts.
+Wind moves the shorter waves using the same accumulated displacement as
+clouds. A gust changes their speed without resetting their phase. Rain
+adds rings. Snow affects highlight width without spawning rain impacts.
+
+The renderer shares one 128 × 128 linear RGBA8 texture with eight mip
+levels. RG store signed slopes, B stores height and A stores crest detail,
+all biased by 0.5. The analytic swell remains available if upload fails.
+The default quality samples two scales. Setting
+`ROLLNW_VIEWER_WATER_QUALITY=0` uses one scale and skips rain rings and
+bank reflections. Values 2 and 3 add a finer third scale.
+
+An area load or committed tile change builds a single shore map from the
+cached upward solid tile triangles. It omits both cutaway groups. The
+viewer owns the texture for the life of those tile records. Each axis uses
+64 samples per ten-metre tile, reduced uniformly to fit within 1024 × 1024.
+The origin is world XY zero. Red stores distance to land up to 8 m and
+green stores relief up to 16 m. Blue and alpha are unused. The field
+shapes sheltered ripples, shallow color, foam and a three-sample estimate
+of reflected terrain. Moving objects and their colors are absent from it.
+The water pass reads no scene color or depth and adds no render target.
+
+The reference plane comes from horizontal water meshes weighted by their
+XY bounding area. Relief starts 5 cm above that plane. Water more than
+10 cm from the reference uses open-water shading, as do scenes without
+usable bank geometry. The material stays opaque where a tile has no bed.
+See the [comparison procedure](../../../../issues/water-quality.md) for
+camera positions and remaining hardware checks.

@@ -2961,6 +2961,7 @@ std::unique_ptr<PreviewScene> build_area_scene_impl(
     scene->area_overlay_z = max_tile_z == std::numeric_limits<float>::lowest() ? 0.0f : max_tile_z;
     scene->area_render_scene = std::make_unique<AreaRenderScene>();
     scene->area_render_scene->rebuild(*scene);
+    refresh_water_shore(*scene, resources.gfx_context());
     const auto& area_cache_stats = scene->area_render_scene->stats();
     LOG_F(INFO,
         "Area render cache {} records={} static={} dynamic={} prepared_draws={} surfaces[geometries={} instances={} triangles={} bytes={}] max_prepared_record={} chunks={}/{} max_chunk={} pass[o/w/t]={}/{}/{} shadow_casters={} source[tile/creature/door/item/placeable/waypoint/unknown]={}/{}/{}/{}/{}/{}/{}",

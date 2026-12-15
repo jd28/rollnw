@@ -641,6 +641,7 @@ bool build_area_visual_scenes(PreviewRenderResources& resources,
             scene->area_overlay_z = max_z == std::numeric_limits<float>::lowest() ? 0.0f : max_z;
             scene->area_render_scene = std::make_unique<AreaRenderScene>();
             scene->area_render_scene->rebuild(*scene);
+            refresh_water_shore(*scene, resources.gfx_context());
             scene->rebuild_load_report("Prepared area", "area_visual");
             staged.push_back(std::move(scene));
         }
@@ -1394,9 +1395,11 @@ AreaTransientVisualResult refresh_area_tiles(
             model_prepare_begin, AreaTileRefreshClock::now());
     const auto instance_refresh_begin = AreaTileRefreshClock::now();
     scene.invalidate_runtime_update_indices();
+    bool shore_geometry_changed = topology_changed;
     for (const auto& row : pending) {
         if (!row.model) { continue; }
         auto* instance = scene.static_model_instance(row.model_index);
+        shore_geometry_changed |= instance->root_transform != row.placement;
         if (scene.static_models[row.model_index] != row.model) {
             for (const auto material :
                 instance->material_override_handles) {
@@ -1473,6 +1476,9 @@ AreaTransientVisualResult refresh_area_tiles(
             : scene.area_render_scene->rebuild_tile_records(scene, model_indices);
     }
     if (!records_rebuilt) { scene.area_render_scene->rebuild(scene); }
+    if (shore_geometry_changed || !replaced_model_indices.empty()) {
+        refresh_water_shore(scene, resources.gfx_context());
+    }
     refresh_stats.record_refresh_seconds
         = area_tile_refresh_elapsed_seconds(
             record_refresh_begin, AreaTileRefreshClock::now());

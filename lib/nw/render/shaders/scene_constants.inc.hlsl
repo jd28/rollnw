@@ -21,7 +21,7 @@
     float2 color_key_rg;
     float color_key_b;
     float color_key_threshold;
-    float4 scene_motion; // Reserved, scene seconds, cloud displacement XY.
+    float4 scene_motion; // Wave texture index, scene seconds, cloud displacement XY.
     float4 camera_pos;
     float4 ambient;
     float4 key_dir_intensity;
@@ -63,6 +63,7 @@
     float4 camera_occlusion_focus_floor;
     float4 camera_occlusion_params0;
     float4 camera_occlusion_params1;
+    float4 water_shore;
 };
 
 // Normalized wind direction from environment_wind, with a stable fallback

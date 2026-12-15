@@ -790,6 +790,7 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     auto& material = asset.materials.emplace_back();
     material.alpha_mode = MaterialMode::water;
     material.albedo_index = service.model_backend().fallback_albedo_index();
+    ASSERT_TRUE(bindless_texture_index_valid(service.model_backend().water_wave_index()));
     auto& quad = asset.primitives.emplace_back();
     quad.vertices = {
         {{-1, -1, 0.5f}, {0, 0, 1}, {0, 0}, {1, 0, 0, 1}},
@@ -821,6 +822,8 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
         mixed,
         wind,
         later,
+        shore,
+        other_level,
         count,
     };
     std::array<RenderContext, count> views;
@@ -831,6 +834,11 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     views[mixed].environment.rain = views[mixed].environment.snow = 1;
     views[wind].environment.wind_strength = 1;
     views[later].time_seconds += 0.5f;
+    // The black fallback is a constant zero-distance shore. Only water on
+    // the matching plane in the positive XY quadrant may see this field.
+    const float bank_index = static_cast<float>(service.model_backend().fallback_emissive_index());
+    views[shore].environment.water_shore = {0.1f, 0.1f, 0.5f, bank_index};
+    views[other_level].environment.water_shore = {0.1f, 0.1f, 1.5f, bank_index};
     std::array<std::vector<uint8_t>, count> pixels;
     const auto temp = nw::create_unique_tmp_path();
     const auto cleanup = create_scope_exit([&] { std::filesystem::remove_all(temp); });
@@ -866,6 +874,9 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     EXPECT_EQ(pixels[rain], pixels[mixed]);
     EXPECT_GT(changes(wind), 0u);
     EXPECT_GT(changes(later), 0u);
+    EXPECT_GT(changes(shore), 0u);
+    EXPECT_LE(changes(shore), pixels[clear].size() / 4);
+    EXPECT_EQ(changes(other_level), 0u);
 }
 
 TEST_F(RenderGfxResources, ModelCullingPreservesMirrorsAndDoubleSidedMaterialsAcrossBatchPaths)

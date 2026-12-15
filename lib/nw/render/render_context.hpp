@@ -111,7 +111,7 @@ struct SceneConstants {
     glm::vec2 color_key_rg{0.0f};
     float color_key_b = 0.0f;
     float color_key_threshold = 0.0f;
-    glm::vec4 scene_motion{0.0f}; // Reserved, scene seconds, cloud displacement XY.
+    glm::vec4 scene_motion{0.0f}; // Wave texture index, scene seconds, cloud displacement XY.
 
     glm::vec4 camera_pos{0.0f};
 
@@ -178,6 +178,8 @@ struct SceneConstants {
     glm::vec4 camera_occlusion_focus_floor{0.0f};
     glm::vec4 camera_occlusion_params0{0.0f};
     glm::vec4 camera_occlusion_params1{0.0f};
+    // xy = inverse area extent in metres, z = water level, w = shore texture (0 disables).
+    glm::vec4 water_shore{0.0f};
 };
 
 static_assert(std::is_standard_layout_v<SceneConstants>);
@@ -351,6 +353,7 @@ struct SceneEnvironment {
     SceneWeatherType weather_type = SceneWeatherType::clear;
     uint32_t area_flags = 0;
     float water_quality = 1.0f;
+    glm::vec4 water_shore{0.0f};
     glm::vec2 cloud_offset{0.0f};
 };
 
@@ -476,6 +479,7 @@ struct RenderContext {
         ctx.environment.wind_speed);
     constants.environment_atmosphere = glm::vec4(ctx.environment.cloud_cover, ctx.environment.wetness,
         ctx.environment.rain, ctx.environment.snow);
+    constants.water_shore = ctx.environment.water_shore;
     constants.environment_weather = glm::vec4(
         ctx.environment.weather_density,
         static_cast<float>(ctx.environment.weather_type),

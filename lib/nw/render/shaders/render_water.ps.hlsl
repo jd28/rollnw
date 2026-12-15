@@ -19,47 +19,71 @@ struct PSInput {
     float view_depth  : TEXCOORD4;
 };
 
-// Three travelling waves per band. kx, ky are cycles per metre in world
-// space. A changing wind weights the waves travelling downwind, without
-// rotating the entire surface about the area origin or jumping the clock.
-float3 wave_band(float2 p, float t, float2 wind, float footprint,
-    float3 kx, float3 ky, float3 rate, float3 height)
+// The long swell is continuous across tile seams. The shorter waves share a
+// periodic slope field. Rotate the gradients back to world axes after each
+// lookup. Wind advection uses integrated displacement, never uptime * gust.
+float4 wind_waves(float2 p, float t, float2 wind, float footprint, float quality)
 {
-    const float3 frequency = sqrt(kx * kx + ky * ky);
-    const float3 alignment = (kx * wind.x + ky * wind.y) / frequency;
-    const float3 visible = 1.0 - smoothstep(0.16, 0.48, footprint * frequency);
-    const float3 amplitude = height * visible * (1.0 + alignment * 0.52);
-    const float3 cycles = kx * p.x + ky * p.y - rate * t;
+    const float3 kx = float3(0.123, -0.24, 0.31);
+    const float3 ky = float3(0.087, 0.19, -0.36);
+    const float3 visible = 1.0 - smoothstep(0.16, 0.48, footprint * float3(0.15, 0.31, 0.48));
+    const float3 align = (kx * wind.x + ky * wind.y) * float3(6.64, 3.26, 2.10);
+    const float3 amplitude = visible * (1.0 + align * 0.65) * float3(0.025, 0.012, 0.007);
     float3 s, c;
-    sincos(cycles * 6.2831853, s, c);
-    const float3 slopes = c * amplitude * 6.2831853;
-    return float3(dot(slopes, kx), dot(slopes, ky), dot(s, amplitude));
-}
+    sincos((p.x * kx + p.y * ky - t * float3(0.22, 0.32, 0.43)) * 6.2831853, s, c);
+    const float3 gradient = c * amplitude * 6.2831853;
+    float4 waves = float4(dot(gradient, kx), dot(gradient, ky), dot(s, amplitude), 0.0);
+    if (scene_motion.x == 0.0) { return waves; }
 
-float3 wind_waves(float2 p, float t, float2 wind, float footprint, float quality) {
-    // Bend the shorter waves over the long swell to break up regular ridges.
-    const float2 drift = float2(dot(p, float2(0.39, -0.31)), dot(p, float2(0.32, 0.61)));
-    p += sin(drift - t * float2(0.30, 0.46)) * 0.81;
-    const float3 swell = wave_band(p, t, wind, footprint,
-        float3(0.15, -0.28, 0.23), float3(0.10, 0.16, -0.49),
-        float3(0.24, 0.35, 0.43), float3(0.039, 0.021, 0.012));
-    p += swell.xy * 1.72;
-    const float3 chop = wave_band(p, t, wind, footprint,
-        float3(0.92, -1.48, -0.78), float3(-0.25, -0.64, 1.92),
-        float3(0.58, 0.76, 0.87), float3(0.008, 0.0045, 0.0036));
-    float2 slope = swell.xy + chop.xy;
+    const uint idx = NonUniformResourceIndex(uint(scene_motion.x));
+    const float2 travel = scene_motion.zw;
+    const float2 q = p - travel * 12.0 - float2(0.48, 0.13) * t;
+    const float4 broad = g_textures[idx].SampleBias(g_sampler, q * float2(0.056, 0.040), -0.38) * 2.0 - 1.0;
+    waves.xy += broad.xy * float2(0.148, 0.098);
+    waves.z += broad.z * 0.058;
+    waves.w = broad.w;
     if (quality >= 0.5) {
-        p += chop.xy * 0.69;
-        slope += wave_band(p, t, wind, footprint,
-            float3(1.58, -3.77, 3.18), float3(2.56, 1.85, -4.37),
-            float3(1.02, 1.25, 1.40), float3(0.0026, 0.0016, 0.0012)).xy;
+        const float2 r = p + waves.xy * 0.86 - travel * 8.0 - float2(-0.13, 0.24) * t;
+        const float2 uv = float2(0.8 * r.x + 0.6 * r.y, 0.8 * r.y - 0.6 * r.x);
+        const float4 detail = g_textures[idx].SampleLevel(g_sampler, uv * float2(0.21, 0.35), log2(max(footprint * 26.0, 1.0))) * 2.0 - 1.0;
+        waves.xy += float2(0.6 * detail.x - 0.8 * detail.y, 0.45 * detail.x + detail.y * 1.06) * (0.137 + 0.079 * broad.z);
+        waves.w = 0.65 * waves.w + detail.w;
         if (quality >= 1.5) {
-            slope += wave_band(p, t, wind, footprint,
-                float3(-2.4, 8.5, -9.4), float3(-6.6, 1.3, 5.5),
-                float3(1.65, 1.90, 2.10), float3(0.00072, 0.00048, 0.00031)).xy;
+            const float2 fine = p - travel * 4.0 - float2(0.08, -0.12) * t;
+            waves.xy += (g_textures[idx].Sample(g_sampler, fine.yx * 0.54).yx * 2.0 - 1.0) * 0.063;
         }
     }
-    return float3(slope, swell.z + chop.z);
+    return waves;
+}
+
+// The bindless sampler wraps. A ray past the edge of the area must see sky
+// instead of the shore on the opposite edge.
+float2 shore_sample(float2 world_xy)
+{
+    const float2 uv = world_xy * water_shore.xy;
+    if (any(uv <= 0.0) || any(uv >= 1.0)) { return float2(8.0, 0.0); }
+    const uint idx = NonUniformResourceIndex(uint(water_shore.w));
+    uint width, height;
+    g_textures[idx].GetDimensions(width, height);
+    const float2 limit = 0.5 / float2(width, height);
+    return g_textures[idx].SampleLevel(g_sampler, clamp(uv, limit, 1.0 - limit), 0.0).rg * float2(8.0, 16.0);
+}
+
+// Trace relief, not screen colour. The distance to land skips open water.
+// A soft vertical test accounts for the footprint of the reflected cone.
+float reflected_bank(float2 p, float3 ray, float distance_to_land)
+{
+    float hit = 0.0;
+    float d = 0.24 + distance_to_land * 1.05;
+    [unroll]
+    for (int i = 0; i < 3; ++i) {
+        const float2 bank = shore_sample(p + ray.xy * d);
+        const float above = bank.y - max(ray.z, 0.025) * d;
+        const float width = 0.15 + d * 0.075;
+        hit = max(hit, smoothstep(-width, width, above) * smoothstep(0.0, 0.74, bank.y) * (1.0 - smoothstep(5.0, 23.0, d)));
+        d += max(bank.x, 0.68 + 0.49 * d);
+    }
+    return hit;
 }
 
 float3 rain_hash(float3 p) {
@@ -190,8 +214,11 @@ float4 main(PSInput input) : SV_Target {
     const float quality = environment_weather.w;
     const float footprint = max(length(ddx(input.world_pos.xy)), length(ddy(input.world_pos.xy)));
 
-    const float3 waves = wind_waves(input.world_pos.xy, t, direction * wind, footprint, quality);
-    const float2 wave_slope = waves.xy * lerp(0.72, 1.65, wind);
+    const bool has_shore = water_shore.w > 0.0 && abs(input.world_pos.z - water_shore.z) < 0.10;
+    const float bank = has_shore ? shore_sample(input.world_pos.xy).x : 8.0;
+    const float4 waves = wind_waves(input.world_pos.xy, t, direction * wind, footprint, quality);
+    const float exposed = smoothstep(0.1, 4.5, bank);
+    const float2 wave_slope = waves.xy * lerp(0.92, 1.94, wind) * lerp(0.85, 1.0, exposed);
     float2 slope = wave_slope;
     float splash = 0.0;
     if (rain > 0.0 && quality >= 0.5 && footprint < 0.045) {
@@ -220,32 +247,43 @@ float4 main(PSInput input) : SV_Target {
         local_diffuse, local_specular, input.position, input.view_depth,
         input.world_pos, N, V, roughness);
 
-    // A tile can have no bottom mesh. Approximate the darker body color at
-    // grazing angles and modulate it with the authored texture and crests.
+    // Use reflected light and bank distance to suggest depth even on tiles
+    // which have no bed. The original albedo still modulates the scattering.
     const uint tex_idx = NonUniformResourceIndex(sc_albedo_index);
     const float3 texel = g_textures[tex_idx].Sample(g_sampler, input.texcoord).rgb;
     const float albedo = saturate(dot(texel, float3(0.299, 0.587, 0.114)));
-    const float crest = saturate(0.50 + waves.z * 6.8);
-    const float scatter = saturate(0.46 * incidence + 0.55 * crest + 0.11 * (albedo - 0.5));
-    const float3 tint = lerp(float3(0.008, 0.036, 0.071), float3(0.048, 0.225, 0.237), scatter);
+    const float crest = saturate(0.50 + waves.z * 7.8);
+    const float shallows = (1.0 - smoothstep(0.0, 5.5, bank + waves.z * 5.0)) * (0.5 + 0.5 * incidence);
+    const float scatter = saturate(0.15 + 0.34 * incidence + 0.50 * crest + 0.19 * (albedo - 0.5));
+    const float3 deep = lerp(float3(0.003, 0.018, 0.054), float3(0.023, 0.185, 0.219), scatter);
+    const float3 tint = lerp(deep, float3(0.084, 0.331, 0.246), shallows);
     const float3 lighting = ambient.rgb + fill_light + key_light * saturate(dot(N, L)) + local_diffuse;
-    const float3 body = tint * (ambient.rgb + lighting * 0.52);
-    const float3 sky = reflected_sky(R, L, key_light, cloud);
-    const float fresnel = 0.0204 + 0.9796 * pow(1.0 - incidence, 5.0);
+    const float3 body = tint * (ambient.rgb + lighting * 0.62);
+    float3 sky = reflected_sky(R, L, key_light, cloud);
+    float bank_hit = 0.0;
+    if (has_shore && quality >= 0.5 && R.z < 0.78) {
+        bank_hit = reflected_bank(input.world_pos.xy, R, bank) * (1.0 - smoothstep(0.55, 0.78, R.z));
+        const float3 bank_color = float3(0.15, 0.125, 0.105) * (ambient.rgb + lighting * 0.34);
+        sky = lerp(sky, bank_color, bank_hit * 0.96);
+    }
+    const float fresnel = 0.028 + 0.972 * pow(1.0 - incidence, 4.3);
     float3 final_color = lerp(body, sky, fresnel);
 
-    // Broaden the sun glints when waves become too small to resolve.
+    // Unresolved short waves scatter the sun across a wider lobe.
     const float3 spread = fwidth(R);
-    const float width = 0.00085 + 0.010 * roughness + min(0.015, 0.025 * dot(spread, spread));
+    const float width = 0.00022 + 0.0042 * roughness + min(0.012, 0.011 * dot(spread, spread) + footprint * 0.0035);
     const float lobe = width + 1.0 - saturate(dot(R, L));
-    const float sun = 0.005 * width / (lobe * lobe);
-    final_color += key_light * (sun * (1.0 - 0.85 * cloud)) + local_specular;
+    const float sun = 0.0066 * width / (lobe * lobe);
+    final_color += key_light * (sun * (1.0 - 0.85 * cloud) * (1.0 - bank_hit)) + local_specular;
 
-    // Let the steepest faces of the impact rings catch diffuse light too.
-    // Whitecaps and splashes share the incident lighting of the surface.
-    const float breaking = smoothstep(0.46, 1.0, wind) * smoothstep(0.68, 0.98, crest);
-    const float whitecap = breaking * smoothstep(0.17, 0.36, dot(wave_slope, direction));
-    const float foam = saturate((whitecap + splash) * base.z);
+    // Broken run-up along the bank. Keep the foam in the same light and
+    // shadow as its surroundings, including interiors and nighttime.
+    const float wash = 0.22 + 0.69 * wind + waves.z * 5.4 + waves.w * 0.23;
+    const float line = 1.0 - smoothstep(0.0, max(wash, 0.12) + min(footprint, 0.26), bank);
+    const float shore_foam = line * smoothstep(-0.36, 0.76, waves.w + 0.35 * wind);
+    const float breaking = smoothstep(0.46, 1.0, wind) * smoothstep(0.62, 0.93, crest);
+    const float whitecap = breaking * smoothstep(0.09, 0.30, dot(wave_slope, direction) + waves.w * 0.22);
+    const float foam = saturate((shore_foam + whitecap + splash) * base.z);
     final_color = lerp(final_color, lighting * float3(0.70, 0.79, 0.82), foam);
 
     if (fog_enabled != 0) {

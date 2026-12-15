@@ -1285,6 +1285,27 @@ TEST(RenderModelLoader, NwnModelAssetImportCountsWaterNamePolicy)
     EXPECT_EQ(result.asset->materials[0].alpha_mode, nw::render::MaterialMode::water);
 }
 
+TEST(RenderModelLoader, WaterKeepsAuthoredTileTopology)
+{
+    nw::model::Mdl mdl{"test_data/user/development/test_water_name_policy.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    ASSERT_EQ(mdl.model.nodes.size(), 2u);
+    auto* mesh = dynamic_cast<nw::model::TrimeshNode*>(mdl.model.nodes[1].get());
+    ASSERT_NE(mesh, nullptr);
+    // Span a full tile. Smaller triangles never triggered the old subdivision.
+    for (auto& vertex : mesh->vertices) {
+        vertex.position *= 10.0f;
+    }
+
+    const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+    ASSERT_TRUE(result.asset);
+    ASSERT_EQ(result.asset->primitives.size(), 1u);
+    const auto& water = result.asset->primitives.front();
+    EXPECT_EQ(water.vertices.size(), mesh->vertices.size());
+    EXPECT_EQ(water.indices.size(), mesh->indices.size());
+    EXPECT_TRUE(std::equal(water.indices.begin(), water.indices.end(), mesh->indices.begin(), mesh->indices.end()));
+}
+
 TEST(RenderModelLoader, ImportsCAribethDanglyPrimitivesWithRenderableSources)
 {
     namespace nwn = nw::render::nwn;

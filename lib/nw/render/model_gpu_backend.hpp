@@ -85,6 +85,7 @@ public:
     nw::gfx::BindlessTextureIndex fallback_albedo_index() const;
     nw::gfx::BindlessTextureIndex missing_albedo_index() const;
     nw::gfx::BindlessTextureIndex fallback_normal_index() const;
+    nw::gfx::BindlessTextureIndex water_wave_index() const { return water_wave_index_; }
     nw::gfx::BindlessTextureIndex fallback_surface_index() const;
     nw::gfx::BindlessTextureIndex fallback_emissive_index() const;
 
@@ -115,6 +116,8 @@ private:
     nw::gfx::Handle<nw::gfx::Texture> default_albedo_;
     nw::gfx::Handle<nw::gfx::Texture> fallback_texture_;
     nw::gfx::Handle<nw::gfx::Texture> fallback_normal_;
+    nw::gfx::Handle<nw::gfx::Texture> water_waves_;
+    nw::gfx::BindlessTextureIndex water_wave_index_ = nw::gfx::kInvalidBindlessTextureIndex;
     nw::gfx::Handle<nw::gfx::Texture> fallback_surface_;
     nw::gfx::Handle<nw::gfx::Texture> fallback_emissive_;
     nw::gfx::Handle<nw::gfx::Buffer> dummy_storage_buffer_;

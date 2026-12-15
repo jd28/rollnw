@@ -652,6 +652,7 @@ bool upload_render_model_views(const ModelRenderContext& render_ctx,
             continue;
         }
         std::memcpy(span.data, &views[i], sizeof(SceneConstants));
+        static_cast<SceneConstants*>(span.data)->scene_motion.x = static_cast<float>(render_ctx.gpu->water_wave_index());
         outputs[i] = span;
     }
     return uploaded;

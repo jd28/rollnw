@@ -5,6 +5,7 @@
 #include "preview_nwn_creature.hpp"
 #include "preview_render_resources.hpp"
 #include "scene_debug.hpp"
+#include "water_shore.hpp"
 
 #include <nw/model/mdl_particle_import.hpp>
 #include <nw/render/gltf/import_gltf.hpp>
@@ -450,6 +451,7 @@ struct PreviewScene {
     nw::render::ModelInstanceStore model_instances;
     nw::render::ModelMaterialOverrideStore material_overrides;
     std::unique_ptr<AreaRenderScene> area_render_scene;
+    WaterShore water_shore;
     std::vector<nw::render::ModelInstanceAttachmentBinding> model_attachments;
     // Main-thread frame scratch retained across updates. Rows correspond 1:1
     // with model_attachments.

@@ -230,6 +230,43 @@ TEST(RenderViewerLighting, LegacyForecastUsesChanceIndependentlyOfIntensityAndDa
     }
 }
 
+TEST(RenderViewerLighting, WaterShoreCrossesRotatedTilesWithoutWrappingOrCountingRoofs)
+{
+    using namespace nw::render::viewer;
+    // A bank on the west half of the first tile, placed on its east half
+    // after a half turn. A cutaway roof spans the adjacent water.
+    const std::array<AreaSurfaceTriangle, 4> triangles{{
+        {{0, 0, 2}, {5, 0, 2}, {0, 10, 2}},
+        {{5, 0, 2}, {5, 10, 2}, {0, 10, 2}},
+        {{-10, 0, 1}, {0, 0, 1}, {-10, 10, 1}},
+        {{-10, 0, 4}, {0, 0, 4}, {-10, 10, 4}},
+    }};
+    const std::array ranges{AreaSurfaceRange{.triangle_count = 4, .fadeable_triangle_count = 1}};
+    std::array<AreaSurfaceInstance, 2> instances{};
+    auto& tile = instances[0];
+    tile.geometry_index = 0;
+    tile.root = glm::scale(glm::translate(glm::mat4(1), {10, 10, 2}), {-1, -1, 1});
+    const auto map = build_water_shore_map(2, 1, 3, ranges, triangles, instances);
+    ASSERT_GT(map.height, 0u);
+    ASSERT_EQ(map.width, 2 * map.height);
+    ASSERT_EQ(map.texels.size(), map.width * map.height);
+    const auto sample = [&](uint32_t x) { return map.texels[map.width * (map.height * 3 / 4) + x]; };
+    const uint32_t edge = map.height;
+    EXPECT_EQ(sample(edge - 1).r, 0);
+    EXPECT_NEAR(sample(edge - 1).g * 16.0f / 255.0f, 1.0f, 0.04f);
+    EXPECT_EQ(sample(edge).g, 0);
+    EXPECT_GT(sample(edge).r, 0);
+    EXPECT_LT(sample(edge).r, sample(edge + 1).r);
+    EXPECT_NEAR(sample(edge + edge / 5).r * 8.0f / 255.0f, 2.0f, 0.25f);
+    EXPECT_EQ(sample(map.width - 1).r, 255);
+    EXPECT_NEAR(sample(0).r * 8.0f / 255.0f, 5.0f, 0.25f);
+    EXPECT_TRUE(build_water_shore_map(2, 1, 4, ranges, triangles, instances).texels.empty());
+    EXPECT_TRUE(build_water_shore_map(-1, 1, 3, ranges, triangles, instances).texels.empty());
+    EXPECT_TRUE(build_water_shore_map(2, 1, std::numeric_limits<float>::quiet_NaN(), ranges, triangles, instances).texels.empty());
+    tile.geometry_index = 2;
+    EXPECT_TRUE(build_water_shore_map(2, 1, 3, ranges, triangles, instances).texels.empty());
+}
+
 TEST(RenderViewerLighting, WeatherPresetsCoverTheSpectrumAndRejectBadInputs)
 {
     using nw::render::viewer::parse_weather_preset;

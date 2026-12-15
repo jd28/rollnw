@@ -451,6 +451,7 @@ void apply_scene_weather(RenderContext& frame, AreaWeatherFrame& weather, const 
     }
     auto& result = frame.environment;
     result.cloud_offset = glm::vec2(weather.cloud_offset);
+    result.water_shore = scene.water_shore.params;
     result.area_flags = static_cast<uint32_t>(scene.area_flags);
     result.rain = state.rain;
     result.snow = state.snow;
