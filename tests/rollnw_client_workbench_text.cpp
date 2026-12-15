@@ -216,7 +216,7 @@ TEST_F(WorkbenchText, AreaColorUsesNativeIdentityAndKeepsReceivedIntegerAssignme
         page.integers[page.integers.size() - 2] = 100;
         ASSERT_TRUE(build_workbench_text_details(bindings, manifest, request, input, {&result, 1}, error)) << error;
         EXPECT_EQ(result.rows[2].editor, ObjectDetailsEditorKind::integer);
-        EXPECT_EQ(result.rows[2].field_index, field == ObjectAreaField::chance_lightning ? UINT32_MAX : uint32_t(field));
+        EXPECT_EQ(result.rows[2].field_index, uint32_t(field));
     }
     manifest.schemas[0] = area_schema;
     page.strings = area_strings;

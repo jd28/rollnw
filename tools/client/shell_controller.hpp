@@ -5,6 +5,8 @@
 #include <nw/objects/Weather.hpp>
 #include <nw/render/forward_plus_debug_mode.hpp>
 
+#include <glm/vec2.hpp>
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -30,6 +32,7 @@ public:
     uint32_t viewer_forward_plus_max_lights_per_cluster = 128;
     nw::render::ForwardPlusDebugMode viewer_forward_plus_debug_mode = nw::render::ForwardPlusDebugMode::off;
     std::optional<WeatherState> viewer_area_weather;
+    std::optional<glm::vec2> viewer_area_wind;
     // Clearing the sky suspends the current preset. Empty resumes the area clock.
     std::optional<WeatherState> viewer_area_weather_before_clear;
     bool viewer_area_fog_enabled = false;

@@ -144,6 +144,7 @@ void sync_viewer_render_options(ClientRenderer& renderer, const ClientApplicatio
         .weather_override = state.workbench.precipitation_preview && !state.play_preview.session.active()
             ? state.workbench.precipitation_preview
             : state.shell.viewer_area_weather,
+        .wind_override = state.shell.viewer_area_wind,
         .fog_enabled = state.shell.viewer_area_fog_enabled,
         .shadows_enabled = state.shell.viewer_area_shadows_enabled,
         .day_night_autoplay = state.shell.viewer_area_day_night_autoplay,

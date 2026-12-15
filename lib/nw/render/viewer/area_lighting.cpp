@@ -78,39 +78,23 @@ glm::vec3 celestial_direction(float azimuth, float height)
 
 float area_cycle_time(const PreviewScene& scene, float elapsed_seconds)
 {
-    if (!scene.is_area || scene.area_weather.day_night_cycle == 0) {
+    if (!supports_area_day_night_cycle(scene)) {
         return scene.area_weather.is_night ? 0.75f : 0.25f;
     }
     return normalize_area_day_night_elapsed_seconds(elapsed_seconds) / kAreaDayNightCycleSeconds;
 }
 
-float twilight_weighted_cycle_time(float cycle_t)
-{
-    return cycle_t;
-}
-
 struct AreaCycleWeights {
-    float cycle_t = 0.25f;
-    float orbit_angle = glm::half_pi<float>();
-    float sun_height = 1.0f;
-    float sun_weight = 1.0f;
-    float moon_weight = 0.0f;
-    float azimuth = 0.0f;
-    float dusk_strength = 0.0f;
+    float orbit_angle;
+    float sun_height;
+    float sun_weight;
 };
 
 AreaCycleWeights resolve_area_cycle_weights(const PreviewScene& scene, float elapsed_seconds)
 {
-    AreaCycleWeights result{};
-    result.cycle_t = twilight_weighted_cycle_time(area_cycle_time(scene, elapsed_seconds));
-    result.orbit_angle = result.cycle_t * glm::two_pi<float>();
-    result.sun_height = std::sin(result.orbit_angle);
-    result.sun_weight = smooth_blend(-0.38f, 0.34f, result.sun_height);
-    result.moon_weight = 1.0f - result.sun_weight;
-    result.azimuth = result.orbit_angle - glm::half_pi<float>();
-    const float twilight = 1.0f - std::abs(result.sun_weight * 2.0f - 1.0f);
-    result.dusk_strength = twilight * twilight;
-    return result;
+    const float angle = area_cycle_time(scene, elapsed_seconds) * glm::two_pi<float>();
+    const float height = std::sin(angle);
+    return {angle, height, smooth_blend(-0.55f, 0.55f, height)};
 }
 
 Lighting unlit_preview_lighting()
@@ -155,32 +139,23 @@ Lighting area_authored_celestial_lighting(const PreviewScene& scene, float elaps
     const bool underground = (scene.area_flags & nw::AreaFlags::underground) != nw::AreaFlags::none;
     const bool camera_relative = interior || underground;
 
-    // NWN:EE-style steady celestial angles: keep sun and moon directions fixed
-    // across day and night so fast module-time clocks (e.g. 2 min/hour = 30x
-    // real time) do not cause shadows to visibly creep across the ground.
-    // Smoothly dip directional key intensity across twilight crossover so sun
-    // shadows fade out cleanly before moon shadows fade in.
     constexpr float kSunAzimuth = -0.65f;
-    constexpr float kSunHeight = 0.72f;
     constexpr float kMoonAzimuth = 2.15f;
+    constexpr float kSunHeight = 0.72f;
     constexpr float kMoonHeight = 0.52f;
 
-    float night_weight = 0.0f;
-    float key_azimuth = kSunAzimuth;
-    float key_height = kSunHeight;
+    const auto cycle = resolve_area_cycle_weights(scene, elapsed_seconds);
+    const float night_weight = 1.0f - cycle.sun_weight;
+    float key_azimuth = glm::mix(kSunAzimuth, kMoonAzimuth, night_weight);
+    float key_height = glm::mix(kSunHeight, kMoonHeight, night_weight);
     float twilight_fade = 1.0f;
-    if (scene.area_weather.day_night_cycle != 0) {
-        const auto cycle = resolve_area_cycle_weights(scene, elapsed_seconds);
-        night_weight = cycle.moon_weight;
-        const bool moon_dominant = night_weight > 0.5f;
-        key_azimuth = moon_dominant ? kMoonAzimuth : kSunAzimuth;
-        key_height = moon_dominant ? kMoonHeight : kSunHeight;
-        const float distance_from_crossover = std::abs(night_weight * 2.0f - 1.0f);
-        twilight_fade = smooth_blend(0.0f, 0.55f, distance_from_crossover);
-    } else {
-        night_weight = scene.area_weather.is_night != 0 ? 1.0f : 0.0f;
-        key_azimuth = night_weight > 0.5f ? kMoonAzimuth : kSunAzimuth;
-        key_height = night_weight > 0.5f ? kMoonHeight : kSunHeight;
+    if (!camera_relative && scene.area_weather.day_night_cycle != 0) {
+        // One shadow caster sweeps a continuous arc. Limit grazing shadows
+        // and fade them out where the authored sun/moon flags change hands.
+        key_azimuth = kSunAzimuth + cycle.orbit_angle - glm::half_pi<float>();
+        const float altitude = std::abs(cycle.sun_height);
+        key_height = glm::mix(0.22f, key_height, altitude);
+        twilight_fade = smooth_blend(0.0f, 0.45f, altitude);
     }
 
     const glm::vec3 sun_key_color = authored_light_color(
@@ -217,20 +192,11 @@ Lighting area_authored_celestial_lighting(const PreviewScene& scene, float elaps
 
 AreaWeather with_area_frame_inputs(AreaWeather weather, const AreaWeather& inputs) noexcept
 {
-    weather.color_sun_ambient = inputs.color_sun_ambient;
-    weather.color_sun_diffuse = inputs.color_sun_diffuse;
-    weather.color_sun_fog = inputs.color_sun_fog;
-    weather.color_moon_ambient = inputs.color_moon_ambient;
-    weather.color_moon_diffuse = inputs.color_moon_diffuse;
-    weather.color_moon_fog = inputs.color_moon_fog;
-    weather.chance_rain = inputs.chance_rain;
-    weather.chance_snow = inputs.chance_snow;
-    weather.chance_lightning = inputs.chance_lightning;
-    weather.wind_power = inputs.wind_power;
-    weather.fog_sun_amount = inputs.fog_sun_amount;
-    weather.fog_moon_amount = inputs.fog_moon_amount;
-    weather.fog_clip_distance = inputs.fog_clip_distance;
-    return weather;
+    // Only the clock settings require a transition and a local-light refresh.
+    auto frame = inputs;
+    frame.day_night_cycle = weather.day_night_cycle;
+    frame.is_night = weather.is_night;
+    return frame;
 }
 
 bool supports_area_day_night_cycle(const PreviewScene& scene) noexcept
@@ -252,6 +218,7 @@ bool area_directional_shadows_enabled(const PreviewScene& scene) noexcept
 
 float normalize_area_day_night_elapsed_seconds(float elapsed_seconds) noexcept
 {
+    if (!std::isfinite(elapsed_seconds)) { return 0.0f; }
     float result = std::fmod(elapsed_seconds, kAreaDayNightCycleSeconds);
     if (result < 0.0f) {
         result += kAreaDayNightCycleSeconds;
@@ -272,8 +239,7 @@ bool sync_area_day_night_state(PreviewScene& scene, float elapsed_seconds, bool 
         return false;
     }
 
-    const float cycle_t = twilight_weighted_cycle_time(area_cycle_time(scene, elapsed_seconds));
-    const bool is_night = std::sin(cycle_t * glm::two_pi<float>()) < 0.0f;
+    const bool is_night = area_cycle_time(scene, elapsed_seconds) >= 0.5f;
     if (scene.area_weather.is_night != static_cast<uint8_t>(is_night)) {
         scene.area_weather.is_night = static_cast<uint8_t>(is_night);
         refresh_scene_local_light_render_data(scene);
@@ -459,7 +425,8 @@ static std::optional<WeatherState> preview_weather_override() noexcept
 }
 
 void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double seconds,
-    const std::optional<WeatherState>& weather_override) noexcept
+    const std::optional<WeatherState>& weather_override,
+    const std::optional<glm::vec2>& wind_override) noexcept
 {
     if (!scene.is_area) { return; }
     const auto manual = weather_override ? weather_override : preview_weather_override();
@@ -479,7 +446,9 @@ void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double
     result.weather_type = result.weather_density == 0 ? SceneWeatherType::clear
         : state.snow > state.rain                     ? SceneWeatherType::snow
                                                       : SceneWeatherType::rain;
-    const glm::vec2 wind{state.wind_x, state.wind_y};
+    const glm::vec2 wind = wind_override && glm::dot(*wind_override, *wind_override) <= 1.000001f
+        ? *wind_override
+        : glm::vec2{state.wind_x, state.wind_y};
     const float speed = glm::length(wind);
     if (speed > 1.0e-6f) { result.wind_direction = wind / speed; }
     result.wind_strength = saturate(speed);

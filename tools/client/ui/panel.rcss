@@ -1305,10 +1305,12 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   white-space: nowrap;
 }
 #area_weather_preview {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0dp;
-  padding: 14dp;
+  max-height: 45%;
+  padding: 12dp 14dp;
   overflow-y: auto;
+  border-bottom: 1dp #303943;
 }
 .area_weather_heading {
   display: block;

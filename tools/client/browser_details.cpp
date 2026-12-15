@@ -317,7 +317,7 @@ void advance_choices(BrowserSession& session, BrowserViews& views, ObjectWorkben
     std::optional<WorkbenchChoiceSelection> selected;
     int32_t current_option = 0;
     uint64_t publication = demand.publication;
-    if (widget.object_workbench_surface == ObjectWorkbenchSurface::details
+    if (uses_property_rows(widget.object_workbench_surface)
         && widget.object_details_combobox_row && *widget.object_details_combobox_row < widget.object_details.rows.size()) {
         const auto& row = widget.object_details.rows[*widget.object_details_combobox_row];
         if (row.editor == ObjectDetailsEditorKind::integer_choice && row.authored_choice_source && row.authored_choice_property > 0) {

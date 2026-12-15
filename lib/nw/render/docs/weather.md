@@ -19,6 +19,9 @@ area.weather.toggle
 area.weather.toggle
 area.weather.snow 0.2
 area.weather.snow 1
+area.weather.wind -0.3 0.4
+area.weather.wind 0 0
+area.weather.wind auto
 area.weather.clear
 area.weather.auto
 ```
@@ -30,6 +33,12 @@ called without arguments. The compact form `area.weather snow:0.2` also works.
 The strength from 0 to 1 sets both precipitation and wind speed in these
 presets. For example, `area.weather.snow 0.2` gives a breeze at one fifth of full
 strength. The previews also set cloud cover, haze and surface wetness.
+Use `area.weather.wind` with two finite world-axis components in the unit disk.
+The vector (-0.3, 0.4) blows at half strength. Zero on both axes gives calm air.
+This override feeds the same wind input as the native track. It persists
+across changes to precipitation, including temporary chance previews.
+`area.weather.wind auto` releases only wind. `area.weather.auto` clears both overrides.
+
 Only your viewport changes. The area clock keeps running, so `auto`
 returns to the current point in the forecast. In `mudl area`, open
 **Weather** and check **Override area weather** to vary individual channels.

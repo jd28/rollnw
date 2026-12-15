@@ -1,5 +1,7 @@
 #include "rollnw_client_browser_workspace_fixtures.hpp"
 
+#include <nw/render/viewer/area_lighting.hpp>
+
 TEST_F(ClientBrowserWorkspace, DisplayScaleKeepsShellGeometryAndTreeScrollAligned)
 {
     ShellController shell;
@@ -1818,6 +1820,50 @@ TEST_F(ClientShellView, EditorResizeClampsAndCancelsInvalidOrStaleDrags)
     EXPECT_TRUE(update_right_dock_resize(document, view, shell, nullptr, motion, {}));
     EXPECT_FALSE(view.right_dock_resizing);
     EXPECT_EQ(shell.docks.pane(DockRegion::right).size_px, 580);
+}
+
+TEST_F(ClientShellView, AreaTimeCommandsUseDawnAsThePreviewOrigin)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    for (const auto& [hour, phase] : std::array{
+             std::pair{"0", 0.75f}, std::pair{"6", 0.0f}, std::pair{"12", 0.25f},
+             std::pair{"18", 0.5f}, std::pair{"24", 0.75f}}) {
+        ASSERT_TRUE(backend.console_execute(std::string{"area.set_time "} + hour, {}).ok());
+        EXPECT_FLOAT_EQ(shell.viewer_area_day_night_elapsed_seconds, phase * nw::render::viewer::kAreaDayNightCycleSeconds);
+        EXPECT_FALSE(shell.viewer_area_day_night_autoplay);
+    }
+    ASSERT_TRUE(backend.console_execute("area.toggle_time", {}).ok());
+    EXPECT_TRUE(shell.viewer_area_day_night_autoplay);
+}
+
+TEST_F(ClientShellView, WeatherWindOverridesOnlyWindUntilReset)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    ASSERT_TRUE(backend.console_execute("area.weather.wind -0.6 0.8", {}).ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.snow 0.5").ok());
+    for (auto line : {"area.weather.wind", "area.weather.wind 1", "area.weather.wind 1 1",
+             "area.weather.wind 0 nan", "area.weather.wind 0 0.2x", "area.weather.wind 1 0 2"}) {
+        EXPECT_FALSE(backend.live_console_execute(line).ok()) << line;
+    }
+    EXPECT_EQ(shell.viewer_area_wind, glm::vec2(-0.6f, 0.8f));
+    ASSERT_TRUE(backend.live_console_execute("area.weather.wind auto").ok());
+    EXPECT_FALSE(shell.viewer_area_wind);
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.5f);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.wind 0 0").ok());
+    EXPECT_EQ(shell.viewer_area_wind, glm::vec2(0));
+    ASSERT_TRUE(backend.live_console_execute("area.weather.auto").ok());
+    EXPECT_FALSE(shell.viewer_area_wind);
+    EXPECT_FALSE(shell.viewer_area_weather);
 }
 
 TEST_F(ClientShellView, WeatherTerminalPreviewsAreLocalAndRejectInvalidStrength)

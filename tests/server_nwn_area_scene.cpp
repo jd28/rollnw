@@ -804,6 +804,8 @@ TEST(BrowserAreaChanges, WeatherAndColorEditsKeepGeometryAndDayNightChangesRequi
     weather.chance_rain = 25;
     weather.chance_lightning = 10;
     weather.wind_power = 2;
+    weather.sun_shadows = !weather.sun_shadows;
+    weather.moon_shadows = !weather.moon_shadows;
     BrowserAreaChanges changes;
     std::string error;
     ASSERT_TRUE(compare_browser_area_views({&before, 1}, {&after, 1}, {&changes, 1}, error)) << error;
@@ -3873,6 +3875,8 @@ TEST_F(BrowserClientViewport, ColorApplyAndUndoDrawThroughResyncWithoutReplacing
     edited.color_moon_fog = 0x123456;
     edited.chance_rain = 100;
     edited.wind_power = 2;
+    edited.sun_shadows = !edited.sun_shadows;
+    edited.moon_shadows = !edited.moon_shadows;
     for (const auto& weather : {edited, original}) {
         ASSERT_TRUE(presentation.scene_source);
         auto retained = std::move(presentation.scene_source);
@@ -3910,6 +3914,8 @@ TEST_F(BrowserClientViewport, ColorApplyAndUndoDrawThroughResyncWithoutReplacing
         EXPECT_EQ(scene->area_weather.color_moon_fog, weather.color_moon_fog);
         EXPECT_EQ(scene->area_weather.chance_rain, weather.chance_rain);
         EXPECT_EQ(scene->area_weather.wind_power, weather.wind_power);
+        EXPECT_EQ(scene->area_weather.sun_shadows, weather.sun_shadows);
+        EXPECT_EQ(scene->area_weather.moon_shadows, weather.moon_shadows);
         ASSERT_TRUE(presentation.scene_source);
         EXPECT_EQ(presentation.scene_source->source.weather, weather);
         EXPECT_EQ(loading.assets.tiles.phase, NwnTileAssetPhase::idle);

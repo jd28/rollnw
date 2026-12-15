@@ -72,8 +72,10 @@ clear skies. Click it again to restore the previous preview. **Auto** follows
 the area's forecast. Switching tabs preserves your preview. These controls
 leave the saved area and undo history unchanged.
 
-To edit saved chances or wind power, open **Properties → Details** and
-scroll to **Weather**.
+Below **Local preview**, the saved settings include rain, snow and lightning
+chances, wind power, day/night, lighting, shadows, fog and colors. **Wind
+Power** sets the NWN forecast's base wind to None, Weak or Strong. Storms
+can increase that base wind. Use **Auto** to see the forecast after editing.
 
 When you edit **Rain Chance** or **Snow Chance**, the viewport temporarily
 shows that percentage as intensity. Type a number from 0 to 100 or use the
@@ -92,9 +94,12 @@ Backtick in the editor or live play and enter one of these commands.
 | --- | --- |
 | `area.weather.rain 0.15` | Light rain |
 | `area.weather.snow 1` | Blizzard |
+| `area.weather.wind -0.3 0.4` | Set wind toward negative X and positive Y at half strength |
+| `area.weather.wind 0 0` | Preview still air, even in a storm |
+| `area.weather.wind auto` | Release just the wind override |
 | `area.weather.clear` | Clear skies |
 | `area.weather.toggle` | Switch between clear skies and the previous weather |
-| `area.weather.auto` | Follow the area again |
+| `area.weather.auto` | Release all weather overrides |
 
 Rain and snow default to 0.5. Both accept 0 (clear) through 1 (full strength).
 The earlier `area.weather rain:0.15` form still works.
@@ -144,14 +149,17 @@ the same position while the server refreshes that selection.
 
 ### Lighting colors
 
-Open an area's **Properties** tab and click a color swatch under **Lighting**.
+Open **Properties → Weather** and click a color swatch under **Lighting**.
 Drag the hue strip and the saturation and brightness square, or enter RGB
 values from 0 to 255 or a six-digit hex color such as `#687E91`. Click
 **Original** to restore the starting color. **Apply** records one edit.
 **Cancel**, Escape, or clicking outside discards the preview.
 
-The viewport uses the current hour and fog settings. Use **Set Area Time**
-to check sun or moon colors and **Toggle Area Fog** to see authored fog.
+The viewport uses the current hour and fog settings. In a cycling exterior,
+use **Set Area Time** to pause at a particular hour. The preview starts
+dawn at 6, reaches noon at 12 and dusk at 18. Both 0 and 24 mean midnight.
+**Toggle Area Time** resumes the cycle. **Sun Shadows** and **Moon Shadows**
+independently enable moving shadows. Use **Toggle Area Fog** to see authored fog.
 A stored value of `#000000` uses the viewer's fallback for that field.
 
 ### Terrain and tiles

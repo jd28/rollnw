@@ -30,6 +30,11 @@ enum class ObjectWorkbenchSurface : uint8_t {
     weather,
 };
 
+constexpr bool uses_property_rows(ObjectWorkbenchSurface surface) noexcept
+{
+    return surface == ObjectWorkbenchSurface::details || surface == ObjectWorkbenchSurface::weather;
+}
+
 // In-process presentation protocol v1, compiled with all callers. Current facts
 // are copied for one synchronous call; no resource/DOM lifetime is transferred.
 // A false match means the active tab is unavailable or belongs to another object

@@ -332,6 +332,7 @@ void append_area_weather_controls(std::string& markup)
             <input type="range" min="1" max="100" step="1" id="area_weather_slider" title="Precipitation intensity"/>
         </div>
         <div class="area_weather_hint">Auto follows the area forecast. Previews are never saved.</div>
+        <div id="area_weather_wind" class="area_weather_readout"></div>
     </div>)";
 }
 
@@ -339,6 +340,11 @@ void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController
 {
     auto* strength = find_el(doc, "area_weather_strength");
     if (!strength) { return; }
+    if (auto* wind = find_el(doc, "area_weather_wind")) {
+        wind->SetInnerRML(shell.viewer_area_wind
+                ? fmt::format("Wind override ({:g}, {:g})", shell.viewer_area_wind->x, shell.viewer_area_wind->y)
+                : std::string{});
+    }
     const auto& weather = shell.viewer_area_weather;
     const bool manual = weather && (weather->rain > 0 || weather->snow > 0);
     const std::string_view active = !weather ? "area.weather.auto"

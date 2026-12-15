@@ -253,6 +253,9 @@ struct ObjectWorkbenchViewState {
     uint64_t object_details_publication = 0; // External publishers; persists across clear, never wraps.
     std::string object_title;                // Owned external name; never inferred from Details labels.
     std::string object_resource;             // External tab detail: Area/Preview tabs reuse their IDs.
+    // Indices in the same Details publication used by edit and choice commands.
+    std::vector<int> area_detail_rows;
+    std::vector<int> area_weather_rows;
     nw::toolset::VirtualListController details_list;
     nw::toolset::VirtualComboBox object_details_combobox{
         nw::toolset::VirtualComboBoxConfig{

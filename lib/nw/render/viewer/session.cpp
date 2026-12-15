@@ -947,16 +947,14 @@ bool ViewerSession::refresh_live_area_weather(nw::ObjectHandle area)
     }
 
     if (!valid_weather_keys(live_area->weather_track)) { return false; }
-    const bool track_changed = scene_->weather_track != live_area->weather_track;
-    if (track_changed) { scene_->weather_track = live_area->weather_track; }
-    const auto inputs = with_area_frame_inputs(scene_->area_weather, live_area->weather);
-    auto authored = live_area->weather;
-    if (supports_area_day_night_cycle(*scene_)) { authored.is_night = scene_->area_weather.is_night; }
-    if ((track_changed || inputs != scene_->area_weather) && inputs == authored) {
-        scene_->area_weather = inputs;
+    if (scene_->weather_track != live_area->weather_track) { scene_->weather_track = live_area->weather_track; }
+    if (scene_->area_weather.day_night_cycle == live_area->weather.day_night_cycle
+        && area_starts_at_night_ == (live_area->weather.is_night != 0)) {
+        scene_->area_weather = with_area_frame_inputs(scene_->area_weather, live_area->weather);
         return true;
     }
 
+    area_starts_at_night_ = live_area->weather.is_night != 0;
     scene_->area_weather = live_area->weather;
     area_day_night_elapsed_seconds_ = supports_area_day_night_cycle(*scene_)
         ? initial_area_day_night_elapsed_seconds(*scene_)
@@ -2500,7 +2498,8 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
         weather_time_.reset();
         area_day_night_elapsed_seconds_ = 0.0f;
     }
-    if (scene_ && supports_area_day_night_cycle(*scene_)) {
+    area_starts_at_night_ = scene_->area_weather.is_night != 0;
+    if (supports_area_day_night_cycle(*scene_)) {
         set_area_day_night_elapsed_seconds(initial_area_day_night_elapsed_seconds(*scene_), false);
     }
     if (scene_ && scene_->area_render_scene) {
@@ -2554,7 +2553,7 @@ nw::render::RenderContext ViewerSession::make_render_context() const
         result.unlit_preview_key_light_enabled = !scene_->is_area && scene_->has_gltf_models;
         result.fog = resolve_preview_scene_fog(*scene_, area_day_night_elapsed_seconds_, authored_area_fog_enabled_);
         apply_scene_weather(result, *scene_, weather_time_.value_or(scene_time_seconds_),
-            weather_override_);
+            weather_override_, wind_override_);
         result.forward_plus_debug_mode = forward_plus_policy_.debug_mode;
         if (scene_forward_plus_lights_enabled(scene_kind_, area_lights_enabled_, forward_plus_policy_)) {
             result.local_lights = scene_->render_local_lights;

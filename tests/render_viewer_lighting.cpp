@@ -340,14 +340,65 @@ TEST(RenderViewerLighting, ModernAreaModelsUseAuthoredCelestialLighting)
     EXPECT_GT(glm::length(night.ambient), 0.0f);
     EXPECT_GT(glm::length(day.key_direction - night.key_direction), 0.1f);
 
-    // Sun direction stays steady across daytime hours (NWN:EE style) so fast
-    // module clocks do not visibly creep shadows across the ground.
-    const auto morning = viewer::resolve_preview_scene_lighting(
-        scene, viewer::kAreaDayNightCycleSeconds * 0.16f, viewer::AreaLightingMode::authored);
-    const auto afternoon = viewer::resolve_preview_scene_lighting(
-        scene, viewer::kAreaDayNightCycleSeconds * 0.34f, viewer::AreaLightingMode::authored);
-    EXPECT_NEAR(glm::length(morning.key_direction - day.key_direction), 0.0f, 1.0e-5f);
-    EXPECT_NEAR(glm::length(afternoon.key_direction - day.key_direction), 0.0f, 1.0e-5f);
+    EXPECT_GT(day.key_direction.z, 0.0f);
+    EXPECT_GT(night.key_direction.z, 0.0f);
+}
+
+TEST(RenderViewerLighting, OutdoorCycleMovesContinuouslyThroughDuskAndDawn)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_weather.day_night_cycle = 1;
+    const auto sample = [&](float phase) {
+        return viewer::resolve_preview_scene_lighting(scene, phase * viewer::kAreaDayNightCycleSeconds);
+    };
+
+    auto previous = sample(0);
+    for (int i = 1; i <= 360; ++i) {
+        const auto light = sample(float(i) / 360);
+        const float motion = glm::length(light.key_direction - previous.key_direction);
+        EXPECT_GT(motion, 0.01f) << i;
+        EXPECT_LT(motion, 0.025f) << i;
+        EXPECT_LT(std::abs(light.key_intensity - previous.key_intensity), 0.07f) << i;
+        EXPECT_GT(light.key_direction.z, 0.0f);
+        previous = light;
+    }
+    for (float phase : {0.0f, 0.5f}) {
+        EXPECT_LT(sample(phase).key_intensity, 1.0e-4f);
+        EXPECT_GT(sample(phase + 0.25f).key_direction.z, sample(phase + 0.1f).key_direction.z);
+        EXPECT_GT(glm::length(sample(phase + 0.1f).key_direction - sample(phase + 0.4f).key_direction), 1.0f);
+    }
+    EXPECT_EQ(sample(0).key_direction, sample(1).key_direction);
+    EXPECT_EQ(sample(-0.25f).key_direction, sample(0.75f).key_direction);
+    EXPECT_EQ(sample(NAN).key_direction, sample(0).key_direction);
+    const auto inspection = viewer::AreaLightingMode::inspection_daylight;
+    EXPECT_EQ(viewer::resolve_preview_scene_lighting(scene, 1, inspection).key_direction,
+        viewer::resolve_preview_scene_lighting(scene, 12, inspection).key_direction);
+    scene.area_weather.day_night_cycle = 0;
+    EXPECT_EQ(sample(0.1f).key_direction, sample(0.7f).key_direction);
+}
+
+TEST(RenderViewerLighting, WindOverrideLeavesTheNativeTrackAndPrecipitationIndependent)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.weather_track = {{5, {.snow = 0.75f, .wind_y = 0.5f}}, {5, {.rain = 0.5f, .wind_y = -0.5f}}};
+    nw::render::RenderContext frame;
+    viewer::apply_scene_weather(frame, scene, 0, {}, glm::vec2{-0.25f, 0.0f});
+    EXPECT_FLOAT_EQ(frame.environment.snow, 0.75f);
+    EXPECT_EQ(frame.environment.wind_direction, glm::vec2(-1, 0));
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0.25f);
+    viewer::apply_scene_weather(frame, scene, 5, {}, glm::vec2{0.0f});
+    EXPECT_FLOAT_EQ(frame.environment.rain, 0.5f);
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0);
+    viewer::apply_scene_weather(frame, scene, 5, {}, glm::vec2{1, 1});
+    EXPECT_EQ(frame.environment.wind_direction, glm::vec2(0, -1));
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0.5f);
+    viewer::apply_scene_weather(frame, scene, 5, viewer::parse_weather_preset("snow:1"), glm::vec2{0, 0.125f});
+    EXPECT_FLOAT_EQ(frame.environment.snow, 1.0f);
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0.125f);
 }
 
 TEST(RenderViewerLighting, DirectionalShadowsFollowAuthoredDayNightFlags)
@@ -402,6 +453,15 @@ TEST(RenderViewerLighting, AreaAuthoredLightingEnablesCascadeShadows)
     EXPECT_TRUE(shadow.enabled);
     EXPECT_EQ(shadow.cascade_count, nw::render::kShadowCascadeCount);
     EXPECT_GT(shadow.strength, 0.0f);
+
+    // The camera is stationary. Advancing the sun alone must move the shadow map.
+    ctx.lighting = viewer::resolve_preview_scene_lighting(scene, viewer::kAreaDayNightCycleSeconds * 0.34f);
+    const auto afternoon = viewer::resolve_scene_shadow(
+        ctx, scene.bounds, viewer::kSceneShadowMapResolution, nw::render::kShadowCascadeCount);
+    ASSERT_TRUE(afternoon.enabled);
+    for (uint32_t i = 0; i < shadow.cascade_count; ++i) {
+        EXPECT_NE(shadow.world_to_shadow[i], afternoon.world_to_shadow[i]);
+    }
 }
 
 TEST(RenderViewerLighting, CascadeShadowProjectionRejectsSubTexelCameraMotion)

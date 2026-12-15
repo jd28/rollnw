@@ -39,6 +39,7 @@ bool sync_area_day_night_state(PreviewScene& scene, float elapsed_seconds, bool 
 [[nodiscard]] std::optional<WeatherState> precipitation_preset(SceneWeatherType type, float amount) noexcept;
 [[nodiscard]] std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept;
 void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double seconds,
-    const std::optional<WeatherState>& weather_override = {}) noexcept;
+    const std::optional<WeatherState>& weather_override = {},
+    const std::optional<glm::vec2>& wind_override = {}) noexcept;
 
 } // namespace nw::render::viewer

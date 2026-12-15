@@ -1,6 +1,8 @@
 #include "browser_authoring.hpp"
 #include "toolset_backend_internal.hpp"
 
+#include <charconv>
+
 namespace nw::toolset {
 using namespace backend_detail;
 
@@ -25,6 +27,8 @@ constexpr std::array weather_commands{
         "Preview rain at half strength or specify a strength from 0 to 1", "area.weather.rain [0..1]"},
     WeatherCommand{"area.weather.snow", "Weather: Preview Snow",
         "Preview snow at half strength or specify a strength from 0 to 1", "area.weather.snow [0..1]"},
+    WeatherCommand{"area.weather.wind", "Weather: Preview Wind",
+        "Set world wind X and Y (length up to 1), or follow the current weather", "area.weather.wind <x> <y> | auto"},
     WeatherCommand{"area.weather.toggle", "Weather: Toggle Clear Sky",
         "Switch between clear skies and the previous preview or area weather", "area.weather.toggle"},
 };
@@ -34,6 +38,29 @@ CommandResult preview_area_weather(ShellController& shell, const WeatherCommand&
     const auto reject = [&] {
         return command_result(CommandStatus::rejected, std::string{"Usage: "} + command.usage, CommandOutputChannel::warn);
     };
+    if (command.id == "area.weather.wind") {
+        std::string message = "Wind follows current weather";
+        if (args.size() == 1 && command_arg_string(args, 0) == "auto") {
+            shell.viewer_area_wind.reset();
+        } else {
+            if (args.size() != 2) { return reject(); }
+            glm::vec2 wind{};
+            for (int i = 0; i < 2; ++i) {
+                const auto text = command_arg_string(args, i);
+                const auto end = text.data() + text.size();
+                const auto parsed = std::from_chars(text.data(), end, wind[i]);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) { return reject(); }
+            }
+            if (!valid_weather_keys(std::array{WeatherKey{1, {.wind_x = wind.x, .wind_y = wind.y}}})) {
+                return reject();
+            }
+            shell.viewer_area_wind = wind;
+            message = fmt::format("Previewing wind ({}, {})", wind.x, wind.y);
+        }
+        auto result = command_result(CommandStatus::success, std::move(message));
+        result.weather_preview_changed = true;
+        return result;
+    }
     std::string preset;
     if (command.id == "area.weather") {
         if (args.size() != 1) { return reject(); }
@@ -63,6 +90,7 @@ CommandResult preview_area_weather(ShellController& shell, const WeatherCommand&
         } else {
             previous.reset();
         }
+        if (preset == "auto") { shell.viewer_area_wind.reset(); }
         current = weather;
     }
     auto result = command_result(CommandStatus::success, "Area weather preview " + preset);
@@ -907,8 +935,9 @@ void ToolsetBackend::register_shell_commands()
                     CommandOutputChannel::warn);
             }
 
-            const float normalized_hour = hour >= 24.0f ? 0.0f : hour;
-            shell_->viewer_area_day_night_elapsed_seconds = (normalized_hour / 24.0f) * nw::render::viewer::kAreaDayNightCycleSeconds;
+            // Preview phase zero is dawn. Both 0 and 24 denote midnight.
+            const float since_dawn = hour < 6.0f ? hour + 18.0f : hour - 6.0f;
+            shell_->viewer_area_day_night_elapsed_seconds = (since_dawn / 24.0f) * nw::render::viewer::kAreaDayNightCycleSeconds;
             shell_->viewer_area_day_night_autoplay = false;
             ++shell_->viewer_area_day_night_time_generation;
             return command_result(CommandStatus::success,

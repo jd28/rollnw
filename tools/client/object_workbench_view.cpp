@@ -162,8 +162,9 @@ bool precipitation_chance(const ObjectDetailsSnapshot& details, const ObjectDeta
 class ObjectDetailsListAdapter final : public nw::toolset::VirtualListAdapter {
 public:
     explicit ObjectDetailsListAdapter(
-        const nw::toolset::ObjectDetailsSnapshot& snapshot, bool read_only = false, uint64_t publication = 0)
+        const ObjectDetailsSnapshot& snapshot, std::span<const int> rows, bool read_only, uint64_t publication)
         : snapshot_{snapshot}
+        , rows_{rows}
         , read_only_{read_only}
         , publication_{publication}
     {
@@ -171,7 +172,12 @@ public:
 
     [[nodiscard]] int size() const override
     {
-        return static_cast<int>(snapshot_.rows.size());
+        return static_cast<int>(rows_.empty() ? snapshot_.rows.size() : rows_.size());
+    }
+
+    [[nodiscard]] int row_key(int i) const override
+    {
+        return rows_.empty() ? i : rows_[i];
     }
 
     [[nodiscard]] std::string_view row_extra_classes() const override
@@ -179,13 +185,11 @@ public:
         return "object_details_row";
     }
 
-    [[nodiscard]] std::string render_row_inner(int index, bool /*selected*/) const override
+    [[nodiscard]] std::string render_row_inner(int visible, bool /*selected*/) const override
     {
-        if (index < 0 || static_cast<size_t>(index) >= snapshot_.rows.size()) {
-            return {};
-        }
-
-        const auto& row = snapshot_.rows[static_cast<size_t>(index)];
+        if (visible < 0 || visible >= size()) { return {}; }
+        const auto index = row_key(visible);
+        const auto& row = snapshot_.rows[index];
         const bool section = row.kind
             == nw::toolset::ObjectDetailsRowKind::section;
         std::string markup;
@@ -193,14 +197,17 @@ public:
         markup += "<div class=\"property_tree_cells";
         if (section) {
             markup += " section";
-        } else if ((index & 1) != 0) {
+        } else if ((visible & 1) != 0) {
             markup += " alternate";
         }
         markup += "\"><div class=\"property_tree_name\" style=\"padding-left:";
         markup += section ? "8dp;\">" : "22dp;\">";
         markup += "<span class=\"tree_twisty leaf\"></span><span class=\"property_tree_label\">";
         markup += escape_html(snapshot_.text_view(row.label));
-        if (precipitation_chance(snapshot_, row)) { markup += " (%)"; }
+        if (precipitation_chance(snapshot_, row)
+            || (snapshot_.object.type == ObjectType::area && row.field_index == uint32_t(ObjectAreaField::chance_lightning))) {
+            markup += " (%)";
+        }
         markup += "</span></div><div class=\"property_tree_value";
         const auto value = snapshot_.text_view(row.value);
         if (!section && value.empty()) {
@@ -363,6 +370,7 @@ public:
 
 private:
     const nw::toolset::ObjectDetailsSnapshot& snapshot_;
+    std::span<const int> rows_;
     bool read_only_ = false;
     uint64_t publication_ = 0;
 };
@@ -1857,9 +1865,23 @@ bool active_object_matches_tab(const ObjectWorkbenchViewState& state, const Work
         && state.object_details.object.type != nw::ObjectType::invalid;
 }
 
+static bool split_area_properties(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
+{
+    return state.object_details.object.type == ObjectType::area && workspace.active_tab()
+        && workspace.active_tab()->kind == WorkspaceTabKind::area;
+}
+
+static std::span<const int> area_property_rows(const ObjectWorkbenchViewState& state)
+{
+    return state.object_workbench_surface == ObjectWorkbenchSurface::weather
+        ? state.area_weather_rows
+        : state.area_detail_rows;
+}
+
 size_t active_details_row_count(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
 {
-    return active_object_details_matches_tab(state, workspace) ? state.object_details.rows.size() : 0;
+    if (!active_object_details_matches_tab(state, workspace)) { return 0; }
+    return split_area_properties(state, workspace) ? area_property_rows(state).size() : state.object_details.rows.size();
 }
 
 bool active_object_variables_match_tab(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
@@ -1904,11 +1926,27 @@ void configure_details_list(ObjectWorkbenchViewState& state)
 void invalidate_details_render(ObjectWorkbenchViewState& state)
 {
     configure_details_list(state);
-    const auto* snapshot = &state.object_details;
-    const size_t row_count = snapshot->status == nw::toolset::ObjectDetailsStatus::ready
-        ? snapshot->rows.size()
-        : 0;
-    state.details_list.set_total_rows(static_cast<int>(row_count));
+    const auto& snapshot = state.object_details;
+    state.area_detail_rows.clear();
+    state.area_weather_rows.clear();
+    if (snapshot.object.type == ObjectType::area && snapshot.status == ObjectDetailsStatus::ready) {
+        // Keep each profile section together, including headings and choice rows
+        // that have no scalar ID. Classify by native field metadata, never by label.
+        const auto& rows = snapshot.rows;
+        for (size_t first = 0; first < rows.size();) {
+            size_t end = first;
+            bool weather = false;
+            do {
+                const auto field = rows[end++].field_index;
+                weather |= field < kObjectAreaFieldSpecs.size() && kObjectAreaFieldSpecs[field].in_weather_object;
+            } while (end < rows.size() && rows[end].kind != ObjectDetailsRowKind::section);
+            auto& indices = weather ? state.area_weather_rows : state.area_detail_rows;
+            while (first < end) {
+                indices.push_back(static_cast<int>(first++));
+            }
+        }
+    }
+    state.details_list.set_total_rows(snapshot.status == ObjectDetailsStatus::ready ? static_cast<int>(snapshot.rows.size()) : 0);
     state.details_rendered = false;
     state.comments_panel_rendered = false;
 }
@@ -2216,7 +2254,7 @@ bool sync_object_details_combobox(
         }
         const auto& row = state.object_details.rows[row_index];
         const bool choice = row.editor == ObjectDetailsEditorKind::integer_choice
-            && state.object_details.external && state.object_workbench_surface == ObjectWorkbenchSurface::details;
+            && state.object_details.external && uses_property_rows(state.object_workbench_surface);
         if (choice && state.object_details_choices) {
             const auto& received = *state.object_details_choices;
             if (state.object_details_choices_publication != state.object_details_publication
@@ -2557,7 +2595,7 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
         }
         return variable_changed || panel_changed || combobox_changed;
     }
-    if (state.object_workbench_surface != ObjectWorkbenchSurface::details) {
+    if (!uses_property_rows(state.object_workbench_surface)) {
         const bool combobox_changed = state.object_details_combobox.is_active();
         if (combobox_changed) {
             close_object_details_combobox(doc, state);
@@ -2577,11 +2615,12 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
     // selection and is cleared on navigation, so use its last position until
     // the new rows have layout. A populated list always follows user scroll.
     const bool remount = !list->HasChildNodes() && state.details_list.scroll_top() > 0;
+    const int row_count = static_cast<int>(active_details_row_count(state, workspace));
+    state.details_list.set_total_rows(row_count);
     state.details_list.set_viewport_height(viewport_height);
     state.details_list.set_scroll_top(remount ? state.details_list.scroll_top()
                                               : static_cast<int>(std::lround(list->GetScrollTop() / scale)));
     const auto range = state.details_list.compute_range();
-    const int row_count = static_cast<int>(active_details_row_count(state, workspace));
 
     if (!force && !remount && state.details_rendered
         && row_count == state.rendered_details_row_count
@@ -2602,12 +2641,13 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
         markup += "</div>";
     } else if (!active_object_details_matches_tab(state, workspace)) {
         markup.clear();
-    } else if (snapshot.rows.empty()) {
-        markup = "<div class=\"property_tree_empty\">No Details available.</div>";
+    } else if (!row_count) {
+        markup = "<div class=\"property_tree_empty\">No properties available.</div>";
     } else {
+        const auto rows = split_area_properties(state, workspace) ? area_property_rows(state) : std::span<const int>{};
         markup = nw::toolset::render_virtual_list(
             state.details_list,
-            ObjectDetailsListAdapter{snapshot, workspace.read_only, state.object_details_publication});
+            ObjectDetailsListAdapter{snapshot, rows, workspace.read_only, state.object_details_publication});
     }
 
     list->SetInnerRML(markup);
@@ -2695,6 +2735,8 @@ void clear_object_workbench_snapshots(ObjectWorkbenchViewState& state)
     state.precipitation_preview.reset();
     clear_object_details_combobox_state(state);
     state.object_details = {};
+    state.area_detail_rows.clear();
+    state.area_weather_rows.clear();
     state.object_title.clear();
     state.object_resource.clear();
     state.object_variables = {};

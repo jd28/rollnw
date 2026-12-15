@@ -203,8 +203,6 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
 
     if (state.object_workbench_surface == ObjectWorkbenchSurface::locstring) {
         content_markup += "<template src=\"object-locstring-editor\"></template>";
-    } else if (area_properties && state.object_workbench_surface == ObjectWorkbenchSurface::weather) {
-        append_area_weather_controls(content_markup);
     } else if (state.object_workbench_surface == ObjectWorkbenchSurface::comments) {
         content_markup += "<div class=\"object_comments_panel\">"
                           "<textarea id=\"object_comments_input\" class=\"object_comments_input\" "
@@ -329,11 +327,14 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
                           "<span class=\"data_collection_action_mark horizontal\"></span>"
                           "</button></div></div>";
     } else {
+        const bool weather = area_properties && state.object_workbench_surface == ObjectWorkbenchSurface::weather;
+        if (weather) { append_area_weather_controls(content_markup); }
         content_markup += "<div class=\"property_tree_header\">";
-        if (state.object_details.object.type == ObjectType::area) {
+        if (weather) {
             content_markup += "<span id=\"precipitation_preview\"></span>";
         }
-        content_markup += "<span class=\"property_tree_header_name\">Field</span>";
+        content_markup += weather ? "<span class=\"property_tree_header_name\">Saved settings</span>"
+                                  : "<span class=\"property_tree_header_name\">Field</span>";
         content_markup += "<span class=\"property_tree_header_value\">Value</span>";
         content_markup += "<span id=\"property_tree_count\" class=\"property_tree_count\">";
         if (active_object_details_matches_tab(state, workspace)) {
@@ -961,6 +962,9 @@ bool apply_object_workbench_surface_click(ObjectWorkbenchSurfaceClick& click,
             }
             state.locstring_row = click.row;
             state.locstring_feminine = false;
+        }
+        if (state.object_workbench_surface != *click.surface && type == ObjectType::area) {
+            state.details_list.set_scroll_top(0);
         }
         state.object_workbench_surface = *click.surface;
         state.locstring_panel_rendered = false;

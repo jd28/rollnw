@@ -90,6 +90,7 @@ struct ClientAreaViewerOptions {
     uint32_t forward_plus_max_lights_per_cluster = 128;
     nw::render::ForwardPlusDebugMode forward_plus_debug_mode = nw::render::ForwardPlusDebugMode::off;
     std::optional<nw::WeatherState> weather_override;
+    std::optional<glm::vec2> wind_override;
     bool fog_enabled = false;
     bool shadows_enabled = true;
     bool day_night_autoplay = true;

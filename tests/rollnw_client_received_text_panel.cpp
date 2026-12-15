@@ -1918,6 +1918,8 @@ TEST_F(ClientReceivedTextPanel, WeatherChancePreviewsIntensityThenCommitsOnceOrC
     row.edit_min = 0;
     row.edit_max = 100;
     shell.viewer_area_weather = nw::WeatherState{.rain = 0.5f};
+    view.object_workbench_surface = ObjectWorkbenchSurface::weather;
+    invalidate_details_render(view);
     std::string markup;
     append_workspace_document_markup(markup, *workspace.active_tab(), workspace, backend, view,
         AreaWorkspaceSurface::properties, AreaTileEditorState{}, DialogViewState{}, view.object_details.object);

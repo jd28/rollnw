@@ -1968,6 +1968,14 @@ TEST(RenderViewerPreparedDraws, LiveAreaWeatherRefreshPreservesSceneRows)
     session->set_area_day_night_elapsed_seconds(6.0f);
     const auto hour = session->area_day_night_elapsed_seconds();
     const auto night = scene->area_weather.is_night;
+    ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
+    EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), hour);
+    area->weather.sun_shadows = 1;
+    area->weather.lighting_scheme = 25;
+    ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
+    EXPECT_EQ(scene->area_weather.sun_shadows, 1u);
+    EXPECT_EQ(scene->area_weather.lighting_scheme, 25u);
+    EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), hour);
     area->weather.color_moon_fog = 0x123456;
     ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
     EXPECT_EQ(scene->area_weather.color_moon_fog, 0x123456u);
@@ -1977,6 +1985,10 @@ TEST(RenderViewerPreparedDraws, LiveAreaWeatherRefreshPreservesSceneRows)
     ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
     EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), hour);
     EXPECT_EQ(scene->static_models, scene_models);
+
+    area->weather.is_night = 0;
+    ASSERT_TRUE(session->refresh_live_area_weather(scene->root_object));
+    EXPECT_FLOAT_EQ(session->area_day_night_elapsed_seconds(), viewer::kAreaDayNightCycleSeconds * 0.25f);
 
     // Seek in both directions with the day/night preview stopped. The mixed
     // frame must submit two independent batches without rebuilding the area.
