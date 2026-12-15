@@ -64,14 +64,17 @@ or quitting offers Save, Discard, or Cancel. Failed saves keep the affected
 documents open and modified; Save All still attempts the other documents.
 Save or discard your changes before opening another project or module.
 
-## Editing areas
+## Previewing area weather
 
-Press Backtick and enter `area.weather rain:0.15` for light rain or
-`area.weather snow:1` for a blizzard. Both accept strengths from 0 to 1.
+In live play or the editor, press Backtick and enter
+`area.weather rain:0.15` for light rain or `area.weather snow:1` for a
+blizzard. Both accept strengths from 0 to 1.
 Use `area.weather clear` for clear skies and `area.weather auto` to return
 to the module's weather. These local previews leave the area unchanged.
 See [native weather tracks](../../lib/nw/render/docs/weather.md) for timed
 changes to wind, visibility, precipitation and light.
+
+## Editing areas
 
 Choose **Area** from the project browser's **+** menu, or **New Area...** from
 the command palette. Supply a resource name (ResRef), directory, display name,

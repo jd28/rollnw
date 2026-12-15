@@ -194,6 +194,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                         state.live_play.session.role == nw::server::SimSessionRole::dm
                             ? "Live DM commands: dm.jump, launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+B areas, Ctrl+J output, ` console, Ctrl+Shift+Q launcher)"
                             : "Live commands: launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+J output, ` console, Ctrl+Shift+Q launcher)");
+                    append_terminal(state, "info", "Local preview: area.weather clear | rain:0.15 | snow:1 | auto (strength 0 to 1)");
                 } else if (line == "launcher" || line == "menu" || line == "disconnect" || line == "live.launcher") {
                     set_input_value(doc, "terminal_input", "");
                     const auto pane = (state.live_play.requested_role == nw::server::SimSessionRole::dm)
@@ -211,7 +212,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                         append_terminal(state, "warn", "dm.jump requires an active DM session");
                     }
                 } else {
-                    append_terminal(state, "warn", std::string{"Unknown live command: "} + line);
+                    append_terminal_result(state, state.backend.live_console_execute(line));
                 }
                 set_input_value(doc, "terminal_input", "");
             }

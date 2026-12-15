@@ -1844,6 +1844,36 @@ TEST_F(ClientShellView, WeatherTerminalPreviewsAreLocalAndRejectInvalidStrength)
     EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
 }
 
+TEST_F(ClientShellView, LiveTerminalAcceptsOnlyLocalWeatherPreviewsFromTheEditor)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+
+    ASSERT_TRUE(backend.live_console_execute("area.weather rain:0.15").ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    for (const auto line : {"area.weather", "area.weather snow:2", "area.weather auto extra",
+             "area.weather rain:nan", "area.weather \"snow:1"}) {
+        EXPECT_EQ(backend.live_console_execute(line).status, CommandStatus::rejected) << line;
+    }
+    for (const auto line : {"area.weathered auto", "area.toggle_time", "toolset.open"}) {
+        EXPECT_EQ(backend.live_console_execute(line).status, CommandStatus::unknown_command) << line;
+    }
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    ASSERT_TRUE(backend.live_console_execute(" area.weather  snow:1 ").ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 1.0f);
+    ASSERT_TRUE(backend.live_console_execute("area.weather clear").ok());
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.live_console_execute("area.weather auto").ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
+}
+
 TEST_F(ClientShellView, EditorCommandUsesSharedVisibilityForPaletteShortcutAndTerminal)
 {
     ShellController shell;

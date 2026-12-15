@@ -28,6 +28,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/render/viewer/session.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/util/profile.hpp>
 #include <thread>
@@ -872,6 +873,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
                     const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
                     if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
+                        viewer->set_weather_override(state.shell.viewer_area_weather);
                         (void)renderer.draw_live_area_viewport(
                             state.live_play.installed_scene_generation, live_rect, frame_delta_ms);
                     }
