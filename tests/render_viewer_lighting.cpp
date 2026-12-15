@@ -208,6 +208,7 @@ TEST(RenderViewerLighting, LegacyForecastUsesChanceIndependentlyOfIntensityAndDa
     for (int i = 0; i < 1000; ++i) {
         const auto sample = viewer::resolve_area_weather(scene, i * 120.0);
         EXPECT_EQ(sample.snow, 0);
+        EXPECT_NEAR(std::hypot(sample.wind_x, sample.wind_y), 0.5f + 0.5f * sample.rain * sample.rain, 1.0e-5f);
         wet += sample.rain > 0;
         peak = std::max(peak, sample.rain);
     }
@@ -242,7 +243,11 @@ TEST(RenderViewerLighting, WeatherPresetsCoverTheSpectrumAndRejectBadInputs)
     ASSERT_TRUE(drizzle && rain && snow);
     EXPECT_FLOAT_EQ(drizzle->rain, 0.1f);
     EXPECT_LT(drizzle->cloud_cover, rain->cloud_cover);
-    EXPECT_LT(drizzle->wind_x, rain->wind_x);
+    EXPECT_NEAR(std::hypot(drizzle->wind_x, drizzle->wind_y), 0.1f, 1.0e-6f);
+    EXPECT_NEAR(std::hypot(rain->wind_x, rain->wind_y), 1.0f, 1.0e-6f);
+    const auto flurries = parse_weather_preset("snow:0.2");
+    ASSERT_TRUE(flurries);
+    EXPECT_NEAR(std::hypot(flurries->wind_x, flurries->wind_y), 0.2f, 1.0e-6f);
     EXPECT_EQ(snow->rain, 0);
     EXPECT_EQ(snow->haze, 1);
     EXPECT_EQ(snow->wetness, 0);

@@ -368,10 +368,9 @@ float weather_sample(uint32_t n) noexcept
     return static_cast<float>(n >> 8) * (1.0f / 16777216.0f);
 }
 
-WeatherState storm(float rain, float snow, float wind, glm::vec2 direction) noexcept
+WeatherState storm(float rain, float snow, glm::vec2 velocity) noexcept
 {
     const float strength = std::max(rain, snow);
-    const glm::vec2 velocity = direction * glm::mix(wind, 1.0f, strength * strength);
     return {rain, snow, velocity.x, velocity.y, std::sqrt(strength),
         saturate(rain * 0.68f + snow), 0.0f, rain};
 }
@@ -412,13 +411,16 @@ WeatherState resolve_area_weather(const PreviewScene& scene, double seconds) noe
         const uint32_t id = seed + index * 3u;
         const float intensity = 0.10f + 0.90f * weather_sample(id + 3);
         return storm(weather_sample(id + 1) < probability(w.chance_rain) ? intensity : 0,
-            weather_sample(id + 2) < probability(w.chance_snow) ? intensity : 0, wind, direction);
+            weather_sample(id + 2) < probability(w.chance_snow) ? intensity : 0, {});
     };
     const auto a = forecast(period);
     const auto b = forecast(period + 1);
     const float t = static_cast<float>(std::fmod(time, 120.0));
     const float blend = smooth_blend(80, 105, t);
-    auto result = storm(glm::mix(a.rain, b.rain, blend), glm::mix(a.snow, b.snow, blend), wind, direction);
+    const float rain = glm::mix(a.rain, b.rain, blend);
+    const float snow = glm::mix(a.snow, b.snow, blend);
+    const float strength = std::max(rain, snow);
+    auto result = storm(rain, snow, direction * glm::mix(wind, 1.0f, strength * strength));
     const float cloud_blend = b.cloud_cover > a.cloud_cover ? smooth_blend(55, 95, t) : smooth_blend(85, 120, t);
     result.cloud_cover = glm::mix(a.cloud_cover, b.cloud_cover, cloud_blend);
     result.wetness = glm::mix(a.wetness, b.wetness, b.wetness > a.wetness ? blend : smooth_blend(95, 120, t));
@@ -435,7 +437,7 @@ std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept
     const auto parsed = std::from_chars(arg.data() + 5, end, amount);
     if (parsed.ec != std::errc{} || parsed.ptr != end || !(amount >= 0 && amount <= 1)) { return {}; }
     const bool rain = arg.front() == 'r';
-    return storm(rain ? amount : 0, rain ? 0 : amount, 0, {0.8f, 0.6f});
+    return storm(rain ? amount : 0, rain ? 0 : amount, glm::vec2{0.8f, 0.6f} * amount);
 }
 
 static std::optional<WeatherState> preview_weather_override() noexcept

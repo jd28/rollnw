@@ -312,15 +312,11 @@ void ParticleRenderer::render_precipitation(nw::gfx::CommandList* cmd, const Ren
     // instance sequence is drawn. The shader fades the last few percent in.
     struct Constants {
         glm::mat4 view_projection;
-        glm::vec4 camera_time, right, up, wind, color;
+        glm::vec4 camera_time, wind, color;
     } data{};
-    static_assert(sizeof(Constants) == 144);
-    glm::vec3 right, up;
-    camera_billboard_axes(ctx, right, up);
+    static_assert(sizeof(Constants) == 112);
     data.view_projection = ctx.projection * ctx.view;
     data.camera_time = glm::vec4(ctx.camera_position, ctx.time_seconds);
-    data.right = glm::vec4(right, 0);
-    data.up = glm::vec4(up, 0);
     const float brightness = std::clamp(0.45f + 0.60f * ctx.lighting.key_intensity
             + 1.25f * ctx.lighting.ambient.g,
         0.25f, 1.0f);

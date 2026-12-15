@@ -8,7 +8,8 @@ the same server tick recovers the same weather without replaying a simulation.
 
 ## Try it
 
-In the client command console, try one line at a time in an exterior area.
+In live play or the editor, press Backtick to open the client terminal.
+Try one line at a time in an exterior area.
 
 ```text
 area.weather clear
@@ -19,9 +20,11 @@ area.weather snow:1
 area.weather auto
 ```
 
-The value after the colon is a strength from 0 to 1. These previews also
-set wind, cover and haze, and rain makes surfaces wet. They affect the
-local viewport only. `auto` releases the override. In `mudl area`, open
+The strength from 0 to 1 sets both precipitation and wind speed in these
+presets. For example, `snow:0.2` gives a breeze at one fifth of full
+strength. The previews also set cloud cover, haze and surface wetness.
+Only your viewport changes. The area clock keeps running, so `auto`
+returns to the current point in the forecast. In `mudl area`, open
 **Weather** and check **Override area weather** to vary individual channels.
 For repeatable headless captures, use the same presets in the environment.
 
@@ -95,9 +98,13 @@ areas with the same settings share a forecast.
 
 The outdoor sky fills pixels left at clear depth. Rain and snow each
 submit one instanced draw when active, with up to 24,576 depth-tested
-quads per kind. The CPU sends only draw constants. Near and far fades
-bound the visible volume around the camera. The server clock synchronizes
-weather strengths. Individual flakes and waves animate in local scene time.
+quads per kind. The CPU sends 112 bytes of draw constants per active
+kind. The shader repeats a 26 m volume with near and far fades around
+the camera. Two waves displace nearby drops and flakes together along
+and across the area wind. Calm air leaves only gravity and individual
+flake flutter. Streaks follow the direction of motion in world space.
+The server clock synchronizes weather strengths. Individual flakes,
+gusts and waves animate in local scene time.
 
 Wetness uses surface orientation as an exposure estimate. The depth test
 hides precipitation behind visible geometry. A roof in an exterior area
