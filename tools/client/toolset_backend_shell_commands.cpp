@@ -1,7 +1,7 @@
 #include "browser_authoring.hpp"
 #include "toolset_backend_internal.hpp"
 
-#include <charconv>
+#include <absl/strings/charconv.h>
 
 namespace nw::toolset {
 using namespace backend_detail;
@@ -48,7 +48,7 @@ CommandResult preview_area_weather(ShellController& shell, const WeatherCommand&
             for (int i = 0; i < 2; ++i) {
                 const auto text = command_arg_string(args, i);
                 const auto end = text.data() + text.size();
-                const auto parsed = std::from_chars(text.data(), end, wind[i]);
+                const auto parsed = absl::from_chars(text.data(), end, wind[i]);
                 if (parsed.ec != std::errc{} || parsed.ptr != end) { return reject(); }
             }
             if (!valid_weather_keys(std::array{WeatherKey{1, {.wind_x = wind.x, .wind_y = wind.y}}})) {

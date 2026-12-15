@@ -5,9 +5,9 @@
 #include <nw/log.hpp>
 #include <nw/objects/Area.hpp>
 
+#include <absl/strings/charconv.h>
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <string_view>
@@ -362,7 +362,7 @@ WeatherState resolve_area_weather(const PreviewScene& scene, double seconds) noe
     const auto& w = scene.area_weather;
     const auto probability = [](int32_t x) { return static_cast<float>(std::clamp(x, 0, 100)) * 0.01f; };
     const float wind = static_cast<float>(std::clamp(w.wind_power, 0, 2)) * 0.5f;
-    if (!wind && w.chance_rain <= 0 && w.chance_snow <= 0 && w.chance_lightning <= 0) { return {}; }
+    if (wind == 0.0f && w.chance_rain <= 0 && w.chance_snow <= 0 && w.chance_lightning <= 0) { return {}; }
     const uint32_t seed = uint32_t(scene.area_width) * 37u + uint32_t(scene.area_height) * 17u;
     const glm::vec2 direction = direction_from_angle(weather_sample(seed) * glm::two_pi<float>());
     if (w.chance_rain <= 0 && w.chance_snow <= 0) {
@@ -407,7 +407,7 @@ std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept
     if (!arg.starts_with("rain:") && !arg.starts_with("snow:")) { return {}; }
     const auto end = arg.data() + arg.size();
     float amount = 0;
-    const auto parsed = std::from_chars(arg.data() + 5, end, amount);
+    const auto parsed = absl::from_chars(arg.data() + 5, end, amount);
     if (parsed.ec != std::errc{} || parsed.ptr != end) { return {}; }
     return precipitation_preset(arg.front() == 'r' ? SceneWeatherType::rain : SceneWeatherType::snow, amount);
 }
@@ -445,7 +445,7 @@ void apply_scene_weather(RenderContext& frame, AreaWeatherFrame& weather, const 
     const glm::vec2 wind{state.wind_x, state.wind_y};
     if (std::isfinite(frame.time_seconds) && frame.time_seconds >= 0) {
         if (frame.time_seconds < weather.scene_seconds) { weather.cloud_offset = {}; }
-        const double dt = frame.time_seconds - weather.scene_seconds;
+        const double dt = static_cast<double>(frame.time_seconds - weather.scene_seconds);
         if (dt > 0) { weather.cloud_offset += glm::dvec2(wind) * (0.05 * dt); }
         weather.scene_seconds = frame.time_seconds;
     }
