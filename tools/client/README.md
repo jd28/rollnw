@@ -66,11 +66,26 @@ Save or discard your changes before opening another project or module.
 
 ## Previewing area weather
 
-In live play or the editor, press Backtick and enter
-`area.weather rain:0.15` for light rain or `area.weather snow:1` for a
-blizzard. Both accept strengths from 0 to 1.
-Use `area.weather clear` for clear skies and `area.weather auto` to return
-to the module's weather. These local previews leave the area unchanged.
+In the Area toolbar, choose **Rain** or **Snow** and drag the intensity
+slider. **Clear** switches to clear skies. Click it again to restore the
+previous preview. **Auto** follows the area's current forecast. These
+controls affect only this client and leave the area and undo history
+unchanged. To edit saved chances or wind power, use **Properties → Weather**.
+
+Search for `weather` in the editor command palette (Ctrl+Shift+P), or press
+Backtick in the editor or live play and enter one of these commands.
+
+| Command | Effect |
+| --- | --- |
+| `area.weather.rain 0.15` | Light rain |
+| `area.weather.snow 1` | Blizzard |
+| `area.weather.clear` | Clear skies |
+| `area.weather.toggle` | Switch between clear skies and the previous weather |
+| `area.weather.auto` | Follow the area again |
+
+Rain and snow default to 0.5. Both accept 0 (clear) through 1 (full strength).
+The earlier `area.weather rain:0.15` form still works.
+
 See [native weather tracks](../../lib/nw/render/docs/weather.md) for timed
 changes to wind, visibility, precipitation and light.
 

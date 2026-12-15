@@ -4,6 +4,89 @@
 namespace nw::toolset {
 using namespace backend_detail;
 
+namespace {
+
+struct WeatherCommand {
+    std::string_view id;
+    const char* title;
+    const char* description;
+    const char* usage;
+};
+
+// The live terminal admits exactly the local previews registered below.
+constexpr std::array weather_commands{
+    WeatherCommand{"area.weather", "Preview Area Weather",
+        "Preview a weather preset", "area.weather auto|clear|rain:0..1|snow:0..1"},
+    WeatherCommand{"area.weather.auto", "Weather: Follow Area",
+        "Resume the area's current weather", "area.weather.auto"},
+    WeatherCommand{"area.weather.clear", "Weather: Clear Sky",
+        "Suspend the current weather and preview clear skies", "area.weather.clear"},
+    WeatherCommand{"area.weather.rain", "Weather: Preview Rain",
+        "Preview rain at half strength or specify a strength from 0 to 1", "area.weather.rain [0..1]"},
+    WeatherCommand{"area.weather.snow", "Weather: Preview Snow",
+        "Preview snow at half strength or specify a strength from 0 to 1", "area.weather.snow [0..1]"},
+    WeatherCommand{"area.weather.toggle", "Weather: Toggle Clear Sky",
+        "Switch between clear skies and the previous preview or area weather", "area.weather.toggle"},
+};
+
+CommandResult preview_area_weather(ShellController& shell, const WeatherCommand& command, const CommandArgs& args)
+{
+    const auto reject = [&] {
+        return command_result(CommandStatus::rejected, std::string{"Usage: "} + command.usage, CommandOutputChannel::warn);
+    };
+    std::string preset;
+    if (command.id == "area.weather") {
+        if (args.size() != 1) { return reject(); }
+        preset = command_arg_string(args, 0);
+    } else if (command.id == "area.weather.rain" || command.id == "area.weather.snow") {
+        if (args.size() > 1) { return reject(); }
+        preset = command.id == "area.weather.rain" ? "rain:" : "snow:";
+        preset += args.empty() ? "0.5" : command_arg_string(args, 0);
+    } else {
+        if (!args.empty()) { return reject(); }
+        preset = command.id.substr(std::string_view{"area.weather."}.size());
+    }
+
+    auto& current = shell.viewer_area_weather;
+    auto& previous = shell.viewer_area_weather_before_clear;
+    const bool cleared = current == WeatherState{};
+    if (command.id == "area.weather.toggle" && cleared) {
+        current = previous;
+        previous.reset();
+        preset = current ? "resumed" : "auto";
+    } else {
+        if (command.id == "area.weather.toggle") { preset = "clear"; }
+        const auto weather = render::viewer::parse_weather_preset(preset);
+        if (!weather && preset != "auto") { return reject(); }
+        if (weather == WeatherState{}) {
+            if (!cleared) { previous = current; }
+        } else {
+            previous.reset();
+        }
+        current = weather;
+    }
+    auto result = command_result(CommandStatus::success, "Area weather preview " + preset);
+    result.weather_preview_changed = true;
+    return result;
+}
+
+} // namespace
+
+CommandResult ToolsetBackend::live_console_execute(std::string_view line)
+{
+    // Only local preview commands may cross from live play into the editor command bus.
+    auto parsed = terminal_.parse(line);
+    if (!parsed.error.empty()) {
+        return command_result(CommandStatus::rejected, std::move(parsed.error), CommandOutputChannel::warn);
+    }
+    if (std::ranges::find(weather_commands, parsed.invocation.command_id, &WeatherCommand::id) == weather_commands.end()) {
+        return command_result(CommandStatus::unknown_command,
+            std::string{"Unknown live command: "} + std::string{line}, CommandOutputChannel::warn);
+    }
+    return command_bus_.execute(std::move(parsed.invocation),
+        CommandContext{.source = CommandSource::terminal, .record_undo = false});
+}
+
 void ToolsetBackend::register_shell_commands()
 {
     auto register_area_toggle = [&](CommandSpec spec,
@@ -768,31 +851,25 @@ void ToolsetBackend::register_shell_commands()
                          },
         &ShellController::viewer_area_day_night_autoplay, "Area time cycle playing", "Area time cycle paused");
 
-    register_native_command(CommandSpec{
-                                "area.weather",
-                                "Preview Area Weather",
-                                "Preview clear skies, rain or snow at a strength from 0 to 1, or restore area weather",
-                                "viewer",
-                                {},
-                                CommandScope::global,
-                                CommandFlags::none,
-                                {},
-                                "area.weather auto|clear|rain:0.5|snow:1",
-                            },
-        [this](const CommandInvocation& invocation, CommandContext&) {
-            if (!shell_) {
-                return command_result(CommandStatus::failed, "Shell unavailable", CommandOutputChannel::error);
-            }
-            const auto arg = command_arg_string(invocation.args, 0);
-            const auto weather = render::viewer::parse_weather_preset(arg);
-            if (invocation.args.size() != 1 || (!weather && arg != "auto")) {
-                return command_result(CommandStatus::rejected,
-                    "Usage: area.weather auto|clear|rain:0..1|snow:0..1", CommandOutputChannel::warn);
-            }
-            shell_->viewer_area_weather = weather;
-            return command_result(CommandStatus::success,
-                std::string{"Area weather preview "} + arg, CommandOutputChannel::info);
-        });
+    for (const auto& command : weather_commands) {
+        register_native_command(CommandSpec{
+                                    std::string{command.id},
+                                    command.title,
+                                    command.description,
+                                    "viewer",
+                                    {},
+                                    CommandScope::global,
+                                    command.id == "area.weather" ? CommandFlags::hidden : CommandFlags::none,
+                                    {},
+                                    command.usage,
+                                },
+            [this, command](const CommandInvocation& invocation, CommandContext&) {
+                if (!shell_) {
+                    return command_result(CommandStatus::failed, "Shell unavailable", CommandOutputChannel::error);
+                }
+                return preview_area_weather(*shell_, command, invocation.args);
+            });
+    }
 
     register_native_command(CommandSpec{
                                 "area.set_time",

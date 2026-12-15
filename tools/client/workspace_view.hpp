@@ -19,6 +19,7 @@
 namespace Rml {
 class Element;
 class ElementDocument;
+class Event;
 }
 
 namespace nw::toolset {
@@ -32,6 +33,7 @@ struct LoadingViewState;
 struct ObjectWorkbenchViewState;
 struct AreaTileEditorState;
 struct DialogViewState;
+class ShellController;
 class ToolsetBackend;
 class WorkspaceState;
 
@@ -108,6 +110,9 @@ struct AreaWorkspaceSurfaceClick {
     std::optional<AreaWorkspaceSurface> surface;
 };
 std::optional<AreaWorkspaceSurfaceClick> capture_area_workspace_surface_click(Rml::Element* hit);
+
+void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController& shell);
+bool process_area_weather_control(Rml::Event& event, ToolsetBackend& backend, ShellController& shell);
 
 enum class WorkspaceViewerViewportKind : uint8_t { area,
     preview };

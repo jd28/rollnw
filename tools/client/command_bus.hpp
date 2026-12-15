@@ -175,6 +175,8 @@ struct CommandResult {
     bool quit_requested = false;
     // Presentation request; the client resolves its currently controlled actor.
     bool inventory_open_requested = false;
+    // Preview commands only need a toolbar sync. Keep the workspace DOM intact.
+    bool weather_preview_changed = false;
 
     [[nodiscard]] bool ok() const noexcept;
     [[nodiscard]] bool should_log() const noexcept;

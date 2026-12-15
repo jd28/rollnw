@@ -30,6 +30,8 @@ public:
     uint32_t viewer_forward_plus_max_lights_per_cluster = 128;
     nw::render::ForwardPlusDebugMode viewer_forward_plus_debug_mode = nw::render::ForwardPlusDebugMode::off;
     std::optional<WeatherState> viewer_area_weather;
+    // Clearing the sky suspends the current preset. Empty resumes the area clock.
+    std::optional<WeatherState> viewer_area_weather_before_clear;
     bool viewer_area_fog_enabled = false;
     bool viewer_area_shadows_enabled = true;
     bool viewer_area_day_night_autoplay = true;

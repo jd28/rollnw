@@ -8,20 +8,27 @@ the same server tick recovers the same weather without replaying a simulation.
 
 ## Try it
 
-In live play or the editor, press Backtick to open the client terminal.
-Try one line at a time in an exterior area.
+Use **Weather preview** in the [area editor](../../../../tools/client/README.md#previewing-area-weather)
+or search the command palette for `weather`. In live play or the editor,
+press Backtick and try one line at a time in an exterior area.
 
 ```text
-area.weather clear
-area.weather rain:0.15
-area.weather rain:1
-area.weather snow:0.2
-area.weather snow:1
-area.weather auto
+area.weather.rain 0.15
+area.weather.rain 1
+area.weather.toggle
+area.weather.toggle
+area.weather.snow 0.2
+area.weather.snow 1
+area.weather.clear
+area.weather.auto
 ```
 
+Toggle once to clear the sky, then again to recover the previous strength
+or resume automatic weather. Rain and snow default to half strength when
+called without arguments. The compact form `area.weather snow:0.2` also works.
+
 The strength from 0 to 1 sets both precipitation and wind speed in these
-presets. For example, `snow:0.2` gives a breeze at one fifth of full
+presets. For example, `area.weather.snow 0.2` gives a breeze at one fifth of full
 strength. The previews also set cloud cover, haze and surface wetness.
 Only your viewport changes. The area clock keeps running, so `auto`
 returns to the current point in the forecast. In `mudl area`, open

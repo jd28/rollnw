@@ -1304,6 +1304,46 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.area_weather_controls {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0dp;
+  align-items: center;
+  margin: 0dp 12dp 0dp 6dp;
+}
+.area_weather_label {
+  color: #aebcc7;
+  font-size: 12dp;
+  white-space: nowrap;
+  min-width: 0dp;
+  overflow: hidden;
+  margin-right: 6dp;
+}
+.area_weather_button {
+  flex-shrink: 0;
+  padding: 2dp 7dp;
+  margin-left: 2dp;
+}
+#area_weather_strength {
+  display: none;
+  margin-right: 7dp;
+  align-items: center;
+  flex-shrink: 0;
+}
+#area_weather_strength.active {
+  display: flex;
+}
+#area_weather_slider {
+  width: 90dp;
+  height: 23dp;
+  cursor: pointer;
+}
+#area_weather_percent {
+  width: 36dp;
+  text-align: right;
+  font-size: 12dp;
+  color: #d5be91;
+}
 .workspace_area_tabs.object_workbench_tab_track {
   flex: 0 0 auto;
   height: 34dp;
@@ -3207,17 +3247,20 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   margin: 3dp 7dp 3dp 2dp;
   cursor: pointer;
 }
+#area_weather_slider slidertrack,
 .object_details_sound_volume slidertrack {
   height: 5dp;
   margin: 9dp 0dp;
   border-radius: 3dp;
   background: #202930;
 }
+#area_weather_slider sliderprogress,
 .object_details_sound_volume sliderprogress {
   height: 5dp;
   border-radius: 3dp;
   background: #a78d62;
 }
+#area_weather_slider sliderbar,
 .object_details_sound_volume sliderbar {
   width: 13dp;
   height: 13dp;
@@ -3227,13 +3270,18 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   background: #d5be91;
   cursor: pointer;
 }
+#area_weather_slider sliderbar:hover,
 .object_details_sound_volume sliderbar:hover,
+#area_weather_slider sliderbar:active,
 .object_details_sound_volume sliderbar:active,
+#area_weather_slider sliderbar:focus,
 .object_details_sound_volume sliderbar:focus {
   border-color: #e4e9ed;
   background: #e5d3af;
 }
+#area_weather_slider sliderarrowdec,
 .object_details_sound_volume sliderarrowdec,
+#area_weather_slider sliderarrowinc,
 .object_details_sound_volume sliderarrowinc {
   display: none;
 }

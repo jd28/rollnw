@@ -1061,21 +1061,6 @@ CommandResult ToolsetBackend::console_execute(std::string_view line, CommandCont
     return terminal_.execute(command_bus_, line, context_with_backend_defaults(std::move(context), workspace_));
 }
 
-CommandResult ToolsetBackend::live_console_execute(std::string_view line)
-{
-    // Only local preview commands may cross from live play into the editor command bus.
-    auto parsed = terminal_.parse(line);
-    if (!parsed.error.empty()) {
-        return command_result(CommandStatus::rejected, std::move(parsed.error), CommandOutputChannel::warn);
-    }
-    if (parsed.invocation.command_id != "area.weather") {
-        return command_result(CommandStatus::unknown_command,
-            std::string{"Unknown live command: "} + std::string{line}, CommandOutputChannel::warn);
-    }
-    return command_bus_.execute(std::move(parsed.invocation),
-        CommandContext{.source = CommandSource::terminal, .record_undo = false});
-}
-
 void ToolsetBackend::register_native_command(CommandSpec spec, CommandBus::Handler handler)
 {
     std::string error;

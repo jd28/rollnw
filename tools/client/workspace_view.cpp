@@ -13,8 +13,10 @@
 #include "workspace.hpp"
 
 #include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/StringUtilities.h>
 
+#include <fmt/format.h>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Module.hpp>
@@ -29,6 +31,24 @@
 
 namespace nw::toolset {
 namespace {
+
+struct WeatherButton {
+    const char* command;
+    const char* label;
+    const char* hint;
+};
+
+constexpr std::array weather_buttons{
+    WeatherButton{"area.weather.auto", "Auto", "Follow the current area forecast"},
+    WeatherButton{"area.weather.toggle", "Clear", "Clear the sky or restore the previous weather"},
+    WeatherButton{"area.weather.rain", "Rain", "Preview rain"},
+    WeatherButton{"area.weather.snow", "Snow", "Preview snow"},
+};
+
+int weather_percent(const WeatherState& weather)
+{
+    return std::clamp(static_cast<int>(std::lround(std::max(weather.rain, weather.snow) * 100)), 1, 100);
+}
 
 constexpr std::string_view kEditorDivider = "<div id=\"right_dock_resize_grabber\" title=\"Drag to resize the editor panel\"></div>";
 
@@ -297,6 +317,58 @@ void append_workspace_object_workbench_markup(std::string& content_markup,
     append_object_workbench_markup(content_markup, workbench, workspace, backend);
 }
 
+void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController& shell)
+{
+    auto* strength = find_el(doc, "area_weather_strength");
+    if (!strength) { return; }
+    const auto& weather = shell.viewer_area_weather;
+    const bool manual = weather && (weather->rain > 0 || weather->snow > 0);
+    const std::string_view active = !weather ? "area.weather.auto"
+        : !manual                            ? "area.weather.toggle"
+        : weather->rain > 0                  ? "area.weather.rain"
+                                             : "area.weather.snow";
+    for (const auto& button : weather_buttons) {
+        if (auto* element = find_el(doc, button.command)) {
+            element->SetClass("active", button.command == active);
+        }
+    }
+    strength->SetClass("active", manual);
+    if (manual) {
+        const int percent = weather_percent(*weather);
+        find_el(doc, "area_weather_slider")->SetAttribute("value", percent);
+        find_el(doc, "area_weather_percent")->SetInnerRML(std::to_string(percent) + "%");
+    }
+}
+
+bool process_area_weather_control(Rml::Event& event, ToolsetBackend& backend, ShellController& shell)
+{
+    auto* target = event.GetTargetElement();
+    if (!target) { return false; }
+    CommandInvocation invocation;
+    if (event == Rml::EventId::Click && target->IsClassSet("area_weather_button")) {
+        const auto button = std::ranges::find(weather_buttons, target->GetId(), &WeatherButton::command);
+        if (button == weather_buttons.end()) { return false; }
+        invocation.command_id = button->command;
+    } else if (event == Rml::EventId::Change && target->GetId() == "area_weather_slider") {
+        const auto& weather = shell.viewer_area_weather;
+        const float percent = event.GetParameter<float>("value", 0);
+        // RmlUi also emits change on SetAttribute. Never round a terminal preset back into the model.
+        if (!weather || (weather->rain <= 0 && weather->snow <= 0)
+            || !(percent >= 1 && percent <= 100) || percent == static_cast<float>(weather_percent(*weather))) {
+            return true;
+        }
+        invocation.command_id = weather->rain > 0 ? "area.weather.rain" : "area.weather.snow";
+        invocation.args.push_back(CommandArg::positional_string(fmt::format("{:.2f}", percent / 100)));
+    } else {
+        return false;
+    }
+
+    const auto result = backend.execute_command(std::move(invocation), CommandContext{.source = CommandSource::widget, .record_undo = false});
+    if (!result.ok()) { shell.append_output("warn", result.message); }
+    sync_area_weather_controls(target->GetOwnerDocument(), shell);
+    return true;
+}
+
 void append_workspace_document_markup(std::string& content_markup, const WorkspaceTab& active_tab,
     const WorkspaceState& workspace, const ToolsetBackend& backend,
     const ObjectWorkbenchViewState& workbench, AreaWorkspaceSurface surface,
@@ -308,6 +380,13 @@ void append_workspace_document_markup(std::string& content_markup, const Workspa
         content_markup += escape_html(active_tab.title);
         content_markup += "</div><div class=\"workspace_area_detail\">";
         content_markup += escape_html(workspace_tab_detail(active_tab));
+        content_markup += "</div><div class=\"area_weather_controls\">"
+                          "<span class=\"area_weather_label\" title=\"Local preview only. Edit weather chances in Properties.\">Weather preview</span>";
+        content_markup += R"(<div id="area_weather_strength"><input type="range" min="1" max="100" step="1" id="area_weather_slider" title="Precipitation intensity"/><span id="area_weather_percent"></span></div>)";
+        for (const auto& button : weather_buttons) {
+            content_markup += fmt::format(R"(<button type="button" class="area_weather_button" id="{}" title="{}">{}</button>)",
+                button.command, button.hint, button.label);
+        }
         content_markup += "</div><div class=\"workspace_area_tabs object_workbench_tab_track\">";
         struct AreaSurfaceTab {
             AreaWorkspaceSurface surface;
