@@ -729,6 +729,27 @@ TEST_F(WorkspaceViews, WaypointFailureKeepsExplicitMarkerFallbackAndBatchChecksH
     EXPECT_EQ(states[0].error, "retained");
 }
 
+TEST_F(WorkspaceViews, AreaStorageIncludesOwnedWeatherKeys)
+{
+    auto* root = area();
+    std::vector<WorkspaceAreaView> output;
+    ASSERT_TRUE(capture(root, output)) << error;
+    ASSERT_EQ(output.size(), 1u);
+    const auto empty_bytes = output[0].storage_bytes;
+
+    root->weather_track.resize(max_weather_keys);
+    root->weather_track.back().state.snow = 0.75f;
+    ASSERT_TRUE(capture(root, output)) << error;
+    const auto& track = output[0].view.weather_track;
+    ASSERT_EQ(track, root->weather_track);
+    EXPECT_EQ(output[0].storage_bytes, empty_bytes + track.capacity() * sizeof(WeatherKey));
+
+    root->weather_track.emplace_back();
+    EXPECT_FALSE(capture(root, output));
+    ASSERT_EQ(output[0].view.weather_track.size(), max_weather_keys);
+    EXPECT_FLOAT_EQ(output[0].view.weather_track.back().state.snow, 0.75f);
+}
+
 TEST_F(WorkspaceViews, StorageBudgetAppliesAcrossTheWholeAreaBatch)
 {
     auto* first = area();

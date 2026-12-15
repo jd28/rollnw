@@ -287,7 +287,10 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
     out.height = area.height;
     out.flags = area.flags;
     out.weather = area.weather;
-    out.weather_track = area.weather_track;
+    if (!area.weather_track.empty()) {
+        budget.reserve(out.weather_track, area.weather_track.size());
+        out.weather_track.assign(area.weather_track.begin(), area.weather_track.end());
+    }
     budget.copy(out.tileset, area.tileset_resref.view());
     budget.reserve(out.tiles, cells);
     out.tiles.assign(area.tiles.begin(), area.tiles.end());
