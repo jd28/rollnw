@@ -1930,7 +1930,7 @@ TEST_F(ClientShellView, WeatherCommandsWorkWithoutPaletteArgumentsAndResumeExact
     EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
 }
 
-TEST_F(ClientShellView, WeatherToolbarChangesIntensityWithoutRebuildingTheArea)
+TEST_F(ClientShellView, WeatherTabChangesIntensityWithoutRebuildingTheArea)
 {
     ShellController shell;
     WorkspaceState workspace;
@@ -1957,19 +1957,47 @@ TEST_F(ClientShellView, WeatherToolbarChangesIntensityWithoutRebuildingTheArea)
         context->RemoveEventListener("click", &listener);
         context->RemoveEventListener("change", &listener);
     });
-    show_editor();
-    apply_shell_layout(document, shell, {});
-    sync_area_weather_controls(document, shell);
-    context->Update();
+    // No native fields are needed for local weather previews.
+    ObjectWorkbenchViewState workbench;
+    workspace.open_area_tab("areas/preview.caf.json", "Preview");
+    workspace.read_only = true;
+    workbench.object_details.object = nw::ObjectHandle{nw::ObjectID{7}, nw::ObjectType::area, 1};
+    workbench.object_details.external = true;
+    workbench.object_details.status = ObjectDetailsStatus::ready;
+    workbench.active_object_tab_id = workspace.active_tab_id();
+    workbench.object_resource = workspace.active_tab()->detail;
+    const auto render = [&](AreaWorkspaceSurface surface) {
+        std::string markup;
+        append_workspace_document_markup(markup, *workspace.active_tab(), workspace, backend,
+            workbench, surface, AreaTileEditorState{}, DialogViewState{}, workbench.object_details.object);
+        document->GetElementById("workspace_content")->SetInnerRML(markup);
+        sync_area_weather_controls(document, shell);
+        apply_shell_layout(document, shell, {});
+        context->Update();
+        auto* bar = document->QuerySelector(".workspace_area_toolbar");
+        ASSERT_NE(bar, nullptr);
+        EXPECT_EQ(bar->QuerySelector(".area_weather_button"), nullptr);
+        EXPECT_EQ(bar->QuerySelector("#area_weather_slider"), nullptr);
+    };
+    const auto select = [&](const char* selector) {
+        auto click = capture_object_workbench_surface_click(document->QuerySelector(selector));
+        ASSERT_TRUE(click);
+        ASSERT_TRUE(apply_object_workbench_surface_click(*click, workbench, document, backend));
+        render(AreaWorkspaceSurface::properties);
+    };
+    ASSERT_NO_FATAL_FAILURE(render(AreaWorkspaceSurface::properties));
+    ASSERT_NE(document->GetElementById("property_tree_rows"), nullptr);
+    EXPECT_EQ(document->GetElementById("area_weather_preview"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(select(".object_workbench_tab[data-surface='weather']"));
+    ASSERT_EQ(workbench.object_workbench_surface, ObjectWorkbenchSurface::weather);
     auto* viewport = document->GetElementById("workspace_viewer_viewport");
     auto* panel = document->GetElementById("object_workbench");
     auto* slider = document->GetElementById("area_weather_slider");
     auto* rain = document->GetElementById("area.weather.rain");
     auto* clear = document->GetElementById("area.weather.toggle");
     ASSERT_TRUE(viewport && panel && slider && rain && clear);
-    panel->SetInnerRML("<input id='draft' type='text' value='Unsaved text' />");
-    auto* draft = document->GetElementById("draft");
-    ASSERT_TRUE(draft);
+    ASSERT_NE(panel->QuerySelector("#area_weather_preview"), nullptr);
+    EXPECT_TRUE(document->GetElementById("area.weather.auto")->IsClassSet("active"));
     const auto clear_left = clear->GetAbsoluteLeft();
     EXPECT_FALSE(slider->IsVisible(true));
     rain->Click();
@@ -1997,17 +2025,27 @@ TEST_F(ClientShellView, WeatherToolbarChangesIntensityWithoutRebuildingTheArea)
     ASSERT_TRUE(shell.viewer_area_weather);
     EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.137f);
     EXPECT_EQ(document->GetElementById("workspace_viewer_viewport"), viewport);
-    EXPECT_EQ(document->GetElementById("draft"), draft);
+    EXPECT_EQ(document->GetElementById("object_workbench"), panel);
+    EXPECT_EQ(document->GetElementById("area_weather_slider"), slider);
     EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
 
-    show_editor(AreaWorkspaceSurface::tiles);
-    sync_area_weather_controls(document, shell);
-    context->Update();
+    ASSERT_NO_FATAL_FAILURE(select(".object_workbench_tab[data-surface='details']"));
+    EXPECT_EQ(document->GetElementById("area_weather_preview"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(render(AreaWorkspaceSurface::tiles));
+    EXPECT_EQ(document->GetElementById("area_weather_preview"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(render(AreaWorkspaceSurface::properties));
+    ASSERT_NO_FATAL_FAILURE(select(".object_workbench_tab[data-surface='weather']"));
     ASSERT_TRUE(shell.viewer_area_weather);
     EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.137f);
+    ASSERT_NE(document->GetElementById("area.weather.snow"), nullptr);
     EXPECT_TRUE(document->GetElementById("area.weather.snow")->IsClassSet("active"));
     document->GetElementById("area.weather.auto")->Click();
     EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_FALSE(workspace.has_dirty_tabs());
+    EXPECT_TRUE(workspace.active_tab()->undo_stack.empty());
+
+    show_editor(AreaWorkspaceSurface::objects, WorkspaceTabKind::preview, nw::ObjectType::sound);
+    EXPECT_EQ(document->QuerySelector(".object_workbench_tab[data-surface='weather']"), nullptr);
 }
 
 TEST_F(ClientShellView, EditorCommandUsesSharedVisibilityForPaletteShortcutAndTerminal)

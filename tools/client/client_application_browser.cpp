@@ -65,6 +65,9 @@ bool sync_browser_workbench_in_place(Rml::ElementDocument* doc, ClientApplicatio
         return false;
     }
     switch (surface) {
+    case ObjectWorkbenchSurface::weather:
+        // The local preview has no server rows to replace.
+        return doc->GetElementById("area_weather_preview") != nullptr;
     case ObjectWorkbenchSurface::details:
         if (!doc->GetElementById("property_tree_rows")) { return false; }
         sync_object_details_window(doc, state, true);

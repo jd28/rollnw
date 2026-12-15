@@ -8,7 +8,7 @@ the same server tick recovers the same weather without replaying a simulation.
 
 ## Try it
 
-Use **Weather preview** in the [area editor](../../../../tools/client/README.md#previewing-area-weather)
+Open **Properties → Weather** in the [area editor](../../../../tools/client/README.md#previewing-area-weather)
 or search the command palette for `weather`. In live play or the editor,
 press Backtick and try one line at a time in an exterior area.
 

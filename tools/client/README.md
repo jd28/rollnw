@@ -66,16 +66,19 @@ Save or discard your changes before opening another project or module.
 
 ## Previewing area weather
 
-In the Area toolbar, choose **Rain** or **Snow** and drag the intensity
-slider. **Clear** switches to clear skies. Click it again to restore the
-previous preview. **Auto** follows the area's current forecast. These
-controls affect only this client and leave the area and undo history
-unchanged. To edit saved chances or wind power, use **Properties → Weather**.
+Open **Properties → Weather** to preview an area's weather locally. Choose
+**Rain** or **Snow** and drag the intensity slider. **Clear** switches to
+clear skies. Click it again to restore the previous preview. **Auto** follows
+the area's forecast. Switching tabs preserves your preview. These controls
+leave the saved area and undo history unchanged.
+
+To edit saved chances or wind power, open **Properties → Details** and
+scroll to **Weather**.
 
 When you edit **Rain Chance** or **Snow Chance**, the viewport temporarily
 shows that percentage as intensity. Type a number from 0 to 100 or use the
 arrow keys. Enter or leaving the field applies the chance. Escape cancels.
-The viewport then returns to Auto or your previous toolbar preset.
+The viewport then returns to Auto or your previous preview.
 
 For example, typing 45 previews snow at 45% strength. In Auto, a saved
 value of 45 gives snow a 45% chance in each two-minute forecast. Storm

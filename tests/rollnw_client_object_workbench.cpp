@@ -210,7 +210,7 @@ TEST_F(ClientObjectWorkbench, NativeSurfaceRejectsUnsupportedAndUnknownNamesWith
     nw::kernel::runtime().init_object_propsets(sound->handle());
     activate(sound->handle());
     view.object_workbench_surface = ObjectWorkbenchSurface::sounds;
-    for (const char* name : {"classes", "inventory", "unknown", "", "Sounds"}) {
+    for (const char* name : {"classes", "inventory", "weather", "unknown", "", "Sounds"}) {
         SCOPED_TRACE(name);
         view.appearance_view.appearance_selector_open = true;
         view.appearance_view.sound_resource_selector_open = true;

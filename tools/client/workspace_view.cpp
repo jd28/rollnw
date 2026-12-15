@@ -317,6 +317,24 @@ void append_workspace_object_workbench_markup(std::string& content_markup,
     append_object_workbench_markup(content_markup, workbench, workspace, backend);
 }
 
+void append_area_weather_controls(std::string& markup)
+{
+    markup += R"(<div id="area_weather_preview">
+        <div class="area_weather_heading">Local preview</div>
+        <div class="area_weather_controls">)";
+    for (const auto& button : weather_buttons) {
+        markup += fmt::format(R"(<button type="button" class="area_weather_button" id="{}" title="{}">{}</button>)",
+            button.command, button.hint, button.label);
+    }
+    markup += R"(</div>
+        <div id="area_weather_strength">
+            <div class="area_weather_readout"><span>Intensity</span><span id="area_weather_percent"></span></div>
+            <input type="range" min="1" max="100" step="1" id="area_weather_slider" title="Precipitation intensity"/>
+        </div>
+        <div class="area_weather_hint">Auto follows the area forecast. Previews are never saved.</div>
+    </div>)";
+}
+
 void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController& shell)
 {
     auto* strength = find_el(doc, "area_weather_strength");
@@ -380,13 +398,6 @@ void append_workspace_document_markup(std::string& content_markup, const Workspa
         content_markup += escape_html(active_tab.title);
         content_markup += "</div><div class=\"workspace_area_detail\">";
         content_markup += escape_html(workspace_tab_detail(active_tab));
-        content_markup += "</div><div class=\"area_weather_controls\">"
-                          "<span class=\"area_weather_label\" title=\"Local preview only. Edit weather chances in Properties.\">Weather preview</span>";
-        content_markup += R"(<div id="area_weather_strength"><input type="range" min="1" max="100" step="1" id="area_weather_slider" title="Precipitation intensity"/><span id="area_weather_percent"></span></div>)";
-        for (const auto& button : weather_buttons) {
-            content_markup += fmt::format(R"(<button type="button" class="area_weather_button" id="{}" title="{}">{}</button>)",
-                button.command, button.hint, button.label);
-        }
         content_markup += "</div><div class=\"workspace_area_tabs object_workbench_tab_track\">";
         struct AreaSurfaceTab {
             AreaWorkspaceSurface surface;

@@ -8,6 +8,7 @@
 #include "smalls_ui_v1.hpp"
 #include "toolset_backend.hpp"
 #include "workspace.hpp"
+#include "workspace_view.hpp"
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/ElementUtilities.h>
 #include <RmlUi/Core/Elements/ElementFormControlInput.h>
@@ -147,7 +148,14 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
         content_markup += " active";
     }
     content_markup += "\" data-surface=\"details\">Details</button>";
-    if (object_type == nw::ObjectType::encounter) {
+    const bool area_properties = area_tab && object_type == ObjectType::area;
+    if (area_properties) {
+        content_markup += "<button type=\"button\" class=\"object_workbench_tab";
+        if (state.object_workbench_surface == ObjectWorkbenchSurface::weather) {
+            content_markup += " active";
+        }
+        content_markup += "\" data-surface=\"weather\">Weather</button>";
+    } else if (object_type == nw::ObjectType::encounter) {
         content_markup += "<button type=\"button\" class=\"object_workbench_tab";
         if (state.object_workbench_surface == ObjectWorkbenchSurface::spawns) {
             content_markup += " active";
@@ -195,6 +203,8 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
 
     if (state.object_workbench_surface == ObjectWorkbenchSurface::locstring) {
         content_markup += "<template src=\"object-locstring-editor\"></template>";
+    } else if (area_properties && state.object_workbench_surface == ObjectWorkbenchSurface::weather) {
+        append_area_weather_controls(content_markup);
     } else if (state.object_workbench_surface == ObjectWorkbenchSurface::comments) {
         content_markup += "<div class=\"object_comments_panel\">"
                           "<textarea id=\"object_comments_input\" class=\"object_comments_input\" "
@@ -925,6 +935,9 @@ bool apply_object_workbench_surface_click(ObjectWorkbenchSurfaceClick& click,
         case ObjectWorkbenchSurface::store_inventory:
             allowed = type == ObjectType::store;
             break;
+        case ObjectWorkbenchSurface::weather:
+            allowed = type == ObjectType::area;
+            break;
         case ObjectWorkbenchSurface::comments:
             allowed = type != ObjectType::invalid;
             break;
@@ -1157,7 +1170,7 @@ ObjectWorkbenchComboEffect apply_object_workbench_combo_click(ObjectWorkbenchCom
     const bool remote_choice = click.details_publication && click.choice_source
         && (kind == ObjectWorkbenchComboKind::sound_open || kind == ObjectWorkbenchComboKind::sound_select);
     if (kind == ObjectWorkbenchComboKind::none || kind > ObjectWorkbenchComboKind::spell_select
-        || click.surface > ObjectWorkbenchSurface::comments
+        || click.surface > ObjectWorkbenchSurface::weather
         || click.field > CreatureSpellFilterField::metamagic || click.source_field > CreatureSpellFilterField::metamagic
         || !active_object_matches_tab(state, workspace) || target.object != click.object || target.surface != click.surface
         || workspace.active_tab_id() != click.tab_id || context.active_tab_id != click.tab_id || context.workspace != &workspace

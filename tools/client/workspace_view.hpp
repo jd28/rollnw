@@ -111,6 +111,7 @@ struct AreaWorkspaceSurfaceClick {
 };
 std::optional<AreaWorkspaceSurfaceClick> capture_area_workspace_surface_click(Rml::Element* hit);
 
+void append_area_weather_controls(std::string& markup);
 void sync_area_weather_controls(Rml::ElementDocument* doc, const ShellController& shell);
 bool process_area_weather_control(Rml::Event& event, ToolsetBackend& backend, ShellController& shell);
 
