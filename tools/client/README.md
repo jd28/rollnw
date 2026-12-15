@@ -383,6 +383,13 @@ Run these commands from the repository root after building the client, server an
 ./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/scout_gate --play-mode preview
 ```
 
+The three-by-three block runs a 26-second weather loop. Watch the sky cloud
+over and the street darken. Rain peaks at 9 seconds and mixes with snow by 13 seconds.
+Snow peaks at 17 seconds. The sky clears while the paving is still wet.
+To hold a blizzard during a conversation, press Backtick, enter
+`area.weather snow:1` and press Backtick again. The conversation stays open.
+Use `area.weather auto` to rejoin the [area forecast](../../lib/nw/render/docs/weather.md#try-it).
+
 Click the scout ahead of you. The first reply shows why it is locked. Click
 **Teach me** or press **2**. Finish the exchange, click the ground to walk
 away, then click the scout again. Your character walks back and faces the

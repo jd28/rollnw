@@ -31,6 +31,9 @@ Toggle once to clear the sky, then again to recover the previous strength
 or resume automatic weather. Rain and snow default to half strength when
 called without arguments. The compact form `area.weather snow:0.2` also works.
 
+To see the transitions in live play, [run the scout encounter](../../../../tools/client/README.md#replaying-the-scout-conversation).
+The 26-second loop includes mixed rain and snow and a wet clearing spell.
+
 The strength from 0 to 1 sets both precipitation and wind speed in these
 presets. For example, `area.weather.snow 0.2` gives a breeze at one fifth of full
 strength. The previews also set cloud cover, haze and surface wetness.

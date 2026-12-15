@@ -27,6 +27,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
    ↓
 [EARLY]   6. Multi-Player Co-op Sessions
 
+[DRAFT]     Area weather and water (independent)
 [UNSTARTED] Track T (independent): Multi-Tileset Areas → Seam Blend → Paintable Terrain
 [ACTIVE]    Platform Track (independent): Linux/Windows Vulkan · macOS Metal · iPadOS
 ```
@@ -83,9 +84,12 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
     `nw::gameplay::ConversationSystem` (branching conditions, params, actions,
     automatic quest updates, end/abort, death/disconnect pruning) wired into
     `sim_protocol` (`RNSC`/`RNSE`) and `SimRuntime`.
-- **N1 follow-up** adds nearby co-op observers, private conversations,
-  reply labels and lock reasons, plus personal, party and world objectives
-  in the live HUD and checkpoints.
+- **N1 playable draft** supports nearby co-op observers, private
+  conversations, reply labels and lock reasons. Personal, party and world
+  objectives appear in the live journal and survive checkpoints. The
+  [scout encounter](tools/client/README.md#replaying-the-scout-conversation)
+  exercises walking up to a speaker, facing, confirmed dialogue history
+  and a second visit that unlocks a reply.
 - **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
   profile-driven checks and interjections, native dialogue assets and the
   split toolset dialogue editor.
@@ -149,6 +153,16 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 ---
 
 ## Independent Tracks
+
+### Area weather and water · `Playable draft`
+
+[Native weather tracks](lib/nw/render/docs/weather.md) drive sky, light,
+visibility, wind, water, wet surfaces, rain and snow. Imported areas use
+their authored chances. The [scout encounter](tools/client/README.md#replaying-the-scout-conversation)
+runs a short storm on the live clock. Local previews leave the module intact.
+
+[Exterior shelter](issues/weather-exposure.md) and snow accumulation remain
+open. The current weather system affects presentation only.
 
 ### Track T — Paintable Terrain · `Unstarted`
 - Single-tileset terrain brush exists; multi-tileset areas, narrow seam blend

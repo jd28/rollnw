@@ -1415,6 +1415,16 @@ void build_scout_block(Area* block)
     auto& objects = kernel::objects();
     block->resref = Resref{"scout_gate"};
     block->name.add(LanguageID::english, "Scout at the gate");
+    // A short loop lets a playtester see the storm arrive and clear during
+    // the two visits. Each key owns the transition to the following key.
+    block->weather_track = {
+        {5, {.wind_x = 0.12f}},
+        {4, {.wind_x = 0.35f, .cloud_cover = 0.75f, .haze = 0.12f}},
+        {4, {.rain = 1, .wind_x = 0.7f, .wind_y = 0.3f, .cloud_cover = 1, .haze = 0.55f, .lightning = 0.5f, .wetness = 0.95f}},
+        {4, {.rain = 0.35f, .snow = 0.35f, .wind_x = 0.6f, .wind_y = 0.3f, .cloud_cover = 0.85f, .haze = 0.4f, .wetness = 1}},
+        {4, {.snow = 1, .wind_x = 0.8f, .wind_y = 0.6f, .cloud_cover = 1, .haze = 1, .wetness = 0.8f}},
+        {5, {.wind_x = 0.2f, .cloud_cover = 0.35f, .wetness = 0.75f}},
+    };
     block->tileset_resref = Resref{"tcn01"};
     block->width = block->height = 3;
     block->tiles = {{281, 0, 0}, {207, 0, 2}, {207, 0, 1},
@@ -2004,6 +2014,10 @@ fn signal(_self: object, pc: object) {
     auto* area = module->get_area(0);
     ASSERT_NE(area, nullptr);
     ASSERT_EQ(area->creatures.size(), 1u);
+    ASSERT_EQ(area->weather_track.size(), 6u);
+    EXPECT_FLOAT_EQ(sample_weather_keys(area->weather_track, 9).rain, 1);
+    EXPECT_FLOAT_EQ(sample_weather_keys(area->weather_track, 17).snow, 1);
+    EXPECT_EQ(sample_weather_keys(area->weather_track, 26), area->weather_track.front().state);
     const auto* visual = kernel::objects().components().find_visual(area->creatures.front()->handle());
     ASSERT_NE(visual, nullptr);
     EXPECT_TRUE(std::ranges::any_of(visual->models, [](const auto& row) {
