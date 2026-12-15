@@ -33,17 +33,19 @@ void lease(uint64_t start, uint64_t now)
     ERRARE("[client/home] progress {} now {} limit {}", start, now, server::view_transfer_lease_ms);
     require_with_context(now >= start && now - start < server::view_transfer_lease_ms, "Home Module acquisition timed out");
 }
-} // namespace
 
-bool cancel_browser_home(const BrowserSession& session, BrowserViews& views,
+bool release_home(const BrowserSession& session, BrowserViews& views,
     ObjectWorkbenchViewState& widget, const WorkspaceState& workspace,
-    uint64_t now, BrowserHome& output, std::string& error)
+    uint64_t now, BrowserHome& output, std::string& error, bool retain_details)
 {
     ERRARE("[client/home] cancel world {} request {}", output.presentation.context.world, output.presentation.request);
     error.clear();
     std::string child_error;
     bool ok = cancel_browser_variables(session, views, widget, now, output.variables, error);
-    if (!cancel_browser_details(session, views, widget, workspace, now, output.details, child_error)) {
+    const bool details_ok = retain_details
+        ? suspend_browser_details(session, views, widget, workspace, now, output.details, child_error)
+        : cancel_browser_details(session, views, widget, workspace, now, output.details, child_error);
+    if (!details_ok) {
         if (error.empty()) { error = child_error; }
         ok = false;
     }
@@ -67,12 +69,23 @@ bool cancel_browser_home(const BrowserSession& session, BrowserViews& views,
         ok = false;
     }
     if (ok) {
+        auto retained = std::move(output.details);
         output = {};
+        if (retained.phase == BrowserDetailsPhase::suspended) { output.details = std::move(retained); }
     } else {
         output.phase = Phase::reset_required;
         output.diagnostic = error;
     }
     return ok;
+}
+
+} // namespace
+
+bool cancel_browser_home(const BrowserSession& session, BrowserViews& views,
+    ObjectWorkbenchViewState& widget, const WorkspaceState& workspace,
+    uint64_t now, BrowserHome& output, std::string& error)
+{
+    return release_home(session, views, widget, workspace, now, output, error, false);
 }
 
 bool advance_browser_home(BrowserSession& session, BrowserViews& views, const BrowserMetadata& metadata,
@@ -93,7 +106,7 @@ bool advance_browser_home(BrowserSession& session, BrowserViews& views, const Br
     if (output.phase == Phase::installed) {
         const auto row = std::ranges::find(views.rows, output.presentation.request, &BrowserView::request);
         if (row != views.rows.end() && row->phase == BrowserViewPhase::invalid) {
-            if (!cancel_browser_home(session, views, widget, workspace, now, output, error)) { return true; }
+            if (!release_home(session, views, widget, workspace, now, output, error, row->resync_requested)) { return true; }
         }
     }
     ERRARE("[client/home] advance world {} request {} phase {}", session.dependencies.world,

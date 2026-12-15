@@ -2057,6 +2057,10 @@ TEST_F(BrowserAreaPresentations, IdenticalAuthoringRefreshRebindsSceneWithoutAcq
     ASSERT_EQ(viewport.scene(), scene);
     ASSERT_TRUE(begin_browser_area_loading(session, views, resource, true, now, loading, error));
     loading.retained_scene = std::move(retained);
+    EXPECT_TRUE(retained_browser_area_scene_current(session, views, viewport, loading));
+    ++views.generation;
+    EXPECT_FALSE(retained_browser_area_scene_current(session, views, viewport, loading));
+    --views.generation;
     ++snapshot.context.sequence;
     const auto replacement = area(13);
     loading.request = replacement.request;
@@ -2067,6 +2071,7 @@ TEST_F(BrowserAreaPresentations, IdenticalAuthoringRefreshRebindsSceneWithoutAcq
     EXPECT_EQ(presentation.area_request, replacement.request);
     EXPECT_TRUE(presentation.scene_source);
     EXPECT_FALSE(loading.retained_scene);
+    EXPECT_FALSE(retained_browser_area_scene_current(session, views, viewport, loading));
     EXPECT_EQ(loading.assets.tiles.phase, NwnTileAssetPhase::idle);
     EXPECT_TRUE(session.queued.empty());
     applied(replacement);
@@ -2370,6 +2375,7 @@ TEST_F(BrowserAreaPresentations, FailedRefreshReleasesDetachedScene)
     ASSERT_TRUE(begin_browser_area_loading(session, views, resource, true, now, loading, error));
     loading.retained_scene = std::move(retained);
     session.phase = BrowserPhase::failed;
+    EXPECT_FALSE(retained_browser_area_scene_current(session, views, viewport, loading));
     EXPECT_EQ(advance_browser_area_loading(session, views, loading, viewport, presentation, now), BrowserAreaLoadingPhase::failed);
     EXPECT_EQ(viewport.scene(), nullptr);
     EXPECT_FALSE(loading.retained_scene);

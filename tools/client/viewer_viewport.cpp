@@ -367,10 +367,7 @@ struct ClientViewerViewport::Impl {
         if (!context || !command_list || !viewport.valid() || !session) { return false; }
         // Retained geometry is display-only while a replacement is in flight.
         // No old selection or authoring authority is republished.
-        if (!presentation.area_request && loading.phase == nw::toolset::BrowserAreaLoadingPhase::loading
-            && loading.retained_scene && browser.phase == nw::toolset::BrowserPhase::ready
-            && views.world == loading.world && views.generation == loading.catalog_generation
-            && nw::toolset::browser_area_scene_current(browser, loading.resource, *loading.retained_scene, *session)) {
+        if (!presentation.area_request && nw::toolset::retained_browser_area_scene_current(browser, views, *session, loading)) {
             update_camera_viewport(viewport);
             draw(command_list, viewport, dt_ms, loading.retained_scene->source.area);
             return true;

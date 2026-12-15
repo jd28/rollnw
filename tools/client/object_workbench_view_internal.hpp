@@ -25,7 +25,10 @@ bool current_comment_control(Rml::Element* control, const ObjectWorkbenchViewSta
 bool queue_received_comment_edit(Rml::Element* control, const ObjectWorkbenchViewState& state,
     const WorkspaceState& workspace, ToolsetBackend& backend);
 bool current_choice_control(Rml::Element* control, const ObjectWorkbenchViewState& state, bool option = false);
-bool current_integer_control(Rml::Element* control, const ObjectWorkbenchViewState& state);
+std::optional<uint32_t> current_integer_row(Rml::Element* control, const ObjectWorkbenchViewState& state);
+void preview_precipitation_input(Rml::Element* control, ObjectWorkbenchViewState& state, const WorkspaceState& workspace);
+bool commit_received_integer_input(Rml::Element* control, const ObjectWorkbenchViewState& state,
+    const WorkspaceState& workspace, ToolsetBackend& backend, ShellController& shell);
 bool queue_received_integer_edit(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
     ToolsetBackend& backend, uint32_t index, int32_t expected, int32_t desired);
 bool current_text_control(Rml::Element* control, const ObjectWorkbenchViewState& state);

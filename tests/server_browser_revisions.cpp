@@ -201,6 +201,23 @@ TEST_F(BrowserRevisions, TileContentUpdatesInvalidateSourceWithoutWorkspaceRefre
     EXPECT_TRUE(session.changed);
 }
 
+TEST_F(BrowserRevisions, ContentOnlyRevisionsLeaveTheActivePropertyEditorMounted)
+{
+    initialize();
+    complete(2);
+    ASSERT_TRUE(accept(patch({{2, 12, session.catalog[1].name, true},
+        {4, 9, session.catalog[3].name, true}})))
+        << session.diagnostic;
+    EXPECT_FALSE(session.changed);
+    EXPECT_EQ(session.catalog[1].size, 12u);
+    EXPECT_EQ(session.catalog[3].size, 9u);
+    EXPECT_FALSE(session.complete[1]);
+    EXPECT_FALSE(fs::exists(file(2)));
+    acknowledge();
+    ASSERT_TRUE(accept(patch({{2, 12, "Renamed area", false}}))) << session.diagnostic;
+    EXPECT_TRUE(session.changed);
+}
+
 TEST_F(BrowserRevisions, ChangedUnacquiredDocumentsDoNotDownloadAutomatically)
 {
     initialize();

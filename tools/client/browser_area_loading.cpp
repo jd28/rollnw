@@ -49,6 +49,14 @@ bool waiting_for_capacity(const BrowserViews& views)
 }
 } // namespace
 
+bool retained_browser_area_scene_current(const BrowserSession& session, const BrowserViews& views,
+    const render::viewer::ViewerSession& viewer, const BrowserAreaLoading& loading)
+{
+    return loading.phase == Phase::loading && loading.retained_scene
+        && session.phase == BrowserPhase::ready && same_session(session, views, loading)
+        && browser_area_scene_current(session, loading.resource, *loading.retained_scene, viewer);
+}
+
 bool begin_browser_area_loading(BrowserSession& session, BrowserViews& views,
     uint32_t resource, bool toolset, uint64_t now, BrowserAreaLoading& output, std::string& error)
 {

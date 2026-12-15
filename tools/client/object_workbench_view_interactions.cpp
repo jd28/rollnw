@@ -319,7 +319,11 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
                           "<span class=\"data_collection_action_mark horizontal\"></span>"
                           "</button></div></div>";
     } else {
-        content_markup += "<div class=\"property_tree_header\"><span class=\"property_tree_header_name\">Field</span>";
+        content_markup += "<div class=\"property_tree_header\">";
+        if (state.object_details.object.type == ObjectType::area) {
+            content_markup += "<span id=\"precipitation_preview\"></span>";
+        }
+        content_markup += "<span class=\"property_tree_header_name\">Field</span>";
         content_markup += "<span class=\"property_tree_header_value\">Value</span>";
         content_markup += "<span id=\"property_tree_count\" class=\"property_tree_count\">";
         if (active_object_details_matches_tab(state, workspace)) {
@@ -506,6 +510,7 @@ bool retire_object_workbench_details(ObjectWorkbenchViewState& output, std::stri
         }
         output.object_details.comment.editable = false;
         output.object_details.comment.authored_assignment = {};
+        output.precipitation_preview.reset();
         ++output.object_details_publication;
         clear_object_details_combobox_state(output);
         output.locstring_received.reset();
@@ -574,6 +579,7 @@ bool publish_object_workbench_details(ObjectDetailsSnapshot next,
         output.object_title = std::move(next_title);
         output.object_resource = std::move(next_resource);
         output.active_object_tab_id = std::move(next_tab);
+        output.precipitation_preview.reset();
         ++output.object_details_publication;
         invalidate_details_render(output);
         output.locstring_panel_rendered = false;
@@ -1382,7 +1388,7 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
 {
     if (!context) { return ObjectWorkbenchFieldKeyEffect::none; }
     auto* focused = context->GetFocusElement();
-    const bool remote_integer = current_integer_control(focused, state);
+    const bool remote_integer = current_integer_row(focused, state).has_value();
     const bool remote_plain = current_plain_control(focused, state);
     const bool remote_comment = current_comment_control(focused, state);
     const bool remote_variable = focused && (focused->IsClassSet("object_variable_value") || focused->IsClassSet("object_variable_name"))
@@ -1480,13 +1486,15 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
     if (!key.repeat && key.key == SDLK_S
         && (key.mod & SDL_KMOD_CTRL)
         && !(key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))
-        && (focused_panel_text || focused_panel_strref || remote_plain || remote_float || remote_comment)) {
+        && (focused_panel_text || focused_panel_strref || remote_plain || remote_float || remote_comment || (state.object_details.external && focused_details_integer))) {
         blur_focus();
         return ObjectWorkbenchFieldKeyEffect::none;
     }
     if (!key.repeat && key.key == SDLK_ESCAPE
         && focused_details_integer) {
+        state.suppress_blur_commit = true;
         blur_focus();
+        state.suppress_blur_commit = false;
         sync_object_details_window(doc, state, workspace, true);
         return ObjectWorkbenchFieldKeyEffect::handled;
     }
@@ -1514,6 +1522,7 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
                     + (can_increment ? 1 : -1);
                 const Rml::String adjusted_text = std::to_string(adjusted);
                 input->SetValue(adjusted_text);
+                preview_precipitation_input(input, state, workspace);
                 const int cursor = static_cast<int>(adjusted_text.size());
                 input->SetSelectionRange(cursor, cursor);
             }
@@ -1525,6 +1534,14 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
         && (key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER)
         && focused_details_integer
         && !(key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+        if (state.object_details.external) {
+            if (commit_received_integer_input(focused_details_integer, state, workspace, backend, shell)) {
+                state.suppress_blur_commit = true;
+                blur_focus();
+                state.suppress_blur_commit = false;
+            }
+            return ObjectWorkbenchFieldKeyEffect::handled;
+        }
         const std::string row = focused_details_integer->GetAttribute<Rml::String>(
             "data-row", "");
         const std::string current = focused_details_integer->GetAttribute<Rml::String>(
@@ -1532,18 +1549,6 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
         auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(
             focused_details_integer);
         const std::string desired = input ? input->GetValue() : std::string{};
-        if (state.object_details.external) {
-            const auto index = parse_decimal_int32(row);
-            const auto before = parse_decimal_int32(current);
-            const auto after = parse_decimal_int32(desired);
-            const bool queued = remote_integer && index && *index >= 0 && before && after
-                && queue_received_integer_edit(state, workspace, backend, uint32_t(*index), *before, *after);
-            if (!queued) {
-                const CommandResult rejected{CommandStatus::rejected, "Integer edit was not queued; check its range and server status", CommandOutputChannel::warn};
-                append_command_results(shell, {&rejected, 1});
-            }
-            return ObjectWorkbenchFieldKeyEffect::handled;
-        }
         const auto result = backend.execute_command(
             "object.details.set_integer",
             {row, current, desired},

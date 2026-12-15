@@ -496,7 +496,7 @@ TEST_F(ClientInput, BlurCallbackReplacesDomBeforeTheNextTargetIsAcquired)
     recorder.replace_on_blur = true;
     ASSERT_TRUE(document->GetElementById("variable")->Focus());
     recorder.events.clear();
-    blur_focused_object_variable_input(context, point);
+    blur_focused_workbench_input(context, point);
     context->Update();
     SDL_MouseButtonEvent button{};
     button.x = point.x;

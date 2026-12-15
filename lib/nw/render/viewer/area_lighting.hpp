@@ -34,6 +34,9 @@ bool sync_area_day_night_state(PreviewScene& scene, float elapsed_seconds, bool 
     const PreviewScene& scene, float area_day_night_elapsed_seconds, bool authored_area_fog_enabled);
 // Real elapsed seconds, independent of the optional accelerated day/night preview.
 [[nodiscard]] WeatherState resolve_area_weather(const PreviewScene& scene, double seconds) noexcept;
+// Presets use the same wind and cloud response for editor and command inputs.
+// Reject non-precipitation types or intensities outside [0, 1].
+[[nodiscard]] std::optional<WeatherState> precipitation_preset(SceneWeatherType type, float amount) noexcept;
 [[nodiscard]] std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept;
 void apply_scene_weather(RenderContext& frame, const PreviewScene& scene, double seconds,
     const std::optional<WeatherState>& weather_override = {}) noexcept;

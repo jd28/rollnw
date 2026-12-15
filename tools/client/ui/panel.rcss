@@ -2392,6 +2392,21 @@ scrollbarcorner { background: #0d1115; cursor: arrow; }
   text-transform: uppercase;
   box-sizing: border-box;
 }
+#precipitation_preview,
+.property_tree_header.previewing .property_tree_header_name,
+.property_tree_header.previewing .property_tree_header_value,
+.property_tree_header.previewing .property_tree_count {
+  display: none;
+}
+.property_tree_header.previewing #precipitation_preview {
+  display: block;
+  padding-left: 8dp;
+  text-transform: none;
+  color: #e0c490;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .property_tree_header_name {
   flex: 0 0 55%;
   padding-left: 10dp;

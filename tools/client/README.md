@@ -72,6 +72,16 @@ previous preview. **Auto** follows the area's current forecast. These
 controls affect only this client and leave the area and undo history
 unchanged. To edit saved chances or wind power, use **Properties → Weather**.
 
+When you edit **Rain Chance** or **Snow Chance**, the viewport temporarily
+shows that percentage as intensity. Type a number from 0 to 100 or use the
+arrow keys. Enter or leaving the field applies the chance. Escape cancels.
+The viewport then returns to Auto or your previous toolbar preset.
+
+For example, typing 45 previews snow at 45% strength. In Auto, a saved
+value of 45 gives snow a 45% chance in each two-minute forecast. Storm
+strength is rolled separately, so you may see clear skies after applying
+the edit. An explicit native weather track takes priority over these chances.
+
 Search for `weather` in the editor command palette (Ctrl+Shift+P), or press
 Backtick in the editor or live play and enter one of these commands.
 
@@ -121,6 +131,13 @@ blueprint instance updates preserve unrelated particles and animations, includin
 undo/redo. Tile edits update changed tiles in the live area. Sound playback
 settings do not reset viewport visuals. Opening another area or using Reload
 starts a new scene.
+
+### Numeric properties
+
+In a connected workspace, **+** and **−** apply one step at a time. You can
+also type a whole number or use Up and Down, then press Enter or leave the
+field to apply it. Escape restores the last saved value. The list stays at
+the same position while the server refreshes that selection.
 
 ### Lighting colors
 

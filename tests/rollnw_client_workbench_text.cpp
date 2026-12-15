@@ -205,6 +205,22 @@ TEST_F(WorkbenchText, AreaColorUsesNativeIdentityAndKeepsReceivedIntegerAssignme
     EXPECT_TRUE(current_workbench_integer_edits(edit, result, 42));
     EXPECT_FALSE(current_workbench_integer_edits(edit, result, 43));
 
+    const auto area_schema = manifest.schemas[0];
+    const auto area_strings = page.strings;
+    const auto area_integers = page.integers;
+    for (const auto field : {ObjectAreaField::chance_rain, ObjectAreaField::chance_snow, ObjectAreaField::chance_lightning}) {
+        const std::string name{nw::kObjectAreaFieldSpecs[size_t(field)].name};
+        manifest.schemas[0].fields[0].name = name;
+        page.strings[22] = name;
+        page.integers[page.integers.size() - 8] = 98;
+        page.integers[page.integers.size() - 2] = 100;
+        ASSERT_TRUE(build_workbench_text_details(bindings, manifest, request, input, {&result, 1}, error)) << error;
+        EXPECT_EQ(result.rows[2].editor, ObjectDetailsEditorKind::integer);
+        EXPECT_EQ(result.rows[2].field_index, field == ObjectAreaField::chance_lightning ? UINT32_MAX : uint32_t(field));
+    }
+    manifest.schemas[0] = area_schema;
+    page.strings = area_strings;
+    page.integers = area_integers;
     // Bounds and a similar member name alone do not grant color semantics.
     manifest.schemas[0].name = "alternate.Area";
     page.strings[19] = "alternate.Area";

@@ -353,6 +353,17 @@ void clear_creature_spell_filter(ClientApplicationState& state)
 
 bool sync_creature_spell_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force)
 {
+#ifdef ROLLNW_WITH_SERVER
+    // Releasing the old spell records clears the backing list. Keep the
+    // existing rows on screen until the same selection has replacements.
+    const auto& wb = state.browser_workbench;
+    if (!force && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::spells
+        && state.workbench.object_details.external
+        && (wb.details.phase == BrowserDetailsPhase::suspended || wb.details.phase == BrowserDetailsPhase::loading
+            || wb.spells.phase == BrowserSpellsPhase::loading)) {
+        return false;
+    }
+#endif
     return nw::toolset::sync_creature_spell_window(doc, state.workbench.creature_view, nw::toolset::object_workbench_target(state.workbench, state.workspace), force);
 }
 

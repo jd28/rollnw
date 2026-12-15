@@ -1,5 +1,7 @@
 #include "rollnw_client_browser_workspace_fixtures.hpp"
 
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
+
 class ClientReceivedTextPanel : public ClientExternalWorkbench {
 protected:
     void check_connected_sound_choice(bool placed);
@@ -1841,6 +1843,164 @@ TEST_F(ClientReceivedTextPanel, IntegerControlsQueueStepsAndEnterWithinProfileBo
     EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command), ObjectWorkbenchFieldKeyEffect::none);
     EXPECT_FALSE(authoring->integer_edit);
     EXPECT_EQ(object_mutation_state().epoch, epoch);
+}
+
+TEST_F(ClientReceivedTextPanel, IntegerStepsKeepTheSameRowAcrossRepublishAndPanelReplacement)
+{
+    for (const bool standalone : {false, true}) {
+        SCOPED_TRACE(standalone);
+        if (standalone) {
+            workspace.open_or_replace_tab("preview:remote.utc", "Remote creature", WorkspaceTabKind::preview, "remote.utc");
+            command.active_tab_id = workspace.active_tab_id();
+        }
+        const auto publish_rows = [&](int value) {
+            ASSERT_NO_FATAL_FAILURE(publish());
+            auto row = view.object_details.rows[1];
+            row.editor = ObjectDetailsEditorKind::integer;
+            row.authored_field = 0;
+            row.authored_schema = 3;
+            row.authored_member = 7;
+            row.edit_value = value;
+            row.edit_min = -50;
+            row.edit_max = 50;
+            view.object_details.rows.assign(80, row);
+            invalidate_details_render(view);
+        };
+        ASSERT_NO_FATAL_FAILURE(publish_rows(0));
+        ASSERT_NO_FATAL_FAILURE(render());
+        auto* list = document->GetElementById("property_tree_rows");
+        ASSERT_NE(list, nullptr);
+        EXPECT_EQ(list->GetScrollTop(), 0);
+        list->SetScrollTop(600);
+        context->Update();
+        ASSERT_TRUE(sync_object_details_window(document, view, workspace, true));
+        context->Update();
+        const auto top = list->GetScrollTop();
+        ASSERT_GT(top, 0);
+        const auto start = view.rendered_details_range.start;
+        ASSERT_GT(start, 0);
+        auto* button = list->QuerySelector(".object_details_integer_step[data-delta='-1']");
+        ASSERT_NE(button, nullptr);
+        auto click = capture_object_workbench_command_click(button, view, workspace, backend.module_generation());
+        ASSERT_TRUE(click);
+        ASSERT_TRUE(execute_object_workbench_command_click(*click, view, workspace, backend, shell, command));
+        auto* authoring = backend.server_authoring();
+        ASSERT_TRUE(authoring && authoring->integer_edit);
+        EXPECT_EQ(authoring->integer_edit->rows.at(0).desired, -1);
+        authoring->integer_edit.reset();
+        ASSERT_TRUE(retire_object_workbench_details(view, error)) << error;
+        const auto stale = capture_object_workbench_command_click(button, view, workspace, backend.module_generation());
+        EXPECT_TRUE(!stale || stale->kind == ObjectWorkbenchCommandKind::none);
+        ASSERT_NO_FATAL_FAILURE(publish_rows(-1));
+        ASSERT_TRUE(sync_object_details_window(document, view, workspace, true));
+        context->Update();
+        EXPECT_EQ(list->GetScrollTop(), top);
+        ASSERT_NO_FATAL_FAILURE(render());
+        list = document->GetElementById("property_tree_rows");
+        ASSERT_NE(list, nullptr);
+        EXPECT_EQ(list->GetScrollTop(), top);
+        EXPECT_EQ(view.rendered_details_range.start, start);
+        EXPECT_NE(list->QuerySelector(".object_details_integer[data-current='-1']"), nullptr);
+    }
+}
+
+TEST_F(ClientReceivedTextPanel, WeatherChancePreviewsIntensityThenCommitsOnceOrCancels)
+{
+    inspection.selection.object.type = nw::ObjectType::area;
+    ASSERT_NO_FATAL_FAILURE(publish());
+    auto& row = view.object_details.rows[1];
+    row.editor = ObjectDetailsEditorKind::integer;
+    row.authored_field = 0;
+    row.authored_schema = 3;
+    row.authored_member = 7;
+    row.field_index = uint32_t(nw::ObjectAreaField::chance_snow);
+    row.edit_value = 98;
+    row.edit_min = 0;
+    row.edit_max = 100;
+    shell.viewer_area_weather = nw::WeatherState{.rain = 0.5f};
+    std::string markup;
+    append_workspace_document_markup(markup, *workspace.active_tab(), workspace, backend, view,
+        AreaWorkspaceSurface::properties, AreaTileEditorState{}, DialogViewState{}, view.object_details.object);
+    document->GetElementById("workspace_content")->SetInnerRML(markup);
+    apply_shell_layout(document, shell, {});
+    context->Update();
+    ASSERT_TRUE(sync_object_details_window(document, view, workspace, true));
+    context->Update();
+
+    Listener listener{*this};
+    context->AddEventListener("focus", &listener, true);
+    context->AddEventListener("change", &listener, false);
+    context->AddEventListener("blur", &listener, true);
+    const auto cleanup = create_scope_exit([&] {
+        context->RemoveEventListener("focus", &listener, true);
+        context->RemoveEventListener("change", &listener, false);
+        context->RemoveEventListener("blur", &listener, true);
+    });
+    auto* authoring = backend.server_authoring();
+    ASSERT_TRUE(authoring);
+    const auto field = [&] {
+        return rmlui_dynamic_cast<Rml::ElementFormControl*>(document->QuerySelector(".object_details_integer"));
+    };
+    const auto type = [&](const char* value) {
+        ASSERT_TRUE(field());
+        ASSERT_TRUE(field()->Focus());
+        field()->SetValue(value);
+        field()->DispatchEvent("change", {});
+    };
+    const auto press = [&](SDL_Keycode code) {
+        SDL_KeyboardEvent key{};
+        key.key = code;
+        EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command),
+            ObjectWorkbenchFieldKeyEffect::handled);
+    };
+    ASSERT_NO_FATAL_FAILURE(type("45"));
+    ASSERT_TRUE(view.precipitation_preview);
+    EXPECT_FLOAT_EQ(view.precipitation_preview->snow, 0.45f);
+    EXPECT_FLOAT_EQ(view.precipitation_preview->rain, 0);
+    EXPECT_FALSE(authoring->integer_edit);
+    auto* note = document->GetElementById("precipitation_preview");
+    ASSERT_TRUE(note);
+    EXPECT_TRUE(note->GetParentNode()->IsClassSet("previewing"));
+    EXPECT_NE(note->GetInnerRML().find("45%"), std::string::npos);
+    press(SDLK_UP);
+    EXPECT_FLOAT_EQ(view.precipitation_preview->snow, 0.46f);
+    field()->Blur();
+    EXPECT_FALSE(view.precipitation_preview);
+    EXPECT_FALSE(note->GetParentNode()->IsClassSet("previewing"));
+    ASSERT_TRUE(authoring->integer_edit);
+    ASSERT_EQ(authoring->integer_edit->rows.size(), 1u);
+    EXPECT_EQ(authoring->integer_edit->rows.front().expected, 98);
+    EXPECT_EQ(authoring->integer_edit->rows.front().desired, 46);
+    authoring->integer_edit.reset();
+
+    ASSERT_NO_FATAL_FAILURE(type("0"));
+    EXPECT_EQ(view.precipitation_preview, nw::WeatherState{});
+    press(SDLK_ESCAPE);
+    EXPECT_FALSE(authoring->integer_edit);
+    EXPECT_FALSE(view.precipitation_preview);
+    EXPECT_EQ(field()->GetValue(), "98");
+
+    row.field_index = uint32_t(nw::ObjectAreaField::chance_rain);
+    ASSERT_NO_FATAL_FAILURE(type("100"));
+    ASSERT_TRUE(view.precipitation_preview);
+    EXPECT_FLOAT_EQ(view.precipitation_preview->rain, 1);
+    press(SDLK_RETURN);
+    EXPECT_FALSE(view.precipitation_preview);
+    EXPECT_NE(context->GetFocusElement(), field());
+    ASSERT_TRUE(authoring->integer_edit);
+    EXPECT_EQ(authoring->integer_edit->rows.front().desired, 100);
+    authoring->integer_edit.reset();
+
+    ASSERT_NO_FATAL_FAILURE(type("101"));
+    field()->Blur();
+    EXPECT_EQ(field()->GetValue(), "98");
+    EXPECT_FALSE(authoring->integer_edit);
+    ASSERT_NO_FATAL_FAILURE(type("37"));
+    ASSERT_TRUE(retire_object_workbench_details(view, error));
+    EXPECT_FALSE(view.precipitation_preview);
+    field()->Blur();
+    EXPECT_FALSE(authoring->integer_edit);
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{.rain = 0.5f});
 }
 
 TEST_F(ClientReceivedTextPanel, SoundSliderCoalescesAndQueuesServerEditsWithoutNativeWrites)

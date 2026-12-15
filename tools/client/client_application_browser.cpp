@@ -92,11 +92,28 @@ bool sync_browser_workbench_in_place(Rml::ElementDocument* doc, ClientApplicatio
         const bool templated = type == ObjectType::creature || type == ObjectType::door
             || type == ObjectType::placeable || type == ObjectType::item;
         if (!templated || !doc->GetElementById("object_workbench")) { return false; }
+        // The generated class and spell panels replace their scroll elements
+        // on each publication. Only this same-owner path can reuse the offset.
+        const auto stepper_list = [&]() -> Rml::Element* {
+            if (surface == ObjectWorkbenchSurface::spells) { return doc->GetElementById("creature_spell_rows"); }
+            if (surface == ObjectWorkbenchSurface::classes) {
+                auto* panel = doc->GetElementById("creature_classes_dynamic");
+                return panel ? panel->GetFirstChild() : nullptr;
+            }
+            return nullptr;
+        };
+        auto* list = stepper_list();
+        const auto scroll = list ? list->GetScrollTop() : 0.0f;
         nw::toolset::hydrate_object_workbench(doc, state.workbench, state.workspace);
         refresh_smalls_elements(doc, state);
         sync_object_details_window(doc, state, true);
         sync_creature_feat_window(doc, state, true);
         sync_creature_spell_window(doc, state, true);
+        if (scroll > 0) {
+            doc->UpdateDocument();
+            if (auto* updated = stepper_list()) { updated->SetScrollTop(scroll); }
+            if (surface == ObjectWorkbenchSurface::spells) { sync_creature_spell_window(doc, state, false); }
+        }
         sync_creature_inventory_window(doc, state, true);
         sync_appearance_window(doc, state, true);
         nw::toolset::sync_managed_lists(doc, nw::toolset::ui_v1_host(), state.workbench.managed_lists, true);
@@ -797,9 +814,21 @@ bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRend
             }
         }
     } else if (has_active_or_suspended_workbench(state.browser_workbench)) {
+        // An area refresh leaves the viewport drawable while its replacement
+        // request is pending. Retain only the suspended rows for that scene.
+        auto* previous = renderer.browser_viewer_session();
+        const auto& details = state.browser_workbench.details;
+        const auto& loading = state.browser_area_loading;
+        if (!standalone && previous && !state.browser_area.area_request
+            && details.phase == BrowserDetailsPhase::suspended
+            && details.selection.resource == loading.resource
+            && details.selection.scene_generation == previous->scene_generation()
+            && retained_browser_area_scene_current(session, *views, *previous, loading)) {
+            return true;
+        }
         // Preparation can invalidate and clear a scene before it returns. Its
         // dependent rows must disappear in the same frame, including disconnect.
-        if (auto* previous = renderer.browser_viewer_session()) {
+        if (previous) {
             if (!cancel_browser_workbench(session, *views, *previous, state.browser_area,
                     state.workbench, state.workspace, state.smalls, ui_v1_host(), now, state.browser_workbench, error, renderer.item_viewer_session())) {
                 state.browser_workbench.diagnostic = error;

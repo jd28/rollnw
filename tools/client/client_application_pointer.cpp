@@ -267,7 +267,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
         return ClientEventFlow::finish;
     }
 
-    blur_focused_object_variable_input(context,
+    blur_focused_workbench_input(context,
         to_context_point(window, event.button.x, event.button.y));
     if (event.button.button == SDL_BUTTON_RIGHT
         && state.area_tile_editor.stroke.active) {

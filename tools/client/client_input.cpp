@@ -78,14 +78,6 @@ bool coordinate(float value) noexcept
         && static_cast<double>(value) <= static_cast<double>(std::numeric_limits<int>::max());
 }
 
-Rml::Element* ancestor_with_class(Rml::Element* element, const char* name)
-{
-    for (; element; element = element->GetParentNode()) {
-        if (element->IsClassSet(name)) { return element; }
-    }
-    return nullptr;
-}
-
 } // namespace
 
 Rml::Element* element_at_mouse(Rml::Context* context, SDL_Window* window, const SDL_MouseButtonEvent& mouse)
@@ -100,25 +92,22 @@ Rml::Element* element_at_mouse(Rml::Context* context, SDL_Window* window, const 
     return context->GetElementAtPoint(point);
 }
 
-void blur_focused_object_variable_input(
+void blur_focused_workbench_input(
     Rml::Context* context, Rml::Vector2f point)
 {
     if (!coordinate(point.x) || !coordinate(point.y)) { return; }
     auto* focus = context ? context->GetFocusElement() : nullptr;
     if (!focus
         || (!focus->IsClassSet("object_variable_name")
-            && !focus->IsClassSet("object_variable_value"))) {
+            && !focus->IsClassSet("object_variable_value")
+            && !focus->IsClassSet("object_details_integer"))) {
         return;
     }
 
-    auto* hit = context->GetElementAtPoint(point);
-    auto* hit_input = ancestor_with_class(hit, "object_variable_name");
-    if (!hit_input) {
-        hit_input = ancestor_with_class(hit, "object_variable_value");
+    for (auto* hit = context->GetElementAtPoint(point); hit; hit = hit->GetParentNode()) {
+        if (hit == focus) { return; }
     }
-    if (hit_input != focus) {
-        focus->Blur();
-    }
+    focus->Blur();
 }
 
 bool client_input_forwarding_pending(const ClientInputDispatchState& dispatch) noexcept

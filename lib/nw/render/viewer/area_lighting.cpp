@@ -428,6 +428,13 @@ WeatherState resolve_area_weather(const PreviewScene& scene, double seconds) noe
     return result;
 }
 
+std::optional<WeatherState> precipitation_preset(SceneWeatherType type, float amount) noexcept
+{
+    if (!(amount >= 0 && amount <= 1) || (type != SceneWeatherType::rain && type != SceneWeatherType::snow)) { return {}; }
+    const bool rain = type == SceneWeatherType::rain;
+    return storm(rain ? amount : 0, rain ? 0 : amount, glm::vec2{0.8f, 0.6f} * amount);
+}
+
 std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept
 {
     if (arg == "clear") { return WeatherState{}; }
@@ -435,9 +442,8 @@ std::optional<WeatherState> parse_weather_preset(std::string_view arg) noexcept
     const auto end = arg.data() + arg.size();
     float amount = 0;
     const auto parsed = std::from_chars(arg.data() + 5, end, amount);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !(amount >= 0 && amount <= 1)) { return {}; }
-    const bool rain = arg.front() == 'r';
-    return storm(rain ? amount : 0, rain ? 0 : amount, glm::vec2{0.8f, 0.6f} * amount);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) { return {}; }
+    return precipitation_preset(arg.front() == 'r' ? SceneWeatherType::rain : SceneWeatherType::snow, amount);
 }
 
 static std::optional<WeatherState> preview_weather_override() noexcept

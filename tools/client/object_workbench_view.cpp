@@ -25,8 +25,10 @@
 #include <nw/kernel/Strings.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/objects/ObjectAreaModuleEdits.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Store.hpp>
+#include <nw/render/viewer/area_lighting.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/smalls/runtime.hpp>
 #include <nw/util/error_context.hpp>
@@ -151,6 +153,12 @@ std::vector<VirtualComboBoxItem> locstring_source_options()
 }
 
 namespace {
+bool precipitation_chance(const ObjectDetailsSnapshot& details, const ObjectDetailsRow& row)
+{
+    return details.object.type == ObjectType::area && row.editor == ObjectDetailsEditorKind::integer
+        && (row.field_index == uint32_t(ObjectAreaField::chance_rain) || row.field_index == uint32_t(ObjectAreaField::chance_snow));
+}
+
 class ObjectDetailsListAdapter final : public nw::toolset::VirtualListAdapter {
 public:
     explicit ObjectDetailsListAdapter(
@@ -192,6 +200,7 @@ public:
         markup += section ? "8dp;\">" : "22dp;\">";
         markup += "<span class=\"tree_twisty leaf\"></span><span class=\"property_tree_label\">";
         markup += escape_html(snapshot_.text_view(row.label));
+        if (precipitation_chance(snapshot_, row)) { markup += " (%)"; }
         markup += "</span></div><div class=\"property_tree_value";
         const auto value = snapshot_.text_view(row.value);
         if (!section && value.empty()) {
@@ -269,7 +278,11 @@ public:
                 markup += std::to_string(row.edit_min);
                 markup += " to ";
                 markup += std::to_string(row.edit_max);
-                markup += ". Use Up/Down to adjust; press Enter to apply.\"/><button type=\"button\" "
+                markup += precipitation_chance(snapshot_, row)
+                    ? ". Preview intensity while editing. Enter saves the chance per two-minute forecast. Esc cancels."
+                    : snapshot_.external ? ". Use Up/Down to adjust. Enter or leaving applies. Esc cancels."
+                                         : ". Use Up/Down to adjust. Press Enter to apply.";
+                markup += "\"/><button type=\"button\" "
                           "class=\"object_details_integer_step\" data-row=\"";
                 markup += std::to_string(index);
                 markup += "\" data-current=\"";
@@ -712,15 +725,51 @@ bool current_choice_control(Rml::Element* control, const ObjectWorkbenchViewStat
         && (option || control->GetAttribute<Rml::String>("data-current", "") == std::to_string(row.edit_value));
 }
 
-bool current_integer_control(Rml::Element* control, const ObjectWorkbenchViewState& state)
+std::optional<uint32_t> current_integer_row(Rml::Element* control, const ObjectWorkbenchViewState& state)
 {
     if (!control || (!control->IsClassSet("object_details_integer") && !control->IsClassSet("object_details_sound_volume"))
-        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return false; }
+        || control->GetAttribute<Rml::String>("data-publication", "") != std::to_string(state.object_details_publication)) { return {}; }
     const auto index = parse_decimal_int32(control->GetAttribute<Rml::String>("data-row", ""));
-    if (!index || *index < 0 || static_cast<size_t>(*index) >= state.object_details.rows.size()) { return false; }
+    if (!index || *index < 0 || static_cast<size_t>(*index) >= state.object_details.rows.size()) { return {}; }
     const auto& row = state.object_details.rows[*index];
-    return row.authored_schema && row.authored_member && row.editor == (control->IsClassSet("object_details_sound_volume") ? ObjectDetailsEditorKind::sound_volume : ObjectDetailsEditorKind::integer)
-        && control->GetAttribute<Rml::String>("data-current", "") == std::to_string(row.edit_value);
+    const auto editor = control->IsClassSet("object_details_sound_volume") ? ObjectDetailsEditorKind::sound_volume : ObjectDetailsEditorKind::integer;
+    if (!row.authored_schema || !row.authored_member || row.editor != editor
+        || control->GetAttribute<Rml::String>("data-current", "") != std::to_string(row.edit_value)) { return {}; }
+    return uint32_t(*index);
+}
+
+void preview_precipitation_input(Rml::Element* control, ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
+{
+    if (!state.object_details.external || !active_object_details_matches_tab(state, workspace)) { return; }
+    const auto index = current_integer_row(control, state);
+    if (!index) { return; }
+    const auto& row = state.object_details.rows[*index];
+    if (!precipitation_chance(state.object_details, row)) { return; }
+    const auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(control);
+    if (!input) { return; }
+    const auto value = parse_decimal_int32(input->GetValue());
+    const bool snow = row.field_index == uint32_t(ObjectAreaField::chance_snow);
+    const auto type = snow ? render::SceneWeatherType::snow : render::SceneWeatherType::rain;
+    state.precipitation_preview = value ? render::viewer::precipitation_preset(type, float(*value) / 100.0f) : std::nullopt;
+    if (auto* note = find_el(control->GetOwnerDocument(), "precipitation_preview")) {
+        note->GetParentNode()->SetClass("previewing", true);
+        note->SetInnerRML(state.precipitation_preview
+                ? std::string{snow ? "Snow preview " : "Rain preview "} + std::to_string(*value) + "% intensity   ·   Enter applies chance   ·   Esc cancels"
+                : "Enter a whole percentage from 0 to 100   ·   Esc cancels");
+    }
+}
+
+bool commit_received_integer_input(Rml::Element* control, const ObjectWorkbenchViewState& state,
+    const WorkspaceState& workspace, ToolsetBackend& backend, ShellController& shell)
+{
+    const auto index = current_integer_row(control, state);
+    auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(control);
+    if (!index || !input || !active_object_details_matches_tab(state, workspace)) { return false; }
+    const auto& row = state.object_details.rows[*index];
+    const auto desired = parse_decimal_int32(input->GetValue());
+    if (desired && queue_received_integer_edit(state, workspace, backend, *index, row.edit_value, *desired)) { return true; }
+    shell.append_output("warn", "Integer edit was not queued. Check its range and server status.");
+    return false;
 }
 
 bool queue_received_integer_edit(const ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
@@ -806,6 +855,23 @@ public:
                         target->Blur();
                         state_.suppress_blur_commit = false;
                     }
+                }
+                return;
+            }
+            if (target && target->IsClassSet("object_details_integer")) {
+                if (event == Rml::EventId::Blur) {
+                    state_.precipitation_preview.reset();
+                    if (auto* note = find_el(target->GetOwnerDocument(), "precipitation_preview")) {
+                        note->GetParentNode()->SetClass("previewing", false);
+                    }
+                    if (!state_.suppress_blur_commit && !commit_received_integer_input(target, state_, workspace_, backend_, shell_)) {
+                        if (auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(target)) {
+                            input->SetValue(target->GetAttribute<Rml::String>("data-current", ""));
+                        }
+                    }
+                } else if (event == Rml::EventId::Focus
+                    || (event == Rml::EventId::Change && target->GetContext()->GetFocusElement() == target)) {
+                    preview_precipitation_input(target, state_, workspace_);
                 }
                 return;
             }
@@ -2507,13 +2573,17 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
     const float scale = Rml::ElementUtilities::GetDensityIndependentPixelRatio(list);
     const int viewport_height = std::max(1,
         static_cast<int>(std::lround(std::max(list->GetClientHeight(), list->GetOffsetHeight()) / scale)));
-    const int scroll_top = std::max(0, static_cast<int>(std::lround(list->GetScrollTop() / scale)));
+    // A replacement list starts empty at zero. The controller belongs to this
+    // selection and is cleared on navigation, so use its last position until
+    // the new rows have layout. A populated list always follows user scroll.
+    const bool remount = !list->HasChildNodes() && state.details_list.scroll_top() > 0;
     state.details_list.set_viewport_height(viewport_height);
-    state.details_list.set_scroll_top(scroll_top);
+    state.details_list.set_scroll_top(remount ? state.details_list.scroll_top()
+                                              : static_cast<int>(std::lround(list->GetScrollTop() / scale)));
     const auto range = state.details_list.compute_range();
     const int row_count = static_cast<int>(active_details_row_count(state, workspace));
 
-    if (!force && state.details_rendered
+    if (!force && !remount && state.details_rendered
         && row_count == state.rendered_details_row_count
         && range.start == state.rendered_details_range.start
         && range.end == state.rendered_details_range.end) {
@@ -2541,7 +2611,8 @@ bool sync_object_details_window(Rml::ElementDocument* doc, ObjectWorkbenchViewSt
     }
 
     list->SetInnerRML(markup);
-    list->SetScrollTop(static_cast<float>(scroll_top) * scale);
+    if (remount) { doc->UpdateDocument(); }
+    list->SetScrollTop(static_cast<float>(state.details_list.scroll_top()) * scale);
     if (auto* count = find_el(doc, "property_tree_count")) {
         count->SetInnerRML(active_object_details_matches_tab(state, workspace)
                 ? std::to_string(active_details_row_count(state, workspace))
@@ -2621,6 +2692,7 @@ void clear_object_workbench_snapshots(ObjectWorkbenchViewState& state)
     state.inventory_item_parents.clear();
     state.inventory_item_area = ObjectHandle{};
     state.pending_sound_volume.reset();
+    state.precipitation_preview.reset();
     clear_object_details_combobox_state(state);
     state.object_details = {};
     state.object_title.clear();
