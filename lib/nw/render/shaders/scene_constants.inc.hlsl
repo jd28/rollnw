@@ -21,7 +21,7 @@
     float2 color_key_rg;
     float color_key_b;
     float color_key_threshold;
-    float4 pad_alpha;
+    float4 scene_motion; // Reserved, scene seconds, cloud displacement XY.
     float4 camera_pos;
     float4 ambient;
     float4 key_dir_intensity;
@@ -43,6 +43,7 @@
     uint4 plt_colors2;
     float4 environment_wind;
     float4 environment_weather;
+    float4 environment_atmosphere; // cloud cover, wetness, rain, snow
     uint4 forward_plus_cluster_dims;
     uint4 forward_plus_params;
     float4 forward_plus_depth_params;
@@ -70,4 +71,22 @@ float2 safe_wind_direction() {
     const float2 wind = environment_wind.xy;
     const float wind_len_sq = dot(wind, wind);
     return wind_len_sq > 1.0e-4 ? wind * rsqrt(wind_len_sq) : float2(0.70710677, 0.70710677);
+}
+
+// Broad moving patches of shade, shared by opaque receivers and water.
+// Project along the celestial direction so cliffs and ground agree.
+float cloud_visibility(float3 world_pos) {
+    const float cover = environment_atmosphere.x;
+    if (cover <= 0.0) return 1.0;
+    const float2 plane = world_pos.xy - world_pos.z * key_dir_intensity.xy / max(abs(key_dir_intensity.z), 0.25);
+    const float2 p = plane * 0.12 - 2.0 * scene_motion.zw;
+    const float banks = 0.5 + 0.20 * sin(p.x + sin(p.y)) + 0.18 * cos(1.4 * p.y - 0.7 * p.x)
+        + 0.12 * sin(2.4 * p.x + 1.3 * p.y);
+    return 1.0 - 0.52 * smoothstep(banks, banks + 0.32, cover);
+}
+
+// Surface response depends on exposure to falling water. Use the geometric
+// normal so high-frequency normal maps don't turn into speckled wet patches.
+float surface_wetness(float up) {
+    return environment_atmosphere.y * smoothstep(0.2, 0.92, up);
 }

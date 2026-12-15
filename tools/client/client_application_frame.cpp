@@ -28,6 +28,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/render/viewer/session.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/util/profile.hpp>
 #include <thread>
@@ -555,6 +556,9 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                                                                                  : nw::toolset::play_preview_pointer_cursor(renderer, state.play_preview, *hover_pixel, viewer_viewport->rect));
         }
     }
+    if (const auto* tab = state.workspace.active_tab(); tab && tab->kind == nw::toolset::WorkspaceTabKind::area) {
+        state.shell.advance_viewer_area_time(raw_frame_delta_seconds);
+    }
     sync_viewer_render_options(renderer, state);
     if (render_client_browser_area(surfaces, renderer, state, viewer_viewport, frame_delta_ms)) {
         auto& preview = state.workbench.item_preview;
@@ -583,7 +587,6 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
     const bool viewer_requested = viewer_viewport.has_value()
         || data_workbench_preview || retained_item_area;
     if (viewer_requested) {
-        sync_viewer_render_options(renderer, state);
         bool viewer_ready = false;
         WorkspaceViewerViewportKind viewer_kind = WorkspaceViewerViewportKind::preview;
         {
@@ -622,8 +625,12 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                         viewer_tab->detail, viewer_tab->document);
             }
         }
-        if (!viewer_ready) {
-            // The viewport renderer logs specific load/render failures; keep the UI frame intact.
+        if (viewer_kind == WorkspaceViewerViewportKind::area
+            && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::weather) {
+            const auto* viewer = viewer_ready ? renderer.browser_viewer_session() : nullptr;
+            sync_area_weather_conditions(doc, state.workspace_view.weather_readout,
+                viewer ? &viewer->area_weather_frame() : nullptr,
+                state.workbench.precipitation_preview && !state.play_preview.session.active());
         }
 
         if (viewer_ready) {
@@ -872,6 +879,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
                     const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
                     if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
+                        viewer->set_weather_override(state.shell.viewer_area_weather, state.shell.viewer_area_wind);
                         (void)renderer.draw_live_area_viewport(
                             state.live_play.installed_scene_generation, live_rect, frame_delta_ms);
                     }

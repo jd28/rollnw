@@ -24,6 +24,7 @@
 #include <nw/physics/PhysicsNwnGeometry.hpp>
 #include <nw/physics/PhysicsWorld.hpp>
 #include <nw/render/area_tile_grid.hpp>
+#include <nw/render/viewer/area_lighting.hpp>
 #include <nw/render/viewer/device.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/util/scope_exit.hpp>
@@ -352,7 +353,6 @@ struct ClientViewerViewport::Impl {
             loaded_area_resref = area_resref_from_resource(session->loaded_source());
             loaded_preview_resource.clear();
             clear_load_failures();
-            applied_area_time_generation = 0;
             if (!restore_camera(ClientViewerSceneKind::area, loaded_area_resref, viewport)) { fit_camera_to_scene(viewport); }
         }
         update_camera_viewport(viewport);
@@ -367,10 +367,7 @@ struct ClientViewerViewport::Impl {
         if (!context || !command_list || !viewport.valid() || !session) { return false; }
         // Retained geometry is display-only while a replacement is in flight.
         // No old selection or authoring authority is republished.
-        if (!presentation.area_request && loading.phase == nw::toolset::BrowserAreaLoadingPhase::loading
-            && loading.retained_scene && browser.phase == nw::toolset::BrowserPhase::ready
-            && views.world == loading.world && views.generation == loading.catalog_generation
-            && nw::toolset::browser_area_scene_current(browser, loading.resource, *loading.retained_scene, *session)) {
+        if (!presentation.area_request && nw::toolset::retained_browser_area_scene_current(browser, views, *session, loading)) {
             update_camera_viewport(viewport);
             draw(command_list, viewport, dt_ms, loading.retained_scene->source.area);
             return true;
@@ -793,7 +790,6 @@ struct ClientViewerViewport::Impl {
         loaded_preview_resource.clear();
         failed_area_resref.clear();
         failed_preview.reset();
-        applied_area_time_generation = 0;
         if (!restore_camera(ClientViewerSceneKind::area, area_resref, viewport)) {
             fit_camera_to_scene(viewport);
         }
@@ -2219,12 +2215,13 @@ struct ClientViewerViewport::Impl {
         };
         forward_plus_policy.debug_mode = area_options.forward_plus_debug_mode;
         session->set_forward_plus_policy(forward_plus_policy);
+        session->set_weather_override(area_options.weather_override, area_options.wind_override);
         session->set_authored_area_fog_enabled(area_options.fog_enabled);
         session->set_area_shadows_enabled(area_options.shadows_enabled);
-        session->set_area_day_night_autoplay(area_options.day_night_autoplay);
-        if (applied_area_time_generation != area_options.day_night_time_generation) {
-            session->set_area_day_night_elapsed_seconds(area_options.day_night_elapsed_seconds, true);
-            applied_area_time_generation = area_options.day_night_time_generation;
+        session->set_area_day_night_autoplay(false);
+        const float elapsed = area_options.day_night_phase * viewer::kAreaDayNightCycleSeconds;
+        if (session->area_day_night_elapsed_seconds() != elapsed) {
+            session->set_area_day_night_elapsed_seconds(elapsed, true);
         }
     }
 
@@ -2241,7 +2238,6 @@ struct ClientViewerViewport::Impl {
 
         discard_scene();
         clear_load_failures();
-        applied_area_time_generation = 0;
     }
 
     void draw(nw::gfx::CommandList* command_list, ClientViewportRect viewport, int32_t dt_ms,
@@ -2300,7 +2296,6 @@ struct ClientViewerViewport::Impl {
     nw::render::AreaTileGridDebugGeometry tile_grid_debug_geometry;
     nw::ObjectHandle tile_grid_area{};
     ClientAreaViewerOptions area_options;
-    uint64_t applied_area_time_generation = 0;
     uint64_t applied_area_reload_generation = 0;
     uint64_t applied_navigation_debug_revision = std::numeric_limits<uint64_t>::max();
     nw::physics::PhysicsWorldState preview_physics_world;

@@ -1,8 +1,119 @@
 #include "browser_authoring.hpp"
 #include "toolset_backend_internal.hpp"
 
+#include <absl/strings/charconv.h>
+
 namespace nw::toolset {
 using namespace backend_detail;
+
+namespace {
+
+struct WeatherCommand {
+    std::string_view id;
+    const char* title;
+    const char* description;
+    const char* usage;
+};
+
+// The live terminal admits exactly the local previews registered below.
+constexpr std::array weather_commands{
+    WeatherCommand{"area.weather", "Preview Area Weather",
+        "Preview a weather preset", "area.weather auto|clear|rain:0..1|snow:0..1"},
+    WeatherCommand{"area.weather.auto", "Weather: Follow Area",
+        "Resume the area's current weather", "area.weather.auto"},
+    WeatherCommand{"area.weather.clear", "Weather: Clear Sky",
+        "Suspend the current weather and preview clear skies", "area.weather.clear"},
+    WeatherCommand{"area.weather.rain", "Weather: Preview Rain",
+        "Preview rain at half strength or specify a strength from 0 to 1", "area.weather.rain [0..1]"},
+    WeatherCommand{"area.weather.snow", "Weather: Preview Snow",
+        "Preview snow at half strength or specify a strength from 0 to 1", "area.weather.snow [0..1]"},
+    WeatherCommand{"area.weather.wind", "Weather: Preview Wind",
+        "Set world wind X and Y (length up to 1), or follow the current weather", "area.weather.wind <x> <y> | auto"},
+    WeatherCommand{"area.weather.toggle", "Weather: Toggle Clear Sky",
+        "Switch between clear skies and the previous preview or area weather", "area.weather.toggle"},
+};
+
+CommandResult preview_area_weather(ShellController& shell, const WeatherCommand& command, const CommandArgs& args)
+{
+    const auto reject = [&] {
+        return command_result(CommandStatus::rejected, std::string{"Usage: "} + command.usage, CommandOutputChannel::warn);
+    };
+    if (command.id == "area.weather.wind") {
+        std::string message = "Wind follows current weather";
+        if (args.size() == 1 && command_arg_string(args, 0) == "auto") {
+            shell.viewer_area_wind.reset();
+        } else {
+            if (args.size() != 2) { return reject(); }
+            glm::vec2 wind{};
+            for (int i = 0; i < 2; ++i) {
+                const auto text = command_arg_string(args, i);
+                const auto end = text.data() + text.size();
+                const auto parsed = absl::from_chars(text.data(), end, wind[i]);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) { return reject(); }
+            }
+            if (!valid_weather_keys(std::array{WeatherKey{1, {.wind_x = wind.x, .wind_y = wind.y}}})) {
+                return reject();
+            }
+            shell.viewer_area_wind = wind;
+            message = fmt::format("Previewing wind ({}, {})", wind.x, wind.y);
+        }
+        auto result = command_result(CommandStatus::success, std::move(message));
+        result.weather_preview_changed = true;
+        return result;
+    }
+    std::string preset;
+    if (command.id == "area.weather") {
+        if (args.size() != 1) { return reject(); }
+        preset = command_arg_string(args, 0);
+    } else if (command.id == "area.weather.rain" || command.id == "area.weather.snow") {
+        if (args.size() > 1) { return reject(); }
+        preset = command.id == "area.weather.rain" ? "rain:" : "snow:";
+        preset += args.empty() ? "0.5" : command_arg_string(args, 0);
+    } else {
+        if (!args.empty()) { return reject(); }
+        preset = command.id.substr(std::string_view{"area.weather."}.size());
+    }
+
+    auto& current = shell.viewer_area_weather;
+    auto& previous = shell.viewer_area_weather_before_clear;
+    const bool cleared = current == WeatherState{};
+    if (command.id == "area.weather.toggle" && cleared) {
+        current = previous;
+        previous.reset();
+        preset = current ? "resumed" : "auto";
+    } else {
+        if (command.id == "area.weather.toggle") { preset = "clear"; }
+        const auto weather = render::viewer::parse_weather_preset(preset);
+        if (!weather && preset != "auto") { return reject(); }
+        if (weather == WeatherState{}) {
+            if (!cleared) { previous = current; }
+        } else {
+            previous.reset();
+        }
+        if (preset == "auto") { shell.viewer_area_wind.reset(); }
+        current = weather;
+    }
+    auto result = command_result(CommandStatus::success, "Area weather preview " + preset);
+    result.weather_preview_changed = true;
+    return result;
+}
+
+} // namespace
+
+CommandResult ToolsetBackend::live_console_execute(std::string_view line)
+{
+    // Only local preview commands may cross from live play into the editor command bus.
+    auto parsed = terminal_.parse(line);
+    if (!parsed.error.empty()) {
+        return command_result(CommandStatus::rejected, std::move(parsed.error), CommandOutputChannel::warn);
+    }
+    if (std::ranges::find(weather_commands, parsed.invocation.command_id, &WeatherCommand::id) == weather_commands.end()) {
+        return command_result(CommandStatus::unknown_command,
+            std::string{"Unknown live command: "} + std::string{line}, CommandOutputChannel::warn);
+    }
+    return command_bus_.execute(std::move(parsed.invocation),
+        CommandContext{.source = CommandSource::terminal, .record_undo = false});
+}
 
 void ToolsetBackend::register_shell_commands()
 {
@@ -768,6 +879,26 @@ void ToolsetBackend::register_shell_commands()
                          },
         &ShellController::viewer_area_day_night_autoplay, "Area time cycle playing", "Area time cycle paused");
 
+    for (const auto& command : weather_commands) {
+        register_native_command(CommandSpec{
+                                    std::string{command.id},
+                                    command.title,
+                                    command.description,
+                                    "viewer",
+                                    {},
+                                    CommandScope::global,
+                                    command.id == "area.weather" ? CommandFlags::hidden : CommandFlags::none,
+                                    {},
+                                    command.usage,
+                                },
+            [this, command](const CommandInvocation& invocation, CommandContext&) {
+                if (!shell_) {
+                    return command_result(CommandStatus::failed, "Shell unavailable", CommandOutputChannel::error);
+                }
+                return preview_area_weather(*shell_, command, invocation.args);
+            });
+    }
+
     register_native_command(CommandSpec{
                                 "area.set_time",
                                 "Set Area Time",
@@ -793,21 +924,19 @@ void ToolsetBackend::register_shell_commands()
 
             errno = 0;
             char* end = nullptr;
-            const float hour = std::strtof(hour_text.c_str(), &end);
+            const double hour = std::strtod(hour_text.c_str(), &end);
             while (end && std::isspace(static_cast<unsigned char>(*end))) {
                 ++end;
             }
             if (end == hour_text.c_str() || (end && *end != '\0') || errno == ERANGE
-                || !std::isfinite(hour) || hour < 0.0f || hour > 24.0f) {
+                || !std::isfinite(hour) || hour < 0.0 || hour > 24.0) {
                 return command_result(CommandStatus::rejected,
                     "Area time must be an hour from 0 to 24",
                     CommandOutputChannel::warn);
             }
 
-            const float normalized_hour = hour >= 24.0f ? 0.0f : hour;
-            shell_->viewer_area_day_night_elapsed_seconds = (normalized_hour / 24.0f) * nw::render::viewer::kAreaDayNightCycleSeconds;
+            shell_->viewer_area_hour = hour == 24.0 ? 0.0 : hour;
             shell_->viewer_area_day_night_autoplay = false;
-            ++shell_->viewer_area_day_night_time_generation;
             return command_result(CommandStatus::success,
                 std::string{"Area time set to "} + hour_text,
                 CommandOutputChannel::info);

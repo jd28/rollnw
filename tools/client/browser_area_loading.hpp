@@ -28,6 +28,11 @@ struct BrowserAreaLoading {
     std::string diagnostic;
 };
 
+// A detached scene is display-only until its replacement arrives. Both the
+// viewport and the suspended inspector must stop displaying it together.
+bool retained_browser_area_scene_current(const BrowserSession& session, const BrowserViews& views,
+    const render::viewer::ViewerSession& viewer, const BrowserAreaLoading& loading);
+
 // Explicit singleton demand; validates a catalog CAF before discovery/queue
 // admission. Cancel an unfinished demand before replacing it. Failure preserves
 // output. Discovery alone never opens a document or acquires its authored bytes.

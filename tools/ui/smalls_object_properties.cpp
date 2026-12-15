@@ -296,9 +296,11 @@ void build_details_snapshot(smalls::Runtime& runtime,
             if (smalls::resolve_native_propset_field(propset_name, field_name, native_field_request)
                 && (native_field_request.native_storage == smalls::PropsetNativeStorage::area_fields
                     || native_field_request.native_storage == smalls::PropsetNativeStorage::module_fields)) {
-                const auto color = native_field_request.native_storage == smalls::PropsetNativeStorage::area_fields
-                    ? object_area_color_member(native_field_request.field)
-                    : nullptr;
+                // Retain native area identity for property grouping even on read-only rows.
+                if (native_field_request.native_storage == smalls::PropsetNativeStorage::area_fields) {
+                    field_index = native_field_request.field;
+                }
+                const auto color = field_index != UINT32_MAX ? object_area_color_member(field_index) : nullptr;
                 if (color && editor == static_cast<int32_t>(ObjectDetailsEditorKind::integer)
                     && element_index == -1 && locstring_storage_value == 0 && edit_min == 0 && edit_max == 0xFFFFFF) {
                     const auto* area = kernel::objects().get<Area>(active_object);
@@ -307,7 +309,6 @@ void build_details_snapshot(smalls::Runtime& runtime,
                         return;
                     }
                     editor_kind = ObjectDetailsEditorKind::area_color;
-                    field_index = native_field_request.field;
                 } else {
                     // Other native Area/Module integers are authored on the server only.
                     editor_kind = ObjectDetailsEditorKind::read_only;

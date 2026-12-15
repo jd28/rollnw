@@ -1,5 +1,7 @@
 #include "rollnw_client_browser_workspace_fixtures.hpp"
 
+#include <nw/render/viewer/area_lighting.hpp>
+
 TEST_F(ClientBrowserWorkspace, DisplayScaleKeepsShellGeometryAndTreeScrollAligned)
 {
     ShellController shell;
@@ -1818,6 +1820,382 @@ TEST_F(ClientShellView, EditorResizeClampsAndCancelsInvalidOrStaleDrags)
     EXPECT_TRUE(update_right_dock_resize(document, view, shell, nullptr, motion, {}));
     EXPECT_FALSE(view.right_dock_resizing);
     EXPECT_EQ(shell.docks.pane(DockRegion::right).size_px, 580);
+}
+
+TEST_F(ClientShellView, AreaTimeCommandsUseDawnAsThePreviewOrigin)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    for (const auto& [hour, phase] : std::array{
+             std::pair{"0", 0.75f}, std::pair{"6", 0.0f}, std::pair{"12", 0.25f},
+             std::pair{"18", 0.5f}, std::pair{"24", 0.75f}}) {
+        ASSERT_TRUE(backend.console_execute(std::string{"area.set_time "} + hour, {}).ok());
+        EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), phase);
+        EXPECT_FALSE(shell.viewer_area_day_night_autoplay);
+    }
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 0);
+    ASSERT_TRUE(backend.console_execute("area.toggle_time", {}).ok());
+    EXPECT_TRUE(shell.viewer_area_day_night_autoplay);
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 1);
+
+    shell.set_viewer_module_time({.start_hour = 9, .dawn_hour = 5, .dusk_hour = 21, .minutes_per_hour = 4});
+    ASSERT_TRUE(backend.console_execute("area.set_time 5", {}).ok());
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0);
+    ASSERT_TRUE(backend.console_execute("area.set_time 21", {}).ok());
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.5);
+    ASSERT_TRUE(backend.console_execute("area.toggle_time", {}).ok());
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 21.5);
+}
+
+TEST_F(ClientShellView, AreaTimeUsesModulePaceAndWrapsWithoutAnAcceleratedPreview)
+{
+    ShellController shell;
+    shell.set_viewer_module_time({.start_hour = 13, .dawn_hour = 6, .dusk_hour = 18, .minutes_per_hour = 2});
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+    shell.advance_viewer_area_time(45);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13.375);
+    shell.advance_viewer_area_time(555);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 18);
+    shell.advance_viewer_area_time(2280);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+    shell.advance_viewer_area_time(-1);
+    shell.advance_viewer_area_time(NAN);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+
+    shell.set_viewer_module_time({.start_hour = 22, .dawn_hour = 20, .dusk_hour = 4, .minutes_per_hour = 1});
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.125);
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.25);
+    shell.advance_viewer_area_time(240);
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.5);
+
+    shell.set_viewer_module_time({.start_hour = 24, .dawn_hour = 4, .dusk_hour = 4, .minutes_per_hour = 0});
+    EXPECT_EQ(shell.viewer_module_time, ModuleTimeConfig{});
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+}
+
+TEST_F(ClientShellView, WeatherWindOverridesOnlyWindUntilReset)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    ASSERT_TRUE(backend.console_execute("area.weather.wind -0.6 0.8", {}).ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.snow 0.5").ok());
+    for (auto line : {"area.weather.wind", "area.weather.wind 1", "area.weather.wind 1 1",
+             "area.weather.wind 0 nan", "area.weather.wind 0 0.2x", "area.weather.wind 1 0 2"}) {
+        EXPECT_FALSE(backend.live_console_execute(line).ok()) << line;
+    }
+    EXPECT_EQ(shell.viewer_area_wind, glm::vec2(-0.6f, 0.8f));
+    ASSERT_TRUE(backend.live_console_execute("area.weather.wind auto").ok());
+    EXPECT_FALSE(shell.viewer_area_wind);
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.5f);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.wind 0 0").ok());
+    EXPECT_EQ(shell.viewer_area_wind, glm::vec2(0));
+    ASSERT_TRUE(backend.live_console_execute("area.weather.auto").ok());
+    EXPECT_FALSE(shell.viewer_area_wind);
+    EXPECT_FALSE(shell.viewer_area_weather);
+}
+
+TEST_F(ClientShellView, WeatherTerminalPreviewsAreLocalAndRejectInvalidStrength)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    CommandContext command{.source = CommandSource::terminal, .workspace = &workspace};
+    ASSERT_TRUE(backend.console_execute("area.weather rain:0.15", command).ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    EXPECT_FALSE(backend.console_execute("area.weather snow:2", command).ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    ASSERT_TRUE(backend.console_execute("area.weather snow:1", command).ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 1);
+    ASSERT_TRUE(backend.console_execute("area.weather clear", command).ok());
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.console_execute("area.weather auto", command).ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
+}
+
+TEST_F(ClientShellView, LiveTerminalAcceptsOnlyLocalWeatherPreviewsFromTheEditor)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+
+    ASSERT_TRUE(backend.live_console_execute("area.weather rain:0.15").ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    for (const auto line : {"area.weather", "area.weather snow:2", "area.weather auto extra",
+             "area.weather rain:nan", "area.weather \"snow:1"}) {
+        EXPECT_EQ(backend.live_console_execute(line).status, CommandStatus::rejected) << line;
+    }
+    for (const auto line : {"area.weathered auto", "area.toggle_time", "toolset.open"}) {
+        EXPECT_EQ(backend.live_console_execute(line).status, CommandStatus::unknown_command) << line;
+    }
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    ASSERT_TRUE(backend.live_console_execute(" area.weather  snow:1 ").ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 1.0f);
+    ASSERT_TRUE(backend.live_console_execute("area.weather clear").ok());
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.live_console_execute("area.weather auto").ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
+}
+
+TEST_F(ClientShellView, WeatherCommandsWorkWithoutPaletteArgumentsAndResumeExactly)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    workspace.open_tab("editor", "Editor", WorkspaceTabKind::area);
+    const auto commands = backend.list_commands("weather");
+    for (const auto id : {"area.weather.auto", "area.weather.clear", "area.weather.rain",
+             "area.weather.snow", "area.weather.toggle"}) {
+        SCOPED_TRACE(id);
+        ASSERT_NE(std::ranges::find(commands, id, &CommandSpec::id), commands.end());
+        const auto result = backend.execute_command(id, {}, {.source = CommandSource::palette});
+        ASSERT_TRUE(result.ok()) << result.message;
+        EXPECT_TRUE(result.weather_preview_changed);
+        EXPECT_FALSE(result.undo_action);
+    }
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.live_console_execute("area.weather.toggle").ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.5f);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.rain 0.137").ok());
+    const auto rain = shell.viewer_area_weather;
+    ASSERT_TRUE(rain);
+    EXPECT_FLOAT_EQ(rain->rain, 0.137f);
+    EXPECT_FLOAT_EQ(rain->snow, 0);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.clear").ok());
+    ASSERT_TRUE(backend.live_console_execute("area.weather clear").ok());
+    for (const auto line : {"area.weather.rain nan", "area.weather.snow -1", "area.weather.rain 1.1",
+             "area.weather.snow 0.2x", "area.weather.snow 0 1", "area.weather.auto now",
+             "area.weather.toggle 1", "area.weather.clear 1", "area.weather toggle"}) {
+        EXPECT_EQ(backend.live_console_execute(line).status, CommandStatus::rejected) << line;
+    }
+    for (const auto line : {"area.weather.rainfall", "area.weather.save", "area.weather.toggle.extra"}) {
+        EXPECT_EQ(backend.live_console_execute(line).status, CommandStatus::unknown_command) << line;
+    }
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.console_execute("area.weather.toggle", {}).ok());
+    EXPECT_EQ(shell.viewer_area_weather, rain);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.snow 1").ok());
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 1);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.rain 0").ok());
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.live_console_execute("area.weather.auto").ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    ASSERT_TRUE(backend.live_console_execute("area.weather.toggle").ok());
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    ASSERT_TRUE(backend.live_console_execute("area.weather.toggle").ok());
+    EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_FALSE(workspace.has_dirty_tabs());
+    EXPECT_TRUE(workspace.active_tab()->undo_stack.empty());
+    EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
+}
+
+TEST_F(ClientShellView, WeatherReadoutSeparatesForecastFromLocalPreviews)
+{
+    std::string markup;
+    append_area_weather_controls(markup);
+    document->GetElementById("workspace_content")->SetInnerRML(markup);
+    auto* label = document->GetElementById("area_weather_source");
+    auto* current = document->GetElementById("area_weather_current");
+    auto* forecast = document->GetElementById("area_weather_forecast");
+    auto* slider = document->GetElementById("area_weather_slider");
+    ASSERT_TRUE(label && current && forecast && slider);
+
+    WeatherReadout previous;
+    nw::render::viewer::AreaWeatherFrame weather;
+    weather.forecast = {.rain = 0.41f, .snow = 0.1f, .wind_x = -0.3f, .wind_y = 0.4f};
+    weather.displayed = weather.forecast;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Forecast now");
+    EXPECT_EQ(current->GetInnerRML(), "Rain 41% · Snow 10% · Wind 50%");
+    EXPECT_NE(forecast->GetInnerRML().find("intensity"), std::string::npos);
+    const auto* unchanged = current->GetFirstChild();
+    weather.forecast.rain = weather.displayed.rain = 0.411f;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(current->GetFirstChild(), unchanged);
+
+    weather.weather_overridden = true;
+    weather.displayed = {};
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Manual preview");
+    EXPECT_EQ(current->GetInnerRML(), "Dry · Wind 0%");
+    EXPECT_NE(forecast->GetInnerRML().find("Rain 41% · Snow 10% · Wind 50%"), std::string::npos);
+    weather.displayed = {.snow = 0.75f, .wind_x = 0.75f};
+    weather.forecast = {.cloud_cover = 0.45f};
+    sync_area_weather_conditions(document, previous, &weather, true);
+    EXPECT_EQ(label->GetInnerRML(), "Chance preview");
+    EXPECT_EQ(current->GetInnerRML(), "Snow 75% · Wind 75%");
+    EXPECT_NE(forecast->GetInnerRML().find("Clouds 45%"), std::string::npos);
+    weather.weather_overridden = false;
+    weather.wind_overridden = true;
+    weather.displayed = {.wind_y = -1, .cloud_cover = 0.45f};
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Wind preview");
+    EXPECT_EQ(current->GetInnerRML(), "Clouds 45% · Wind 100%");
+    weather.wind_overridden = false;
+    weather.displayed = weather.forecast;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    EXPECT_EQ(label->GetInnerRML(), "Forecast now");
+    EXPECT_EQ(current->GetInnerRML(), "Clouds 45% · Wind 0%");
+    sync_area_weather_conditions(document, previous, nullptr, false);
+    EXPECT_EQ(current->GetInnerRML(), "Unavailable");
+    EXPECT_EQ(document->GetElementById("area_weather_slider"), slider);
+}
+
+TEST_F(ClientShellView, WeatherTabChangesIntensityWithoutRebuildingTheArea)
+{
+    ShellController shell;
+    WorkspaceState workspace;
+    ToolsetBackend backend;
+    backend.bind(nullptr, &shell, &workspace);
+    const auto unbind = create_scope_exit([] { script_command_host().bind(nullptr, nullptr); });
+    class Listener final : public Rml::EventListener {
+    public:
+        Listener(ToolsetBackend& backend, ShellController& shell)
+            : backend_(backend)
+            , shell_(shell)
+        {
+        }
+        void ProcessEvent(Rml::Event& event) override
+        {
+            process_area_weather_control(event, backend_, shell_);
+        }
+        ToolsetBackend& backend_;
+        ShellController& shell_;
+    } listener{backend, shell};
+    context->AddEventListener("click", &listener);
+    context->AddEventListener("change", &listener);
+    const auto remove = create_scope_exit([&] {
+        context->RemoveEventListener("click", &listener);
+        context->RemoveEventListener("change", &listener);
+    });
+    // No native fields are needed for local weather previews.
+    ObjectWorkbenchViewState workbench;
+    workspace.open_area_tab("areas/preview.caf.json", "Preview");
+    workspace.read_only = true;
+    workbench.object_details.object = nw::ObjectHandle{nw::ObjectID{7}, nw::ObjectType::area, 1};
+    workbench.object_details.external = true;
+    workbench.object_details.status = ObjectDetailsStatus::ready;
+    workbench.active_object_tab_id = workspace.active_tab_id();
+    workbench.object_resource = workspace.active_tab()->detail;
+    const auto render = [&](AreaWorkspaceSurface surface) {
+        std::string markup;
+        append_workspace_document_markup(markup, *workspace.active_tab(), workspace, backend,
+            workbench, surface, AreaTileEditorState{}, DialogViewState{}, workbench.object_details.object);
+        document->GetElementById("workspace_content")->SetInnerRML(markup);
+        sync_area_weather_controls(document, shell);
+        apply_shell_layout(document, shell, {});
+        context->Update();
+        auto* bar = document->QuerySelector(".workspace_area_toolbar");
+        ASSERT_NE(bar, nullptr);
+        EXPECT_EQ(bar->QuerySelector(".area_weather_button"), nullptr);
+        EXPECT_EQ(bar->QuerySelector("#area_weather_slider"), nullptr);
+    };
+    const auto select = [&](const char* selector) {
+        auto click = capture_object_workbench_surface_click(document->QuerySelector(selector));
+        ASSERT_TRUE(click);
+        ASSERT_TRUE(apply_object_workbench_surface_click(*click, workbench, document, backend));
+        render(AreaWorkspaceSurface::properties);
+    };
+    ASSERT_NO_FATAL_FAILURE(render(AreaWorkspaceSurface::properties));
+    ASSERT_NE(document->GetElementById("property_tree_rows"), nullptr);
+    EXPECT_EQ(document->GetElementById("area_weather_preview"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(select(".object_workbench_tab[data-surface='weather']"));
+    ASSERT_EQ(workbench.object_workbench_surface, ObjectWorkbenchSurface::weather);
+    auto* viewport = document->GetElementById("workspace_viewer_viewport");
+    auto* panel = document->GetElementById("object_workbench");
+    auto* slider = document->GetElementById("area_weather_slider");
+    auto* rain = document->GetElementById("area.weather.rain");
+    auto* clear = document->GetElementById("area.weather.toggle");
+    ASSERT_TRUE(viewport && panel && slider && rain && clear);
+    auto* preview = panel->QuerySelector("#area_weather_preview");
+    ASSERT_NE(preview, nullptr);
+    WeatherReadout previous;
+    nw::render::viewer::AreaWeatherFrame weather;
+    sync_area_weather_conditions(document, previous, &weather, false);
+    context->Update();
+    const auto height = preview->GetOffsetHeight();
+    EXPECT_GT(document->GetElementById("area_weather_hint")->GetOffsetHeight(), 0);
+    weather.weather_overridden = true;
+    weather.displayed.snow = 0.75f;
+    sync_area_weather_conditions(document, previous, &weather, true);
+    context->Update();
+    EXPECT_EQ(preview->GetOffsetHeight(), height);
+    EXPECT_TRUE(document->GetElementById("area.weather.auto")->IsClassSet("active"));
+    const auto clear_left = clear->GetAbsoluteLeft();
+    EXPECT_FALSE(slider->IsVisible(true));
+    rain->Click();
+    context->Update();
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.5f);
+    EXPECT_TRUE(rain->IsClassSet("active"));
+    EXPECT_TRUE(slider->IsVisible(true));
+    EXPECT_NEAR(clear->GetAbsoluteLeft(), clear_left, 1);
+    Rml::Dictionary change;
+    change["value"] = 15.0f;
+    slider->DispatchEvent("change", change);
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    EXPECT_EQ(document->GetElementById("area_weather_percent")->GetInnerRML(), "15%");
+    clear->Click();
+    EXPECT_EQ(shell.viewer_area_weather, nw::WeatherState{});
+    clear->Click();
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->rain, 0.15f);
+    ASSERT_TRUE(backend.console_execute("area.weather.snow 0.137", {}).ok());
+    sync_area_weather_controls(document, shell);
+    context->Update();
+    EXPECT_EQ(slider->GetAttribute<int>("value", 0), 14);
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.137f);
+    EXPECT_EQ(document->GetElementById("workspace_viewer_viewport"), viewport);
+    EXPECT_EQ(document->GetElementById("object_workbench"), panel);
+    EXPECT_EQ(document->GetElementById("area_weather_slider"), slider);
+    EXPECT_EQ(shell.viewer_area_reload_generation, 0u);
+
+    ASSERT_NO_FATAL_FAILURE(select(".object_workbench_tab[data-surface='details']"));
+    EXPECT_EQ(document->GetElementById("area_weather_preview"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(render(AreaWorkspaceSurface::tiles));
+    EXPECT_EQ(document->GetElementById("area_weather_preview"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(render(AreaWorkspaceSurface::properties));
+    ASSERT_NO_FATAL_FAILURE(select(".object_workbench_tab[data-surface='weather']"));
+    ASSERT_TRUE(shell.viewer_area_weather);
+    EXPECT_FLOAT_EQ(shell.viewer_area_weather->snow, 0.137f);
+    ASSERT_NE(document->GetElementById("area.weather.snow"), nullptr);
+    EXPECT_TRUE(document->GetElementById("area.weather.snow")->IsClassSet("active"));
+    document->GetElementById("area.weather.auto")->Click();
+    EXPECT_FALSE(shell.viewer_area_weather);
+    EXPECT_FALSE(workspace.has_dirty_tabs());
+    EXPECT_TRUE(workspace.active_tab()->undo_stack.empty());
+
+    show_editor(AreaWorkspaceSurface::objects, WorkspaceTabKind::preview, nw::ObjectType::sound);
+    EXPECT_EQ(document->QuerySelector(".object_workbench_tab[data-surface='weather']"), nullptr);
 }
 
 TEST_F(ClientShellView, EditorCommandUsesSharedVisibilityForPaletteShortcutAndTerminal)

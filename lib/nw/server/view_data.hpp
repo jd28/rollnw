@@ -74,6 +74,7 @@ struct ViewArea {
     int32_t width = 0, height = 0;
     AreaFlags flags = AreaFlags::none;
     AreaWeather weather;
+    std::vector<WeatherKey> weather_track;
     std::string tileset;
     std::vector<AreaTile> tiles;
     std::vector<ViewObject> objects;

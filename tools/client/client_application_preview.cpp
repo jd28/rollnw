@@ -141,11 +141,13 @@ void sync_viewer_render_options(ClientRenderer& renderer, const ClientApplicatio
         .forward_plus_depth_slices = state.shell.viewer_forward_plus_depth_slices,
         .forward_plus_max_lights_per_cluster = state.shell.viewer_forward_plus_max_lights_per_cluster,
         .forward_plus_debug_mode = state.shell.viewer_forward_plus_debug_mode,
+        .weather_override = state.workbench.precipitation_preview && !state.play_preview.session.active()
+            ? state.workbench.precipitation_preview
+            : state.shell.viewer_area_weather,
+        .wind_override = state.shell.viewer_area_wind,
         .fog_enabled = state.shell.viewer_area_fog_enabled,
         .shadows_enabled = state.shell.viewer_area_shadows_enabled,
-        .day_night_autoplay = state.shell.viewer_area_day_night_autoplay,
-        .day_night_elapsed_seconds = state.shell.viewer_area_day_night_elapsed_seconds,
-        .day_night_time_generation = state.shell.viewer_area_day_night_time_generation,
+        .day_night_phase = static_cast<float>(state.shell.viewer_module_time.phase_at_hour(state.shell.viewer_area_hour)),
         .reload_generation = state.shell.viewer_area_reload_generation,
     });
 }

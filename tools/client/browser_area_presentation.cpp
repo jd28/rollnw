@@ -148,7 +148,8 @@ bool compare_browser_area_views(std::span<const server::AreaViewSnapshot> previo
             const auto& b = after.view;
             auto& changes = staged[batch];
             changes.structural = a.width != b.width || a.height != b.height || a.flags != b.flags
-                || render::viewer::with_area_colors(a.weather, b.weather) != b.weather
+                || render::viewer::with_area_frame_inputs(a.weather, b.weather) != b.weather
+                || a.weather_track != b.weather_track
                 || a.tileset != b.tileset || a.tiles != b.tiles
                 || a.objects.size() != b.objects.size();
             if (!changes.structural) {
@@ -710,17 +711,17 @@ bool reuse_browser_area_scene(const BrowserSession& session, BrowserViews& views
             || snapshot->context.sequence < retained.context.sequence
             || !browser_area_scene_current(session, row.resource, retained, viewer)) { return false; }
 
-        // Compare against the new colors without copying tile, object or model arrays.
+        // Compare against the new frame inputs without copying tile, object or model arrays.
         // Keep the retained baseline intact until the replacement is accepted.
         const auto weather = retained.source.weather;
-        retained.source.weather = render::viewer::with_area_colors(weather, snapshot->view.weather);
+        retained.source.weather = render::viewer::with_area_frame_inputs(weather, snapshot->view.weather);
         const bool matches = snapshot->view == retained.source;
         retained.source.weather = weather;
         if (!matches) { return false; }
         BrowserAreaPresentation next{.area_request = request, .context = snapshot->context, .catalog_generation = session.generation, .service_generation = kernel::services().generation(), .scene_generation = viewer.scene_generation(), .session_directory = session.directory, .area = snapshot->view.area};
         require(install_browser_views(views, {&request, 1}, now, error), error);
         auto& displayed = viewer.scene()->area_weather;
-        displayed = render::viewer::with_area_colors(displayed, snapshot->view.weather);
+        displayed = render::viewer::with_area_frame_inputs(displayed, snapshot->view.weather);
         retained.source.weather = snapshot->view.weather;
         retained.context = snapshot->context;
         next.scene_source = std::move(retained);

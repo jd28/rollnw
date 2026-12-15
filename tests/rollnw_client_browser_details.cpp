@@ -473,6 +473,28 @@ TEST_F(ClientBrowserHome, ModuleDetailsAndSelectedTextShareTheNormalRecordPipeli
     EXPECT_EQ(workspace.undo_count(), 0);
 }
 
+TEST_F(ClientBrowserHome, ModuleRefreshKeepsRowsAndScrollButRetiresOldControls)
+{
+    ASSERT_NO_FATAL_FAILURE(finish_home());
+    const auto parent = home.presentation.request;
+    const auto publication = widget.object_details_publication;
+    const auto rows = widget.object_details.rows.size();
+    ASSERT_GT(rows, 0u);
+    widget.details_list.set_scroll_top(20);
+    ASSERT_GT(widget.details_list.scroll_top(), 0);
+    row(parent).phase = BrowserViewPhase::invalid;
+    row(parent).resync_requested = true;
+    ASSERT_TRUE(tick());
+    ASSERT_EQ(home.details.phase, Phase::suspended) << home.diagnostic;
+    EXPECT_GT(widget.object_details_publication, publication);
+    EXPECT_EQ(widget.object_details.rows.size(), rows);
+    EXPECT_EQ(widget.details_list.scroll_top(), 20);
+    ASSERT_NO_FATAL_FAILURE(finish_home());
+    EXPECT_GT(home.presentation.request, parent);
+    EXPECT_EQ(widget.object_details.object, owner);
+    EXPECT_EQ(widget.details_list.scroll_top(), 20);
+}
+
 TEST_F(ClientBrowserHome, VariablesAndHaksNavigationRetainTheModuleRoot)
 {
     ASSERT_NO_FATAL_FAILURE(finish_home());

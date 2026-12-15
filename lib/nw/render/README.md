@@ -190,6 +190,7 @@ tracked in [Render Asset Cache Residency Budget](../../../issues/render-asset-ca
 
 - [docs/prepared_model_draws.md](docs/prepared_model_draws.md)
 - [docs/particle_system.md](docs/particle_system.md)
+- [Area weather, preview controls and native tracks](docs/weather.md)
 - [docs/forward_plus_gpu_driven_roadmap.md](docs/forward_plus_gpu_driven_roadmap.md)
 
 ## Open Issues

@@ -161,6 +161,133 @@ std::unique_ptr<nw::render::RenderModel> make_shadow_render_model(
 
 } // namespace
 
+TEST(RenderViewerLighting, NativeWeatherInterpolatesIndependentChannelsAcrossTheLoop)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_weather.chance_rain = 100;
+    scene.weather_track = {{10, {.wind_x = -1, .cloud_cover = 0.75f}},
+        {20, {1, 0.5f, 1, 0, 1, 0.8f, 0, 1}}, {10, {.wetness = 1}}};
+    ASSERT_TRUE(nw::valid_weather_keys(scene.weather_track));
+    EXPECT_EQ(viewer::resolve_area_weather(scene, -1), scene.weather_track[0].state);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, INFINITY), scene.weather_track[0].state);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 10), scene.weather_track[1].state);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 40000010), scene.weather_track[1].state);
+    const auto middle = viewer::resolve_area_weather(scene, 5);
+    EXPECT_FLOAT_EQ(middle.rain, 0.5f);
+    EXPECT_FLOAT_EQ(middle.snow, 0.25f);
+    EXPECT_FLOAT_EQ(middle.wind_x, 0);
+    EXPECT_FLOAT_EQ(middle.cloud_cover, 0.875f);
+    EXPECT_FLOAT_EQ(viewer::resolve_area_weather(scene, 30).rain, 0);
+    EXPECT_FLOAT_EQ(viewer::resolve_area_weather(scene, 35).wetness, 0.5f);
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 40), scene.weather_track[0].state);
+    scene.weather_track[1].state.wind_y = 1;
+    EXPECT_FALSE(nw::valid_weather_keys(scene.weather_track));
+    scene.weather_track[1].state = {.rain = NAN};
+    EXPECT_FALSE(nw::valid_weather_keys(scene.weather_track));
+    scene.weather_track[1] = {0, {}};
+    EXPECT_FALSE(nw::valid_weather_keys(scene.weather_track));
+}
+
+TEST(RenderViewerLighting, LegacyForecastUsesChanceIndependentlyOfIntensityAndDaylight)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_width = 12;
+    scene.area_height = 8;
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 75), nw::WeatherState{});
+    scene.area_weather.wind_power = 1;
+    auto w = viewer::resolve_area_weather(scene, 0);
+    EXPECT_NEAR(std::hypot(w.wind_x, w.wind_y), 0.5f, 1.0e-5f);
+    scene.area_weather.chance_rain = 20;
+    scene.area_weather.chance_snow = -1;
+    int wet = 0;
+    float peak = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const auto sample = viewer::resolve_area_weather(scene, i * 120.0);
+        EXPECT_EQ(sample.snow, 0);
+        EXPECT_NEAR(std::hypot(sample.wind_x, sample.wind_y), 0.5f + 0.5f * sample.rain * sample.rain, 1.0e-5f);
+        wet += sample.rain > 0;
+        peak = std::max(peak, sample.rain);
+    }
+    EXPECT_GT(wet, 150);
+    EXPECT_LT(wet, 250);
+    EXPECT_GT(peak, 0.9f);
+    const auto initial = viewer::resolve_area_weather(scene, 92);
+    scene.area_weather.is_night = 1;
+    scene.area_weather.day_night_cycle = 1;
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 92), initial);
+    scene.area_flags = nw::AreaFlags::interior;
+    EXPECT_EQ(viewer::resolve_area_weather(scene, 0), nw::WeatherState{});
+    scene.area_flags = nw::AreaFlags::underground;
+    scene.area_weather.chance_snow = 101;
+    for (int i = 1; i <= 16; ++i) {
+        const auto next = viewer::resolve_area_weather(scene, 120 * i);
+        EXPECT_GT(next.snow, 0);
+        EXPECT_EQ(viewer::resolve_area_weather(scene, 120 * i - 0.001).snow, next.snow);
+    }
+}
+
+TEST(RenderViewerLighting, WeatherPresetsCoverTheSpectrumAndRejectBadInputs)
+{
+    using nw::render::viewer::parse_weather_preset;
+    EXPECT_EQ(parse_weather_preset("clear"), nw::WeatherState{});
+    for (const auto bad : {"", "rain:", "snow", "snow:-1", "snow:nan", "rain:inf", "rain:1.1", "rain:0.5x"}) {
+        EXPECT_FALSE(parse_weather_preset(bad).has_value()) << bad;
+    }
+    const auto drizzle = parse_weather_preset("rain:0.1");
+    const auto rain = parse_weather_preset("rain:1");
+    const auto snow = parse_weather_preset("snow:1");
+    ASSERT_TRUE(drizzle && rain && snow);
+    EXPECT_FLOAT_EQ(drizzle->rain, 0.1f);
+    EXPECT_LT(drizzle->cloud_cover, rain->cloud_cover);
+    EXPECT_NEAR(std::hypot(drizzle->wind_x, drizzle->wind_y), 0.1f, 1.0e-6f);
+    EXPECT_NEAR(std::hypot(rain->wind_x, rain->wind_y), 1.0f, 1.0e-6f);
+    const auto flurries = parse_weather_preset("snow:0.2");
+    ASSERT_TRUE(flurries);
+    EXPECT_NEAR(std::hypot(flurries->wind_x, flurries->wind_y), 0.2f, 1.0e-6f);
+    EXPECT_EQ(snow->rain, 0);
+    EXPECT_EQ(snow->haze, 1);
+    EXPECT_EQ(snow->wetness, 0);
+}
+
+TEST(RenderViewerLighting, StormAffectsFrameAndWaterWithoutChangingAuthoredInputs)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::AreaWeatherFrame weather;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    const auto original = scene.area_weather;
+    const nw::WeatherState storm{0.8f, 1, -0.6f, 0.8f, 0.9f, 1, 0, 0.65f};
+    viewer::RenderContext frame{};
+    const auto clear = frame;
+    viewer::apply_scene_weather(frame, weather, scene, 0, storm);
+    EXPECT_EQ(scene.area_weather, original);
+    EXPECT_LT(frame.lighting.key_intensity, clear.lighting.key_intensity);
+    EXPECT_TRUE(frame.fog.enabled);
+    EXPECT_GE(frame.fog.start_distance, 5.0f);
+    EXPECT_GT(frame.fog.end_distance, frame.fog.start_distance);
+    const auto constants = nw::render::make_scene_constants(frame);
+    EXPECT_EQ(constants.environment_atmosphere, glm::vec4(0.9f, 0.65f, 0.8f, 1));
+    EXPECT_NEAR(constants.environment_wind.z, 1, 1.0e-6f);
+    EXPECT_EQ(constants.environment_weather.y, 2);
+    viewer::RenderContext invalid = clear;
+    viewer::apply_scene_weather(invalid, weather, scene, 0, nw::WeatherState{.snow = NAN});
+    EXPECT_FALSE(weather.weather_overridden);
+    EXPECT_EQ(weather.forecast, weather.displayed);
+    EXPECT_FALSE(invalid.fog.enabled);
+    EXPECT_EQ(invalid.lighting.key_intensity, clear.lighting.key_intensity);
+    float peak = 0;
+    for (int i = 0; i < 120; ++i) {
+        auto flash = clear;
+        viewer::apply_scene_weather(flash, weather, scene, i / 10.0, nw::WeatherState{.lightning = 1});
+        peak = std::max(peak, flash.lighting.ambient.b);
+    }
+    EXPECT_GT(peak, clear.lighting.ambient.b + 0.4f);
+}
+
 TEST(RenderViewerLighting, DayNightTransitionRetunesAreaLocalLights)
 {
     nw::render::viewer::PreviewScene scene;
@@ -216,14 +343,112 @@ TEST(RenderViewerLighting, ModernAreaModelsUseAuthoredCelestialLighting)
     EXPECT_GT(glm::length(night.ambient), 0.0f);
     EXPECT_GT(glm::length(day.key_direction - night.key_direction), 0.1f);
 
-    // Sun direction stays steady across daytime hours (NWN:EE style) so fast
-    // module clocks do not visibly creep shadows across the ground.
-    const auto morning = viewer::resolve_preview_scene_lighting(
-        scene, viewer::kAreaDayNightCycleSeconds * 0.16f, viewer::AreaLightingMode::authored);
-    const auto afternoon = viewer::resolve_preview_scene_lighting(
-        scene, viewer::kAreaDayNightCycleSeconds * 0.34f, viewer::AreaLightingMode::authored);
-    EXPECT_NEAR(glm::length(morning.key_direction - day.key_direction), 0.0f, 1.0e-5f);
-    EXPECT_NEAR(glm::length(afternoon.key_direction - day.key_direction), 0.0f, 1.0e-5f);
+    EXPECT_GT(day.key_direction.z, 0.0f);
+    EXPECT_GT(night.key_direction.z, 0.0f);
+}
+
+TEST(RenderViewerLighting, OutdoorCycleMovesContinuouslyThroughDuskAndDawn)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_weather.day_night_cycle = 1;
+    const auto sample = [&](float phase) {
+        return viewer::resolve_preview_scene_lighting(scene, phase * viewer::kAreaDayNightCycleSeconds);
+    };
+
+    auto previous = sample(0);
+    for (int i = 1; i <= 360; ++i) {
+        const auto light = sample(float(i) / 360);
+        const float motion = glm::length(light.key_direction - previous.key_direction);
+        EXPECT_GT(motion, 0.01f) << i;
+        EXPECT_LT(motion, 0.025f) << i;
+        EXPECT_LT(std::abs(light.key_intensity - previous.key_intensity), 0.07f) << i;
+        EXPECT_GT(light.key_direction.z, 0.0f);
+        previous = light;
+    }
+    for (float phase : {0.0f, 0.5f}) {
+        EXPECT_LT(sample(phase).key_intensity, 1.0e-4f);
+        EXPECT_GT(sample(phase + 0.25f).key_direction.z, sample(phase + 0.1f).key_direction.z);
+        EXPECT_GT(glm::length(sample(phase + 0.1f).key_direction - sample(phase + 0.4f).key_direction), 1.0f);
+    }
+    EXPECT_EQ(sample(0).key_direction, sample(1).key_direction);
+    EXPECT_EQ(sample(-0.25f).key_direction, sample(0.75f).key_direction);
+    EXPECT_EQ(sample(NAN).key_direction, sample(0).key_direction);
+    const auto inspection = viewer::AreaLightingMode::inspection_daylight;
+    EXPECT_EQ(viewer::resolve_preview_scene_lighting(scene, 1, inspection).key_direction,
+        viewer::resolve_preview_scene_lighting(scene, 12, inspection).key_direction);
+    scene.area_weather.day_night_cycle = 0;
+    EXPECT_EQ(sample(0.1f).key_direction, sample(0.7f).key_direction);
+}
+
+TEST(RenderViewerLighting, CloudMotionFollowsWindWithoutRepositioningOnEdits)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.weather_track = {{10, {.wind_y = 0.5f, .cloud_cover = 1}}, {10, {.wind_y = -0.5f, .cloud_cover = 1}}};
+    viewer::AreaWeatherFrame weather;
+    const auto sample = [&](float time, double forecast_time, std::optional<glm::vec2> wind = {}) {
+        viewer::RenderContext frame{};
+        frame.time_seconds = time;
+        viewer::apply_scene_weather(frame, weather, scene, forecast_time, {}, wind);
+        const auto constants = nw::render::make_scene_constants(frame);
+        EXPECT_EQ(constants.scene_motion.z, frame.environment.cloud_offset.x);
+        EXPECT_EQ(constants.scene_motion.w, frame.environment.cloud_offset.y);
+        return frame.environment.cloud_offset;
+    };
+    // The live forecast clock can jump or reverse while local playback is paused.
+    EXPECT_EQ(sample(2, 0), glm::vec2(0, 0.05f));
+    EXPECT_EQ(sample(2, 10), glm::vec2(0, 0.05f));
+    EXPECT_EQ(sample(4, 10), glm::vec2(0));
+    EXPECT_EQ(sample(3600, 0, glm::vec2{0}), glm::vec2(0));
+    EXPECT_EQ(sample(3600, 0, glm::vec2{-1, 0}), glm::vec2(0));
+    const auto west = sample(3601, 0, glm::vec2{-1, 0});
+    EXPECT_EQ(west, glm::vec2(-0.05f, 0));
+    EXPECT_EQ(sample(3601, 0, glm::vec2{1, 0}), west);
+    EXPECT_EQ(sample(3602, 0, glm::vec2{0}), west);
+    EXPECT_EQ(sample(NAN, 0), west);
+    EXPECT_EQ(sample(-1, 0), west);
+    EXPECT_EQ(sample(3603, 0, glm::vec2{1, 0}), glm::vec2(0));
+    EXPECT_EQ(sample(0, 0), glm::vec2(0));
+    EXPECT_EQ(sample(1, 0), glm::vec2(0, 0.025f));
+    EXPECT_EQ(sample(0, 0), glm::vec2(0));
+}
+
+TEST(RenderViewerLighting, WindOverrideLeavesTheNativeTrackAndPrecipitationIndependent)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::AreaWeatherFrame weather;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.weather_track = {{5, {.snow = 0.75f, .wind_y = 0.5f}}, {5, {.rain = 0.5f, .wind_y = -0.5f}}};
+    nw::render::RenderContext frame;
+    viewer::apply_scene_weather(frame, weather, scene, 0, {}, glm::vec2{-0.25f, 0.0f});
+    EXPECT_FLOAT_EQ(frame.environment.snow, 0.75f);
+    EXPECT_FALSE(weather.weather_overridden);
+    EXPECT_TRUE(weather.wind_overridden);
+    EXPECT_FLOAT_EQ(weather.forecast.wind_y, 0.5f);
+    EXPECT_FLOAT_EQ(weather.displayed.wind_x, -0.25f);
+    EXPECT_EQ(frame.environment.wind_direction, glm::vec2(-1, 0));
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0.25f);
+    viewer::apply_scene_weather(frame, weather, scene, 5, {}, glm::vec2{0.0f});
+    EXPECT_FLOAT_EQ(frame.environment.rain, 0.5f);
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0);
+    viewer::apply_scene_weather(frame, weather, scene, 5, {}, glm::vec2{1, 1});
+    EXPECT_FALSE(weather.wind_overridden);
+    EXPECT_EQ(weather.forecast, weather.displayed);
+    EXPECT_EQ(frame.environment.wind_direction, glm::vec2(0, -1));
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0.5f);
+    viewer::apply_scene_weather(frame, weather, scene, 5, viewer::parse_weather_preset("snow:1"), glm::vec2{0, 0.125f});
+    EXPECT_FLOAT_EQ(frame.environment.snow, 1.0f);
+    EXPECT_FLOAT_EQ(frame.environment.wind_strength, 0.125f);
+    EXPECT_TRUE(weather.weather_overridden);
+    EXPECT_TRUE(weather.wind_overridden);
+    EXPECT_FLOAT_EQ(weather.forecast.rain, 0.5f);
+    EXPECT_FLOAT_EQ(weather.forecast.wind_y, -0.5f);
+    EXPECT_FLOAT_EQ(weather.displayed.wind_y, 0.125f);
+    EXPECT_FLOAT_EQ(weather.displayed.snow, frame.environment.snow);
 }
 
 TEST(RenderViewerLighting, DirectionalShadowsFollowAuthoredDayNightFlags)
@@ -278,6 +503,15 @@ TEST(RenderViewerLighting, AreaAuthoredLightingEnablesCascadeShadows)
     EXPECT_TRUE(shadow.enabled);
     EXPECT_EQ(shadow.cascade_count, nw::render::kShadowCascadeCount);
     EXPECT_GT(shadow.strength, 0.0f);
+
+    // The camera is stationary. Advancing the sun alone must move the shadow map.
+    ctx.lighting = viewer::resolve_preview_scene_lighting(scene, viewer::kAreaDayNightCycleSeconds * 0.34f);
+    const auto afternoon = viewer::resolve_scene_shadow(
+        ctx, scene.bounds, viewer::kSceneShadowMapResolution, nw::render::kShadowCascadeCount);
+    ASSERT_TRUE(afternoon.enabled);
+    for (uint32_t i = 0; i < shadow.cascade_count; ++i) {
+        EXPECT_NE(shadow.world_to_shadow[i], afternoon.world_to_shadow[i]);
+    }
 }
 
 TEST(RenderViewerLighting, CascadeShadowProjectionRejectsSubTexelCameraMotion)
@@ -1121,7 +1355,7 @@ TEST(RenderViewerLighting, SceneConstantsCarryWaterAnimationTime)
 
     const auto constants = nw::render::make_scene_constants(context);
 
-    EXPECT_FLOAT_EQ(constants.pad_alpha.y, 12.5f);
+    EXPECT_FLOAT_EQ(constants.scene_motion.y, 12.5f);
 }
 
 TEST(RenderViewerShadow, PreparedSurfacesUseCommonInstanceShadowSummary)

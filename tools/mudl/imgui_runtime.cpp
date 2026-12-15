@@ -12,10 +12,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <nw/log.hpp>
 #include <nw/render/particle_system.hpp>
+#include <nw/render/viewer/area_lighting.hpp>
 #include <string>
 #include <vector>
 
@@ -1002,6 +1004,33 @@ void build_rendering_controls(AppState& state)
 
     if (state.current_scene && state.current_scene->is_area) {
         ImGui::Checkbox("Authored fog", &state.show_authored_area_fog);
+        if (ImGui::TreeNode("Weather")) {
+            bool manual = state.weather_override.has_value();
+            if (ImGui::Checkbox("Override area weather", &manual)) {
+                if (manual) {
+                    state.weather_override = nw::render::viewer::resolve_area_weather(
+                        *state.current_scene, state.scene_time_seconds);
+                } else {
+                    state.weather_override.reset();
+                }
+            }
+            if (manual) {
+                auto& w = *state.weather_override;
+                ImGui::SliderFloat("Rain", &w.rain, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("Snow", &w.snow, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("Cloud cover", &w.cloud_cover, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("Haze", &w.haze, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("Lightning", &w.lightning, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("Wetness", &w.wetness, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                float wind[]{w.wind_x, w.wind_y};
+                if (ImGui::SliderFloat2("Wind XY", wind, -1, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                    const float scale = std::max(1.0f, std::hypot(wind[0], wind[1]));
+                    w.wind_x = wind[0] / scale;
+                    w.wind_y = wind[1] / scale;
+                }
+            }
+            ImGui::TreePop();
+        }
 
         ImGui::Checkbox("Forward+", &state.forward_plus_policy.enabled);
         ImGui::Checkbox("Forward+ auto config", &state.forward_plus_policy.auto_configure_area);

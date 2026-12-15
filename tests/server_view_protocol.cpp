@@ -533,6 +533,36 @@ void put(std::string& bytes, size_t offset, uint64_t value, unsigned width = 4)
     }
 }
 
+TEST(ViewProtocol, NativeWeatherTrackIsBoundedOptionalAndAtomic)
+{
+    auto source = area();
+    const auto legacy = encoded(source);
+    source.view.weather_track = {{5, {.wind_x = -0.5f, .cloud_cover = 0.6f}},
+        {20, {0.5f, 0.25f, 0.3f, 0.4f, 0.95f, 0.2f, 0.35f, 1}}};
+    const auto bytes = encoded(source);
+    EXPECT_EQ(bytes[7], 8);
+    EXPECT_EQ(bytes.size(), legacy.size() + 4 + 2 * 36);
+    std::string error;
+    AreaViewSnapshot output;
+    const std::string_view wire = bytes;
+    ASSERT_TRUE(decode_area_views({&wire, 1}, {&output, 1}, error)) << error;
+    EXPECT_EQ(output.view, source.view);
+    for (auto [offset, value] : std::array<std::pair<size_t, uint32_t>, 5>{
+             {{103, 0}, {103, max_weather_keys + 1}, {107, 0}, {111, 0x7fc00000}, {115, 0x40000000}}}) {
+        auto malformed = bytes;
+        put(malformed, offset, value);
+        const std::string_view bad = malformed;
+        EXPECT_FALSE(decode_area_views({&bad, 1}, {&output, 1}, error)) << offset;
+        EXPECT_EQ(output.view, source.view);
+    }
+    output.view.weather_track.resize(max_weather_keys + 1);
+    std::string destination = legacy;
+    EXPECT_FALSE(encode_area_views({&output, 1}, {&destination, 1}, error));
+    EXPECT_EQ(destination, legacy);
+    output.view.weather_track.clear();
+    EXPECT_EQ(encoded(output), legacy);
+}
+
 TEST(ViewProtocol, AreaTileMetadataIsBoundedOptionalAndAtomic)
 {
     auto source = area();

@@ -7,6 +7,7 @@
 #include <nw/util/error_context.hpp>
 
 #include <algorithm>
+#include <utility>
 
 namespace nw::toolset {
 namespace {
@@ -60,6 +61,20 @@ bool same_session(const BrowserSession& session, const BrowserViews& views, cons
         && session.generation == demand.selection.catalog_generation && views.generation == demand.selection.catalog_generation
         && session.directory == demand.selection.session_directory;
 }
+// A retained display changes hands without republishing the old rows. Only
+// the newly received records will restore edit authority.
+bool transfer_suspended_details(const BrowserSession& session, const BrowserViews& views,
+    const ObjectWorkbenchViewState& widget, std::string_view resource, BrowserDetails& previous, BrowserDetails& next)
+{
+    if (previous.phase != Phase::suspended || !owns(widget, previous)
+        || !same_session(session, views, previous) || previous.object != next.object
+        || previous.tab_id != next.tab_id || previous.language != next.language
+        || previous.selection.service_generation != next.selection.service_generation
+        || widget.object_resource != resource) { return false; }
+    next.publication = std::exchange(previous.publication, 0);
+    return true;
+}
+
 bool current_root(const BrowserSession& session, const BrowserViews& views, const render::viewer::ViewerSession& viewer,
     const BrowserAreaPresentation& presentation, const ObjectWorkbenchViewState& widget,
     const WorkspaceState& workspace, const BrowserDetails& demand)
@@ -302,7 +317,7 @@ void advance_choices(BrowserSession& session, BrowserViews& views, ObjectWorkben
     std::optional<WorkbenchChoiceSelection> selected;
     int32_t current_option = 0;
     uint64_t publication = demand.publication;
-    if (widget.object_workbench_surface == ObjectWorkbenchSurface::details
+    if (uses_property_rows(widget.object_workbench_surface)
         && widget.object_details_combobox_row && *widget.object_details_combobox_row < widget.object_details.rows.size()) {
         const auto& row = widget.object_details.rows[*widget.object_details_combobox_row];
         if (row.editor == ObjectDetailsEditorKind::integer_choice && row.authored_choice_source && row.authored_choice_property > 0) {
@@ -428,12 +443,7 @@ bool begin_browser_details(const BrowserSession& session, BrowserViews& views,
         const bool returning = !target.inventory_request && output.inventory_request
             && selection.object == output.selection.object
             && current_root(session, views, viewer, presentation, widget, workspace, output);
-        const bool retained = output.phase == Phase::suspended && owns(widget, output)
-            && same_session(session, views, output) && output.object == next.object
-            && output.tab_id == next.tab_id && output.language == next.language
-            && output.selection.service_generation == next.selection.service_generation
-            && widget.object_resource == tab->detail;
-        if (retained) { output.publication = 0; } // Transfer display ownership to next.
+        const bool retained = transfer_suspended_details(session, views, widget, tab->detail, output, next);
         if (!cancel_browser_details(session, views, widget, workspace, now, output, error)) { return false; }
         changed = true;
         auto intent = selection;
@@ -444,9 +454,7 @@ bool begin_browser_details(const BrowserSession& session, BrowserViews& views,
         } else if (!apply_browser_area_selection(intent, session, views, viewer, presentation, tab->detail, now, error)) {
             throw std::runtime_error(error_with_context(error));
         }
-        if (retained) {
-            next.publication = widget.object_details_publication;
-        } else if (!placeholder(widget, workspace, next, "Loading Details...", false, error)) {
+        if (!retained && !placeholder(widget, workspace, next, "Loading Details...", false, error)) {
             throw std::runtime_error(error_with_context(error));
         }
         output = std::move(next);
@@ -591,9 +599,10 @@ bool begin_browser_module_details(const BrowserSession& session, BrowserViews& v
             || !validate_record_selections(*manifest, next.selections, error)) { return false; }
         next.bindings.assign(bindings.begin(), bindings.end());
         next.text_bindings.assign(text_bindings.begin(), text_bindings.end());
+        const bool retained = transfer_suspended_details(session, views, widget, tab->detail, output, next);
         if (!cancel_browser_details(session, views, widget, workspace, now, output, error)) { return false; }
         changed = true;
-        if (!placeholder(widget, workspace, next, "Loading Details...", false, error)) { throw std::runtime_error(error_with_context(error)); }
+        if (!retained && !placeholder(widget, workspace, next, "Loading Details...", false, error)) { throw std::runtime_error(error_with_context(error)); }
         output = std::move(next);
         return true;
     } catch (const std::exception& ex) {

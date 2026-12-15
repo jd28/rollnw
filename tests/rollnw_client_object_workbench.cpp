@@ -210,7 +210,7 @@ TEST_F(ClientObjectWorkbench, NativeSurfaceRejectsUnsupportedAndUnknownNamesWith
     nw::kernel::runtime().init_object_propsets(sound->handle());
     activate(sound->handle());
     view.object_workbench_surface = ObjectWorkbenchSurface::sounds;
-    for (const char* name : {"classes", "inventory", "unknown", "", "Sounds"}) {
+    for (const char* name : {"classes", "inventory", "weather", "unknown", "", "Sounds"}) {
         SCOPED_TRACE(name);
         view.appearance_view.appearance_selector_open = true;
         view.appearance_view.sound_resource_selector_open = true;
@@ -542,15 +542,57 @@ TEST(ClientColorPicker, HexUsesLowByteRedAndRejectsIncompleteOrExcessInput)
     }
 }
 
+TEST_F(ClientObjectWorkbench, AreaPropertiesPartitionWeatherAndKeepSnapshotIndices)
+{
+    workspace.open_area_tab("areas/weather.caf.json", "Weather");
+    auto* area = nw::kernel::objects().make<nw::Area>();
+    ASSERT_NE(area, nullptr);
+    activate(area->handle());
+    ASSERT_EQ(view.object_details.status, ObjectDetailsStatus::ready) << view.object_details.diagnostic;
+    const auto show = [&](ObjectWorkbenchSurface surface) {
+        select_surface(surface);
+        std::string markup;
+        append_object_workbench_markup(markup, view, workspace, backend);
+        document->GetElementById("workspace_content")->SetInnerRML(markup);
+        document->GetElementById("property_tree_rows")->SetProperty("min-height", "1100dp");
+        context->Update();
+        ASSERT_TRUE(sync_object_details_window(document, view, workspace, true));
+        context->Update();
+    };
+    const auto properties = [&] { return document->GetElementById("property_tree_rows")->GetInnerRML(); };
+    ASSERT_NO_FATAL_FAILURE(show(ObjectWorkbenchSurface::details));
+    const auto details = properties();
+    EXPECT_NE(details.find("Interior"), std::string::npos);
+    EXPECT_EQ(details.find("Wind Power"), std::string::npos);
+    EXPECT_EQ(details.find("Sun Shadows"), std::string::npos);
+    const auto detail_rows = active_details_row_count(view, workspace);
+    ASSERT_NO_FATAL_FAILURE(show(ObjectWorkbenchSurface::weather));
+    EXPECT_EQ(detail_rows + active_details_row_count(view, workspace), view.object_details.rows.size());
+    const auto weather = properties();
+    for (const auto label : {"Wind Power", "Rain Chance", "Snow Chance", "Lightning Chance",
+             "Day/Night Cycle", "Sun Shadows", "Moon Shadows", "Sun Fog Color", "Fog Clip Distance"}) {
+        EXPECT_NE(weather.find(label), std::string::npos) << label;
+    }
+    EXPECT_EQ(weather.find("Interior"), std::string::npos);
+    const auto* toggle = document->QuerySelector(".object_details_boolean");
+    ASSERT_NE(toggle, nullptr);
+    const int index = toggle->GetAttribute<int>("data-row", -1);
+    ASSERT_GE(index, 0);
+    ASSERT_LT(size_t(index), view.object_details.rows.size());
+    EXPECT_EQ(view.object_details.text_view(view.object_details.rows[index].label), "Day/Night Cycle");
+}
+
 TEST_F(ClientObjectWorkbench, AreaColorPickerPreviewsCancelsAndAppliesOneUndo)
 {
     auto* area = nw::kernel::objects().make<nw::Area>();
     ASSERT_NE(area, nullptr);
     area->weather.color_sun_fog = 0x917e68;
     area->weather.color_sun_diffuse = 0xffffff;
+    workspace.open_area_tab("areas/colors.caf.json", "Colors");
     activate(area->handle());
     ASSERT_EQ(view.object_details.status, ObjectDetailsStatus::ready) << view.object_details.diagnostic;
     ASSERT_EQ(std::ranges::count(view.object_details.rows, ObjectDetailsEditorKind::area_color, &ObjectDetailsRow::editor), 6);
+    select_surface(ObjectWorkbenchSurface::weather);
     auto* content = document->GetElementById("workspace_content");
     ASSERT_NE(content, nullptr);
     content->SetInnerRML("<div id='property_tree_rows' style='width:500px;height:1000px;overflow:auto;'></div>");

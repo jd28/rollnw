@@ -312,6 +312,7 @@ bool deserialize(Area* obj, const GffStruct& are, const GffStruct& git, const Gf
     nw::kernel::objects().components().deserialize_locals(obj->handle(), are);
     deserialize(obj->scripts, are);
     deserialize(obj->weather, are);
+    obj->weather_track.clear();
     gic.get_to("Comment", obj->comments, false);
 
 #define GIT_LIST(name, holder, type)                                                 \
@@ -431,7 +432,26 @@ bool deserialize(Area* obj, const nlohmann::json& are,
         }
 
         obj->scripts.from_json(are.at("scripts"));
-        obj->weather.from_json(are.at("weather"));
+        if (!obj->weather.from_json(are.at("weather"))) { return false; }
+        obj->weather_track.clear();
+        if (const auto it = are.find("weather_track"); it != are.end()) {
+            if (!it->is_array() || it->size() > max_weather_keys) {
+                LOG_F(ERROR, "Invalid area weather track length");
+                return false;
+            }
+            obj->weather_track.reserve(it->size());
+            for (const auto& row : *it) {
+                obj->weather_track.push_back({row.at("seconds").get<float>(),
+                    {row.value("rain", 0.0f), row.value("snow", 0.0f),
+                        row.value("wind_x", 0.0f), row.value("wind_y", 0.0f),
+                        row.value("cloud_cover", 0.0f), row.value("haze", 0.0f),
+                        row.value("lightning", 0.0f), row.value("wetness", 0.0f)}});
+            }
+            if (!valid_weather_keys(obj->weather_track)) {
+                LOG_F(ERROR, "Invalid area weather channel or duration");
+                return false;
+            }
+        }
 
         OBJECT_LIST_FROM_JSON(creatures, Creature);
         OBJECT_LIST_FROM_JSON(doors, Door);
@@ -518,6 +538,16 @@ void serialize(const Area* obj, nlohmann::json& archive)
     nw::kernel::objects().components().to_json_spatial(obj->handle(), components, SerializationProfile::any);
     nw::kernel::objects().components().to_json_locals(obj->handle(), components, SerializationProfile::any);
     archive["weather"] = obj->weather.to_json();
+    archive.erase("weather_track");
+    if (!valid_weather_keys(obj->weather_track)) {
+        throw std::runtime_error("Invalid area weather track");
+    }
+    for (const auto& [seconds, state] : obj->weather_track) {
+        archive["weather_track"].push_back({{"seconds", seconds},
+            {"rain", state.rain}, {"snow", state.snow}, {"wind_x", state.wind_x}, {"wind_y", state.wind_y},
+            {"cloud_cover", state.cloud_cover}, {"haze", state.haze},
+            {"lightning", state.lightning}, {"wetness", state.wetness}});
+    }
     archive["scripts"] = obj->scripts.to_json();
 
     OBJECT_LIST_TO_JSON(creatures);

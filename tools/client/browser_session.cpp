@@ -34,11 +34,13 @@ std::filesystem::path resource_path(const BrowserSession& s, const server::Catal
 void publish_revision(BrowserSession& s)
 {
     auto& patch = *s.revision_update;
+    // The workspace displays catalog membership and labels. Content-only
+    // changes invalidate the resources below and refresh their subscribed
+    // views. Replacing the workspace too would blur an unrelated active edit.
     const bool workspace_changed = s.phase != BrowserPhase::ready
         || !patch.added.empty() || !patch.removed.empty()
         || std::ranges::any_of(patch.patches, [&](const auto& row) {
-               return row.id > s.catalog.size() || s.catalog[row.id - 1].format != "tiles"
-                   || s.catalog[row.id - 1].name != row.name;
+               return row.id > s.catalog.size() || s.catalog[row.id - 1].name != row.name;
            });
     // Startup support assets remain explicit outstanding startup demand. Ready
     // sessions never acquire a changed document merely because it was patched.

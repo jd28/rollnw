@@ -18,6 +18,7 @@
 #include "workbench_text.hpp"
 
 #include <RmlUi/Core/Types.h>
+#include <nw/objects/Weather.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -247,9 +248,14 @@ struct ObjectWorkbenchViewState {
     ManagedListRenderState managed_lists;
     nw::toolset::ObjectDetailsSnapshot object_details;
     std::optional<AreaColorPicker> color_picker;
+    // Owned only while editing a current area's rain or snow probability.
+    std::optional<WeatherState> precipitation_preview;
     uint64_t object_details_publication = 0; // External publishers; persists across clear, never wraps.
     std::string object_title;                // Owned external name; never inferred from Details labels.
     std::string object_resource;             // External tab detail: Area/Preview tabs reuse their IDs.
+    // Indices in the same Details publication used by edit and choice commands.
+    std::vector<int> area_detail_rows;
+    std::vector<int> area_weather_rows;
     nw::toolset::VirtualListController details_list;
     nw::toolset::VirtualComboBox object_details_combobox{
         nw::toolset::VirtualComboBoxConfig{

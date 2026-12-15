@@ -247,6 +247,9 @@ bool ToolsetBackend::finalize_server_resources()
         std::string error;
         if (!mount_browser_resources(s, module_object_, error)) { throw std::runtime_error(error); }
         const auto* loaded = kernel::objects().get<Module>(module_object_);
+        if (shell_ && loaded) {
+            shell_->set_viewer_module_time({loaded->start_hour, loaded->dawn_hour, loaded->dusk_hour, loaded->minutes_per_hour});
+        }
         current_project_dir_ = s.resources_path;
         ++module_generation_;
         if (bridge_ && !bridge_->initialize()) { throw std::runtime_error("Cannot rebind UI scripts after resource loading"); }

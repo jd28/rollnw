@@ -1,0 +1,135 @@
+# Area weather
+
+An area has one current sky. A native weather track describes how that sky
+changes. The viewer samples it at elapsed seconds, independently of the
+daylight cycle. Live clients use the continuous server tick divided by
+ticks per second. Preview sessions use their playback time. Reloading at
+the same server tick recovers the same weather without replaying a simulation.
+
+## Try it
+
+Open **Properties → Weather** in the [area editor](../../../../tools/client/README.md#previewing-area-weather)
+or search the command palette for `weather`. In live play or the editor,
+press Backtick and try one line at a time in an exterior area.
+
+```text
+area.weather.rain 0.15
+area.weather.rain 1
+area.weather.toggle
+area.weather.toggle
+area.weather.snow 0.2
+area.weather.snow 1
+area.weather.wind -0.3 0.4
+area.weather.wind 0 0
+area.weather.wind auto
+area.weather.clear
+area.weather.auto
+```
+
+Toggle once to clear the sky, then again to recover the previous strength
+or resume automatic weather. Rain and snow default to half strength when
+called without arguments. The compact form `area.weather snow:0.2` also works.
+
+The strength from 0 to 1 sets both precipitation and wind speed in these
+presets. For example, `area.weather.snow 0.2` gives a breeze at one fifth of full
+strength. The previews also set cloud cover, haze and surface wetness.
+Use `area.weather.wind` with two finite world-axis components in the unit disk.
+The vector (-0.3, 0.4) blows at half strength. Zero on both axes gives calm air.
+This override feeds the same wind input as the native track. It persists
+across changes to precipitation, including temporary chance previews.
+`area.weather.wind auto` releases only wind. `area.weather.auto` clears both overrides.
+
+Clouds and cloud shadows move with the displayed wind. Setting both components
+to zero holds them in place. Reversing direction moves them back from their
+current position. Displacement follows the local animation clock, so clients
+can share a forecast and see different cloud positions after joining at
+different times. Changing the day/night phase leaves that displacement intact.
+
+Only your viewport changes. The area clock keeps running, so `auto`
+returns to the current point in the forecast. In `mudl area`, open
+**Weather** and check **Override area weather** to vary individual channels.
+For repeatable headless captures, use the same presets in the environment.
+
+```sh
+ROLLNW_VIEWER_WEATHER=rain:0.7 ./build/tools/mudl/mudl area-benchmark pl_coastrd_002 \
+  --module ../the_awakening --camera custom --camera-position 12,62,9 \
+  --camera-target 27,54,0 --area-time 11 --frames 5 --warmup 3 --step-ms 16 \
+  --width 960 --height 540 --screenshot /tmp/coast.png
+```
+
+An explicit viewport override wins over the environment. Unset
+`ROLLNW_VIEWER_WEATHER` to use the module. Invalid command inputs leave
+the previous preview intact. Invalid environment values log a warning.
+
+## Author a storm
+
+Add `weather_track` at the top level of a native `.caf.json` file, beside
+the existing `weather` object. The example builds clouds before the first
+drops, moves from rain to sleet to windblown snow, and leaves the ground
+wet while the sky clears.
+
+```json
+{
+  "weather_track": [
+    { "seconds": 20, "wind_x": 0.12 },
+    { "seconds": 12, "wind_x": 0.35, "cloud_cover": 0.75, "haze": 0.12 },
+    { "seconds": 25, "wind_x": 0.7, "wind_y": 0.3, "cloud_cover": 1, "haze": 0.55, "rain": 1, "lightning": 0.5, "wetness": 0.95 },
+    { "seconds": 15, "wind_x": 0.6, "wind_y": 0.3, "cloud_cover": 0.85, "haze": 0.4, "rain": 0.35, "snow": 0.35, "wetness": 1 },
+    { "seconds": 20, "wind_x": 0.8, "wind_y": 0.6, "cloud_cover": 1, "haze": 1, "snow": 1, "wetness": 0.8 },
+    { "seconds": 35, "wind_x": 0.2, "cloud_cover": 0.35, "wetness": 0.75 }
+  ]
+}
+```
+
+Each key is a full state. Omitted channels default to zero. The required
+`seconds` sets the eased transition time **from this key to the next**.
+The last key transitions to the first. A single key holds indefinitely.
+Use two identical keys for a hold between transitions. An empty or absent
+track selects imported weather. Explicit tracks apply indoors too.
+
+| Input | Meaning |
+| --- | --- |
+| `seconds` | 0.1 through 86,400 real seconds per segment |
+| `rain`, `snow` | Independent precipitation intensities, each 0 through 1 |
+| `wind_x`, `wind_y` | Horizontal motion in world axes, vector length at most 1 |
+| `cloud_cover` | 0 through 1, affects sky, direct and ambient light, moving shade and water |
+| `haze` | 0 through 1, additional distance extinction even with authored area fog disabled |
+| `lightning` | 0 through 1 chance per 12 second interval of a brief light pulse |
+| `wetness` | 0 through 1 surface darkening and specular response on upward faces |
+
+A track contains at most 64 keys. Invalid lengths, nonfinite values and
+out-of-range channels fail validation. Area views set RNWV v1 area flag
+`0x08` for a nonempty track. Directly after the legacy weather block,
+a little-endian u32 count precedes 36-byte rows of nine f32 values in the
+table's order. The owning snapshot and prepared scene each retain their
+own copy. No per-tick weather messages are needed. Legacy area packets
+keep their original bytes. Older clients reject the new flag.
+
+## Imported areas
+
+Legacy rain and snow fields supply independent probabilities in percent.
+Each 120 second forecast samples occurrence and a separate strength.
+Clouds can build before precipitation, and wetness can trail it. Wind
+levels 0, 1 and 2 map to calm, half and full strength before storm winds.
+Lightning uses its own percentage. Legacy interior areas are sheltered.
+Outdoor underground areas with an explicit snow chance retain it.
+The forecast is deterministic for a given area size and time. Equal-size
+areas with the same settings share a forecast.
+
+## Rendering boundaries
+
+The outdoor sky fills pixels left at clear depth. Rain and snow each
+submit one instanced draw when active, with up to 24,576 depth-tested
+quads per kind. The CPU sends 112 bytes of draw constants per active
+kind. The shader repeats a 26 m volume with near and far fades around
+the camera. Two waves displace nearby drops and flakes together along
+and across the area wind. Calm air leaves only gravity and individual
+flake flutter. Streaks follow the direction of motion in world space.
+The server clock synchronizes weather strengths. Individual flakes,
+gusts and waves animate in local scene time.
+
+Wetness uses surface orientation as an exposure estimate. The depth test
+hides precipitation behind visible geometry. A roof in an exterior area
+does not block the generation of drops beneath it. Snow does not build up,
+and lightning currently affects lighting only. Water approximates the sky
+and direct light without a reflected scene render.

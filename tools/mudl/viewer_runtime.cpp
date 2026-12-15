@@ -1440,12 +1440,6 @@ nw::render::viewer::LightingSpace resolve_scene_lighting_space(const nw::render:
     return nw::render::viewer::resolve_preview_scene_lighting_space(scene);
 }
 
-nw::render::viewer::SceneEnvironment resolve_scene_environment(
-    const AppState& state, const nw::render::viewer::PreviewScene& scene)
-{
-    return nw::render::viewer::resolve_preview_scene_environment(scene, state.area_day_night_elapsed);
-}
-
 void update_area_day_night(AppState& state, float dt)
 {
     if (!supports_area_day_night_controls_impl(state)) {
@@ -1671,6 +1665,7 @@ void load_model(AppState& state, std::string_view resref)
     state.loaded_scene_source = std::string{resref};
     state.loaded_vfx_sequence.reset();
     state.scene_time_seconds = 0.0f;
+    state.area_weather_frame = {};
     state.render_model_animation_report_logged = false;
 
     release_current_scene_and_cached_assets(state);
@@ -1738,6 +1733,7 @@ void load_vfx_sequence(AppState& state, const VfxSequence& sequence)
     state.loaded_scene_source.clear();
     state.loaded_vfx_sequence = sequence;
     state.scene_time_seconds = 0.0f;
+    state.area_weather_frame = {};
 
     release_current_scene_and_cached_assets(state);
 
@@ -1811,6 +1807,7 @@ void load_area(AppState& state, std::string_view resref)
     state.loaded_scene_source = std::string{resref};
     state.loaded_vfx_sequence.reset();
     state.scene_time_seconds = 0.0f;
+    state.area_weather_frame = {};
 
     release_current_scene_and_cached_assets(state);
     auto scene = nw::render::viewer::load_area_scene(*state.preview_resources, resref, state.preview_scene_load_options);
@@ -2239,11 +2236,11 @@ void render_frame(AppState& state)
         ctx.lighting_space = resolve_scene_lighting_space(*state.current_scene);
         ctx.unlit_preview_key_light_enabled = !state.current_scene->is_area
             && state.current_scene->has_gltf_models;
-        ctx.environment = resolve_scene_environment(state, *state.current_scene);
         ctx.local_lights = state.current_scene->render_local_lights;
 
-        const auto fog = resolve_scene_fog(state, *state.current_scene);
-        ctx.fog = fog;
+        ctx.fog = resolve_scene_fog(state, *state.current_scene);
+        nw::render::viewer::apply_scene_weather(ctx, state.area_weather_frame, *state.current_scene, state.scene_time_seconds,
+            state.weather_override);
         const uint32_t shadow_resolution = nw::render::viewer::viewer_shadow_map_resolution();
         const uint32_t shadow_cascade_count = nw::render::viewer::viewer_shadow_cascade_count();
         ctx.shadow = nw::render::viewer::resolve_scene_shadow(ctx, bounds, shadow_resolution, shadow_cascade_count);
@@ -2303,6 +2300,9 @@ void render_frame(AppState& state)
         const bool scene_has_water = state.current_scene->contains_water();
         begin_window_render();
         render_scene_pass(ctx, nw::render::viewer::RenderPassSelection::opaque_cutout);
+        if (state.current_scene->is_area && (state.current_scene->area_flags & nw::AreaFlags::interior) == nw::AreaFlags::none) {
+            render_service.fog_renderer().render_sky(cmd, ctx);
+        }
         if (scene_has_water) {
             render_scene_pass(ctx, nw::render::viewer::RenderPassSelection::water);
         }

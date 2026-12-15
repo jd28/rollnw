@@ -694,7 +694,7 @@ TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawn
     constexpr float kCycle = render::viewer::kAreaDayNightCycleSeconds;
 
     // Default NWN cadence: 2 real minutes per game hour at 60 Hz => 7200 ticks/hour.
-    LiveModuleTimeConfig cfg{
+    ModuleTimeConfig cfg{
         .start_hour = 6,
         .dawn_hour = 6,
         .dusk_hour = 18,
@@ -718,7 +718,7 @@ TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawn
     EXPECT_NEAR(elapsed[4], 0.0f, 1e-4f);
 
     // Singular wrapper matches batch path and respects slower minutes_per_hour.
-    LiveModuleTimeConfig slow_cfg{
+    ModuleTimeConfig slow_cfg{
         .start_hour = 13,
         .dawn_hour = 6,
         .dusk_hour = 18,
@@ -730,7 +730,7 @@ TEST(LivePlayClientTest, ComputeLiveDayNightElapsedSecondsUsesModuleClockAndDawn
     EXPECT_NEAR(compute_live_day_night_elapsed_seconds(slow_cfg, 3600ULL), expected, 1e-4f);
 
     // Invalid/zero config fields safely fall back to defaults (13h start, 6..18, 2 min/h, 60 Hz).
-    LiveModuleTimeConfig invalid_cfg{
+    ModuleTimeConfig invalid_cfg{
         .start_hour = 99,
         .dawn_hour = 10,
         .dusk_hour = 10,

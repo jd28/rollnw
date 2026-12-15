@@ -773,6 +773,101 @@ float4 main(float4 position : SV_Position) : SV_Target {
     EXPECT_EQ(mismatched_pixels, 0u);
 }
 
+TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
+{
+    using namespace nw::render;
+    nw::ResourceManager resman{nw::kernel::global_allocator()};
+    const auto root = std::filesystem::path{ROLLNW_TEST_SOURCE_DIR} / "lib/nw/render";
+    ASSERT_TRUE(resman.add_base_container(root, "shaders", nw::ResourceType::hlsl));
+    resman.build_registry();
+    ShaderProvider shaders{context, &resman};
+    ASSERT_TRUE(shaders.initialize());
+    RenderService service{nw::kernel::global_allocator()};
+    service.configure(context, &shaders);
+    ASSERT_TRUE(service.ensure_initialized());
+
+    ModelAsset asset;
+    auto& material = asset.materials.emplace_back();
+    material.alpha_mode = MaterialMode::water;
+    material.albedo_index = service.model_backend().fallback_albedo_index();
+    auto& quad = asset.primitives.emplace_back();
+    quad.vertices = {
+        {{-1, -1, 0.5f}, {0, 0, 1}, {0, 0}, {1, 0, 0, 1}},
+        {{1, -1, 0.5f}, {0, 0, 1}, {1, 0}, {1, 0, 0, 1}},
+        {{1, 1, 0.5f}, {0, 0, 1}, {1, 1}, {1, 0, 0, 1}},
+        {{-1, 1, 0.5f}, {0, 0, 1}, {0, 1}, {1, 0, 0, 1}},
+    };
+    quad.indices = {0, 1, 2, 0, 2, 3};
+    const auto water = upload_model_asset(asset, context);
+    ASSERT_NE(water.model, nullptr);
+
+    // Fixed side fill and no specular lights isolate surface motion from
+    // the change in highlight width and sky color during a storm.
+    RenderContext view{};
+    view.view = view.projection = glm::mat4{1};
+    view.camera_position = {0, 0, 2};
+    view.lighting_space = LightingSpace::world_space;
+    view.lighting.key_intensity = 0;
+    view.lighting.fill_intensity = 1;
+    view.lighting.ambient = {0.3f, 0.3f, 0.3f};
+    view.environment.wind_strength = 0;
+    view.time_seconds = 3.0f;
+    const std::array roots{glm::mat4{1}};
+    enum Sample {
+        clear,
+        snow,
+        drizzle,
+        rain,
+        mixed,
+        wind,
+        later,
+        count,
+    };
+    std::array<RenderContext, count> views;
+    views.fill(view);
+    views[drizzle].environment.rain = 0.25f;
+    views[rain].environment.rain = 1;
+    views[snow].environment.snow = 1;
+    views[mixed].environment.rain = views[mixed].environment.snow = 1;
+    views[wind].environment.wind_strength = 1;
+    views[later].time_seconds += 0.5f;
+    std::array<std::vector<uint8_t>, count> pixels;
+    const auto temp = nw::create_unique_tmp_path();
+    const auto cleanup = create_scope_exit([&] { std::filesystem::remove_all(temp); });
+    const auto file = temp / "water.png";
+    for (size_t i = 0; i < count; ++i) {
+        SCOPED_TRACE(i);
+        auto* cmd = begin_frame(context);
+        ASSERT_NE(cmd, nullptr);
+        cmd_begin_render(cmd, {}, RenderLoadOp::clear);
+        cmd_set_viewport(cmd, 0, 0, 64, 64);
+        cmd_set_scissor(cmd, 0, 0, 64, 64);
+        render_render_model_instances(service.model_render_context(), cmd, *water.model,
+            roots, views[i], RenderPassSelection::water);
+        cmd_end_render(cmd);
+        ASSERT_TRUE(capture_screenshot(context, cmd, file.c_str()));
+        nw::Image image{file};
+        ASSERT_TRUE(image.valid());
+        ASSERT_EQ(image.width(), 64u);
+        ASSERT_EQ(image.height(), 64u);
+        ASSERT_EQ(image.channels(), 4u);
+        pixels[i].assign(image.data(), image.data() + image.width() * image.height() * 4);
+    }
+    const auto changes = [&](Sample sample) {
+        size_t changed = 0;
+        for (size_t i = 0; i < pixels[clear].size(); ++i) {
+            changed += pixels[sample][i] != pixels[clear][i];
+        }
+        return changed;
+    };
+    EXPECT_EQ(changes(snow), 0u);
+    EXPECT_GT(changes(drizzle), 0u);
+    EXPECT_GT(changes(rain), changes(drizzle));
+    EXPECT_EQ(pixels[rain], pixels[mixed]);
+    EXPECT_GT(changes(wind), 0u);
+    EXPECT_GT(changes(later), 0u);
+}
+
 TEST_F(RenderGfxResources, ModelCullingPreservesMirrorsAndDoubleSidedMaterialsAcrossBatchPaths)
 {
     using namespace nw::render;

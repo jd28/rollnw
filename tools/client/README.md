@@ -64,6 +64,56 @@ or quitting offers Save, Discard, or Cancel. Failed saves keep the affected
 documents open and modified; Save All still attempts the other documents.
 Save or discard your changes before opening another project or module.
 
+## Previewing area weather
+
+Open **Properties → Weather** to preview an area's weather locally. Choose
+**Rain** or **Snow** and drag the intensity slider. **Clear** switches to
+clear skies. Click it again to restore the previous preview. **Auto** follows
+the area's forecast. Switching tabs preserves your preview. These controls
+leave the saved area and undo history unchanged.
+
+**Forecast now** shows current rain and snow intensity and wind strength.
+During a local preview, the top line shows what you see in the viewport.
+The forecast continues underneath. **Chance preview** means a changed draft
+is temporarily driving the effect. Wind strength includes any storm boost or
+local wind override.
+
+Below **Local preview**, the saved settings include rain, snow and lightning
+chances, wind power, day/night, lighting, shadows, fog and colors. **Wind
+Power** sets the NWN forecast's base wind to None, Weak or Strong. Storms
+can increase that base wind. Use **Auto** to see the forecast after editing.
+
+Selecting **Rain Chance** or **Snow Chance** leaves the weather and fog alone.
+Type a different value from 0 to 100 or use the arrow keys to preview that
+intensity. Returning to the original number restores the previous weather.
+Enter or leaving the field applies the chance. Escape cancels.
+The viewport then returns to Auto or your previous preview.
+
+For example, typing 45 previews snow at 45% strength. In Auto, a saved
+value of 45 gives snow a 45% chance in each two-minute forecast. Storm
+strength is rolled separately, so you may see clear skies after applying
+the edit. An explicit native weather track takes priority over these chances.
+
+Search for `weather` in the editor command palette (Ctrl+Shift+P), or press
+Backtick in the editor or live play and enter one of these commands.
+
+| Command | Effect |
+| --- | --- |
+| `area.weather.rain 0.15` | Light rain |
+| `area.weather.snow 1` | Blizzard |
+| `area.weather.wind -0.3 0.4` | Set wind toward negative X and positive Y at half strength |
+| `area.weather.wind 0 0` | Preview still air, even in a storm |
+| `area.weather.wind auto` | Release just the wind override |
+| `area.weather.clear` | Clear skies |
+| `area.weather.toggle` | Switch between clear skies and the previous weather |
+| `area.weather.auto` | Release all weather overrides |
+
+Rain and snow default to 0.5. Both accept 0 (clear) through 1 (full strength).
+The earlier `area.weather rain:0.15` form still works.
+
+See [native weather tracks](../../lib/nw/render/docs/weather.md) for timed
+changes to wind, visibility, precipitation and light.
+
 ## Editing areas
 
 Choose **Area** from the project browser's **+** menu, or **New Area...** from
@@ -97,16 +147,31 @@ undo/redo. Tile edits update changed tiles in the live area. Sound playback
 settings do not reset viewport visuals. Opening another area or using Reload
 starts a new scene.
 
+### Numeric properties
+
+In a connected workspace, **+** and **−** apply one step at a time. You can
+also type a whole number or use Up and Down, then press Enter or leave the
+field to apply it. Escape restores the last saved value. The list stays at
+the same position while the server refreshes that selection.
+
 ### Lighting colors
 
-Open an area's **Properties** tab and click a color swatch under **Lighting**.
+Open **Properties → Weather** and click a color swatch under **Lighting**.
 Drag the hue strip and the saturation and brightness square, or enter RGB
 values from 0 to 255 or a six-digit hex color such as `#687E91`. Click
 **Original** to restore the starting color. **Apply** records one edit.
 **Cancel**, Escape, or clicking outside discards the preview.
 
-The viewport uses the current hour and fog settings. Use **Set Area Time**
-to check sun or moon colors and **Toggle Area Fog** to see authored fog.
+Cycling exteriors in the area editor and F9 preview use the module's start
+hour, dawn, dusk and minutes per game hour. At two real minutes per game
+hour, a full day takes 48 minutes. The editor keeps its own clock while an
+area tab is active. Live play follows the server clock.
+
+Use **Set Area Time** (`area.set_time 13.5`) to pause at a particular hour.
+Both 0 and 24 mean midnight. **Toggle Area Time** (`area.toggle_time`)
+resumes from that hour at the module rate. **Sun Shadows** and **Moon
+Shadows** independently enable moving shadows. Use **Toggle Area Fog**
+to see authored fog.
 A stored value of `#000000` uses the viewer's fallback for that field.
 
 ### Terrain and tiles

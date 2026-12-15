@@ -333,6 +333,15 @@ fn _append_identity(rows: array!(ObjectDetailsRow), obj: object, language: int) 
 }
 
 fn _append_area_details(rows: array!(ObjectDetailsRow), obj: Area) {
+    _append_integer_details_row(rows, "Weather", "Rain Chance",
+        "core.area.AreaFields", "chance_rain", AreaPolicy.get_chance_rain(obj));
+    _append_integer_details_row(rows, "Weather", "Snow Chance",
+        "core.area.AreaFields", "chance_snow", AreaPolicy.get_chance_snow(obj));
+    _append_integer_details_row(rows, "Weather", "Lightning Chance",
+        "core.area.AreaFields", "chance_lightning", AreaPolicy.get_chance_lightning(obj));
+    _append_choice_details_row(rows, "Weather", "Wind Power",
+        _area_wind_power_details_value(AreaPolicy.get_wind_power(obj)),
+        choice_area_wind_power, AreaPolicy.get_wind_power(obj));
     Array.push(rows, _area_weather_boolean_details_row(
         "Day/Night Cycle", "day_night_cycle", AreaPolicy.get_day_night_cycle(obj)));
     Array.push(rows, _area_weather_boolean_details_row(
@@ -363,15 +372,6 @@ fn _append_area_details(rows: array!(ObjectDetailsRow), obj: Area) {
         "core.area.AreaFields", "color_moon_diffuse", AreaPolicy.get_color_moon_diffuse(obj));
     _append_integer_details_row(rows, "Lighting", "Moon Fog Color",
         "core.area.AreaFields", "color_moon_fog", AreaPolicy.get_color_moon_fog(obj));
-    _append_integer_details_row(rows, "Weather", "Rain Chance",
-        "core.area.AreaFields", "chance_rain", AreaPolicy.get_chance_rain(obj));
-    _append_integer_details_row(rows, "Weather", "Snow Chance",
-        "core.area.AreaFields", "chance_snow", AreaPolicy.get_chance_snow(obj));
-    _append_integer_details_row(rows, "Weather", "Lightning Chance",
-        "core.area.AreaFields", "chance_lightning", AreaPolicy.get_chance_lightning(obj));
-    _append_choice_details_row(rows, "Weather", "Wind Power",
-        _area_wind_power_details_value(AreaPolicy.get_wind_power(obj)),
-        choice_area_wind_power, AreaPolicy.get_wind_power(obj));
     _append_boolean_details_row(rows, "Flags", "Interior",
         "core.area.AreaFields", "flag_interior", AreaPolicy.get_flag_interior(obj));
     _append_boolean_details_row(rows, "Flags", "Underground",

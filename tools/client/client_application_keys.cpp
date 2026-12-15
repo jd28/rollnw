@@ -194,6 +194,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                         state.live_play.session.role == nw::server::SimSessionRole::dm
                             ? "Live DM commands: dm.jump, launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+B areas, Ctrl+J output, ` console, Ctrl+Shift+Q launcher)"
                             : "Live commands: launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+J output, ` console, Ctrl+Shift+Q launcher)");
+                    append_terminal(state, "info", "Local preview: area.weather.rain [0..1] | area.weather.snow [0..1] | area.weather.clear | area.weather.toggle | area.weather.auto");
                 } else if (line == "launcher" || line == "menu" || line == "disconnect" || line == "live.launcher") {
                     set_input_value(doc, "terminal_input", "");
                     const auto pane = (state.live_play.requested_role == nw::server::SimSessionRole::dm)
@@ -211,7 +212,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                         append_terminal(state, "warn", "dm.jump requires an active DM session");
                     }
                 } else {
-                    append_terminal(state, "warn", std::string{"Unknown live command: "} + line);
+                    append_terminal_result(state, state.backend.live_console_execute(line));
                 }
                 set_input_value(doc, "terminal_input", "");
             }
@@ -611,19 +612,23 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                     auto result = state.backend.console_execute(line, command_context(state, nw::toolset::CommandSource::terminal));
                     result = resolve_command_result(
                         state, std::move(result), true);
-                    const bool editor_visibility_changed = state.shell.object_editor_visibility_dirty;
-                    if (result.ok() && state.shell.showing_project_tree) {
-                        remember_recent_project(state, state.backend.current_project_dir());
+                    if (result.weather_preview_changed) {
+                        sync_area_weather_controls(doc, state.shell);
+                    } else {
+                        const bool editor_visibility_changed = state.shell.object_editor_visibility_dirty;
+                        if (result.ok() && state.shell.showing_project_tree) {
+                            remember_recent_project(state, state.backend.current_project_dir());
+                        }
+                        sync_shell_visibility(context, palette_context, doc, palette_doc, state);
+                        if (result.ok()
+                            && (state.shell.showing_areas
+                                || state.shell.showing_project_tree
+                                || state.shell.showing_areas != was_showing_areas
+                                || state.shell.showing_project_tree != was_showing_project)) {
+                            refresh_recent_list(doc, state);
+                        }
+                        if (!editor_visibility_changed || state.workspace.active_tab_id() != previous_tab_id) { refresh_workspace_view(doc, state); }
                     }
-                    sync_shell_visibility(context, palette_context, doc, palette_doc, state);
-                    if (result.ok()
-                        && (state.shell.showing_areas
-                            || state.shell.showing_project_tree
-                            || state.shell.showing_areas != was_showing_areas
-                            || state.shell.showing_project_tree != was_showing_project)) {
-                        refresh_recent_list(doc, state);
-                    }
-                    if (!editor_visibility_changed || state.workspace.active_tab_id() != previous_tab_id) { refresh_workspace_view(doc, state); }
                 } else {
                     append_terminal(state, "error", "Backend initialization failed");
                 }

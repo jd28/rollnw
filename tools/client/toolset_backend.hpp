@@ -187,6 +187,7 @@ public:
     [[nodiscard]] bool is_open_module_dialog_invocation(std::string_view line) const;
     [[nodiscard]] bool is_open_project_dialog_invocation(std::string_view line) const;
     CommandResult console_execute(std::string_view line, CommandContext context);
+    CommandResult live_console_execute(std::string_view line);
 
 private:
     enum class BlueprintReferenceScope : uint8_t {

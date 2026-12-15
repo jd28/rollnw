@@ -176,6 +176,7 @@ ParticleRenderer::~ParticleRenderer()
     if (path_additive_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, path_additive_pipeline_);
     if (path_cutout_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, path_cutout_pipeline_);
     if (transparent_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, transparent_pipeline_);
+    if (precipitation_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, precipitation_pipeline_);
     if (additive_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, additive_pipeline_);
     if (cutout_pipeline_.valid()) nw::gfx::destroy_pipeline(ctx_, cutout_pipeline_);
 }
@@ -239,6 +240,20 @@ bool ParticleRenderer::initialize(ShaderProvider& shader_provider)
         LOG_F(WARNING, "Failed to create transparent particle pipeline");
     }
 
+    auto precipitation = particle_desc;
+    precipitation.vs = shader_provider.get_shader("render_precipitation.vs.hlsl");
+    precipitation.fs = shader_provider.get_shader("render_precipitation.ps.hlsl");
+    precipitation.uses_bindless_sampled_textures = false;
+    precipitation.uses_storage_buffer = false;
+    precipitation.storage_buffer_count = 0;
+    precipitation.vertex_attributes.resize(1);
+    if (precipitation.vs.valid() && precipitation.fs.valid()) {
+        precipitation_pipeline_ = nw::gfx::create_pipeline(ctx_, precipitation);
+    }
+    if (!precipitation_pipeline_.valid()) {
+        LOG_F(WARNING, "Precipitation pipeline unavailable");
+    }
+
     auto additive_desc = particle_desc;
     additive_desc.blend_mode = nw::gfx::BlendMode::additive;
     additive_pipeline_ = nw::gfx::create_pipeline(ctx_, additive_desc);
@@ -285,6 +300,41 @@ bool ParticleRenderer::initialize(ShaderProvider& shader_provider)
     }
 
     return true;
+}
+
+void ParticleRenderer::render_precipitation(nw::gfx::CommandList* cmd, const RenderContext& ctx)
+{
+    const auto& env = ctx.environment;
+    if (!(env.rain > 0 || env.snow > 0) || !cmd || !precipitation_pipeline_.valid()
+        || !billboard_vertices_.valid()) { return; }
+
+    // Matches PrecipitationConstants. Only the active prefix of each stable
+    // instance sequence is drawn. The shader fades the last few percent in.
+    struct Constants {
+        glm::mat4 view_projection;
+        glm::vec4 camera_time, wind, color;
+    } data{};
+    static_assert(sizeof(Constants) == 112);
+    data.view_projection = ctx.projection * ctx.view;
+    data.camera_time = glm::vec4(ctx.camera_position, ctx.time_seconds);
+    const float brightness = std::clamp(0.45f + 0.60f * ctx.lighting.key_intensity
+            + 1.25f * ctx.lighting.ambient.g,
+        0.25f, 1.0f);
+    nw::gfx::cmd_bind_pipeline(cmd, precipitation_pipeline_);
+    nw::gfx::cmd_bind_vertex_buffer(cmd, billboard_vertices_, sizeof(ParticleBillboardVertex));
+    for (const bool snow : {false, true}) {
+        const float strength = snow ? env.snow : env.rain;
+        if (!(strength > 0)) { continue; }
+        auto uniforms = nw::gfx::allocate_uniform_span(ctx_, sizeof(data));
+        if (!uniforms.data) { return; }
+        const float count = 24576.0f * std::min(strength, 1.0f);
+        data.wind = glm::vec4(env.wind_direction * env.wind_strength, count, snow ? 1.0f : 0.0f);
+        const float intensity = snow ? std::min(1.0f, brightness + 0.12f) : brightness;
+        data.color = glm::vec4(glm::vec3{0.87f, 0.94f, 1} * intensity, strength);
+        std::memcpy(uniforms.data, &data, sizeof(data));
+        nw::gfx::cmd_bind_resources(cmd, precipitation_pipeline_, uniforms);
+        nw::gfx::cmd_draw(cmd, 6, static_cast<uint32_t>(std::ceil(count)));
+    }
 }
 
 nw::gfx::StorageSpan ParticleRenderer::upload_instances(

@@ -132,7 +132,7 @@ void sample_pointer(Rml::ElementDocument* doc, ColorPicker& draft, const Rml::Ev
 bool current_picker(const AreaColorPicker& picker, const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
 {
     const auto& details = state.object_details;
-    if (state.object_workbench_surface != ObjectWorkbenchSurface::details
+    if (!uses_property_rows(state.object_workbench_surface)
         || !active_object_details_matches_tab(state, workspace) || workspace.read_only != details.external
         || details.object != picker.area || picker.area.type != ObjectType::area
         || (!details.external && smalls_rmlui_host().active_object() != picker.area)

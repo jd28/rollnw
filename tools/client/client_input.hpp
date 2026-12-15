@@ -28,7 +28,7 @@ Rml::Element* element_at_mouse(Rml::Context* context, SDL_Window* window,
     const SDL_MouseButtonEvent& event);
 // End an edit before native mouse handling consumes a click outside its input.
 // Blur may replace markup; reacquire any subsequent DOM target after this call.
-void blur_focused_object_variable_input(Rml::Context* context, Rml::Vector2f point);
+void blur_focused_workbench_input(Rml::Context* context, Rml::Vector2f point);
 
 // Current mode/capture facts supplied by their actual owners. This flat input
 // owns no feature state. Visibility and focus are captured again by the adapter.

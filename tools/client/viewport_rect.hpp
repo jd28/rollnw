@@ -1,11 +1,13 @@
 #pragma once
 
 #include <nw/objects/ObjectHandle.hpp>
+#include <nw/objects/Weather.hpp>
 #include <nw/render/render_context.hpp>
 
 #include <glm/vec3.hpp>
 
 #include <cstdint>
+#include <optional>
 
 inline constexpr const char* kClientGpuTimerUi = "rollnw.client.ui";
 inline constexpr const char* kClientGpuTimerViewport = "rollnw.client.viewport";
@@ -87,11 +89,12 @@ struct ClientAreaViewerOptions {
     uint32_t forward_plus_depth_slices = 8;
     uint32_t forward_plus_max_lights_per_cluster = 128;
     nw::render::ForwardPlusDebugMode forward_plus_debug_mode = nw::render::ForwardPlusDebugMode::off;
+    std::optional<nw::WeatherState> weather_override;
+    std::optional<glm::vec2> wind_override;
     bool fog_enabled = false;
     bool shadows_enabled = true;
-    bool day_night_autoplay = true;
-    float day_night_elapsed_seconds = 0.0f;
-    uint64_t day_night_time_generation = 0;
+    // Resolved module phase. The editor owns playback and manual seeks.
+    float day_night_phase = 0.25f;
     uint64_t reload_generation = 0;
 };
 
