@@ -924,22 +924,19 @@ void ToolsetBackend::register_shell_commands()
 
             errno = 0;
             char* end = nullptr;
-            const float hour = std::strtof(hour_text.c_str(), &end);
+            const double hour = std::strtod(hour_text.c_str(), &end);
             while (end && std::isspace(static_cast<unsigned char>(*end))) {
                 ++end;
             }
             if (end == hour_text.c_str() || (end && *end != '\0') || errno == ERANGE
-                || !std::isfinite(hour) || hour < 0.0f || hour > 24.0f) {
+                || !std::isfinite(hour) || hour < 0.0 || hour > 24.0) {
                 return command_result(CommandStatus::rejected,
                     "Area time must be an hour from 0 to 24",
                     CommandOutputChannel::warn);
             }
 
-            // Preview phase zero is dawn. Both 0 and 24 denote midnight.
-            const float since_dawn = hour < 6.0f ? hour + 18.0f : hour - 6.0f;
-            shell_->viewer_area_day_night_elapsed_seconds = (since_dawn / 24.0f) * nw::render::viewer::kAreaDayNightCycleSeconds;
+            shell_->viewer_area_hour = hour == 24.0 ? 0.0 : hour;
             shell_->viewer_area_day_night_autoplay = false;
-            ++shell_->viewer_area_day_night_time_generation;
             return command_result(CommandStatus::success,
                 std::string{"Area time set to "} + hour_text,
                 CommandOutputChannel::info);

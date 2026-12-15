@@ -77,9 +77,10 @@ chances, wind power, day/night, lighting, shadows, fog and colors. **Wind
 Power** sets the NWN forecast's base wind to None, Weak or Strong. Storms
 can increase that base wind. Use **Auto** to see the forecast after editing.
 
-When you edit **Rain Chance** or **Snow Chance**, the viewport temporarily
-shows that percentage as intensity. Type a number from 0 to 100 or use the
-arrow keys. Enter or leaving the field applies the chance. Escape cancels.
+Selecting **Rain Chance** or **Snow Chance** leaves the weather and fog alone.
+Type a different value from 0 to 100 or use the arrow keys to preview that
+intensity. Returning to the original number restores the previous weather.
+Enter or leaving the field applies the chance. Escape cancels.
 The viewport then returns to Auto or your previous preview.
 
 For example, typing 45 previews snow at 45% strength. In Auto, a saved
@@ -155,11 +156,16 @@ values from 0 to 255 or a six-digit hex color such as `#687E91`. Click
 **Original** to restore the starting color. **Apply** records one edit.
 **Cancel**, Escape, or clicking outside discards the preview.
 
-The viewport uses the current hour and fog settings. In a cycling exterior,
-use **Set Area Time** to pause at a particular hour. The preview starts
-dawn at 6, reaches noon at 12 and dusk at 18. Both 0 and 24 mean midnight.
-**Toggle Area Time** resumes the cycle. **Sun Shadows** and **Moon Shadows**
-independently enable moving shadows. Use **Toggle Area Fog** to see authored fog.
+Cycling exteriors in the area editor and F9 preview use the module's start
+hour, dawn, dusk and minutes per game hour. At two real minutes per game
+hour, a full day takes 48 minutes. The editor keeps its own clock while an
+area tab is active. Live play follows the server clock.
+
+Use **Set Area Time** (`area.set_time 13.5`) to pause at a particular hour.
+Both 0 and 24 mean midnight. **Toggle Area Time** (`area.toggle_time`)
+resumes from that hour at the module rate. **Sun Shadows** and **Moon
+Shadows** independently enable moving shadows. Use **Toggle Area Fog**
+to see authored fog.
 A stored value of `#000000` uses the viewer's fallback for that field.
 
 ### Terrain and tiles

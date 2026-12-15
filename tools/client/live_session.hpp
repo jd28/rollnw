@@ -1,5 +1,6 @@
 #pragma once
 
+#include "module_time.hpp"
 #include "preview_session.hpp"
 
 #include <nw/nav/NavGeometry.hpp>
@@ -128,17 +129,6 @@ struct LiveCommandBuildStats {
     size_t rejected_overflow = 0;
 };
 
-// Module clock configuration advertised by server in `session_ready`.
-struct LiveModuleTimeConfig {
-    uint8_t start_hour = 13;
-    uint8_t dawn_hour = 6;
-    uint8_t dusk_hour = 18;
-    uint8_t minutes_per_hour = 2;
-    uint64_t ticks_per_second = 60;
-
-    bool operator==(const LiveModuleTimeConfig&) const = default;
-};
-
 // Pure headless owner of replicated live-play client state.
 // No SDL, GPU, RmlUi, or transport handles. All tables and queues are strictly
 // bounded and maintained on a single owner thread.
@@ -153,7 +143,7 @@ struct LivePlaySession {
     ObjectHandle area_handle{};
     server::RunMode run_mode = server::RunMode::live_game;
     server::SimSessionRole role = server::SimSessionRole::player;
-    LiveModuleTimeConfig module_time{};
+    ModuleTimeConfig module_time{};
     std::vector<LiveDmAreaEntry> dm_areas;
     bool possessing = false;
     std::string area_resref;

@@ -154,7 +154,6 @@ int run_client_application(const char* executable, const ClientApplicationOption
     ObjectWorkbenchChangeListener object_workbench_change_listener{state};
     context->AddEventListener(
         "change", &object_workbench_change_listener, false);
-    context->AddEventListener("focus", &object_workbench_change_listener, true);
     context->AddEventListener(
         "blur", &object_workbench_change_listener, true);
     context->AddEventListener(
@@ -165,7 +164,6 @@ int run_client_application(const char* executable, const ClientApplicationOption
     const auto workbench_listener_cleanup = create_scope_exit([&] {
         if (!rml_runtime.contexts().toolset) { return; }
         context->RemoveEventListener("change", &object_workbench_change_listener, false);
-        context->RemoveEventListener("focus", &object_workbench_change_listener, true);
         context->RemoveEventListener("blur", &object_workbench_change_listener, true);
         context->RemoveEventListener("click", &object_workbench_change_listener, false);
         for (const auto* event : nw::toolset::inventory_workbench_drag_events) {

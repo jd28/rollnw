@@ -11,6 +11,7 @@
 
 #include <nw/formats/Tileset.hpp>
 
+#include <nw/render/viewer/area_lighting.hpp>
 #include <nw/render/viewer/device.hpp>
 #include <nw/render/viewer/preview_model_animation.hpp>
 #include <nw/render/viewer/scene_debug.hpp>
@@ -3852,6 +3853,30 @@ protected:
     }
 };
 } // namespace
+
+TEST_F(BrowserClientViewport, AreaEditorUsesOnlyTheSuppliedModulePhase)
+{
+    prepare_loading();
+    snapshot.view.flags = AreaFlags::none;
+    snapshot.view.weather.day_night_cycle = 1;
+    const auto installed = load_receipt();
+    ClientAreaViewerOptions options;
+    options.day_night_phase = 7.0f / 24;
+    client->set_area_options(options);
+    auto* prepared = finish_client_loading();
+    ASSERT_NE(prepared, nullptr);
+    applied(installed);
+    EXPECT_FALSE(prepared->area_day_night_autoplay());
+    const float initial = options.day_night_phase * viewer::kAreaDayNightCycleSeconds;
+    EXPECT_FLOAT_EQ(prepared->area_day_night_elapsed_seconds(), initial);
+    prepared->tick(1000);
+    EXPECT_FLOAT_EQ(prepared->area_day_night_elapsed_seconds(), initial);
+    options.day_night_phase = 0.75f;
+    client->set_area_options(options);
+    ASSERT_TRUE(draw_client());
+    EXPECT_FLOAT_EQ(prepared->area_day_night_elapsed_seconds(), viewer::kAreaDayNightCycleSeconds * 0.75f);
+    EXPECT_EQ(prepared->scene()->area_weather.is_night, 1);
+}
 
 TEST_F(BrowserClientViewport, ColorApplyAndUndoDrawThroughResyncWithoutReplacingTheScene)
 {

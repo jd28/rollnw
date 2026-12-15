@@ -31,6 +31,20 @@ void append_bounded(std::vector<std::pair<std::string, std::string>>& lines,
 
 } // namespace
 
+void ShellController::set_viewer_module_time(ModuleTimeConfig config) noexcept
+{
+    viewer_module_time = config.normalized();
+    viewer_area_hour = viewer_module_time.start_hour;
+    viewer_area_day_night_autoplay = true;
+}
+
+void ShellController::advance_viewer_area_time(double seconds) noexcept
+{
+    if (viewer_area_day_night_autoplay) {
+        viewer_area_hour = viewer_module_time.hour_after(viewer_area_hour, seconds);
+    }
+}
+
 void ShellController::set_showing_areas(bool visible) noexcept
 {
     showing_areas = visible;

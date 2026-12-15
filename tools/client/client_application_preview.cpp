@@ -147,9 +147,7 @@ void sync_viewer_render_options(ClientRenderer& renderer, const ClientApplicatio
         .wind_override = state.shell.viewer_area_wind,
         .fog_enabled = state.shell.viewer_area_fog_enabled,
         .shadows_enabled = state.shell.viewer_area_shadows_enabled,
-        .day_night_autoplay = state.shell.viewer_area_day_night_autoplay,
-        .day_night_elapsed_seconds = state.shell.viewer_area_day_night_elapsed_seconds,
-        .day_night_time_generation = state.shell.viewer_area_day_night_time_generation,
+        .day_night_phase = static_cast<float>(state.shell.viewer_module_time.phase_at_hour(state.shell.viewer_area_hour)),
         .reload_generation = state.shell.viewer_area_reload_generation,
     });
 }

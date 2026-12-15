@@ -93,9 +93,8 @@ struct ClientAreaViewerOptions {
     std::optional<glm::vec2> wind_override;
     bool fog_enabled = false;
     bool shadows_enabled = true;
-    bool day_night_autoplay = true;
-    float day_night_elapsed_seconds = 0.0f;
-    uint64_t day_night_time_generation = 0;
+    // Resolved module phase. The editor owns playback and manual seeks.
+    float day_night_phase = 0.25f;
     uint64_t reload_generation = 0;
 };
 

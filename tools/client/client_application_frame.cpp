@@ -556,6 +556,9 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                                                                                  : nw::toolset::play_preview_pointer_cursor(renderer, state.play_preview, *hover_pixel, viewer_viewport->rect));
         }
     }
+    if (const auto* tab = state.workspace.active_tab(); tab && tab->kind == nw::toolset::WorkspaceTabKind::area) {
+        state.shell.advance_viewer_area_time(raw_frame_delta_seconds);
+    }
     sync_viewer_render_options(renderer, state);
     if (render_client_browser_area(surfaces, renderer, state, viewer_viewport, frame_delta_ms)) {
         auto& preview = state.workbench.item_preview;
@@ -584,7 +587,6 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
     const bool viewer_requested = viewer_viewport.has_value()
         || data_workbench_preview || retained_item_area;
     if (viewer_requested) {
-        sync_viewer_render_options(renderer, state);
         bool viewer_ready = false;
         WorkspaceViewerViewportKind viewer_kind = WorkspaceViewerViewportKind::preview;
         {

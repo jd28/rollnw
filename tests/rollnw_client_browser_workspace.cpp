@@ -1,7 +1,5 @@
 #include "rollnw_client_browser_workspace_fixtures.hpp"
 
-#include <nw/render/viewer/area_lighting.hpp>
-
 TEST_F(ClientBrowserWorkspace, DisplayScaleKeepsShellGeometryAndTreeScrollAligned)
 {
     ShellController shell;
@@ -1833,11 +1831,51 @@ TEST_F(ClientShellView, AreaTimeCommandsUseDawnAsThePreviewOrigin)
              std::pair{"0", 0.75f}, std::pair{"6", 0.0f}, std::pair{"12", 0.25f},
              std::pair{"18", 0.5f}, std::pair{"24", 0.75f}}) {
         ASSERT_TRUE(backend.console_execute(std::string{"area.set_time "} + hour, {}).ok());
-        EXPECT_FLOAT_EQ(shell.viewer_area_day_night_elapsed_seconds, phase * nw::render::viewer::kAreaDayNightCycleSeconds);
+        EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), phase);
         EXPECT_FALSE(shell.viewer_area_day_night_autoplay);
     }
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 0);
     ASSERT_TRUE(backend.console_execute("area.toggle_time", {}).ok());
     EXPECT_TRUE(shell.viewer_area_day_night_autoplay);
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 1);
+
+    shell.set_viewer_module_time({.start_hour = 9, .dawn_hour = 5, .dusk_hour = 21, .minutes_per_hour = 4});
+    ASSERT_TRUE(backend.console_execute("area.set_time 5", {}).ok());
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0);
+    ASSERT_TRUE(backend.console_execute("area.set_time 21", {}).ok());
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.5);
+    ASSERT_TRUE(backend.console_execute("area.toggle_time", {}).ok());
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 21.5);
+}
+
+TEST_F(ClientShellView, AreaTimeUsesModulePaceAndWrapsWithoutAnAcceleratedPreview)
+{
+    ShellController shell;
+    shell.set_viewer_module_time({.start_hour = 13, .dawn_hour = 6, .dusk_hour = 18, .minutes_per_hour = 2});
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+    shell.advance_viewer_area_time(45);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13.375);
+    shell.advance_viewer_area_time(555);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 18);
+    shell.advance_viewer_area_time(2280);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+    shell.advance_viewer_area_time(-1);
+    shell.advance_viewer_area_time(NAN);
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
+
+    shell.set_viewer_module_time({.start_hour = 22, .dawn_hour = 20, .dusk_hour = 4, .minutes_per_hour = 1});
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.125);
+    shell.advance_viewer_area_time(120);
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.25);
+    shell.advance_viewer_area_time(240);
+    EXPECT_DOUBLE_EQ(shell.viewer_module_time.phase_at_hour(shell.viewer_area_hour), 0.5);
+
+    shell.set_viewer_module_time({.start_hour = 24, .dawn_hour = 4, .dusk_hour = 4, .minutes_per_hour = 0});
+    EXPECT_EQ(shell.viewer_module_time, ModuleTimeConfig{});
+    EXPECT_DOUBLE_EQ(shell.viewer_area_hour, 13);
 }
 
 TEST_F(ClientShellView, WeatherWindOverridesOnlyWindUntilReset)

@@ -1955,13 +1955,25 @@ TEST_F(ClientReceivedTextPanel, WeatherChancePreviewsIntensityThenCommitsOnceOrC
         EXPECT_EQ(handle_object_workbench_field_key(key, context, document, view, workspace, backend, shell, command),
             ObjectWorkbenchFieldKeyEffect::handled);
     };
+    auto* note = document->GetElementById("precipitation_preview");
+    ASSERT_TRUE(note);
+    ASSERT_TRUE(field());
+    ASSERT_TRUE(field()->Focus());
+    EXPECT_FALSE(view.precipitation_preview);
+    EXPECT_FALSE(note->GetParentNode()->IsClassSet("previewing"));
+    ASSERT_NO_FATAL_FAILURE(type("98"));
+    EXPECT_FALSE(view.precipitation_preview);
+    ASSERT_NO_FATAL_FAILURE(type("45"));
+    ASSERT_TRUE(view.precipitation_preview);
+    ASSERT_NO_FATAL_FAILURE(type("98"));
+    EXPECT_FALSE(view.precipitation_preview);
+    EXPECT_FALSE(note->GetParentNode()->IsClassSet("previewing"));
+    EXPECT_FALSE(authoring->integer_edit);
     ASSERT_NO_FATAL_FAILURE(type("45"));
     ASSERT_TRUE(view.precipitation_preview);
     EXPECT_FLOAT_EQ(view.precipitation_preview->snow, 0.45f);
     EXPECT_FLOAT_EQ(view.precipitation_preview->rain, 0);
     EXPECT_FALSE(authoring->integer_edit);
-    auto* note = document->GetElementById("precipitation_preview");
-    ASSERT_TRUE(note);
     EXPECT_TRUE(note->GetParentNode()->IsClassSet("previewing"));
     EXPECT_NE(note->GetInnerRML().find("45%"), std::string::npos);
     press(SDLK_UP);
@@ -1983,6 +1995,9 @@ TEST_F(ClientReceivedTextPanel, WeatherChancePreviewsIntensityThenCommitsOnceOrC
     EXPECT_EQ(field()->GetValue(), "98");
 
     row.field_index = uint32_t(nw::ObjectAreaField::chance_rain);
+    ASSERT_TRUE(field()->Focus());
+    EXPECT_FALSE(view.precipitation_preview);
+    EXPECT_FALSE(note->GetParentNode()->IsClassSet("previewing"));
     ASSERT_NO_FATAL_FAILURE(type("100"));
     ASSERT_TRUE(view.precipitation_preview);
     EXPECT_FLOAT_EQ(view.precipitation_preview->rain, 1);

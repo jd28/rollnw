@@ -27,7 +27,7 @@ namespace {
 constexpr size_t k_max_actor_inserts_per_frame = 16;
 constexpr size_t k_max_actor_removals_per_frame = 128;
 
-[[nodiscard]] double live_ticks_per_second(const LiveModuleTimeConfig& config) noexcept
+[[nodiscard]] double live_ticks_per_second(const ModuleTimeConfig& config) noexcept
 {
     const auto rate = config.ticks_per_second;
     return rate >= 1 && rate <= 1000 ? static_cast<double>(rate) : 60.0;
@@ -510,44 +510,17 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
 }
 
 float compute_live_day_night_elapsed_seconds_continuous(
-    const LiveModuleTimeConfig& config,
+    const ModuleTimeConfig& config,
     double continuous_tick) noexcept
 {
-    const uint8_t start_hour = config.start_hour < 24u ? config.start_hour : uint8_t{13};
-    const bool valid_dawn_dusk = config.dawn_hour < 24u
-        && config.dusk_hour < 24u
-        && config.dawn_hour != config.dusk_hour;
-    const uint8_t dawn_hour = valid_dawn_dusk ? config.dawn_hour : uint8_t{6};
-    const uint8_t dusk_hour = valid_dawn_dusk ? config.dusk_hour : uint8_t{18};
-    const uint8_t minutes_per_hour = (config.minutes_per_hour >= 1u && config.minutes_per_hour <= 60u)
-        ? config.minutes_per_hour
-        : uint8_t{2};
-
-    const double clamped_tick = (std::isfinite(continuous_tick) && continuous_tick > 0.0)
-        ? continuous_tick
-        : 0.0;
-    const double ticks_per_game_hour = live_ticks_per_second(config)
-        * static_cast<double>(minutes_per_hour) * 60.0;
-    const double day_span = static_cast<double>((static_cast<int>(dusk_hour) - static_cast<int>(dawn_hour) + 24) % 24);
-    const double night_span = 24.0 - day_span;
-
-    const double elapsed_hours = clamped_tick / ticks_per_game_hour;
-    double hour = std::fmod(static_cast<double>(start_hour) + elapsed_hours, 24.0);
-    if (!std::isfinite(hour) || hour < 0.0) {
-        hour = 0.0;
-    }
-    double since_dawn = std::fmod(hour - static_cast<double>(dawn_hour) + 24.0, 24.0);
-    if (!std::isfinite(since_dawn) || since_dawn < 0.0) {
-        since_dawn = 0.0;
-    }
-    const double cycle_t = (since_dawn < day_span)
-        ? (0.5 * since_dawn / day_span)
-        : (0.5 + 0.5 * (since_dawn - day_span) / night_span);
+    const auto time = config.normalized();
+    const double hour = time.hour_after(time.start_hour, continuous_tick / static_cast<double>(time.ticks_per_second));
+    const double cycle_t = time.phase_at_hour(hour);
     return render::viewer::normalize_area_day_night_elapsed_seconds(
         static_cast<float>(cycle_t) * render::viewer::kAreaDayNightCycleSeconds);
 }
 
-bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& config,
+bool compute_live_day_night_elapsed_seconds_batch(const ModuleTimeConfig& config,
     std::span<const uint64_t> ticks,
     std::span<float> out_elapsed) noexcept
 {
@@ -563,7 +536,7 @@ bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& co
     return true;
 }
 
-float compute_live_day_night_elapsed_seconds(const LiveModuleTimeConfig& config, uint64_t tick) noexcept
+float compute_live_day_night_elapsed_seconds(const ModuleTimeConfig& config, uint64_t tick) noexcept
 {
     float out = 0.0f;
     (void)compute_live_day_night_elapsed_seconds_batch(config, std::span{&tick, 1}, std::span{&out, 1});

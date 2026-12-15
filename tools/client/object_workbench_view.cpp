@@ -756,10 +756,16 @@ void preview_precipitation_input(Rml::Element* control, ObjectWorkbenchViewState
     const auto* input = rmlui_dynamic_cast<Rml::ElementFormControl*>(control);
     if (!input) { return; }
     const auto value = parse_decimal_int32(input->GetValue());
+    auto* note = find_el(control->GetOwnerDocument(), "precipitation_preview");
+    if (value == row.edit_value) {
+        state.precipitation_preview.reset();
+        if (note) { note->GetParentNode()->SetClass("previewing", false); }
+        return;
+    }
     const bool snow = row.field_index == uint32_t(ObjectAreaField::chance_snow);
     const auto type = snow ? render::SceneWeatherType::snow : render::SceneWeatherType::rain;
     state.precipitation_preview = value ? render::viewer::precipitation_preset(type, float(*value) / 100.0f) : std::nullopt;
-    if (auto* note = find_el(control->GetOwnerDocument(), "precipitation_preview")) {
+    if (note) {
         note->GetParentNode()->SetClass("previewing", true);
         note->SetInnerRML(state.precipitation_preview
                 ? std::string{snow ? "Snow preview " : "Rain preview "} + std::to_string(*value) + "% intensity   ·   Enter applies chance   ·   Esc cancels"
@@ -877,8 +883,7 @@ public:
                             input->SetValue(target->GetAttribute<Rml::String>("data-current", ""));
                         }
                     }
-                } else if (event == Rml::EventId::Focus
-                    || (event == Rml::EventId::Change && target->GetContext()->GetFocusElement() == target)) {
+                } else if (event == Rml::EventId::Change && target->GetContext()->GetFocusElement() == target) {
                     preview_precipitation_input(target, state_, workspace_);
                 }
                 return;

@@ -352,7 +352,7 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
         }
     }
 
-    LiveModuleTimeConfig parsed_module_time{};
+    ModuleTimeConfig parsed_module_time{};
     if (doc.contains("module_time")) {
         if (!doc["module_time"].is_object()) {
             error = "Invalid module_time in session_ready";
@@ -390,17 +390,7 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
             parsed_module_time.ticks_per_second = tps;
         }
     }
-    if (parsed_module_time.start_hour >= 24u) {
-        parsed_module_time.start_hour = 13u;
-    }
-    if (parsed_module_time.dawn_hour >= 24u || parsed_module_time.dusk_hour >= 24u
-        || parsed_module_time.dawn_hour == parsed_module_time.dusk_hour) {
-        parsed_module_time.dawn_hour = 6u;
-        parsed_module_time.dusk_hour = 18u;
-    }
-    if (parsed_module_time.minutes_per_hour < 1u || parsed_module_time.minutes_per_hour > 60u) {
-        parsed_module_time.minutes_per_hour = 2u;
-    }
+    parsed_module_time = parsed_module_time.normalized();
 
     std::vector<LiveDmAreaEntry> parsed_areas;
     if (doc.contains("areas")) {

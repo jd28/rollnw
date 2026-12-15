@@ -121,19 +121,19 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
 // ticks_per_second. Mismatched span sizes fill outputs with 0.0f and return false.
 // Out-of-range config fields fall back to NWN defaults (13h start, 6h dawn,
 // 18h dusk, 2 min/hour, 60 ticks/sec).
-bool compute_live_day_night_elapsed_seconds_batch(const LiveModuleTimeConfig& config,
+bool compute_live_day_night_elapsed_seconds_batch(const ModuleTimeConfig& config,
     std::span<const uint64_t> ticks,
     std::span<float> out_elapsed) noexcept;
 
 // Singular wrapper (count = 1) over compute_live_day_night_elapsed_seconds_batch.
 [[nodiscard]] float compute_live_day_night_elapsed_seconds(
-    const LiveModuleTimeConfig& config,
+    const ModuleTimeConfig& config,
     uint64_t tick) noexcept;
 
 // Continuous fractional-tick variant for smooth per-frame day/night progression
 // between discrete 20 Hz server pose packets (no second-hand stepping).
 [[nodiscard]] float compute_live_day_night_elapsed_seconds_continuous(
-    const LiveModuleTimeConfig& config,
+    const ModuleTimeConfig& config,
     double continuous_tick) noexcept;
 
 // Estimates the smooth continuous server tick at render_time_s using the
