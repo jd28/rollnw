@@ -824,6 +824,9 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
         later,
         shore,
         other_level,
+        sunlit,
+        shaded,
+        crossing,
         count,
     };
     std::array<RenderContext, count> views;
@@ -839,6 +842,27 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     const float bank_index = static_cast<float>(service.model_backend().fallback_emissive_index());
     views[shore].environment.water_shore = {0.1f, 0.1f, 0.5f, bank_index};
     views[other_level].environment.water_shore = {0.1f, 0.1f, 1.5f, bank_index};
+    // A constant-depth blocker just above the flat mesh should shade
+    // troughs and leave crests in sunlight. Bracket it with fully lit and
+    // fully shaded renders of exactly the same waves.
+    views[sunlit].lighting.key_direction = {0, 0, 1};
+    views[sunlit].lighting.key_intensity = 1.0f;
+    for (const auto sample : {shaded, crossing}) {
+        views[sample] = views[sunlit];
+        auto& shadow = views[sample].shadow;
+        shadow.enabled = true;
+        shadow.split_distances = {10, 20, 30};
+        // Look down from z = 1. Higher waves are closer to the light.
+        auto& projection = shadow.world_to_shadow[0];
+        projection = glm::mat4{1};
+        projection[0][0] = projection[1][1] = 0.5f;
+        projection[2][2] = -1.0f;
+        projection[3][2] = 1.0f;
+        shadow.depth_textures[0] = texture(Fmt::RGBA8);
+        std::array<uint8_t, 4 * 4 * 4> depth{};
+        depth.fill(sample == crossing ? 127 : 0);
+        ASSERT_TRUE(upload_texture_rgba8(context, shadow.depth_textures[0], depth.data(), depth.size()));
+    }
     std::array<std::vector<uint8_t>, count> pixels;
     const auto temp = nw::create_unique_tmp_path();
     const auto cleanup = create_scope_exit([&] { std::filesystem::remove_all(temp); });
@@ -877,6 +901,15 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     EXPECT_GT(changes(shore), 0u);
     EXPECT_LE(changes(shore), pixels[clear].size() / 4);
     EXPECT_EQ(changes(other_level), 0u);
+    size_t crests = 0, troughs = 0;
+    for (size_t i = 0; i < pixels[clear].size(); i += 4) {
+        const auto green = i + 1;
+        if (pixels[sunlit][green] <= pixels[shaded][green]) { continue; }
+        crests += pixels[crossing][green] == pixels[sunlit][green];
+        troughs += pixels[crossing][green] == pixels[shaded][green];
+    }
+    EXPECT_GT(crests, 0u);
+    EXPECT_GT(troughs, 0u);
 }
 
 TEST_F(RenderGfxResources, ModelCullingPreservesMirrorsAndDoubleSidedMaterialsAcrossBatchPaths)

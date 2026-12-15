@@ -141,6 +141,12 @@ Wind moves the shorter waves using the same accumulated displacement as
 clouds. A gust changes their speed without resetting their phase. Rain
 adds rings. Snow affects highlight width without spawning rain impacts.
 
+Water samples the directional shadow map at the height of the swell.
+Away from sun glints, the wave slope shifts that sample to approximate
+refraction. Shadows lose contrast in open water but still shade glints
+and foam at full strength. A shadow on the water does not darken the
+reflected sky or banks.
+
 The renderer shares one 128 × 128 linear RGBA8 texture with eight mip
 levels. RG store signed slopes, B stores height and A stores crest detail,
 all biased by 0.5. The analytic swell remains available if upload fails.

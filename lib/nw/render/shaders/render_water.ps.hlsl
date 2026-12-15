@@ -237,9 +237,17 @@ float4 main(PSInput input) : SV_Target {
     const float incidence = saturate(dot(N, V));
     const float roughness = saturate(wind * 0.55 + rain * 0.55 + snow * 0.18);
 
-    const float visibility = scene_shadow_visibility(input.world_pos, base, L, scene_distance)
-        * cloud_visibility(input.world_pos);
-    const float3 key_light = key_color.rgb * (key_dir_intensity.w * visibility);
+    const float3 sunlight = key_color.rgb * (key_dir_intensity.w * cloud_visibility(input.world_pos));
+    // Intersect the view ray with the moving swell above the flat mesh.
+    // Bound the path near the horizon, where the waves occlude one another.
+    const float height = waves.z * lerp(0.85, 1.80, wind);
+    float3 receiver = input.world_pos + V * (height / max(0.25, dot(V, base)));
+    // Approximate refraction through the ripples with a slope offset in
+    // metres. Keep bright sun reflections at the surface.
+    const float alignment = saturate(dot(R, L));
+    receiver.xy += wave_slope * lerp(0.32, 1.05, exposed) * (1.0 - smoothstep(0.94, 0.99, alignment));
+    const float visibility = scene_shadow_visibility(receiver, base, L, scene_distance);
+    const float3 key_light = sunlight * visibility;
     const float3 fill_light = fill_color.rgb * (fill_dir_intensity.w * saturate(dot(N, -fill_dir_intensity.xyz)));
     float3 local_diffuse = 0.0;
     float3 local_specular = 0.0;
@@ -257,13 +265,17 @@ float4 main(PSInput input) : SV_Target {
     const float scatter = saturate(0.15 + 0.34 * incidence + 0.50 * crest + 0.19 * (albedo - 0.5));
     const float3 deep = lerp(float3(0.003, 0.018, 0.054), float3(0.023, 0.185, 0.219), scatter);
     const float3 tint = lerp(deep, float3(0.084, 0.331, 0.246), shallows);
-    const float3 lighting = ambient.rgb + fill_light + key_light * saturate(dot(N, L)) + local_diffuse;
-    const float3 body = tint * (ambient.rgb + lighting * 0.62);
-    float3 sky = reflected_sky(R, L, key_light, cloud);
+    // Glints and foam receive the surface shadow. Scattered light loses
+    // contrast with depth. The sky and distant banks have their own light.
+    const float body_visibility = lerp(1.0, visibility, lerp(0.65, 0.39, exposed));
+    const float3 indirect = ambient.rgb + fill_light + local_diffuse;
+    const float3 direct = sunlight * saturate(dot(N, L));
+    const float3 body = tint * (ambient.rgb + (indirect + direct * body_visibility) * 0.62);
+    float3 sky = reflected_sky(R, L, sunlight, cloud);
     float bank_hit = 0.0;
     if (has_shore && quality >= 0.5 && R.z < 0.78) {
         bank_hit = reflected_bank(input.world_pos.xy, R, bank) * (1.0 - smoothstep(0.55, 0.78, R.z));
-        const float3 bank_color = float3(0.15, 0.125, 0.105) * (ambient.rgb + lighting * 0.34);
+        const float3 bank_color = float3(0.15, 0.125, 0.105) * (ambient.rgb + (indirect + direct) * 0.34);
         sky = lerp(sky, bank_color, bank_hit * 0.96);
     }
     const float fresnel = 0.028 + 0.972 * pow(1.0 - incidence, 4.3);
@@ -272,7 +284,7 @@ float4 main(PSInput input) : SV_Target {
     // Unresolved short waves scatter the sun across a wider lobe.
     const float3 spread = fwidth(R);
     const float width = 0.00022 + 0.0042 * roughness + min(0.012, 0.011 * dot(spread, spread) + footprint * 0.0035);
-    const float lobe = width + 1.0 - saturate(dot(R, L));
+    const float lobe = width + 1.0 - alignment;
     const float sun = 0.0066 * width / (lobe * lobe);
     final_color += key_light * (sun * (1.0 - 0.85 * cloud) * (1.0 - bank_hit)) + local_specular;
 
@@ -284,7 +296,7 @@ float4 main(PSInput input) : SV_Target {
     const float breaking = smoothstep(0.46, 1.0, wind) * smoothstep(0.62, 0.93, crest);
     const float whitecap = breaking * smoothstep(0.09, 0.30, dot(wave_slope, direction) + waves.w * 0.22);
     const float foam = saturate((shore_foam + whitecap + splash) * base.z);
-    final_color = lerp(final_color, lighting * float3(0.70, 0.79, 0.82), foam);
+    final_color = lerp(final_color, (indirect + direct * visibility) * float3(0.70, 0.79, 0.82), foam);
 
     if (fog_enabled != 0) {
         const float fog_start = min(fog_range.x, fog_range.y);

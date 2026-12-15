@@ -10,6 +10,7 @@ shore map in the existing water pass. Check the coast in The Awakening,
 | View | Camera position | Target | What to inspect |
 | --- | --- | --- | --- |
 | Tactical | 12,62,9 | 27,54,0 | Shoreline contact, variation between open and sheltered water |
+| Bank | 23,55,5 | 30,50,0 | Diagonal trunk shadow at lower left, foam and reflected bank |
 | Low | 12,62,2 | 27,54,0 | Reflections, horizon, repeated wave patterns |
 | Near | 21,58,1.5 | 24,57,0 | Highlight shimmer, rain impacts, seams while panning |
 
@@ -49,6 +50,24 @@ The coast uses 2.5 MiB for the 1024 × 640 field and the renderer uses
 default shader takes two wave samples and up to four shore samples
 including the local distance. These measurements leave the physical GPU
 budget open.
+
+### Tree shadows on water
+
+In the tactical view, compare the diagonal shadow with the reflection
+directly below the tree. Only the shadow should disappear with
+`--no-shadows`. The wave displacement and slope now move the existing
+directional shadow sample. With shadows disabled the tactical captures
+matched pixel for pixel against `04510afe2`.
+
+With shadows enabled, the same 48-frame llvmpipe procedure gave the
+following times in milliseconds. A trial with a second directional
+lookup took 0.886 ms median for tactical water and was dropped.
+
+| View | Water before | Water after | Scene before | Scene after |
+| --- | ---: | ---: | ---: | ---: |
+| Tactical | 0.621 / 1.304 | 0.661 / 2.306 | 38.094 / 44.989 | 39.701 / 47.640 |
+| Bank | 0.571 / 0.909 | 0.709 / 1.094 | 33.981 / 39.207 | 34.361 / 39.292 |
+| Delta | 0.542 / 0.942 | 0.573 / 1.155 | 25.954 / 28.019 | 26.617 / 48.689 |
 
 ## What should the water reflect when an area has a skybox?
 
