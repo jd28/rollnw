@@ -2066,6 +2066,23 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
     }
 
     const auto active_model_fades = area_camera_occlusion_frame_.active_model_fade_amounts();
+    const bool scene_has_water = viewer_water_enabled() && scene_->contains_water();
+    const bool split_transparency = scene_has_water && area_render_scene && area_render_frame
+        && area_render_frame->stats().water_record_count != 0
+        && !area_render_scene->submerged_surface_indices().empty();
+    const auto render_area_transparency = [&](std::span<const uint32_t> indices) {
+        if (indices.empty()) {
+            return;
+        }
+        const auto& surfaces = area_render_scene->prepared_model_surface_draws();
+        PreviewPreparedModelSurfaceSubmissionStats stats{};
+        stats.render_model = render_prepared_render_model_surface_draw_indices(
+            render_model_ctx, command_list, *scene_, surfaces.draws, indices,
+            render_context, nw::render::RenderPassSelection::transparent, area_render_frame,
+            &surfaces.render_model_skins, &prepared_model_surfaces_.render_model_surface_packets,
+            active_model_fades);
+        add_prepared_surface_submission_stats(frame_stats, stats);
+    };
     const auto render_scene_pass = [&](const nw::render::RenderContext& pass_context,
                                        nw::render::RenderPassSelection pass) {
         const std::span<const nw::render::PreparedModelSurfaceDraw> dynamic_surfaces{
@@ -2073,7 +2090,9 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             prepared_model_surfaces_.draws.size()};
         const auto* render_model_skin_table = &prepared_model_surfaces_.render_model_skins;
         PreviewPreparedModelSurfaceSubmissionStats submission_stats{};
-        if (area_render_scene && area_render_frame) {
+        if (split_transparency && pass == nw::render::RenderPassSelection::transparent) {
+            render_area_transparency(area_render_scene->remaining_transparent_surface_indices());
+        } else if (area_render_scene && area_render_frame) {
             submission_stats.render_model = render_area_model_surface_draws(
                 render_model_ctx, command_list, *scene_, *area_render_scene,
                 *area_render_frame, pass_context, pass,
@@ -2097,7 +2116,6 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         add_prepared_surface_submission_stats(frame_stats, submission_stats);
     };
 
-    const bool scene_has_water = viewer_water_enabled() && scene_->contains_water();
     nw::gfx::cmd_begin_render(command_list, {}, nw::gfx::RenderLoadOp::load);
     nw::gfx::cmd_set_viewport(command_list,
         static_cast<float>(viewport.x),
@@ -2192,6 +2210,9 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         const auto water_start = Clock::now();
         {
             const ScopedGpuTimer gpu_timer{command_list, kGpuTimerWater};
+            if (split_transparency) {
+                render_area_transparency(area_render_scene->submerged_surface_indices());
+            }
             render_scene_pass(render_context, nw::render::RenderPassSelection::water);
         }
         const auto water_end = Clock::now();

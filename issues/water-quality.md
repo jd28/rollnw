@@ -20,6 +20,27 @@ a single water level at Z = -1 m. A second water level in one area still
 needs a representative scene. Check the open-water fallback there before
 adding per-level data.
 
+### Blackwell fountain, 2026-12-16
+
+In `ms_4city`, look from 82,92,6 toward 82,80,2 or from 80,80.1,15
+toward 80,80,0. A stain on the floor of the basin used to appear as a dry
+patch left of the statue. On tile `tcn01_r14_01` the floor is at −0.60 m,
+the decal at −0.59 m and the water at −0.30 m in tile space. Drawing the
+transparent decal last covered the water because the water pass blends
+without writing depth.
+
+The area renderer now draws fully submerged tile details before water.
+It compares primitive bounds within the same static tile. Details that
+touch the surface or extend outside the water bounds keep their original
+order. This check does not resolve crossing triangles or underwater cameras.
+
+Linux software Vulkan at 960 × 600, clear weather, area time 11.25 s,
+12 warmup frames and three samples at 40 ms per step. The street view
+changed only inside the patch, with 5,877 draws and zero drops in both
+captures. At `rain:0.65` the changes occupied the same rectangle. Both
+water-off views, the city view facing away from the fountain and the
+tactical coastline matched pixel for pixel.
+
 ### Software Vulkan comparison, 2026-12-15
 
 Linux Release, llvmpipe, 960 × 540, quality 1, area time 11 s, 16 ms

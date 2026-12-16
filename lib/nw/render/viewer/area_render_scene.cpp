@@ -1691,6 +1691,8 @@ void AreaRenderScene::clear()
     prepared_surface_offsets_.clear();
     prepared_surface_indices_.clear();
     prepared_surface_pass_offsets_.fill(0u);
+    submerged_surface_indices_.clear();
+    remaining_transparent_surface_indices_.clear();
     light_index_offsets_.clear();
     light_indices_.clear();
     dynamic_light_indices_.clear();
@@ -1956,6 +1958,7 @@ void AreaRenderScene::rebuild_records(
             prepared_surface_pass_offsets_, prepared_surfaces);
     }
     refresh_prepared_surface_protocol_stats();
+    split_submerged_surfaces(scene);
 }
 
 bool AreaRenderScene::rebuild_tile_records(
@@ -2145,6 +2148,8 @@ bool AreaRenderScene::rebuild_tile_records_impl(
         surface_cache_complete_ = true;
         ++static_cache_generation_;
         rebuilt_all_record_rows = true;
+    } else {
+        split_submerged_surfaces(scene);
     }
     if (stable_light_rows && !rebuilt_all_record_rows) {
         old_light_offsets = std::move(light_index_offsets_);
@@ -2935,6 +2940,60 @@ void AreaRenderScene::refresh_prepared_surface_protocol_stats()
             prepared_model_draw_ranges_);
     prepared_shadow_range_stats_ = nw::render::collect_prepared_model_surface_shadow_ranges(
         prepared_shadow_ranges_, surfaces, prepared_model_draw_ranges_.ranges.size());
+}
+
+void AreaRenderScene::split_submerged_surfaces(const PreviewScene& scene)
+{
+    submerged_surface_indices_.clear();
+    remaining_transparent_surface_indices_.clear();
+    if (water_prepared_surface_indices().empty()) {
+        return;
+    }
+
+    // Water blends without writing depth. A basin-floor decal submitted in the
+    // usual transparent pass would therefore cover the water above it.
+    const auto submerged = [&](const PreparedModelSurfaceDraw& surface) {
+        const auto record = surface.handle_index;
+        if (record >= kinds_.size() || kinds_[record] != nw::ObjectType::tile
+            || !has_water_pass(pass_masks_[record]) || surface.instance_source_index >= scene.static_models.size()) {
+            return false;
+        }
+        // Static primitives share tile space. Their bounds already include the
+        // mesh transform, so applying the draw matrix would offset them twice.
+        const auto& model = scene.static_models[surface.instance_source_index];
+        if (!model || surface.source_draw_index >= model->primitives.size()) {
+            return false;
+        }
+        const auto& bounds = model->primitives[surface.source_draw_index].bounds;
+        if (!finite_ordered_bounds(bounds)) {
+            return false;
+        }
+        for (const auto& other : prepared_model_surface_draws_for_record(record)) {
+            if (other.material_mode != MaterialMode::water || other.source_draw_index >= model->primitives.size()) {
+                continue;
+            }
+            const auto& water = model->primitives[other.source_draw_index].bounds;
+            if (finite_ordered_bounds(water)
+                && bounds.max.z < water.min.z
+                && bounds.min.x >= water.min.x && bounds.max.x <= water.max.x
+                && bounds.min.y >= water.min.y && bounds.max.y <= water.max.y) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const auto transparent = transparent_prepared_surface_indices();
+    for (auto it = transparent.begin(); it != transparent.end(); ++it) {
+        if (submerged(prepared_model_surface_draws_.draws[*it])) {
+            if (submerged_surface_indices_.empty()) {
+                remaining_transparent_surface_indices_.assign(transparent.begin(), it);
+            }
+            submerged_surface_indices_.push_back(*it);
+        } else if (!submerged_surface_indices_.empty()) {
+            remaining_transparent_surface_indices_.push_back(*it);
+        }
+    }
 }
 
 void AreaRenderScene::refresh_surface_stats() noexcept

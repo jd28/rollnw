@@ -1849,6 +1849,61 @@ TEST(RenderAreaVisibility, AreaStaticRecordsExposeCommonPreparedDraws)
     EXPECT_EQ(range_draws[0].source_draw_index, draw.source_draw_index);
 }
 
+TEST(RenderAreaVisibility, OnlyFullySubmergedTileDetailsBlendBeforeWater)
+{
+    namespace viewer = nw::render::viewer;
+    using nw::render::MaterialMode;
+
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_width = 2;
+    scene.area_height = 1;
+    add_static_transparent_area_mesh_model(scene, 0u);
+    auto basin = make_area_mesh_model(MaterialMode::water);
+    basin->materials.push_back(nw::render::Material{.alpha_mode = MaterialMode::transparent});
+    basin->primitives[0].bounds = {{0, 0, 1}, {2, 2, 1}};
+    for (const auto& bounds : {
+             nw::render::Bounds{{0, 0, 2}, {1, 1, 2}},         // above
+             nw::render::Bounds{{0, 0, 0.71f}, {1, 1, 0.71f}}, // basin floor
+             nw::render::Bounds{{0, 0, 0}, {1, 1, 1}},         // touching
+             nw::render::Bounds{{0, 0, 0}, {1, 1, 2}},         // crossing
+             nw::render::Bounds{{0, 2, 0}, {1, 3, 0}},         // outside the pool
+         }) {
+        auto detail = basin->primitives.front();
+        detail.material = 1;
+        detail.bounds = bounds;
+        basin->primitives.push_back(detail);
+    }
+    // Imported tile bounds already include the decal's mesh offset.
+    auto& decal = basin->primitives[2];
+    decal.transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.5f, 0.5f, 0.71f});
+    decal.inverse_mesh_transform = glm::inverse(decal.transform);
+    scene.add(std::move(basin));
+    scene.static_area_model_info.back() = viewer::AreaRenderSourceInfo{
+        .kind = nw::ObjectType::tile, .tile_x = 1, .tile_y = 0, .static_candidate = true};
+
+    viewer::AreaRenderScene area;
+    area.rebuild(scene);
+    const auto all = area.transparent_prepared_surface_indices();
+    const auto before = area.submerged_surface_indices();
+    const auto after = area.remaining_transparent_surface_indices();
+    ASSERT_EQ(all.size(), 6u);
+    ASSERT_EQ(before.size(), 1u);
+    ASSERT_EQ(after.size(), 5u);
+    const auto& floor = area.prepared_model_surface_draws().draws[before.front()];
+    EXPECT_EQ(floor.instance_source_index, 1u);
+    EXPECT_EQ(floor.source_draw_index, 2u);
+    std::vector<uint32_t> expected(all.begin(), all.end());
+    std::erase(expected, before.front());
+    EXPECT_EQ(expected, std::vector<uint32_t>(after.begin(), after.end()));
+
+    scene.static_models[1]->primitives[0].bounds = {{0, 0, 0}, {2, 2, 0}};
+    area.rebuild(scene);
+    EXPECT_TRUE(area.submerged_surface_indices().empty());
+    EXPECT_TRUE(area.remaining_transparent_surface_indices().empty());
+    EXPECT_EQ(area.transparent_prepared_surface_indices().size(), 6u);
+}
+
 TEST(RenderAreaVisibility, CachedAreaVisibleSurfaceIndicesUseScenePassOrder)
 {
     namespace viewer = nw::render::viewer;

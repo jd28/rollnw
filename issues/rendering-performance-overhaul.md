@@ -58,6 +58,20 @@ These are distinct outcomes, not prerequisites for every future optimization.
 | Loading and memory | Startup/navigation (~1.6 s in the recorded city case), unique texture upload overlap, cache residency and frame-depth storage are deferred. Revisit against a measured load or memory budget. [Navigation](render-perf-evidence/history/render-perf-navigation-transitions.md), [uploads](gfx-texture-upload-completion.md), [residency](render-asset-cache-residency-budget.md), [depth](render-perf-evidence/history/render-perf-frame-depth.md). |
 | Broader hardware | Existing gains and timing decisions are local to this machine/driver. No iGPU-specific policy or universal CPU/GPU placement rule follows. |
 
+### Prepared draw bounds, 2026-12-16
+
+The [Blackwell fountain](water-quality.md#blackwell-fountain-2026-12-16)
+exposed a separate coordinate-space problem. The NWN importer includes the
+mesh transform in primitive bounds. `append_render_model_draws_impl` applies
+the full draw transform again. In `ms_4city` the decal and water were at
+world Z = −0.57 and −0.28 m, while their prepared bounds were at −1.16 and
+−0.58 m. The fountain comparison now uses the shared tile coordinates.
+
+Check other importers and animated node poses before changing the shared
+prepared bounds. Include a retained draw where the bind transform changes
+while the world matrix stays fixed. The [transform cache](render-perf-evidence/history/render-perf-draw-transforms.md)
+currently compares only the world matrix and input bounds.
+
 ### City and outdoor placeables, 2026-12-16
 
 The two failed imports in the [gameplay checks](render-perf-evidence/history/render-perf-gameplay-acceptance.md)
