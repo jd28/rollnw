@@ -20,7 +20,13 @@ enum class AreaTileField : uint8_t { id,
     mainlight2,
     srclight1,
     srclight2,
+    liquid,
     invalid };
+constexpr size_t area_tile_field_count = static_cast<size_t>(AreaTileField::invalid);
+constexpr bool area_tile_byte_field(AreaTileField field) noexcept
+{
+    return field >= AreaTileField::animloop1 && field <= AreaTileField::srclight2;
+}
 struct AreaTileFieldTarget {
     ObjectHandle owner{};
     uint32_t tile = 0;

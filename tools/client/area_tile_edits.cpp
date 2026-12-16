@@ -5,6 +5,7 @@
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/objects/AreaTileValidation.hpp>
+#include <nw/objects/Liquid.hpp>
 #include <nw/objects/ObjectManager.hpp>
 
 #include <algorithm>
@@ -185,16 +186,7 @@ CommandResult replay_area_tile_edits(
 bool area_tile_rows_equal(
     const AreaTile& lhs, const AreaTile& rhs) noexcept
 {
-    return lhs.id == rhs.id
-        && lhs.height == rhs.height
-        && lhs.orientation == rhs.orientation
-        && lhs.animloop1 == rhs.animloop1
-        && lhs.animloop2 == rhs.animloop2
-        && lhs.animloop3 == rhs.animloop3
-        && lhs.mainlight1 == rhs.mainlight1
-        && lhs.mainlight2 == rhs.mainlight2
-        && lhs.srclight1 == rhs.srclight1
-        && lhs.srclight2 == rhs.srclight2;
+    return lhs == rhs;
 }
 
 ObjectEditApplyResult build_area_tile_light_edits(
@@ -216,22 +208,18 @@ ObjectEditApplyResult build_area_tile_light_edits(
     return validated.ok() ? result : validated;
 }
 
-ObjectEditApplyResult build_area_tile_light_edits(
-    const AreaTileGridSource& source,
-    std::span<const uint32_t> tile_indices,
-    AreaTileLightSlot slot,
-    uint8_t value,
-    AreaTileEditBatch& output)
+template <typename Replace>
+static ObjectEditApplyResult build_tile_edits(const AreaTileGridSource& source,
+    std::span<const uint32_t> tile_indices, AreaTileEditBatch& output, Replace replace)
 {
     output = {};
     const auto* area = &source;
     const auto area_handle = source.area;
     uint32_t tile_count = 0;
     if (area_handle.type != ObjectType::area || !valid_area_shape(source, tile_count)
-        || !valid_tile_light_value(slot, value)
         || tile_indices.empty()) {
         return tile_result(ObjectEditStatus::invalid_batch,
-            "Area tile light input is unavailable or out of range");
+            "Area tile input is unavailable or out of range");
     }
 
     try {
@@ -243,10 +231,12 @@ ObjectEditApplyResult build_area_tile_light_edits(
             if (tile_index >= tile_count
                 || (index > 0 && tile_indices[index - 1] >= tile_index)) {
                 return tile_result(ObjectEditStatus::invalid_batch,
-                    "Area tile light indices must be sorted, unique, and in range");
+                    "Area tile indices must be sorted, unique, and in range");
             }
             AreaTile replacement = area->tiles[tile_index];
-            set_tile_light_value(replacement, slot, value);
+            if (!replace(replacement)) {
+                return tile_result(ObjectEditStatus::invalid_batch, "Cannot style an empty tile");
+            }
             if (!area_tile_rows_equal(area->tiles[tile_index], replacement)) {
                 candidate.rows.push_back({
                     .tile_index = tile_index,
@@ -257,7 +247,7 @@ ObjectEditApplyResult build_area_tile_light_edits(
         }
         if (candidate.rows.empty()) {
             return tile_result(ObjectEditStatus::empty,
-                "Area tile lights already use that color");
+                "Selected tiles already use that value");
         }
         output = std::move(candidate);
         return {
@@ -266,11 +256,41 @@ ObjectEditApplyResult build_area_tile_light_edits(
         };
     } catch (const std::bad_alloc&) {
         return tile_result(ObjectEditStatus::failed,
-            "Area tile light allocation failed");
+            "Area tile allocation failed");
     } catch (const std::length_error&) {
         return tile_result(ObjectEditStatus::failed,
-            "Area tile light batch exceeds container capacity");
+            "Area tile batch exceeds container capacity");
     }
+}
+
+ObjectEditApplyResult build_area_tile_light_edits(
+    const AreaTileGridSource& source,
+    std::span<const uint32_t> tile_indices,
+    AreaTileLightSlot slot,
+    uint8_t value,
+    AreaTileEditBatch& output)
+{
+    if (!valid_tile_light_value(slot, value)) {
+        output = {};
+        return tile_result(ObjectEditStatus::invalid_batch, "Area tile light is out of range");
+    }
+    return build_tile_edits(source, tile_indices, output, [&](AreaTile& tile) {
+        set_tile_light_value(tile, slot, value);
+        return true;
+    });
+}
+
+ObjectEditApplyResult build_area_liquid_edits(const AreaTileGridSource& source,
+    std::span<const uint32_t> tile_indices, uint32_t liquid, AreaTileEditBatch& output)
+{
+    if (!valid_liquid(liquid)) {
+        output = {};
+        return tile_result(ObjectEditStatus::invalid_batch, "Liquid material is out of range");
+    }
+    return build_tile_edits(source, tile_indices, output, [&](AreaTile& tile) {
+        tile.liquid = liquid;
+        return !area_tile_is_void(tile);
+    });
 }
 
 ObjectEditApplyResult apply_area_tile_edits(

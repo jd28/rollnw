@@ -5,6 +5,7 @@
 #include <nw/gfx/backends/vulkan/vulkan_internal.hpp>
 #endif
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/Liquid.hpp>
 #include <nw/render/local_shadow_renderer.hpp>
 #include <nw/render/model_asset.hpp>
 #include <nw/render/model_renderer.hpp>
@@ -790,6 +791,7 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     auto& material = asset.materials.emplace_back();
     material.alpha_mode = MaterialMode::water;
     material.albedo_index = service.model_backend().fallback_albedo_index();
+    ASSERT_TRUE(bindless_texture_index_valid(service.model_backend().water_wave_index()));
     auto& quad = asset.primitives.emplace_back();
     quad.vertices = {
         {{-1, -1, 0.5f}, {0, 0, 1}, {0, 0}, {1, 0, 0, 1}},
@@ -800,6 +802,7 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     quad.indices = {0, 1, 2, 0, 2, 3};
     const auto water = upload_model_asset(asset, context);
     ASSERT_NE(water.model, nullptr);
+    ASSERT_EQ(water.model->materials.size(), 1u);
 
     // Fixed side fill and no specular lights isolate surface motion from
     // the change in highlight width and sky color during a storm.
@@ -821,6 +824,11 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
         mixed,
         wind,
         later,
+        shore,
+        other_level,
+        sunlit,
+        shaded,
+        crossing,
         count,
     };
     std::array<RenderContext, count> views;
@@ -831,19 +839,45 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     views[mixed].environment.rain = views[mixed].environment.snow = 1;
     views[wind].environment.wind_strength = 1;
     views[later].time_seconds += 0.5f;
+    // The black fallback is a constant zero-distance shore. Only water on
+    // the matching plane in the positive XY quadrant may see this field.
+    const float bank_index = static_cast<float>(service.model_backend().fallback_emissive_index());
+    views[shore].environment.water_shore = {0.1f, 0.1f, 0.5f, bank_index};
+    views[other_level].environment.water_shore = {0.1f, 0.1f, 1.5f, bank_index};
+    // A constant-depth blocker just above the flat mesh should shade
+    // troughs and leave crests in sunlight. Bracket it with fully lit and
+    // fully shaded renders of exactly the same waves.
+    views[sunlit].lighting.key_direction = {0, 0, 1};
+    views[sunlit].lighting.key_intensity = 1.0f;
+    for (const auto sample : {shaded, crossing}) {
+        views[sample] = views[sunlit];
+        auto& shadow = views[sample].shadow;
+        shadow.enabled = true;
+        shadow.split_distances = {10, 20, 30};
+        // Look down from z = 1. Higher waves are closer to the light.
+        auto& projection = shadow.world_to_shadow[0];
+        projection = glm::mat4{1};
+        projection[0][0] = projection[1][1] = 0.5f;
+        projection[2][2] = -1.0f;
+        projection[3][2] = 1.0f;
+        shadow.depth_textures[0] = texture(Fmt::RGBA8);
+        std::array<uint8_t, 4 * 4 * 4> depth{};
+        depth.fill(sample == crossing ? 127 : 0);
+        ASSERT_TRUE(upload_texture_rgba8(context, shadow.depth_textures[0], depth.data(), depth.size()));
+    }
     std::array<std::vector<uint8_t>, count> pixels;
     const auto temp = nw::create_unique_tmp_path();
     const auto cleanup = create_scope_exit([&] { std::filesystem::remove_all(temp); });
     const auto file = temp / "water.png";
-    for (size_t i = 0; i < count; ++i) {
-        SCOPED_TRACE(i);
+    const auto capture = [&](const RenderContext& frame, uint32_t liquid, std::vector<uint8_t>& output) {
+        water.model->materials[0].liquid = liquid;
         auto* cmd = begin_frame(context);
         ASSERT_NE(cmd, nullptr);
         cmd_begin_render(cmd, {}, RenderLoadOp::clear);
         cmd_set_viewport(cmd, 0, 0, 64, 64);
         cmd_set_scissor(cmd, 0, 0, 64, 64);
         render_render_model_instances(service.model_render_context(), cmd, *water.model,
-            roots, views[i], RenderPassSelection::water);
+            roots, frame, RenderPassSelection::water);
         cmd_end_render(cmd);
         ASSERT_TRUE(capture_screenshot(context, cmd, file.c_str()));
         nw::Image image{file};
@@ -851,7 +885,11 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
         ASSERT_EQ(image.width(), 64u);
         ASSERT_EQ(image.height(), 64u);
         ASSERT_EQ(image.channels(), 4u);
-        pixels[i].assign(image.data(), image.data() + image.width() * image.height() * 4);
+        output.assign(image.data(), image.data() + image.width() * image.height() * 4);
+    };
+    for (size_t i = 0; i < count; ++i) {
+        SCOPED_TRACE(i);
+        ASSERT_NO_FATAL_FAILURE(capture(views[i], 0, pixels[i]));
     }
     const auto changes = [&](Sample sample) {
         size_t changed = 0;
@@ -866,6 +904,60 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     EXPECT_EQ(pixels[rain], pixels[mixed]);
     EXPECT_GT(changes(wind), 0u);
     EXPECT_GT(changes(later), 0u);
+    EXPECT_GT(changes(shore), 0u);
+    EXPECT_LE(changes(shore), pixels[clear].size() / 4);
+    EXPECT_EQ(changes(other_level), 0u);
+    size_t crests = 0, troughs = 0;
+    for (size_t i = 0; i < pixels[clear].size(); i += 4) {
+        const auto green = i + 1;
+        if (pixels[sunlit][green] <= pixels[shaded][green]) { continue; }
+        crests += pixels[crossing][green] == pixels[sunlit][green];
+        troughs += pixels[crossing][green] == pixels[shaded][green];
+    }
+    EXPECT_GT(crests, 0u);
+    EXPECT_GT(troughs, 0u);
+
+    // The same quad and view must distinguish both the authored style and
+    // an explicit black tint (all RGB bits clear) from an inherited color.
+    using nw::LiquidStyle;
+    constexpr std::array styles{LiquidStyle::water, LiquidStyle::glacial,
+        LiquidStyle::silt, LiquidStyle::blood, LiquidStyle::slime, LiquidStyle::lava, LiquidStyle::flowing_lava};
+    std::array<std::vector<uint8_t>, styles.size()> presets;
+    std::vector<uint8_t> black, white;
+    for (size_t i = 0; i < styles.size(); ++i) {
+        SCOPED_TRACE(i);
+        ASSERT_NO_FATAL_FAILURE(capture(view, nw::pack_liquid(styles[i]), presets[i]));
+        ASSERT_NO_FATAL_FAILURE(capture(view, nw::pack_liquid(styles[i], 0u), black));
+        ASSERT_NO_FATAL_FAILURE(capture(view, nw::pack_liquid(styles[i], 0xffffffu), white));
+        EXPECT_NE(black, presets[i]);
+        EXPECT_NE(white, presets[i]);
+        EXPECT_NE(black, white);
+        for (size_t j = 0; j < i; ++j) {
+            EXPECT_NE(presets[i], presets[j]);
+        }
+    }
+    EXPECT_EQ(presets.front(), pixels[clear]);
+    std::vector<uint8_t> moved;
+    ASSERT_NO_FATAL_FAILURE(capture(views[later], nw::pack_liquid(LiquidStyle::flowing_lava), moved));
+    EXPECT_NE(moved, presets.back());
+    // In darkness a red lava tint still emits red light. Neither the
+    // other channels nor a fully black tint should emit anything.
+    auto dark = view;
+    dark.lighting.fill_intensity = 0;
+    dark.lighting.rim_intensity = 0;
+    dark.lighting.ambient = glm::vec3{0};
+    std::vector<uint8_t> red;
+    for (auto style : {LiquidStyle::lava, LiquidStyle::flowing_lava}) {
+        ASSERT_NO_FATAL_FAILURE(capture(dark, nw::pack_liquid(style, 0xff0000u), red));
+        ASSERT_NO_FATAL_FAILURE(capture(dark, nw::pack_liquid(style, 0u), black));
+        size_t glowing = 0, unexpected = 0;
+        for (size_t i = 0; i < red.size(); i += 4) {
+            glowing += red[i] > 0;
+            unexpected += red[i + 1] || red[i + 2] || black[i] || black[i + 1] || black[i + 2];
+        }
+        EXPECT_GT(glowing, 0u);
+        EXPECT_EQ(unexpected, 0u);
+    }
 }
 
 TEST_F(RenderGfxResources, ModelCullingPreservesMirrorsAndDoubleSidedMaterialsAcrossBatchPaths)

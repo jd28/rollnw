@@ -17,9 +17,9 @@ bool valid_tile_row(const Area& area, const AreaTile& tile) noexcept
     if (area_tile_is_void(tile)) {
         return tile.orientation == 0 && tile.animloop1 == 0 && tile.animloop2 == 0
             && tile.animloop3 == 0 && tile.mainlight1 == 0 && tile.mainlight2 == 0
-            && tile.srclight1 == 0 && tile.srclight2 == 0;
+            && tile.srclight1 == 0 && tile.srclight2 == 0 && tile.liquid == 0;
     }
-    return tile.id >= 0 && static_cast<size_t>(tile.id) < area.tileset->tiles.size()
+    return valid_liquid(tile.liquid) && tile.id >= 0 && static_cast<size_t>(tile.id) < area.tileset->tiles.size()
         && tile.orientation >= 0 && tile.orientation < 4;
 }
 bool spatial(const AreaTileFieldRow& row) noexcept

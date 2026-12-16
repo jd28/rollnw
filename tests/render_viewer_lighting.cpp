@@ -230,6 +230,79 @@ TEST(RenderViewerLighting, LegacyForecastUsesChanceIndependentlyOfIntensityAndDa
     }
 }
 
+TEST(RenderViewerLighting, LiquidSelectionStopsAtBanksStepsAndCorners)
+{
+    using namespace nw::render::viewer;
+    const std::array<AreaSurfaceTriangle, 4> triangles{{
+        {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}},
+        {{10, 0, 0}, {10, 10, 0}, {0, 10, 0}},
+        {{9, 0, 1}, {10, 0, 1}, {9, 10, 1}},
+        {{10, 0, 1}, {10, 10, 1}, {9, 10, 1}},
+    }};
+    std::array ranges{AreaSurfaceRange{.triangle_count = 2, .liquid_triangle_count = 2},
+        AreaSurfaceRange{.triangle_count = 4, .liquid_triangle_count = 2}};
+    std::array<AreaSurfaceInstance, 3> instances{};
+    for (auto& instance : instances) {
+        instance.geometry_index = 0;
+    }
+    instances[0].root = glm::mat4(1);
+    instances[1].root = glm::translate(glm::mat4(1), {10, 0, 0});
+    instances[2].root = glm::translate(glm::mat4(1), {20, 10, 0});
+    const auto pick = [&](glm::vec3 hit) { return connected_liquid_tiles(3, 2, hit, ranges, triangles, instances); };
+    EXPECT_EQ(pick({15, 5, 0}), (std::vector<uint32_t>{0, 1}));
+    EXPECT_EQ(pick({25, 15, 0}), (std::vector<uint32_t>{5}));
+    EXPECT_TRUE(pick({25, 5, 0}).empty());
+    EXPECT_TRUE(pick({30, 0, 0}).empty());
+    EXPECT_TRUE(pick({5, 5, 1}).empty());
+    EXPECT_TRUE(pick({5, 5, std::numeric_limits<float>::quiet_NaN()}).empty());
+    instances[0].geometry_index = 1;
+    EXPECT_TRUE(pick({9.5f, 5, 0}).empty());
+    EXPECT_EQ(pick({5, 5, 0}), (std::vector<uint32_t>{0}));
+    ranges[1].fadeable_triangle_count = 2;
+    EXPECT_EQ(pick({5, 5, 0}), (std::vector<uint32_t>{0, 1}));
+    instances[1].root[3].z = 1;
+    EXPECT_EQ(pick({5, 5, 0}), (std::vector<uint32_t>{0}));
+    ranges[1].liquid_triangle_count = 3;
+    EXPECT_TRUE(pick({5, 5, 0}).empty());
+}
+
+TEST(RenderViewerLighting, WaterShoreCrossesRotatedTilesWithoutWrappingOrCountingRoofs)
+{
+    using namespace nw::render::viewer;
+    // A bank on the west half of the first tile, placed on its east half
+    // after a half turn. A cutaway roof spans the adjacent water.
+    const std::array<AreaSurfaceTriangle, 4> triangles{{
+        {{0, 0, 2}, {5, 0, 2}, {0, 10, 2}},
+        {{5, 0, 2}, {5, 10, 2}, {0, 10, 2}},
+        {{-10, 0, 1}, {0, 0, 1}, {-10, 10, 1}},
+        {{-10, 0, 4}, {0, 0, 4}, {-10, 10, 4}},
+    }};
+    const std::array ranges{AreaSurfaceRange{.triangle_count = 4, .fadeable_triangle_count = 1}};
+    std::array<AreaSurfaceInstance, 2> instances{};
+    auto& tile = instances[0];
+    tile.geometry_index = 0;
+    tile.root = glm::scale(glm::translate(glm::mat4(1), {10, 10, 2}), {-1, -1, 1});
+    const auto map = build_water_shore_map(2, 1, 3, ranges, triangles, instances);
+    ASSERT_GT(map.height, 0u);
+    ASSERT_EQ(map.width, 2 * map.height);
+    ASSERT_EQ(map.texels.size(), map.width * map.height);
+    const auto sample = [&](uint32_t x) { return map.texels[map.width * (map.height * 3 / 4) + x]; };
+    const uint32_t edge = map.height;
+    EXPECT_EQ(sample(edge - 1).r, 0);
+    EXPECT_NEAR(sample(edge - 1).g * 16.0f / 255.0f, 1.0f, 0.04f);
+    EXPECT_EQ(sample(edge).g, 0);
+    EXPECT_GT(sample(edge).r, 0);
+    EXPECT_LT(sample(edge).r, sample(edge + 1).r);
+    EXPECT_NEAR(sample(edge + edge / 5).r * 8.0f / 255.0f, 2.0f, 0.25f);
+    EXPECT_EQ(sample(map.width - 1).r, 255);
+    EXPECT_NEAR(sample(0).r * 8.0f / 255.0f, 5.0f, 0.25f);
+    EXPECT_TRUE(build_water_shore_map(2, 1, 4, ranges, triangles, instances).texels.empty());
+    EXPECT_TRUE(build_water_shore_map(-1, 1, 3, ranges, triangles, instances).texels.empty());
+    EXPECT_TRUE(build_water_shore_map(2, 1, std::numeric_limits<float>::quiet_NaN(), ranges, triangles, instances).texels.empty());
+    tile.geometry_index = 2;
+    EXPECT_TRUE(build_water_shore_map(2, 1, 3, ranges, triangles, instances).texels.empty());
+}
+
 TEST(RenderViewerLighting, WeatherPresetsCoverTheSpectrumAndRejectBadInputs)
 {
     using nw::render::viewer::parse_weather_preset;

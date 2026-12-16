@@ -281,9 +281,9 @@ ObjectLocStringTarget text_target(smalls::Runtime& runtime, ObjectHandle owner, 
 
 // Native CAF storage keys, matching AreaTile::to_json; these are not profile
 // field names or editing policy.
-constexpr std::array<std::string_view, 10> tile_members{
+constexpr std::array<std::string_view, area_tile_field_count> tile_members{
     "id", "height", "orientation", "animloop1", "animloop2", "animloop3",
-    "mainlight1", "mainlight2", "srclight1", "srclight2"};
+    "mainlight1", "mainlight2", "srclight1", "srclight2", "liquid"};
 static_assert(tile_members.size() == size_t(AreaTileField::invalid));
 
 struct TextDestination {
@@ -847,7 +847,7 @@ bool PreparedWorkspaceCheckpointUpdates::prepare(smalls::Runtime& runtime, kerne
                 require_with_context(captured[i].expected == (published ? row.desired : row.expected),
                     "Native checkpoint tile value differs from operation expectation");
                 auto& tile = object.value->at("tiles").at(row.cell);
-                require_with_context(tile.is_object() && tile.contains(name) && tile_integer(tile.at(name)) == row.expected,
+                require_with_context(tile.is_object() && (tile.contains(name) ? tile_integer(tile.at(name)) == row.expected : name == "liquid" && row.expected == 0),
                     "CAF checkpoint tile value differs from operation expectation");
                 auto& destination = state.append_field(tile, name, object.document, object.depth + 3);
                 replace(destination, row.desired, state.events);

@@ -5,7 +5,7 @@
 namespace nw::server {
 using namespace view_wire;
 
-static_assert(size_t(AreaTileField::invalid) == 10, "Review durable tile field limits when native storage changes");
+static_assert(size_t(AreaTileField::invalid) == 11, "Review durable tile field limits when native storage changes");
 
 namespace view_wire {
 bool operation_owner_type(ObjectType owner, ObjectType restriction)
@@ -501,7 +501,7 @@ void write(Writer& w, const WorkspaceObjectOperations& value)
     for (size_t i = 0; i < value.placement_items.size(); ++i) {
         require_with_context(used_items[i], "Unused durable placement item");
     }
-    require_with_context(value.tile_fields.size() <= 10 && value.tile_grids.size() <= area_tile_field_owners_limit
+    require_with_context(value.tile_fields.size() <= area_tile_field_count && value.tile_grids.size() <= area_tile_field_owners_limit
             && value.tiles.size() <= tile_assignment_fields_limit,
         "Durable tile table limits exceeded");
     require_with_context(!value.tiles.empty() || (value.tile_fields.empty() && value.tile_grids.empty()), "Unused durable tile tables");
@@ -510,7 +510,7 @@ void write(Writer& w, const WorkspaceObjectOperations& value)
                 && value.spatial.empty() && value.spawns.empty() && value.variables.empty() && value.placements.empty() && !arrays,
             "Mixed durable tile operations are unsupported");
     }
-    std::array<bool, 10> used_fields{}, used_storage{};
+    std::array<bool, area_tile_field_count> used_fields{}, used_storage{};
     std::array<bool, area_tile_field_owners_limit> used_grids{};
     std::array<bool, smalls::propset_snapshot_objects_limit> grid_owners{};
     w.rows(value.tile_fields);
@@ -519,7 +519,7 @@ void write(Writer& w, const WorkspaceObjectOperations& value)
         const auto& field = descriptor.field;
         require_with_context(!field.schema.empty() && !field.field.empty() && descriptor.storage < AreaTileField::invalid,
             "Invalid durable tile descriptor");
-        const auto native = descriptor.storage < AreaTileField::animloop1 ? smalls::TileIntegerDomain{} : smalls::TileIntegerDomain{0, UINT8_MAX};
+        const auto native = !area_tile_byte_field(descriptor.storage) ? smalls::TileIntegerDomain{} : smalls::TileIntegerDomain{0, UINT8_MAX};
         require_with_context(field.domain.minimum >= native.minimum && field.domain.maximum <= native.maximum
                 && field.domain.minimum <= field.domain.maximum,
             "Invalid durable tile domain");
@@ -920,7 +920,7 @@ void read(Reader& r, WorkspaceObjectOperations& value)
             require_with_context(!ref.empty() && row.ref_resref.view() == ref, "Noncanonical blueprint placement resref");
         }
     });
-    r.rows(value.tile_fields, 10, 17, [&](auto& descriptor) {
+    r.rows(value.tile_fields, area_tile_field_count, 17, [&](auto& descriptor) {
         r.string(descriptor.field.schema, 256);
         r.string(descriptor.field.field, 256);
         descriptor.storage = static_cast<AreaTileField>(r.u8());

@@ -6,6 +6,7 @@
 #include "client_application_shell.hpp"
 #include "client_application_workbench.hpp"
 #include "client_application_workspace.hpp"
+#include "color_picker.hpp"
 #include "editor_input.hpp"
 #include "viewport_pointer_drag.hpp"
 #include <RmlUi/Core.h>
@@ -18,6 +19,8 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/render/viewer/scene_lights.hpp>
+#include <nw/render/viewer/water_shore.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/server/protocol_json.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -780,6 +783,8 @@ bool synchronize_area_viewport_structure(
 
 void clear_area_tile_selection(ClientRenderer& renderer, ClientApplicationState& state)
 {
+    state.area_tile_editor.liquid_tiles.clear();
+    state.area_tile_editor.preview_rows.clear();
     if (state.backend.server_workspace()) {
         state.area_tile_editor.selection = {};
         state.area_tile_editor.light_editor_slot = AreaTileLightSlot::invalid;
@@ -875,6 +880,164 @@ bool cycle_area_tile_at_point(ClientRenderer& renderer, ClientApplicationState& 
         command_context(state, nw::toolset::CommandSource::renderer), state.shell);
 }
 
+namespace {
+std::optional<AreaTileGridSource> liquid_grid(ClientApplicationState& state)
+{
+    if (state.backend.server_workspace()) { return received_area_tile_grid(state); }
+    if (!area_tile_editor_action_allowed(state)) { return {}; }
+    return native_tile_grid(active_workspace_area(state));
+}
+
+std::vector<uint32_t> pick_liquid_tiles(ClientRenderer& renderer, const AreaTileGridSource& grid, glm::vec3 hit)
+{
+    auto* viewer = renderer.browser_viewer_session();
+    const auto* scene = viewer ? viewer->scene() : nullptr;
+    if (!scene || !scene->area_render_scene || scene->area_width != grid.width || scene->area_height != grid.height
+        || !std::ranges::equal(scene->area_tiles, grid.tiles)) { return {}; }
+    const auto& geometry = *scene->area_render_scene;
+    return render::viewer::connected_liquid_tiles(grid.width, grid.height, hit,
+        geometry.surface_ranges(), geometry.surface_triangles(), geometry.surface_instances());
+}
+
+void highlight_liquid_tiles(ClientRenderer& renderer, AreaTileEditorState& editor, const AreaTileGridSource& grid)
+{
+    editor.feedback.clear();
+    (void)renderer.browser_viewer_session()->clear_area_object_selection();
+    editor.preview_rows.clear();
+    for (const auto index : editor.liquid_tiles) {
+        const auto& tile = grid.tiles[index];
+        editor.preview_rows.push_back({index, tile.id, tile.height, tile.orientation});
+    }
+    if (!renderer.update_viewer_area_tile_preview(grid, editor.preview_rows, true, false, editor.liquid_tiles.front())) {
+        editor.feedback = "Selection outline unavailable.";
+    }
+}
+
+void select_liquid_tiles(ClientRenderer& renderer, ClientApplicationState& state, Rml::Vector2f point,
+    const WorkspaceViewerViewportRequest& viewport)
+{
+    auto& editor = state.area_tile_editor;
+    clear_area_tile_selection(renderer, state);
+    const auto grid = liquid_grid(state);
+    const auto hit = renderer.viewer_area_surface_point(point.x, point.y, viewport.rect);
+    if (!grid || grid->area != editor.palette.area || !hit) {
+        editor.feedback = "No surface here.";
+        return;
+    }
+    editor.liquid_hit = *hit;
+    editor.liquid_tiles = pick_liquid_tiles(renderer, *grid, *hit);
+    if (editor.liquid_tiles.empty()) {
+        editor.feedback = "No liquid here.";
+        return;
+    }
+    highlight_liquid_tiles(renderer, editor, *grid);
+}
+
+void commit_liquid(ClientRenderer& renderer, ClientApplicationState& state, const AreaTileGridSource& grid, uint32_t word)
+{
+    auto& editor = state.area_tile_editor;
+    if (editor.liquid_tiles.empty() || editor.palette.area != grid.area
+        || pick_liquid_tiles(renderer, grid, editor.liquid_hit) != editor.liquid_tiles) {
+        clear_area_tile_selection(renderer, state);
+        editor.feedback = "The surface changed. Select the lake again.";
+        return;
+    }
+    AreaTileEditBatch edits;
+    const auto result = build_area_liquid_edits(grid, editor.liquid_tiles, word, edits);
+    editor.feedback = result.diagnostic;
+    if (!result.ok()) { return; }
+    if (state.backend.server_workspace()) {
+        auto* views = state.backend.server_views();
+        auto* viewer = renderer.browser_viewer_session();
+        auto lease = capture_browser_area_selection(state.backend.server_session(), *views, *viewer,
+            state.browser_area, state.browser_area_path, grid.area);
+        if (!lease) {
+            editor.feedback = "Displayed tiles are stale.";
+            return;
+        }
+        if (queue_received_tile_edits(state, edits, std::move(*lease))) { editor.feedback.clear(); }
+    } else {
+        const auto applied = state.backend.edit_area_tiles(std::move(edits), "Set liquid material",
+            command_context(state, CommandSource::widget));
+        append_command_results(state.shell, {&applied, 1});
+        if (!applied.ok()) { editor.feedback = "Material edit failed. See Output."; }
+    }
+}
+} // namespace
+
+void apply_area_liquid_action(ClientRenderer& renderer, Rml::ElementDocument* doc,
+    ClientApplicationState& state, std::string_view action)
+{
+    auto& editor = state.area_tile_editor;
+    if (state.area_workspace_surface != AreaWorkspaceSurface::tiles || editor.stroke.active || state.browser_tile_preview
+        || state.area_object_drag.active || state.area_object_drag.awaiting_authority || state.workbench.color_picker) { return; }
+    if (action == "mode") {
+        clear_area_tile_selection(renderer, state);
+        editor.feedback.clear();
+        editor.liquid_mode = !editor.liquid_mode;
+        return;
+    }
+    const auto grid = liquid_grid(state);
+    if (!grid || !editor.liquid_mode || grid->area != editor.palette.area
+        || editor.liquid_tiles.empty() || editor.liquid_tiles.back() >= grid->tiles.size()) { return; }
+    if (action == "tint") {
+        const auto word = grid->tiles[editor.liquid_tiles.front()].liquid;
+        if (!word || !valid_liquid(word) || !std::ranges::all_of(editor.liquid_tiles, [&](uint32_t i) { return grid->tiles[i].liquid == word; })) { return; }
+        open_liquid_color_picker(doc, state.workbench, grid->area, word, (word & 8u) ? word >> 4 : liquid_swatches[word & 7u]);
+    } else if (action.size() == 1 && action.front() >= '0' && static_cast<size_t>(action.front() - '0') < liquid_swatches.size()) {
+        commit_liquid(renderer, state, *grid, static_cast<uint32_t>(action.front() - '0'));
+    }
+}
+
+void sync_liquid_picker(ClientRenderer& renderer, Rml::ElementDocument* doc, ClientApplicationState& state)
+{
+    auto& editor = state.area_tile_editor;
+    auto& picker = state.workbench.color_picker;
+    bool open = picker && picker->liquid;
+    const bool restore = editor.liquid_mode && !editor.liquid_tiles.empty() && editor.preview_rows.empty();
+    if (!open && !editor.liquid_preview && !restore) { return; }
+    const auto grid = liquid_grid(state);
+    if (restore && grid) {
+        if (grid->area == editor.palette.area && pick_liquid_tiles(renderer, *grid, editor.liquid_hit) == editor.liquid_tiles) {
+            highlight_liquid_tiles(renderer, editor, *grid);
+        } else {
+            editor.liquid_tiles.clear();
+            editor.feedback = "The selected lake changed.";
+        }
+    }
+    if (open && (!grid || grid->area != picker->area || !editor.liquid_mode || editor.liquid_tiles.empty() || editor.liquid_tiles.back() >= grid->tiles.size() || !std::ranges::all_of(editor.liquid_tiles, [&](uint32_t i) { return grid->tiles[i].liquid == picker->liquid; }))) {
+        close_area_color_picker(doc, state.workbench);
+        open = false;
+    }
+    const bool apply = open && picker->apply_liquid;
+    const auto word = open ? liquid_picker_word(*picker) : 0u;
+    const auto preview = apply ? 0u : word;
+    if (editor.liquid_preview != preview) {
+        // Keep surface and light colors in sync without rebuilding the tiles.
+        auto* viewer = renderer.browser_viewer_session();
+        auto* scene = viewer ? viewer->scene() : nullptr;
+        if (scene && editor.palette.area == active_workspace_area(state)) {
+            render::viewer::preview_lava_light_tints(*scene, editor.liquid_tiles, preview);
+            for (const auto index : editor.liquid_tiles) {
+                if (index >= scene->area_tile_model_indices.size() || index >= scene->area_tiles.size()) { continue; }
+                const auto* instance = scene->static_model_instance(scene->area_tile_model_indices[index]);
+                if (!instance) { continue; }
+                for (const auto handle : instance->material_override_handles) {
+                    auto* entry = scene->material_overrides.get(handle);
+                    if (entry && entry->material.liquid) {
+                        entry->material.liquid = preview ? preview : scene->area_tiles[index].liquid;
+                    }
+                }
+            }
+        }
+        editor.liquid_preview = preview;
+    }
+    if (apply) {
+        close_area_color_picker(doc, state.workbench);
+        commit_liquid(renderer, state, *grid, word);
+    }
+}
+
 bool handle_area_tile_pointer_down(
     ClientRenderer& renderer,
     SystemInterface_SDL& system_interface,
@@ -889,6 +1052,13 @@ bool handle_area_tile_pointer_down(
         return false;
     }
 
+    if (state.area_tile_editor.liquid_mode) {
+        if (pointer_button == SDL_BUTTON_LEFT) {
+            select_liquid_tiles(renderer, state, point, viewport);
+            sync_area_tile_palette_window(doc, state, true);
+        }
+        return pointer_button == SDL_BUTTON_LEFT;
+    }
     const auto input = nw::toolset::AreaTilePointerInput{
         .button = area_tile_pointer_button(pointer_button),
         .modifier = area_tile_pointer_modifier(SDL_GetModState()),
@@ -946,6 +1116,13 @@ void cancel_area_tile_stroke(ClientRenderer& renderer, ClientApplicationState& s
 
 bool cancel_area_tile_action(ClientRenderer& renderer, ClientApplicationState& state)
 {
+    auto& editor = state.area_tile_editor;
+    if (editor.liquid_mode) {
+        if (editor.liquid_tiles.empty()) { editor.liquid_mode = false; }
+        clear_area_tile_selection(renderer, state);
+        editor.feedback.clear();
+        return true;
+    }
     if (state.backend.server_workspace() && (state.area_tile_editor.stroke.active || state.browser_tile_preview)) {
         cancel_area_tile_stroke(renderer, state);
         return true;
@@ -1026,6 +1203,7 @@ bool update_area_tile_cursor(ClientRenderer& renderer, ClientApplicationState& s
 {
     if (state.area_workspace_surface != AreaWorkspaceSurface::tiles
         || viewport.kind != WorkspaceViewerViewportKind::area) { return false; }
+    if (state.area_tile_editor.liquid_mode) { return true; }
     if (state.backend.server_workspace()) {
         try {
             auto& editor = state.area_tile_editor;

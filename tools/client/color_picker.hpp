@@ -40,10 +40,16 @@ struct AreaColorPicker {
     uint32_t row = 0;
     uint32_t field = 0;
     ColorPicker draft;
+    uint32_t liquid = 0; // Nonzero only for a selected, explicitly styled lake.
+    bool apply_liquid = false;
 };
 
 std::string color_hex(int32_t color);
 std::optional<int32_t> parse_color_hex(std::string_view text);
+void open_liquid_color_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state,
+    ObjectHandle area, uint32_t word, uint32_t rgb);
+uint32_t liquid_picker_word(const AreaColorPicker& picker);
+void close_area_color_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state);
 void sync_area_color_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state, const WorkspaceState& workspace);
 void process_area_color_event(Rml::Event& event, ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
     ToolsetBackend& backend, ShellController& shell, const CommandContext& context);

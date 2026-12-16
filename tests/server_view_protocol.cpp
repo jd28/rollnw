@@ -122,6 +122,17 @@ TEST(ViewProtocol, MembershipDeltasRoundTripSelectedVisualsAndRejectTruncationAt
         EXPECT_FALSE(decode_area_membership_deltas({&input, 1}, {&decoded, 1}, error)) << mode;
         EXPECT_EQ(decoded, source);
     }
+
+    // Object overlays and styled tiles can arrive in the same update.
+    source.tiles = {{0, {.id = 1, .liquid = pack_liquid(LiquidStyle::flowing_lava, 0)}}};
+    ASSERT_TRUE(encode_area_membership_deltas({&source, 1}, {&bytes, 1}, error)) << error;
+    EXPECT_EQ(uint8_t(bytes[7]), 3u);
+    const std::string_view styled = bytes;
+    ASSERT_TRUE(decode_area_membership_deltas({&styled, 1}, {&decoded, 1}, error)) << error;
+    EXPECT_EQ(decoded, source);
+    bytes.back() = char(0x10); // Reserved bit in the last tile's liquid word.
+    EXPECT_FALSE(decode_area_membership_deltas({&styled, 1}, {&decoded, 1}, error));
+    EXPECT_EQ(decoded, source);
 }
 
 TEST(ViewProtocol, CombinedMembershipTilesRoundTripAndApplyAsOneBoundedCut)
@@ -563,19 +574,43 @@ TEST(ViewProtocol, NativeWeatherTrackIsBoundedOptionalAndAtomic)
     EXPECT_EQ(encoded(output), legacy);
 }
 
+TEST(ViewProtocol, LiquidRowsAreOptionalAndRejectInvalidMaterials)
+{
+    auto source = area();
+    const auto original = encoded(source);
+    const auto word = pack_liquid(LiquidStyle::flowing_lava, 0xffffff);
+    source.view.tiles[0].liquid = word;
+    auto bytes = encoded(source);
+    EXPECT_EQ(bytes.size(), original.size() + 4);
+    EXPECT_EQ(bytes[7], 16);
+    std::string error;
+    const std::string_view input = bytes;
+    AreaViewSnapshot decoded;
+    ASSERT_TRUE(decode_area_views({&input, 1}, {&decoded, 1}, error)) << error;
+    EXPECT_EQ(decoded.view.tiles[0].liquid, word);
+    decoded.view.tiles[0].liquid = 0;
+    EXPECT_EQ(encoded(decoded), original);
+    for (auto bad : {8u, 0x10000007u, UINT32_MAX}) {
+        source.view.tiles[0].liquid = bad;
+        std::string output = "keep";
+        EXPECT_FALSE(encode_area_views({&source, 1}, {&output, 1}, error));
+        EXPECT_EQ(output, "keep");
+    }
+}
+
 TEST(ViewProtocol, AreaTileMetadataIsBoundedOptionalAndAtomic)
 {
     auto source = area();
     const auto original = encoded(source);
     EXPECT_EQ(original[4], 1);
     source.tile_generation = 7;
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 11; ++i) {
         source.tile_fields.push_back({std::string(256, 's'), std::string(255, 'f') + char('0' + i), {INT32_MIN, INT32_MAX}});
     }
     const auto bytes = encoded(source);
     EXPECT_EQ(bytes[4], 1);
     EXPECT_EQ(bytes[7], 2);
-    EXPECT_EQ(bytes.size() - original.size(), 5292u);
+    EXPECT_EQ(bytes.size() - original.size(), 5820u);
     std::string error;
     const std::string_view input = bytes;
     AreaViewSnapshot decoded;
@@ -644,7 +679,7 @@ TEST(ViewProtocol, AreaTileMetadataIsBoundedOptionalAndAtomic)
             put(bad, original.size() + 8, 0);
             break;
         case 4:
-            put(bad, original.size() + 8, 11);
+            put(bad, original.size() + 8, 12);
             break;
         case 5:
             bad += 'x';
@@ -2041,6 +2076,7 @@ TEST(ViewProtocol, AreaTileDeltaCodecBoundsAndAtomicFailure)
     auto maximum = source;
     for (uint32_t i = 1; i < area_tile_delta_rows_limit; ++i) {
         maximum.tiles.push_back({i, source.tiles[0].tile});
+        maximum.tiles.back().tile.liquid = pack_liquid(LiquidStyle::slime, 0x6d8224);
     }
     ASSERT_TRUE(encode_area_tile_deltas({&maximum, 1}, {&wire, 1}, error)) << error;
     EXPECT_EQ(wire.size(), area_tile_delta_bytes_limit);
@@ -2059,6 +2095,7 @@ TEST(ViewProtocol, AreaTileDeltasPreserveUnchangedAssetsAndRejectWholeBatch)
     baseline.view.width = 2;
     baseline.view.height = 1;
     baseline.view.tiles.resize(2);
+    baseline.view.tiles[1].liquid = pack_liquid(LiquidStyle::slime);
     baseline.view.models.push_back({.model = "unchanged"});
     AreaTileDelta change{{456, 1, 13}, 12, baseline.view.area, {{1, {5, 2, 3, 1, 2, 3, 4, 5, 6, 7}}}};
     std::string error;

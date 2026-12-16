@@ -39,7 +39,7 @@ Value validate_rows(Value owners, Value cells, Value before, Value after, Value 
         require_with_context(removed_values->size() <= 128, "Tile removal context exceeds limit");
         const auto count = owner_values->size();
         require_with_context(count <= area_tile_fields_limit && cell_values->size() == count
-                && before_values->size() == count * 10 && after_values->size() == count * 10,
+                && before_values->size() == count * area_tile_field_count && after_values->size() == count * area_tile_field_count,
             "Invalid tile column lengths");
         const auto read = [&](const auto* values, size_t index) {
             Value value;
@@ -47,15 +47,15 @@ Value validate_rows(Value owners, Value cells, Value before, Value after, Value 
             return value;
         };
         const auto tile = [&](const auto* values, size_t offset) {
-            std::array<int32_t, 10> fields;
+            std::array<int32_t, area_tile_field_count> fields;
             for (size_t i = 0; i < fields.size(); ++i) {
                 fields[i] = read(values, offset + i).data.ival;
                 ERRARE("[core/terrain-native] field={} value={}", i, fields[i]);
-                require_with_context(i < 3 || (fields[i] >= 0 && fields[i] <= UINT8_MAX),
+                require_with_context(!area_tile_byte_field(static_cast<AreaTileField>(i)) || (fields[i] >= 0 && fields[i] <= UINT8_MAX),
                     "Tile byte field is outside native storage range");
             }
             return AreaTile{fields[0], fields[1], fields[2], uint8_t(fields[3]), uint8_t(fields[4]),
-                uint8_t(fields[5]), uint8_t(fields[6]), uint8_t(fields[7]), uint8_t(fields[8]), uint8_t(fields[9])};
+                uint8_t(fields[5]), uint8_t(fields[6]), uint8_t(fields[7]), uint8_t(fields[8]), uint8_t(fields[9]), uint32_t(fields[10])};
         };
         std::vector<AreaTileFieldRow> rows(count);
         size_t owner_count = 0;
@@ -71,8 +71,8 @@ Value validate_rows(Value owners, Value cells, Value before, Value after, Value 
             if (!i || rows[i - 1].owner != row.owner) {
                 require_with_context(++owner_count <= area_tile_field_owners_limit, "Tile validation exceeds owner limit");
             }
-            row.before = tile(before_values, i * 10);
-            row.after = tile(after_values, i * 10);
+            row.before = tile(before_values, i * area_tile_field_count);
+            row.after = tile(after_values, i * area_tile_field_count);
         }
         outcome = ProfileValidationStatus::accepted;
         for (size_t first = 0; first < rows.size();) {
@@ -142,7 +142,7 @@ Value validate_insertions(ObjectHandle owner, Value objects, Value cells, Value 
         const auto* cell_values = array(cells, runtime.int_type());
         const auto* after_values = array(after, runtime.int_type());
         require_with_context(object_values->size() <= 128 && cell_values->size() <= area_tile_fields_limit
-                && after_values->size() == cell_values->size() * 10,
+                && after_values->size() == cell_values->size() * area_tile_field_count,
             "Invalid insertion column lengths");
         const auto read = [&](const auto* values, size_t index) {
             Value value;
@@ -156,13 +156,13 @@ Value validate_insertions(ObjectHandle owner, Value objects, Value cells, Value 
             const auto cell = read(cell_values, i).data.ival;
             require_with_context(cell > prior && size_t(cell) < candidate.size(), "Invalid sorted unique insertion cells");
             prior = cell;
-            std::array<int32_t, 10> fields;
+            std::array<int32_t, area_tile_field_count> fields;
             for (size_t f = 0; f < fields.size(); ++f) {
-                fields[f] = read(after_values, i * 10 + f).data.ival;
-                require_with_context(f < 3 || (fields[f] >= 0 && fields[f] <= UINT8_MAX), "Insertion tile byte is out of range");
+                fields[f] = read(after_values, i * area_tile_field_count + f).data.ival;
+                require_with_context(!area_tile_byte_field(static_cast<AreaTileField>(f)) || (fields[f] >= 0 && fields[f] <= UINT8_MAX), "Insertion tile byte is out of range");
             }
             candidate[cell] = AreaTile{fields[0], fields[1], fields[2], uint8_t(fields[3]), uint8_t(fields[4]),
-                uint8_t(fields[5]), uint8_t(fields[6]), uint8_t(fields[7]), uint8_t(fields[8]), uint8_t(fields[9])};
+                uint8_t(fields[5]), uint8_t(fields[6]), uint8_t(fields[7]), uint8_t(fields[8]), uint8_t(fields[9]), uint32_t(fields[10])};
         }
         std::vector<ObjectSpatialState> transforms;
         std::vector<ObjectHandle> unique;

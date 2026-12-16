@@ -11,6 +11,7 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/render/viewer/preview_scene.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -58,6 +59,9 @@ struct AreaTileStrokeState {
     bool crosser_moved_between_cells = false;
 };
 
+inline constexpr std::array<uint32_t, 8> liquid_swatches{
+    0, 0x57b9d0, 0x9af5ed, 0xba9155, 0xc1222f, 0x92d82a, 0xff651b, 0xffae36};
+
 struct AreaTileEditorState {
     // Cold received SET metadata; rebuilt when its resource generation changes.
     std::unique_ptr<Tileset> received_tileset;
@@ -68,6 +72,10 @@ struct AreaTileEditorState {
     VirtualListRange rendered_range{};
     AreaTileStrokeState stroke;
     AreaTileSelection selection;
+    bool liquid_mode = false;
+    glm::vec3 liquid_hit{};
+    uint32_t liquid_preview = 0;
+    std::vector<uint32_t> liquid_tiles;
     std::string feedback;
     std::string query;
     std::vector<nw::render::viewer::AreaTilePreviewRow> preview_rows;
@@ -153,6 +161,7 @@ AreaTileLightClickEffect apply_area_tile_light_click(
     const CommandContext& context,
     ShellController& shell);
 
+AreaTileGridSource native_tile_grid(ObjectHandle handle);
 void reset_area_tile_palette_folder_view(AreaTileEditorState& editor);
 [[nodiscard]] bool rebuild_area_tile_palette(AreaTileEditorState& editor, ObjectHandle area);
 [[nodiscard]] bool rebuild_area_tile_palette(AreaTileEditorState& editor, const AreaTileGridSource& source);

@@ -1,5 +1,7 @@
 #include "model_renderer.hpp"
 
+#include <nw/objects/Liquid.hpp>
+#include <nw/render/liquid_color.hpp>
 #include <nw/render/model_gpu_backend.hpp>
 #include <nw/render/model_pipeline_desc.hpp>
 
@@ -337,6 +339,14 @@ SurfaceConstants make_render_model_surface_constants(
         = ctx.static_pbr_exposure * material.exposure;
     surf.fade_amount = std::isfinite(fade_amount) ? std::clamp(fade_amount, 0.0f, 1.0f) : 0.0f;
     surf.emissive = glm::vec4(material.emissive, 0.0f);
+    // Water has no emissive map. Reuse that slot without enlarging every draw.
+    if (material.alpha_mode == MaterialMode::water && valid_liquid(material.liquid)) {
+        const auto word = material.liquid;
+        surf.emissive.w = static_cast<float>(word & 15u);
+        if (word & 8u) {
+            surf.emissive = {linear_liquid_tint(word), surf.emissive.w};
+        }
+    }
     surf.albedo_index = material.albedo_index;
     surf.normal_index = material.normal_index;
     surf.surface_index = material.surface_index;
@@ -652,6 +662,7 @@ bool upload_render_model_views(const ModelRenderContext& render_ctx,
             continue;
         }
         std::memcpy(span.data, &views[i], sizeof(SceneConstants));
+        static_cast<SceneConstants*>(span.data)->scene_motion.x = static_cast<float>(render_ctx.gpu->water_wave_index());
         outputs[i] = span;
     }
     return uploaded;

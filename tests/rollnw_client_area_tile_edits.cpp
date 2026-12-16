@@ -155,6 +155,50 @@ TEST(ClientAreaTileEdits, PaintAndInversePreserveCompleteRows)
     destroy_area(area);
 }
 
+TEST(ClientAreaTileEdits, LiquidEditsRoundTripAndUndoAsOneBatch)
+{
+    using namespace nw::toolset;
+    nw::Tileset tileset;
+    tileset.tiles.resize(1);
+    auto* area = make_area(tileset, 3, 1);
+    ASSERT_NE(area, nullptr);
+    area->tiles.resize(3);
+    area->tiles[2].orientation = 1;
+    const auto original = area->tiles;
+    const AreaTileGridSource grid{area->handle(), 3, 1, area->tiles, &tileset};
+    const std::array indices{0u, 2u};
+    AreaTileEditBatch edit;
+    const auto word = nw::pack_liquid(nw::LiquidStyle::flowing_lava, 0xffffff);
+    EXPECT_EQ(word, 0x0fffffffu);
+    ASSERT_TRUE(build_area_liquid_edits(grid, indices, word, edit).ok());
+    ASSERT_EQ(edit.rows.size(), 2u);
+    EXPECT_TRUE(apply_area_tile_edits(edit, ObjectEditDirection::forward).ok());
+    EXPECT_EQ(area->tiles[0].liquid, word);
+    EXPECT_EQ(area->tiles[2].orientation, 1);
+    EXPECT_FALSE(area->tiles[1].to_json().contains("liquid"));
+    nw::AreaTile tile;
+    auto json = area->tiles[2].to_json();
+    ASSERT_TRUE(tile.from_json(json));
+    EXPECT_EQ(tile, area->tiles[2]);
+    ASSERT_TRUE(tile.from_json(area->tiles[1].to_json()));
+    EXPECT_EQ(tile.liquid, 0u);
+    EXPECT_FALSE(apply_area_tile_edits(edit, ObjectEditDirection::forward).ok());
+    EXPECT_TRUE(apply_area_tile_edits(edit, ObjectEditDirection::inverse).ok());
+    EXPECT_EQ(area->tiles, original);
+    for (const auto bad : {8u, 17u, 0x10000007u, UINT32_MAX}) {
+        json["liquid"] = bad;
+        EXPECT_FALSE(tile.from_json(json));
+        EXPECT_FALSE(build_area_liquid_edits(grid, indices, bad, edit).ok());
+        EXPECT_TRUE(edit.rows.empty());
+    }
+    EXPECT_TRUE(nw::valid_liquid(nw::pack_liquid(nw::LiquidStyle::water, 0)));
+    EXPECT_TRUE(nw::valid_liquid(nw::pack_liquid(nw::LiquidStyle::lava, 0xffffff)));
+    area->tiles[2].id = nw::kAreaTileVoidId;
+    EXPECT_FALSE(build_area_liquid_edits(grid, indices, word, edit).ok());
+    EXPECT_TRUE(edit.rows.empty());
+    destroy_area(area);
+}
+
 TEST(ClientAreaTileEdits, TileLightBatchUsesNwnRangesAndPreservesOtherFields)
 {
     nw::Tileset tileset;

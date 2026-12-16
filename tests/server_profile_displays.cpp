@@ -4107,7 +4107,7 @@ fn tile_assignments(): array!(R.TileAssignment) {
     if (bad == 2) { storage = 99; }
     var rows: array!(R.TileAssignment) = {R.tile_assignment("other.Grid", field, storage)};
     if (bad == 3) {
-        for (var i = 0; i < 10; i += 1) { A.push(rows, rows[0]); }
+        for (var i = 0; i < 11; i += 1) { A.push(rows, rows[0]); }
     }
     return rows;
 }
@@ -4229,19 +4229,21 @@ TEST_F(ProfileDisplays, TileValidationPacksEveryFieldAcrossCells)
 import core.replication as R;
 import core.array as A;
 fn validate_tile_rows(owners: array!(object), cells: array!(int), before: array!(int), after: array!(int)): R.Validation {
-    if (A.len(owners) != 2 || A.len(cells) != 2 || A.len(before) != 20 || A.len(after) != 20) { return R.validation(R.validation_rejected, "bad lengths"); }
+    if (A.len(owners) != 2 || A.len(cells) != 2 || A.len(before) != 22 || A.len(after) != 22) { return R.validation(R.validation_rejected, "bad lengths"); }
     if (owners[0] != owners[1] || cells[0] != 0 || cells[1] != 1) { return R.validation(R.validation_rejected, "bad targets"); }
+    if (before[10] != 0 || after[10] != 5 || before[21] != 6 || after[21] != 0) { return R.validation(R.validation_rejected, "bad liquid column"); }
     for (var i = 0; i < 20; i += 1) {
-        if (before[i] != i + 10 + (i / 10) * 10 || after[i] != before[i] + 10) { return R.validation(R.validation_rejected, "bad columns"); }
+        var index = i + i / 10;
+        if (before[index] != i + 10 + (i / 10) * 10 || after[index] != before[index] + 10) { return R.validation(R.validation_rejected, "bad columns"); }
     }
     return R.validation();
 }
 )");
     auto* target = area();
     target->width = 2;
-    target->tiles = {{10, 11, 12, 13, 14, 15, 16, 17, 18, 19}, {30, 31, 32, 33, 34, 35, 36, 37, 38, 39}};
+    target->tiles = {{10, 11, 12, 13, 14, 15, 16, 17, 18, 19}, {30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 6}};
     const std::array rows{
-        AreaTileFieldRow{target->handle(), 0, target->tiles[0], {20, 21, 22, 23, 24, 25, 26, 27, 28, 29}},
+        AreaTileFieldRow{target->handle(), 0, target->tiles[0], {20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 5}},
         AreaTileFieldRow{target->handle(), 1, target->tiles[1], {40, 41, 42, 43, 44, 45, 46, 47, 48, 49}}};
     ASSERT_TRUE(kernel::runtime().profile_validate_tile_rows(rows, error)) << error;
     EXPECT_EQ(target->tiles[0], rows[0].before);

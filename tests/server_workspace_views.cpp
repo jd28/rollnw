@@ -644,7 +644,7 @@ TEST_F(WorkspaceViews, InvalidBatchMetadataAndLaterAreaPreserveOldPublication)
 
 TEST_F(WorkspaceViews, RejectsMalformedAreaAndObjectRows)
 {
-    for (int variation = 0; variation < 17; ++variation) {
+    for (int variation = 0; variation < 19; ++variation) {
         auto* root = area();
         auto* object = add(root, root->placeables);
         auto& components = kernel::objects().components();
@@ -669,8 +669,11 @@ TEST_F(WorkspaceViews, RejectsMalformedAreaAndObjectRows)
         if (variation == 14) { root->placeables.push_back(object); }
         if (variation == 15) { root->placeables.push_back(nullptr); }
         if (variation == 16) { visual->lights.push_back({{NAN, 0, 0}, 1}); }
+        if (variation == 17) { root->tiles[0].liquid = 8u; }
+        if (variation == 18) { root->tiles[0] = {.id = kAreaTileVoidId, .liquid = pack_liquid(LiquidStyle::lava)}; }
         EXPECT_FALSE(capture(root, output)) << variation;
         EXPECT_FALSE(error.empty());
+        EXPECT_EQ(output[0].view.tiles[0].liquid, 0u);
         EXPECT_EQ(output[0].view.objects.size(), 1u);
         root->placeables.resize(1); // Restore unique ownership before destruction.
         release();

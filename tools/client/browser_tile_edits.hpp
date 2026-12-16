@@ -16,7 +16,7 @@ struct BrowserTilePreview {
 bool retain_browser_tile_preview(const BrowserAuthoring& authoring, BrowserTilePreview& preview);
 
 // Received grid + explicit profile declarations -> owned queued assignments.
-// <=10 declarations, 1..2048 sorted unique source rows, <=2048 changed fields.
+// <=11 declarations, 1..2048 sorted unique source rows, <=2048 changed fields.
 // Publication is the displayed scene generation. No native reads or authority.
 // Failure preserves output; a no-op succeeds with an empty rows buffer.
 bool build_browser_tile_edits(const server::AreaViewSnapshot& source,

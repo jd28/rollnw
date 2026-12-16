@@ -56,6 +56,7 @@ struct NwnMeshImportData {
     std::optional<nw::render::ModelDeformer> deformer;
     Bounds local_bounds{};
     int transparencyhint = 0;
+    bool procedural_liquid = false;
     MaterialMode material_mode = MaterialMode::opaque;
     float opacity = 1.0f;
     float alpha_cutout_threshold = 0.5f;
@@ -248,11 +249,6 @@ bool finite_vec3(const glm::vec3& value)
 bool valid_tangent_handedness(float value)
 {
     return std::isfinite(value) && std::abs(std::abs(value) - 1.0f) <= 1.0e-3f;
-}
-
-float tangent_handedness_or_default(float value)
-{
-    return valid_tangent_handedness(value) ? value : 1.0f;
 }
 
 glm::vec3 fallback_tangent_for_normal(const glm::vec3& normal)
@@ -982,6 +978,7 @@ MtrMaterialInfo load_mtr_material_info(const nwm::TrimeshNode* node)
 }
 
 struct TxiMaterialInfo {
+    bool procedural_surface = false;
     bool has_txi = false;
     std::string blending;
     float alphamean = 0.5f;
@@ -1104,6 +1101,12 @@ TxiMaterialInfo load_txi_material_info(std::string_view bitmap_name)
     }
 
     result.has_txi = true;
+    nw::String procedure;
+    int water_height = 0;
+    if (txi.get_to("proceduretype", procedure) && txi.get_to("waterheight", water_height)) {
+        nw::string::tolower(&procedure);
+        result.procedural_surface = procedure == "arturo" && water_height > 0;
+    }
     nw::String blending;
     if (txi.get_to("blending", blending)) {
         nw::string::tolower(&blending);
@@ -1219,176 +1222,6 @@ void inset_transparent_subrect_uvs(const NwnMeshImportData& mesh, std::vector<TV
         const float v01 = (vertex.texcoord.y - min_v) / span_v;
         vertex.texcoord.x = glm::mix(min_u + inset_u, max_u - inset_u, u01);
         vertex.texcoord.y = glm::mix(min_v + inset_v, max_v - inset_v, v01);
-    }
-}
-
-Vertex interpolate_vertex(const Vertex& a, const Vertex& b, const Vertex& c, float wa, float wb, float wc)
-{
-    Vertex result{};
-    result.position = a.position * wa + b.position * wb + c.position * wc;
-    result.texcoord = a.texcoord * wa + b.texcoord * wb + c.texcoord * wc;
-    result.normal = a.normal * wa + b.normal * wb + c.normal * wc;
-    if (glm::length2(result.normal) > 1.0e-10f && finite_vec3(result.normal)) {
-        result.normal = glm::normalize(result.normal);
-    } else {
-        result.normal = glm::vec3{0.0f, 0.0f, 1.0f};
-    }
-
-    const glm::vec3 tangent = glm::vec3(a.tangent) * wa + glm::vec3(b.tangent) * wb + glm::vec3(c.tangent) * wc;
-    if (glm::length2(tangent) > 1.0e-10f && finite_vec3(tangent)) {
-        const auto orthogonal = tangent - result.normal * glm::dot(result.normal, tangent);
-        const float source_handedness = (wa >= wb && wa >= wc) ? a.tangent.w : (wb >= wc ? b.tangent.w : c.tangent.w);
-        const float handedness = tangent_handedness_or_default(source_handedness);
-        if (finite_vec3(orthogonal) && glm::length2(orthogonal) > 1.0e-10f) {
-            result.tangent = glm::vec4(glm::normalize(orthogonal), handedness);
-        } else {
-            result.tangent = glm::vec4{fallback_tangent_for_normal(result.normal), handedness};
-        }
-    } else {
-        result.tangent = glm::vec4{fallback_tangent_for_normal(result.normal), 1.0f};
-    }
-    return result;
-}
-
-void append_subdivided_triangle(const std::array<Vertex, 3>& tri, uint32_t divisions,
-    std::vector<Vertex>& out_vertices, std::vector<uint16_t>& out_indices)
-{
-    const auto vertex_index = [divisions](uint32_t row, uint32_t col) {
-        return row * (divisions + 1u) - (row * (row - 1u)) / 2u + col;
-    };
-
-    const uint32_t base_index = static_cast<uint32_t>(out_vertices.size());
-    for (uint32_t row = 0; row <= divisions; ++row) {
-        const uint32_t row_vertices = divisions - row + 1u;
-        for (uint32_t col = 0; col < row_vertices; ++col) {
-            const float wb = static_cast<float>(col) / static_cast<float>(divisions);
-            const float wc = static_cast<float>(row) / static_cast<float>(divisions);
-            const float wa = 1.0f - wb - wc;
-            out_vertices.push_back(interpolate_vertex(tri[0], tri[1], tri[2], wa, wb, wc));
-        }
-    }
-
-    const auto push_index = [&](uint32_t local_index) {
-        out_indices.push_back(static_cast<uint16_t>(base_index + local_index));
-    };
-
-    for (uint32_t row = 0; row < divisions; ++row) {
-        const uint32_t row_vertices = divisions - row + 1u;
-        for (uint32_t col = 0; col + 1u < row_vertices; ++col) {
-            const uint32_t a = vertex_index(row, col);
-            const uint32_t b = vertex_index(row, col + 1u);
-            const uint32_t c = vertex_index(row + 1u, col);
-            push_index(a);
-            push_index(b);
-            push_index(c);
-
-            if (col + 1u < row_vertices - 1u) {
-                const uint32_t d = vertex_index(row + 1u, col + 1u);
-                push_index(b);
-                push_index(d);
-                push_index(c);
-            }
-        }
-    }
-}
-
-uint32_t water_subdivision_budget()
-{
-    static const int32_t budget = [] {
-        const char* env = std::getenv("ROLLNW_VIEWER_WATER_SUBDIV_BUDGET");
-        if (!env) {
-            return 8192;
-        }
-        const int value = std::atoi(env);
-        return value > 0 ? value : 8192;
-    }();
-    return static_cast<uint32_t>(budget);
-}
-
-uint32_t water_subdivision_divisions(float max_edge)
-{
-    static const int32_t max_div = [] {
-        const char* env = std::getenv("ROLLNW_VIEWER_WATER_SUBDIV_MAX");
-        if (!env) {
-            return 8;
-        }
-        const int value = std::atoi(env);
-        return std::clamp(value, 0, 32);
-    }();
-    if (max_div <= 0) {
-        return 1;
-    }
-    const uint32_t divisions = static_cast<uint32_t>(std::clamp(std::ceil(max_edge / 1.5f), 1.0f, static_cast<float>(max_div)));
-    return divisions;
-}
-
-void subdivide_water_mesh(std::vector<Vertex>& vertices, std::vector<uint16_t>& indices)
-{
-    if (vertices.empty() || indices.size() < 3) {
-        return;
-    }
-
-    const size_t triangle_count = indices.size() / 3;
-    std::vector<uint32_t> divisions_per_triangle;
-    divisions_per_triangle.reserve(triangle_count);
-
-    auto triangle_vertex_count = [](uint32_t divisions) {
-        return (divisions + 1u) * (divisions + 2u) / 2u;
-    };
-
-    size_t estimated_vertices = 0;
-    for (size_t i = 0; i + 2 < indices.size(); i += 3) {
-        const uint16_t ia = indices[i];
-        const uint16_t ib = indices[i + 1];
-        const uint16_t ic = indices[i + 2];
-        if (ia >= vertices.size() || ib >= vertices.size() || ic >= vertices.size()) {
-            divisions_per_triangle.push_back(1);
-            estimated_vertices += triangle_vertex_count(1);
-            continue;
-        }
-
-        const std::array<Vertex, 3> tri{vertices[ia], vertices[ib], vertices[ic]};
-        const float max_edge = std::max({
-            glm::length(tri[1].position - tri[0].position),
-            glm::length(tri[2].position - tri[1].position),
-            glm::length(tri[0].position - tri[2].position),
-        });
-        const uint32_t divisions = water_subdivision_divisions(max_edge);
-        divisions_per_triangle.push_back(divisions);
-        estimated_vertices += triangle_vertex_count(divisions);
-    }
-
-    const uint32_t budget = water_subdivision_budget();
-    uint32_t allowed_max = 32;
-    while (estimated_vertices > budget && allowed_max > 1) {
-        allowed_max /= 2;
-        estimated_vertices = 0;
-        for (auto& divisions : divisions_per_triangle) {
-            divisions = std::min(divisions, allowed_max);
-            estimated_vertices += triangle_vertex_count(divisions);
-        }
-    }
-
-    std::vector<Vertex> subdivided_vertices;
-    std::vector<uint16_t> subdivided_indices;
-    subdivided_vertices.reserve(std::min(estimated_vertices, static_cast<size_t>(budget)));
-    subdivided_indices.reserve(indices.size() * 8);
-
-    size_t triangle_index = 0;
-    for (size_t i = 0; i + 2 < indices.size(); i += 3, ++triangle_index) {
-        const uint16_t ia = indices[i];
-        const uint16_t ib = indices[i + 1];
-        const uint16_t ic = indices[i + 2];
-        if (ia >= vertices.size() || ib >= vertices.size() || ic >= vertices.size()) {
-            continue;
-        }
-        const std::array<Vertex, 3> tri{vertices[ia], vertices[ib], vertices[ic]};
-        append_subdivided_triangle(tri, divisions_per_triangle[triangle_index], subdivided_vertices, subdivided_indices);
-    }
-
-    if (!subdivided_vertices.empty() && !subdivided_indices.empty()) {
-        vertices = std::move(subdivided_vertices);
-        indices = std::move(subdivided_indices);
     }
 }
 
@@ -1609,6 +1442,9 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
         }
     }
     auto txi = load_txi_material_info(mesh.bitmap_name);
+    // Legacy procedural tile pools can be opaque (including molten rock).
+    // Preserve the source artwork until the author explicitly styles a pool.
+    mesh.procedural_liquid = is_planar_tile_quad && txi.procedural_surface;
     TextureAnalysis texture{};
     if (!water_material) {
         texture = analyze_texture(mesh.bitmap_name);
@@ -2376,6 +2212,7 @@ nw::render::Material nwn_model_asset_material_from_mesh(const NwnMeshImportData&
     material.emissive = mesh.emissive;
     material.material_uses_fallback = mesh.material_uses_fallback;
     material.alpha_mode = mesh.material_mode;
+    material.procedural_liquid = mesh.procedural_liquid;
     material.alpha_cutoff = mesh.alpha_cutout_threshold;
     material.color_key_threshold = glm::vec4{
         mesh.color_key.x,
@@ -2862,15 +2699,11 @@ bool append_nwn_model_asset_primitive(const nwm::TrimeshNode* source,
     }
 
     auto vertices = build_nwn_model_asset_vertices(source, mesh, stats);
-    std::vector<uint16_t> indices16 = source->indices;
     inset_transparent_subrect_uvs(mesh, vertices);
-    if (mesh.material_mode == MaterialMode::water) {
-        subdivide_water_mesh(vertices, indices16);
-    }
 
     nw::render::ModelAssetPrimitive primitive{};
     primitive.vertices = std::move(vertices);
-    primitive.indices = nwn_model_asset_u32_indices(indices16);
+    primitive.indices = nwn_model_asset_u32_indices(source->indices);
     primitive.material = static_cast<uint32_t>(asset.materials.size());
     primitive.node = static_cast<int32_t>(source_node_index);
     primitive.casts_shadow = should_register_shadow_caster(source, mesh);

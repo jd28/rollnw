@@ -82,8 +82,8 @@ tile fields. Validation is called on a prepared batch. Missing validation policy
 reports nonempty batches unavailable, and an invalid hook signature fails bootstrap.
 
 Owners/cells have one entry per sorted unique Area/cell row. Before/after each
-contain ten integers per row, in this order: id, height, orientation, animloop1,
-animloop2, animloop3, mainlight1, mainlight2, srclight1, srclight2. The runtime
+contain eleven integers per row in the order id, height, orientation, animloop1,
+animloop2, animloop3, mainlight1, mainlight2, srclight1, srclight2, liquid. The runtime
 checks live source rows before calling the hook. These are native in-process
 storage columns, not public field IDs or a network representation. There are at
 most 16,384 rows and 16 distinct owners per call.

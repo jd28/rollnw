@@ -9,6 +9,14 @@ enum class AreaTileValidationStatus { valid,
     stale,
     failed };
 
+// Shared by captured, replicated and rendered rows. The tileset owner
+// separately checks the upper bound on non-void IDs.
+[[nodiscard]] constexpr bool valid_area_tile_view(const AreaTile& tile) noexcept
+{
+    return tile.id >= kAreaTileVoidId && tile.orientation >= 0 && tile.orientation <= 3
+        && (!tile.liquid || (!area_tile_is_void(tile) && valid_liquid(tile.liquid)));
+}
+
 // One borrowed Area supplies grid/tileset context for sorted unique candidate
 // rows. Checks native source equality and NWN geometry/hook policy; no writes,
 // permission grants or lifetime retention. Rows must all name this Area.

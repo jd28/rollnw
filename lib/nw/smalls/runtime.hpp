@@ -594,7 +594,7 @@ struct Runtime : public nw::kernel::Service {
     // <=4096 names/1 MiB owned metadata. Absent means none; atomic output.
     bool profile_text_assignments(std::vector<TextAssignmentDefinition>& output, String& error);
 
-    // Optional native tile declarations: <=10 rows/16 KiB; absent means none.
+    // Optional native tile declarations: <=11 rows/16 KiB; absent means none.
     // Cold metadata only, no grants or geometry policy. Atomic owned output.
     bool profile_tile_assignments(std::vector<TileFieldDefinition>& output, String& error);
     // Trusted profile policy over copied whole-array candidate columns. Call only

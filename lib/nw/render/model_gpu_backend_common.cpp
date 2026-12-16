@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +18,46 @@
 namespace nw::render {
 
 namespace {
+
+// A periodic wave field shared by every water draw. Integer wave vectors
+// close at the texture edges. Sum in linear space so the mip chain averages
+// signed slopes, height and fine crest detail, not unit normals.
+nw::gfx::Handle<nw::gfx::Texture> create_water_waves(nw::gfx::Context* ctx)
+{
+    constexpr int size = 128;
+    std::array<float, size> sine{};
+    for (int i = 0; i < size; ++i) {
+        sine[i] = std::sin(float(i) * (6.283185307f / size));
+    }
+    std::vector<glm::vec4> waves(size * size, glm::vec4{0});
+    for (int i = 0; i < 48; ++i) {
+        const float angle = 2.39996323f * float(i);
+        const int frequency = 4 + (i * 11 % 17);
+        const int kx = static_cast<int>(std::round(float(frequency) * std::cos(angle)));
+        const int ky = static_cast<int>(std::round(float(frequency) * std::sin(angle)));
+        const float inv_length = 1.0f / std::sqrt(float(kx * kx + ky * ky));
+        const float amplitude = 0.042f * inv_length;
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const int phase = (x * kx + y * ky + i * i * 17) & (size - 1);
+                const float slope = amplitude * sine[(phase + size / 4) & (size - 1)];
+                const float height = sine[phase];
+                waves[y * size + x] += glm::vec4{float(kx) * slope, float(ky) * slope,
+                    7.0f * amplitude * height, frequency >= 12 ? 0.045f * height : 0.0f};
+            }
+        }
+    }
+    std::vector<glm::u8vec4> pixels(waves.size());
+    std::transform(waves.begin(), waves.end(), pixels.begin(), [](glm::vec4 wave) {
+        return glm::u8vec4(glm::clamp(wave + 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
+    });
+    auto texture = nw::gfx::create_texture(ctx, {.width = size, .height = size, .mip_levels = 8, .format = nw::gfx::Fmt::RGBA8});
+    if (texture.valid() && !nw::gfx::upload_texture_rgba8(ctx, texture, pixels.data(), pixels.size() * sizeof(pixels[0]))) {
+        nw::gfx::destroy_texture(ctx, texture);
+        return {};
+    }
+    return texture;
+}
 
 bool create_zero_storage_buffer(nw::gfx::Context* ctx, nw::gfx::Handle<nw::gfx::Buffer>& out)
 {
@@ -150,6 +191,7 @@ void ModelGpuBackend::destroy_common_gpu_resources()
     if (dummy_storage_buffer_.valid()) { nw::gfx::destroy_buffer(dummy_storage_buffer_); }
     if (plt_palette_buffer_.valid()) { nw::gfx::destroy_buffer(plt_palette_buffer_); }
     pipeline_cache_.destroy();
+    if (water_waves_.valid()) { nw::gfx::destroy_texture(ctx_, water_waves_); }
     if (default_albedo_.valid()) { nw::gfx::destroy_texture(ctx_, default_albedo_); }
     if (fallback_texture_.valid()) { nw::gfx::destroy_texture(ctx_, fallback_texture_); }
     if (fallback_normal_.valid()) { nw::gfx::destroy_texture(ctx_, fallback_normal_); }
@@ -353,6 +395,11 @@ bool ModelGpuBackend::initialize(nw::render::ShaderProvider& shader_provider)
     }
 
     initialize_shared_fallback_textures();
+    water_waves_ = create_water_waves(ctx_);
+    water_wave_index_ = nw::gfx::get_bindless_texture_index(ctx_, water_waves_);
+    if (!nw::gfx::bindless_texture_index_valid(water_wave_index_)) {
+        LOG_F(WARNING, "Water wave texture unavailable, using swell alone");
+    }
     return true;
 }
 

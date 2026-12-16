@@ -7,6 +7,8 @@
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/log.hpp>
+#include <nw/objects/Liquid.hpp>
+#include <nw/render/liquid_color.hpp>
 #include <nw/render/render_context.hpp>
 
 #include <algorithm>
@@ -16,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 namespace nw::render::viewer {
 
@@ -46,6 +49,7 @@ struct SceneModelLightAppendOptions {
     int tile_x = -1;
     int tile_y = -1;
     uint8_t tile_orientation = 0;
+    uint32_t liquid = 0;
     SceneLocalLightSource source = SceneLocalLightSource::authored_model;
     uint32_t model_index = kInvalidSceneLocalLightModelIndex;
     int32_t model_source_node_index = -1;
@@ -330,6 +334,64 @@ bool scene_light_model_node_position(
         && std::isfinite(out_position.z);
 }
 
+// Authored node indices are nonnegative and -1 denotes no source. Keep
+// this row through black picker previews. Forward+ already skips black.
+constexpr int32_t kLavaLightNode = -2;
+
+glm::vec3 lava_light_color(uint32_t liquid)
+{
+    if (liquid & 8u) { return linear_liquid_tint(liquid); }
+    const bool flowing = static_cast<LiquidStyle>(liquid & 7u) == LiquidStyle::flowing_lava;
+    return {1.0f, flowing ? 0.115f : 0.075f, 0.004f};
+}
+
+// Approximate each emitting tile with one diffuse light. Primitive bounds
+// include the node transform, so only placement remains. Combining patches
+// keeps mesh splits from multiplying the number of lights in a cluster.
+std::optional<SceneLocalLight> lava_light(const RenderModel& model, const SceneModelLightAppendOptions& options)
+{
+    const auto style = static_cast<LiquidStyle>(options.liquid & 7u);
+    if ((style != LiquidStyle::lava && style != LiquidStyle::flowing_lava)
+        || !valid_liquid(options.liquid)) { return {}; }
+
+    float area = 0.0f;
+    glm::vec3 weighted_center{0.0f};
+    for (const auto& primitive : model.primitives) {
+        if (primitive.material >= model.materials.size() || primitive.skinned) { continue; }
+        const auto& material = model.materials[primitive.material];
+        if (material.alpha_mode != MaterialMode::water && !material.procedural_liquid) { continue; }
+        const auto size = primitive.bounds.max - primitive.bounds.min;
+        if (!(size.x > 0 && size.y > 0 && size.z >= 0 && size.z <= 0.08f)) { continue; }
+        const float footprint = size.x * size.y;
+        weighted_center += primitive.bounds.center() * footprint;
+        area += footprint;
+    }
+    if (!(area > 0.0f) || !std::isfinite(area)) { return {}; }
+    const glm::vec3 center = options.root_transform * glm::vec4(weighted_center / area, 1.0f);
+    if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)) { return {}; }
+
+    // Overlap ten-metre patches, with shorter reach for narrow channels.
+    // Bias the source below the surface to favor banks over upward faces.
+    const float extent = std::min(1.0f, std::sqrt(area) * 0.1f);
+    const float radius = 4.5f + 7.5f * extent;
+    const float intensity = (style == LiquidStyle::flowing_lava ? 5.4f : 3.2f) * extent;
+    return SceneLocalLight{
+        .position = center + glm::vec3{0.0f, 0.0f, -1.4f},
+        .radius = radius * options.tuning.radius_scale,
+        .color = lava_light_color(options.liquid),
+        .intensity = intensity * options.tuning.intensity_scale,
+        .base_radius = radius,
+        .base_intensity = intensity,
+        .source = SceneLocalLightSource::tile_model,
+        .model_index = options.model_index,
+        .model_source_node_index = kLavaLightNode,
+        .tile_x = static_cast<uint16_t>(options.tile_x),
+        .tile_y = static_cast<uint16_t>(options.tile_y),
+        .tile_orientation = options.tile_orientation,
+        .affect_dynamic = 1,
+    };
+}
+
 template <typename AppendLight>
 size_t visit_render_model_light_rows(
     const nw::render::RenderModel& model,
@@ -355,6 +417,12 @@ size_t visit_render_model_light_rows(
         const auto scene_light = scene_local_light_from_render_model_light(light, node_world, options);
         append_light(scene_light);
         ++result;
+    }
+    if (options.liquid) {
+        if (const auto light = lava_light(model, options)) {
+            append_light(*light);
+            ++result;
+        }
     }
     return result;
 }
@@ -537,10 +605,28 @@ size_t append_tile_render_model_lights(
                                                                         .tile_x = tile_x,
                                                                         .tile_y = tile_y,
                                                                         .tile_orientation = static_cast<uint8_t>(std::clamp(tile.orientation, 0, 255)),
+                                                                        .liquid = tile.liquid,
                                                                         .source = SceneLocalLightSource::tile_model,
                                                                         .model_index = static_cast<uint32_t>(model_index),
                                                                         .tuning = scene_local_light_tuning(scene),
                                                                     });
+}
+
+void preview_lava_light_tints(PreviewScene& scene, std::span<const uint32_t> tile_indices, uint32_t preview)
+{
+    if (tile_indices.empty() || scene.area_width <= 0 || !valid_liquid(preview)
+        || scene.local_lights.size() != scene.render_local_lights.size()) { return; }
+    const auto color = lava_light_color(preview);
+    for (size_t i = 0; i < scene.local_lights.size(); ++i) {
+        auto& light = scene.local_lights[i];
+        if (light.model_source_node_index != kLavaLightNode) { continue; }
+        const auto index = uint32_t(light.tile_y) * uint32_t(scene.area_width) + light.tile_x;
+        if (index >= scene.area_tiles.size() || !std::binary_search(tile_indices.begin(), tile_indices.end(), index)) { continue; }
+        const auto original = scene.area_tiles[index].liquid;
+        if (preview && (original & 7u) != (preview & 7u)) { continue; }
+        light.color = preview ? color : lava_light_color(original);
+        scene.render_local_lights[i] = render_local_light_from_scene_light(light);
+    }
 }
 
 SceneTileLightRefreshStatus refresh_scene_tile_model_lights(
@@ -584,6 +670,7 @@ SceneTileLightRefreshStatus refresh_scene_tile_model_lights(
                 .tile_y = info.tile_y,
                 .tile_orientation = static_cast<uint8_t>(
                     std::clamp(tile.orientation, 0, 255)),
+                .liquid = tile.liquid,
                 .source = SceneLocalLightSource::tile_model,
                 .model_index = model_index,
                 .tuning = scene_local_light_tuning(scene),

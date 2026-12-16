@@ -11,6 +11,7 @@
 #include <RmlUi/Core/ElementUtilities.h>
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 #include <RmlUi/Core/StringUtilities.h>
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <array>
@@ -22,13 +23,17 @@
 #include <utility>
 
 namespace nw::toolset {
-namespace {
 AreaTileGridSource native_tile_grid(ObjectHandle handle)
 {
     const auto* area = kernel::objects().get<Area>(handle);
     return area ? AreaTileGridSource{handle, area->width, area->height, area->tiles, area->tileset, area->tileset_resref.view()}
                 : AreaTileGridSource{.area = handle};
 }
+
+namespace {
+// The swatches are also the starting colors for an optional tint.
+constexpr std::array<std::string_view, liquid_swatches.size()> liquid_names{
+    "Restore original", "Water", "Glacial water", "Silt", "Blood", "Slime", "Crusted lava", "Flowing lava"};
 
 constexpr int kAreaTilePaletteRowHeightDp = 58;
 constexpr int kAreaTilePaletteOverscanRows = 3;
@@ -525,6 +530,8 @@ std::optional<AreaTileLightClick> capture_area_tile_light_click(
 void reset_area_tile_palette_folder_view(AreaTileEditorState& editor)
 {
     editor.feedback.clear();
+    editor.liquid_mode = false;
+    editor.liquid_tiles.clear();
     editor.query.clear();
     editor.selected_row = -1;
     editor.list.set_selected(-1);
@@ -719,14 +726,53 @@ bool sync_area_tile_palette_window(Rml::ElementDocument* doc, AreaTileEditorStat
             modifier
                 == nw::toolset::AreaTilePointerModifier::select);
     }
-    sync_area_tile_selection_info(doc, editor, source);
-
     if (editor.palette.area != area || editor.palette.tileset != source.tileset_name
         || editor.palette.resource_generation
             != nw::kernel::resman().generation()) {
+        editor.liquid_tiles.clear();
         (void)rebuild_area_tile_palette(editor, source);
         force = true;
     }
+    list->GetParentNode()->SetClass("liquids", editor.liquid_mode);
+    if (editor.liquid_mode) {
+        auto* panel = find_el(doc, "area_liquid_panel");
+        if (!panel) { return false; }
+        const auto selected = !editor.liquid_tiles.empty() && editor.liquid_tiles.back() < source.tiles.size();
+        uint32_t word = 0;
+        std::string message = "Click a lake or river to select its connected tiles.";
+        if (selected) {
+            word = source.tiles[editor.liquid_tiles.front()].liquid;
+            const bool mixed = std::ranges::any_of(editor.liquid_tiles, [&](uint32_t i) { return source.tiles[i].liquid != word; });
+            message = std::to_string(editor.liquid_tiles.size()) + (editor.liquid_tiles.size() == 1 ? " tile" : " tiles");
+            if (mixed) {
+                word = UINT32_MAX;
+                message += " · Mixed materials";
+            } else if (!word) {
+                message += " · Original material";
+            } else if (valid_liquid(word)) {
+                message += " · ";
+                message += liquid_names[word & 7u];
+                if (word & 8u) { message += fmt::format(" · #{:06X}", word >> 4); }
+            }
+        }
+        if (!editor.feedback.empty()) { message += "  " + editor.feedback; }
+        auto* status = find_el(doc, "area_liquid_status");
+        if (!force && status && status->GetAttribute<Rml::String>("data-text", "") == message) { return false; }
+        if (status) {
+            status->SetAttribute("data-text", message);
+            status->SetInnerRML(Rml::StringUtilities::EncodeRml(message));
+        }
+        const bool tint = selected && word != 0 && word != UINT32_MAX;
+        panel->SetClass("selected", selected);
+        panel->SetClass("tint", tint);
+        for (size_t i = 1; i < liquid_names.size(); ++i) {
+            if (auto* button = doc->GetElementById("area_liquid_" + std::to_string(i))) {
+                button->SetClass("active", tint && i == (word & 7u));
+            }
+        }
+        return force;
+    }
+    sync_area_tile_selection_info(doc, editor, source);
     configure_area_tile_palette_list(editor);
     const float scale = Rml::ElementUtilities::GetDensityIndependentPixelRatio(list);
     const int viewport_height = std::max(1,
@@ -793,8 +839,19 @@ void append_area_tile_palette_markup(
     content_markup += "<div class=\"area_tile_palette_heading\">"
                       "<div class=\"object_workbench_title\">";
     content_markup += Rml::StringUtilities::EncodeRml(Rml::String{folder_label});
-    content_markup += "</div></div></div>"
-                      "<div class=\"area_tile_palette_controls\">"
+    content_markup += "</div></div>"
+                      "<button class=\"area_liquid_action\" data-action=\"mode\" type=\"button\" id=\"area_liquid_mode\">"
+                      "<span class=\"enter\">Liquids</span><span class=\"exit\">Back to tiles</span></button></div>"
+                      "<div id=\"area_liquid_panel\"><div class=\"area_liquid_title\">Liquid material</div>"
+                      "<div id=\"area_liquid_status\"></div><div class=\"area_liquid_options\">";
+    for (size_t i = 1; i < liquid_names.size(); ++i) {
+        content_markup += fmt::format("<button type=\"button\" class=\"area_liquid_action\" id=\"area_liquid_{}\" data-action=\"{}\">"
+                                      "<span class=\"area_liquid_chip\" style=\"background-color: #{:06x};\"></span>{}</button>",
+            i, i, liquid_swatches[i], liquid_names[i]);
+    }
+    content_markup += "<button class=\"area_liquid_action\" type=\"button\" id=\"area_liquid_tint\" data-action=\"tint\">Custom color…</button>"
+                      "<button class=\"area_liquid_action\" type=\"button\" data-action=\"0\">Restore original</button>"
+                      "</div></div><div class=\"area_tile_palette_controls\">"
                       "<input id=\"area_tile_palette_search\" type=\"text\" value=\"";
     content_markup += Rml::StringUtilities::EncodeRml(editor.query);
     content_markup += "\" placeholder=\"Find terrain or feature\"/>"
@@ -813,7 +870,7 @@ void append_area_tile_palette_markup(
 std::optional<nw::toolset::AreaTileBrush> selected_area_tile_brush(
     const AreaTileEditorState& editor, AreaTilePointerButton pointer_button) noexcept
 {
-    if (editor.selected_row < 0
+    if (editor.liquid_mode || editor.selected_row < 0
         || static_cast<size_t>(editor.selected_row)
             >= editor.palette.rows.size()
         || editor.palette.rows[static_cast<size_t>(editor.selected_row)].kind
@@ -839,6 +896,8 @@ std::optional<nw::toolset::AreaTileBrush> selected_area_tile_brush(
 bool reset_area_tile_editor(AreaTileEditorState& editor, ObjectHandle area)
 {
     editor.feedback.clear();
+    editor.liquid_mode = false;
+    editor.liquid_tiles.clear();
     editor.query.clear();
     editor.preview_rows.clear();
     editor.selection = {};

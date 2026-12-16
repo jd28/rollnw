@@ -1675,7 +1675,7 @@ bool Runtime::run_profile_primitive_candidates(const PropsetFieldBindings& bindi
 
 bool Runtime::profile_validate_tile_rows(std::span<const AreaTileFieldRow> input, String& error, ProfileValidationStatus* outcome, std::span<const ObjectHandle> removed_objects)
 {
-    static_assert(int(AreaTileField::invalid) == 10, "Update the profile tile value columns when native fields change");
+    static_assert(int(AreaTileField::invalid) == 11, "Update the profile tile value columns when native fields change");
     ERRARE("[profile/tiles] validate rows={}", input.size());
     error.clear();
     auto status = ProfileValidationStatus::unavailable;
@@ -1725,10 +1725,10 @@ bool Runtime::profile_validate_tile_rows(std::span<const AreaTileFieldRow> input
         std::vector<int32_t> cells, before, after;
         handles.reserve(input.size());
         cells.reserve(input.size());
-        before.reserve(input.size() * 10);
-        after.reserve(input.size() * 10);
+        before.reserve(input.size() * area_tile_field_count);
+        after.reserve(input.size() * area_tile_field_count);
         const auto pack = [](std::vector<int32_t>& values, const AreaTile& tile) {
-            values.insert(values.end(), {tile.id, tile.height, tile.orientation, tile.animloop1, tile.animloop2, tile.animloop3, tile.mainlight1, tile.mainlight2, tile.srclight1, tile.srclight2});
+            values.insert(values.end(), {tile.id, tile.height, tile.orientation, tile.animloop1, tile.animloop2, tile.animloop3, tile.mainlight1, tile.mainlight2, tile.srclight1, tile.srclight2, int32_t(tile.liquid)});
         };
         for (const auto& row : input) {
             handles.push_back(row.owner);
@@ -1788,7 +1788,7 @@ bool Runtime::profile_validate_area_insertions(ObjectHandle area_handle, std::sp
         require_with_context(profile_hook_module_ && profile_validate_area_insertions_hook_, "Selected profile does not provide insertion validation");
         std::vector<int32_t> cells, after;
         cells.reserve(tiles.size());
-        after.reserve(tiles.size() * 10);
+        after.reserve(tiles.size() * area_tile_field_count);
         for (size_t i = 0; i < tiles.size(); ++i) {
             const auto& row = tiles[i];
             require_with_context(row.owner == area_handle && row.tile < area->tiles.size() && row.tile <= INT32_MAX
@@ -1796,7 +1796,7 @@ bool Runtime::profile_validate_area_insertions(ObjectHandle area_handle, std::sp
                 "Insertion candidate rows are stale or malformed");
             cells.push_back(static_cast<int32_t>(row.tile));
             const auto& t = row.after;
-            after.insert(after.end(), {t.id, t.height, t.orientation, t.animloop1, t.animloop2, t.animloop3, t.mainlight1, t.mainlight2, t.srclight1, t.srclight2});
+            after.insert(after.end(), {t.id, t.height, t.orientation, t.animloop1, t.animloop2, t.animloop3, t.mainlight1, t.mainlight2, t.srclight1, t.srclight2, int32_t(t.liquid)});
         }
         ScopedRoots roots{*this, 4};
         const auto integers = [&](std::span<const int32_t> values) {

@@ -3,6 +3,7 @@
 #include "../formats/Tileset.hpp"
 #include "../kernel/Kernel.hpp"
 #include "../kernel/Strings.hpp"
+#include "../objects/AreaTileValidation.hpp"
 #include "../objects/Creature.hpp"
 #include "../objects/Item.hpp"
 #include "../objects/ObjectList.hpp"
@@ -279,8 +280,8 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
     for (size_t i = 0; i < area.tiles.size(); ++i) {
         const auto& tile = area.tiles[i];
         ERRARE("[server/views] tile index={} x={} y={} id={} orientation={} tileset_count={}", i, i % area.width, i / area.width, tile.id, tile.orientation, area.tileset->tiles.size());
-        require_with_context(tile.id >= kAreaTileVoidId && (area_tile_is_void(tile) || static_cast<size_t>(tile.id) < area.tileset->tiles.size())
-                && tile.orientation >= 0 && tile.orientation <= 3,
+        require_with_context(valid_area_tile_view(tile)
+                && (area_tile_is_void(tile) || static_cast<size_t>(tile.id) < area.tileset->tiles.size()),
             "Workspace area tile is invalid");
     }
     out.width = area.width;

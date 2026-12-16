@@ -120,6 +120,12 @@ bool AreaTile::from_json(const nlohmann::json& archive)
         archive.at("mainlight2").get_to(mainlight2);
         archive.at("srclight1").get_to(srclight1);
         archive.at("srclight2").get_to(srclight2);
+        liquid = 0;
+        if (auto it = archive.find("liquid"); it != archive.end()) {
+            if (!it->is_number_integer() || *it < 0 || *it > liquid_word_limit) { return false; }
+            it->get_to(liquid);
+            if (!valid_liquid(liquid) || (liquid && area_tile_is_void(*this))) { return false; }
+        }
     } catch (const nlohmann::json::exception& e) {
         LOG_F(ERROR, "from_json exception: {}", e.what());
         return false;
@@ -140,6 +146,7 @@ nlohmann::json AreaTile::to_json() const
     j["mainlight2"] = mainlight2;
     j["srclight1"] = srclight1;
     j["srclight2"] = srclight2;
+    if (liquid) { j["liquid"] = liquid; }
     return j;
 }
 
@@ -284,6 +291,7 @@ bool deserialize(AreaWeather& self, const GffStruct& archive)
 
 bool deserialize(AreaTile& self, const GffStruct& archive)
 {
+    self.liquid = 0;
     return archive.get_to("Tile_ID", self.id)
         && archive.get_to("Tile_Height", self.height)
         && archive.get_to("Tile_Orientation", self.orientation)
@@ -469,7 +477,7 @@ bool deserialize(Area* obj, const nlohmann::json& are,
         auto& ts = are.at("tiles");
         obj->tiles.resize(ts.size());
         for (size_t i = 0; i < ts.size(); ++i) {
-            obj->tiles[i].from_json(ts[i]);
+            if (!obj->tiles[i].from_json(ts[i])) { return false; }
         }
         are.at("tileset").get_to(obj->tileset_resref);
 
