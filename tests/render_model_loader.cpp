@@ -1066,6 +1066,27 @@ TEST(RenderModelLoader, ImportsNwnModelAssetParticleAnimationCurves)
     EXPECT_GT(emitter->emission.rate_over_time.keys[1].value, 0.0f);
 }
 
+TEST(RenderModelLoader, NegativeLengthOnlyBecomesStaticForKeylessClips)
+{
+    nw::model::Mdl mdl{"test_data/user/development/test_case_insensitive_clip.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    ASSERT_EQ(mdl.model.animations.size(), 1u);
+    auto& empty = mdl.model.animations.emplace_back(std::make_unique<nw::model::Animation>("off"));
+    empty->length = -1.0f / 30.0f;
+
+    const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+    ASSERT_TRUE(result.asset);
+    const auto& clips = result.asset->animations;
+    ASSERT_EQ(clips.size(), 2u);
+    EXPECT_EQ(clips[0].duration, 1.0f);
+    EXPECT_EQ(clips[1].name, "off");
+    EXPECT_EQ(clips[1].duration, 0.0f);
+    EXPECT_LT(empty->length, 0.0f);
+
+    mdl.model.animations.front()->length = -1.0f;
+    EXPECT_FALSE(nw::render::nwn::import_nwn_model_asset(mdl).asset);
+}
+
 // NWN node names are case-insensitive. Binding clip tracks by exact name drops
 // any track whose node casing differs from the skeleton, freezing that joint at
 // bind pose.
