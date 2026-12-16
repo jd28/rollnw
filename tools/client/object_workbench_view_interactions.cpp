@@ -327,14 +327,7 @@ void append_object_workbench_markup(std::string& content_markup, const ObjectWor
                           "<span class=\"data_collection_action_mark horizontal\"></span>"
                           "</button></div></div>";
     } else {
-        const bool weather = area_properties && state.object_workbench_surface == ObjectWorkbenchSurface::weather;
-        if (weather) { append_area_weather_controls(content_markup); }
-        content_markup += "<div class=\"property_tree_header\">";
-        if (weather) {
-            content_markup += "<span id=\"precipitation_preview\"></span>";
-        }
-        content_markup += weather ? "<span class=\"property_tree_header_name\">Saved settings</span>"
-                                  : "<span class=\"property_tree_header_name\">Field</span>";
+        content_markup += "<div class=\"property_tree_header\"><span class=\"property_tree_header_name\">Field</span>";
         content_markup += "<span class=\"property_tree_header_value\">Value</span>";
         content_markup += "<span id=\"property_tree_count\" class=\"property_tree_count\">";
         if (active_object_details_matches_tab(state, workspace)) {
@@ -521,7 +514,6 @@ bool retire_object_workbench_details(ObjectWorkbenchViewState& output, std::stri
         }
         output.object_details.comment.editable = false;
         output.object_details.comment.authored_assignment = {};
-        output.precipitation_preview.reset();
         ++output.object_details_publication;
         clear_object_details_combobox_state(output);
         output.locstring_received.reset();
@@ -590,7 +582,6 @@ bool publish_object_workbench_details(ObjectDetailsSnapshot next,
         output.object_title = std::move(next_title);
         output.object_resource = std::move(next_resource);
         output.active_object_tab_id = std::move(next_tab);
-        output.precipitation_preview.reset();
         ++output.object_details_publication;
         invalidate_details_render(output);
         output.locstring_panel_rendered = false;
@@ -1539,7 +1530,6 @@ ObjectWorkbenchFieldKeyEffect handle_object_workbench_field_key(const SDL_Keyboa
                     + (can_increment ? 1 : -1);
                 const Rml::String adjusted_text = std::to_string(adjusted);
                 input->SetValue(adjusted_text);
-                preview_precipitation_input(input, state, workspace);
                 const int cursor = static_cast<int>(adjusted_text.size());
                 input->SetSelectionRange(cursor, cursor);
             }

@@ -612,9 +612,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                     auto result = state.backend.console_execute(line, command_context(state, nw::toolset::CommandSource::terminal));
                     result = resolve_command_result(
                         state, std::move(result), true);
-                    if (result.weather_preview_changed) {
-                        sync_area_weather_controls(doc, state.shell);
-                    } else {
+                    if (!result.weather_preview_changed) {
                         const bool editor_visibility_changed = state.shell.object_editor_visibility_dirty;
                         if (result.ok() && state.shell.showing_project_tree) {
                             remember_recent_project(state, state.backend.current_project_dir());

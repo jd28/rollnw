@@ -254,9 +254,7 @@ void sync_viewer_render_options(ClientRenderer& renderer, const ClientApplicatio
         .forward_plus_depth_slices = state.shell.viewer_forward_plus_depth_slices,
         .forward_plus_max_lights_per_cluster = state.shell.viewer_forward_plus_max_lights_per_cluster,
         .forward_plus_debug_mode = state.shell.viewer_forward_plus_debug_mode,
-        .weather_override = state.workbench.precipitation_preview && !state.play_preview.session.active()
-            ? state.workbench.precipitation_preview
-            : state.shell.viewer_area_weather,
+        .weather_override = state.shell.viewer_area_weather,
         .wind_override = state.shell.viewer_area_wind,
         .fog_enabled = state.shell.viewer_area_fog_enabled,
         .shadows_enabled = state.shell.viewer_area_shadows_enabled,

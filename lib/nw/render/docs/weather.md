@@ -8,9 +8,10 @@ the same server tick recovers the same weather without replaying a simulation.
 
 ## Try it
 
-Open **Properties → Weather** in the [area editor](../../../../tools/client/README.md#previewing-area-weather)
-or search the command palette for `weather`. In live play or the editor,
-press Backtick and try one line at a time in an exterior area.
+Edit the saved settings under **Properties → Weather** in the
+[area editor](../../../../tools/client/README.md#area-weather). To try a
+local override, search the command palette for `weather` or press Backtick
+in the editor or live play. Try one line at a time in an exterior area.
 
 ```text
 area.weather.rain 0.15
@@ -36,7 +37,7 @@ strength. The previews also set cloud cover, haze and surface wetness.
 Use `area.weather.wind` with two finite world-axis components in the unit disk.
 The vector (-0.3, 0.4) blows at half strength. Zero on both axes gives calm air.
 This override feeds the same wind input as the native track. It persists
-across changes to precipitation, including temporary chance previews.
+across changes to precipitation.
 `area.weather.wind auto` releases only wind. `area.weather.auto` clears both overrides.
 
 Clouds and cloud shadows move with the displayed wind. Setting both components

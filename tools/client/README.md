@@ -64,35 +64,23 @@ or quitting offers Save, Discard, or Cancel. Failed saves keep the affected
 documents open and modified; Save All still attempts the other documents.
 Save or discard your changes before opening another project or module.
 
-## Previewing area weather
+## Area weather
 
-Open **Properties → Weather** to preview an area's weather locally. Choose
-**Rain** or **Snow** and drag the intensity slider. **Clear** switches to
-clear skies. Click it again to restore the previous preview. **Auto** follows
-the area's forecast. Switching tabs preserves your preview. These controls
-leave the saved area and undo history unchanged.
+Use **Properties → Weather** to edit the area's rain, snow and lightning
+chances, wind power, day/night cycle, lighting, shadows, fog and colors.
+Enter or leaving a numeric field applies the edit. Escape cancels it.
+Typing a chance leaves the viewport alone until you apply the edit.
 
-**Forecast now** shows current rain and snow intensity and wind strength.
-During a local preview, the top line shows what you see in the viewport.
-The forecast continues underneath. **Chance preview** means a changed draft
-is temporarily driving the effect. Wind strength includes any storm boost or
-local wind override.
+In an imported exterior area, **Snow Chance** of 45 means a 45% chance of
+snow each time rollnw generates weather. The engine chooses the intensity
+separately. **Wind Power** sets the base wind to None, Weak or Strong.
+Storms can increase that wind. An explicit native weather track takes
+priority over the imported settings.
 
-Below **Local preview**, the saved settings include rain, snow and lightning
-chances, wind power, day/night, lighting, shadows, fog and colors. **Wind
-Power** sets the NWN forecast's base wind to None, Weak or Strong. Storms
-can increase that base wind. Use **Auto** to see the forecast after editing.
+### Local weather commands
 
-Selecting **Rain Chance** or **Snow Chance** leaves the weather and fog alone.
-Type a different value from 0 to 100 or use the arrow keys to preview that
-intensity. Returning to the original number restores the previous weather.
-Enter or leaving the field applies the chance. Escape cancels.
-The viewport then returns to Auto or your previous preview.
-
-For example, typing 45 previews snow at 45% strength. In Auto, a saved
-value of 45 gives snow a 45% chance in each two-minute forecast. Storm
-strength is rolled separately, so you may see clear skies after applying
-the edit. An explicit native weather track takes priority over these chances.
+To test conditions without changing the area or its undo history, use a
+local override. Use `area.weather.auto` to resume the area's weather.
 
 Search for `weather` in the editor command palette (Ctrl+Shift+P), or press
 Backtick in the editor or live play and enter one of these commands.
