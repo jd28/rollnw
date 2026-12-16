@@ -230,6 +230,42 @@ TEST(RenderViewerLighting, LegacyForecastUsesChanceIndependentlyOfIntensityAndDa
     }
 }
 
+TEST(RenderViewerLighting, LiquidSelectionStopsAtBanksStepsAndCorners)
+{
+    using namespace nw::render::viewer;
+    const std::array<AreaSurfaceTriangle, 4> triangles{{
+        {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}},
+        {{10, 0, 0}, {10, 10, 0}, {0, 10, 0}},
+        {{9, 0, 1}, {10, 0, 1}, {9, 10, 1}},
+        {{10, 0, 1}, {10, 10, 1}, {9, 10, 1}},
+    }};
+    std::array ranges{AreaSurfaceRange{.triangle_count = 2, .liquid_triangle_count = 2},
+        AreaSurfaceRange{.triangle_count = 4, .liquid_triangle_count = 2}};
+    std::array<AreaSurfaceInstance, 3> instances{};
+    for (auto& instance : instances) {
+        instance.geometry_index = 0;
+    }
+    instances[0].root = glm::mat4(1);
+    instances[1].root = glm::translate(glm::mat4(1), {10, 0, 0});
+    instances[2].root = glm::translate(glm::mat4(1), {20, 10, 0});
+    const auto pick = [&](glm::vec3 hit) { return connected_liquid_tiles(3, 2, hit, ranges, triangles, instances); };
+    EXPECT_EQ(pick({15, 5, 0}), (std::vector<uint32_t>{0, 1}));
+    EXPECT_EQ(pick({25, 15, 0}), (std::vector<uint32_t>{5}));
+    EXPECT_TRUE(pick({25, 5, 0}).empty());
+    EXPECT_TRUE(pick({30, 0, 0}).empty());
+    EXPECT_TRUE(pick({5, 5, 1}).empty());
+    EXPECT_TRUE(pick({5, 5, std::numeric_limits<float>::quiet_NaN()}).empty());
+    instances[0].geometry_index = 1;
+    EXPECT_TRUE(pick({9.5f, 5, 0}).empty());
+    EXPECT_EQ(pick({5, 5, 0}), (std::vector<uint32_t>{0}));
+    ranges[1].fadeable_triangle_count = 2;
+    EXPECT_EQ(pick({5, 5, 0}), (std::vector<uint32_t>{0, 1}));
+    instances[1].root[3].z = 1;
+    EXPECT_EQ(pick({5, 5, 0}), (std::vector<uint32_t>{0}));
+    ranges[1].liquid_triangle_count = 3;
+    EXPECT_TRUE(pick({5, 5, 0}).empty());
+}
+
 TEST(RenderViewerLighting, WaterShoreCrossesRotatedTilesWithoutWrappingOrCountingRoofs)
 {
     using namespace nw::render::viewer;

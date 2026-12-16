@@ -58,9 +58,10 @@ struct AreaSurfaceRange {
     nw::render::Bounds bounds{};
     uint32_t first_triangle = 0;
     uint32_t triangle_count = 0;
-    // Triangles are packed as solid, direct-cut, then neighbor-cut.
+    // Triangles are packed as liquid, other solid, direct-cut, then neighbor-cut.
     uint32_t fadeable_triangle_count = 0; // both cut groups
     uint32_t neighbor_triangle_count = 0; // suffix of the fadeable group
+    uint32_t liquid_triangle_count = 0;   // prefix of the solid group
 };
 
 struct AreaSurfaceInstance {

@@ -7,6 +7,8 @@
 namespace nw::toolset::client_application_detail {
 
 // Private composition functions. Feature APIs receive only their own states.
+void apply_area_liquid_action(ClientRenderer&, Rml::ElementDocument*, ClientApplicationState&, std::string_view action);
+void sync_liquid_picker(ClientRenderer&, Rml::ElementDocument*, ClientApplicationState&);
 bool sync_area_tile_palette_window(Rml::ElementDocument* doc, ClientApplicationState& state, bool force);
 std::optional<AreaTileGridSource> received_area_tile_grid(ClientApplicationState& state);
 AreaTileLightClickEffect apply_received_tile_light_click(ClientRenderer& renderer,

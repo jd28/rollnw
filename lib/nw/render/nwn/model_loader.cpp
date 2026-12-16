@@ -56,6 +56,7 @@ struct NwnMeshImportData {
     std::optional<nw::render::ModelDeformer> deformer;
     Bounds local_bounds{};
     int transparencyhint = 0;
+    bool procedural_liquid = false;
     MaterialMode material_mode = MaterialMode::opaque;
     float opacity = 1.0f;
     float alpha_cutout_threshold = 0.5f;
@@ -977,6 +978,7 @@ MtrMaterialInfo load_mtr_material_info(const nwm::TrimeshNode* node)
 }
 
 struct TxiMaterialInfo {
+    bool procedural_surface = false;
     bool has_txi = false;
     std::string blending;
     float alphamean = 0.5f;
@@ -1099,6 +1101,12 @@ TxiMaterialInfo load_txi_material_info(std::string_view bitmap_name)
     }
 
     result.has_txi = true;
+    nw::String procedure;
+    int water_height = 0;
+    if (txi.get_to("proceduretype", procedure) && txi.get_to("waterheight", water_height)) {
+        nw::string::tolower(&procedure);
+        result.procedural_surface = procedure == "arturo" && water_height > 0;
+    }
     nw::String blending;
     if (txi.get_to("blending", blending)) {
         nw::string::tolower(&blending);
@@ -1434,6 +1442,9 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
         }
     }
     auto txi = load_txi_material_info(mesh.bitmap_name);
+    // Legacy procedural tile pools can be opaque (including molten rock).
+    // Preserve the source artwork until the author explicitly styles a pool.
+    mesh.procedural_liquid = is_planar_tile_quad && txi.procedural_surface;
     TextureAnalysis texture{};
     if (!water_material) {
         texture = analyze_texture(mesh.bitmap_name);
@@ -2201,6 +2212,7 @@ nw::render::Material nwn_model_asset_material_from_mesh(const NwnMeshImportData&
     material.emissive = mesh.emissive;
     material.material_uses_fallback = mesh.material_uses_fallback;
     material.alpha_mode = mesh.material_mode;
+    material.procedural_liquid = mesh.procedural_liquid;
     material.alpha_cutoff = mesh.alpha_cutout_threshold;
     material.color_key_threshold = glm::vec4{
         mesh.color_key.x,

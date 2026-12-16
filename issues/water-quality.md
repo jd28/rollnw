@@ -69,6 +69,112 @@ lookup took 0.886 ms median for tactical water and was dropped.
 | Bank | 0.571 / 0.909 | 0.709 / 1.094 | 33.981 / 39.207 | 34.361 / 39.292 |
 | Delta | 0.542 / 0.942 | 0.573 / 1.155 | 25.954 / 28.019 | 26.617 / 48.689 |
 
+### Liquid material comparison, 2026-12-15
+
+A copy of `pl_slimelakes` without the 12 decorative overlays, from 45,25,16
+toward 27,38,0. Linux Release on software Vulkan at 960 × 540, area time 11,
+16 ms steps, 8 warmup frames, 30 measured frames. Same executable, varying
+only the shader and the selected 13 tiles. All three submitted 32 water
+records. The two ordinary water screenshots had identical SHA-256 hashes.
+
+| Material | Water median / p95 (ms) | Scene median / p95 (ms) |
+| --- | --- | --- |
+| Original shader at `6f702a5da` | 0.843 / 1.119 | 32.049 / 37.891 |
+| Water, no override | 0.879 / 1.274 | 31.721 / 39.527 |
+| Slime on one lake | 0.903 / 1.368 | 33.810 / 38.401 |
+
+These are single runs. CPU contention during a separate concurrent build
+pushed the slime pass median to 3.094 ms. Repeat on a physical GPU before
+drawing conclusions about frame cost.
+
+### Magma Core, 2026-12-15
+
+In copies of `ms_wp_004`, select both sides of the bridge. The two
+selections cover 22 and 53 tiles, with five shared. Applying the same
+material to all 70 removes the straight edge beneath the crossing.
+Compare from 86,58,11 toward 84,69,-1 at area time 11. Both presets
+submitted 32 water records. The imported tiles submitted none.
+
+One Linux software Vulkan run per material at 1280 × 720, 16 ms steps,
+12 warmup frames and 45 measured frames.
+
+| Material | Water median / p95 (ms) | Scene median / p95 (ms) |
+| --- | --- | --- |
+| Imported tiles | 0.114 / 0.431 | 24.748 / 29.755 |
+| Crusted lava | 0.377 / 0.715 | 23.815 / 27.573 |
+| Flowing lava | 0.281 / 0.640 | 23.617 / 26.437 |
+
+### Lava light on nearby surfaces, 2026-12-15
+
+Repeat the bridge view above using Flowing lava. Three paired runs of
+45 measured frames on Linux software Vulkan gave the following results.
+The extra time showed up mainly in the opaque pass.
+
+| Light from lava | Scene medians by run (ms) | Area lights | Forward+ lights | Peak lights per cluster |
+| --- | --- | ---: | ---: | ---: |
+| Off | 22.735, 19.544, 19.991 | 414 | 31 | 14 |
+| On | 26.916, 25.638, 26.171 | 484 | 78 | 23 |
+
+Both used four shadow slots. The bridge, character and wide views had
+zero reported cluster overflows. The unstyled area matched pixel for pixel.
+For the character view, put a temporary creature at 85.35,72.65,0 and
+look from 86.55,69,3.62 toward 85.35,72.65,0.8. Compare the default
+glow against a blue tint and black. Black brought the Forward+ count
+back from 81 to the original 37 without changing the tile light indices.
+
+An experimental side-plane test reduced bridge cluster references from
+24,085 to 17,365. The median of three scene medians changed from 26.171
+to 26.145 ms, so the shared culling code was left alone.
+
+### Magma Core on Radeon 890M, 2026-12-15
+
+Linux Release, RADV 26.2.7. Repeat the bridge view at 60° FOV with
+16 ms steps, 60 warmup frames and 180 measured frames per run. The
+flowing rows pool two runs per setting, reversing the order the second
+time. Other rows use one run each. The imported tiles bypass the liquid
+pass. Times are median / p95 GPU milliseconds from the area benchmark.
+
+| Viewport | Material | Liquid pass | Scene |
+| --- | --- | ---: | ---: |
+| 2589 × 1855 | Imported tiles | — | 2.791 / 2.873 |
+| 2589 × 1855 | Flowing, light off | 0.362 / 0.406 | 2.530 / 2.621 |
+| 2589 × 1855 | Flowing, light on | 0.404 / 0.441 | 4.114 / 4.257 |
+| 2589 × 1855 | Crusted, light on | 0.883 / 0.982 | 4.545 / 4.696 |
+| 1280 × 720 | Imported tiles | — | 1.226 / 1.283 |
+| 1280 × 720 | Flowing, light off | 0.096 / 0.107 | 1.124 / 1.168 |
+| 1280 × 720 | Flowing, light on | 0.096 / 0.103 | 1.550 / 1.616 |
+| 1280 × 720 | Crusted, light on | 0.187 / 0.195 | 1.581 / 1.636 |
+
+At the larger resolution the 70 lava lights added 1.58 ms to the median
+scene time. The opaque pass went from 1.659 to 3.241 ms. At 720p the
+median scene cost of the lights was 0.43 ms.
+
+In a separate uncapped editor run, the 2589 × 1855 bridge viewport with
+flowing lava and lighting averaged 136.6 FPS over 2,732 frames after a
+three-second warmup. The p95 frame interval was 11.02 ms including the UI.
+Across 7,944 frames including camera changes, no light clusters overflowed.
+Check whether the glow distracts from characters during an encounter
+before changing its intensity.
+
+## When should material selection go below tile granularity?
+
+In The Awakening, the central walkway in `ms_pof_5` separates four visible
+pools. The two front pools each select 15 tiles. Cells 45, 58 and 71 have
+liquid on both sides of the walkway. An edit can extend across the walkway
+within those cells. Compare a different material on each side before deciding
+whether a sub-tile mask is worth the extra sampling, save data and editing
+complexity. The same limitation applies to a bridge across a river. Existing
+decorative overlays are preserved and can still cover a styled surface.
+
+The selection query rasterizes the cached liquid triangle prefix at the
+hit height (8 cm tolerance) and subtracts non-fading terrain above it.
+Cardinal flood fill returns sorted, unique row-major cell indices. Each click
+and commit uses at most 1024 × 1024 samples, up to 64 per tile axis. That is
+up to 4 MiB of RGBA scratch plus one queue index per reached sample and a
+byte per tile. No flood runs on hover, on color drag or in the render loop.
+Time the click separately from the frame. A narrow channel can disappear
+below that sample spacing.
+
 ## What should the water reflect when an area has a skybox?
 
 The area loader preserves the NWN skybox ID. The renderer currently draws a

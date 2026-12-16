@@ -180,6 +180,21 @@ Open the **Tiles** tab to paint terrain, features, tileset groups, elevation,
 and crossers. The preview shows the proposed placement before you commit it.
 Raise/Lower changes terrain height; crossers are placed on tile edges.
 
+Choose **Tiles → Liquids** and click an exposed pool. The outline shows the
+connected tiles. Choose **Water**, **Glacial water**, **Silt**, **Blood**,
+**Slime**, **Crusted lava** or **Flowing lava** to change them in one edit.
+Crusted lava has dark plates and bright cracks. Flowing lava has a continuous
+molten surface with drifting bands of heat and a stronger glow. Both light
+nearby rocks and characters when area lights are enabled. **Custom color**
+previews a tint on the liquid and its glow. Apply commits the color and
+Cancel discards it. Choose the same preset to remove a tint, or **Restore original** to use
+the tileset surface again. **Back to tiles** returns to terrain editing.
+
+This edits existing liquid surfaces. It keeps the shape, height, walkability,
+authored lights and any existing placeables. A covering placeable can still obscure
+the result. Separate pools sharing a tile share its material. The override is
+saved in native CAF and is lost when exporting stock NWN ARE.
+
 Groups are edited as complete footprints. Replacing or erasing a group also
 handles doors attached to affected tiles, and undo restores them together.
 Invalid operations leave the area unchanged and report the failure in Output.

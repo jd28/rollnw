@@ -7,6 +7,7 @@
 #include "toolset_backend.hpp"
 #include "workspace.hpp"
 
+#include <nw/objects/Liquid.hpp>
 #include <nw/objects/ObjectAreaModuleEdits.hpp>
 
 #include <RmlUi/Core.h>
@@ -103,8 +104,10 @@ void update_controls(Rml::ElementDocument* doc, const ColorPicker& draft, const 
     cursor->SetProperty("top", fmt::format("{:.3f}%", (1 - v) * 100));
     find_el(doc, "color_hue_cursor")->SetProperty("top", fmt::format("{:.3f}%", h / 3.6f));
     const bool fog_off = find_el(doc, "color_hint")->IsClassSet("fog_off");
-    hint(doc, draft.value == 0 ? "Zero uses the viewer's fallback color." : fog_off ? "Area fog is off in the viewport."
-                                                                                    : "",
+    const bool liquid = find_el(doc, "color_hint")->IsClassSet("liquid");
+    hint(doc, liquid ? "Apply to save this color on the selected tiles." : draft.value == 0 ? "Zero uses the viewer's fallback color."
+            : fog_off                                                                       ? "Area fog is off in the viewport."
+                                                                                            : "",
         false);
 }
 
@@ -131,6 +134,11 @@ void sample_pointer(Rml::ElementDocument* doc, ColorPicker& draft, const Rml::Ev
 
 bool current_picker(const AreaColorPicker& picker, const ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
 {
+    if (picker.liquid) {
+        const auto* tab = workspace.active_tab();
+        return tab && tab->kind == WorkspaceTabKind::area && picker.area.type == ObjectType::area
+            && (workspace.read_only || tab->document.object() == picker.area);
+    }
     const auto& details = state.object_details;
     if (!uses_property_rows(state.object_workbench_surface)
         || !active_object_details_matches_tab(state, workspace) || workspace.read_only != details.external
@@ -142,12 +150,35 @@ bool current_picker(const AreaColorPicker& picker, const ObjectWorkbenchViewStat
         && row.edit_value == picker.draft.original && (!details.external || (row.authored_schema && row.authored_member));
 }
 
-void close_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state)
+} // namespace
+
+void close_area_color_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state)
 {
     state.color_picker.reset();
     if (auto* layer = find_el(doc, "color_picker_layer")) {
         layer->SetClass("open", false);
         if (auto* focus = layer->GetFocusLeafNode()) { focus->Blur(); }
+    }
+}
+
+namespace {
+void show_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state,
+    AreaColorPicker picker, const std::string& title, bool fog_off)
+{
+    auto* layer = find_el(doc, "color_picker_layer");
+    if (!layer) { return; }
+    close_object_details_combobox(doc, state);
+    set_color(picker.draft, picker.draft.original);
+    state.color_picker = picker;
+    layer->SetClass("open", true);
+    find_el(doc, "color_title")->SetInnerRML(title);
+    find_el(doc, "color_original")->SetProperty("background-color", color_hex(picker.draft.original));
+    find_el(doc, "color_hint")->SetClass("fog_off", fog_off);
+    find_el(doc, "color_hint")->SetClass("liquid", picker.liquid != 0);
+    update_controls(doc, picker.draft);
+    if (auto* code = input(doc, "color_hex")) {
+        code->Focus();
+        code->Select();
     }
 }
 
@@ -162,22 +193,27 @@ void open_picker(Rml::ElementDocument* doc, Rml::Element* button, ObjectWorkbenc
     picker.draft.original = row.edit_value;
     if (!current_picker(picker, state, workspace) || !object_area_color_member(row.field_index)
         || button->GetAttribute<Rml::String>("data-current", "") != std::to_string(row.edit_value)) { return; }
-    close_object_details_combobox(doc, state);
-    set_color(picker.draft, row.edit_value);
-    state.color_picker = picker;
-    layer->SetClass("open", true);
-    find_el(doc, "color_title")->SetInnerRML(escape_html(state.object_details.text_view(row.label)));
-    find_el(doc, "color_original")->SetProperty("background-color", color_hex(row.edit_value));
     const auto field = static_cast<ObjectAreaField>(row.field_index);
-    find_el(doc, "color_hint")->SetClass("fog_off", !shell.viewer_area_fog_enabled && (field == ObjectAreaField::color_sun_fog || field == ObjectAreaField::color_moon_fog));
-    update_controls(doc, picker.draft);
-    if (auto* code = input(doc, "color_hex")) {
-        code->Focus();
-        code->Select();
-    }
+    show_picker(doc, state, picker, escape_html(state.object_details.text_view(row.label)),
+        !shell.viewer_area_fog_enabled && (field == ObjectAreaField::color_sun_fog || field == ObjectAreaField::color_moon_fog));
 }
 
 } // namespace
+
+void open_liquid_color_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state,
+    ObjectHandle area, uint32_t word, uint32_t rgb)
+{
+    if (!word || !valid_liquid(word) || rgb > 0xffffff) { return; }
+    AreaColorPicker picker{area};
+    picker.liquid = word;
+    picker.draft.original = swap_red_blue(static_cast<int32_t>(rgb));
+    show_picker(doc, state, picker, "Liquid color", false);
+}
+
+uint32_t liquid_picker_word(const AreaColorPicker& picker)
+{
+    return pack_liquid(static_cast<LiquidStyle>(picker.liquid & 7u), static_cast<uint32_t>(swap_red_blue(picker.draft.value)));
+}
 
 std::string color_hex(int32_t color)
 {
@@ -197,7 +233,7 @@ std::optional<int32_t> parse_color_hex(std::string_view text)
 
 void sync_area_color_picker(Rml::ElementDocument* doc, ObjectWorkbenchViewState& state, const WorkspaceState& workspace)
 {
-    if (state.color_picker && !current_picker(*state.color_picker, state, workspace)) { close_picker(doc, state); }
+    if (state.color_picker && !current_picker(*state.color_picker, state, workspace)) { close_area_color_picker(doc, state); }
 }
 
 void process_area_color_event(Rml::Event& event, ObjectWorkbenchViewState& state, const WorkspaceState& workspace,
@@ -244,12 +280,16 @@ void process_area_color_event(Rml::Event& event, ObjectWorkbenchViewState& state
         update_controls(doc, draft, target);
     } else if (event == Rml::EventId::Click) {
         if (id == "color_picker_layer" || id == "color_cancel") {
-            close_picker(doc, state);
+            close_area_color_picker(doc, state);
         } else if (id == "color_original") {
             set_color(draft, draft.original);
             update_controls(doc, draft);
         } else if (id == "color_apply" && draft.valid && context.workspace == &workspace
             && context.active_tab_id == workspace.active_tab_id()) {
+            if (picker.liquid) {
+                picker.apply_liquid = true;
+                return;
+            }
             if (draft.value != draft.original) {
                 if (state.object_details.external) {
                     if (!queue_received_integer_edit(state, workspace, backend, picker.row, draft.original, draft.value)) {
@@ -266,7 +306,7 @@ void process_area_color_event(Rml::Event& event, ObjectWorkbenchViewState& state
                     }
                 }
             }
-            close_picker(doc, state);
+            close_area_color_picker(doc, state);
         }
     }
 }

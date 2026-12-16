@@ -1483,7 +1483,7 @@ AreaObjectSpatialUpdateStats update_area_object_spatial_states(
 
 bool PreviewScene::contains_water() const noexcept
 {
-    return has_water;
+    return has_water || (area_render_scene && area_render_scene->stats().water_record_count != 0);
 }
 
 nw::render::ModelInstance* PreviewScene::static_model_instance(size_t model_index) noexcept

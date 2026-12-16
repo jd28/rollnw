@@ -127,6 +127,11 @@ struct Material {
     nw::gfx::BindlessTextureIndex surface_index = nw::gfx::kInvalidBindlessTextureIndex; // ORM: R=occlusion G=roughness B=metallic
     nw::gfx::BindlessTextureIndex emissive_index = nw::gfx::kInvalidBindlessTextureIndex;
 
+    // Per-placement liquid material, as encoded by pack_liquid. A procedural
+    // surface can retain its original opaque material until explicitly styled.
+    uint32_t liquid = 0;
+    bool procedural_liquid = false;
+
     // Common material protocol for NWN PLT albedo sources.
     // albedo_uses_plt is asset/source metadata: the albedo texture stores
     // raw PLT color-index/layer pairs. plt_enabled is runtime material state:

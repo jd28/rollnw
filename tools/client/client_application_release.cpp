@@ -440,6 +440,12 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                 refresh_workspace_content(doc, state);
                 sync_area_tile_palette_window(doc, state, true);
                 handled = true;
+            } else if (auto* liquid = find_ancestor_with_class(hit, "area_liquid_action")) {
+                const auto action = liquid->GetAttribute<Rml::String>("data-action", "");
+                if (!release_workspace_mouse_up()) { return ClientEventFlow::finish; }
+                apply_area_liquid_action(renderer, doc, state, action);
+                sync_area_tile_palette_window(doc, state, true);
+                handled = true;
             } else if (auto light_click
                 = nw::toolset::capture_area_tile_light_click(
                     hit, state.area_tile_editor)) {

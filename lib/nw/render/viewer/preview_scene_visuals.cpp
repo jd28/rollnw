@@ -21,6 +21,7 @@
 #include <nw/kernel/TwoDACache.hpp>
 #include <nw/log.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/AreaTileValidation.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Encounter.hpp>
@@ -588,8 +589,7 @@ bool build_area_visual_scenes(PreviewRenderResources& resources,
                 "Invalid prepared area dimensions or columns");
             for (size_t i = 0; i < area.tiles.size(); ++i) {
                 const auto& tile = area.tiles[i];
-                require(tile.orientation >= 0 && tile.orientation <= 3 && tile.id >= kAreaTileVoidId,
-                    "Invalid prepared tile");
+                require(valid_area_tile_view(tile), "Invalid prepared tile");
                 const auto model = area.tile_models[i];
                 require(model == UINT32_MAX || (model < area.tile_model_names.size() && !area.tile_model_names[model].empty() && area.tile_model_names[model].size() <= Resref::maximum_size && area.tile_model_names[model].find('\0') == std::string::npos),
                     "Invalid prepared tile model index");
@@ -626,6 +626,7 @@ bool build_area_visual_scenes(PreviewRenderResources& resources,
                 const auto index = add_placed_render_model(*scene, std::move(model), placement);
                 require(index != kInvalidModelInstanceIndex, "Cannot add prepared tile model");
                 scene->area_tile_model_indices[i] = index;
+                if (tile.liquid) { apply_tile_liquid(*scene, index, tile.liquid); }
                 auto* instance = scene->static_model_instance(index);
                 require(instance != nullptr, "Cannot create prepared tile instance");
                 instance->scene_animation_enabled = instance->animation.enabled = false;
@@ -1286,9 +1287,8 @@ AreaTransientVisualResult refresh_area_tiles(
             return result;
         }
         const auto& tile = rows[index].tile;
-        if (tile.id < nw::kAreaTileVoidId
-            || (!nw::area_tile_is_void(tile) && static_cast<size_t>(tile.id) >= source.tileset->tiles.size())
-            || tile.orientation < 0 || tile.orientation >= 4) {
+        if (!valid_area_tile_view(tile)
+            || (!nw::area_tile_is_void(tile) && static_cast<size_t>(tile.id) >= source.tileset->tiles.size())) {
             result.status = AreaTransientVisualStatus::invalid_input;
             result.diagnostic
                 = "Live area tile refresh row is outside the tileset";
@@ -1396,11 +1396,13 @@ AreaTransientVisualResult refresh_area_tiles(
     const auto instance_refresh_begin = AreaTileRefreshClock::now();
     scene.invalidate_runtime_update_indices();
     bool shore_geometry_changed = topology_changed;
+    bool liquids_changed = false;
     for (const auto& row : pending) {
         if (!row.model) { continue; }
         auto* instance = scene.static_model_instance(row.model_index);
         shore_geometry_changed |= instance->root_transform != row.placement;
-        if (scene.static_models[row.model_index] != row.model) {
+        const bool replaced = scene.static_models[row.model_index] != row.model;
+        if (replaced) {
             for (const auto material :
                 instance->material_override_handles) {
                 scene.material_overrides.destroy(material);
@@ -1412,6 +1414,11 @@ AreaTransientVisualResult refresh_area_tiles(
             ++refresh_stats.replaced_model_count;
         } else {
             ++refresh_stats.retained_model_count;
+        }
+        const auto previous = scene.area_tiles[row.tile_index].liquid;
+        if (previous != row.tile.liquid || (replaced && row.tile.liquid)) {
+            apply_tile_liquid(scene, row.model_index, row.tile.liquid);
+            liquids_changed = true;
         }
         instance->scene_animation_enabled = false;
         instance->animation.enabled = false;
@@ -1470,7 +1477,7 @@ AreaTransientVisualResult refresh_area_tiles(
     const auto record_refresh_begin = AreaTileRefreshClock::now();
     bool records_rebuilt = false;
     if (!topology_changed) {
-        records_rebuilt = light_refresh == SceneTileLightRefreshStatus::stable_rows
+        records_rebuilt = !liquids_changed && light_refresh == SceneTileLightRefreshStatus::stable_rows
             ? scene.area_render_scene->rebuild_tile_records_with_stable_light_rows(
                   scene, model_indices, replaced_model_indices, changed_light_indices)
             : scene.area_render_scene->rebuild_tile_records(scene, model_indices);
@@ -2400,10 +2407,7 @@ ObjectVisualRefreshResult replace_area_object_visuals(
 
 static bool same_area_tile(const nw::AreaTile& lhs, const nw::AreaTile& rhs)
 {
-    return lhs.id == rhs.id && lhs.height == rhs.height && lhs.orientation == rhs.orientation
-        && lhs.animloop1 == rhs.animloop1 && lhs.animloop2 == rhs.animloop2 && lhs.animloop3 == rhs.animloop3
-        && lhs.mainlight1 == rhs.mainlight1 && lhs.mainlight2 == rhs.mainlight2
-        && lhs.srclight1 == rhs.srclight1 && lhs.srclight2 == rhs.srclight2;
+    return lhs == rhs;
 }
 
 ObjectVisualRefreshResult synchronize_area_rows(

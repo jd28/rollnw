@@ -210,19 +210,24 @@ bool append_tile_surface_range(
     bool has_bounds = false;
     size_t solid_triangle_end = triangle_begin;
     size_t neighbor_triangle_begin = triangle_begin;
-    for (const auto group : {kTileFadeNone, kTileFadeFadeable, kTileFadeNeighbor}) {
+    size_t liquid_end = triangle_begin;
+    constexpr uint8_t liquid_group = 255;
+    for (const uint8_t group : {liquid_group, kTileFadeNone, kTileFadeFadeable, kTileFadeNeighbor}) {
+        if (group == kTileFadeNone) { liquid_end = triangles.size(); }
         if (group == kTileFadeFadeable) { solid_triangle_end = triangles.size(); }
         if (group == kTileFadeNeighbor) { neighbor_triangle_begin = triangles.size(); }
         for (const auto& primitive : model.primitives) {
-            const auto flag = tile_fade_is_fadeable(primitive.tile_fade) ? primitive.tile_fade : kTileFadeNone;
+            const auto* surface = primitive.material < model.materials.size() ? &model.materials[primitive.material] : nullptr;
+            const bool liquid = surface && (surface->alpha_mode == MaterialMode::water || surface->procedural_liquid);
+            const auto flag = liquid ? liquid_group : tile_fade_is_fadeable(primitive.tile_fade) ? primitive.tile_fade
+                                                                                                 : kTileFadeNone;
             if (flag != group) { continue; }
             if (primitive.skinned || primitive.vertex_count == 0u || primitive.index_count < 3u) {
                 continue;
             }
-            if (primitive.material < model.materials.size()) {
-                const auto& material = model.materials[primitive.material];
-                if (material.alpha_mode == MaterialMode::cutout || material.alpha_mode == MaterialMode::transparent
-                    || material.double_sided) {
+            if (!liquid && surface) {
+                if (surface->alpha_mode == MaterialMode::cutout || surface->alpha_mode == MaterialMode::transparent
+                    || surface->double_sided) {
                     continue;
                 }
             }
@@ -283,6 +288,7 @@ bool append_tile_surface_range(
         .triangle_count = static_cast<uint32_t>(triangles.size() - triangle_begin),
         .fadeable_triangle_count = static_cast<uint32_t>(triangles.size() - solid_triangle_end),
         .neighbor_triangle_count = static_cast<uint32_t>(triangles.size() - neighbor_triangle_begin),
+        .liquid_triangle_count = static_cast<uint32_t>(liquid_end - triangle_begin),
     });
     return true;
 }
@@ -325,14 +331,17 @@ void set_flag(uint8_t& flags, AreaRenderScene::RecordFlag flag, bool enabled) no
     }
 }
 
-uint8_t render_model_pass_mask(const nw::render::RenderModel& model) noexcept
+uint8_t render_model_pass_mask(const nw::render::RenderModel& model, const ModelInstance* instance, const ModelMaterialOverrideStore& overrides) noexcept
 {
     uint8_t result = 0;
     for (const auto& primitive : model.primitives) {
         if (primitive.index_count == 0 || primitive.material >= model.materials.size()) {
             continue;
         }
-        switch (model.materials[primitive.material].alpha_mode) {
+        const auto* replacement = instance && primitive.material < instance->material_override_handles.size()
+            ? overrides.get(instance->material_override_handles[primitive.material])
+            : nullptr;
+        switch (replacement ? replacement->material.alpha_mode : model.materials[primitive.material].alpha_mode) {
         case nw::render::MaterialMode::opaque:
         case nw::render::MaterialMode::cutout:
             result |= 0x1u;
@@ -1196,7 +1205,8 @@ bool valid_area_surface_geometry_protocol(
     for (const auto& geometry : geometries) {
         if (geometry.first_triangle != triangle_offset
             || geometry.fadeable_triangle_count > geometry.triangle_count
-            || geometry.neighbor_triangle_count > geometry.fadeable_triangle_count) {
+            || geometry.neighbor_triangle_count > geometry.fadeable_triangle_count
+            || geometry.liquid_triangle_count > geometry.triangle_count - geometry.fadeable_triangle_count) {
             return false;
         }
         triangle_offset += geometry.triangle_count;
@@ -1758,7 +1768,7 @@ void AreaRenderScene::rebuild_records(
         const nw::render::Bounds current_bounds = valid_instance ? instance->current_bounds : model.bounds;
         expand_bounds(scene_bounds_, current_bounds, has_scene_bounds_);
 
-        const uint8_t pass_mask = render_model_pass_mask(model);
+        const uint8_t pass_mask = render_model_pass_mask(model, instance, scene.material_overrides);
         const bool model_static = info.static_candidate
             && valid_instance
             && !instance->scene_animation_enabled;
@@ -2516,7 +2526,7 @@ bool AreaRenderScene::refresh_stable_tile_record_rows(
                 = instance->root_transform;
             pass_masks_[row.record_index]
                 = render_model_pass_mask(
-                    *scene.static_models[row.model_index]);
+                    *scene.static_models[row.model_index], instance, scene.material_overrides);
             flags_[row.record_index]
                 = static_cast<uint8_t>(RecordFlag::render_enabled)
                 | static_cast<uint8_t>(RecordFlag::static_candidate);
@@ -2573,7 +2583,7 @@ bool AreaRenderScene::refresh_stable_tile_record_rows(
             = instance->root_transform;
         pass_masks_[row.record_index]
             = render_model_pass_mask(
-                *scene.static_models[row.model_index]);
+                *scene.static_models[row.model_index], instance, scene.material_overrides);
         flags_[row.record_index]
             = static_cast<uint8_t>(RecordFlag::render_enabled)
             | static_cast<uint8_t>(RecordFlag::static_candidate);
@@ -3049,7 +3059,7 @@ bool AreaRenderScene::rebuild_dynamic_records(
                 || render_model_record_indices_[model_index] != model_index
                 || model_instance_handles_[model_index]
                     != scene.static_model_instance_handles[model_index]
-                || pass_masks_[model_index] != render_model_pass_mask(*model)
+                || pass_masks_[model_index] != render_model_pass_mask(*model, instance, scene.material_overrides)
                 || !info.static_candidate
                 || kinds_[model_index] != info.kind
                 || object_handles_[model_index] != info.object
@@ -3132,7 +3142,7 @@ bool AreaRenderScene::rebuild_dynamic_records(
         const auto* instance = scene.static_model_instance(model_index);
         const auto& info = scene.static_area_model_info[model_index];
         const uint32_t record_index = saturating_count(model_indices_.size());
-        const uint8_t pass_mask = render_model_pass_mask(model);
+        const uint8_t pass_mask = render_model_pass_mask(model, instance, scene.material_overrides);
         const bool model_static = model_index < static_record_count;
         uint8_t flags = 0;
         if (instance->visible) {
@@ -3281,7 +3291,7 @@ bool AreaRenderScene::append_tile_preview_records(
         const auto* instance = scene.static_model_instance(model_index);
         const auto& info = scene.static_area_model_info[model_index];
         const uint32_t record_index = saturating_count(model_indices_.size());
-        const uint8_t pass_mask = render_model_pass_mask(model);
+        const uint8_t pass_mask = render_model_pass_mask(model, instance, scene.material_overrides);
         uint8_t flags = RecordFlag::tile_preview;
         if (instance->visible) {
             flags |= RecordFlag::render_enabled;
@@ -3381,7 +3391,7 @@ bool AreaRenderScene::refresh_tile_preview_records(
         const auto* instance = scene.static_model_instance(model_index);
         const auto& info = scene.static_area_model_info[model_index];
         const uint8_t old_pass_mask = pass_masks_[record_index];
-        const uint8_t new_pass_mask = render_model_pass_mask(model);
+        const uint8_t new_pass_mask = render_model_pass_mask(model, instance, scene.material_overrides);
         if (has_opaque_cutout_pass(old_pass_mask)) {
             decrement_count(stats_.opaque_cutout_record_count);
         }

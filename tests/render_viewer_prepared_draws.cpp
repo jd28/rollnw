@@ -5241,6 +5241,100 @@ TEST(RenderViewerPreparedDraws, TileLightBatchRetainsRowsUntilCountChanges)
     EXPECT_EQ(scene.render_local_lights.size(), 1u);
 }
 
+TEST(RenderViewerPreparedDraws, LavaLightsFollowTilePlacementAndTintWithoutChangingAuthoredLights)
+{
+    namespace viewer = nw::render::viewer;
+    using nw::LiquidStyle;
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_width = 2;
+    scene.area_height = 1;
+    scene.area_tiles.resize(2);
+    scene.area_tiles[0].liquid = nw::pack_liquid(LiquidStyle::flowing_lava);
+    scene.area_tiles[1].liquid = nw::pack_liquid(LiquidStyle::lava);
+    auto model = std::make_shared<nw::render::RenderModel>();
+    model->nodes.push_back({});
+    model->lights.push_back({.node = 0u, .color = {0.5f, 0.4f, 0.3f}, .radius = 4.0f});
+    model->materials.resize(2);
+    model->materials[0].procedural_liquid = true;
+    // Two pieces of the same surface and a dry floor above them.
+    model->primitives.push_back({.bounds = {{-3, -2, -1}, {-1, 2, -1}}});
+    model->primitives.push_back({.bounds = {{-1, -2, -1}, {5, 2, -1}}});
+    model->primitives.push_back({.material = 1, .bounds = {{-5, -5, 2}, {5, 5, 2}}});
+    for (uint32_t i = 0; i < 2; ++i) {
+        scene.add(model);
+        auto* instance = scene.static_model_instance(i);
+        ASSERT_NE(instance, nullptr);
+        instance->root_transform[0] = {0, 1, 0, 0};
+        instance->root_transform[1] = {-1, 0, 0, 0};
+        instance->root_transform[3] = {5.0f + 10.0f * float(i), 5, 3, 1};
+        scene.static_area_model_info[i] = {.kind = nw::ObjectType::tile, .tile_x = int16_t(i), .tile_y = 0};
+        ASSERT_EQ(viewer::append_tile_render_model_lights(scene, i, scene.area_tiles[i], int(i), 0), 2u);
+    }
+    ASSERT_EQ(scene.render_local_lights.size(), 4u);
+    const auto authored = scene.render_local_lights[0];
+    const auto flow = scene.render_local_lights[1];
+    const auto crust = scene.render_local_lights[3];
+    EXPECT_FLOAT_EQ(flow.position.x, 5.0f);
+    EXPECT_FLOAT_EQ(flow.position.y, 6.0f);
+    EXPECT_LT(flow.position.z, 2.0f);
+    EXPECT_FLOAT_EQ(crust.position.x, 15.0f);
+    EXPECT_GT(flow.intensity, crust.intensity);
+    EXPECT_GT(crust.intensity, 0.0f);
+    EXPECT_FALSE(flow.casts_shadow);
+    EXPECT_TRUE(scene.local_lights[1].affect_dynamic);
+
+    const std::array selection{0u};
+    viewer::preview_lava_light_tints(scene, selection, nw::pack_liquid(LiquidStyle::flowing_lava, 0));
+    EXPECT_EQ(scene.render_local_lights[1].color, glm::vec3(0.0f));
+    viewer::preview_lava_light_tints(scene, selection, nw::pack_liquid(LiquidStyle::flowing_lava, 0x0080ff));
+    EXPECT_NEAR(scene.render_local_lights[1].color.g, 0.21586f, 1e-5f);
+    EXPECT_FLOAT_EQ(scene.render_local_lights[1].color.b, 1.0f);
+    EXPECT_EQ(scene.render_local_lights[1].intensity, flow.intensity);
+    EXPECT_EQ(scene.render_local_lights[0].color, authored.color);
+    EXPECT_EQ(scene.render_local_lights[3].color, crust.color);
+    viewer::preview_lava_light_tints(scene, selection, 0);
+    EXPECT_EQ(scene.render_local_lights[1].color, flow.color);
+
+    std::vector<uint32_t> changed;
+    const std::array indices{0u, 1u};
+    scene.area_tiles[0].liquid = nw::pack_liquid(LiquidStyle::lava, 0x00ff00);
+    scene.area_tiles[1].liquid = nw::pack_liquid(LiquidStyle::flowing_lava, 0);
+    ASSERT_EQ(viewer::refresh_scene_tile_model_lights(scene, indices, scene.area_tiles, changed),
+        viewer::SceneTileLightRefreshStatus::stable_rows);
+    EXPECT_EQ(scene.render_local_lights[1].color, glm::vec3(0, 1, 0));
+    EXPECT_EQ(scene.render_local_lights[3].color, glm::vec3(0.0f));
+    scene.area_tiles[0].liquid = 0;
+    scene.area_tiles[1].liquid = nw::pack_liquid(LiquidStyle::water);
+    ASSERT_EQ(viewer::refresh_scene_tile_model_lights(scene, indices, scene.area_tiles, changed),
+        viewer::SceneTileLightRefreshStatus::reindexed_rows);
+    ASSERT_EQ(scene.render_local_lights.size(), 2u);
+    EXPECT_EQ(scene.render_local_lights[0].color, authored.color);
+}
+
+TEST(RenderViewerPreparedDraws, LavaLightsRequireAValidHorizontalLiquidSurface)
+{
+    namespace viewer = nw::render::viewer;
+    viewer::PreviewScene scene;
+    auto model = std::make_shared<nw::render::RenderModel>();
+    model->materials.resize(1);
+    model->primitives.push_back({.bounds = {{-5, -5, 0}, {5, 5, 0}}});
+    scene.add(model);
+    nw::AreaTile tile;
+    tile.liquid = nw::pack_liquid(nw::LiquidStyle::flowing_lava);
+    EXPECT_EQ(viewer::append_tile_render_model_lights(scene, 0, tile, 0, 0), 0u);
+    model->materials[0].alpha_mode = nw::render::MaterialMode::water;
+    model->primitives[0].bounds.max.z = 4;
+    EXPECT_EQ(viewer::append_tile_render_model_lights(scene, 0, tile, 0, 0), 0u);
+    model->primitives[0].bounds.max.z = 0;
+    for (auto word : {0u, 1u, 2u, 3u, 4u, 5u, UINT32_MAX}) {
+        tile.liquid = word;
+        EXPECT_EQ(viewer::append_tile_render_model_lights(scene, 0, tile, 0, 0), 0u);
+    }
+    tile.liquid = nw::pack_liquid(nw::LiquidStyle::lava);
+    EXPECT_EQ(viewer::append_tile_render_model_lights(scene, 0, tile, 0, 0), 1u);
+}
+
 TEST(RenderViewerPreparedDraws, ShadowGroupsSurviveVisibilityAndRebuildAfterTileEdits)
 {
     namespace viewer = nw::render::viewer;

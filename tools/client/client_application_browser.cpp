@@ -157,7 +157,13 @@ void release_client_browser_area(ClientRenderer& renderer, ClientApplicationStat
     state.browser_membership_assets = {};
     state.browser_tile_assets_key = {};
     state.browser_tile_selection.reset();
-    state.area_tile_editor = {};
+    if (retain_scene && state.area_tile_editor.liquid_mode) {
+        // Same area and resource generation. Restore the outline only after
+        // checking the new geometry against the original hit and cell batch.
+        state.area_tile_editor.preview_rows.clear();
+    } else {
+        state.area_tile_editor = {};
+    }
     auto* views = state.backend.server_views();
     auto& session = state.backend.server_session();
     const auto now = server::detail::network_time_ms();

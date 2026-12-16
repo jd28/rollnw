@@ -2618,6 +2618,7 @@ std::unique_ptr<PreviewScene> build_area_scene_impl(
             const uint32_t model_index = add_placed_render_model(*scene, std::move(model), placement);
             if (model_index != nw::render::kInvalidModelInstanceIndex) {
                 scene->area_tile_model_indices[index] = model_index;
+                if (tile.liquid) { apply_tile_liquid(*scene, model_index, tile.liquid); }
                 if (auto* instance = scene->static_model_instance(model_index)) {
                     instance->scene_animation_enabled = false;
                     instance->animation.enabled = false;

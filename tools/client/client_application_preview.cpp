@@ -123,7 +123,7 @@ bool prepare_play_preview(ClientRenderer& renderer,
 void sync_viewer_render_options(ClientRenderer& renderer, const ClientApplicationState& state)
 {
     auto preview = state.browser_color_preview;
-    if (const auto& picker = state.workbench.color_picker) {
+    if (const auto& picker = state.workbench.color_picker; picker && !picker->liquid) {
         preview = {picker->area, picker->field, static_cast<uint32_t>(picker->draft.value)};
     }
     renderer.set_area_viewer_options(ClientAreaViewerOptions{

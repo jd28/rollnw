@@ -29,6 +29,15 @@ struct WaterShore {
     glm::vec4 params{0.0f};
 };
 
+// Select a connected liquid footprint at the picked height. Output is sorted,
+// unique row-major tile indices. A dry hit or invalid geometry returns no rows.
+[[nodiscard]] std::vector<uint32_t> connected_liquid_tiles(int tiles_x, int tiles_y,
+    glm::vec3 hit, std::span<const AreaSurfaceRange> ranges,
+    std::span<const AreaSurfaceTriangle> triangles, std::span<const AreaSurfaceInstance> instances);
+
+// Tile instances own override handles. Never change shared model materials.
+void apply_tile_liquid(PreviewScene& scene, uint32_t model_index, uint32_t liquid);
+
 void refresh_water_shore(PreviewScene& scene, nw::gfx::Context* context);
 
 } // namespace nw::render::viewer

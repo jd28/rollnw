@@ -51,6 +51,10 @@ size_t append_render_model_authored_lights(PreviewScene& scene, size_t model_ind
 size_t append_scene_authored_model_lights(PreviewScene& scene);
 size_t append_tile_render_model_lights(
     PreviewScene& scene, size_t model_index, const nw::AreaTile& tile, int tile_x, int tile_y);
+// Sorted, row-major selection from the liquid picker. Zero restores each
+// committed tint. Only colors change, so light bounds and indices stay valid.
+void preview_lava_light_tints(PreviewScene& scene, std::span<const uint32_t> tile_indices, uint32_t preview);
+
 // Replaces a sorted batch of tile-model light rows. When every tile retains
 // its prior light count, local/render rows are overwritten in place and the
 // sorted changed indices describe the stable rows. A count change compacts

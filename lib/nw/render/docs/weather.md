@@ -135,6 +135,48 @@ and lightning currently affects lighting only.
 
 ## Water
 
+### Liquid materials
+
+The [Tiles panel](../../../../tools/client/README.md#terrain-and-tiles) styles
+the original mesh in place. Unedited tiles retain the source shader, including
+opaque procedural pools. A style is scoped to the placed tile instance. The
+shared model, collision and authored light slots stay unchanged. The water
+pass also draws styled pools in areas with no conventional water.
+
+Crusted lava exposes bright seams between cooling plates. Flowing lava
+stretches the wave texture along a fixed world direction and moves the
+fine streaks faster than the broad bends. The current stays continuous
+across rotated tiles. The shore field darkens the edges. It does not
+steer the flow around obstacles.
+
+Both lava styles emit light. With area lights enabled, the viewer also
+adds one diffuse light per lava tile with horizontal liquid geometry.
+At load or tile edit, XY bounds of liquid mesh pieces weight the centre
+in model space. Tile placement moves that centre into the world. Placing
+the light 1.4 m below it favors the sides of rocks and characters over
+the tops of paths. Narrow patches have less reach. The light is steady
+and unshadowed, so it can bleed through thin walls. It uses the existing
+Forward+ pass and takes no shadow slots.
+
+Custom tints use the same linear RGB on the surface and the light. During
+a picker drag, the viewer updates existing colors in place. Black keeps
+the row for subsequent previews and Forward+ skips it.
+Restoring the original material removes the derived light.
+
+Native CAF stores an optional unsigned `liquid` word per tile. Zero or
+absence inherits the source material. Bits 0–2 are 1 water, 2 glacial,
+3 silt, 4 blood, 5 slime, 6 crusted lava or 7 flowing lava. Bit 3 enables
+a 24-bit sRGB color in bits 4–27 (RRGGBB). The loader rejects invalid
+tags, high bits, a color without the tint flag or a nonzero word on a
+void tile. The native profile column is
+appended after `srclight2`. Each affected RNWV v1 payload adds a little-endian
+32-bit word after each tile row, signaled by bit 4 on area snapshots,
+bit 0 on tile deltas or bit 1 on membership updates. All-zero payloads
+retain the previous tile row layout. A full row with a missing word resets
+a previous override. Use a matching server and client for the new field.
+
+### Waves and shoreline
+
 Water keeps the authored mesh. Wave slopes use world coordinates so
 adjacent tiles can have different orientations and triangle counts.
 Wind moves the shorter waves using the same accumulated displacement as
@@ -150,9 +192,11 @@ reflected sky or banks.
 The renderer shares one 128 × 128 linear RGBA8 texture with eight mip
 levels. RG store signed slopes, B stores height and A stores crest detail,
 all biased by 0.5. The analytic swell remains available if upload fails.
-The default quality samples two scales. Setting
+At default quality, water samples two scales. Setting
 `ROLLNW_VIEWER_WATER_QUALITY=0` uses one scale and skips rain rings and
-bank reflections. Values 2 and 3 add a finer third scale.
+bank reflections. Values 2 and 3 add a finer third scale. Flowing lava
+uses two samples of the shared texture at quality 0 and four at higher
+settings. Crusted lava uses one and three respectively.
 
 An area load or committed tile change builds a single shore map from the
 cached upward solid tile triangles. It omits both cutaway groups. The

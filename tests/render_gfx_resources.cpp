@@ -5,6 +5,7 @@
 #include <nw/gfx/backends/vulkan/vulkan_internal.hpp>
 #endif
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/Liquid.hpp>
 #include <nw/render/local_shadow_renderer.hpp>
 #include <nw/render/model_asset.hpp>
 #include <nw/render/model_renderer.hpp>
@@ -801,6 +802,7 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     quad.indices = {0, 1, 2, 0, 2, 3};
     const auto water = upload_model_asset(asset, context);
     ASSERT_NE(water.model, nullptr);
+    ASSERT_EQ(water.model->materials.size(), 1u);
 
     // Fixed side fill and no specular lights isolate surface motion from
     // the change in highlight width and sky color during a storm.
@@ -867,15 +869,15 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     const auto temp = nw::create_unique_tmp_path();
     const auto cleanup = create_scope_exit([&] { std::filesystem::remove_all(temp); });
     const auto file = temp / "water.png";
-    for (size_t i = 0; i < count; ++i) {
-        SCOPED_TRACE(i);
+    const auto capture = [&](const RenderContext& frame, uint32_t liquid, std::vector<uint8_t>& output) {
+        water.model->materials[0].liquid = liquid;
         auto* cmd = begin_frame(context);
         ASSERT_NE(cmd, nullptr);
         cmd_begin_render(cmd, {}, RenderLoadOp::clear);
         cmd_set_viewport(cmd, 0, 0, 64, 64);
         cmd_set_scissor(cmd, 0, 0, 64, 64);
         render_render_model_instances(service.model_render_context(), cmd, *water.model,
-            roots, views[i], RenderPassSelection::water);
+            roots, frame, RenderPassSelection::water);
         cmd_end_render(cmd);
         ASSERT_TRUE(capture_screenshot(context, cmd, file.c_str()));
         nw::Image image{file};
@@ -883,7 +885,11 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
         ASSERT_EQ(image.width(), 64u);
         ASSERT_EQ(image.height(), 64u);
         ASSERT_EQ(image.channels(), 4u);
-        pixels[i].assign(image.data(), image.data() + image.width() * image.height() * 4);
+        output.assign(image.data(), image.data() + image.width() * image.height() * 4);
+    };
+    for (size_t i = 0; i < count; ++i) {
+        SCOPED_TRACE(i);
+        ASSERT_NO_FATAL_FAILURE(capture(views[i], 0, pixels[i]));
     }
     const auto changes = [&](Sample sample) {
         size_t changed = 0;
@@ -910,6 +916,48 @@ TEST_F(RenderGfxResources, WaterRespondsToWindTimeAndIndependentRainImpacts)
     }
     EXPECT_GT(crests, 0u);
     EXPECT_GT(troughs, 0u);
+
+    // The same quad and view must distinguish both the authored style and
+    // an explicit black tint (all RGB bits clear) from an inherited color.
+    using nw::LiquidStyle;
+    constexpr std::array styles{LiquidStyle::water, LiquidStyle::glacial,
+        LiquidStyle::silt, LiquidStyle::blood, LiquidStyle::slime, LiquidStyle::lava, LiquidStyle::flowing_lava};
+    std::array<std::vector<uint8_t>, styles.size()> presets;
+    std::vector<uint8_t> black, white;
+    for (size_t i = 0; i < styles.size(); ++i) {
+        SCOPED_TRACE(i);
+        ASSERT_NO_FATAL_FAILURE(capture(view, nw::pack_liquid(styles[i]), presets[i]));
+        ASSERT_NO_FATAL_FAILURE(capture(view, nw::pack_liquid(styles[i], 0u), black));
+        ASSERT_NO_FATAL_FAILURE(capture(view, nw::pack_liquid(styles[i], 0xffffffu), white));
+        EXPECT_NE(black, presets[i]);
+        EXPECT_NE(white, presets[i]);
+        EXPECT_NE(black, white);
+        for (size_t j = 0; j < i; ++j) {
+            EXPECT_NE(presets[i], presets[j]);
+        }
+    }
+    EXPECT_EQ(presets.front(), pixels[clear]);
+    std::vector<uint8_t> moved;
+    ASSERT_NO_FATAL_FAILURE(capture(views[later], nw::pack_liquid(LiquidStyle::flowing_lava), moved));
+    EXPECT_NE(moved, presets.back());
+    // In darkness a red lava tint still emits red light. Neither the
+    // other channels nor a fully black tint should emit anything.
+    auto dark = view;
+    dark.lighting.fill_intensity = 0;
+    dark.lighting.rim_intensity = 0;
+    dark.lighting.ambient = glm::vec3{0};
+    std::vector<uint8_t> red;
+    for (auto style : {LiquidStyle::lava, LiquidStyle::flowing_lava}) {
+        ASSERT_NO_FATAL_FAILURE(capture(dark, nw::pack_liquid(style, 0xff0000u), red));
+        ASSERT_NO_FATAL_FAILURE(capture(dark, nw::pack_liquid(style, 0u), black));
+        size_t glowing = 0, unexpected = 0;
+        for (size_t i = 0; i < red.size(); i += 4) {
+            glowing += red[i] > 0;
+            unexpected += red[i + 1] || red[i + 2] || black[i] || black[i + 1] || black[i + 2];
+        }
+        EXPECT_GT(glowing, 0u);
+        EXPECT_EQ(unexpected, 0u);
+    }
 }
 
 TEST_F(RenderGfxResources, ModelCullingPreservesMirrorsAndDoubleSidedMaterialsAcrossBatchPaths)

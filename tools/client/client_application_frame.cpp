@@ -474,6 +474,7 @@ void render_client_layout(ClientApplicationSurfaces& surfaces, ClientRenderer& r
     }
     panel_layout_dirty |= sync_object_details_window(doc, state, false);
     sync_area_color_picker(doc, state.workbench, state.workspace);
+    sync_liquid_picker(renderer, doc, state);
     panel_layout_dirty |= sync_area_tile_palette_window(doc, state, false);
     panel_layout_dirty |= nw::toolset::sync_dialog_view(doc, state.dialog_view, false);
     panel_layout_dirty |= sync_creature_feat_window(doc, state, false);
