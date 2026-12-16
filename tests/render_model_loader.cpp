@@ -830,6 +830,34 @@ TEST(RenderModelLoader, TileGradedAlphaUsesAuthoredAlphaMean)
     EXPECT_EQ(mode, nw::render::MaterialMode::transparent);
 }
 
+TEST(RenderModelLoader, TileEnvironmentMaskPreservesSolidSurfacesAndExplicitBlending)
+{
+    using nw::render::MaterialMode;
+    nw::model::Mdl mdl{"test_data/user/development/test_texture0_override.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    mdl.model.classification = nw::model::ModelClass::tile;
+    ASSERT_EQ(mdl.model.nodes.size(), 2u);
+    auto* mesh = dynamic_cast<nw::model::TrimeshNode*>(mdl.model.nodes[1].get());
+    ASSERT_NE(mesh, nullptr);
+
+    const auto check_material = [&](std::string_view texture, MaterialMode expected) {
+        SCOPED_TRACE(texture);
+        mesh->textures[0] = texture;
+        const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+        ASSERT_TRUE(result.asset);
+        ASSERT_EQ(result.asset->materials.size(), 1u);
+        const auto& material = result.asset->materials.front();
+        EXPECT_FALSE(material.material_uses_fallback);
+        EXPECT_EQ(material.alpha_mode, expected);
+    };
+    for (int hint : {0, 1}) {
+        SCOPED_TRACE(hint);
+        mesh->transparencyhint = hint;
+        check_material("test_envmap", MaterialMode::opaque);
+        check_material("test_envblend", MaterialMode::transparent);
+    }
+}
+
 TEST(RenderModelLoader, TileGradedAlphaRejectsInvalidAuthoredAlphaMean)
 {
     namespace nwn = nw::render::nwn;

@@ -984,6 +984,7 @@ struct TxiMaterialInfo {
     float alphamean = 0.5f;
     bool has_alphamean = false;
     bool decal = false;
+    bool environment_mapped = false;
 };
 
 struct TextureAnalysis {
@@ -1117,6 +1118,9 @@ TxiMaterialInfo load_txi_material_info(std::string_view bitmap_name)
     if (txi.get_to("decal", decal)) {
         result.decal = decal != 0;
     }
+    nw::String envmap;
+    result.environment_mapped = txi.get_to("envmaptexture", envmap)
+        && !clean_mtr_resource_name(envmap).empty();
     return result;
 }
 
@@ -1445,8 +1449,13 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
     // Legacy procedural tile pools can be opaque (including molten rock).
     // Preserve the source artwork until the author explicitly styles a pool.
     mesh.procedural_liquid = is_planar_tile_quad && txi.procedural_surface;
+    // Default environment-mapped tiles use texture alpha as a reflection
+    // mask. Keep the opaque profile even with alphamean or a sorting hint.
+    const bool reflection_mask = model_class == nwm::ModelClass::tile
+        && txi.environment_mapped && !txi.decal
+        && (txi.blending.empty() || txi.blending == "default");
     TextureAnalysis texture{};
-    if (!water_material) {
+    if (!water_material && !reflection_mask) {
         texture = analyze_texture(mesh.bitmap_name);
         if (txi.has_alphamean && std::isfinite(txi.alphamean)
             && txi.alphamean > 0.0f && txi.alphamean < 1.0f) {
