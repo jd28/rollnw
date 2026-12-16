@@ -75,7 +75,7 @@ bool declare_tile_fields(smalls::Runtime& runtime, uint64_t world, uint64_t gene
             require_with_context(staged.fields_.empty() || staged.fields_.back().schema != row.schema
                     || staged.fields_.back().field != row.field,
                 "Duplicate public tile field");
-            const TileIntegerDomain native = row.storage < AreaTileField::animloop1 ? TileIntegerDomain{} : TileIntegerDomain{0, UINT8_MAX};
+            const TileIntegerDomain native = !area_tile_byte_field(row.storage) ? TileIntegerDomain{} : TileIntegerDomain{0, UINT8_MAX};
             const auto domain = row.domain.value_or(native);
             require_with_context(domain.minimum >= native.minimum && domain.maximum <= native.maximum
                     && domain.minimum <= domain.maximum,

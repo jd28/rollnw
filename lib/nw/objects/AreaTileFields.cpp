@@ -51,6 +51,9 @@ void visit(Tile& tile, AreaTileField field, F&& fn)
     case AreaTileField::srclight2:
         fn(tile.srclight2);
         break;
+    case AreaTileField::liquid:
+        fn(tile.liquid);
+        break;
     case AreaTileField::invalid:
         break;
     }
@@ -58,12 +61,13 @@ void visit(Tile& tile, AreaTileField field, F&& fn)
 int32_t read(const AreaTile& tile, AreaTileField field)
 {
     int32_t result = 0;
-    visit(tile, field, [&](auto value) { result = value; });
+    visit(tile, field, [&](auto value) { result = static_cast<int32_t>(value); });
     return result;
 }
 bool range(AreaTileField field, int32_t value) noexcept
 {
-    return field < AreaTileField::animloop1 || (value >= 0 && value <= UINT8_MAX);
+    if (field == AreaTileField::liquid) { return valid_liquid(static_cast<uint32_t>(value)); }
+    return !area_tile_byte_field(field) || (value >= 0 && value <= UINT8_MAX);
 }
 
 // Sorted input makes owner lookup and duplicate validation linear; no hash table.

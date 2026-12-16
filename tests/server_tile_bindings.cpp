@@ -130,7 +130,7 @@ TEST_F(TileBindingsTest, NativeFieldBudgetAndServiceLifetimeAreExplicit)
         rows.push_back({"other.Tiles", "f" + std::to_string(i), static_cast<AreaTileField>(i), {}});
     }
     ASSERT_TRUE(compile(rows)) << error;
-    EXPECT_EQ(bindings.fields().size(), 10u);
+    EXPECT_EQ(bindings.fields().size(), 11u);
     rows.push_back(rows.front());
     EXPECT_FALSE(compile(rows));
     std::vector<TileFieldTarget> requests(area_tile_fields_limit + 1);
@@ -146,7 +146,7 @@ TEST_F(TileBindingsTest, NwnProfileDeclarationsCompileAtomicallyWithAuthorityMet
 {
     std::vector<TileFieldDefinition> declared;
     ASSERT_TRUE(kernel::runtime().profile_tile_assignments(declared, error)) << error;
-    ASSERT_EQ(declared.size(), 10u);
+    ASSERT_EQ(declared.size(), 11u);
     ViewAuthority authority;
     authority.world = 17;
     authority.service_generation = kernel::services().generation();

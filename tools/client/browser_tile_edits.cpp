@@ -10,11 +10,11 @@
 namespace nw::toolset {
 namespace {
 constexpr size_t fields = static_cast<size_t>(AreaTileField::invalid);
-static_assert(fields == 10);
+static_assert(fields == 11);
 std::array<int32_t, fields> values(const AreaTile& tile)
 {
     return {tile.id, tile.height, tile.orientation, tile.animloop1, tile.animloop2,
-        tile.animloop3, tile.mainlight1, tile.mainlight2, tile.srclight1, tile.srclight2};
+        tile.animloop3, tile.mainlight1, tile.mainlight2, tile.srclight1, tile.srclight2, int32_t(tile.liquid)};
 }
 bool name(std::string_view value)
 {
@@ -86,7 +86,7 @@ bool build_browser_tile_edits(const server::AreaViewSnapshot& source,
             }),
                 "Duplicate client profile tile declaration");
             declared[index] = true;
-            const smalls::TileIntegerDomain native = declaration.storage < AreaTileField::animloop1
+            const smalls::TileIntegerDomain native = !area_tile_byte_field(declaration.storage)
                 ? smalls::TileIntegerDomain{}
                 : smalls::TileIntegerDomain{0, UINT8_MAX};
             const auto local = declaration.domain.value_or(native);

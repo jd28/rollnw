@@ -36,7 +36,7 @@ private:
     std::vector<AreaTileField> storage_;
 };
 
-// <=10 declarations, 1..256 UTF-8 bytes/name, <=16 KiB owned compiled metadata.
+// <=11 declarations, 1..256 UTF-8 bytes/name, <=16 KiB owned compiled metadata.
 // Sorted one-based IDs, unique names/destinations; default native domains.
 // Failure preserves output. No object reads, permission or profile policy calls.
 bool declare_tile_fields(smalls::Runtime& runtime, uint64_t world, uint64_t generation,

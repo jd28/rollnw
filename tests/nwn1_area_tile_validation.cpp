@@ -232,8 +232,8 @@ import core.replication as R;
 fn check(owner: object, mode: int): R.Validation {
     var owners: array!(object) = {owner};
     var cells: array!(int) = {0};
-    var before: array!(int) = {0,0,0,0,0,0,0,0,0,0};
-    var after: array!(int) = {0,0,0,0,0,0,0,0,0,0};
+    var before: array!(int) = {0,0,0,0,0,0,0,0,0,0,0};
+    var after: array!(int) = {0,0,0,0,0,0,0,0,0,0,0};
     if (mode == 0) { after[3] = -1; }
     if (mode == 1) { after[3] = 256; }
     if (mode == 2) { cells[0] = -1; }

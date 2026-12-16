@@ -71,6 +71,8 @@ uint32_t write_area_tile_edits(const AreaTileEditBatch& batch,
     uint8_t value,
     AreaTileEditBatch& output);
 
+ObjectEditApplyResult build_area_liquid_edits(const AreaTileGridSource& source,
+    std::span<const uint32_t> tile_indices, uint32_t liquid, AreaTileEditBatch& output);
 ObjectEditApplyResult apply_area_tile_edits(
     const AreaTileEditBatch& batch, ObjectEditDirection direction);
 

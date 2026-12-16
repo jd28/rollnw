@@ -1,11 +1,17 @@
 #include "view_protocol_internal.hpp"
 
+#include "../objects/AreaTileValidation.hpp"
+
 namespace nw::server {
 using namespace view_wire;
 
 namespace view_wire {
 namespace {
-void tile(Writer& w, const AreaTile& row)
+bool has_liquids(std::span<const AreaTileDeltaRow> rows)
+{
+    return std::ranges::any_of(rows, [](const auto& row) { return row.tile.liquid != 0; });
+}
+void tile(Writer& w, const AreaTile& row, bool liquids)
 {
     w.i32(row.id);
     w.i32(row.height);
@@ -17,8 +23,9 @@ void tile(Writer& w, const AreaTile& row)
     w.u8(row.mainlight2);
     w.u8(row.srclight1);
     w.u8(row.srclight2);
+    if (liquids) { w.u32(row.liquid); }
 }
-void tile(Reader& r, AreaTile& row)
+void tile(Reader& r, AreaTile& row, bool liquids)
 {
     row.id = r.i32();
     row.height = r.i32();
@@ -30,10 +37,11 @@ void tile(Reader& r, AreaTile& row)
     row.mainlight2 = r.u8();
     row.srclight1 = r.u8();
     row.srclight2 = r.u8();
+    row.liquid = liquids ? r.u32() : 0;
 }
 void validate_tile_metadata(const AreaViewSnapshot& snapshot)
 {
-    require_with_context(snapshot.tile_fields.size() <= 10
+    require_with_context(snapshot.tile_fields.size() <= area_tile_field_count
             && (snapshot.tile_fields.empty() ? snapshot.tile_generation == 0 : snapshot.tile_generation != 0),
         "Invalid area tile metadata count/generation");
     for (size_t i = 0; i < snapshot.tile_fields.size(); ++i) {
@@ -57,7 +65,7 @@ void validate_tile_delta_rows(std::span<const AreaTileDeltaRow> rows)
         const auto& row = rows[i];
         ERRARE("[server/tile-delta] row={} cell={}", i, row.index);
         require_with_context(row.index < view_cells_limit && (!i || rows[i - 1].index < row.index), "Tile delta indices must be sorted, unique and bounded");
-        require_with_context(row.tile.id >= kAreaTileVoidId && row.tile.orientation >= 0 && row.tile.orientation <= 3, "Invalid tile delta row");
+        require_with_context(valid_area_tile_view(row.tile), "Invalid tile delta row");
     }
 }
 
@@ -79,21 +87,22 @@ void validate(const AreaTileDelta& value)
 void write(Writer& w, const AreaTileDelta& value)
 {
     validate(value);
-    header(w, 17, 0, value.context);
+    const bool liquids = has_liquids(value.tiles);
+    header(w, 17, liquids ? 1 : 0, value.context);
     w.u64(value.baseline);
     w.u64(value.area.to_ull());
     w.rows(value.tiles);
     for (const auto& row : value.tiles) {
         w.u32(row.index);
-        tile(w, row.tile);
+        tile(w, row.tile, liquids);
     }
 }
 void read(Reader& r, AreaTileDelta& value)
 {
-    (void)header(r, 17, value.context);
+    const bool liquids = (header(r, 17, value.context) & 1) != 0;
     value.baseline = r.u64();
     value.area = ObjectHandle::from_ull(r.u64());
-    r.rows(value.tiles, area_tile_delta_rows_limit, 23, [&](auto& row) { row.index = r.u32(); tile(r, row.tile); });
+    r.rows(value.tiles, area_tile_delta_rows_limit, liquids ? 27 : 23, [&](auto& row) { row.index = r.u32(); tile(r, row.tile, liquids); });
     validate(value);
 }
 
@@ -253,7 +262,7 @@ void validate(const ViewArea& value)
             && !value.tileset.empty() && (static_cast<uint32_t>(value.flags) & ~7u) == 0,
         "Invalid view cells/tileset/flags");
     for (const auto& tile : value.tiles) {
-        require_with_context(tile.id >= kAreaTileVoidId && tile.orientation >= 0 && tile.orientation <= 3, "Invalid view tile");
+        require_with_context(valid_area_tile_view(tile), "Invalid view tile");
     }
     require_with_context(valid_weather_keys(value.weather_track), "Invalid area weather track");
     if (!value.interaction_flags.empty()) {
@@ -476,7 +485,8 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
     const bool overlays = !v.toolset.objects.empty();
     const bool metadata = !snapshot.tile_fields.empty();
     const bool interactions = !v.interaction_flags.empty();
-    header(w, 1, (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0) | (v.weather_track.empty() ? 0 : 8), snapshot.context);
+    const bool liquids = std::ranges::any_of(v.tiles, [](const auto& row) { return row.liquid != 0; });
+    header(w, 1, (liquids ? 16 : 0) | (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0) | (v.weather_track.empty() ? 0 : 8), snapshot.context);
     w.u64(v.area.to_ull());
     w.i32(v.width);
     w.i32(v.height);
@@ -499,7 +509,7 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
     w.string(v.tileset);
     w.rows(v.tiles);
     for (const auto& row : v.tiles) {
-        tile(w, row);
+        tile(w, row, liquids);
     }
     write_object_rows(w, v, overlays);
     if (metadata) {
@@ -537,11 +547,12 @@ void read(Reader& r, AreaViewSnapshot& snapshot)
         require_with_context(!v.weather_track.empty(), "Empty area weather track extension");
     }
     r.string(v.tileset);
-    r.rows(v.tiles, view_cells_limit, 19, [&](auto& row) { tile(r, row); });
+    const bool liquids = (flags & 16) != 0;
+    r.rows(v.tiles, view_cells_limit, liquids ? 23 : 19, [&](auto& row) { tile(r, row, liquids); });
     read_object_rows(r, v, flags & 1, view_objects_limit);
     if (flags & 2) {
         snapshot.tile_generation = r.u64();
-        r.rows(snapshot.tile_fields, 10, 18, [&](auto& row) {
+        r.rows(snapshot.tile_fields, area_tile_field_count, 18, [&](auto& row) {
             r.string(row.schema, 256);
             r.string(row.field, 256);
             row.domain.minimum = r.i32();
@@ -586,7 +597,8 @@ void write(Writer& w, const AreaMembershipDelta& value)
 {
     validate(value);
     const bool overlays = !value.inserted.toolset.objects.empty();
-    header(w, 18, overlays ? 1 : 0, value.context);
+    const bool liquids = has_liquids(value.tiles);
+    header(w, 18, (overlays ? 1 : 0) | (liquids ? 2 : 0), value.context);
     w.u64(value.baseline);
     w.u64(value.area.to_ull());
     w.rows(value.removed);
@@ -597,19 +609,20 @@ void write(Writer& w, const AreaMembershipDelta& value)
     w.rows(value.tiles);
     for (const auto& row : value.tiles) {
         w.u32(row.index);
-        tile(w, row.tile);
+        tile(w, row.tile, liquids);
     }
 }
 
 void read(Reader& r, AreaMembershipDelta& value)
 {
     const auto flags = header(r, 18, value.context);
+    const bool liquids = (flags & 2) != 0;
     value.baseline = r.u64();
     value.area = ObjectHandle::from_ull(r.u64());
     r.rows(value.removed, area_membership_delta_rows_limit, 8,
         [&](auto& object) { object = ObjectHandle::from_ull(r.u64()); });
     read_object_rows(r, value.inserted, flags & 1, area_membership_delta_rows_limit - value.removed.size());
-    r.rows(value.tiles, area_tile_delta_rows_limit, 23, [&](auto& row) { row.index = r.u32(); tile(r, row.tile); });
+    r.rows(value.tiles, area_tile_delta_rows_limit, liquids ? 27 : 23, [&](auto& row) { row.index = r.u32(); tile(r, row.tile, liquids); });
     validate(value);
 }
 

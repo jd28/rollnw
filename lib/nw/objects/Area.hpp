@@ -5,6 +5,7 @@
 #include "../serialization/Serialization.hpp"
 #include "../util/enum_flags.hpp"
 #include "AreaMembership.hpp"
+#include "Liquid.hpp"
 #include "Weather.hpp"
 
 #include <vector>
@@ -78,6 +79,7 @@ struct AreaTile {
     uint8_t mainlight2 = 0;
     uint8_t srclight1 = 0;
     uint8_t srclight2 = 0;
+    uint32_t liquid = 0;
 };
 
 // Area tiles are a dense, row-major width * height coordinate protocol. A

@@ -1098,14 +1098,17 @@ TEST_F(TileAssignmentsTest, TileCheckpointsMapEveryNativeMemberAndPreserveUnsele
     auto expected = nlohmann::json::parse(source);
     expected["tiles"][1]["extension"] = "unselected";
     source = expected.dump();
-    constexpr std::array<std::string_view, 10> members{
+    EXPECT_FALSE(expected["tiles"][0].contains("liquid"));
+    constexpr std::array<std::string_view, area_tile_field_count> members{
         "id", "height", "orientation", "animloop1", "animloop2", "animloop3",
-        "mainlight1", "mainlight2", "srclight1", "srclight2"};
-    const std::array<int32_t, 10> desired{1, 9, 1, 1, 1, 1, 30, 1, 1, 1};
+        "mainlight1", "mainlight2", "srclight1", "srclight2", "liquid"};
+    const std::array<int32_t, area_tile_field_count> desired{1, 9, 1, 1, 1, 1, 30, 1, 1, 1,
+        int32_t(pack_liquid(LiquidStyle::glacial, 0x34e9ff))};
     std::vector<smalls::TileFieldDefinition> definitions;
     for (size_t i = 0; i < members.size(); ++i) {
         definitions.push_back({"alternate.Grid", "field" + std::to_string(i), static_cast<AreaTileField>(i), {}});
     }
+    definitions.back().field = "last";
     ASSERT_TRUE(declare_tile_fields(kernel::runtime(), 17, 3, definitions, bindings, error)) << error;
     WorkspaceObjectOperations record;
     // Capture durable root identity using the ordinary batch capture path.

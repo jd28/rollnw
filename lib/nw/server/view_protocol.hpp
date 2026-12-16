@@ -108,9 +108,10 @@ struct AreaTileDelta {
     bool operator==(const AreaTileDelta&) const = default;
 };
 constexpr size_t area_tile_delta_rows_limit = 2048;
-constexpr size_t area_tile_delta_bytes_limit = 52 + 23 * area_tile_delta_rows_limit;
+constexpr size_t area_tile_delta_bytes_limit = 52 + 27 * area_tile_delta_rows_limit;
 // RNWV v1 kind 17: context, baseline:u64, area:u64, count:u32, then
-// sorted unique index:u32 + existing 19-byte tile rows. Fixed grid only.
+// sorted unique index:u32 + 19-byte tile rows. An optional liquid:u32 tail
+// per tile is signaled by kind 17 bit 0, kind 18 bit 1 or kind 1 bit 4.
 // All outputs remain unchanged on any failure. Publication needs explicit opt-in.
 bool encode_area_tile_deltas(std::span<const AreaTileDelta> input, std::span<std::string> output, std::string& error);
 bool decode_area_tile_deltas(std::span<const std::string_view> input, std::span<AreaTileDelta> output, std::string& error);

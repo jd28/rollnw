@@ -157,6 +157,7 @@ const tile_mainlight1 = 6;
 const tile_mainlight2 = 7;
 const tile_srclight1 = 8;
 const tile_srclight2 = 9;
+const tile_liquid = 10;
 
 [[value_type]]
 type TileAssignment {

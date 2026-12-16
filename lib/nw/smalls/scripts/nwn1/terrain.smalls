@@ -18,7 +18,8 @@ fn assignments(): array!(R.TileAssignment) {
         R.tile_assignment(schema, "mainlight1", R.tile_mainlight1, true, 0, 31),
         R.tile_assignment(schema, "mainlight2", R.tile_mainlight2, true, 0, 31),
         R.tile_assignment(schema, "srclight1", R.tile_srclight1, true, 0, 15),
-        R.tile_assignment(schema, "srclight2", R.tile_srclight2, true, 0, 15)
+        R.tile_assignment(schema, "srclight2", R.tile_srclight2, true, 0, 15),
+        R.tile_assignment(schema, "liquid", R.tile_liquid, true, 0, 268435455)
     };
 }
 
