@@ -245,6 +245,9 @@ void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientAp
 {
     auto* doc = surfaces.doc;
     const auto server_updates = state.backend.poll_server_workspace();
+    if (server_updates.preview_actor && state.play_preview.browser && !state.play_preview.browser->actor_path) {
+        state.play_preview.browser->actor_path = *server_updates.preview_actor;
+    }
     if (server_updates.workspace_changed) {
         if (const auto recent = state.backend.take_recent_workspace()) {
             nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks,
@@ -274,6 +277,7 @@ void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
     auto* palette_doc = surfaces.palette_doc;
     state.backend.request_area_maps(workspace_home_active(state) ? visible_home_areas(doc, state.browser) : std::span<const LoadedAreaEntry>{});
     poll_server_workspace_updates(surfaces, state);
+    advance_browser_play_preview(renderer, *surfaces.system_interface, doc, state);
     if (renderer.is_swapchain_valid()) {
         std::filesystem::path warm_path;
         uint64_t warm_generation = 0;

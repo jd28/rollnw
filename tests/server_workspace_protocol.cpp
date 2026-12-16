@@ -663,6 +663,7 @@ TEST(WorkspaceProtocol, LifecycleRequestsAndRepliesRoundTripAndRejectMalformed)
         r.actor_path = "blueprints/creatures/hero_01.utc.json";
         valid_requests.push_back(std::move(r));
     }
+    valid_requests.push_back({.request = 11, .world = 41, .catalog_generation = 2, .content_revision = 7, .kind = WorkspaceLifecycleKind::get_preview_test_actor});
 
     std::vector<std::string> encoded(valid_requests.size());
     ASSERT_TRUE(encode_workspace_lifecycle_requests(valid_requests, encoded));

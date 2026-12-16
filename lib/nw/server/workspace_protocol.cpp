@@ -34,6 +34,7 @@ constexpr std::array lifecycle_kinds{
     "cancel_blueprint_references",
     "restore_blueprint_references",
     "set_preview_test_actor",
+    "get_preview_test_actor",
 };
 
 bool valid_utf8_field(std::string_view value, size_t limit, bool allow_empty = false)
@@ -206,6 +207,8 @@ bool read_lifecycle_request(const Json& j, WorkspaceLifecycleRequest& out)
     case WorkspaceLifecycleKind::set_preview_test_actor:
         return fields(j, {"protocol", "version", "kind", "request", "world", "generation", "content_revision", "action", "actor_path"})
             && string(j["actor_path"], out.actor_path, 1024) && valid_catalog_path(out.actor_path);
+    case WorkspaceLifecycleKind::get_preview_test_actor:
+        return fields(j, {"protocol", "version", "kind", "request", "world", "generation", "content_revision", "action"});
     }
     return false;
 }
@@ -856,6 +859,8 @@ bool encode_workspace_lifecycle_requests(std::span<const WorkspaceLifecycleReque
             break;
         case WorkspaceLifecycleKind::set_preview_test_actor:
             j["actor_path"] = row.actor_path;
+            break;
+        case WorkspaceLifecycleKind::get_preview_test_actor:
             break;
         }
         WorkspaceLifecycleRequest checked;

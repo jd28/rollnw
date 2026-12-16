@@ -347,6 +347,9 @@ bool browser_server_roundtrip_needed(ClientApplicationState& state, ClientRender
 bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
     ClientApplicationState& state, const std::optional<WorkspaceViewerViewportRequest>& viewport)
 {
+    if (state.play_preview.browser && (state.play_preview.placement_pending() || state.play_preview.session.active())) {
+        return true;
+    }
     const auto* tab = state.workspace.active_tab();
     const bool home = state.backend.server_workspace() && state.backend.read_only()
         && tab && tab->kind == WorkspaceTabKind::home;

@@ -295,6 +295,11 @@ bool ClientRendererNwgfx::draw_browser_object_viewport(const nw::toolset::Browse
     return command_list && viewer_viewport_->draw_browser_object(command_list, session, views, loading, presentation, viewport, dt_ms);
 }
 
+bool ClientRendererNwgfx::begin_browser_play_preview(std::string_view area_resource)
+{
+    return viewer_viewport_ && viewer_viewport_->begin_browser_play_preview(area_resource);
+}
+
 nw::render::viewer::ViewerSession* ClientRendererNwgfx::browser_viewer_session() noexcept
 {
     return viewer_viewport_ ? viewer_viewport_->browser_viewer_session() : nullptr;

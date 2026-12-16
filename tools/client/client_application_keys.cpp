@@ -304,7 +304,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             return ClientEventFlow::finish;
         }
 
-        if (state.play_preview.session.active()
+        if (state.play_preview.session.active() || state.play_preview.browser
             || state.play_preview.placement_pending()) {
             if (!event.key.repeat && state.play_preview.session.active()
                 && ((event.key.key == SDLK_I && (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0)

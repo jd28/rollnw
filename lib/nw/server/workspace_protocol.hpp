@@ -97,6 +97,7 @@ enum class WorkspaceLifecycleKind : uint8_t {
     cancel_blueprint_references = 8,
     restore_blueprint_references = 9,
     set_preview_test_actor = 10,
+    get_preview_test_actor = 11,
 };
 
 struct WorkspaceAreaCreateRow {

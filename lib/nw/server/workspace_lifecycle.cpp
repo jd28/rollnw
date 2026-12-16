@@ -1805,6 +1805,33 @@ void run_cancel_blueprint_references(WorkspaceLifecycleBindings& b,
     }
 }
 
+// The preference is project-relative. Only return a current catalog key,
+// never a host path. A missing or retired blueprint reopens the picker.
+void run_get_preview_test_actor(WorkspaceLifecycleBindings& b, WorkspaceLifecycleReply& reply)
+{
+    try {
+        const auto root = resolve_module_root(*b.project, reply.diagnostic);
+        if (root.empty()) { return; }
+        const auto project = fs::canonical(*b.project);
+        const auto manifest = Json::parse(read_file_bytes(project / "rollnw.json"));
+        const auto preview = manifest.value("preview", Json::object());
+        if (preview.contains("test_actor") && preview["test_actor"].is_string()) {
+            const auto& path = preview["test_actor"].get_ref<const std::string&>();
+            if (valid_catalog_path(path)) {
+                const auto source = project / fs::path{path};
+                const auto found = std::ranges::find_if(b.catalog->resources, [&](const CatalogResource& row) {
+                    return row.type == ResourceType::utc && row.format == "json"
+                        && b.catalog->sources.at(row.id - 1).path == source;
+                });
+                if (found != b.catalog->resources.end()) { reply.actor_path = found->path; }
+            }
+        }
+        reply.ok = true;
+    } catch (const std::exception&) {
+        reply.diagnostic = "Cannot read the project's preview test actor";
+    }
+}
+
 void run_set_preview_test_actor(WorkspaceLifecycleBindings& b,
     const WorkspaceLifecycleRequest& req, WorkspaceLifecycleReply& reply)
 {
@@ -1910,6 +1937,9 @@ bool execute_workspace_lifecycles(WorkspaceAuthoring& owner,
             break;
         case WorkspaceLifecycleKind::set_preview_test_actor:
             run_set_preview_test_actor(bindings, req, reply);
+            break;
+        case WorkspaceLifecycleKind::get_preview_test_actor:
+            run_get_preview_test_actor(bindings, reply);
             break;
         }
     }

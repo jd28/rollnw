@@ -288,9 +288,15 @@ updates made to unopened documents; it does not restore the live area.
 
 ## Play preview
 
-Press **F9** in an area to try movement and item interactions with a test Creature. On first use,
-choose a Creature blueprint from the project tree; the choice is remembered
-for that project. Preview movement and item interactions do not modify the authored area.
+Open an area, wait for pending edits to finish, and press **F9**. On first use,
+choose a Creature blueprint from the project tree. The project remembers this
+choice. Click a walkable point in the viewport to spawn, or press **F9** or
+**Escape** to cancel.
+
+In a server workspace, the editor loads a private copy of the current area
+and test creature from the server. Movement and item interactions stay local
+and leave the authored area unchanged. Switching areas, a change to the
+server's content revision, or a disconnect ends the preview.
 
 Move with WASD or the controller's left stick, orbit with the right mouse button
 or right stick, and zoom with the wheel, triggers, or shoulder buttons.

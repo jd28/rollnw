@@ -18,6 +18,7 @@
 #include <nw/render/viewer/tile_light.hpp>
 
 #include <nw/kernel/Rules.hpp>
+#include <nw/objects/Area.hpp>
 #include <nw/objects/Door.hpp>
 #include <nw/objects/Encounter.hpp>
 #include <nw/objects/Sound.hpp>
@@ -1149,10 +1150,11 @@ protected:
         ASSERT_TRUE(install_browser_area_presentation(session, views, accepted.request, assets, viewport, presentation, now, error)) << error;
         applied(accepted);
     }
-    void prepare_loading()
+    void prepare_loading(std::string_view document = "This authored document must not be acquired or parsed",
+        std::string_view tile_model = "")
     {
-        resource = add("selected.caf.json", "This authored document must not be acquired or parsed");
-        add("zz_scene_tiles.set", "[GENERAL]\nTransition=5\n[TILES]\nCount=1\n[TILE0]\nModel=\n");
+        resource = add("selected.caf.json", document);
+        add(snapshot.view.tileset + ".set", "[GENERAL]\nTransition=5\n[TILES]\nCount=1\n[TILE0]\nModel=" + std::string{tile_model} + "\n");
         mount();
         kernel::resman().unfreeze();
         ASSERT_TRUE(kernel::resman().load_module(session.resources_path));
@@ -3853,6 +3855,86 @@ protected:
     }
 };
 } // namespace
+
+TEST_F(BrowserClientViewport, PlayPreviewReleasesItsPrivateAreaAndRestoresTheEditor)
+{
+    auto& objects = kernel::objects();
+    auto* area = objects.make<Area>();
+    ASSERT_NE(area, nullptr);
+    area->resref = Resref{"selected"};
+    snapshot.view.tileset = "zz_play_tiles";
+    area->tileset_resref = Resref{"zz_play_tiles"};
+    area->width = area->height = 1;
+    area->tiles.resize(1);
+    nlohmann::json document;
+    serialize(area, document);
+    objects.destroy(area->handle());
+    add("zz_play_tile.mdl", model("zz_play_tile"));
+    prepare_loading(document.dump(), "zz_play_tile");
+    const auto installed = load_receipt();
+    auto* editor = finish_client_loading();
+    ASSERT_NE(editor, nullptr);
+    applied(installed);
+    const auto* scene = editor->scene();
+    editor->camera().set_position({21, 22, 23});
+    const auto camera = editor->camera().get_view_matrix();
+
+    EXPECT_FALSE(client->begin_browser_play_preview("other.caf.json"));
+    EXPECT_FALSE(session.complete[resource - 1]);
+    for (const auto liquid : {0u, 6u}) {
+        const std::array documents{resource};
+        ASSERT_TRUE(request_browser_resources(session, documents));
+        while (!session.queued.empty()) {
+            exchange();
+            ASSERT_FALSE(HasFatalFailure());
+        }
+        ASSERT_TRUE(prepare_browser_resources(session, documents, error)) << error;
+        ASSERT_TRUE(sync_browser_preview_documents(session, presentation, error)) << error;
+        ASSERT_TRUE(presentation.scene_source);
+        ASSERT_TRUE(browser_area_scene_current(session, resource, *presentation.scene_source, *editor));
+        ASSERT_TRUE(client->begin_browser_play_preview("selected.caf.json"));
+        const auto native = client->area_object();
+        ASSERT_TRUE(objects.valid(native));
+        EXPECT_NE(native, snapshot.view.area);
+        const auto* local = objects.get<Area>(native);
+        ASSERT_NE(local, nullptr);
+        ASSERT_EQ(local->tiles.size(), 1u);
+        EXPECT_EQ(local->tiles.front().liquid, liquid);
+        EXPECT_EQ(client->browser_viewer_session(), editor);
+        EXPECT_FALSE(client->begin_browser_play_preview("selected.caf.json"));
+        EXPECT_TRUE(draw_client());
+        ASSERT_TRUE(client->end_toolset_preview_visuals());
+        EXPECT_FALSE(objects.valid(native));
+        EXPECT_EQ(client->area_object(), ObjectHandle{});
+        EXPECT_EQ(editor->scene(), scene);
+        EXPECT_EQ(editor->camera().get_view_matrix(), camera);
+        EXPECT_TRUE(draw_client());
+        if (liquid) { break; }
+
+        // Change the liquid between previews using the resource patch protocol.
+        document["tiles"][0]["liquid"] = 6;
+        const auto updated = document.dump();
+        auto& source = catalog.sources[resource - 1];
+        write(source.path, updated);
+        source.modified = fs::last_write_time(source.path);
+        auto& row = catalog.resources[resource - 1];
+        row.size = static_cast<uint32_t>(updated.size());
+        BrowserMessage patch{.kind = BrowserMessageKind::resource_patch, .world = session.dependencies.world, .generation = session.generation};
+        patch.previous_revision = session.content_revision;
+        patch.content_revision = ++catalog.content_revision;
+        patch.patches.push_back({resource, row.size, row.name, true});
+        ASSERT_TRUE(accept_browser_messages(session, {&patch, 1})) << session.diagnostic;
+        ASSERT_TRUE(session.revision_update);
+        ASSERT_TRUE(sync_browser_preview_documents(session, presentation, error)) << error;
+        EXPECT_FALSE(session.revision_update);
+        EXPECT_FALSE(session.complete[resource - 1]);
+        EXPECT_TRUE(browser_area_scene_current(session, resource, *presentation.scene_source, *editor));
+        const auto ack = next_browser_request(session);
+        ASSERT_TRUE(ack);
+        EXPECT_EQ(ack->kind, BrowserMessageKind::revision_ack);
+        EXPECT_EQ(ack->content_revision, catalog.content_revision);
+    }
+}
 
 TEST_F(BrowserClientViewport, AreaEditorUsesOnlyTheSuppliedModulePhase)
 {

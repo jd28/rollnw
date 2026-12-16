@@ -7010,12 +7010,26 @@ TEST_F(WorkspaceLifecyclePeer, PreviewTestActorUpdatesManifestAndRejectsInvalidP
         .world = catalog.world,
         .catalog_generation = catalog.generation,
         .content_revision = catalog.content_revision,
-        .kind = WorkspaceLifecycleKind::set_preview_test_actor,
-        .actor_path = "standalone_cr.utc.json",
+        .kind = WorkspaceLifecycleKind::get_preview_test_actor,
     };
+    const auto initial = lifecycle(0, req, patches);
+    ASSERT_TRUE(initial.ok) << initial.diagnostic;
+    EXPECT_TRUE(initial.actor_path.empty());
+    ++req.request;
+    req.kind = WorkspaceLifecycleKind::set_preview_test_actor;
+    req.actor_path = "standalone_cr.utc.json";
     const auto ok_reply = lifecycle(0, req, patches);
     ASSERT_TRUE(ok_reply.ok) << ok_reply.diagnostic;
     EXPECT_EQ(ok_reply.actor_path, "standalone_cr.utc.json");
+    ++req.request;
+    req.kind = WorkspaceLifecycleKind::get_preview_test_actor;
+    req.actor_path.clear();
+    const auto selected = lifecycle(0, req, patches);
+    ASSERT_TRUE(selected.ok) << selected.diagnostic;
+    EXPECT_EQ(selected.actor_path, "standalone_cr.utc.json");
+    EXPECT_EQ(selected.content_revision, req.content_revision);
+    EXPECT_TRUE(patches.empty());
+    req.kind = WorkspaceLifecycleKind::set_preview_test_actor;
     {
         std::ifstream f{project / "rollnw.json"};
         const auto j = nlohmann::json::parse(f);
