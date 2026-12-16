@@ -20,6 +20,30 @@ a single water level at Z = -1 m. A second water level in one area still
 needs a representative scene. Check the open-water fallback there before
 adding per-level data.
 
+### Ship and shoreline foam, 2026-12-16
+
+In The Awakening's `pl_piratship_001`, use `rain:1` and look from 16,30,5
+toward 21.4,39,0 for the hull, or from 23,33,5.9 toward 23.8,41,1.2 for
+the deck. Check that broken crests move with the swell and the wash
+separates from the hull as it recedes. At `clear`, check that the same
+view has no offshore whitecaps. The shore field covers the static hulls
+on these tiles. Moving boats do not generate wakes.
+
+Median and p95 water pass times in milliseconds against `68c58f03b`.
+Linux software Vulkan, 960 × 540, quality 1, area time 11.25 s, 40 ms
+steps, eight warmup frames and 48 samples per run. Two alternating
+before/after pairs gave 96 samples per view for each shader.
+
+| View | Before | After | Water draws in both |
+| --- | ---: | ---: | ---: |
+| Hull in rain | 0.304 / 0.438 | 0.320 / 0.442 | 25 |
+| Tactical coast, clear | 0.392 / 0.462 | 0.392 / 0.455 | 67 |
+| Near coast, `rain:0.9` | 0.380 / 0.456 | 0.379 / 0.439 | 62 |
+
+No draws dropped. These runs do not measure physical GPU cost. The four
+quadrants of a test copy of the Blackwell basin used blood, slime and
+both lava styles. The captures matched pixel for pixel at `rain:0.8`.
+
 ### Blackwell fountain, 2026-12-16
 
 In `ms_4city`, look from 82,92,6 toward 82,80,2 or from 80,80.1,15

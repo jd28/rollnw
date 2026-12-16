@@ -189,6 +189,11 @@ Wind moves the shorter waves using the same accumulated displacement as
 clouds. A gust changes their speed without resetting their phase. Rain
 adds rings. Snow affects highlight width without spawning rain impacts.
 
+Whitecaps form on the forward slope of high swells as wind increases.
+At a hull or bank represented in the shore map, the wash spreads and
+recedes with wave height. Water, glacial water and silt share this foam.
+Blood and slime keep their own surface films.
+
 Water samples the directional shadow map at the height of the swell.
 Away from sun glints, the wave slope shifts that sample to approximate
 refraction. Shadows lose contrast in open water but still shade glints
@@ -198,7 +203,9 @@ reflected sky or banks.
 The renderer shares one 128 × 128 linear RGBA8 texture with eight mip
 levels. RG store signed slopes, B stores height and A stores crest detail,
 all biased by 0.5. The analytic swell remains available if upload fails.
-At default quality, water samples two scales. Setting
+At default quality, water samples two wave scales. Nearby foam takes one
+additional filtered sample from that same texture. Its fine strands fade
+out as the pixel footprint grows from 2 to 10 cm. Setting
 `ROLLNW_VIEWER_WATER_QUALITY=0` uses one scale and skips rain rings and
 bank reflections. Values 2 and 3 add a finer third scale. Flowing lava
 uses two samples of the shared texture at quality 0 and four at higher

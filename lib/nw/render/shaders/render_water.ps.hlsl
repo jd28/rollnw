@@ -33,7 +33,8 @@ static const uint kCustomColor = 8u;
 // The long swell is continuous across tile seams. The shorter waves share a
 // periodic slope field. Rotate the gradients back to world axes after each
 // lookup. Wind advection uses integrated displacement, never uptime * gust.
-float4 wind_waves(float2 p, float t, float2 wind, float speed, float footprint, float quality)
+float4 wind_waves(float2 p, float t, float2 wind, float speed, float footprint, float quality,
+    out float swell_slope)
 {
     const float3 kx = float3(0.123, -0.24, 0.31);
     const float3 ky = float3(0.087, 0.19, -0.36);
@@ -44,6 +45,7 @@ float4 wind_waves(float2 p, float t, float2 wind, float speed, float footprint, 
     sincos((p.x * kx + p.y * ky - t * float3(0.22, 0.32, 0.43)) * 6.2831853, s, c);
     const float3 gradient = c * amplitude * 6.2831853;
     float4 waves = float4(dot(gradient, kx), dot(gradient, ky), dot(s, amplitude), 0.0);
+    swell_slope = dot(waves.xy, wind);
     if (scene_motion.x == 0.0) { return waves; }
 
     const uint idx = NonUniformResourceIndex(uint(scene_motion.x));
@@ -361,6 +363,37 @@ float3 shade_lava(PSInput input, float footprint, float bank, float scene_distan
     return crust + emission * (0.04 + 0.96 * smoothstep(0.0, 1.7, bank + flow.z * 0.98 + grain.z * 0.12));
 }
 
+float water_foam(float2 p, float4 waves, float swell_slope, float crest, float bank,
+    float wind, float footprint, float quality)
+{
+    // Break just ahead of the long crest. Short ripples interrupt the edge
+    // without independently triggering a whitecap.
+    const float face = swell_slope + 0.009 + waves.w * 0.014;
+    const float ridge = 1.0 - smoothstep(0.001, 0.022, abs(face));
+    const float breaker = smoothstep(0.44, 0.98, wind) * smoothstep(0.60, 0.93, crest) * ridge;
+
+    // Let the wash spread as a swell meets the bank and recede in the trough.
+    const float reach = max(0.10, 0.15 + wind * (0.28 + 0.70 * crest) + 0.22 * waves.w);
+    const float wash = 1.0 - smoothstep(0.0, reach + min(footprint, 0.20), bank);
+    const float density = max(breaker, wash * (0.36 + wind * (0.30 + 0.40 * crest)));
+    if (density <= 0.0) { return 0.0; }
+
+    // Trace the zero crossings of the filtered crest texture to leave open
+    // water between strands. Advect them with the same integrated wind.
+    float breakup = waves.w * 0.40;
+    const float nearby = 1.0 - smoothstep(0.020, 0.10, footprint);
+    if (quality >= 0.5 && nearby > 0.0 && scene_motion.x > 0.0) {
+        const uint idx = NonUniformResourceIndex(uint(scene_motion.x));
+        const float2 drift = p - scene_motion.zw * 6.0 + waves.xy * 0.12;
+        const float2 uv = float2(0.48 * drift.x - 0.36 * drift.y, 0.24 * drift.x + 0.32 * drift.y);
+        const float mip = log2(max(1.0, footprint * 52.0));
+        const float4 grain = g_textures[idx].SampleLevel(g_sampler, uv, mip) * 2.0 - 1.0;
+        breakup += nearby * (0.22 - abs(grain.w) * 1.28 + grain.z * 0.38);
+    }
+    const float strands = smoothstep(0.20, 0.74, density * 0.64 + breakup);
+    return (0.10 + 0.90 * strands) * smoothstep(0.0, 0.92, density);
+}
+
 float3 shade_water(PSInput input, float footprint, float bank, bool has_shore,
     float scene_distance, uint style, bool custom)
 {
@@ -374,7 +407,8 @@ float3 shade_water(PSInput input, float footprint, float bank, bool has_shore,
     const float snow = saturate(environment_atmosphere.w);
     const float cloud = saturate(environment_atmosphere.x);
     const float quality = environment_weather.w;
-    const float4 waves = wind_waves(p, t, direction * wind, speed, footprint, quality);
+    float swell_slope;
+    const float4 waves = wind_waves(p, t, direction * wind, speed, footprint, quality, swell_slope);
     const float exposed = smoothstep(0.1, 4.5, bank);
     const float damping = style == kBlood ? 0.52 : (style == kSlime ? 0.38 : 1.0);
     const float2 wave_slope = waves.xy * damping * lerp(0.92, 1.94, wind) * lerp(0.85, 1.0, exposed);
@@ -445,29 +479,31 @@ float3 shade_water(PSInput input, float footprint, float bank, bool has_shore,
     const float sun = 0.0066 * width / (lobe * lobe);
     final_color += key_light * (sun * (1.0 - 0.85 * cloud) * (1.0 - bank_hit)) + local_specular;
 
-    // Broken run-up along the bank. Keep the foam in the same light and
-    // shadow as its surroundings, including interiors and nighttime.
+    const float3 lighting = indirect + direct * visibility;
+    if (!viscous) {
+        const float foam = water_foam(p, waves, swell_slope, crest, bank, wind, footprint, quality);
+        return lerp(final_color, lighting * float3(0.84, 0.94, 1.0), saturate((foam + splash) * base.z));
+    }
+
+    // Keep the slower, thicker surface films on blood and slime.
     const float wash = 0.22 + 0.69 * wind + waves.z * 5.4 + waves.w * 0.23;
     const float line = 1.0 - smoothstep(0.0, max(wash, 0.12) + min(footprint, 0.26), bank);
     const float shore_foam = line * smoothstep(-0.36, 0.76, waves.w + 0.35 * wind);
     const float breaking = smoothstep(0.46, 1.0, wind) * smoothstep(0.62, 0.93, crest);
     const float whitecap = breaking * smoothstep(0.09, 0.30, dot(wave_slope, direction) + waves.w * 0.22);
     const float foam = saturate((shore_foam + whitecap + splash) * base.z);
-    const float3 lighting = indirect + direct * visibility;
     if (style == kBlood) {
         const float3 froth = custom ? sc_emissive.rgb * 0.19 : float3(0.19, 0.007, 0.004);
         const float eddy = saturate(crest + 0.2 * waves.w);
         const float clot = (1.0 - smoothstep(0.0, 1.2, bank)) * smoothstep(-0.25, 0.5, waves.w);
         return lerp(final_color, lighting * froth, foam) * lerp(0.58, 1.13, eddy) * (1.0 - 0.65 * clot);
     }
-    if (style == kSlime) {
-        const float3 froth = custom ? sc_emissive.rgb * 0.52 : float3(0.35, 0.52, 0.043);
-        const float3 surface = lerp(final_color, lighting * froth, foam);
-        const float scum = smoothstep(0.41, 0.78, 0.13 * waves.w + crest * 0.63 + 0.27 * (1.0 - exposed) + waves.x * 1.2);
-        const float3 film = custom ? sc_emissive.rgb * 0.30 : float3(0.178, 0.296, 0.005);
-        return slime_surface(surface * 0.68, p, t, footprint, scum, film, saturate(2.0 * lighting));
-    }
-    return lerp(final_color, lighting * float3(0.70, 0.79, 0.82), foam);
+
+    const float3 froth = custom ? sc_emissive.rgb * 0.52 : float3(0.35, 0.52, 0.043);
+    const float3 surface = lerp(final_color, lighting * froth, foam);
+    const float scum = smoothstep(0.41, 0.78, 0.13 * waves.w + crest * 0.63 + 0.27 * (1.0 - exposed) + waves.x * 1.2);
+    const float3 film = custom ? sc_emissive.rgb * 0.30 : float3(0.178, 0.296, 0.005);
+    return slime_surface(surface * 0.68, p, t, footprint, scum, film, saturate(2.0 * lighting));
 }
 
 float4 main(PSInput input) : SV_Target {
