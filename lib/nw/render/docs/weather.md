@@ -45,6 +45,11 @@ current position. Displacement follows the local animation clock, so clients
 can share a forecast and see different cloud positions after joining at
 different times. Changing the day/night phase leaves that displacement intact.
 
+Cloud cover dims sunlight and moonlight while the day/night cycle controls
+the fade of cascaded shadows at dawn and dusk. Heavy fog can still hide
+distant shadows. If nearby objects cast no shadows even under clear skies,
+check **Sun Shadows** and **Moon Shadows** under **Properties → Weather**.
+
 Only your viewport changes. The area clock keeps running, so `auto`
 returns to the current point in the forecast. In `mudl area`, open
 **Weather** and check **Override area weather** to vary individual channels.

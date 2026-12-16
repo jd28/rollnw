@@ -477,7 +477,10 @@ void apply_scene_weather(RenderContext& frame, AreaWeatherFrame& weather, const 
     auto& light = frame.lighting;
     const float flash = lightning_flash(seconds, state.lightning);
     const float daylight = saturate(light.key_intensity * light.key_color.r + light.ambient.r);
-    light.key_intensity *= 1.0f - 0.72f * state.cloud_cover;
+    // Cascade strength and twilight fade follow the celestial intensity.
+    // Tint the incoming light instead. Projected cloud banks already remove
+    // up to 52% of it, leaving about a third under full cover.
+    light.key_color *= 1.0f - 0.30f * state.cloud_cover;
     light.ambient *= glm::mix(glm::vec3{1}, glm::vec3{0.76f, 0.86f, 0.98f}, state.cloud_cover);
     light.ambient += flash * glm::vec3{0.38f, 0.45f, 0.58f};
     light.fill_intensity += flash * 0.80f;

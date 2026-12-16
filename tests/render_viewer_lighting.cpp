@@ -338,7 +338,8 @@ TEST(RenderViewerLighting, StormAffectsFrameAndWaterWithoutChangingAuthoredInput
     const auto clear = frame;
     viewer::apply_scene_weather(frame, weather, scene, 0, storm);
     EXPECT_EQ(scene.area_weather, original);
-    EXPECT_LT(frame.lighting.key_intensity, clear.lighting.key_intensity);
+    EXPECT_LT(frame.lighting.key_color.r, clear.lighting.key_color.r);
+    EXPECT_FLOAT_EQ(frame.lighting.key_intensity, clear.lighting.key_intensity);
     EXPECT_TRUE(frame.fog.enabled);
     EXPECT_GE(frame.fog.start_distance, 5.0f);
     EXPECT_GT(frame.fog.end_distance, frame.fog.start_distance);
@@ -351,6 +352,7 @@ TEST(RenderViewerLighting, StormAffectsFrameAndWaterWithoutChangingAuthoredInput
     EXPECT_FALSE(weather.weather_overridden);
     EXPECT_EQ(weather.forecast, weather.displayed);
     EXPECT_FALSE(invalid.fog.enabled);
+    EXPECT_EQ(invalid.lighting.key_color, clear.lighting.key_color);
     EXPECT_EQ(invalid.lighting.key_intensity, clear.lighting.key_intensity);
     float peak = 0;
     for (int i = 0; i < 120; ++i) {
@@ -576,6 +578,24 @@ TEST(RenderViewerLighting, AreaAuthoredLightingEnablesCascadeShadows)
     EXPECT_TRUE(shadow.enabled);
     EXPECT_EQ(shadow.cascade_count, nw::render::kShadowCascadeCount);
     EXPECT_GT(shadow.strength, 0.0f);
+
+    // Cloud cover dims the light reaching the ground. At a fixed hour the
+    // cascades must keep their contrast and projection through a storm.
+    for (const auto preset : {"rain:0.5", "rain:1", "snow:1"}) {
+        SCOPED_TRACE(preset);
+        auto overcast = ctx;
+        viewer::AreaWeatherFrame weather;
+        viewer::apply_scene_weather(overcast, weather, scene, 0, viewer::parse_weather_preset(preset));
+        ASSERT_TRUE(weather.weather_overridden);
+        EXPECT_LT(overcast.lighting.key_color.r, ctx.lighting.key_color.r);
+        EXPECT_GT(overcast.lighting.key_color.r, 0.5f * ctx.lighting.key_color.r);
+        const auto storm = viewer::resolve_scene_shadow(
+            overcast, scene.bounds, viewer::kSceneShadowMapResolution, nw::render::kShadowCascadeCount);
+        ASSERT_TRUE(storm.enabled);
+        EXPECT_EQ(storm.cascade_count, shadow.cascade_count);
+        EXPECT_EQ(storm.world_to_shadow, shadow.world_to_shadow);
+        EXPECT_FLOAT_EQ(storm.strength, shadow.strength);
+    }
 
     // The camera is stationary. Advancing the sun alone must move the shadow map.
     ctx.lighting = viewer::resolve_preview_scene_lighting(scene, viewer::kAreaDayNightCycleSeconds * 0.34f);
