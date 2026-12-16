@@ -202,24 +202,23 @@ TEST(ClientLauncherTest, LauncherStateTransitionsSeedTargetsAndBuildMarkup)
     EXPECT_NE(play_local_markup.find("Campaign &lt;1&gt;"), std::string::npos);
     EXPECT_NE(play_local_markup.find("MODULE"), std::string::npos);
     EXPECT_EQ(play_local_markup.find("SERVER"), std::string::npos);
-    EXPECT_NE(play_local_markup.find(">Play<"), std::string::npos);
+    EXPECT_EQ(play_local_markup.find(">Play<"), std::string::npos);
+    EXPECT_NE(play_local_markup.find("Missing folder"), std::string::npos);
 
     const std::string play_server_markup = build_launcher_recent_markup(
         recents, LauncherPane::play, LauncherSessionSource::server);
     EXPECT_EQ(play_server_markup.find("Campaign &lt;1&gt;"), std::string::npos);
     EXPECT_NE(play_server_markup.find("SERVER"), std::string::npos);
     EXPECT_NE(play_server_markup.find("data-key=\"2\""), std::string::npos);
-    EXPECT_NE(play_server_markup.find(">Connect<"), std::string::npos);
+    EXPECT_EQ(play_server_markup.find(">Connect<"), std::string::npos);
 
     const std::string build_markup = build_launcher_recent_markup(
         recents, LauncherPane::build, LauncherSessionSource::local);
-    EXPECT_NE(build_markup.find(">Build<"), std::string::npos);
-    EXPECT_EQ(build_markup.find("SERVER"), std::string::npos);
+    EXPECT_EQ(build_markup, play_local_markup);
 
     const std::string direct_local_markup = build_launcher_recent_markup(
         recents, LauncherPane::direct, LauncherSessionSource::local);
-    EXPECT_NE(direct_local_markup.find(">Direct<"), std::string::npos);
-    EXPECT_EQ(direct_local_markup.find("SERVER"), std::string::npos);
+    EXPECT_EQ(direct_local_markup, play_local_markup);
 
     const std::string empty_markup = build_launcher_recent_markup(
         {}, LauncherPane::play, LauncherSessionSource::local);

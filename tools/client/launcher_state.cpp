@@ -553,10 +553,6 @@ std::string build_launcher_recent_markup(
     std::span<const RecentProjectEntry> recents, LauncherPane pane, LauncherSessionSource source)
 {
     const bool want_servers = (pane != LauncherPane::build && source == LauncherSessionSource::server);
-    const std::string_view action_label = (pane == LauncherPane::build) ? "Build"
-        : want_servers                                                  ? "Connect"
-        : (pane == LauncherPane::direct)                                ? "Direct"
-                                                                        : "Play";
 
     std::string markup;
     markup.reserve(recents.size() * 256u);
@@ -578,8 +574,8 @@ std::string build_launcher_recent_markup(
         if (unavailable) {
             markup += " unavailable";
         }
-        markup += "\" data-key=\"" + index + "\"><div class=\"launcher_recent_main\">"
-                                             "<div class=\"launcher_recent_header\"><span class=\"launcher_recent_name\">";
+        markup += "\" data-key=\"" + index + "\">";
+        markup += "<div class=\"launcher_recent_header\"><span class=\"launcher_recent_name\">";
         markup += escape_rml(entry.name.empty() ? entry.path : entry.name);
         markup += "</span><span class=\"launcher_recent_badge\">";
         markup += badge;
@@ -591,9 +587,7 @@ std::string build_launcher_recent_markup(
             markup += escape_rml(entry.error);
             markup += "</div>";
         }
-        markup += "</div><div class=\"launcher_recent_cta\">";
-        markup += action_label;
-        markup += "</div></div><button class=\"launcher_recent_remove\" type=\"button\" data-key=\""
+        markup += "</div><button class=\"launcher_recent_remove\" type=\"button\" data-key=\""
             + index + "\" title=\"Remove from recent\">&#xd7;</button></div>";
     }
 
