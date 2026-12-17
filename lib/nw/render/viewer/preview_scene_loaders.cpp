@@ -179,7 +179,7 @@ static void set_render_model_material_plt_colors(nw::render::Material& material,
     material.plt_enabled = true;
     material.plt_colors0 = render_model_plt_color_row(colors, 0u);
     material.plt_colors1 = render_model_plt_color_row(colors, 4u);
-    material.plt_colors2 = render_model_plt_color_row(colors, 8u);
+    material.plt_colors2 = glm::uvec2{render_model_plt_color_row(colors, 8u)};
 }
 
 // Load-time source indices survive skipped rows and repeated model resources.

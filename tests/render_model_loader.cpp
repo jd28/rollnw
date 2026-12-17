@@ -858,6 +858,32 @@ TEST(RenderModelLoader, TileEnvironmentMaskPreservesSolidSurfacesAndExplicitBlen
     }
 }
 
+TEST(RenderModelLoader, ArturoDistortsEnabledNonWaterDiffuseTexturesOnly)
+{
+    nw::model::Mdl mdl{"test_data/user/development/test_texture0_override.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    ASSERT_EQ(mdl.model.nodes.size(), 2u);
+    auto* mesh = dynamic_cast<nw::model::TrimeshNode*>(mdl.model.nodes[1].get());
+    ASSERT_NE(mesh, nullptr);
+
+    const auto check_distortion = [&](std::string_view texture, glm::vec2 expected) {
+        SCOPED_TRACE(texture);
+        mesh->textures[0] = texture;
+        const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+        ASSERT_TRUE(result.asset);
+        ASSERT_EQ(result.asset->materials.size(), 1u);
+        const auto& material = result.asset->materials.front();
+        EXPECT_FALSE(material.material_uses_fallback);
+        EXPECT_FLOAT_EQ(material.uv_distortion.x, expected.x);
+        EXPECT_FLOAT_EQ(material.uv_distortion.y, expected.y);
+    };
+    check_distortion("test_arturo", {2.0f / 64.0f, glm::pi<float>()});
+    check_distortion("test_arturo_off", {});
+    check_distortion("test_arturo_zero", {});
+    check_distortion("test_arturo_pool", {});
+    check_distortion("test_envmap", {});
+}
+
 TEST(RenderModelLoader, TileGradedAlphaRejectsInvalidAuthoredAlphaMean)
 {
     namespace nwn = nw::render::nwn;

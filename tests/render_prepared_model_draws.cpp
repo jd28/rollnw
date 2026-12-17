@@ -423,7 +423,7 @@ TEST(RenderPreparedModelDraws, RenderModelPltMaterialOverridesUseCommonHandles)
     override_material.plt_enabled = true;
     override_material.plt_colors0 = glm::uvec4{1u, 2u, 3u, 4u};
     override_material.plt_colors1 = glm::uvec4{5u, 6u, 7u, 8u};
-    override_material.plt_colors2 = glm::uvec4{9u, 10u, 0u, 0u};
+    override_material.plt_colors2 = glm::uvec2{9u, 10u};
     const auto override_handle = scene.material_overrides.create(nw::render::ModelMaterialOverride{
         .material = override_material,
     });

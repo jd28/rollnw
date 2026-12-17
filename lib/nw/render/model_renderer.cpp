@@ -175,12 +175,13 @@ void add_prepared_render_model_skin_binding_stats(
     }
 }
 
-void apply_render_model_material_plt_constants(SurfaceConstants& surf, const Material& material) noexcept
+void apply_render_model_texture_constants(SurfaceConstants& surf, const Material& material) noexcept
 {
     surf.plt_enabled = material.plt_enabled ? 1u : 0u;
     surf.plt_colors0 = material.plt_colors0;
     surf.plt_colors1 = material.plt_colors1;
     surf.plt_colors2 = material.plt_colors2;
+    surf.uv_distortion = material.uv_distortion;
 }
 
 nw::gfx::StorageSpan plt_palette_storage(const ModelRenderContext& render_ctx,
@@ -356,7 +357,7 @@ SurfaceConstants make_render_model_surface_constants(
     surf.alpha_cutoff = material.alpha_cutoff;
     surf.double_sided = material.double_sided ? 1u : 0u;
     surf.color_key_threshold = material.color_key_threshold;
-    apply_render_model_material_plt_constants(surf, material);
+    apply_render_model_texture_constants(surf, material);
     return surf;
 }
 
@@ -484,7 +485,7 @@ SurfaceConstants make_render_model_shadow_surface_constants(const Material& mate
     surf.alpha_cutoff = material.alpha_cutoff;
     surf.double_sided = material.double_sided ? 1u : 0u;
     surf.color_key_threshold = material.color_key_threshold;
-    apply_render_model_material_plt_constants(surf, material);
+    apply_render_model_texture_constants(surf, material);
     return surf;
 }
 

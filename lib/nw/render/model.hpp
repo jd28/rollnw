@@ -140,7 +140,8 @@ struct Material {
     bool plt_enabled = false;
     glm::uvec4 plt_colors0{0u};
     glm::uvec4 plt_colors1{0u};
-    glm::uvec4 plt_colors2{0u};
+    glm::uvec2 plt_colors2{0u};    // Palette layers 8 and 9.
+    glm::vec2 uv_distortion{0.0f}; // UV amplitude, angular speed in radians/second.
 
     // Set by importers when an explicitly referenced material payload is missing
     // and existing fallback textures/materials are used instead.
@@ -281,9 +282,11 @@ struct SurfaceConstants {
     glm::vec4 color_key_threshold{0.0f};
     glm::uvec4 plt_colors0{0u};
     glm::uvec4 plt_colors1{0u};
-    glm::uvec4 plt_colors2{0u};
+    glm::uvec2 plt_colors2{0u};
+    glm::vec2 uv_distortion{0.0f};
 };
 
+static_assert(offsetof(SurfaceConstants, uv_distortion) == 152);
 static_assert(sizeof(SurfaceConstants) == 160);
 static_assert(std::is_standard_layout_v<SurfaceConstants>);
 
