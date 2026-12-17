@@ -194,6 +194,13 @@ At a hull or bank represented in the shore map, the wash spreads and
 recedes with wave height. Water, glacial water and silt share this foam.
 Blood and slime keep their own surface films.
 
+Above 0.44 wind strength at quality 1 or higher, short waves break up
+the foam left by a passing swell. The shader estimates where the long
+waves broke or reached the bank 0.25 seconds earlier using their current
+phases. It keeps the stronger of fresh and fading foam at each pixel.
+This approximation uses no frame history and skips the trail when the
+wave texture is unavailable.
+
 Water samples the directional shadow map at the height of the swell.
 Away from sun glints, the wave slope shifts that sample to approximate
 refraction. Shadows lose contrast in open water but still shade glints

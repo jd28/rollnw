@@ -44,6 +44,28 @@ No draws dropped. These runs do not measure physical GPU cost. The four
 quadrants of a test copy of the Blackwell basin used blood, slime and
 both lava styles. The captures matched pixel for pixel at `rain:0.8`.
 
+#### Fading foam behind the crest
+
+For the hull camera above, compare six 736 × 422 captures at `rain:1`
+with 5, 12, 19, 26, 33 and 40 warmup frames and three measured frames
+at 40 ms per step. Look for thin patches behind the crest with gaps
+of open water. A second continuous stripe was a problem in the first
+prototype. The quarter-second approximation left gaps in all six views.
+
+Median and p95 water pass times in milliseconds against `97f49c7b1`,
+using the same software Vulkan timing procedure as above.
+
+| View | Before | With trail | Water draws in both |
+| --- | ---: | ---: | ---: |
+| Hull in rain | 0.325 / 0.416 | 0.323 / 0.404 | 25 |
+| Tactical coast, clear | 0.351 / 0.436 | 0.382 / 0.465 | 67 |
+| Near coast, `rain:0.9` | 0.367 / 0.471 | 0.401 / 0.472 | 62 |
+
+No dropped draws or validation errors. The clear hull and coast, quality
+0 hull in rain and four non-water liquid quadrants matched pixel for
+pixel. Check motion and timing on a physical GPU before drawing conclusions
+about frame cost.
+
 ### Blackwell fountain, 2026-12-16
 
 In `ms_4city`, look from 82,92,6 toward 82,80,2 or from 80,80.1,15
