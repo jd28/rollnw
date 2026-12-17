@@ -45,7 +45,7 @@ Starting with the production changes in this revision:
    original so shared-library and asset discovery stay identical.
 3. Reverse only `baseline-dom.patch` with `git apply -R`, then rebuild
    `rollnw-client`. Both binaries now have identical tracing and replay hooks.
-4. Run `python3 issues/client-edit-transition-evidence/run_matched.py` with desktop
+4. Run `python3 issues/closed/client-edit-transition-evidence/run_matched.py` with desktop
    access. It launches sequentially from `build/tools/client`, sets
    `ROLLNW_CLIENT_UNCAPPED=1`, injects native clicks/undo, and writes to
    `/tmp/rollnw-edit-profile`. Do not compile or run tests during measurement.

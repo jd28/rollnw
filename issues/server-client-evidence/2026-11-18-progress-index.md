@@ -175,14 +175,14 @@ and six command-bus checks also verify Delete/alias routing, rejection without a
 handler, and continued blocking of Duplicate. Full-shell graphical acceptance
 remains open. Destructive terrain gestures now use combined capture, durable
 admission and incremental presentation. Details are in
-[terrain/lifecycle work](../server-terrain-authoring.md).
+[terrain/lifecycle work](../closed/server-terrain-authoring.md).
 
 Latest terrain increment: server Tiles Shift-click now picks the received grid
 using the browser camera and populates the existing selection panel without a
 native Area. Selection outlines now reuse the original viewport overlay renderer;
 49 headless terrain/panel regressions pass, but graphical outlines and full-shell
 pointer routing remain unverified. Subsequent painting/refresh evidence follows; see
-[terrain authoring](../server-terrain-authoring.md#received-viewport-selection--2026-11-16).
+[terrain authoring](../closed/server-terrain-authoring.md#received-viewport-selection--2026-11-16).
 Brush fitting now also consumes borrowed received grids (paint/variation/height),
 with 50 terrain/panel checks passing. Shift-right-click variation now queues
 server tile edits through the existing capture/compare/submit path (99 component
@@ -249,10 +249,10 @@ removal preparations now build RNOP v8 records directly from admitted archives,
 preserving tile owner indices and validating the complete byte budget (47 focused
 checks pass). This still does not submit or publish lifecycle changes.
 
-1. The original [structure cleanup](../server-client-maintenance.md) is complete;
+1. The original [structure cleanup](../closed/server-client-maintenance.md) is complete;
    its named batch-admission helpers now use plural names (62 tests pass). Eleven
    inspector failures are fixed (141 focused checks); the layout host test passes
-   with loopback permission. [Durable Module authoring](../server-module-authoring.md)
+   with loopback permission. [Durable Module authoring](../closed/server-module-authoring.md)
    now passes connected Home rename, server undo/redo and shutdown-save acceptance.
    Module name/description batch crash recovery also passes; the text-binding
    schema expectations are corrected (14 tests pass). Two independent clients
@@ -264,19 +264,19 @@ checks pass). This still does not submit or publish lifecycle changes.
    the next unsupported family and prove its end-to-end operation, rejection,
    undo/redo, crash recovery and two-client behavior.
    The active user-visible regression is
-   [stable viewport and Details refresh](../server-in-place-refresh.md): property
+   [stable viewport and Details refresh](../closed/server-in-place-refresh.md): property
    edits now retain the area scene through nonstructural root refresh and retain
    same-owner Details through replacement. Standalone same-owner scene replacement
    now preserves the camera. Nested grid Details continuity passes CPU checks;
    nested preview retention and Store ancestry also pass CPU checks. Graphical
    validation remains. Old edit
    authority is retired immediately during refresh.
-   [Scalar Variables authoring](../server-variable-authoring.md) now passes Linux CPU
+   [Scalar Variables authoring](../closed/server-variable-authoring.md) now passes Linux CPU
    acceptance for all five controls, server-selected collisions, exact retry/conflict
    handling, personal undo/redo, two-client view replacement, shutdown persistence,
    Module crash recovery and nested waypoint UUID recovery with a changed live handle.
    Graphical/Windows acceptance remains separate. The next bounded operation is
-   [same-owner inventory grid relocation](../server-inventory-authoring.md), with its
+   [same-owner inventory grid relocation](../closed/server-inventory-authoring.md), with its
    native batch, conflict and durability paths verified. Received-page dragging is
    wired and 46 focused headless widget/input/placement checks pass. An actual
    owned-server test now passes widget drop, page refresh, personal undo/redo and
@@ -289,7 +289,7 @@ checks pass). This still does not submit or publish lifecycle changes.
    standalone blueprint-reference identity test still fails; its source semantics
    decision remains open. Rendered-shell and graphical acceptance remain pending. Seven nested
    controller tests also pass, including reacquisition and Back through the
-   restored parent chain after cancellation. [Terrain authoring](../server-terrain-authoring.md)
+   restored parent chain after cancellation. [Terrain authoring](../closed/server-terrain-authoring.md)
    now has a source-backed boundary/contract inventory and native indexed-field
    binding. Door-hook policy is extracted into the
    NWN profile module, shared by existing client callers (43 local terrain tests

@@ -1,5 +1,9 @@
 # Server Appearance and Item properties authoring
 
+> **Closed 2026-12-16.** Connected selectors, appearance edits, item properties, two-client publication and crash recovery passed. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Tier 2 family; active after Sound. Preserve the existing workbenches. Completion
 requires received controls, server admission, exact personal history, checkpoint/
 recovery, independent peers and retained scene/selection. Item properties remain
@@ -475,7 +479,7 @@ unchanged; failed captures are rejected. Build at -j2, formatting and whitespace
 checks pass. Evidence: `tmp/server-client-verification/appearance-item-options/`.
 
 Ownership clarification from the existing
-[Item cross-section](item-native-profile-cross-section.md): native visual arrays
+[Item cross-section](../item-native-profile-cross-section.md): native visual arrays
 are explicitly the chosen source of truth; do not migrate them into propsets or
 introduce mirrored mutable storage. The numeric native assignment boundary must
 share workspace admission, exact inverses, per-slot conflicts, durable replay

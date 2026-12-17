@@ -1,5 +1,9 @@
 # Existing inspector and host-fixture regressions
 
+> **Closed 2026-12-16.** Eleven inspector corrections passed. Both formerly outstanding Module tests passed with an owned loopback server on December 16. The [Module implementation evidence](server-module-authoring.md#implementation-evidence) supersedes the failed rename described below. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: eleven inspector cases corrected; layout passes with loopback permission.
 The remaining rename acceptance gap is tracked in [Module authoring](server-module-authoring.md).
 Observed 2026-11-14 during the server-client structure cleanup.

@@ -1,5 +1,9 @@
 # Equipment proficiency alternatives
 
+> **Closed 2026-12-16.** The base-item requirements regression covers single, multiple and missing proficiencies. Slot checks remain independent.
+
+## Original record
+
 Status: resolved and verified, 2026-10-24.
 
 `nwn1.baseitems.requirements_met` previously required every imported `ReqFeat0..4` row to

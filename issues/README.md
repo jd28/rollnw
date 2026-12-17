@@ -21,11 +21,11 @@ checkpoint history. Related work that remains unresolved stays active.
 - [Server simulation plan](closed/server-simulation-plan.md) — closed 2026-12-02 (PR #130); Milestones 0–4 landed on `main`.
 - [Server simulation serial baselines](server-simulation-baselines.md) — Milestone 4 measured serial capacity gate results across 1–256 players, 1–64 areas, 0–2,048 NPCs, and a 36,000-tick sustained churn soak (`GO`: 10/10 scenarios pass `<= 12 ms` p99 at 60 Hz).
 - [Server performance baselines](server-performance-baselines.md) — measurement plan, phase breakdown, workloads, and three starter experiments to establish latency, checkpoint-interference, recovery, and memory baselines before setting budgets.
-- [Server inspector validation regressions](server-inspector-validation-regressions.md) — eleven Details failures corrected; layout passes with loopback permission; connected Module authoring remains incomplete.
+- [Server inspector validation regressions](closed/server-inspector-validation-regressions.md) — closed after the Details fixes and the connected Module layout and rename checks passed.
 
 ## Gameplay work
 
-- [Ability use pipeline](server-ability-use-pipeline.md) — design plus first slice; profile-agnostic "use ability" action, handler dispatch with no ambient context, and the spatial-query boundary that blocks point/area targeting and telegraphs.
+- [Ability use pipeline](server-ability-use-pipeline.md) — gameplay resolution is complete. Ground decals and wall clipping remain open.
 
 ## Renderer work
 
@@ -63,7 +63,7 @@ risks and deferred opportunities are explicit on the current status page.
 
 ## Resource formats
 
-- [TLK save boundaries](tlk-save-boundaries.md) — highest new entry and temporary-directory destination failures.
+- [TLK save boundaries](tlk-save-boundaries.md) — temporary saves, recovery after write failure and voice metadata still need fixes.
 
 ## Engine / memory
 

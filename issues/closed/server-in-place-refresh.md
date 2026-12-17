@@ -1,7 +1,11 @@
 # Stable viewport and workbench refresh
 
+> **Closed 2026-12-16.** Headless tests cover retained scenes, selection, nested navigation and interrupted refresh. The inventory work resolved the standalone reference issue. See the [inventory evidence](server-inventory-authoring.md). [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: implementation in progress; renderer integration incomplete. Tier 2.
-Part of [the server client plan](server-client-plan.md). This is the active
+Part of [the server client plan](../server-client-plan.md). This is the active
 property-edit regression, not a new editor or a prerequisite for unrelated edits.
 
 ## Problem and acceptance

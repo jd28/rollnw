@@ -158,7 +158,7 @@ These are concrete reuse points and current obstacles, not proposed APIs.
 | [Document saving](../tools/client/object_document.cpp:107), [file publication](../tools/client/resource_document.cpp:387) | Serializers exist, but saves currently originate in the client. Per-file results/rename do not establish a durable multi-document commit with its request outcome. |
 | [Area creation/deletion](../tools/client/area_commands.cpp:267), [blueprint publication](../tools/client/blueprint_edits.cpp:727) | Authoring includes filesystem creation/deletion and dependency publication, not only in-memory setters. |
 | [Blueprint reference jobs](../tools/client/blueprint_operations.cpp:167) | Reuse frozen inputs, checks, progress, and recovery evidence; current per-file publication must move behind workspace commit. |
-| [Equipment store](../lib/nw/server/edit_workspace.hpp:54), [session state](../tools/client/edit_session.hpp:9) | Useful request/result and reconnect behavior; actor-only documents, immutable source bindings, and the SQLite layout overlay are insufficient for the whole project. |
+| [Retired equipment prototype](../tools/server/DEVELOPMENT.md) (`lib/nw/server/edit_workspace.hpp:54`, `tools/client/edit_session.hpp:9`) | The prototype demonstrated request/result and reconnect behavior. Its actor-only documents, immutable source bindings and SQLite layout overlay covered only equipment. |
 | [Project loading](../lib/nw/kernel/Kernel.cpp:324), [resource declarations](../lib/nw/resources/ResourceManifest.hpp:13) | Reuse project loading and dependency precedence. Container declarations are not a manifest of immutable resource versions. |
 | [Dialog snapshot](../tools/client/dialog_document.hpp:77), [UI script command bridge](../tools/client/script_commands.cpp:244) | The dialog path is currently a viewer. Script-driven UI still routes through client callbacks and needs the same mutation audit. |
 | [Existing links](../tools/client/CMakeLists.txt:45), [server library](../lib/nw/server/CMakeLists.txt:1), [.clang-format](../.clang-format:1) | Client core already links `nw-server`. Put extracted headless helpers there; no new RPC framework or library target is needed. Follow existing flat structs, free functions, spans, namespaces, and formatting. |
@@ -424,8 +424,8 @@ earlier plan to demonstrate this fixture before the broader protocol migration.
 - [ ] Start one local host with the equipped `transforms.mod` fixture and an
   isolated state database. Connect two graphical client processes to that host
   with distinct editor names and stream IDs, using the same local asset roots.
-  Use the existing connection-file path documented in
-  [Graphical clients](../tools/server/DEVELOPMENT.md#graphical-clients).
+  The prototype used a connection file. For current connection instructions see
+  [Build and run](../tools/server/DEVELOPMENT.md#build-and-run).
 - [ ] Open the same creature in both windows. Move items between pack cells and
   equipment slots from each client; inspect pushed visual/layout changes, viewer
   presence, saving feedback, personal undo/redo, and conflicting edits.

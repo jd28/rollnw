@@ -484,7 +484,7 @@ No arbitrary remote propset writes, new editor, full-character replica, persiste
 identity decision, schema-language replacement or automatic document opening.
 Plan B: deny unsupported selections or resnapshot an invalidated subscription;
 never fill missing fields with authoritative-looking defaults. The separate
-[native/profile isolation issue](../../nwn-profile-core-isolation.md) retains the wider
+[native/profile isolation issue](../../closed/nwn-profile-core-isolation.md) retains the wider
 core build/lifecycle migration. No interior library restructuring is authorized
 by this design note; the first implementation gate is deliberately narrow.
 

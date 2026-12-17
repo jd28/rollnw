@@ -1,5 +1,9 @@
 # Runtime world placement and item transfers
 
+> **Closed 2026-12-16.** The preview transfer loop and hover passed headless and GPU tests. Timed equipment animation and persistence were outside the preview scope. See the [animation follow-up](../runtime-equipment-animation.md).
+
+## Original record
+
 Status: ground-item preview implemented and verified, 2026-10-24. Tier 2:
 pickup -> equip -> unequip -> drop. Shared actor actions/animation timing remain
 follow-ups. This is a functional milestone, not
@@ -115,7 +119,7 @@ equipment effects, grounded rendering, exact authored state after exit, and no
 live-object growth across restarts. Check input routing and stale UI actions.
 Use affected tests and real NWN fixtures; report GPU/desktop and Windows limits.
 No performance improvement is claimed. Open animation-marker questions remain in
-[runtime equipment animation](runtime-equipment-animation.md).
+[runtime equipment animation](../runtime-equipment-animation.md).
 
 ## Verification / final self-check
 
@@ -194,6 +198,6 @@ Desktop pointer/controller acceptance and Windows remain unverified.
   animations are outside this ground-item preview. Existing navigation is reused;
   no renderer hit or editor undo command authorizes a gameplay transfer.
 - [Equipment proficiency aggregation](nwn1-equipment-proficiency-alternatives.md)
-  needs a separate rules decision; preview respects the current profile policy.
+  was resolved by accepting any matching proficiency.
 - Interaction latency and startup memory have not been benchmarked. Set a budget
   from an actual gameplay workload before adding scheduling or caching machinery.

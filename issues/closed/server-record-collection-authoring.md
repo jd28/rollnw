@@ -1,5 +1,9 @@
 # Reflected record collections for server authoring
 
+> **Closed 2026-12-16.** Connected spell controls, peer history and recovery passed. The spellbook cutover removed the specialized live storage. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Tier 2. Design in progress, 2026-11-21. Parent:
 [collection authoring](server-collection-authoring.md). This is required migration
 work, not a new completion definition for the server-client plan.
@@ -1081,7 +1085,7 @@ not substitute for the separately gated graphical acceptance.
 Single-store cutover status supersedes earlier open migration notes above: native
 ability storage is removed, archive and old-journal conversion pass, local spell
 edits and connected class cleanup pass. See [current cutover evidence](server-spellbook-storage-cutover.md)
-and [current plan](server-client-plan.md); received spell editing remains open.
+and [current plan](../server-client-plan.md); received spell editing remains open.
 
 ### Pure known-spell candidate batch (Tier 1)
 
@@ -1122,7 +1126,7 @@ This is profile preparation only. The received candidate projection, prepared-us
 candidate path, current-rule/dependency validation at final admission and received
 command/widget routing remain incomplete; no Spells control is enabled by this
 step. The unrelated slice limitation is filed in
-[Smalls value-array slice](smalls-value-array-slice.md).
+[Smalls value-array slice](../smalls-value-array-slice.md).
 
 ### Pure prepared-use candidate batch (Tier 1)
 

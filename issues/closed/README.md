@@ -4,6 +4,44 @@ These records preserve completed work and its verification history. They were
 archived for the refactor on 2026-09-17 after the user accepted manual testing.
 Later completed work records its own date and verification limits.
 
+## Archived 2026-12-16
+
+The [roadmap](../../ROADMAP.md) records completion of the first four phases.
+The server records below cover Linux CPU and headless acceptance.
+The [live plan](../server-client-plan.md) retains graphical, Windows and
+hosted CI checks. Earlier next steps in the archived notes describe their
+original checkpoints.
+
+| Issue | Completion evidence |
+| --- | --- |
+| [Core and NWN profile isolation](nwn-profile-core-isolation.md) | The core and viewer link without NWN1 symbols. The alternate profile boots without NWN assets and all 29 CTest targets passed. The roadmap retains the second-profile catalog review. |
+| [Lifecycle events, conversations and journals](phase3-events-and-conversations.md) | The Phase 3 baseline passed all 29 CTest targets. The narrative design retains the separate plot, co-op and authoring work. |
+| [Physics backend selection](physics-engine-evaluation.md) | Both candidates passed 70 parity tests. The project selected Jolt and removed the Box3D spike. Camera hull behavior remains separate. |
+| [Alternative equipment proficiencies](nwn1-equipment-proficiency-alternatives.md) | The base-item requirements regression covers single, multiple and missing proficiencies. Slot checks remain independent. |
+| [Ground item pickup and equipment preview](runtime-world-placement.md) | The preview transfer loop and hover passed headless and GPU tests. Timed equipment animation and persistence were outside the preview scope. |
+| [Incremental area refresh](rollnw-client-incremental-area-refresh.md) | Edit, undo and preview tests verified retained particles, camera and model identity. The full-area rebuild path was removed. |
+| [Desktop edit transition measurement](rollnw-client-area-edit-transition-measurement.md) | The matched desktop runs measured edits and undo through presentation submission and checked restored state. Physical display latency was outside the timing interval. |
+| [Retained item preview palettes](rollnw-client-item-preview-palette-refresh.md) | Matched color edits and undo produced zero mannequin reloads. The file-loaded scene follow-up also closed. |
+| [Server and client structure cleanup](server-client-maintenance.md) | The plan split, source reorganization and batch admission cleanup passed the recorded checks. The live plan retains the historical verifier limitation. |
+| [Inspector and Module regressions](server-inspector-validation-regressions.md) | Eleven inspector corrections passed. Both formerly outstanding Module tests passed with an owned loopback server on December 16. |
+| [Module text authoring](server-module-authoring.md) | Home rename, undo and redo, two-client conflicts, clean shutdown and crash replay passed against a real host. |
+| [Scalar variable authoring](server-variable-authoring.md) | All five connected controls, peer history and nested recovery passed. The roadmap marks Phase 0 complete. |
+| [Area and blueprint lifecycle](server-lifecycle-authoring.md) | Protocol and peer tests cover create, delete, reference updates and preview actor changes. The command ledger passed. |
+| [Appearance and item properties](server-appearance-authoring.md) | Connected selectors, appearance edits, item properties, two-client publication and crash recovery passed. |
+| [Inventory and Store authoring](server-inventory-authoring.md) | Grid, equipment and Store edits passed placement, removal, history, crash recovery and peer tests. Store reordering remains separate. |
+| [Source-backed record preparation](server-resource-record-preparation.md) | Encounter blueprint drops passed the production two-client test with exact saved area JSON and unchanged source data. |
+| [Received Encounter controls](server-encounter-collection-authoring.md) | Single Spawn and Remove passed connected history, checkpoint, peer and crash tests. Blueprint drops are covered separately. |
+| [Sound resource editing](server-sound-collection-authoring.md) | Received Add, Remove, ordering, selector and drag tests passed alongside peer and crash recovery checks. |
+| [Class editing](server-class-authoring.md) | Connected level and lifecycle edits, spell cleanup, restart and two-client history passed after the storage cutover. |
+| [Reflected record collections](server-record-collection-authoring.md) | Connected spell controls, peer history and recovery passed. The spellbook cutover removed the specialized live storage. |
+| [Spellbook storage migration](server-spellbook-storage-cutover.md) | The profile record store replaced native ability storage. The plan records 270 passing cases and the follow-up journal recovery checks. |
+| [Connected terrain editing](server-terrain-authoring.md) | Tile painting, grouped erase, history, retained updates and real-host crash recovery passed. |
+| [Area object insertion](server-object-insertion.md) | Connected placement, duplication, polygon controls, door snapping, two-client publication and restart tests passed. |
+| [Retained viewport and workbench refresh](server-in-place-refresh.md) | Headless tests cover retained scenes, selection, nested navigation and interrupted refresh. The inventory work resolved the standalone reference issue. |
+| [Creature feat collections](server-collection-authoring.md) | Received Feats edits, console routing, two-client admission and crash recovery passed. Reflected records and the spellbook cutover retired the specialized ability path. |
+
+## Earlier closures
+
 | Issue | Completion evidence |
 | --- | --- |
 | [macOS Developer ID signing and notarization](macos-signing-and-notarization.md) | Closed 2026-12-05: Developer ID Application certificate and App Store Connect API key configured in `macos-signing` environment; `macos-tools-sign` dry-run on `main` passed Hardened Runtime signing, `validate_tool_packages.cmake`, and Apple notarization (`Accepted`); `smalls-lsp-darwin-arm64` signing wired in `.github/workflows/vscode-extension.yml`. |

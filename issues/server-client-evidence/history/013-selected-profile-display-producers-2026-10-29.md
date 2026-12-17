@@ -6,7 +6,7 @@
 ### Selected-profile display producers — 2026-10-29
 
 Tier 2 continuation of `b6627c612`, following
-[nwn-profile-core-isolation.md](../../nwn-profile-core-isolation.md), milestone 4.
+[nwn-profile-core-isolation.md](../../closed/nwn-profile-core-isolation.md), milestone 4.
 This is the producer boundary required before expanding projected client views;
 it does not attempt the whole core/profile build split.
 

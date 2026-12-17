@@ -915,7 +915,7 @@ Windows runtime remain later checks. Plan B is a visible correlated refusal,
 never silently loading a different resource or reverting to full graph delivery.
 
 **Profile-boundary review (user direction during this gate):** follow
-[nwn-profile-core-isolation.md](../../nwn-profile-core-isolation.md), as added on main
+[nwn-profile-core-isolation.md](../../closed/nwn-profile-core-isolation.md), as added on main
 at `5f2f8f66e`. Source loading/ownership budgets belong to the server adapter;
 wire framing and admission remain profile-independent. The new preflight walks
 native archive ownership only; propset contents remain opaque to it. It reads

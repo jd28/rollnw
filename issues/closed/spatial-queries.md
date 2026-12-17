@@ -142,7 +142,7 @@ asks for it, and keep it behind the same query API so consumers never change.
 
 Declared up front so phase 1 has something to be measured against, rather than
 "it felt faster". Modelled on the
-[renderer workload contract](render-perf-workload-contract.md): declare the
+[renderer workload contract](../render-perf-workload-contract.md): declare the
 inputs, report distribution not just a mean, and name the budget.
 
 **Area scales.** 16x16 and 32x32 tiles, matching the renderer's control areas,

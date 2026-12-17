@@ -1,8 +1,15 @@
 # Server-owned client workspace — current plan
 
-Updated 2026-12-03. Tier 2. **Server-authoritative workspace, browsing, editing (Families 2–4), v1 protocol consolidation, and complete Details editable-field coverage across all 11 object types complete on CPU/headless verification; graphical GPU and Windows runtime checks remain open.**
+Updated 2026-12-16. Tier 2. **The server workspace, browsing, editing through Family 4, v1 protocol consolidation and Details coverage for all 11 object types passed CPU and headless verification. Graphical GPU and Windows runtime checks remain open.**
 This index owns current status and priorities. Topic documents retain contracts,
 open decisions and evidence. Historical results do not prove later UI acceptance.
+
+The [closed index](closed/README.md#archived-2026-12-16) now holds the completed
+authoring records and their acceptance evidence. Both outstanding
+[Module regression tests](closed/server-inspector-validation-regressions.md)
+passed on December 16. The [command ledger](server-editor-coverage.md) covers
+140 static registrations including local weather, launcher and live DM commands.
+See [current verification limits](#current-verification-limits) for remaining checks.
 
 ## Latest verification (2026-12-03, `toolset-editable-fields`)
 
@@ -37,7 +44,7 @@ open decisions and evidence. Historical results do not prove later UI acceptance
   Inventory & Store (equipment, grid/store insert/remove, drag-and-drop), and Area
   & Blueprint lifecycle (`area.create`/`delete`, `blueprint.create`/`save_as`/`update`,
   `blueprint.references.*`, preview test actor) with catalog topology patches and
-  tombstones. See [lifecycle authoring](server-lifecycle-authoring.md) and
+  tombstones. See [lifecycle authoring](closed/server-lifecycle-authoring.md) and
   [coverage ledger](server-editor-coverage.md).
 - **Post-rebase CPU/headless verification (`cmake --build --preset default -j2`, zero failures)**:
   - `python3 issues/server-editor-audit.py --check-ledger`: **130/130 PASS**
@@ -88,7 +95,7 @@ verification passes **270 distinct CPU/headless cases**, including graph account
 serialization, local and connected class/spell edits, undo/redo, save/reconnect,
 current-record host crash recovery and two independent peers. Evidence and the
 corrected connected-fixture failure are in the
-[spellbook cutover](server-spellbook-storage-cutover.md).
+[spellbook cutover](closed/server-spellbook-storage-cutover.md).
 
 Full-host recovery of an accepted RNOP v11 ability journal now passes in the
 existing class-replacement crash case, followed by a current-record edit and
@@ -134,7 +141,7 @@ reacquired Spells view. The existing two-client class lifecycle also passes
 profile-produced prepared-use commit/undo/redo/undo, invalidation and matching
 received counts at both peers, preserving unrelated edits and final JSON.
 Graphical acceptance remains open.
-See [record collection authoring](server-record-collection-authoring.md).
+See [record collection authoring](closed/server-record-collection-authoring.md).
 
 ## Current status
 
@@ -157,14 +164,14 @@ See [record collection authoring](server-record-collection-authoring.md).
   existing area subscription and scene. Nonstructural refresh and nested inventory
   navigation retain scene/camera/selection where covered by CPU tests. Explicit
   resync reacquires within the existing acquisition lease; stale edit authority
-  is retired immediately. See [refresh acceptance](server-in-place-refresh.md).
+  is retired immediately. See [refresh acceptance](closed/server-in-place-refresh.md).
 - **Destructive terrain:** received-grid erase/void uses SET group fitting and
   hook occupancy, combined capture/admission, retained object history, and
   incremental tile/member updates. Actual NWN child-server cases pass void and
   two-cell grouped eraser commit/undo/redo, same-handle restoration and SIGKILL
   recovery. Those cases plus terrain/startup regressions pass **13 tests**.
   Combined tile/item undo also rejects after area close; **18 peer-authoring
-  tests** pass. See [terrain contracts and evidence](server-terrain-authoring.md).
+  tests** pass. See [terrain contracts and evidence](closed/server-terrain-authoring.md).
 - **Persistence:** accepted edits survive crashes; clean shutdown flushes native
   files for normal filesystem/version-control use. Scheduled coalesced checkpoints
   are implemented. Large-area serialization remains synchronous: observed pauses
@@ -179,13 +186,16 @@ See [record collection authoring](server-record-collection-authoring.md).
 Spellbook/class lifecycle and generic record authoring use the same reflected
 record preparation, admission, durable history and checkpoint paths. Profile
 scripts own class/spell rules; shared preparation carries typed record candidates.
-See [spellbook cutover](server-spellbook-storage-cutover.md),
-[record collections](server-record-collection-authoring.md), and
-[class authoring](server-class-authoring.md) for contracts, historical measurements
+See [spellbook cutover](closed/server-spellbook-storage-cutover.md),
+[record collections](closed/server-record-collection-authoring.md), and
+[class authoring](closed/server-class-authoring.md) for contracts, historical measurements
 and verification. Earlier native-loadout milestones are superseded and preserved
 as historical evidence in the cutover document.
 
 ## Active work and next gates
+
+The dated finish order below records how the authoring families were delivered.
+Use the [roadmap](../ROADMAP.md) for current priorities.
 
 ### Agreed finish order — 2026-11-25
 
@@ -200,9 +210,9 @@ This order supersedes older next-step notes below:
    arrays, stale writes, independent history and UUID recovery before checkpoint.
    Graphical/Windows acceptance remains open; proceed to Appearance/Item properties.
    See the
-   [Add evidence](server-sound-collection-authoring.md#add-routing-evidence--2026-11-25).
+   [Add evidence](closed/server-sound-collection-authoring.md#add-routing-evidence--2026-11-25).
 2. Finish Appearance and Item properties.
-   [Active implementation contract](server-appearance-authoring.md).
+   [Active implementation contract](closed/server-appearance-authoring.md).
    Profile-owned selected candidates and coupled Creature body initialization
    admission are implemented. Exact native-policy JSON and commit/undo/redo pass;
    211 profile/assignment/history regressions pass. Existing Appearance commands
@@ -231,7 +241,7 @@ This order supersedes older next-step notes below:
    crash recovery are now implemented and verified with zero new wire/journal
    versions (202 protocol, 16 target/policy/checkpoint, 38 client/unit/connected,
    and two-client + `SIGKILL` transport tests passing; graphical/Windows remain
-   open). See [server-appearance-authoring.md](server-appearance-authoring.md).
+   open). See [server-appearance-authoring.md](closed/server-appearance-authoring.md).
 3. Finish Inventory and Store.
    Slices 3A–3D (standalone blueprint reference identity, Creature equipment
    equip/unequip/swap, inventory & Store removal, and `.uti` resource drag
@@ -242,7 +252,7 @@ This order supersedes older next-step notes below:
    standalone preserve-reference with uncheckpointed crash recovery), and
    `WorkspaceContainerPeer.TwoPeerWireContainerPlacementRemovalAndRevocation`
    tests pass; graphical/Windows remain open. See
-   [server-inventory-authoring.md](server-inventory-authoring.md#family-3-slices-3a3d-completion-2026-11-27).
+   [server-inventory-authoring.md](closed/server-inventory-authoring.md#family-3-slices-3a3d-completion-2026-11-27).
 4. Finish Area and Blueprint lifecycle.
    Implemented and verified on Linux CPU/headless network tests with zero
    protocol version sprawl: append-only dense catalog IDs + `"deleted"`
@@ -257,7 +267,7 @@ This order supersedes older next-step notes below:
    reference scan/cancel/apply/conflict-preserving restore, preview test actor
    manifest validation + forbidden-when-disabled), and read-only command-bus
    tests pass; graphical GPU and Windows runtime checks remain open. See
-   [server-lifecycle-authoring.md](server-lifecycle-authoring.md).
+   [server-lifecycle-authoring.md](closed/server-lifecycle-authoring.md).
 5. Protocol consolidation & review feedback fixes (2026-11-27):
    - Consolidated all unshipped wire/journal codecs (`RNOP`, `RNHS`/`RNHI`,
      `RNWI`, `RNWQ`, `RNWC`, `RNVI`, `RNWV`, `RNPS`/`RNPB`, `browser`) onto
@@ -279,7 +289,7 @@ hosted CI runtime headroom, and post-merge performance baselines
 ([server-performance-baselines.md](server-performance-baselines.md)). Chronological
 slice notes from earlier gates are preserved below as historical evidence.
 
-The next bounded collection slice is [Encounter spawn controls](server-encounter-collection-authoring.md):
+The next bounded collection slice is [Encounter spawn controls](closed/server-encounter-collection-authoring.md):
 received Single Spawn and Remove through existing record candidates, preserving
 ordered duplicate rows. Received command routing and stale-publication guards
 are implemented: 23 list/UI checks and 69 authoring regressions pass, plus the
@@ -295,7 +305,7 @@ recovery by UUID before native checkpoint, with changed live handles and an
 unchanged decoy area. Graphical/Windows checks remain; the CPU fixture does not
 prove full event-loop or rendered UX behavior. Creature-blueprint insertion into
 the spawn list now has client routing and headless lifecycle coverage. Its
-[source-backed record preparation design](server-resource-record-preparation.md)
+[source-backed record preparation design](closed/server-resource-record-preparation.md)
 keeps blueprint resolution/accepted overlays on the server and profile derivation
 outside the wire protocol; graphical and broader multi-client acceptance remain open.
 Its preparation declarations now compile and validate at profile bootstrap;
@@ -340,7 +350,7 @@ Graphical pointer acceptance and Windows runtime remain unverified.
    need their server contracts and acceptance. Start the next unsupported family
    with its existing UI and native transforms; prove operation, denial,
    undo/redo, restart and independent-client behavior before claiming completion.
-   The next slice is [area duplication and placement](server-object-insertion.md):
+   The next slice is [area duplication and placement](closed/server-object-insertion.md):
    source-preserving detached copies, fresh UUIDs, profile placement and sorted
    insertion records and initial insertion undo/redo are implemented and tested.
    The versioned request and live coordinator commit/retry/undo/redo/checkpoint
@@ -388,7 +398,7 @@ Graphical pointer acceptance and Windows runtime remain unverified.
    polygon crash recovery and two-client CPU geometry insertion/undo/redo with
    stable scenes/cameras (five creation/region regressions pass). Graphical
    gesture and GPU/two-GUI-process acceptance remain open.
-   The next implementation family is [profile collection authoring](server-collection-authoring.md),
+   The next implementation family is [profile collection authoring](closed/server-collection-authoring.md),
    starting with the existing Feats add/remove control and a generic typed dynamic-
    array replacement contract. The generic path now includes structural field
    revisions, durable inverse history and received Feats control routing. Native whole-array staging/publication now preserves existing
@@ -424,7 +434,7 @@ Graphical pointer acceptance and Windows runtime remain unverified.
    console removal, undo/redo and CAF persistence pass. A rebuilt combined run of
    550 native/profile/assignment/history/journal/checkpoint/client/wire regressions
    passes. The design records corpus sizes and gates.
-   Next creature-family design: [class authoring](server-class-authoring.md).
+   Next creature-family design: [class authoring](closed/server-class-authoring.md).
    Class level +/- controls now use received numeric records and ordinary integer
    edits with retained class-ID dependencies. Dependency guards cover capture,
    durable replay and personal history; profile policy validates class slots before
@@ -450,11 +460,11 @@ Graphical pointer acceptance and Windows runtime remain unverified.
    connected save/reconnect, class crash recovery and two-peer checks pass after
    native storage removal. Full-host old-journal recovery also passes; full graphical
    scene-retention acceptance remains open. Earlier native lifecycle evidence
-   is archived in the [cutover document](server-spellbook-storage-cutover.md).
+   is archived in the [cutover document](closed/server-spellbook-storage-cutover.md).
 
 Received known/prepared Spells controls now have connected lifecycle and peer
 evidence recorded above; their graphical acceptance remains open.
-The next uncovered control family is [Sound resource collection editing](server-sound-collection-authoring.md):
+The next uncovered control family is [Sound resource collection editing](closed/server-sound-collection-authoring.md):
 the received list works, but Add/Remove/reorder and audio-resource drag still use
 native Sound objects. Extend generic typed-array assignment to resource references,
 preserving the existing ordered `array!(ResRef)` schema, native JSON and UI.
@@ -492,13 +502,13 @@ standalone/CAF removal, undo/redo and exact saved JSON. Reorder now also uses th
 server queue with captured list identity; 30 list/drag/connected cases pass,
 including both move directions and stale-drag rejection. Add/resource drag,
 two-client and graphical checks remain open. See the
-[Sound slice](server-sound-collection-authoring.md#client-queue-value-comparison--2026-11-24).
+[Sound slice](closed/server-sound-collection-authoring.md#client-queue-value-comparison--2026-11-24).
 
 2. **Standalone inventory reference identity (resolved in Family 3 Slice 3A).**
    Preserve-reference semantics for standalone blueprint containers are
    implemented and verified with checkpoint + uncheckpointed crash recovery in
    `WorkspaceContainerAuthoring.StandaloneBlueprintContainerPlacementRemovalUndoAndCrashRecovery`.
-   See [inventory completion notes](server-inventory-authoring.md#family-3-slices-3a3d-completion-2026-11-27).
+   See [inventory completion notes](closed/server-inventory-authoring.md#family-3-slices-3a3d-completion-2026-11-27).
 3. **Complete graphical/platform acceptance when permitted.** Exercise current
    controls, area refresh, selection, terrain painting, lights, eraser/void,
    cancellation, two-client behavior and shutdown through the full shell.
@@ -516,11 +526,11 @@ two-client and graphical checks remain open. See the
    See [checkpoint scheduling](server-checkpoint-scheduling.md).
 
 Completed supporting work and its limits are recorded in
-[Module authoring](server-module-authoring.md),
-[Variables](server-variable-authoring.md),
-[inventory](server-inventory-authoring.md),
-[terrain/lifecycle](server-terrain-authoring.md), and
-[structure cleanup](server-client-maintenance.md).
+[Module authoring](closed/server-module-authoring.md),
+[Variables](closed/server-variable-authoring.md),
+[inventory](closed/server-inventory-authoring.md),
+[terrain/lifecycle](closed/server-terrain-authoring.md), and
+[structure cleanup](closed/server-client-maintenance.md).
 Do not restart completed infrastructure merely because an old execution note says
 it was still pending. Re-read current code and the latest relevant evidence.
 
@@ -549,7 +559,7 @@ documents are native JSON; legacy HAK/base-game reads remain supported. Do not
 copy/download whole projects to browse, introduce another editor UI, or put
 networking in core resources. Do not delete user databases or project data.
 
-The [audit script](server-editor-audit.py) checks all 129 registered commands in
+The [audit script](server-editor-audit.py) checks all 140 static commands in
 its dedicated ledger: `python3 issues/server-editor-audit.py --check-ledger`.
 Direct UI/script writes need the separate ledger checks as well.
 
@@ -559,6 +569,6 @@ measurements and unresolved questions. The
 preserves the previous index's chronological notes, including superseded status.
 The [original relocation verifier](server-client-evidence/verify.py) checks the
 pre-split plan and relocated anchors, but currently fails against the older
-committed snapshot; see the [maintenance note](server-client-maintenance.md#archive-verifier-baseline-mismatch).
+committed snapshot; see the [maintenance note](closed/server-client-maintenance.md#archive-verifier-baseline-mismatch).
 Equipment-demo results are historical
 records, never proof of a usable normal editor.

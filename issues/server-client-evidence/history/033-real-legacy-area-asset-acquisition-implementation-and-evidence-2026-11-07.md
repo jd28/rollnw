@@ -920,7 +920,7 @@ boolean through the existing Creature/Item/Placeable/Door instantiation paths;
 failed callbacks must not leave instantiated_ true. Preserve the existing soft
 NWN Item-compatibility diagnostics: making that named helper mandatory would
 couple non-NWN profiles to NWN data. Its removal/migration belongs to the existing
-[native profile-isolation issue](../../nwn-profile-core-isolation.md); this loader's
+[native profile-isolation issue](../../closed/nwn-profile-core-isolation.md); this loader's
 native serializers retain that known limitation. Preserve detailed existing logs and
 server source/handle context. Other existing no-op instantiators retain their
 behavior. No new hook interface or profile gameplay policy is required. Hooks are

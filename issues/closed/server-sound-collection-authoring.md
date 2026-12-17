@@ -1,11 +1,15 @@
 # Received Sound resource collection authoring
 
+> **Closed 2026-12-16.** Received Add, Remove, ordering, selector and drag tests passed alongside peer and crash recovery checks. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Tier 2. In progress, 2026-11-24. Native arrays, read codecs/replicas, profile policy,
 native assignment/inverse transforms, versioned messages, journal replay,
 checkpoint overlays and retained history are verified in CPU fixtures. Default
 profile exposure and received Remove/reorder now pass connected standalone/CAF
 checks. Add/resource drag, two-peer and process-crash acceptance remain pending.
-Parent: [server client plan](server-client-plan.md).
+Parent: [server client plan](../server-client-plan.md).
 
 ## Problem, real inputs and limit
 

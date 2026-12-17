@@ -1,6 +1,10 @@
 # Server-owned profile collection authoring
 
-Tier 2. Design, 2026-11-19. Parent: [current plan](server-client-plan.md).
+> **Closed 2026-12-16.** Received Feats edits, console routing, two-client admission and crash recovery passed. Reflected records and the spellbook cutover retired the specialized ability path. See the [storage cutover](server-spellbook-storage-cutover.md). [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
+Tier 2. Design, 2026-11-19. Parent: [current plan](../server-client-plan.md).
 First user-visible operation: add/remove a Creature feat using the existing Feats
 workbench and `object.creature.set_feat`. Runtime array staging, durable admission, personal history and received Feats
 controls are implemented. Connected add/remove, refresh handoff and crash recovery

@@ -1,5 +1,9 @@
 # Preserve live area playback during edits (Tier 2)
 
+> **Closed 2026-12-16.** Edit, undo and preview tests verified retained particles, camera and model identity. The full-area rebuild path was removed.
+
+## Original record
+
 ## Patterns & Conventions Found
 - `preview_scene.cpp:4843` removes model rows while retaining unrelated instance handles and particle rows; `:4955` updates tile instances; `:5891` stages visual replacements. Extend these paths, not a second renderer.
 - `scene_debug.cpp:1197` stages and compacts indexed overlay arrays. Extract its replacement step for additions/deletions as well as edits.

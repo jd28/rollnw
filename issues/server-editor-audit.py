@@ -24,7 +24,7 @@ REGISTRATION_FILES = (
     "toolset_backend.cpp", "toolset_backend_editor_commands.cpp",
     "toolset_backend_shell_commands.cpp", "toolset_backend_property_commands.cpp",
     "toolset_backend_object_commands.cpp", "area_commands.cpp", "blueprint_commands.cpp",
-    "blueprint_reference_commands.cpp", "browser_commands.cpp",
+    "blueprint_reference_commands.cpp", "browser_commands.cpp", "command_view.cpp",
 )
 
 
@@ -39,7 +39,7 @@ def commands():
     pattern = re.compile(
         r'(?:CommandSpec\{\s*(?:\.id\s*=\s*)?|'
         r'register_hidden_editor_command\(\s*|\badd\(\s*|'
-        r'CollectionRemovalCommand\{\s*)"([^"\n]+)"')
+        r'(?:CollectionRemovalCommand|WeatherCommand)\{\s*)"([^"\n]+)"')
     for name in REGISTRATION_FILES:
         path = ROOT / "tools/client" / name
         source = path.read_text()
