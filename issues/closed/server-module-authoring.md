@@ -1,5 +1,9 @@
 # Durable server-owned Module authoring
 
+> **Closed 2026-12-16.** Home rename, undo and redo, two-client conflicts, clean shutdown and crash replay passed against a real host. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: connected Home rename/undo/redo/shutdown and Module crash-replay acceptance pass, 2026-11-14.
 Tier 2. Two-client disjoint edits, conflict rejection and personal undo also pass.
 GPU/Windows acceptance remains separate. Part of the

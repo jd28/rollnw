@@ -546,7 +546,6 @@ void execute_palette_command(ClientApplicationSurfaces& surfaces,
     const bool editor_visibility_changed = state.shell.object_editor_visibility_dirty;
     sync_shell_visibility(context, palette_context, doc, palette_doc, state);
     if (result.weather_preview_changed) {
-        sync_area_weather_controls(doc, state.shell);
         toggle_command_palette(context, palette_context, doc, palette_doc, state, false);
         return;
     }

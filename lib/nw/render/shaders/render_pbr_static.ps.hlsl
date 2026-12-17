@@ -108,7 +108,7 @@ float2 env_brdf_terms(float NdotV, float roughness)
     return brdf.x >= 0.0 ? brdf : env_brdf_ab_approx(roughness, NdotV);
 }
 
-uint plt_selected_color(uint layer, uint4 colors0, uint4 colors1, uint4 colors2) {
+uint plt_selected_color(uint layer, uint4 colors0, uint4 colors1, uint2 colors2) {
     switch (layer) {
     case 0: return colors0.x;
     case 1: return colors0.y;
@@ -138,7 +138,7 @@ float3 srgb_to_linear(float3 color) {
     return lerp(low, high, step(float3(0.04045, 0.04045, 0.04045), color));
 }
 
-float4 sample_plt(float2 texcoord, uint texture_idx, uint4 colors0, uint4 colors1, uint4 colors2) {
+float4 sample_plt(float2 texcoord, uint texture_idx, uint4 colors0, uint4 colors1, uint2 colors2) {
     uint tex_idx = NonUniformResourceIndex(texture_idx);
     uint width = 0;
     uint height = 0;

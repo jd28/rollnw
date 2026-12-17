@@ -940,7 +940,7 @@ ModelAssetValidationStats validate_model_asset(const ModelAsset& asset) noexcept
     }
 
     for (const auto& clip : asset.animations) {
-        if (clip.duration < 0.0f) {
+        if (!std::isfinite(clip.duration) || clip.duration < 0.0f) {
             ++stats.invalid_animation_duration_count;
         }
         if (clip.skeleton >= asset.skeletons.size()) {

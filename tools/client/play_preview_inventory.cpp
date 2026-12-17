@@ -1,4 +1,6 @@
 #include "play_preview_inventory.hpp"
+#include "browser_view.hpp"
+#include "client_runtime.hpp"
 #include "runtime_input.hpp"
 
 #include <RmlUi/Core.h>
@@ -120,6 +122,9 @@ bool inventory_drop_allowed(const PlayPreviewState& preview, const PreviewItemRe
 
 void append_equipment_slots(const PlayPreviewState& preview, std::string& markup)
 {
+    // The inventory can first open after a kernel reload. Keep the installed
+    // UI location independent of the current module and working directory.
+    static const auto slot_prefix = escaped(rml_file_source(resolve_client_ui_dir() / "inv_slot_"));
     const auto& rows = preview.inventory_rows;
     for (size_t slot = 0; slot < equipment_slots.size(); ++slot) {
         const auto& view = equipment_slots[slot];
@@ -135,7 +140,7 @@ void append_equipment_slots(const PlayPreviewState& preview, std::string& markup
         } else if (row.assigned()) {
             markup += "<span class=\"preview_icon_fallback\">" + escaped(name) + "</span>";
         } else {
-            markup += fmt::format("<img class=\"preview_slot_placeholder\" src=\"inv_slot_{}.png\"/>", view.asset);
+            markup += fmt::format("<img class=\"preview_slot_placeholder\" src=\"{}{}.png\"/>", slot_prefix, view.asset);
         }
         markup += "<span class=\"inventory_drop_outline\"></span></button>";
     }

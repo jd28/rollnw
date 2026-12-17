@@ -506,6 +506,9 @@ public:
     [[nodiscard]] std::span<const uint32_t> opaque_cutout_prepared_surface_indices() const noexcept;
     [[nodiscard]] std::span<const uint32_t> water_prepared_surface_indices() const noexcept;
     [[nodiscard]] std::span<const uint32_t> transparent_prepared_surface_indices() const noexcept;
+    // Only populated when static tile details need to blend beneath water.
+    [[nodiscard]] std::span<const uint32_t> submerged_surface_indices() const noexcept { return submerged_surface_indices_; }
+    [[nodiscard]] std::span<const uint32_t> remaining_transparent_surface_indices() const noexcept { return remaining_transparent_surface_indices_; }
     [[nodiscard]] std::span<const uint32_t> light_indices() const noexcept { return light_indices_; }
     [[nodiscard]] std::span<const uint32_t> dynamic_light_indices() const noexcept { return dynamic_light_indices_; }
     [[nodiscard]] std::span<const uint32_t> light_indices_for_record(uint32_t record_index) const noexcept;
@@ -528,6 +531,7 @@ private:
     void rebuild_record_summaries(const PreviewScene& scene);
     void refresh_record_bounds_summaries() noexcept;
     void refresh_prepared_surface_protocol_stats();
+    void split_submerged_surfaces(const PreviewScene& scene);
     void refresh_surface_stats() noexcept;
     [[nodiscard]] bool rebuild_stable_light_indices(
         const PreviewScene& scene,
@@ -569,6 +573,8 @@ private:
     std::vector<uint32_t> prepared_surface_offsets_;
     std::vector<uint32_t> prepared_surface_indices_;
     std::array<uint32_t, 5> prepared_surface_pass_offsets_{};
+    std::vector<uint32_t> submerged_surface_indices_;
+    std::vector<uint32_t> remaining_transparent_surface_indices_;
     std::vector<uint32_t> light_index_offsets_;
     std::vector<uint32_t> light_indices_;
     std::vector<uint32_t> dynamic_light_indices_;

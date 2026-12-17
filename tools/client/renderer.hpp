@@ -99,6 +99,7 @@ public:
         const nw::toolset::BrowserViews& views, const nw::toolset::BrowserObjectLoading& loading,
         nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms);
     nw::render::viewer::ViewerSession* browser_viewer_session() noexcept;
+    bool begin_browser_play_preview(std::string_view area_resource);
     [[nodiscard]] bool render_preview_viewport(const std::filesystem::path& project_dir,
         uint64_t module_generation,
         std::string_view resource_path,

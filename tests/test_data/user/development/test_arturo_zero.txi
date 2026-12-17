@@ -1,0 +1,4 @@
+proceduretype arturo
+distort 1
+distortionamplitude 2
+speed 0

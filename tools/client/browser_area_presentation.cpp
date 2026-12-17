@@ -687,6 +687,30 @@ bool install_browser_area_presentation(const BrowserSession& session, BrowserVie
     }
 }
 
+bool sync_browser_preview_documents(BrowserSession& session, BrowserAreaPresentation& presentation, std::string& error)
+{
+    auto& resources = kernel::resman();
+    const auto before = resources.generation();
+    if (session.revision_update) {
+        // Other consumers must release their own render assets.
+        for (const auto id : session.invalidation_resources) {
+            const auto type = session.catalog[id - 1].type;
+            if (type != ResourceType::caf && type != ResourceType::utc && type != ResourceType::uti) { return true; }
+        }
+        if (!complete_browser_invalidations(session, session.invalidation_resources, error)
+            || !resources.refresh_module_resources(error)) { return false; }
+    } else if (!publish_browser_resources(session, resources, error)) {
+        return false;
+    }
+    // The editor renders a server snapshot. Registering native documents
+    // leaves its assets unchanged. Never revive an already stale scene.
+    auto& source = presentation.scene_source;
+    if (source && source->resource_generation == before && source->session_directory == session.directory) {
+        source->resource_generation = resources.generation();
+    }
+    return true;
+}
+
 bool browser_area_scene_current(const BrowserSession& session, uint32_t resource,
     const BrowserAreaSceneReuse& retained, const render::viewer::ViewerSession& viewer)
 {

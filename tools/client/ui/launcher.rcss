@@ -611,11 +611,9 @@ body {
 }
 
 .launcher_recent_item {
-  display: flex;
+  display: block;
   flex: 1;
   min-width: 0dp;
-  align-items: center;
-  justify-content: space-between;
   padding: 9dp 12dp;
   background-color: #070a0f;
   border: 1dp #1f2833;
@@ -630,14 +628,6 @@ body {
 
 .launcher_recent_item.unavailable {
   border-color: #884a4a;
-}
-
-.launcher_recent_main {
-  display: block;
-  flex: 1;
-  min-width: 0dp;
-  margin-right: 12dp;
-  pointer-events: none;
 }
 
 .launcher_recent_header {
@@ -691,25 +681,6 @@ body {
   font-size: 11dp;
   line-height: 14dp;
   pointer-events: none;
-}
-
-.launcher_recent_cta {
-  padding: 4dp 10dp;
-  background-color: #131a23;
-  border: 1dp #334252;
-  border-radius: 3dp;
-  color: #e3b463;
-  font-size: 11dp;
-  font-weight: 700;
-  line-height: 14dp;
-  flex-shrink: 0;
-  pointer-events: none;
-}
-
-.launcher_recent_item:hover .launcher_recent_cta {
-  background-color: #e3b46326;
-  border-color: #e3b463;
-  color: #f5dbb0;
 }
 
 .launcher_recent_remove {

@@ -350,6 +350,12 @@ TEST(ClientPlayPreviewView, OverlayUsesCurrentViewportPickerPlacementAndDetached
     sync_play_preview_viewport_overlay(document, viewport, preview);
     context->Update();
     EXPECT_FALSE(overlay->IsVisible(true));
+    preview.browser.emplace();
+    sync_play_preview_viewport_overlay(document, viewport, preview);
+    context->Update();
+    EXPECT_TRUE(overlay->IsVisible(true));
+    EXPECT_NE(overlay->GetInnerRML().find("Loading area and creature"), std::string::npos);
+    preview.browser.reset();
     preview.selecting_actor = true;
     sync_play_preview_viewport_overlay(document, viewport, preview);
     context->Update();

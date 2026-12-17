@@ -10,7 +10,7 @@ contain 322 mutation frames each. Join the action files on `epoch_after` and omi
 negative sample indices (warmup). Recompute and verify the summary with:
 
 ```sh
-python3 issues/client-edit-transition-evidence/summarize.py issues/item-preview-palette-evidence
+python3 issues/closed/client-edit-transition-evidence/summarize.py issues/item-preview-palette-evidence
 ```
 
 Fixtures, input hashes/distributions, native-event routing and the temporary
@@ -26,15 +26,15 @@ Use the existing disposable project setup from the earlier measurement. Keep the
 baseline beside the client executable for identical asset and library discovery.
 Starting with the completed production palette changes:
 
-1. Apply `issues/client-edit-transition-evidence/desktop-replay.patch`.
-2. Apply `issues/item-preview-palette-evidence/baseline-palette.patch`. Build only
+1. Apply `issues/closed/client-edit-transition-evidence/desktop-replay.patch`.
+2. Apply `issues/closed/item-preview-palette-evidence/baseline-palette.patch`. Build only
    `rollnw-client` and copy it to `build/tools/client/rollnw-client-palette-baseline`.
    Do not build the new tests against the temporary baseline API.
 3. Reverse only `baseline-palette.patch` and rebuild `rollnw-client`. Both runs
    consume the current provider scripts; the baseline executable uses its prior
    clone/reload implementation. Fresh mannequin defaults are unchanged.
 4. Create `/tmp/rollnw-palette-profile` and run
-   `python3 issues/item-preview-palette-evidence/run_matched.py` with desktop access.
+   `python3 issues/closed/item-preview-palette-evidence/run_matched.py` with desktop access.
    It uses the existing isolated preferences under `/tmp/rollnw-edit-profile`,
    launches from the client asset directory and writes new output into
    `/tmp/rollnw-palette-profile`.

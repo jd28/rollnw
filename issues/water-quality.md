@@ -20,6 +20,73 @@ a single water level at Z = -1 m. A second water level in one area still
 needs a representative scene. Check the open-water fallback there before
 adding per-level data.
 
+### Ship and shoreline foam, 2026-12-16
+
+In The Awakening's `pl_piratship_001`, use `rain:1` and look from 16,30,5
+toward 21.4,39,0 for the hull, or from 23,33,5.9 toward 23.8,41,1.2 for
+the deck. Check that broken crests move with the swell and the wash
+separates from the hull as it recedes. At `clear`, check that the same
+view has no offshore whitecaps. The shore field covers the static hulls
+on these tiles. Moving boats do not generate wakes.
+
+Median and p95 water pass times in milliseconds against `68c58f03b`.
+Linux software Vulkan, 960 × 540, quality 1, area time 11.25 s, 40 ms
+steps, eight warmup frames and 48 samples per run. Two alternating
+before/after pairs gave 96 samples per view for each shader.
+
+| View | Before | After | Water draws in both |
+| --- | ---: | ---: | ---: |
+| Hull in rain | 0.304 / 0.438 | 0.320 / 0.442 | 25 |
+| Tactical coast, clear | 0.392 / 0.462 | 0.392 / 0.455 | 67 |
+| Near coast, `rain:0.9` | 0.380 / 0.456 | 0.379 / 0.439 | 62 |
+
+No draws dropped. These runs do not measure physical GPU cost. The four
+quadrants of a test copy of the Blackwell basin used blood, slime and
+both lava styles. The captures matched pixel for pixel at `rain:0.8`.
+
+#### Fading foam behind the crest
+
+For the hull camera above, compare six 736 × 422 captures at `rain:1`
+with 5, 12, 19, 26, 33 and 40 warmup frames and three measured frames
+at 40 ms per step. Look for thin patches behind the crest with gaps
+of open water. A second continuous stripe was a problem in the first
+prototype. The quarter-second approximation left gaps in all six views.
+
+Median and p95 water pass times in milliseconds against `97f49c7b1`,
+using the same software Vulkan timing procedure as above.
+
+| View | Before | With trail | Water draws in both |
+| --- | ---: | ---: | ---: |
+| Hull in rain | 0.325 / 0.416 | 0.323 / 0.404 | 25 |
+| Tactical coast, clear | 0.351 / 0.436 | 0.382 / 0.465 | 67 |
+| Near coast, `rain:0.9` | 0.367 / 0.471 | 0.401 / 0.472 | 62 |
+
+No dropped draws or validation errors. The clear hull and coast, quality
+0 hull in rain and four non-water liquid quadrants matched pixel for
+pixel. Check motion and timing on a physical GPU before drawing conclusions
+about frame cost.
+
+### Blackwell fountain, 2026-12-16
+
+In `ms_4city`, look from 82,92,6 toward 82,80,2 or from 80,80.1,15
+toward 80,80,0. A stain on the floor of the basin used to appear as a dry
+patch left of the statue. On tile `tcn01_r14_01` the floor is at −0.60 m,
+the decal at −0.59 m and the water at −0.30 m in tile space. Drawing the
+transparent decal last covered the water because the water pass blends
+without writing depth.
+
+The area renderer now draws fully submerged tile details before water.
+It compares primitive bounds within the same static tile. Details that
+touch the surface or extend outside the water bounds keep their original
+order. This check does not resolve crossing triangles or underwater cameras.
+
+Linux software Vulkan at 960 × 600, clear weather, area time 11.25 s,
+12 warmup frames and three samples at 40 ms per step. The street view
+changed only inside the patch, with 5,877 draws and zero drops in both
+captures. At `rain:0.65` the changes occupied the same rectangle. Both
+water-off views, the city view facing away from the fountain and the
+tactical coastline matched pixel for pixel.
+
 ### Software Vulkan comparison, 2026-12-15
 
 Linux Release, llvmpipe, 960 × 540, quality 1, area time 11 s, 16 ms

@@ -1,6 +1,6 @@
 # Renderer status and next work
 
-Updated 2026-10-23. The broad NWN-overview optimization campaign is ended;
+Updated 2026-12-16. The broad NWN-overview optimization campaign is ended;
 retained code remains the starting point. Historical investigations are
 [archived](render-perf-evidence/README.md), including rejected candidates and
 incomplete acceptance. Archiving a record does not resolve its outstanding risks.
@@ -57,6 +57,35 @@ These are distinct outcomes, not prerequisites for every future optimization.
 | Interaction and content acceptance | Native pointer/Wayland input, broader actor behavior, the incomplete large-view historical comparison, and remaining attachment/skin contract questions are not certified by synthetic checks. Existing image/edit/door tests retain their stated scope. [Acceptance](render-perf-evidence/history/render-perf-gameplay-acceptance.md), [architecture questions](render-perf-evidence/history/render-perf-parallel-frame-preparation.md#open-questions-and-required-evidence). |
 | Loading and memory | Startup/navigation (~1.6 s in the recorded city case), unique texture upload overlap, cache residency and frame-depth storage are deferred. Revisit against a measured load or memory budget. [Navigation](render-perf-evidence/history/render-perf-navigation-transitions.md), [uploads](gfx-texture-upload-completion.md), [residency](render-asset-cache-residency-budget.md), [depth](render-perf-evidence/history/render-perf-frame-depth.md). |
 | Broader hardware | Existing gains and timing decisions are local to this machine/driver. No iGPU-specific policy or universal CPU/GPU placement rule follows. |
+
+### Prepared draw bounds, 2026-12-16
+
+The [Blackwell fountain](water-quality.md#blackwell-fountain-2026-12-16)
+exposed a separate coordinate-space problem. The NWN importer includes the
+mesh transform in primitive bounds. `append_render_model_draws_impl` applies
+the full draw transform again. In `ms_4city` the decal and water were at
+world Z = −0.57 and −0.28 m, while their prepared bounds were at −1.16 and
+−0.58 m. The fountain comparison now uses the shared tile coordinates.
+
+Check other importers and animated node poses before changing the shared
+prepared bounds. Include a retained draw where the bind transform changes
+while the world matrix stays fixed. The [transform cache](render-perf-evidence/history/render-perf-draw-transforms.md)
+currently compares only the world matrix and input bounds.
+
+### City and outdoor placeables, 2026-12-16
+
+The two failed imports in the [gameplay checks](render-perf-evidence/history/render-perf-gameplay-acceptance.md)
+now load. Both models contained a negative duration on a clip without transform
+keys. The NWN importer keeps those states as static poses. A negative duration
+with transform keys still fails validation.
+
+Matched Linux software Vulkan captures at 850 × 560, clear weather, area time
+11.25 s, 12 warmup frames and three samples at 40 ms per step showed the
+merchant sign in `ms_4city` (95,80,3 toward 95,86,1.4) and the glowing exit
+in `pvp_area_2` (12,149,3.5 toward 7.65,153,1). Loaded model counts changed
+from 420 to 423 and 578 to 580 respectively. Both scenes had zero dropped
+draws. The original performance measurements remain specific to the older
+scene contents.
 
 ## Constraints
 

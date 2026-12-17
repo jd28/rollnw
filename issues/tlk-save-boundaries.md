@@ -1,21 +1,24 @@
 # TLK save boundary failures
 
-Observed on Linux while constructing the large-label fixture for server Spells
-presentation (2026-11-03). Evidence is retained in
-`tmp/server-client-verification/workbench-spells-focused-2.log`.
+Rechecked 2026-12-16 on Linux with disposable TLK files. The highest-index
+failure from the November 3 Spells fixture is fixed (commits `673170bdc` and
+`027559ee5`). A new table with strings at 0 and 5 now round-trips six entries.
+The following failures remain reproducible.
 
 - `Tlk::save_as` stages to `temp_directory_path() / path.filename()`. When the
   requested destination is that same path, `move_file_safely` reports error 17.
-  The method returns void, so the caller cannot directly observe save failure.
-- For a new table, `save_as` uses the largest modified string index as the
-  entry count, then iterates strictly below that count. Source inspection shows
-  that the highest new entry is omitted (including a sole entry at index zero).
-  The failing fixture loaded an empty table and obtained invalid-string results.
+  The file exists but the table stays modified. The method returns void, so
+  the caller cannot directly observe save failure.
+- Extend that six-entry table at index 6 and save to a missing parent directory.
+  After error 2 the live table reports seven entries, but reads of the original
+  strings at 0 and 5 both return empty. Failed publication must preserve the
+  loaded data and pending edits.
+- Edit only the text of a voiced entry with flags 7, sound resource `a` and
+  duration 1.25 seconds. The saved entry has flags 1, an empty sound resource
+  and duration zero. Text edits should preserve sound metadata.
 
-Follow-up: reproduce each independently with a small TLK round trip, then fix
-entry-count and staging ownership/error contracts. Cover an empty/new table,
-editing/extending existing tables, temp-directory destinations and I/O failure.
-Do not modify source/user talk tables during tests.
+Use isolated synthetic round trips to test staging, failed publication and
+sound retention. Leave source and user talk tables untouched.
 
 The Spells test now edits an existing fixture in a unique temporary subdirectory
 and verifies the loaded label length before checking the presentation budget.

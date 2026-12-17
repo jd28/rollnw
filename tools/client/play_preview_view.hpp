@@ -22,6 +22,16 @@ class ShellController;
 struct RuntimeInputState;
 struct PcSourceEligibility;
 
+// One F9 cut of an installed server area. Resolve catalog IDs once, then
+// let the regular browser pump acquire the CAF, UTC and any item references.
+struct BrowserPlayPreview {
+    std::string area_path;
+    std::optional<std::string> actor_path;
+    std::array<uint32_t, 2> documents{};
+    uint64_t revision = 0;
+    uint64_t area_open = 0;
+};
+
 // One detached F9 session/picker for the displayed area. The device connection
 // is owned separately. Simulation inputs/outputs retain existing batch layouts.
 struct PlayPreviewState {
@@ -31,6 +41,7 @@ struct PlayPreviewState {
     std::array<nw::ObjectSpatialState, 1> spatial_rows{};
     std::array<nw::toolset::PreviewActorLocomotion, 1> locomotion_rows{};
     nw::Resource pending_actor{};
+    std::optional<BrowserPlayPreview> browser;
     nw::ObjectHandle area{};
     uint64_t module_generation = 0;
     std::string tab_id;

@@ -25,5 +25,6 @@
     float4 sc_color_key_threshold;
     uint4  sc_plt_colors0;
     uint4  sc_plt_colors1;
-    uint4  sc_plt_colors2;
+    uint2  sc_plt_colors2;
+    float2 sc_uv_distortion;
 };

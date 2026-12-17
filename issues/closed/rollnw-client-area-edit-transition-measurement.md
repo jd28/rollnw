@@ -1,5 +1,9 @@
 # rollnw client area edit transition measurement
 
+> **Closed 2026-12-16.** The matched desktop runs measured edits and undo through presentation submission and checked restored state. Physical display latency was outside the timing interval.
+
+## Original record
+
 ## Problem
 
 Area editing now has synthetic regression coverage and a real-area renderer

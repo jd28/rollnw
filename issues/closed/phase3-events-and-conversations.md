@@ -1,5 +1,9 @@
 # Phase 3: Lifecycle Event Dispatcher, Journal Runtime, and Conversation Engine
 
+> **Closed 2026-12-16.** The Phase 3 baseline passed all 29 CTest targets. The narrative design retains the separate plot, co-op and authoring work. See the [narrative plan](../narrative-plot-and-dialogue-architecture.md).
+
+## Original record
+
 Status: baseline complete (verified on `phase3-events-dialog`). Tier 2 subsystem design.
 
 ## 1. Framing

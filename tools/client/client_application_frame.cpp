@@ -245,6 +245,9 @@ void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientAp
 {
     auto* doc = surfaces.doc;
     const auto server_updates = state.backend.poll_server_workspace();
+    if (server_updates.preview_actor && state.play_preview.browser && !state.play_preview.browser->actor_path) {
+        state.play_preview.browser->actor_path = *server_updates.preview_actor;
+    }
     if (server_updates.workspace_changed) {
         if (const auto recent = state.backend.take_recent_workspace()) {
             nw::toolset::remember_recent_project(state.shell_view.preferences_path, state.shell.docks,
@@ -274,6 +277,7 @@ void poll_client_jobs(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
     auto* palette_doc = surfaces.palette_doc;
     state.backend.request_area_maps(workspace_home_active(state) ? visible_home_areas(doc, state.browser) : std::span<const LoadedAreaEntry>{});
     poll_server_workspace_updates(surfaces, state);
+    advance_browser_play_preview(renderer, *surfaces.system_interface, doc, state);
     if (renderer.is_swapchain_valid()) {
         std::filesystem::path warm_path;
         uint64_t warm_generation = 0;
@@ -625,13 +629,6 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                         state.backend.module_generation(),
                         viewer_tab->detail, viewer_tab->document);
             }
-        }
-        if (viewer_kind == WorkspaceViewerViewportKind::area
-            && state.workbench.object_workbench_surface == ObjectWorkbenchSurface::weather) {
-            const auto* viewer = viewer_ready ? renderer.browser_viewer_session() : nullptr;
-            sync_area_weather_conditions(doc, state.workspace_view.weather_readout,
-                viewer ? &viewer->area_weather_frame() : nullptr,
-                state.workbench.precipitation_preview && !state.play_preview.session.active());
         }
 
         if (viewer_ready) {

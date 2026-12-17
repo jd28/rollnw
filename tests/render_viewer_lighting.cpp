@@ -338,7 +338,8 @@ TEST(RenderViewerLighting, StormAffectsFrameAndWaterWithoutChangingAuthoredInput
     const auto clear = frame;
     viewer::apply_scene_weather(frame, weather, scene, 0, storm);
     EXPECT_EQ(scene.area_weather, original);
-    EXPECT_LT(frame.lighting.key_intensity, clear.lighting.key_intensity);
+    EXPECT_LT(frame.lighting.key_color.r, clear.lighting.key_color.r);
+    EXPECT_FLOAT_EQ(frame.lighting.key_intensity, clear.lighting.key_intensity);
     EXPECT_TRUE(frame.fog.enabled);
     EXPECT_GE(frame.fog.start_distance, 5.0f);
     EXPECT_GT(frame.fog.end_distance, frame.fog.start_distance);
@@ -351,6 +352,7 @@ TEST(RenderViewerLighting, StormAffectsFrameAndWaterWithoutChangingAuthoredInput
     EXPECT_FALSE(weather.weather_overridden);
     EXPECT_EQ(weather.forecast, weather.displayed);
     EXPECT_FALSE(invalid.fog.enabled);
+    EXPECT_EQ(invalid.lighting.key_color, clear.lighting.key_color);
     EXPECT_EQ(invalid.lighting.key_intensity, clear.lighting.key_intensity);
     float peak = 0;
     for (int i = 0; i < 120; ++i) {
@@ -576,6 +578,24 @@ TEST(RenderViewerLighting, AreaAuthoredLightingEnablesCascadeShadows)
     EXPECT_TRUE(shadow.enabled);
     EXPECT_EQ(shadow.cascade_count, nw::render::kShadowCascadeCount);
     EXPECT_GT(shadow.strength, 0.0f);
+
+    // Cloud cover dims the light reaching the ground. At a fixed hour the
+    // cascades must keep their contrast and projection through a storm.
+    for (const auto preset : {"rain:0.5", "rain:1", "snow:1"}) {
+        SCOPED_TRACE(preset);
+        auto overcast = ctx;
+        viewer::AreaWeatherFrame weather;
+        viewer::apply_scene_weather(overcast, weather, scene, 0, viewer::parse_weather_preset(preset));
+        ASSERT_TRUE(weather.weather_overridden);
+        EXPECT_LT(overcast.lighting.key_color.r, ctx.lighting.key_color.r);
+        EXPECT_GT(overcast.lighting.key_color.r, 0.5f * ctx.lighting.key_color.r);
+        const auto storm = viewer::resolve_scene_shadow(
+            overcast, scene.bounds, viewer::kSceneShadowMapResolution, nw::render::kShadowCascadeCount);
+        ASSERT_TRUE(storm.enabled);
+        EXPECT_EQ(storm.cascade_count, shadow.cascade_count);
+        EXPECT_EQ(storm.world_to_shadow, shadow.world_to_shadow);
+        EXPECT_FLOAT_EQ(storm.strength, shadow.strength);
+    }
 
     // The camera is stationary. Advancing the sun alone must move the shadow map.
     ctx.lighting = viewer::resolve_preview_scene_lighting(scene, viewer::kAreaDayNightCycleSeconds * 0.34f);
@@ -1827,6 +1847,61 @@ TEST(RenderAreaVisibility, AreaStaticRecordsExposeCommonPreparedDraws)
     const auto range_draws = nw::render::prepared_model_draws_for_range(list, ranges.ranges[0]);
     ASSERT_EQ(range_draws.size(), 1u);
     EXPECT_EQ(range_draws[0].source_draw_index, draw.source_draw_index);
+}
+
+TEST(RenderAreaVisibility, OnlyFullySubmergedTileDetailsBlendBeforeWater)
+{
+    namespace viewer = nw::render::viewer;
+    using nw::render::MaterialMode;
+
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.area_width = 2;
+    scene.area_height = 1;
+    add_static_transparent_area_mesh_model(scene, 0u);
+    auto basin = make_area_mesh_model(MaterialMode::water);
+    basin->materials.push_back(nw::render::Material{.alpha_mode = MaterialMode::transparent});
+    basin->primitives[0].bounds = {{0, 0, 1}, {2, 2, 1}};
+    for (const auto& bounds : {
+             nw::render::Bounds{{0, 0, 2}, {1, 1, 2}},         // above
+             nw::render::Bounds{{0, 0, 0.71f}, {1, 1, 0.71f}}, // basin floor
+             nw::render::Bounds{{0, 0, 0}, {1, 1, 1}},         // touching
+             nw::render::Bounds{{0, 0, 0}, {1, 1, 2}},         // crossing
+             nw::render::Bounds{{0, 2, 0}, {1, 3, 0}},         // outside the pool
+         }) {
+        auto detail = basin->primitives.front();
+        detail.material = 1;
+        detail.bounds = bounds;
+        basin->primitives.push_back(detail);
+    }
+    // Imported tile bounds already include the decal's mesh offset.
+    auto& decal = basin->primitives[2];
+    decal.transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.5f, 0.5f, 0.71f});
+    decal.inverse_mesh_transform = glm::inverse(decal.transform);
+    scene.add(std::move(basin));
+    scene.static_area_model_info.back() = viewer::AreaRenderSourceInfo{
+        .kind = nw::ObjectType::tile, .tile_x = 1, .tile_y = 0, .static_candidate = true};
+
+    viewer::AreaRenderScene area;
+    area.rebuild(scene);
+    const auto all = area.transparent_prepared_surface_indices();
+    const auto before = area.submerged_surface_indices();
+    const auto after = area.remaining_transparent_surface_indices();
+    ASSERT_EQ(all.size(), 6u);
+    ASSERT_EQ(before.size(), 1u);
+    ASSERT_EQ(after.size(), 5u);
+    const auto& floor = area.prepared_model_surface_draws().draws[before.front()];
+    EXPECT_EQ(floor.instance_source_index, 1u);
+    EXPECT_EQ(floor.source_draw_index, 2u);
+    std::vector<uint32_t> expected(all.begin(), all.end());
+    std::erase(expected, before.front());
+    EXPECT_EQ(expected, std::vector<uint32_t>(after.begin(), after.end()));
+
+    scene.static_models[1]->primitives[0].bounds = {{0, 0, 0}, {2, 2, 0}};
+    area.rebuild(scene);
+    EXPECT_TRUE(area.submerged_surface_indices().empty());
+    EXPECT_TRUE(area.remaining_transparent_surface_indices().empty());
+    EXPECT_EQ(area.transparent_prepared_surface_indices().size(), 6u);
 }
 
 TEST(RenderAreaVisibility, CachedAreaVisibleSurfaceIndicesUseScenePassOrder)

@@ -17,6 +17,7 @@ bool start_play_preview_from_ray(ClientRenderer& renderer, SystemInterface_SDL& 
     Rml::ElementDocument* doc, ClientApplicationState& state, const ClientViewportRay& ray);
 
 bool prepare_play_preview(ClientRenderer&, SystemInterface_SDL&, Rml::ElementDocument*, ClientApplicationState&, const std::filesystem::path& selected_actor = {});
+void advance_browser_play_preview(ClientRenderer&, SystemInterface_SDL&, Rml::ElementDocument*, ClientApplicationState&);
 
 void sync_viewer_render_options(ClientRenderer& renderer, const ClientApplicationState& state);
 

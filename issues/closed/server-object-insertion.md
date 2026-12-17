@@ -1,6 +1,10 @@
 # Server-owned area object insertion
 
-Tier 2, implementation in progress, 2026-11-19. Parent: [current plan](server-client-plan.md).
+> **Closed 2026-12-16.** Connected placement, duplication, polygon controls, door snapping, two-client publication and restart tests passed. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
+Tier 2, implementation in progress, 2026-11-19. Parent: [current plan](../server-client-plan.md).
 Duplicate request/admission, copy ownership, durable commit and undo/redo are
 implemented with coordinator, peer retry and child-server restart tests. Versioned
 creation hints now select installed copies through the existing client command.

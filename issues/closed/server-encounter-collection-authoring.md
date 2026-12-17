@@ -1,6 +1,10 @@
 # Received Encounter spawn editing
 
-Tier 2. In progress, 2026-11-23. Parent: [current plan](server-client-plan.md).
+> **Closed 2026-12-16.** Single Spawn and Remove passed connected history, checkpoint, peer and crash tests. Blueprint drops are covered separately. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
+Tier 2. In progress, 2026-11-23. Parent: [current plan](../server-client-plan.md).
 Next visible controls: Single Spawn and Remove in the existing Encounter list.
 Received command routing is implemented; actual host commit/history acceptance
 remains open. This is a new authoring family, not completion inferred from the

@@ -19,6 +19,7 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     RuntimeInputState& input, ShellController& shell)
 {
     if (preview.visuals_attached
+        || (preview.browser && preview.placement_pending())
         || preview.session.active()) {
         if (!renderer.end_toolset_preview_visuals()) {
             shell.append_output("error", "Failed to remove play-preview visuals");
@@ -36,6 +37,7 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.visuals_attached = false;
     nw::toolset::stop_toolset_preview(preview.session);
     preview.pending_actor = {};
+    preview.browser.reset();
     preview.area = nw::ObjectHandle{};
     preview.module_generation = 0;
     preview.tab_id.clear();

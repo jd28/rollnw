@@ -1,5 +1,9 @@
 # Durable scalar variable authoring
 
+> **Closed 2026-12-16.** All five connected controls, peer history and nested recovery passed. The roadmap marks Phase 0 complete. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: connected control-family CPU acceptance passed, Tier 2. Graphical and
 Windows runtime acceptance remain unverified.
 
@@ -799,7 +803,7 @@ RmlUi control routes. It does not establish graphical or Windows acceptance.
 Linux -j2 build, clang-format and git diff --check pass.
 
 Coverage mapping: all five object.variables command IDs in
-[the command ledger](server-editor-coverage.md) now have connected routes and
+[the command ledger](../server-editor-coverage.md) now have connected routes and
 actual-control evidence here. Their historical local behavior/requirements remain
 in the ledger. No inventory/topology, terrain, creation/deletion or multi-document
 coverage is implied by completion of this variable-control slice.

@@ -34,7 +34,7 @@ Server simulation must replace client-owned preview gameplay and drive **local s
 ### Scope Boundary & Plan B
 - **In scope:** Single-process authoritative simulation loop for one module instance (containing `1..N` runtime `AreaInstance` shards); bounded gameplay input ingestion; multi-actor movement/navigation/door transitions; per-area sorted-X spatial index; `nw::gameplay` action completion including `use_ability` and `attack`; deterministic combat/effect/timer scheduling; bounded Smalls script/event dispatch; dirty-set extraction and live state replication (replaceable spatial/animation stream + reliable lifecycle/propset deltas); headless simulation benchmark & determinism harness.
 - **Explicitly out of scope for this subsystem plan:**
-  - Parallel mutable area execution across threads (gated by [server-parallel-area-feasibility.md](server-parallel-area-feasibility.md) *after* serial baselines exist).
+  - Parallel mutable area execution across threads (gated by [server-parallel-area-feasibility.md](../server-parallel-area-feasibility.md) *after* serial baselines exist).
   - Cross-process portal handoff & group character vault persistence (separate broker/group milestone; this plan preserves the clean `AreaInstance` + portable-state boundary so portals plug in cleanly without rewriting simulation).
   - `DetourCrowd` agent-to-agent steering (deferred until multi-actor workloads measure collision needs).
   - Full NWN1 spell/AI content authoring (only minimal representative handlers & synthetic AI drivers to prove and measure the pipeline).
@@ -287,7 +287,7 @@ Every milestone is an independently reviewable, headless-testable slice. **No pe
 
 ### Milestone 3 — Bounded Script/Event Dispatch, Triggers & Recurring Effects
 - **Work:**
-  - Add area/object trigger polygon enter/exit detection (using `ObjectGeometryState::points` + `AreaSpatialIndex` broadphase), staggered creature/area heartbeats (`on_heartbeat`, `on_enter`, `on_exit`), and repeating effect ticks (unblocking Wounding/Poison/Disease from [nwn1-combat-blocked-subsystems.md](nwn1-combat-blocked-subsystems.md)).
+  - Add area/object trigger polygon enter/exit detection (using `ObjectGeometryState::points` + `AreaSpatialIndex` broadphase), staggered creature/area heartbeats (`on_heartbeat`, `on_enter`, `on_exit`), and repeating effect ticks (unblocking Wounding/Poison/Disease from [nwn1-combat-blocked-subsystems.md](../nwn1-combat-blocked-subsystems.md)).
   - Enforce per-call and per-tick Smalls `gas_limit` budgets + scheduled incremental GC step at end of tick (`S8`), recording GC pause histograms.
   - Scope tag/object queries cleanly for multi-instance areas (`AreaInstanceId` vs template `Resref`).
 - **Done criteria:**
@@ -296,15 +296,15 @@ Every milestone is an independently reviewable, headless-testable slice. **No pe
 
 ### Milestone 4 — Serial Performance & Capacity Gate (`benchmarks/server_simulation.cpp`)
 - **Work:**
-  - Build headless deterministic workload driver exercising the real pipeline (`S0..S9` + real NWN1 Smalls combat/ability/effect rules + Detour navigation + sorted-X spatial index + GNS loopback replication) across declared ramps from [rollnw-server-live-world-architecture.md](rollnw-server-live-world-architecture.md):
+  - Build headless deterministic workload driver exercising the real pipeline (`S0..S9` + real NWN1 Smalls combat/ability/effect rules + Detour navigation + sorted-X spatial index + GNS loopback replication) across declared ramps from [rollnw-server-live-world-architecture.md](../rollnw-server-live-world-architecture.md):
     - Players: `1`, `8` (co-op), `64`, `128`, `256`
     - Areas: `1`, `8`, `32`, `64` (spread vs crowded hotspot)
     - NPCs: `0`, `256`, `1024`, `2048` (synthetic idle / patrol / melee combat / mixed)
   - Measure per-stage wall time (p50/p95/p99/max), tick lateness/backlog, Smalls VM & GC time, nav path/move time, spatial reindex/query time, replication encode/bytes, and resident RSS over a 10-minute sustained run.
 - **Done criteria:**
-  - Recorded baseline report with full environment metadata (`HEAD`, compiler, CPU, RAM, seed, synthetic workload parameters) — **completed in [server-simulation-baselines.md](server-simulation-baselines.md)**.
-  - Clear go/no-go decision on whether serial execution meets the declared target envelope (`p99 <= 12 ms` at 60 Hz, or chosen cadence) or which exact measured stage justifies targeted optimization / [server-parallel-area-feasibility.md](server-parallel-area-feasibility.md) — **GO: all 10 scenarios pass `p99 <= 12 ms` (`p256_a64_n2048_mixed` = `0.652 ms` p99; `p256_a1_n256_hotspot` = `9.791 ms` p99 dominated 95.7% by `S9` replication); parallel mutable areas not justified**.
-- **HYPOTHESIS (verified 2026-12-01 in [server-simulation-baselines.md](server-simulation-baselines.md)):** Serial 60 Hz execution with staggered AI/heartbeats, capped 32 pathfinds/area/tick, and 20 Hz AOI-filtered pose replication fits 64–256 players in spread areas well within 12 ms p99 (`0.123–0.652 ms` measured), and a 256-player single-area hotspot exposes `S9` replication fanout (`9.372 ms` p99, `141.78 KiB/s/peer`) as the exact first real bottleneck.
+  - Recorded baseline report with full environment metadata (`HEAD`, compiler, CPU, RAM, seed, synthetic workload parameters) — **completed in [server-simulation-baselines.md](../server-simulation-baselines.md)**.
+  - Clear go/no-go decision on whether serial execution meets the declared target envelope (`p99 <= 12 ms` at 60 Hz, or chosen cadence) or which exact measured stage justifies targeted optimization / [server-parallel-area-feasibility.md](../server-parallel-area-feasibility.md) — **GO: all 10 scenarios pass `p99 <= 12 ms` (`p256_a64_n2048_mixed` = `0.652 ms` p99; `p256_a1_n256_hotspot` = `9.791 ms` p99 dominated 95.7% by `S9` replication); parallel mutable areas not justified**.
+- **HYPOTHESIS (verified 2026-12-01 in [server-simulation-baselines.md](../server-simulation-baselines.md)):** Serial 60 Hz execution with staggered AI/heartbeats, capped 32 pathfinds/area/tick, and 20 Hz AOI-filtered pose replication fits 64–256 players in spread areas well within 12 ms p99 (`0.123–0.652 ms` measured), and a 256-player single-area hotspot exposes `S9` replication fanout (`9.372 ms` p99, `141.78 KiB/s/peer`) as the exact first real bottleneck.
 
 ---
 

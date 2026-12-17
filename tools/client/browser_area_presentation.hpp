@@ -61,6 +61,10 @@ struct BrowserAreaPresentation {
     std::optional<BrowserAreaSceneReuse> scene_source;
 };
 
+// Called before entering F9 or after its native objects have been released.
+// Publish downloaded documents or release a pending document-only revision.
+bool sync_browser_preview_documents(BrowserSession& session, BrowserAreaPresentation& presentation, std::string& error);
+
 // Rebind a ready, identical or color-only replacement without acquiring assets or
 // replacing its scene. False with empty error means ordinary rebuilding is needed.
 bool browser_area_scene_current(const BrowserSession& session, uint32_t resource,

@@ -166,6 +166,19 @@ void accumulate_local_light(
         specular_strength * 0.55) * intensity;
 }
 
+float2 diffuse_uv(float2 uv)
+{
+    [branch]
+    if (sc_uv_distortion.x == 0.0) { return uv; }
+
+    // Cross two travelling ripples. Integer frequencies keep repeated UVs seamless.
+    const float2 p = uv * 6.2831853;
+    const float t = scene_motion.y * sc_uv_distortion.y;
+    const float2 drift = sin(p.yx * 2.0 + t * float2(1.0, -0.8));
+    const float2 eddy = sin(p * 3.0 + p.yx + t * float2(-1.3, 1.1));
+    return uv + sc_uv_distortion.x * (0.65 * drift + 0.35 * eddy);
+}
+
 float4 main(PSInput input) : SV_Target
 {
     if (sc_fade_amount > 0.001) {
@@ -195,7 +208,7 @@ float4 main(PSInput input) : SV_Target
 
     float4 texel = sc_plt_enabled != 0u
         ? sample_plt(input.texcoord)
-        : g_textures[NonUniformResourceIndex(sc_albedo_index)].Sample(g_sampler, input.texcoord);
+        : g_textures[NonUniformResourceIndex(sc_albedo_index)].Sample(g_sampler, diffuse_uv(input.texcoord));
     if (sc_alpha_mode == 1u) {
         const float color_key_cutoff = sc_color_key_threshold.w;
         if (color_key_cutoff > 0.0) {

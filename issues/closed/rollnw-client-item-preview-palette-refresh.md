@@ -1,8 +1,12 @@
 # Retain item preview models for palette-only edits
 
+> **Closed 2026-12-16.** Matched color edits and undo produced zero mannequin reloads. The file-loaded scene follow-up also closed.
+
+## Original record
+
 Status: implemented and verified, 2026-10-01.
 
-Follow-up: [retain palettes in file-loaded Item scenes](closed/rollnw-client-file-item-palette-refresh.md)
+Follow-up: [retain palettes in file-loaded Item scenes](rollnw-client-file-item-palette-refresh.md)
 removes the remaining original-scene reconstruction and restores palette
 eligibility after standalone geometry rebuilds.
 

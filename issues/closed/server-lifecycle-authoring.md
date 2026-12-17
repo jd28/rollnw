@@ -1,8 +1,12 @@
 # Server-owned Area & Blueprint lifecycle — Family 4
 
+> **Closed 2026-12-16.** Protocol and peer tests cover create, delete, reference updates and preview actor changes. The command ledger passed. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Updated 2026-11-27. Tier 2. **Implemented and verified on Linux CPU/headless network tests; graphical GPU and Windows runtime acceptance remain open.**
 
-Parent: [server-client plan](server-client-plan.md).
+Parent: [server-client plan](../server-client-plan.md).
 
 ## Framing, data, and cost
 

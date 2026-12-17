@@ -1,5 +1,9 @@
 # Server-client structure cleanup
 
+> **Closed 2026-12-16.** The plan split, source reorganization and batch admission cleanup passed the recorded checks. The live plan retains the historical verifier limitation. The [verifier baseline mismatch](#archive-verifier-baseline-mismatch) remains open in the live plan. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: original structure cleanup and named batch-admission follow-up complete. Acceptance failures are tracked separately. Requested 2026-11-14. Tier 2; behavior-preserving restructuring.
 
 ## Contract
@@ -141,7 +145,7 @@ by this mechanical move. No runtime speedup is claimed.
   the reader's new private-header location; its byte-offset and atomic-output
   assertions remain intact.
 - Across 304 unique focused tests, 291 pass and 13 client failures reproduce with
-  the exact pre-split sources. See [the open regression issue](server-inspector-validation-regressions.md).
+  the exact pre-split sources. See [the inspector regression record](server-inspector-validation-regressions.md).
   Thus this is behavior-preserving cleanup evidence, not a fully green editor
   acceptance run. Graphical and Windows runtime acceptance were not performed.
 

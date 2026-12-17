@@ -1,5 +1,9 @@
 # Isolate the NWN profile from the native core
 
+> **Closed 2026-12-16.** The core and viewer link without NWN1 symbols. The alternate profile boots without NWN assets and all 29 CTest targets passed. The roadmap retains the second-profile catalog review. See the [roadmap](../../ROADMAP.md).
+
+## Original record
+
 Status: open. Tier 2 architecture migration.
 
 ## Problem and scope
@@ -210,7 +214,7 @@ retirement.
 ## Milestone 4 evidence — 2026-10-29
 
 Implemented on `server`, based on `b6627c612`. The consolidated
-[server plan](server-client-evidence/history/013-selected-profile-display-producers-2026-10-29.md#legacy-selected-profile-display-producers--2026-10-29)
+[server plan](../server-client-evidence/history/013-selected-profile-display-producers-2026-10-29.md#legacy-selected-profile-display-producers--2026-10-29)
 records the contracts, cost, measurements and evidence artifacts.
 
 - `server/workspace_views.cpp` now prepares item pose, marker, sound and requested

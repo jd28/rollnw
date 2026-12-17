@@ -1,9 +1,13 @@
 # Server-owned terrain authoring
 
+> **Closed 2026-12-16.** Tile painting, grouped erase, history, retained updates and real-host crash recovery passed. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: Server tile capture, granted writes, history and crash recovery are
 implemented. Received editor metadata, normal painting controls and sparse tile
 presentation remain unfinished. Graphical acceptance is still open.
-Part of [the server-client plan](server-client-plan.md), not a replacement for
+Part of [the server-client plan](../server-client-plan.md), not a replacement for
 its remaining editing coverage or acceptance gates.
 
 ## Frame and source evidence

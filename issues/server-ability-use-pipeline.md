@@ -22,7 +22,7 @@ Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolutio
 
 Tier 1. Implementation design, 2026-11-23. Covers the runtime path for *using*
 an ability. Spellbook storage, slot authoring and legacy conversion are already
-owned by [spellbook storage cutover](server-spellbook-storage-cutover.md); this
+owned by [spellbook storage cutover](closed/server-spellbook-storage-cutover.md); this
 plan consumes that store and does not change it.
 
 ## Frame and actual boundaries

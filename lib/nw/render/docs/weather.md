@@ -8,9 +8,10 @@ the same server tick recovers the same weather without replaying a simulation.
 
 ## Try it
 
-Open **Properties → Weather** in the [area editor](../../../../tools/client/README.md#previewing-area-weather)
-or search the command palette for `weather`. In live play or the editor,
-press Backtick and try one line at a time in an exterior area.
+Edit the saved settings under **Properties → Weather** in the
+[area editor](../../../../tools/client/README.md#area-weather). To try a
+local override, search the command palette for `weather` or press Backtick
+in the editor or live play. Try one line at a time in an exterior area.
 
 ```text
 area.weather.rain 0.15
@@ -36,7 +37,7 @@ strength. The previews also set cloud cover, haze and surface wetness.
 Use `area.weather.wind` with two finite world-axis components in the unit disk.
 The vector (-0.3, 0.4) blows at half strength. Zero on both axes gives calm air.
 This override feeds the same wind input as the native track. It persists
-across changes to precipitation, including temporary chance previews.
+across changes to precipitation.
 `area.weather.wind auto` releases only wind. `area.weather.auto` clears both overrides.
 
 Clouds and cloud shadows move with the displayed wind. Setting both components
@@ -44,6 +45,11 @@ to zero holds them in place. Reversing direction moves them back from their
 current position. Displacement follows the local animation clock, so clients
 can share a forecast and see different cloud positions after joining at
 different times. Changing the day/night phase leaves that displacement intact.
+
+Cloud cover dims sunlight and moonlight while the day/night cycle controls
+the fade of cascaded shadows at dawn and dusk. Heavy fog can still hide
+distant shadows. If nearby objects cast no shadows even under clear skies,
+check **Sun Shadows** and **Moon Shadows** under **Properties → Weather**.
 
 Only your viewport changes. The area clock keeps running, so `auto`
 returns to the current point in the forecast. In `mudl area`, open
@@ -183,6 +189,18 @@ Wind moves the shorter waves using the same accumulated displacement as
 clouds. A gust changes their speed without resetting their phase. Rain
 adds rings. Snow affects highlight width without spawning rain impacts.
 
+Whitecaps form on the forward slope of high swells as wind increases.
+At a hull or bank represented in the shore map, the wash spreads and
+recedes with wave height. Water, glacial water and silt share this foam.
+Blood and slime keep their own surface films.
+
+Above 0.44 wind strength at quality 1 or higher, short waves break up
+the foam left by a passing swell. The shader estimates where the long
+waves broke or reached the bank 0.25 seconds earlier using their current
+phases. It keeps the stronger of fresh and fading foam at each pixel.
+This approximation uses no frame history and skips the trail when the
+wave texture is unavailable.
+
 Water samples the directional shadow map at the height of the swell.
 Away from sun glints, the wave slope shifts that sample to approximate
 refraction. Shadows lose contrast in open water but still shade glints
@@ -192,7 +210,9 @@ reflected sky or banks.
 The renderer shares one 128 × 128 linear RGBA8 texture with eight mip
 levels. RG store signed slopes, B stores height and A stores crest detail,
 all biased by 0.5. The analytic swell remains available if upload fails.
-At default quality, water samples two scales. Setting
+At default quality, water samples two wave scales. Nearby foam takes one
+additional filtered sample from that same texture. Its fine strands fade
+out as the pixel footprint grows from 2 to 10 cm. Setting
 `ROLLNW_VIEWER_WATER_QUALITY=0` uses one scale and skips rain rings and
 bank reflections. Values 2 and 3 add a finer third scale. Flowing lava
 uses two samples of the shared texture at quality 0 and four at higher

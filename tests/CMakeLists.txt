@@ -119,6 +119,18 @@ configure_file(
     ${ROLLNW_TEST_GENERATED_DATA_DIR}/pmd0_testexact.tga
     COPYONLY)
 
+# Hold the source image constant while varying TXI material settings.
+foreach(texture IN ITEMS test_envmap test_envblend test_arturo test_arturo_off test_arturo_pool test_arturo_zero)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_data/renderer/nwn_dump_user/development/tga/w_metal_tex.tga
+        ${ROLLNW_TEST_GENERATED_DATA_DIR}/${texture}.tga
+        COPYONLY)
+endforeach()
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_data/renderer/nwn_dump_user/development/txi/w_metal_tex.txi
+    ${ROLLNW_TEST_GENERATED_DATA_DIR}/test_envmap.txi
+    COPYONLY)
+
 set(ROLLNW_TEST_GENERIC_MODEL_FIXTURES
     c_a_chicken
     c_demon

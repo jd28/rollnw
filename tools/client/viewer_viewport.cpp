@@ -365,6 +365,11 @@ struct ClientViewerViewport::Impl {
         const nw::toolset::BrowserAreaLoading& loading, nw::toolset::BrowserAreaPresentation& presentation, ClientViewportRect viewport, int32_t dt_ms)
     {
         if (!context || !command_list || !viewport.valid() || !session) { return false; }
+        if (editor_session) {
+            update_camera_viewport(viewport);
+            draw(command_list, viewport, dt_ms);
+            return true;
+        }
         // Retained geometry is display-only while a replacement is in flight.
         // No old selection or authoring authority is republished.
         if (!presentation.area_request && nw::toolset::retained_browser_area_scene_current(browser, views, *session, loading)) {
@@ -1099,6 +1104,26 @@ struct ClientViewerViewport::Impl {
         std::span<const nw::ObjectHandle> objects, float opacity)
     {
         return session && session->append_area_object_previews(objects, opacity).ok();
+    }
+
+    bool begin_browser_play_preview(std::string_view area_resource)
+    {
+        if (!device || editor_session || !matches_area_resource(area_resource)
+            || !session->scene()->external_object_identities || session->loaded_source() != area_resource
+            || area_tile_preview_lease.active) { return false; }
+
+        // The retained viewer owns the editor camera and remote selection.
+        // Only the private viewer owns native objects for navigation and play.
+        auto play = device->make_session();
+        if (!play) { return false; }
+        play->set_preview_scene_load_options(session->preview_scene_load_options());
+        if (!play->load_area(loaded_area_resref) || play->local_area_object().type != nw::ObjectType::area) { return false; }
+        play->camera() = session->camera();
+        editor_session = std::move(session);
+        session = std::move(play);
+        apply_area_options_to_session();
+        session->set_area_object_selection_enabled(false);
+        return true;
     }
 
     bool begin_toolset_preview_visuals(
@@ -1933,6 +1958,9 @@ struct ClientViewerViewport::Impl {
 
     bool end_toolset_preview_visuals() noexcept
     {
+        const auto restore_editor = create_scope_exit([&] {
+            if (editor_session) { session = std::move(editor_session); }
+        });
         if (session) session->clear_area_item_hover();
         if (session) session->clear_transient_debug_geometry();
         if (session) session->clear_camera_occlusion();
@@ -2270,6 +2298,7 @@ struct ClientViewerViewport::Impl {
     uint64_t mounted_module_generation = 0;
     std::unique_ptr<viewer::ViewerDevice> device;
     std::unique_ptr<viewer::ViewerSession> session;
+    std::unique_ptr<viewer::ViewerSession> editor_session;
     std::unique_ptr<viewer::ViewerSession> item_session;
     nw::ObjectHandle preview_object{};
     nw::ObjectHandle preview_item{};
@@ -2441,7 +2470,13 @@ bool ClientViewerViewport::select_area_object(
 
 nw::render::viewer::ViewerSession* ClientViewerViewport::browser_viewer_session() noexcept
 {
+    if (impl_ && impl_->editor_session) { return impl_->editor_session.get(); }
     return impl_ ? impl_->session.get() : nullptr;
+}
+
+bool ClientViewerViewport::begin_browser_play_preview(std::string_view area_resource)
+{
+    return impl_ && impl_->begin_browser_play_preview(area_resource);
 }
 
 std::optional<ClientAreaTileHit> ClientViewerViewport::area_tile_hit(

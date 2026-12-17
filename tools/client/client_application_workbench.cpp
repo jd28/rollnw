@@ -431,7 +431,6 @@ void ObjectWorkbenchChangeListener::ProcessEvent(Rml::Event& event)
             object_workbench_target(state_.workbench, state_.workspace), state_.workspace, state_.backend.module_generation());
         return;
     }
-    if (process_area_weather_control(event, state_.backend, state_.shell)) { return; }
     nw::toolset::process_object_workbench_change(event, state_.workbench, state_.workspace,
         state_.backend, state_.shell, command_context(state_, nw::toolset::CommandSource::widget));
 }

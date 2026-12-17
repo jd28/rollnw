@@ -1,0 +1,5 @@
+proceduretype arturo
+waterheight 32
+distort 1
+distortionamplitude 2
+speed 30

@@ -145,6 +145,13 @@ CommandResult ToolsetBackend::submit_server_lifecycle(server::WorkspaceLifecycle
 #endif
 }
 
+CommandResult ToolsetBackend::request_server_preview_test_actor()
+{
+    server::WorkspaceLifecycleRequest req;
+    req.kind = server::WorkspaceLifecycleKind::get_preview_test_actor;
+    return submit_server_lifecycle(std::move(req), "Looking up the preview creature...");
+}
+
 CommandResult ToolsetBackend::set_server_preview_test_actor(std::string_view relative_path)
 {
     server::WorkspaceLifecycleRequest req;
@@ -386,6 +393,9 @@ ServerWorkspaceUpdates ToolsetBackend::poll_server_workspace()
     if (authoring.lifecycle_reply) {
         const auto reply = std::move(*authoring.lifecycle_reply);
         authoring.lifecycle_reply.reset();
+        if (reply.kind == server::WorkspaceLifecycleKind::get_preview_test_actor) {
+            updates.preview_actor = reply.ok ? reply.actor_path : std::string{};
+        }
         if (!reply.ok) {
             if (shell_) { shell_->append_output("warn", reply.diagnostic.empty() ? "Server lifecycle operation failed" : reply.diagnostic); }
             if (reply.kind == server::WorkspaceLifecycleKind::scan_blueprint_references
@@ -455,9 +465,11 @@ ServerWorkspaceUpdates ToolsetBackend::poll_server_workspace()
             case server::WorkspaceLifecycleKind::set_preview_test_actor:
                 if (shell_) { shell_->append_output("info", "Saved project preview test actor: " + reply.actor_path); }
                 break;
+            case server::WorkspaceLifecycleKind::get_preview_test_actor:
+                break;
             }
         }
-        s.changed = true;
+        if (reply.kind != server::WorkspaceLifecycleKind::get_preview_test_actor) { s.changed = true; }
     }
     if (awaiting_edit && !authoring.pending && authoring.outcome && shell_) {
         const auto& outcome = authoring.outcome->outcome;

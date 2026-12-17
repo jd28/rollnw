@@ -1,6 +1,7 @@
 #include "nwn_animation.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 #include <nw/model/Mdl.hpp>
 #include <nw/render/animation.hpp>
@@ -208,6 +209,12 @@ nw::render::AnimationClip build_nwn_clip(
         }
     }
 
+    // Some NWN placeable states have a negative length and no transform
+    // keys. Keep the named bind pose without discarding the entire model.
+    if (clip.duration < 0.0f && std::isfinite(clip.duration)
+        && std::all_of(clip.tracks.begin(), clip.tracks.end(), [](const auto& track) { return track.translations.empty() && track.rotations.empty() && track.scales.empty(); })) {
+        clip.duration = 0.0f;
+    }
     return clip;
 }
 

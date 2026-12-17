@@ -347,6 +347,9 @@ bool browser_server_roundtrip_needed(ClientApplicationState& state, ClientRender
 bool advance_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
     ClientApplicationState& state, const std::optional<WorkspaceViewerViewportRequest>& viewport)
 {
+    if (state.play_preview.browser && (state.play_preview.placement_pending() || state.play_preview.session.active())) {
+        return true;
+    }
     const auto* tab = state.workspace.active_tab();
     const bool home = state.backend.server_workspace() && state.backend.read_only()
         && tab && tab->kind == WorkspaceTabKind::home;
@@ -925,12 +928,7 @@ bool render_client_browser_area(ClientApplicationSurfaces& surfaces, ClientRende
         if (standalone) {
             (void)renderer.draw_browser_object_viewport(session, *views, state.browser_object_loading, state.browser_area, viewport->rect, dt_ms);
         } else {
-            const bool drawn = renderer.draw_browser_area_viewport(session, *views, state.browser_area_loading, state.browser_area, viewport->rect, dt_ms);
-            if (state.workbench.object_workbench_surface == ObjectWorkbenchSurface::weather) {
-                sync_area_weather_conditions(surfaces.doc, state.workspace_view.weather_readout,
-                    drawn && state.browser_area.area_request ? &viewer->area_weather_frame() : nullptr,
-                    state.workbench.precipitation_preview && !state.play_preview.session.active());
-            }
+            (void)renderer.draw_browser_area_viewport(session, *views, state.browser_area_loading, state.browser_area, viewport->rect, dt_ms);
         }
     }
     return true;

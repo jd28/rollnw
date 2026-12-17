@@ -12,7 +12,7 @@ and accepted closing this issue; another walkthrough is not required.
 The original proposal and release checklist below are retained as history.
 Closure does not assert fresh manual verification of every listed operation,
 Windows behavior, or new performance/memory measurements. The remaining scoped
-measurement questions live in [area edit transition measurement](../rollnw-client-area-edit-transition-measurement.md)
+measurement questions live in [area edit transition measurement](rollnw-client-area-edit-transition-measurement.md)
 and [cache residency budgeting](../render-asset-cache-residency-budget.md).
 
 ## Goal

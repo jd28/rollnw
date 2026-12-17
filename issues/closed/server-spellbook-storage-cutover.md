@@ -1,5 +1,9 @@
 # Single-authority spellbook storage cutover
 
+> **Closed 2026-12-16.** The profile record store replaced native ability storage. The plan records 270 passing cases and the follow-up journal recovery checks. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Tier 2. Implementation design, 2026-11-21. Parent:
 [record collections](server-record-collection-authoring.md). This is unfinished
 migration work within the existing server-client objective, not another milestone.
@@ -264,7 +268,7 @@ tests** passed (runner exit 0) in
 Cases compare hole filling, automatic allocation order, shrinking and zero
 capacity to native operations, and reject duplicate/negative capacity and late
 allocation exhaustion without partial publication. The tests exposed a
-[value-array member assignment issue](smalls-value-array-member-assignment.md);
+[value-array member assignment issue](../smalls-value-array-member-assignment.md);
 inputs now use whole-record replacement, as production transforms already do.
 The earlier failed runs are retained. Format and diff checks passed. Live storage,
 class effects, control routing, and remaining spell queries still require cutover.
@@ -963,7 +967,7 @@ missing record grant in the fixture; both were corrected. Final evidence:
 +48 authoring cases**, every batch and runner exit 0. Transport test build passed
 at -j2. Existing cases were migrated; no new test cases or GUI/GPU runs. Native
 storage and other direct admission/history callers remain; CI headroom is still
-unmeasured, as tracked in [CI runtime budget](server-ci-runtime-budget.md).
+unmeasured, as tracked in [CI runtime budget](../server-ci-runtime-budget.md).
 
 History fixture consolidation (Tier 1 within this cutover): the existing native
 ability history test and generic record history test both cover same-stream

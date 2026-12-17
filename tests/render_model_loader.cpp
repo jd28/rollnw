@@ -830,6 +830,60 @@ TEST(RenderModelLoader, TileGradedAlphaUsesAuthoredAlphaMean)
     EXPECT_EQ(mode, nw::render::MaterialMode::transparent);
 }
 
+TEST(RenderModelLoader, TileEnvironmentMaskPreservesSolidSurfacesAndExplicitBlending)
+{
+    using nw::render::MaterialMode;
+    nw::model::Mdl mdl{"test_data/user/development/test_texture0_override.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    mdl.model.classification = nw::model::ModelClass::tile;
+    ASSERT_EQ(mdl.model.nodes.size(), 2u);
+    auto* mesh = dynamic_cast<nw::model::TrimeshNode*>(mdl.model.nodes[1].get());
+    ASSERT_NE(mesh, nullptr);
+
+    const auto check_material = [&](std::string_view texture, MaterialMode expected) {
+        SCOPED_TRACE(texture);
+        mesh->textures[0] = texture;
+        const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+        ASSERT_TRUE(result.asset);
+        ASSERT_EQ(result.asset->materials.size(), 1u);
+        const auto& material = result.asset->materials.front();
+        EXPECT_FALSE(material.material_uses_fallback);
+        EXPECT_EQ(material.alpha_mode, expected);
+    };
+    for (int hint : {0, 1}) {
+        SCOPED_TRACE(hint);
+        mesh->transparencyhint = hint;
+        check_material("test_envmap", MaterialMode::opaque);
+        check_material("test_envblend", MaterialMode::transparent);
+    }
+}
+
+TEST(RenderModelLoader, ArturoDistortsEnabledNonWaterDiffuseTexturesOnly)
+{
+    nw::model::Mdl mdl{"test_data/user/development/test_texture0_override.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    ASSERT_EQ(mdl.model.nodes.size(), 2u);
+    auto* mesh = dynamic_cast<nw::model::TrimeshNode*>(mdl.model.nodes[1].get());
+    ASSERT_NE(mesh, nullptr);
+
+    const auto check_distortion = [&](std::string_view texture, glm::vec2 expected) {
+        SCOPED_TRACE(texture);
+        mesh->textures[0] = texture;
+        const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+        ASSERT_TRUE(result.asset);
+        ASSERT_EQ(result.asset->materials.size(), 1u);
+        const auto& material = result.asset->materials.front();
+        EXPECT_FALSE(material.material_uses_fallback);
+        EXPECT_FLOAT_EQ(material.uv_distortion.x, expected.x);
+        EXPECT_FLOAT_EQ(material.uv_distortion.y, expected.y);
+    };
+    check_distortion("test_arturo", {2.0f / 64.0f, glm::pi<float>()});
+    check_distortion("test_arturo_off", {});
+    check_distortion("test_arturo_zero", {});
+    check_distortion("test_arturo_pool", {});
+    check_distortion("test_envmap", {});
+}
+
 TEST(RenderModelLoader, TileGradedAlphaRejectsInvalidAuthoredAlphaMean)
 {
     namespace nwn = nw::render::nwn;
@@ -1036,6 +1090,27 @@ TEST(RenderModelLoader, ImportsNwnModelAssetParticleAnimationCurves)
     ASSERT_NE(emitter, special->effect.emitters.end());
     ASSERT_GT(emitter->emission.rate_over_time.keys.size(), 1u);
     EXPECT_GT(emitter->emission.rate_over_time.keys[1].value, 0.0f);
+}
+
+TEST(RenderModelLoader, NegativeLengthOnlyBecomesStaticForKeylessClips)
+{
+    nw::model::Mdl mdl{"test_data/user/development/test_case_insensitive_clip.mdl"};
+    ASSERT_TRUE(mdl.valid());
+    ASSERT_EQ(mdl.model.animations.size(), 1u);
+    auto& empty = mdl.model.animations.emplace_back(std::make_unique<nw::model::Animation>("off"));
+    empty->length = -1.0f / 30.0f;
+
+    const auto result = nw::render::nwn::import_nwn_model_asset(mdl);
+    ASSERT_TRUE(result.asset);
+    const auto& clips = result.asset->animations;
+    ASSERT_EQ(clips.size(), 2u);
+    EXPECT_EQ(clips[0].duration, 1.0f);
+    EXPECT_EQ(clips[1].name, "off");
+    EXPECT_EQ(clips[1].duration, 0.0f);
+    EXPECT_LT(empty->length, 0.0f);
+
+    mdl.model.animations.front()->length = -1.0f;
+    EXPECT_FALSE(nw::render::nwn::import_nwn_model_asset(mdl).asset);
 }
 
 // NWN node names are case-insensitive. Binding clip tracks by exact name drops

@@ -64,7 +64,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 - **Deferred (non-blocking):** Generalize `ProfileBlueprintInitialization` and
   audit `kernel/Rules.hpp` catalogs when a second authored genre needs custom
   blueprint forms.
-- *Ref:* [nwn-profile-core-isolation.md](issues/nwn-profile-core-isolation.md)
+- *Ref:* [nwn-profile-core-isolation.md](issues/closed/nwn-profile-core-isolation.md)
 
 ### Phase 3 — Event Loop & Conversation Engine · `Done (Baseline)`
 - **Done:**
@@ -86,7 +86,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 - **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
   check-annotated reply metadata, multi-objective journals, co-op observers,
   and split toolset dialogue editor.
-- *Refs:* [phase3-events-and-conversations.md](issues/phase3-events-and-conversations.md),
+- *Refs:* [phase3-events-and-conversations.md](issues/closed/phase3-events-and-conversations.md),
   [narrative-plot-and-dialogue-architecture.md](issues/narrative-plot-and-dialogue-architecture.md)
 
 ### Phase 4 — Shared Live Replication · `Done`

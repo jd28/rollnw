@@ -1,6 +1,10 @@
 # Server-owned class authoring
 
-Tier 2. In progress, updated 2026-11-20. Parent: [current plan](server-client-plan.md).
+> **Closed 2026-12-16.** Connected level and lifecycle edits, spell cleanup, restart and two-client history passed after the storage cutover. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
+Tier 2. In progress, updated 2026-11-20. Parent: [current plan](../server-client-plan.md).
 Level-only controls are implemented with connected, history and recovery evidence
 below. Class add/replacement/removal and spellbook effects remain in scope; see
 [the lifecycle design boundary](#class-lifecycle-design-boundary-2026-11-20).

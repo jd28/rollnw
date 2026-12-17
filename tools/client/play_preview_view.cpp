@@ -114,8 +114,9 @@ void sync_play_preview_viewport_overlay(Rml::ElementDocument* fps_doc,
     auto* overlay = find_el(fps_doc, "play_preview_viewport_overlay");
     if (!overlay) return;
 
+    const bool loading = preview.browser && !preview.placement_pending() && !preview.session.active();
     const bool visible = viewer_viewport && viewer_viewport->valid()
-        && (preview.session.active()
+        && (loading || preview.session.active()
             || preview.placement_pending()
             || preview.selecting_actor);
     if (!visible) {
@@ -132,7 +133,10 @@ void sync_play_preview_viewport_overlay(Rml::ElementDocument* fps_doc,
     const bool placement_failed = preview.placement_pending()
         && !preview.placement_diagnostic.empty();
     overlay->SetInnerRML(
-        preview.selecting_actor
+        loading
+            ? "<div class=\"play_preview_viewport_title\">Loading area and creature…</div>"
+              "<div class=\"play_preview_viewport_help\">F9 or Escape to cancel</div>"
+            : preview.selecting_actor
             ? "<div class=\"play_preview_viewport_title\">Area Preview — Choose Creature</div>"
               "<div class=\"play_preview_viewport_help\">Select a Creature blueprint in the left panel | F9 or Escape to cancel</div>"
             : preview.placement_pending()

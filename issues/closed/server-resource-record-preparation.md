@@ -1,6 +1,10 @@
 # Source-backed record authoring
 
-Tier 2. Design, 2026-11-23. Parent: [server client plan](server-client-plan.md).
+> **Closed 2026-12-16.** Encounter blueprint drops passed the production two-client test with exact saved area JSON and unchanged source data. [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
+Tier 2. Design, 2026-11-23. Parent: [server client plan](../server-client-plan.md).
 First consumer: creature-blueprint drops into the existing Encounter spawn list.
 Implementation is partial; evidence and remaining integration gates are below.
 

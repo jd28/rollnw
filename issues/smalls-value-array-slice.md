@@ -1,7 +1,7 @@
 # Smalls value-record array slice returns an invalid native value
 
 Observed 2026-11-22 during pure known-spell candidate preparation. Open;
-root cause not yet isolated. Parent: [record collection authoring](server-record-collection-authoring.md).
+root cause not yet isolated. Parent: [record collection authoring](closed/server-record-collection-authoring.md).
 
 A CreatureSpellbook.entries value-record array passed to
 `core.array.slice(source, 0, core.array.len(source))` fails execution with

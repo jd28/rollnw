@@ -750,6 +750,16 @@ TEST(RenderModelAsset, ValidationCountsInvalidSkeletonAndAnimationRows)
     EXPECT_EQ(stats.invalid_animation_track_count, 1u);
 }
 
+TEST(RenderModelAsset, ValidationRejectsNonFiniteClipDurations)
+{
+    nw::render::ModelAsset asset;
+    asset.skeletons.emplace_back();
+    for (float duration : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+        asset.animations.emplace_back().duration = duration;
+    }
+    EXPECT_EQ(nw::render::validate_model_asset(asset).invalid_animation_duration_count, 2u);
+}
+
 TEST(RenderModelAsset, ValidationCountsUnsupportedSkinnedPrimitive)
 {
     nw::render::ModelAsset asset;

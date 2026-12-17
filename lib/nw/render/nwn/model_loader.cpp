@@ -57,6 +57,7 @@ struct NwnMeshImportData {
     Bounds local_bounds{};
     int transparencyhint = 0;
     bool procedural_liquid = false;
+    glm::vec2 uv_distortion{0.0f};
     MaterialMode material_mode = MaterialMode::opaque;
     float opacity = 1.0f;
     float alpha_cutout_threshold = 0.5f;
@@ -979,11 +980,13 @@ MtrMaterialInfo load_mtr_material_info(const nwm::TrimeshNode* node)
 
 struct TxiMaterialInfo {
     bool procedural_surface = false;
+    glm::vec2 uv_distortion{0.0f};
     bool has_txi = false;
     std::string blending;
     float alphamean = 0.5f;
     bool has_alphamean = false;
     bool decal = false;
+    bool environment_mapped = false;
 };
 
 struct TextureAnalysis {
@@ -1102,10 +1105,23 @@ TxiMaterialInfo load_txi_material_info(std::string_view bitmap_name)
 
     result.has_txi = true;
     nw::String procedure;
-    int water_height = 0;
-    if (txi.get_to("proceduretype", procedure) && txi.get_to("waterheight", water_height)) {
+    if (txi.get_to("proceduretype", procedure)) {
         nw::string::tolower(&procedure);
-        result.procedural_surface = procedure == "arturo" && water_height > 0;
+    }
+    if (procedure == "arturo") {
+        int water_height = 0;
+        result.procedural_surface = txi.get_to("waterheight", water_height) && water_height > 0;
+        int distort = 0;
+        float amplitude = 0.0f;
+        float speed = 0.0f;
+        if (!result.procedural_surface && txi.get_to("distort", distort) && distort > 0
+            && txi.get_to("distortionamplitude", amplitude) && std::isfinite(amplitude) && amplitude > 0.0f
+            && txi.get_to("speed", speed) && std::isfinite(speed) && speed > 0.0f) {
+            // Approximate legacy Arturo displacement in a 64-unit image and
+            // speed in cycles/minute. Bound large effects to 1/8 of a repeat.
+            result.uv_distortion = {std::min(amplitude / 64.0f, 0.125f),
+                std::min(speed, 60.0f) * (glm::two_pi<float>() / 60.0f)};
+        }
     }
     nw::String blending;
     if (txi.get_to("blending", blending)) {
@@ -1117,6 +1133,9 @@ TxiMaterialInfo load_txi_material_info(std::string_view bitmap_name)
     if (txi.get_to("decal", decal)) {
         result.decal = decal != 0;
     }
+    nw::String envmap;
+    result.environment_mapped = txi.get_to("envmaptexture", envmap)
+        && !clean_mtr_resource_name(envmap).empty();
     return result;
 }
 
@@ -1445,8 +1464,16 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
     // Legacy procedural tile pools can be opaque (including molten rock).
     // Preserve the source artwork until the author explicitly styles a pool.
     mesh.procedural_liquid = is_planar_tile_quad && txi.procedural_surface;
-    TextureAnalysis texture{};
     if (!water_material) {
+        mesh.uv_distortion = txi.uv_distortion;
+    }
+    // Default environment-mapped tiles use texture alpha as a reflection
+    // mask. Keep the opaque profile even with alphamean or a sorting hint.
+    const bool reflection_mask = model_class == nwm::ModelClass::tile
+        && txi.environment_mapped && !txi.decal
+        && (txi.blending.empty() || txi.blending == "default");
+    TextureAnalysis texture{};
+    if (!water_material && !reflection_mask) {
         texture = analyze_texture(mesh.bitmap_name);
         if (txi.has_alphamean && std::isfinite(txi.alphamean)
             && txi.alphamean > 0.0f && txi.alphamean < 1.0f) {
@@ -2213,6 +2240,7 @@ nw::render::Material nwn_model_asset_material_from_mesh(const NwnMeshImportData&
     material.material_uses_fallback = mesh.material_uses_fallback;
     material.alpha_mode = mesh.material_mode;
     material.procedural_liquid = mesh.procedural_liquid;
+    material.uv_distortion = mesh.uv_distortion;
     material.alpha_cutoff = mesh.alpha_cutout_threshold;
     material.color_key_threshold = glm::vec4{
         mesh.color_key.x,

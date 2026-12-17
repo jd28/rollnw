@@ -1,5 +1,9 @@
 # Server-owned inventory authoring
 
+> **Closed 2026-12-16.** Grid, equipment and Store edits passed placement, removal, history, crash recovery and peer tests. Store reordering remains separate. See the [Store ordering follow-up](../rollnw-client-inventory-removal-and-reordering.md). [Platform checks](../server-client-plan.md#current-verification-limits) remain separate.
+
+## Original record
+
 Status: active design, Tier 2. First implementation: move existing items within
 one owner's existing grid, through the normal inventory drag UI. Later equipment,
 transfer, insertion/removal and Store-category stages remain explicit requirements,

@@ -70,6 +70,7 @@ struct AreaMapUpdate {
 struct ServerWorkspaceUpdates {
     bool workspace_changed = false;
     std::vector<AreaMapUpdate> area_maps;
+    std::optional<std::string> preview_actor; // Empty path asks the user to choose a creature.
 };
 
 class ToolsetBackend {
@@ -103,6 +104,7 @@ public:
     void set_server_selected_object(ObjectHandle object) noexcept { server_selected_object_ = object; }
     [[nodiscard]] ObjectHandle server_selected_object() const noexcept { return server_selected_object_; }
     CommandResult set_server_preview_test_actor(std::string_view relative_path);
+    CommandResult request_server_preview_test_actor();
     CommandResult submit_server_lifecycle(server::WorkspaceLifecycleRequest request, std::string pending_message);
     uint64_t server_area_open() const noexcept { return server_area_open_; }
     ServerWorkspaceUpdates poll_server_workspace();

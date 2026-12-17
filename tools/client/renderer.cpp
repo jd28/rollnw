@@ -213,6 +213,15 @@ bool ClientRenderer::warm_viewer_runtime(
     return false;
 }
 
+bool ClientRenderer::begin_browser_play_preview(std::string_view area_resource)
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) { return nwgfx_.begin_browser_play_preview(area_resource); }
+#endif
+    (void)area_resource;
+    return false;
+}
+
 nw::render::viewer::ViewerSession* ClientRenderer::browser_viewer_session() noexcept
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)

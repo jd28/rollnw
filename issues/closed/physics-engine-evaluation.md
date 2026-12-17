@@ -1,5 +1,9 @@
 # Physics engine evaluation: Jolt Physics vs. Box3D
 
+> **Closed 2026-12-16.** Both candidates passed 70 parity tests. The project selected Jolt and removed the Box3D spike. Camera hull behavior remains separate. See the [camera follow-up](../camera-collision-and-physics-hulls.md).
+
+## Original record
+
 ## Framing
 
 `rollnw` needs a 3D physics/collision foundation that serves both:

@@ -161,7 +161,7 @@ been measured.
   persistence semantics from the intended workflow before designing the command.
 
 This is authoring work. Authoritative gameplay pickup/drop belongs to
-[runtime world placement](runtime-world-placement.md).
+[runtime world placement](closed/runtime-world-placement.md).
 
 ## Completion criteria
 
