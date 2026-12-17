@@ -135,7 +135,7 @@
     "typescript": "^5.0.2"
   },
   "dependencies": {
-    "vscode-languageclient": "^10.1.0"
+    "vscode-languageclient": "^12.0.0"
   },
   "allowScripts": {
     "esbuild@0.25.12": true
