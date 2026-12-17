@@ -138,30 +138,19 @@ Smalls access.</p>
 or quitting offers Save, Discard, or Cancel. Failed saves keep the affected
 documents open and modified; Save All still attempts the other documents.
 Save or discard your changes before opening another project or module.</p>
-<h2 id="previewing-area-weather">Previewing area weather</h2>
-<p>Open <strong>Properties → Weather</strong> to preview an area's weather locally. Choose
-<strong>Rain</strong> or <strong>Snow</strong> and drag the intensity slider. <strong>Clear</strong> switches to
-clear skies. Click it again to restore the previous preview. <strong>Auto</strong> follows
-the area's forecast. Switching tabs preserves your preview. These controls
-leave the saved area and undo history unchanged.</p>
-<p><strong>Forecast now</strong> shows current rain and snow intensity and wind strength.
-During a local preview, the top line shows what you see in the viewport.
-The forecast continues underneath. <strong>Chance preview</strong> means a changed draft
-is temporarily driving the effect. Wind strength includes any storm boost or
-local wind override.</p>
-<p>Below <strong>Local preview</strong>, the saved settings include rain, snow and lightning
-chances, wind power, day/night, lighting, shadows, fog and colors. <strong>Wind
-Power</strong> sets the NWN forecast's base wind to None, Weak or Strong. Storms
-can increase that base wind. Use <strong>Auto</strong> to see the forecast after editing.</p>
-<p>Selecting <strong>Rain Chance</strong> or <strong>Snow Chance</strong> leaves the weather and fog alone.
-Type a different value from 0 to 100 or use the arrow keys to preview that
-intensity. Returning to the original number restores the previous weather.
-Enter or leaving the field applies the chance. Escape cancels.
-The viewport then returns to Auto or your previous preview.</p>
-<p>For example, typing 45 previews snow at 45% strength. In Auto, a saved
-value of 45 gives snow a 45% chance in each two-minute forecast. Storm
-strength is rolled separately, so you may see clear skies after applying
-the edit. An explicit native weather track takes priority over these chances.</p>
+<h2 id="area-weather">Area weather</h2>
+<p>Use <strong>Properties → Weather</strong> to edit the area's rain, snow and lightning
+chances, wind power, day/night cycle, lighting, shadows, fog and colors.
+Enter or leaving a numeric field applies the edit. Escape cancels it.
+Typing a chance leaves the viewport alone until you apply the edit.</p>
+<p>In an imported exterior area, <strong>Snow Chance</strong> of 45 means a 45% chance of
+snow each time rollnw generates weather. The engine chooses the intensity
+separately. <strong>Wind Power</strong> sets the base wind to None, Weak or Strong.
+Storms can increase that wind. An explicit native weather track takes
+priority over the imported settings.</p>
+<h3 id="local-weather-commands">Local weather commands</h3>
+<p>To test conditions without changing the area or its undo history, use a
+local override. Use <code>area.weather.auto</code> to resume the area's weather.</p>
 <p>Search for <code>weather</code> in the editor command palette (Ctrl+Shift+P), or press
 Backtick in the editor or live play and enter one of these commands.</p>
 <table>
@@ -397,9 +386,14 @@ container positions. Applying to an open area clears its previous undo history
 and leaves it modified for you to save. <strong>Restore Original Files</strong> restores
 updates made to unopened documents; it does not restore the live area.</p>
 <h2 id="play-preview">Play preview</h2>
-<p>Press <strong>F9</strong> in an area to try movement and item interactions with a test Creature. On first use,
-choose a Creature blueprint from the project tree; the choice is remembered
-for that project. Preview movement and item interactions do not modify the authored area.</p>
+<p>Open an area, wait for pending edits to finish, and press <strong>F9</strong>. On first use,
+choose a Creature blueprint from the project tree. The project remembers this
+choice. Click a walkable point in the viewport to spawn, or press <strong>F9</strong> or
+<strong>Escape</strong> to cancel.</p>
+<p>In a server workspace, the editor loads a private copy of the current area
+and test creature from the server. Movement and item interactions stay local
+and leave the authored area unchanged. Switching areas, a change to the
+server's content revision, or a disconnect ends the preview.</p>
 <p>Move with WASD or the controller's left stick, orbit with the right mouse button
 or right stick, and zoom with the wheel, triggers, or shoulder buttons.
 Pulling back gradually steepens the view. Hold <strong>Shift + arrow keys</strong> to pan
