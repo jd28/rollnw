@@ -21,6 +21,7 @@ namespace nw::toolset {
 class ShellController;
 struct RuntimeInputState;
 struct PcSourceEligibility;
+struct LivePlaySession;
 
 // One F9 cut of an installed server area. Resolve catalog IDs once, then
 // let the regular browser pump acquire the CAF, UTC and any item references.
@@ -54,6 +55,7 @@ struct PlayPreviewState {
     bool visuals_attached = false;
     Rml::ElementDocument* inventory_document = nullptr; // borrowed from Rml runtime
     ItemIconTextureCache* inventory_icons = nullptr;    // shared client cache; borrowed while the UI is bound
+    LivePlaySession* live_inventory = nullptr;          // Borrowed only while the shared grid is open in live play.
     InventoryViewSnapshot inventory_rows;
     ObjectHandle inventory_selection{};
     int32_t inventory_page = 0;

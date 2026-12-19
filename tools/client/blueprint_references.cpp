@@ -892,8 +892,7 @@ bool prepare_blueprint_updates(std::span<BlueprintUpdateDocument> documents, Res
                 append(area->stores, "stores");
                 append(area->triggers, "triggers");
                 append(area->waypoints, "waypoints");
-                AreaPlacementNavigation navigation;
-                const auto admitted = validate_area_placements(navigation, area->handle(), placements);
+                const auto admitted = validate_area_placements(area->handle(), placements);
                 if (!admitted.ok()) { throw std::runtime_error(admitted.diagnostic); }
             } else {
                 for (const auto& row : document.references.rows) {

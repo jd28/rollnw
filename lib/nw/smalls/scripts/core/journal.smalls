@@ -5,3 +5,9 @@
 [[native]] fn remove_entry(actor: object, quest_tag: string): bool;
 [[native]] fn get_entry(actor: object, quest_tag: string): int;
 [[native]] fn is_completed(actor: object, quest_tag: string): bool;
+
+// Scope 0 personal, 1 party, 2 world. Outcome 0 active, 1 completed, 2 failed, 3 abandoned.
+// Absolute counters never regress. Completion requires progress == target.
+[[native]] fn set_objective(actor: object, quest: string, name: string, scope: int, progress: int, target: int, outcome: int, optional: bool): bool;
+// Returns -1 when absent.
+[[native]] fn objective_progress(actor: object, quest: string, name: string, scope: int): int;

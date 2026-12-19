@@ -1,5 +1,7 @@
 #include "sim_checkpoints.hpp"
 
+#include "../objects/scale.hpp"
+
 #include "../kernel/Kernel.hpp"
 #include "../objects/AreaSpatialIndex.hpp"
 #include "../objects/LocalData.hpp"
@@ -259,6 +261,17 @@ struct AreaKey {
         return H::combine(std::move(h), k.template_resref, k.occurrence);
     }
 };
+
+bool valid_journal_row(const LiveCheckpointJournalRow& row)
+{
+    if (row.quest_tag.empty() || !row.objective.valid()) { return false; }
+    if (row.objective.name.empty()) { return true; }
+    if (row.quest_tag.size() > gameplay::journal_objective_limit || row.entry_id || row.xp_awarded
+        || row.completed != (row.objective.outcome == gameplay::JournalOutcome::completed)) { return false; }
+    return row.objective.scope == gameplay::JournalScope::actor
+        || (row.area_template_resref.empty() && !row.area_occurrence && !row.actor_slot
+            && row.actor_resref.empty() && row.actor_tag.empty());
+}
 
 struct CapturedActorIdentity {
     std::string area_template_resref;
@@ -666,9 +679,10 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
             }
         }
 
+        const bool objectives = scaled || std::ranges::any_of(snap.journal_rows, [](const auto& row) { return !row.objective.name.empty(); });
         for (const auto& jrow : snap.journal_rows) {
-            if (jrow.quest_tag.empty()) {
-                error = "live checkpoint journal row has empty quest_tag";
+            if (!valid_journal_row(jrow)) {
+                error = "invalid live checkpoint journal row";
                 return false;
             }
             if (!write_string_u16(payload, jrow.area_template_resref, live_checkpoint_max_name_bytes, error)) {
@@ -685,7 +699,8 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
                 return false;
             }
             constexpr size_t journal_fixed_bytes = 4u + 4u + 8u + 2u;
-            if (!check_payload_budget(payload, journal_fixed_bytes + (scaled ? 1u : 0u), error)) {
+            const auto suffix = objectives ? journal_objective_wire_bytes(jrow.objective) : 0;
+            if (!check_payload_budget(payload, journal_fixed_bytes + suffix, error)) {
                 return false;
             }
             write_u32(payload, jrow.entry_id);
@@ -693,15 +708,14 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
             write_u64(payload, jrow.updated_tick);
             write_u8(payload, jrow.completed ? 1u : 0u);
             write_u8(payload, 0u);
-            // RNLC v2+ rows end with a length-prefixed objective. Legacy stages have none.
-            if (scaled) { write_u8(payload, 0u); }
+            if (objectives) { append_journal_objective(payload, jrow.objective); }
         }
 
         const uint64_t checksum = XXH3_64bits(payload.data(), payload.size());
         auto& out = staged[i];
         out.reserve(rnlc_header_bytes + payload.size());
         out.append(rnlc_magic, sizeof(rnlc_magic));
-        write_u16(out, scaled ? live_checkpoint_format_version : 1);
+        write_u16(out, scaled ? live_checkpoint_format_version : (objectives ? 2 : 1));
         write_u16(out, 0u);
         write_u32(out, static_cast<uint32_t>(payload.size()));
         write_u64(out, checksum);
@@ -964,9 +978,8 @@ bool decode_live_checkpoints(std::span<const std::string_view> inputs,
                 return false;
             }
             jrow.completed = completed != 0u;
-            uint8_t objective_length = 0;
-            if (version >= 2 && (!r.read_u8(objective_length) || objective_length != 0)) {
-                error = "unsupported or truncated live checkpoint journal objective";
+            if (version >= 2 && (!read_journal_objective(r.data, r.pos, jrow.objective) || !valid_journal_row(jrow))) {
+                error = "invalid live checkpoint journal objective";
                 return false;
             }
         }
@@ -1145,16 +1158,17 @@ bool capture_live_checkpoint(const SimRuntime& runtime,
         staged.areas.push_back(std::move(area_row));
     }
 
+    const CapturedActorIdentity shared{};
     staged.journal_rows.reserve(runtime.journal.rows.size());
     for (const auto& jrow : runtime.journal.rows) {
         const auto it = actor_identities.find(jrow.actor.to_ull());
-        if (it == actor_identities.end()) {
+        if (it == actor_identities.end() && jrow.objective.scope == gameplay::JournalScope::actor) {
             continue;
         }
         if (staged.journal_rows.size() >= live_checkpoint_max_journal_rows) {
             return false;
         }
-        const auto& ident = it->second;
+        const auto& ident = jrow.objective.scope == gameplay::JournalScope::actor ? it->second : shared;
         staged.journal_rows.push_back(LiveCheckpointJournalRow{
             .area_template_resref = ident.area_template_resref,
             .area_occurrence = ident.area_occurrence,
@@ -1166,12 +1180,13 @@ bool capture_live_checkpoint(const SimRuntime& runtime,
             .xp_awarded = jrow.xp_awarded,
             .updated_tick = jrow.updated_tick,
             .completed = jrow.completed,
+            .objective = jrow.objective,
         });
     }
     std::sort(staged.journal_rows.begin(), staged.journal_rows.end(),
         [](const LiveCheckpointJournalRow& a, const LiveCheckpointJournalRow& b) {
-            return std::tie(a.area_template_resref, a.area_occurrence, a.actor_slot, a.quest_tag)
-                < std::tie(b.area_template_resref, b.area_occurrence, b.actor_slot, b.quest_tag);
+            return std::tie(a.area_template_resref, a.area_occurrence, a.actor_slot, a.quest_tag, a.objective.scope, a.objective.party, a.objective.name)
+                < std::tie(b.area_template_resref, b.area_occurrence, b.actor_slot, b.quest_tag, b.objective.scope, b.objective.party, b.objective.name);
         });
 
     out_snapshot = std::move(staged);
@@ -1368,9 +1383,13 @@ bool restore_live_checkpoint(SimRuntime& runtime,
     std::vector<gameplay::ActorJournalRow> restored_journal_rows;
     restored_journal_rows.reserve(snapshot.journal_rows.size());
     for (const auto& jrow : snapshot.journal_rows) {
-        if (jrow.quest_tag.empty()) {
-            diagnostic = "Checkpoint journal row has empty quest_tag";
+        if (!valid_journal_row(jrow)) {
+            diagnostic = "Invalid checkpoint journal row";
             return false;
+        }
+        if (jrow.objective.scope != gameplay::JournalScope::actor) {
+            restored_journal_rows.push_back({.quest_tag = jrow.quest_tag, .updated_tick = jrow.updated_tick, .completed = jrow.completed, .objective = jrow.objective});
+            continue;
         }
         const AreaKey key{.template_resref = jrow.area_template_resref, .occurrence = jrow.area_occurrence};
         const auto area_it = snap_area_index_by_key.find(key);
@@ -1401,7 +1420,7 @@ bool restore_live_checkpoint(SimRuntime& runtime,
         }
 
         uint32_t cat_idx = UINT32_MAX;
-        if (runtime.journal.has_catalog) {
+        if (jrow.objective.name.empty() && runtime.journal.has_catalog) {
             if (const auto cit = runtime.journal.category_by_tag.find(jrow.quest_tag);
                 cit != runtime.journal.category_by_tag.end()) {
                 cat_idx = cit->second;
@@ -1415,6 +1434,7 @@ bool restore_live_checkpoint(SimRuntime& runtime,
             .xp_awarded = jrow.xp_awarded,
             .updated_tick = jrow.updated_tick,
             .completed = jrow.completed,
+            .objective = jrow.objective,
         });
     }
 
@@ -1581,8 +1601,13 @@ bool restore_live_checkpoint(SimRuntime& runtime,
     // Restore journal rows while preserving the loaded journal catalog.
     runtime.journal.rows = std::move(restored_journal_rows);
     runtime.journal.dirty_actors.clear();
+    runtime.journal.shared_dirty = false;
     for (const auto& row : runtime.journal.rows) {
-        runtime.journal.dirty_actors.insert(row.actor.to_ull());
+        if (row.objective.scope == gameplay::JournalScope::actor) {
+            runtime.journal.dirty_actors.insert(row.actor.to_ull());
+        } else {
+            runtime.journal.shared_dirty = true;
+        }
     }
 
     // Reindex spatial buckets in one batch.

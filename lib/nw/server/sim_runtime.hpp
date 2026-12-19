@@ -40,6 +40,7 @@ struct SimSessionInputState {
     uint64_t last_sequence = 0;
     std::deque<SimCommand> pending_commands;
     SimCommand coalesced_move_axis{};
+    SimCommand approaching_speaker{}; // Original talk request until arrival or replacement.
     SimSessionRole role = SimSessionRole::player;
     ObjectHandle own_avatar{};
     AreaInstanceId own_avatar_area{};
@@ -48,6 +49,9 @@ struct SimSessionInputState {
     bool needs_pose_baseline = true;
     bool resync_required = false;
     bool owns_spawned_actor = false;
+    uint8_t inventory_page = 0;
+    bool inventory_dirty = false;
+    bool equipment_visual_dirty = false;
     bool journal_snapshot_dirty = false;
     bool journal_snapshot_baseline = true;
     uint32_t pose_keyframe_cursor = 0;
@@ -163,6 +167,7 @@ struct SimPendingPlaceableInteract {
 
 constexpr float sim_default_door_interact_reach = 2.25f;
 constexpr float sim_default_placeable_interact_reach = 2.25f;
+constexpr float sim_default_conversation_reach = 2.25f;
 
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
 // navigation state, trigger polygons, bounded script/GC budgets, per-session
@@ -303,14 +308,14 @@ bool collect_sim_event_batch_chunks(SimRuntime& runtime,
     std::vector<uint32_t>& out_session_indices,
     std::vector<SimEventBatch>& out_batches);
 
-// Batch Lane B drain for staged rich conversation snapshots (RNCV v1).
+// Batch Lane B drain for staged rich conversation snapshots (RNCV v1/v2).
 // Skips sessions currently marked resync_required.
 bool collect_sim_conversation_snapshots(SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::vector<uint32_t>& out_session_indices,
     std::vector<SimConversationSnapshot>& out_snapshots);
 
-// Batch Lane B collector for dirty actor journal snapshots (RNJV v1).
+// Batch Lane B collector for dirty actor journal snapshots (RNJV v1/v2).
 // Drains runtime.journal dirty actors first, then emits one full bounded
 // SimJournalSnapshot for each requested non-resyncing session marked dirty.
 bool collect_sim_journal_snapshots(SimRuntime& runtime,

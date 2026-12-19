@@ -25,6 +25,8 @@ checkpoint history. Related work that remains unresolved stays active.
 
 ## Gameplay work
 
+- [Live patrol combat](live-patrol-combat.md) — playable quest, event-to-animation contract and outstanding impact timing.
+
 - [Ability use pipeline](server-ability-use-pipeline.md) — gameplay resolution is complete. Ground decals and wall clipping remain open.
 - [Controlled-character movement prediction](live-client-movement-prediction.md) — make direct movement and the follow camera respond immediately while the server resolves movement.
 

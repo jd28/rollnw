@@ -338,6 +338,88 @@ can interrupt it, preserving the equipment state already committed. Other slots
 and creatures without draw clips change immediately. Combat,
 encounters, general gameplay scripts, and gameplay persistence are not included.
 
+### Playing The Missing Patrol
+
+Build the client, server and tests with renderer support. From the repository
+root, generate the small single-player project and launch a fresh live preview.
+Use a full NWN installation for the models and animations.
+
+```sh
+(cd build/tests && ./rollnw_test --gtest_filter=GameplayNarrative.MissingPatrol)
+./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/missing_patrol --play-mode preview
+```
+
+Click the scout ahead of you. Choose **I'll go** to receive a dagger in your
+right hand. Press **I** to see your gear. Click an equipped item to stow it.
+Select a carried item and click a slot, or drag it onto the slot, to equip it.
+The server checks the move. **I** or **Escape** closes the window. Live play
+continues while it is open.
+
+Turn around and follow the street south. A storm rolls in on the module clock.
+Hover a living wolf for a red outline and the attack cursor. Click once to
+approach and keep fighting. Damage numbers rise above the target when the
+blow lands. Living creatures block movement. You can walk over defeated wolves.
+**Ctrl-click** or **Shift-click** forces an attack on a neutral creature.
+Click the ground to break off. The lower
+left shows health, target HP and the last three results. A miss and a hit
+that dealt zero damage have different messages.
+
+Clear the three wolves and click the sword beyond them. Wait for **Item recovered**.
+Press **J** to check your objectives. You can equip the sword or leave it in
+your pack. Click the scout to walk back and show the sword. After the report, talk again for the epilogue. Relaunch the command
+to restart after defeat. This adventure uses the live preview server. F9 runs
+the separate editor movement and inventory preview.
+
+The [encounter script](../../tests/gameplay/patrol.smalls) owns the quest,
+target selection and completion checks. The [combat notes](../../issues/live-patrol-combat.md)
+cover server authority, presentation and remaining timing limits.
+
+### Replaying the scout conversation
+
+Run these commands from the repository root after building the client, server and tests.
+
+```sh
+(cd build/tests && ./rollnw_test --gtest_filter='GameplayNarrative.ScoutAtTheGate')
+./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/scout_gate --play-mode preview
+```
+
+Click the scout ahead of you. The first reply shows why it is locked. Click
+**Teach me** or press **2**. Finish the exchange, click the ground to walk
+away, then click the scout again. Your character walks back and faces the
+scout before the greeting starts. An idle scout turns to meet your gaze.
+Clicking elsewhere on the ground cancels the approach. Give the signal and
+press **J** to see which objectives belong to you, your party and the world.
+
+Keys **1** through **9** select the corresponding numbered replies. Locked
+choices keep their numbers. Scroll for longer speeches or lists of replies.
+
+Press **H** during or after a conversation, or click **History** while
+speaking. The log opens at the latest line. Scroll up to read earlier lines.
+**H** or **Escape** returns you to play without selecting a reply or leaving
+the conversation. The log holds its place while you read. Reopen it to see
+anything said in the meantime.
+
+Your client keeps the last 48 spoken lines from this session, including
+replies confirmed by the server and final words from the speaker. Switching
+characters or leaving the session clears the log.
+
+In a shared session, click a nearby NPC who is already speaking to another
+player to listen. **Escape** stops listening. Only the controller can choose
+replies or end the conversation for everyone. See the
+[N1 authoring notes](../../issues/narrative-plot-and-dialogue-architecture.md#existing-dialog-authoring)
+for reply labels, lock reasons, private conversations and journal scripts.
+
+### Multilingual dialogue
+
+For Chinese, Arabic and other scripts, install PangoCairo 1.46 or newer with
+its development files and pkg-config before configuring the client. The
+machine running the game also needs fonts covering the scripts in the
+module, such as Noto Sans CJK and Noto Sans Arabic. The client shapes UTF-8
+dialogue and objective names using those fonts. Arabic replies put their
+numbers on the right. Builds without PangoCairo use the bundled RmlUi fonts
+and lack this shaping and fallback. The server supplies the authored text
+to all participants. Interface labels such as **Leave** are still in English.
+
 ### Replaying camera regressions
 
 With the client and tests built, run the following from the repository root.
@@ -384,8 +466,9 @@ an installation.
 ## Current limits
 
 - Editing does not yet cover every object field or NWToolset workflow.
-- Moving inventory Items into the world and picking up ground Items are not
-  supported. Area drops create new instances from blueprints.
+- In the editor, area drops create new instances from blueprints. Live play
+  supports ground pickup and the same **I** inventory grid as F9. The server
+  owns the live inventory and validates equipment changes.
 - Save All saves open modified native documents. It is not autosave or a
   project-wide export, and binary resources are not overwritten with JSON.
 

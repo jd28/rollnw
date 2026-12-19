@@ -2358,6 +2358,49 @@ bool Runtime::profile_creature_models(std::span<const CreatureModelSelection> in
     }
 }
 
+void Runtime::load_profile_creature_animations(const CompiledFunction* hook)
+{
+    CreatureAnimationSet staged{};
+    if (hook) {
+        ScopedRoots roots{*this, 1};
+        auto result = execute_compiled(profile_hook_module_, hook, {}, 10'000'000);
+        if (!result.ok()) { throw std::runtime_error(error_with_context(result.error_message)); }
+        require_with_context(result.value.type_id == hook->return_type && result.value.storage == ValueStorage::heap,
+            "Invalid profile creature animations");
+        roots.add(result.value);
+        const auto count = result.value.data.hptr.value ? array_size(result.value.data.hptr) : 0;
+        require_with_context(count <= staged.rows.size(), "Too many creature motions");
+        for (size_t i = 0; i < count; ++i) {
+            const auto value = element(*this, result.value, i);
+            const auto motion = field(*this, value, "motion", int_type()).data.ival;
+            require_with_context(motion >= 0 && static_cast<size_t>(motion) < staged.rows.size(), "Invalid creature motion");
+            auto& row = staged.rows[motion];
+            require_with_context(row.clips.empty(), "Repeated creature motion");
+            row.delay = field(*this, value, "delay", float_type()).data.fval;
+            row.duration = field(*this, value, "duration", float_type()).data.fval;
+            require_with_context(std::isfinite(row.delay) && row.delay >= 0 && std::isfinite(row.duration) && row.duration >= 0,
+                "Invalid creature animation window");
+            const auto read_clips = [&](const char* key, std::vector<std::string>& out) {
+                const auto clips = field(*this, value, key, type_id("array!(string)", false));
+                const auto size = clips.data.hptr.value ? array_size(clips.data.hptr) : 0;
+                require_with_context(size <= 16, "Too many creature animation candidates");
+                out.reserve(size);
+                for (size_t j = 0; j < size; ++j) {
+                    const auto clip = element(*this, clips, j);
+                    require_with_context(clip.data.hptr.value != 0, "Missing creature animation name");
+                    const auto name = get_string_view(clip.data.hptr);
+                    require_with_context(!name.empty() && name.size() <= 64, "Invalid creature animation name");
+                    out.emplace_back(name);
+                }
+            };
+            read_clips("clips", row.clips);
+            require_with_context(!row.clips.empty(), "Missing creature animation candidates");
+            read_clips("alternate_clips", row.alternate_clips);
+        }
+    }
+    creature_animations_ = std::move(staged);
+}
+
 bool Runtime::profile_startup_models(Vector<String>& output, String& error)
 {
     error.clear();
@@ -2538,6 +2581,13 @@ bool Runtime::profile_creature_names(std::span<const ObjectNameSelection> input,
 } // namespace nw::smalls
 
 namespace nw {
+
+const CreatureAnimationSet& creature_animations()
+{
+    static const CreatureAnimationSet empty{};
+    const auto* runtime = kernel::services().get<smalls::Runtime>();
+    return runtime ? runtime->profile_creature_animations() : empty;
+}
 
 bool read_marker_displays(std::span<const ObjectHandle> markers,
     std::span<ObjectMarkerDisplay> states)

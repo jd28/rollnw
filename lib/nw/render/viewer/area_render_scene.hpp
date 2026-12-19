@@ -34,6 +34,7 @@ struct AreaRenderSourceInfo {
     int16_t tile_y = -1;
     uint8_t tile_orientation = 0;
     bool static_candidate = false;
+    bool main_hand_occupied = false; // Set only on a rig with an attached main-hand model.
     // Transient replacement geometry is rendered but never owns a tile pick.
     // The suppressed authored tile remains the stable picking source.
     bool tile_preview = false;
@@ -211,10 +212,13 @@ void select_area_objects(
     std::span<const nw::ObjectType> kinds,
     std::span<const nw::ObjectHandle> objects) noexcept;
 
-// Traces each normalized pointer ray against the current rendered triangles
-// owned by the candidate objects. Record bounds are broad-phase rejection only;
-// crossing empty space inside a bound is a miss. candidates is a borrowed dense
-// snapshot-local array and candidate_index indexes it. Empty candidate batches
+enum class AreaCandidateMode : uint8_t { exact,
+    live_interaction };
+
+// Traces each normalized pointer ray against the current rendered triangles.
+// In live interaction mode only, a miss can select the nearest visible creature
+// part by the ellipsoid inside its bounds. Mesh hits always win. The borrowed
+// candidates array is snapshot-local and candidate_index indexes it. Empty batches
 // produce misses; invalid, stale, or duplicate handles reject the whole batch.
 // The transform does no allocation and does not mutate viewport selection.
 void select_area_object_candidates(
@@ -223,7 +227,8 @@ void select_area_object_candidates(
     const AreaRenderScene& records,
     const PreviewScene& scene,
     std::span<AreaObjectCandidateSelection> selections,
-    std::span<const TileCutaway> model_fade_amounts = {});
+    std::span<const TileCutaway> model_fade_amounts = {},
+    AreaCandidateMode mode = AreaCandidateMode::exact);
 
 // A pointer click is genuinely singular input. Keep it as a count-one wrapper
 // over the batch transform so candidate selection has one implementation.
@@ -232,7 +237,8 @@ void select_area_object_candidates(
     std::span<const nw::ObjectHandle> candidates,
     const AreaRenderScene& records,
     const PreviewScene& scene,
-    std::span<const TileCutaway> model_fade_amounts = {});
+    std::span<const TileCutaway> model_fade_amounts = {},
+    AreaCandidateMode mode = AreaCandidateMode::exact);
 
 struct AreaRenderSceneStats {
     uint32_t record_count = 0;

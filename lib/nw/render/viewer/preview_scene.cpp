@@ -538,10 +538,10 @@ std::string_view preferred_model_animation_name(const nw::model::Mdl& mdl, Prefe
 {
     switch (mdl.model.classification) {
     case nw::model::ModelClass::character: {
-        if (auto animation = find_first_animation(mdl, {"cpause1", "pause1"}); !animation.empty()) {
-            return animation;
+        for (const auto& name : creature_animations()[CreatureMotion::idle].clips) {
+            if (model_has_animation(mdl, name)) { return name; }
         }
-        break;
+        return {};
     }
     case nw::model::ModelClass::door: {
         if (auto animation = find_first_animation(mdl, {"closed", "opened1", "open"}); !animation.empty()) {

@@ -359,6 +359,11 @@ void Runtime::load_profile_display_hooks()
         throw std::runtime_error("runtime: invalid selected-profile startup_models hook");
     }
     profile_startup_models_hook_ = startup;
+    const auto* animations = profile_hook_module_->get_function("project_creature_animations");
+    if (animations && !function_has_signature(*this, animations, {}, type_id("array!(core.display.CreatureAnimation)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_creature_animations hook");
+    }
+    load_profile_creature_animations(animations);
     const auto* previews = profile_hook_module_->get_function("preview_resources");
     if (previews && !function_has_signature(*this, previews, std::span{parameters}.first(1), type_id("array!(core.preview.Resources)", false))) {
         throw std::runtime_error("runtime: invalid selected-profile preview_resources hook");
@@ -527,6 +532,8 @@ void Runtime::load_profile_gameplay_hooks()
     profile_replace_sound_radius_hook_ = nullptr;
     profile_cursor_resource_hook_ = nullptr;
     profile_script_slots_.fill(ProfileScriptFieldBinding{});
+    profile_enemy_faction_type_ = invalid_type_id;
+    profile_enemy_faction_offset_ = UINT32_MAX;
     profile_door_state_propset_type_ = invalid_type_id;
     profile_door_open_state_offset_ = UINT32_MAX;
     profile_door_locked_offset_ = UINT32_MAX;
@@ -685,6 +692,20 @@ void Runtime::load_profile_gameplay_hooks()
         return type_id(schema_name, false);
     };
 
+    const auto factions = resolve_descriptor_propset("enemy_faction_propset");
+    if (factions != invalid_type_id) {
+        if (const auto* def = get_struct_def(factions)) {
+            for (uint32_t i = 0; i < def->field_count; ++i) {
+                const auto& field = def->fields[i];
+                if (field.name.view() == "faction_id" && field.type_id == int_type()
+                    && size_t(field.offset) + sizeof(int32_t) <= def->size) {
+                    profile_enemy_faction_type_ = factions;
+                    profile_enemy_faction_offset_ = field.offset;
+                    break;
+                }
+            }
+        }
+    }
     const TypeID door_type = resolve_descriptor_propset("door_state_propset");
     if (door_type != invalid_type_id) {
         if (const auto* def = get_struct_def(door_type)) {
@@ -1455,6 +1476,21 @@ StringView Runtime::get_script_param(StringView key) const noexcept
         }
     }
     return {};
+}
+
+void Runtime::profile_enemy_factions(std::span<const ObjectHandle> actors, std::span<int32_t> out)
+{
+    std::ranges::fill(out, -1);
+    if (actors.size() != out.size() || profile_enemy_faction_type_ == invalid_type_id) { return; }
+    for (size_t i = 0; i < actors.size(); ++i) {
+        const auto ref = find_propset_ref(profile_enemy_faction_type_, actors[i]);
+        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr
+            || !reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr)->alive()) { continue; }
+        const auto* data = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+        int32_t id = -1;
+        std::memcpy(&id, data + profile_enemy_faction_offset_, sizeof(id));
+        if (id >= 0 && id <= UINT16_MAX) { out[i] = id; }
+    }
 }
 
 bool Runtime::profile_door_open_states(std::span<const ObjectHandle> doors,

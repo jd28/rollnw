@@ -454,6 +454,77 @@ TEST(LivePlaySessionTest, EventBatchesUpdateDoorsActorsResyncAndBoundedHistory)
     EXPECT_EQ(session.recent_events.back().tick, 24 + live_recent_event_limit + 49);
 }
 
+TEST(LivePlaySessionTest, HistoryKeepsOnlyHeardLinesAcrossTurnsAndDropsOldest)
+{
+    LivePlaySession session;
+    session.world = 1;
+    session.controlled_actor = make_handle(10, ObjectType::creature);
+    server::SimConversationSnapshot greeting{
+        .world = 1,
+        .tick = 2,
+        .conversation_id = 1,
+        .listener = session.controlled_actor,
+        .speaker = make_handle(20, ObjectType::creature),
+        .entry_text = "暗号是什么？",
+        .speaker_tag = "Scout",
+        .replies = {{.reply_index = 0, .text = "Hidden", .locked_reason = "Locked"},
+            {.reply_index = 2, .text = "علّمني الإشارة."}},
+    };
+    auto refresh = greeting;
+    ++refresh.tick;
+    auto end = refresh;
+    ++end.tick;
+    end.status = uint8_t(gameplay::ConversationStatus::ended);
+    end.entry_text = "Two short whistles and one long.";
+    end.selected_reply = 2;
+    end.replies.clear();
+    const std::array turns{greeting, refresh, end, end, greeting};
+    const auto result = apply_live_conversation_snapshots(session, turns);
+    EXPECT_EQ(result.dropped_stale, 1u);
+    const auto& lines = session.dialogue_history;
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[0].speaker, "Scout");
+    EXPECT_EQ(lines[0].text, greeting.entry_text);
+    EXPECT_EQ(lines[1].speaker, "You");
+    EXPECT_EQ(lines[1].text, greeting.replies.back().text);
+    EXPECT_TRUE(lines[1].reply);
+    EXPECT_EQ(lines[2].text, end.entry_text);
+    EXPECT_TRUE(session.observed_reply.empty());
+
+    // Joining halfway through cannot reveal a choice from another conversation.
+    auto joined = greeting;
+    joined.role = uint8_t(server::SimConversationRole::observer);
+    joined.conversation_id = 2;
+    joined.tick = 5;
+    joined.selected_reply = 2;
+    auto advance = joined;
+    ++advance.tick;
+    advance.entry_text = "Look east.";
+    advance.selected_reply = 0; // Locked, never a spoken line.
+    const std::array observed{joined, advance};
+    (void)apply_live_conversation_snapshots(session, observed);
+    ASSERT_EQ(lines.size(), 5u);
+    EXPECT_TRUE(session.observed_reply.empty());
+    advance.selected_reply = 2;
+    ++advance.tick;
+    advance.entry_text = "At the wall.";
+    (void)apply_live_conversation_snapshots(session, {&advance, 1});
+    ASSERT_EQ(lines.size(), 7u);
+    EXPECT_EQ(lines[5].speaker, "Player");
+    EXPECT_EQ(lines[5].text, session.observed_reply);
+
+    for (size_t i = 0; i < live_dialogue_history_limit + 1; ++i) {
+        ++advance.tick;
+        advance.selected_reply = UINT32_MAX;
+        advance.entry_text = std::to_string(i);
+        (void)apply_live_conversation_snapshots(session, {&advance, 1});
+    }
+    ASSERT_EQ(lines.size(), live_dialogue_history_limit);
+    EXPECT_EQ(lines.front().text, "1");
+    reset_live_session(session);
+    EXPECT_TRUE(lines.empty());
+}
+
 TEST(LivePlaySessionTest, ConversationAndJournalSnapshotsApplyAndRejectStale)
 {
     LivePlaySession session;
@@ -750,8 +821,18 @@ TEST(LivePlaySessionTest, DmSessionReadyAreaChangedControlChangedAndCommands)
             .kind = server::SimEventKind::control_changed,
         }},
     };
+    const server::SimConversationSnapshot old_turn{.world = session.world, .tick = 13, .listener = dm_avatar, .entry_text = "Private"};
+    const server::SimJournalSnapshot old_quests{.world = session.world, .tick = 13, .actor = dm_avatar};
+    EXPECT_EQ(apply_live_conversation_snapshots(session, {&old_turn, 1}).applied, 1u);
+    ASSERT_EQ(session.dialogue_history.size(), 1u);
+    EXPECT_EQ(apply_live_journal_snapshots(session, {&old_quests, 1}).applied, 1u);
     (void)apply_live_event_batches(session, std::span{&possess_batch, 1});
     EXPECT_EQ(session.controlled_actor, npc_target);
+    EXPECT_FALSE(session.active_conversation);
+    EXPECT_TRUE(session.dialogue_history.empty());
+    EXPECT_FALSE(session.active_journal);
+    EXPECT_EQ(apply_live_conversation_snapshots(session, {&old_turn, 1}).dropped_invalid, 1u);
+    EXPECT_EQ(apply_live_journal_snapshots(session, {&old_quests, 1}).dropped_invalid, 1u);
     EXPECT_TRUE(session.possessing);
 
     server::SimEventBatch unpossess_batch{

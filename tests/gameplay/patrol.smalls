@@ -1,0 +1,98 @@
+// The missing patrol. Personal acceptance and turn-in, shared pack counter.
+// Only the three wolves have these combat and death handlers.
+import core.area as Area;
+import core.creature as C;
+import core.item as I;
+import nwn1.item as Gear;
+import nwn1.creature_state as Training;
+from core.types import { Feat };
+import nwn1.constants as Const;
+import core.journal as J;
+import core.object as O;
+from core.combat import { AttackTarget };
+from nwn1.propsets import { CreatureHealth, CreatureStats };
+
+const quest = "The missing patrol";
+const pack = "Defeat the wolves south of the gate";
+const report = "Show the patrol sword to the scout";
+
+fn accept(speaker: object, pc: object) {
+    if (!(pc is Creature) || J.objective_progress(pc, quest, report, 0) >= 0) { return; }
+    // This preview starts with a fresh unarmed avatar. Grant the watch's
+    // training once, even if the player asks for directions again.
+    var hero = pc as Creature;
+    // The preview blueprint has no starting feats. The watch trains the
+    // recruit in simple weapons (dagger) and martial weapons (short sword).
+    Training.add_feat(hero, Feat(46));
+    Training.add_feat(hero, Feat(45));
+    for (var weapon in I.inventory_items(speaker)) {
+        if (O.get_tag(weapon as object) != "WATCH_DAGGER") { continue; }
+        if (!I.inventory_remove_item(speaker, weapon)) { return; }
+        if (!I.inventory_add_item(pc, weapon)) {
+            I.inventory_add_item(speaker, weapon);
+            return;
+        }
+        Gear.equip_item(hero, weapon, Const.equip_index_righthand);
+        break;
+    }
+    var stats = get_propset!(CreatureStats)(hero);
+    stats.abilities[0] = 18;
+    var health = get_propset!(CreatureHealth)(hero);
+    health.hp_base_for_max = 48;
+    health.hp_current = 48;
+    health.hp_max = 48;
+    C.set_vitals(hero, 48, 48);
+    if (J.objective_progress(pc, quest, pack, 2) < 0) {
+        J.set_objective(pc, quest, pack, 2, 0, 3, 0, false);
+    }
+    J.set_objective(pc, quest, report, 0, 0, 1, 0, false);
+}
+
+fn hunt(self: object): AttackTarget {
+    var p = O.get_position(self);
+    var nearby = Area.creatures_within(O.get_area(self), p.x, p.y, p.z, 6.0);
+    for (var candidate in nearby) {
+        var actor = candidate as object;
+        if (J.objective_progress(actor, quest, report, 0) == 0 && C.get_vitals_hp_current(candidate) > 0) {
+            return AttackTarget(actor);
+        }
+    }
+    return AttackTarget(O.invalid);
+}
+
+fn retaliate(_self: object, other: Creature): AttackTarget {
+    return AttackTarget(other as object);
+}
+
+fn fallen(self: object) {
+    var n = J.objective_progress(self, quest, pack, 2);
+    if (n < 0) { n = 0; }
+    if (n < 3) {
+        J.set_objective(self, quest, pack, 2, n + 1, 3, n == 2 ? 1 : 0, false);
+    }
+}
+
+fn ready(_speaker: object, pc: object): bool {
+    if (J.objective_progress(pc, quest, report, 0) != 0 || J.objective_progress(pc, quest, pack, 2) != 3) {
+        return false;
+    }
+    var hand = I.get_equipped_item(pc as Creature, Const.equip_index_righthand);
+    if (O.get_tag(hand as object) == "PATROL_BLADE") { return true; }
+    var offhand = I.get_equipped_item(pc as Creature, Const.equip_index_lefthand);
+    if (O.get_tag(offhand as object) == "PATROL_BLADE") { return true; }
+    var items = I.inventory_items(pc);
+    for (var item in items) {
+        if (O.get_tag(item as object) == "PATROL_BLADE") { return true; }
+    }
+    return false;
+}
+
+fn finish(speaker: object, pc: object) {
+    if (ready(speaker, pc)) {
+        J.set_objective(pc, quest, report, 0, 1, 1, 1, false);
+    }
+}
+
+fn done(_speaker: object, pc: object): bool {
+    return J.objective_progress(pc, quest, report, 0) == 1;
+}

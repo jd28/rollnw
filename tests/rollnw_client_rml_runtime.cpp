@@ -1,4 +1,8 @@
 #include "client_rml_runtime.hpp"
+#include "dialogue_text.hpp"
+#include "live_play_hud_view.hpp"
+#include "play_preview_inventory.hpp"
+#include "runtime_input.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/util/scope_exit.hpp>
@@ -23,12 +27,17 @@ public:
     void RenderGeometry(Rml::CompiledGeometryHandle, Rml::Vector2f, Rml::TextureHandle) override { }
     void ReleaseGeometry(Rml::CompiledGeometryHandle) override { ++released; }
     Rml::TextureHandle LoadTexture(Rml::Vector2i&, const Rml::String&) override { return 0; }
-    Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte>, Rml::Vector2i) override { return 0; }
+    Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> pixels, Rml::Vector2i size) override
+    {
+        EXPECT_EQ(pixels.size(), size_t(size.x) * size.y * 4);
+        return ++textures;
+    }
     void ReleaseTexture(Rml::TextureHandle) override { }
     void EnableScissorRegion(bool) override { }
     void SetScissorRegion(Rml::Rectanglei) override { }
     size_t compiled = 0;
     size_t released = 0;
+    size_t textures = 0;
 };
 
 } // namespace
@@ -55,6 +64,290 @@ protected:
     NullRenderInterface renderer;
     Rml::SystemInterface system;
 };
+
+TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
+{
+    using namespace nw::toolset;
+    using Kind = nw::server::SimCommandKind;
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    ASSERT_TRUE(runtime.create_overlay_contexts({960, 660}));
+    auto* context = runtime.contexts().palette;
+    PlayPreviewState panel;
+    ItemIconTextureCache cache;
+    panel.inventory_icons = &cache;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/preview_inventory"}, nw::ResourceType::rml});
+    ASSERT_NE(doc, nullptr);
+    panel.inventory_document = doc;
+    PlayPreviewInventoryListener listener{panel};
+    for (const auto* event : play_inventory_events) {
+        context->AddEventListener(event, &listener);
+    }
+    const auto detach = create_scope_exit([&] {
+        for (const auto* event : play_inventory_events) {
+            context->RemoveEventListener(event, &listener);
+        }
+    });
+    LivePlaySession session;
+    session.phase = LiveSessionPhase::ready;
+    session.world = 9;
+    const nw::ObjectHandle hero{nw::ObjectID{91}, nw::ObjectType::creature, 2};
+    const nw::ObjectHandle item{nw::ObjectID{92}, nw::ObjectType::item, 3};
+    session.controlled_actor = hero;
+    RuntimeInputState input;
+    toggle_live_inventory(panel, session, input);
+    ASSERT_TRUE(doc->IsVisible());
+    ASSERT_EQ(session.pending_commands.size(), 1u);
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);
+    EXPECT_EQ(session.pending_commands.back().param0, 0);
+    nw::server::SimInventorySnapshot update;
+    update.grid.context = {9, 1, 5};
+    update.grid.scope = hero;
+    auto& page = update.grid.pages.emplace_back();
+    page.world = 9;
+    page.selection.owner = hero;
+    page.page_count = 6;
+    page.row_count = 6;
+    page.column_count = 10;
+    page.items.push_back({item, 0, 1, 0, 1, 2, false});
+    update.icons.context = update.grid.context;
+    update.icons.scope = hero;
+    update.icons.icons.world = 9;
+    update.icons.icons.items.push_back({item, {0, 0}});
+    update.summaries.push_back({{item, "inventory_item", 1, nw::LanguageID::english},
+        {{"Inventory", "Name", "Watch dagger"}, {"Inventory", "Resref", "dagger"}, {"Inventory", "Stack", "1"}}});
+    auto stale = update;
+    ASSERT_EQ(apply_live_inventory_snapshots(session, {&update, 1}).applied, 1u);
+    EXPECT_EQ(apply_live_inventory_snapshots(session, {&stale, 1}).dropped_stale, 1u);
+    stale.grid.scope = item;
+    EXPECT_EQ(apply_live_inventory_snapshots(session, {&stale, 1}).dropped_invalid, 1u);
+    sync_play_preview_inventory(panel);
+    context->Update();
+    ASSERT_EQ(panel.inventory_rows.status, InventoryViewStatus::ready) << panel.inventory_rows.diagnostic;
+    auto* carried = doc->QuerySelector(".preview_inventory_item");
+    ASSERT_NE(carried, nullptr);
+    EXPECT_EQ(carried->GetAttribute<Rml::String>("title", ""), "Watch dagger");
+    carried->Click();
+    sync_play_preview_inventory(panel);
+    auto* hand = doc->GetElementById("preview_equipment_slots")->GetChild(4);
+    ASSERT_NE(hand, nullptr);
+    hand->Click();
+    sync_play_preview_inventory(panel);
+    ASSERT_EQ(session.pending_commands.size(), 2u);
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::equip_item);
+    EXPECT_EQ(session.pending_commands.back().param0, 4);
+    EXPECT_EQ(session.pending_commands.back().target, item);
+    EXPECT_FALSE(panel.inventory_rows.equipment[4].assigned());
+    auto equipped = *session.inventory;
+    equipped.grid.context.sequence = equipped.icons.context.sequence = 6;
+    equipped.grid.pages[0].items.clear();
+    equipped.grid.pages[0].equipment[4] = item;
+    ASSERT_EQ(apply_live_inventory_snapshots(session, {&equipped, 1}).applied, 1u);
+    sync_play_preview_inventory(panel);
+    ASSERT_TRUE(panel.inventory_rows.equipment[4].assigned());
+    doc->GetElementById("preview_equipment_slots")->GetChild(4)->Click();
+    sync_play_preview_inventory(panel);
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::unequip_item);
+    EXPECT_EQ(session.pending_commands.back().target, item);
+    doc->GetElementById("preview_inventory_next")->Click();
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);
+    EXPECT_EQ(session.pending_commands.back().param0, 1);
+    doc->GetElementById("preview_inventory_close")->Click();
+    EXPECT_FALSE(doc->IsVisible());
+    EXPECT_EQ(panel.live_inventory, nullptr);
+}
+
+TEST_F(ClientRmlRuntime, CombatReadoutShowsServerResultsAndNeverCapturesWorldClicks)
+{
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    auto* context = runtime.contexts().toolset;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/live_play_hud"}, nw::ResourceType::rml});
+    ASSERT_NE(doc, nullptr);
+    nw::toolset::LivePlayHudView view{.document = doc};
+    nw::toolset::LivePlayHudState hud;
+    hud.has_vitals = true;
+    hud.hp_current = 17;
+    hud.hp_max = 20;
+    hud.opponent_hp = 3;
+    hud.opponent_max = 7;
+    hud.outcomes[0] = {.value0 = 4, .value1 = 2, .kind = nw::server::SimEventKind::attack_resolved};
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    auto* panel = doc->GetElementById("live_hud_combat");
+    ASSERT_NE(panel, nullptr);
+    EXPECT_TRUE(panel->IsVisible());
+    EXPECT_NE(panel->GetInnerRML().find("17 / 20"), std::string::npos);
+    EXPECT_NE(panel->GetInnerRML().find("3 / 7"), std::string::npos);
+    EXPECT_NE(panel->GetInnerRML().find("You hit for 4"), std::string::npos);
+    EXPECT_NE(panel->GetInnerRML().find("[I] Inventory"), std::string::npos);
+    EXPECT_FALSE(live_play_hud_contains_point(view, {80, 600}));
+    auto* layer = doc->GetElementById("live_hud_damage");
+    ASSERT_NE(layer, nullptr);
+    std::array<nw::toolset::LiveDamageNumber, 2> damage{{{{420, 300}, 0.0f, 12, false, true}, {{180, 280}, 0.8f, 3, true, false}}};
+    sync_live_play_hud_document(view, hud, true, 60, 0, damage);
+    context->Update();
+    ASSERT_EQ(layer->GetNumChildren(), 2);
+    auto* number = layer->GetChild(0);
+    EXPECT_TRUE(number->IsClassSet("critical"));
+    EXPECT_EQ(number->GetInnerRML(), "12");
+    EXPECT_TRUE(layer->GetChild(1)->IsClassSet("incoming"));
+    const auto pos = number->GetAbsoluteOffset(Rml::BoxArea::Border);
+    EXPECT_NEAR(pos.x + number->GetOffsetWidth() / 2, 480.0f, 1.0f);
+    EXPECT_FALSE(live_play_hud_contains_point(view, {480, 280}));
+    damage[0].pixel.y -= 20;
+    sync_live_play_hud_document(view, hud, true, 60, 0, damage);
+    context->Update();
+    EXPECT_EQ(number, layer->GetChild(0));
+    EXPECT_NEAR(number->GetAbsoluteOffset(Rml::BoxArea::Border).y, pos.y - 20, 1.0f);
+    sync_live_play_hud_document(view, hud, true);
+    EXPECT_EQ(layer->GetNumChildren(), 0);
+    hud.journal_open = true;
+    ++hud.revision;
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    EXPECT_FALSE(panel->IsVisible());
+}
+
+TEST_F(ClientRmlRuntime, LiveDialogueAndHistoryLeaveRoomForTheTerminal)
+{
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    auto* context = runtime.contexts().toolset;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/live_play_hud"}, nw::ResourceType::rml});
+    ASSERT_NE(doc, nullptr);
+    nw::toolset::LivePlayHudView view{.document = doc};
+    nw::toolset::LivePlayHudState hud;
+    hud.conversation_visible = true;
+    hud.speaker_tag = "Gate scout";
+    hud.entry_text = "Do you know the signal?";
+    hud.replies = {{.reply_index = 0, .text = "Teach me."}};
+    const auto layout = [&](int left, int bottom) {
+        sync_live_play_hud_document(view, hud, true, left, bottom);
+        context->Update();
+    };
+
+    layout(0, 0);
+    EXPECT_TRUE(live_play_hud_contains_point(view, {480, 650}));
+    // Opening the terminal and the DM sidebar leaves the turn unchanged.
+    layout(200, 240);
+    EXPECT_FALSE(live_play_hud_contains_point(view, {480, 650}));
+    EXPECT_FALSE(live_play_hud_contains_point(view, {100, 410}));
+    EXPECT_TRUE(live_play_hud_contains_point(view, {480, 410}));
+    hud.history.push_back({"Gate scout", hud.entry_text, false});
+    ++hud.revision;
+    layout(0, 180);
+    EXPECT_TRUE(live_play_hud_contains_point(view, {100, 470}));
+    EXPECT_FALSE(live_play_hud_contains_point(view, {480, 490}));
+    layout(0, 0);
+    EXPECT_TRUE(live_play_hud_contains_point(view, {480, 650}));
+}
+
+TEST_F(ClientRmlRuntime, LiveDialogueWrapsMixedScriptsAndReusesTextures)
+{
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    auto* context = runtime.contexts().toolset;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/live_play_hud"}, nw::ResourceType::rml});
+    ASSERT_NE(doc, nullptr);
+    nw::toolset::LivePlayHudView view{.document = doc};
+    nw::toolset::LivePlayHudState hud;
+    hud.conversation_visible = true;
+    hud.can_select_reply = true;
+    hud.speaker_tag = "城门守卫";
+    hud.entry_text = "还没听见巡逻队的哨声。你知道今晚的暗号吗？";
+    hud.replies = {{.reply_index = 0, .text = "متى تعود الدورية رقم 12؟", .tag = "الحرس", .locked_reason = "تعلّم الإشارة أولاً"},
+        {.reply_index = 2, .text = "学习暗号 <button id=\"injected\">"}};
+    auto render = [&] {
+        ++hud.conversation_revision;
+        ++hud.revision;
+        sync_live_play_hud_document(view, hud, true);
+        for (int i = 0; i < 3; ++i) {
+            context->Update();
+            context->Render();
+        }
+    };
+    render();
+    EXPECT_EQ(doc->GetElementById("injected"), nullptr);
+    auto* speaker = doc->GetElementById("live_hud_speaker");
+    auto* entry = doc->GetElementById("live_hud_entry_text");
+    auto* replies = doc->GetElementById("live_hud_replies");
+    ASSERT_NE(speaker, nullptr);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_NE(replies, nullptr);
+
+    ASSERT_EQ(replies->GetNumChildren(), 2);
+    if (nw::toolset::needs_dialogue_layout(hud.speaker_tag)) {
+        EXPECT_GT(speaker->GetOffsetWidth(), 40.0f);
+        Rml::ElementList paragraphs;
+        doc->GetElementsByTagName(paragraphs, "dialogue-text");
+        EXPECT_EQ(paragraphs.size(), 6u);
+        for (auto* paragraph : paragraphs) {
+            EXPECT_GT(paragraph->GetOffsetWidth(), 0.0f);
+        }
+        EXPECT_TRUE(replies->GetChild(0)->IsClassSet("rtl"));
+        EXPECT_FALSE(replies->GetChild(1)->IsClassSet("rtl"));
+    }
+    EXPECT_TRUE(replies->GetChild(0)->IsPseudoClassSet("disabled"));
+    EXPECT_FALSE(replies->GetChild(1)->IsPseudoClassSet("disabled"));
+    EXPECT_EQ(replies->GetChild(1)->GetAttribute<int>("data-reply", -1), 2);
+    const auto short_height = entry->GetOffsetHeight();
+    EXPECT_GT(short_height, 0);
+    const size_t textures = renderer.textures;
+    EXPECT_GT(textures, 0u);
+    ++hud.revision; // Unrelated HUD update
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    context->Render();
+    EXPECT_EQ(renderer.textures, textures);
+    for (int i = 0; i < 5; ++i) {
+        hud.entry_text += hud.entry_text;
+    }
+    render();
+    EXPECT_GT(entry->GetOffsetHeight(), short_height);
+    auto* turn = doc->GetElementById("live_hud_turn");
+    ASSERT_NE(turn, nullptr);
+    ASSERT_GT(turn->GetScrollHeight(), turn->GetClientHeight());
+    turn->SetScrollTop(turn->GetScrollHeight());
+    ++hud.revision;
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    context->Render();
+    EXPECT_GT(turn->GetScrollTop(), 0.0f);
+    hud.entry_text += "再见。";
+    render();
+    EXPECT_EQ(turn->GetScrollTop(), 0.0f);
+
+    nw::toolset::LivePlaySession session;
+    for (int i = 0; i < 10; ++i) {
+        session.dialogue_history.push_back({hud.speaker_tag, "请等一下。", false});
+        session.dialogue_history.push_back({"You", "أنتظر <button id=\"injected\">", true});
+    }
+    session.dialogue_history.push_back({"Gate scout", "Hail, traveler.", false});
+    session.dialogue_history.push_back({"You", "Greetings.", true});
+    ASSERT_TRUE(toggle_live_play_hud_history(session, hud));
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    context->Render();
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    context->Render();
+    auto* history = doc->GetElementById("live_hud_history");
+    ASSERT_NE(history, nullptr);
+    ASSERT_EQ(history->GetNumChildren(), 22);
+    auto* first = history->GetChild(20);
+    auto* second = history->GetChild(21);
+    EXPECT_GE(second->GetOffsetTop(), first->GetOffsetTop() + first->GetOffsetHeight());
+    EXPECT_EQ(doc->GetElementById("injected"), nullptr);
+    EXPECT_GT(history->GetScrollTop(), 0);
+    EXPECT_NEAR(history->GetScrollTop() + history->GetClientHeight(), history->GetScrollHeight(), 2.0f);
+    EXPECT_FALSE(turn->IsVisible());
+    EXPECT_FALSE(toggle_live_play_hud_history(session, hud));
+    sync_live_play_hud_document(view, hud, true);
+    context->Update();
+    EXPECT_TRUE(turn->IsVisible());
+    EXPECT_EQ(history->GetNumChildren(), 0);
+}
 
 TEST_F(ClientRmlRuntime, OwnsActualPackageFontsAndThreeContextRolesUntilExplicitShutdown)
 {

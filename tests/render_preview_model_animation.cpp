@@ -1437,6 +1437,112 @@ TEST(PreviewModelAnimation, GrabUsesSimulationTimeAndRestoresLocomotion)
     EXPECT_EQ(instance->animation.clip, 1u);
 }
 
+TEST(PreviewModelAnimation, CombatClipsSampleConfirmedActionTimeAndRestoreIdle)
+{
+    namespace viewer = nw::render::viewer;
+    using Action = viewer::AreaCreatureActionAnimation;
+    const nw::ObjectHandle owner{.id = nw::ObjectID{1}, .type = nw::ObjectType::creature, .version = 1};
+    for (const auto& [action, name] : {std::pair{Action::swing, "nwslashr"}, {Action::swing, "ca1slashr"},
+             {Action::dodge, "cdodgelr"}, {Action::flinch, "damages"}}) {
+        viewer::PreviewScene scene;
+        scene.is_area = true;
+        auto model = make_two_clip_render_model("combat");
+        model->animations[0].name = name;
+        model->animations[0].duration = 0.5f;
+        model->animations[1].name = "cpause1";
+        scene.add(std::move(model));
+        scene.static_area_model_info[0] = {.kind = nw::ObjectType::creature, .object = owner};
+        std::array inputs{viewer::AreaCreatureAnimationInput{.owner = owner, .action_time = 0.2f, .action = action}};
+        ASSERT_EQ(viewer::update_area_creature_animations(scene, inputs).missing_clip_count, 0u);
+        auto* instance = scene.static_model_instance(0);
+        ASSERT_NE(instance, nullptr);
+        EXPECT_EQ(instance->animation.clip, 0u);
+        EXPECT_FLOAT_EQ(instance->animation.time, 0.2f);
+        EXPECT_FALSE(instance->animation.looping);
+        inputs[0].action = Action::none;
+        viewer::update_area_creature_animations(scene, inputs);
+        EXPECT_EQ(instance->animation.clip, 1u);
+        EXPECT_TRUE(instance->animation.looping);
+    }
+}
+
+TEST(PreviewModelAnimation, MainHandAndDeathUseProfileClipsAndRetainTheLastPose)
+{
+    namespace viewer = nw::render::viewer;
+    using Action = viewer::AreaCreatureActionAnimation;
+    using Loc = viewer::AreaCreatureLocomotion;
+    const nw::ObjectHandle owner{.id = nw::ObjectID{1}, .type = nw::ObjectType::creature, .version = 1};
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    auto model = make_two_clip_render_model("combat");
+    model->animations[0].name = "nwslashr";
+    model->animations[1].name = "1hslashr";
+    for (const auto name : {"1hreadyr", "nwreadyr", "kdbckdie", "deadbck", "pause1"}) {
+        auto clip = model->animations[0];
+        clip.name = name;
+        model->animations.push_back(std::move(clip));
+    }
+    scene.add(std::move(model));
+    auto& info = scene.static_area_model_info[0];
+    info = {.kind = nw::ObjectType::creature, .object = owner, .main_hand_occupied = true};
+    auto& state = scene.static_model_instance(0)->animation;
+    viewer::AreaCreatureAnimationInput input{.owner = owner, .action_time = 0.5f, .action = Action::swing, .combat_ready = true};
+    const auto apply = [&] {
+        EXPECT_EQ(viewer::update_area_creature_animations(scene, {&input, 1}).missing_clip_count, 0u);
+        return state.clip;
+    };
+    EXPECT_EQ(apply(), 1u);
+    input.action = Action::none;
+    EXPECT_EQ(apply(), 2u);
+    EXPECT_TRUE(state.looping);
+    viewer::advance_render_model_animation_times(scene, 0.25f);
+    EXPECT_EQ(apply(), 2u);
+    EXPECT_FLOAT_EQ(state.time, 0.25f);
+    input.alternate_guard = true;
+    EXPECT_EQ(apply(), 2u); // No alternate stance on this rig.
+    EXPECT_FLOAT_EQ(state.time, 0.25f);
+    info.main_hand_occupied = false;
+    EXPECT_EQ(apply(), 3u);
+    input.action = Action::swing;
+    EXPECT_EQ(apply(), 0u);
+    input.action = Action::fall;
+    input.locomotion = Loc::dead;
+    EXPECT_EQ(apply(), 4u);
+    EXPECT_FLOAT_EQ(state.time, 0.5f);
+    EXPECT_FALSE(state.looping);
+    input.action = Action::none;
+    EXPECT_EQ(apply(), 5u);
+    viewer::advance_render_model_animation_times(scene, 6.0f);
+    EXPECT_EQ(apply(), 5u);
+    EXPECT_FLOAT_EQ(state.time, 0.0f);
+    EXPECT_FALSE(state.looping);
+    input.locomotion = Loc::idle;
+    input.combat_ready = false;
+    EXPECT_EQ(apply(), 6u);
+    EXPECT_TRUE(state.looping);
+}
+
+TEST(PreviewModelAnimation, CorpseWithoutHoldUsesTheFinalFallFrame)
+{
+    namespace viewer = nw::render::viewer;
+    const nw::ObjectHandle owner{.id = nw::ObjectID{1}, .type = nw::ObjectType::creature, .version = 1};
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    auto model = make_two_clip_render_model("without_hold");
+    model->animations[0].name = "pause1";
+    model->animations[1].name = "ckdbckdie";
+    model->animations[1].duration = 0.75f;
+    scene.add(std::move(model));
+    scene.static_area_model_info[0] = {.kind = nw::ObjectType::creature, .object = owner};
+    const viewer::AreaCreatureAnimationInput input{.owner = owner, .locomotion = viewer::AreaCreatureLocomotion::dead};
+    EXPECT_EQ(viewer::update_area_creature_animations(scene, {&input, 1}).missing_clip_count, 0u);
+    const auto& state = scene.static_model_instance(0)->animation;
+    EXPECT_EQ(state.clip, 1u);
+    EXPECT_FLOAT_EQ(state.time, 0.75f);
+    EXPECT_FALSE(state.looping);
+    EXPECT_EQ(viewer::update_area_creature_animations(scene, {&input, 1}).changed_model_count, 0u);
+}
+
 TEST(PreviewModelAnimation, MissingActionClipsPreserveTheirFallbackPolicy)
 {
     namespace viewer = nw::render::viewer;
@@ -1449,7 +1555,9 @@ TEST(PreviewModelAnimation, MissingActionClipsPreserveTheirFallbackPolicy)
     scene.add(std::move(model));
     scene.static_area_model_info[0] = {.kind = nw::ObjectType::creature, .object = owner};
     for (const auto action : {viewer::AreaCreatureActionAnimation::pickup,
-             viewer::AreaCreatureActionAnimation::draw_right, viewer::AreaCreatureActionAnimation::draw_left}) {
+             viewer::AreaCreatureActionAnimation::draw_right, viewer::AreaCreatureActionAnimation::draw_left,
+             viewer::AreaCreatureActionAnimation::swing, viewer::AreaCreatureActionAnimation::dodge,
+             viewer::AreaCreatureActionAnimation::flinch}) {
         const std::array inputs{viewer::AreaCreatureAnimationInput{.owner = owner,
             .locomotion = viewer::AreaCreatureLocomotion::walking_forward,
             .action = action}};

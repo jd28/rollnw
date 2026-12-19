@@ -566,6 +566,9 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
             auto item_plt = creature_colors ? visual_row_plt_colors(row, *creature_colors) : visual_row_plt_colors(row);
             apply_render_model_plt_material_overrides(scene, child_model_index, item_plt);
             record_model_palette_row(scene, child_model_index, palette_visual_row_index(*visual, row));
+            if (slot == EquipIndex::righthand) {
+                scene.static_area_model_info[owner_model_index].main_hand_occupied = true;
+            }
         }
         added = true;
     }
@@ -1324,6 +1327,7 @@ size_t append_render_models(
             if (target_model_index < target.static_area_model_info.size()) {
                 target.static_area_model_info[target_model_index] = area_info;
                 const auto& source_info = source.static_area_model_info[source_model_index];
+                target.static_area_model_info[target_model_index].main_hand_occupied = source_info.main_hand_occupied;
                 target.static_area_model_info[target_model_index].item_ground_rotation
                     = source_info.item_ground_rotation;
                 target.static_area_model_info[target_model_index].item_ground_offset

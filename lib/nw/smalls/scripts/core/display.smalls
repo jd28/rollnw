@@ -19,6 +19,39 @@ type SoundDisplay {
     valid: bool;
 };
 
+// Creature motion v1. Ordered candidates per motion, first available wins.
+// Swing, dodge, flinch and fall have windows in simulation seconds from the
+// confirmed result. The armed swing uses the same window as the base swing.
+const motion_idle = 0;
+const motion_walk = 1;
+const motion_run = 2;
+const motion_back = 3;
+const motion_strafe_left = 4;
+const motion_strafe_right = 5;
+const motion_turn_left = 6;
+const motion_turn_right = 7;
+const motion_pickup = 8;
+const motion_draw_right = 9;
+const motion_draw_left = 10;
+const motion_ready = 11;
+const motion_armed_ready = 12;
+const motion_swing = 13;
+const motion_armed_swing = 14;
+const motion_dodge = 15;
+const motion_flinch = 16;
+const motion_fall = 17;
+const motion_dead = 18;
+
+[[value_type]]
+type CreatureAnimation {
+    motion: int;
+    clips: array!(string);
+    // Ready and swing may describe a second guard. A swing leads to the other guard.
+    alternate_clips: array!(string);
+    delay: float;
+    duration: float;
+};
+
 // Local assembly recipe from the selected profile. No live object is required.
 [[value_type]]
 type CreatureModelDisplay {

@@ -426,6 +426,10 @@ fn project_creature_names(objects: array!(object), last: array!(bool)): array!(T
     return Display.creature_names(objects, last);
 }
 
+fn project_creature_animations(): array!(DisplayRows.CreatureAnimation) {
+    return Display.creature_animations();
+}
+
 // Shared toolset markers observed in the NWN viewer. These are optional preload
 // hints; missing models retain the renderer's normal warning/fallback behavior.
 fn startup_models(): array!(string) {
@@ -591,6 +595,11 @@ fn creature_heartbeat_propset(): string {
 
 fn trigger_scripts_propset(): string {
     return "nwn1.propsets.TriggerState";
+}
+
+// Opt in to the same cross-faction hostility rule as spatial_combat.is_enemy.
+fn enemy_faction_propset(): string {
+    return "nwn1.propsets.CreatureHealth";
 }
 
 fn door_state_propset(): string {

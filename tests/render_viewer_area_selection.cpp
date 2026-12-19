@@ -28,6 +28,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -1549,6 +1550,78 @@ TEST(RenderViewerAreaSelection, CandidateSelectionRejectsDoorBoundsWithoutGeomet
                   duplicate_candidates, records, scene)
                   .status,
         viewer::AreaObjectSelectionStatus::invalid_input);
+    destroy_selection_model_buffers(scene);
+}
+
+TEST(RenderViewerAreaSelection, LiveCreaturePickingFillsPartGapsWithoutStealingOtherTargets)
+{
+    TestGfxRuntime gfx;
+    if (!gfx.initialize()) {
+        GTEST_SKIP() << "headless graphics context unavailable";
+    }
+    LiveObjects live;
+    const auto scout = live.make<nw::Creature>();
+    const auto door = live.make<nw::Door>();
+    viewer::PreviewScene scene;
+    // Two parts on one actor. The gap between their boxes must stay walkable.
+    for (float z : {0.0f, 1.5f}) {
+        auto part = make_selection_model(gfx.context,
+            {{{1.5f, 0.1f, z}, {1.5f, 0.9f, z}, {1.5f, 0.5f, z + 1.0f}}},
+            {.min = {1.0f, 0.1f, z}, .max = {2.0f, 0.9f, z + 1.0f}});
+        ASSERT_TRUE(part);
+        part->primitives[0].tile_fade = nw::render::kTileFadeFadeable;
+        scene.add(std::move(part));
+        scene.static_area_model_info.back().kind = nw::ObjectType::creature;
+        scene.static_area_model_info.back().object = scout;
+    }
+    auto model = make_selection_model(gfx.context,
+        {{{3.0f, 0.0f, 0.5f}, {3.0f, 0.5f, 0.5f}, {3.0f, 0.0f, 1.0f}}},
+        {.min = {3.0f, 0.0f, 0.5f}, .max = {3.5f, 0.5f, 1.0f}});
+    ASSERT_TRUE(model);
+    scene.add(std::move(model));
+    scene.static_area_model_info.back().kind = nw::ObjectType::door;
+    scene.static_area_model_info.back().object = door;
+    viewer::AreaRenderScene records;
+    records.rebuild(scene);
+
+    const std::array candidates{door, scout};
+    const auto ray = [](float y, float z) {
+        return viewer::ViewerRay{.origin = {0, y, z}, .direction = {1, 0, 0}};
+    };
+    const std::array rays{
+        ray(0.80f, 0.7f),  // Empty triangle corner inside the lower part.
+        ray(0.50f, 0.5f),  // Direct hit on the scout.
+        ray(0.15f, 0.7f),  // Direct hit on the door through a gap.
+        ray(0.50f, 1.2f),  // Between parts, inside the joined box.
+        ray(0.95f, 0.5f),  // Beside the scout.
+        ray(0.89f, 0.95f), // Empty outer corner of the lower box.
+    };
+    std::array<viewer::AreaObjectCandidateSelection, rays.size()> picks;
+    viewer::select_area_object_candidates(rays, candidates, records, scene, picks);
+    EXPECT_EQ(picks[0].status, viewer::AreaObjectSelectionStatus::miss);
+    viewer::select_area_object_candidates(rays, candidates, records, scene, picks,
+        {}, viewer::AreaCandidateMode::live_interaction);
+    EXPECT_EQ(picks[0].object, scout);
+    EXPECT_EQ(picks[0].candidate_index, 1u);
+    EXPECT_NEAR(picks[0].distance, 1.5f - 0.5f * std::sqrt(1.0f - 0.75f * 0.75f - 0.4f * 0.4f), 1.0e-5f);
+    EXPECT_EQ(picks[1].object, scout);
+    EXPECT_FLOAT_EQ(picks[1].distance, 1.5f);
+    EXPECT_EQ(picks[2].object, door);
+    EXPECT_FLOAT_EQ(picks[2].distance, 3.0f);
+    EXPECT_EQ(picks[3].status, viewer::AreaObjectSelectionStatus::miss);
+    EXPECT_EQ(picks[4].status, viewer::AreaObjectSelectionStatus::miss);
+    EXPECT_EQ(picks[5].status, viewer::AreaObjectSelectionStatus::miss);
+    const std::array fades{viewer::TileCutaway{.direct = 1.0f}};
+    EXPECT_EQ(viewer::select_area_object_candidate(rays[0], candidates, records, scene, fades,
+                  viewer::AreaCandidateMode::live_interaction)
+                  .status,
+        viewer::AreaObjectSelectionStatus::miss);
+    // A retained box with no usable triangle cannot supply a fallback.
+    scene.static_models[0]->primitives[0].index_count = 2;
+    EXPECT_EQ(viewer::select_area_object_candidate(rays[0], candidates, records, scene, {},
+                  viewer::AreaCandidateMode::live_interaction)
+                  .status,
+        viewer::AreaObjectSelectionStatus::miss);
     destroy_selection_model_buffers(scene);
 }
 

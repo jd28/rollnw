@@ -21,9 +21,22 @@ const nw::JournalEntry* find_catalog_entry(const nw::JournalCategory& cat, uint3
 size_t find_row_index(const JournalState& state, ObjectHandle actor, std::string_view quest_tag) noexcept
 {
     for (size_t i = 0; i < state.rows.size(); ++i) {
-        if (state.rows[i].actor == actor && state.rows[i].quest_tag == quest_tag) {
+        if (state.rows[i].actor == actor && state.rows[i].objective.name.empty() && state.rows[i].quest_tag == quest_tag) {
             return i;
         }
+    }
+    return state.rows.size();
+}
+
+size_t find_objective_index(const JournalState& state, ObjectHandle actor,
+    std::string_view quest, std::string_view name, JournalScope scope)
+{
+    const auto owner = scope == JournalScope::actor ? actor : ObjectHandle{};
+    const auto party = scope == JournalScope::party ? state.party_for(actor) : 0;
+    for (size_t i = 0; i < state.rows.size(); ++i) {
+        const auto& row = state.rows[i];
+        if (row.actor == owner && row.objective.scope == scope && row.objective.party == party
+            && row.quest_tag == quest && row.objective.name == name) { return i; }
     }
     return state.rows.size();
 }
@@ -136,6 +149,47 @@ bool update_journal_entries(JournalState& state,
     return true;
 }
 
+bool update_journal_objectives(JournalState& state, std::span<const JournalObjectiveUpdate> requests,
+    uint64_t tick, std::span<JournalStatus> results)
+{
+    if (requests.size() != results.size()) { return false; }
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const auto& req = requests[i];
+        const auto& objective = req.objective;
+        results[i] = JournalStatus::invalid_input;
+        if (req.actor == ObjectHandle{} || req.quest_tag.empty() || req.quest_tag.size() > journal_objective_limit
+            || objective.name.empty() || !objective.valid()
+            || (objective.scope == JournalScope::party && objective.party != state.party_for(req.actor))) {
+            continue;
+        }
+        const auto owner = objective.scope == JournalScope::actor ? req.actor : ObjectHandle{};
+        const auto index = find_objective_index(state, req.actor, req.quest_tag, objective.name, objective.scope);
+        if (index < state.rows.size()) {
+            auto& row = state.rows[index];
+            const auto& before = row.objective;
+            if (before == objective) {
+                results[i] = JournalStatus::unchanged;
+                continue;
+            }
+            if (before.outcome != JournalOutcome::active || objective.target != before.target
+                || objective.optional != before.optional || objective.progress < before.progress
+                || tick < row.updated_tick) { continue; }
+            row.objective = objective;
+            row.updated_tick = tick;
+            row.completed = objective.outcome == JournalOutcome::completed;
+        } else {
+            state.rows.push_back({.actor = owner, .quest_tag = std::string(req.quest_tag), .updated_tick = tick, .completed = objective.outcome == JournalOutcome::completed, .objective = objective});
+        }
+        if (objective.scope == JournalScope::actor) {
+            state.dirty_actors.insert(req.actor.to_ull());
+        } else {
+            state.shared_dirty = true;
+        }
+        results[i] = JournalStatus::ok;
+    }
+    return true;
+}
+
 bool remove_journal_entries(JournalState& state,
     std::span<const JournalRemoveRequest> requests,
     std::span<JournalStatus> out_status)
@@ -202,8 +256,10 @@ void collect_actor_journal(const JournalState& state,
     if (actor == ObjectHandle{}) {
         return;
     }
+    const auto party = state.party_for(actor);
     for (const auto& row : state.rows) {
-        if (row.actor != actor) {
+        if ((row.objective.scope == JournalScope::actor && row.actor != actor)
+            || (row.objective.scope == JournalScope::party && row.objective.party != party)) {
             continue;
         }
         out_entries.push_back(JournalEntryView{
@@ -215,6 +271,7 @@ void collect_actor_journal(const JournalState& state,
             .category_index = row.category_index,
             .present = true,
             .completed = row.completed,
+            .objective = row.objective,
         });
     }
 }
@@ -229,6 +286,7 @@ size_t clear_actor_journal(JournalState& state, ObjectHandle actor) noexcept
         return row.actor == actor;
     });
     const size_t removed = before - state.rows.size();
+    state.parties.erase(actor.to_ull());
     state.dirty_actors.erase(actor.to_ull());
     return removed;
 }
@@ -306,6 +364,22 @@ ScopedJournalRuntimeBinding::ScopedJournalRuntimeBinding(
             && view.present && view.completed;
     };
 
+    hooks.set_objective = +[](void* ud, ObjectHandle actor, StringView quest, StringView name,
+                               int32_t scope, int32_t progress, int32_t target, int32_t outcome, bool optional) -> bool {
+        auto& ctx = *static_cast<Context*>(ud);
+        if (scope < 0 || scope > int32_t(JournalScope::world) || outcome < 0 || outcome > int32_t(JournalOutcome::abandoned)
+            || progress < 0 || target < 1) { return false; }
+        const JournalObjectiveUpdate req{actor, quest, {.name = std::string(name), .scope = JournalScope(scope), .outcome = JournalOutcome(outcome), .party = JournalScope(scope) == JournalScope::party ? ctx.state->party_for(actor) : 0, .progress = uint32_t(progress), .target = uint32_t(target), .optional = optional}};
+        JournalStatus result{};
+        return update_journal_objectives(*ctx.state, {&req, 1}, ctx.tick, {&result, 1})
+            && (result == JournalStatus::ok || result == JournalStatus::unchanged);
+    };
+    hooks.objective_progress = +[](void* ud, ObjectHandle actor, StringView quest, StringView name, int32_t scope) -> int32_t {
+        if (actor == ObjectHandle{} || name.empty() || scope < 0 || scope > int32_t(JournalScope::world)) { return -1; }
+        const auto& journal = *static_cast<Context*>(ud)->state;
+        const auto index = find_objective_index(journal, actor, quest, name, JournalScope(scope));
+        return index < journal.rows.size() ? int32_t(journal.rows[index].objective.progress) : -1;
+    };
     prev_hooks_ = runtime.set_journal_script_hooks(hooks);
     bound_ = true;
 }

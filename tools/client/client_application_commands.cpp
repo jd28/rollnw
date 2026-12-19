@@ -137,6 +137,9 @@ void enter_launcher_mode(ClientApplicationSurfaces& surfaces, ClientRenderer& re
         state.backend.disconnect_workspace();
         renderer.release_viewer_resources();
     } else if (state.mode == ClientMode::live_play) {
+        if (state.play_preview.live_inventory) {
+            nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session, state.runtime_input);
+        }
 #ifdef ROLLNW_WITH_SERVER
         nw::toolset::disconnect_live(state.live_play.connection, &state.live_play.session);
 #endif

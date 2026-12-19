@@ -13,6 +13,7 @@
 #include "dependency_protocol.hpp"
 #include "network_gns.hpp"
 #include "protocol_json.hpp"
+#include "sim_inventory.hpp"
 #include "transport_scopes.hpp"
 
 #include <nlohmann/json.hpp>
@@ -2263,7 +2264,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
     }
 
-    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1 over UnreliableNoNagle.
+    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1/v2 over UnreliableNoNagle.
     // Congested peers drop the stale pose frame without stalling or closing any peer.
     {
         std::vector<SimPoseFrame> frames(session_indices.size());
@@ -2382,6 +2383,27 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
 
         if (!snapshot_sessions.empty()) {
+            std::vector<uint32_t> inventory_sessions;
+            std::vector<std::string> inventories;
+            collect_sim_inventory_updates(runtime, snapshot_sessions, inventory_sessions, inventories);
+            for (size_t k = 0; k < inventories.size(); ++k) {
+                const auto index = inventory_sessions[k];
+                const auto slot = slot_for_session[index];
+                if (slot == UINT32_MAX || peer_failed[slot]) { continue; }
+                const auto& peer = transport.connections[conn_indices[slot]];
+                const auto& wire = inventories[k];
+                if (!detail::connection_has_reliable_capacity(*transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                    || transport.sockets->SendMessageToConnection(peer.handle, wire.data(),
+                           static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                        != k_EResultOK) {
+                    // Replaceable page. Retry from current authority, without losing events.
+                    auto& session = runtime.sessions[index];
+                    session.inventory_dirty = session.equipment_visual_dirty = true;
+                    continue;
+                }
+                out_stats.lane_b_bytes_sent += wire.size();
+            }
+
             std::vector<uint32_t> conv_sessions;
             std::vector<SimConversationSnapshot> conv_snapshots;
             if (collect_sim_conversation_snapshots(runtime, snapshot_sessions, conv_sessions, conv_snapshots)

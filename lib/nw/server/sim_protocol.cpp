@@ -180,6 +180,40 @@ struct Reader {
 
 } // namespace
 
+void append_journal_objective(std::string& wire, const gameplay::JournalObjective& objective)
+{
+    write_u8(wire, static_cast<uint8_t>(objective.name.size()));
+    if (objective.name.empty()) { return; }
+    wire.append(objective.name);
+    write_u8(wire, static_cast<uint8_t>(objective.scope));
+    write_u8(wire, static_cast<uint8_t>(objective.outcome));
+    write_u8(wire, objective.optional ? 1 : 0);
+    write_u64(wire, objective.party);
+    write_u32(wire, objective.progress);
+    write_u32(wire, objective.target);
+}
+
+bool read_journal_objective(std::string_view data, size_t& offset, gameplay::JournalObjective& objective)
+{
+    if (offset >= data.size()) { return false; }
+    Reader r{data, offset};
+    uint8_t length = 0, scope = 0, outcome = 0, optional = 0;
+    if (!r.read_u8(length) || length > gameplay::journal_objective_limit) { return false; }
+    gameplay::JournalObjective staged;
+    if (length) {
+        if (!r.read_string(length, staged.name) || !r.read_u8(scope) || !r.read_u8(outcome)
+            || !r.read_u8(optional) || optional > 1 || !r.read_u64(staged.party)
+            || !r.read_u32(staged.progress) || !r.read_u32(staged.target)) { return false; }
+        staged.scope = static_cast<gameplay::JournalScope>(scope);
+        staged.outcome = static_cast<gameplay::JournalOutcome>(outcome);
+        staged.optional = optional != 0;
+        if (!staged.valid()) { return false; }
+    }
+    objective = std::move(staged);
+    offset = r.pos;
+    return true;
+}
+
 bool encode_sim_commands(std::span<const SimCommandPacket> input,
     std::span<std::string> output, std::string& error)
 {
@@ -624,19 +658,28 @@ bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> 
             return false;
         }
 
+        if (snap.selected_reply != UINT32_MAX && snap.selected_reply >= sim_conversation_reply_limit) {
+            error = "invalid RNCV choice";
+            return false;
+        }
+        const bool annotated = snap.selected_reply != UINT32_MAX || std::ranges::any_of(snap.replies, [](const auto& row) {
+            return !row.tag.empty() || !row.check.empty() || !row.locked_reason.empty();
+        });
         size_t total_bytes = rncv_header_bytes
             + sizeof(uint32_t) + snap.entry_text.size()
             + sizeof(uint16_t) + snap.speaker_tag.size()
             + sizeof(uint16_t) + snap.sound.size();
         for (const auto& reply : snap.replies) {
             if (reply.text.size() > sim_conversation_text_limit
-                || reply.speaker_tag.size() > sim_conversation_tag_limit) {
+                || reply.speaker_tag.size() > sim_conversation_tag_limit || reply.tag.size() > sim_conversation_tag_limit
+                || reply.check.size() > sim_conversation_tag_limit || reply.locked_reason.size() > sim_conversation_tag_limit) {
                 error = "sim conversation reply exceeds text or tag limit";
                 return false;
             }
             const size_t row_bytes = sizeof(uint32_t)
                 + sizeof(uint32_t) + reply.text.size()
-                + sizeof(uint16_t) + reply.speaker_tag.size();
+                + sizeof(uint16_t) + reply.speaker_tag.size()
+                + (annotated ? 3 * sizeof(uint16_t) + reply.tag.size() + reply.check.size() + reply.locked_reason.size() : 0);
             if (row_bytes > sim_conversation_wire_bytes_limit - total_bytes) {
                 error = "sim conversation snapshot exceeds wire byte limit";
                 return false;
@@ -651,7 +694,7 @@ bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> 
         auto& wire = staged[i];
         wire.reserve(total_bytes);
         wire.append("RNCV", 4);
-        write_u16(wire, sim_conversation_wire_version);
+        write_u16(wire, annotated ? sim_conversation_wire_version : 1);
         write_u8(wire, snap.status);
         write_u8(wire, snap.role);
         write_u8(wire, snap.flags);
@@ -665,7 +708,8 @@ bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> 
         write_u64(wire, snap.speaker.to_ull());
         write_u32(wire, snap.entry_node_index);
         write_u16(wire, static_cast<uint16_t>(snap.replies.size()));
-        write_u16(wire, 0);
+        // v1 reserved zero. In v2 a non-zero value is the one-based previous choice.
+        write_u16(wire, snap.selected_reply == UINT32_MAX ? 0 : static_cast<uint16_t>(snap.selected_reply + 1));
 
         write_u32(wire, static_cast<uint32_t>(snap.entry_text.size()));
         wire.append(snap.entry_text);
@@ -680,6 +724,12 @@ bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> 
             wire.append(reply.text);
             write_u16(wire, static_cast<uint16_t>(reply.speaker_tag.size()));
             wire.append(reply.speaker_tag);
+            if (annotated) {
+                for (std::string_view label : {std::string_view(reply.tag), std::string_view(reply.check), std::string_view(reply.locked_reason)}) {
+                    write_u16(wire, static_cast<uint16_t>(label.size()));
+                    wire.append(label);
+                }
+            }
         }
     }
 
@@ -720,9 +770,9 @@ bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
         uint64_t speaker_bits = 0;
         uint32_t entry_node_index = UINT32_MAX;
         uint16_t reply_count = 0;
-        uint16_t pad1 = 0;
+        uint16_t selected = 0;
         if (!r.read_bytes(magic, 4) || std::memcmp(magic, "RNCV", 4) != 0
-            || !r.read_u16(version) || version != sim_conversation_wire_version
+            || !r.read_u16(version) || (version != 1 && version != sim_conversation_wire_version)
             || !r.read_u8(status) || !valid_conversation_status(status)
             || !r.read_u8(role) || !valid_conversation_role(role)
             || !r.read_u8(flags) || !r.read_u8(pad0) || pad0 != 0
@@ -735,7 +785,8 @@ bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
             || !r.read_u64(speaker_bits)
             || !r.read_u32(entry_node_index)
             || !r.read_u16(reply_count) || reply_count > sim_conversation_reply_limit
-            || !r.read_u16(pad1) || pad1 != 0) {
+            || !r.read_u16(selected) || selected > sim_conversation_reply_limit
+            || (selected != 0 && version == 1)) {
             error = "malformed RNCV header";
             return false;
         }
@@ -750,6 +801,7 @@ bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
         snap.role = role;
         snap.flags = flags;
         snap.entry_node_index = entry_node_index;
+        if (selected) { snap.selected_reply = selected - 1; }
         snap.animation = animation;
         snap.delay = delay;
 
@@ -778,6 +830,14 @@ bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
                 || !r.read_string(tag_len, reply.speaker_tag)) {
                 error = "malformed RNCV reply row";
                 return false;
+            }
+            if (version >= 2) {
+                for (auto* label : {&reply.tag, &reply.check, &reply.locked_reason}) {
+                    if (!r.read_u16(tag_len) || tag_len > sim_conversation_tag_limit || !r.read_string(tag_len, *label)) {
+                        error = "malformed RNCV choice annotation";
+                        return false;
+                    }
+                }
             }
         }
 
@@ -810,14 +870,20 @@ bool encode_sim_journal_snapshots(std::span<const SimJournalSnapshot> input,
             return false;
         }
 
+        const bool objectives = std::ranges::any_of(snap.entries, [](const auto& row) { return !row.objective.name.empty(); });
         size_t total_bytes = rnjv_header_bytes;
         for (const auto& entry : snap.entries) {
             if (entry.quest_tag.empty() || entry.quest_tag.size() > sim_journal_tag_limit) {
                 error = "sim journal entry quest_tag empty or exceeds limit";
                 return false;
             }
+            if (!entry.objective.valid() || (!entry.objective.name.empty() && entry.completed != (entry.objective.outcome == gameplay::JournalOutcome::completed))) {
+                error = "invalid RNJV objective";
+                return false;
+            }
             const size_t row_bytes = sizeof(uint16_t) + entry.quest_tag.size()
-                + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(uint8_t);
+                + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(uint8_t)
+                + (objectives ? journal_objective_wire_bytes(entry.objective) : 0);
             if (row_bytes > sim_journal_wire_bytes_limit - total_bytes) {
                 error = "sim journal snapshot exceeds wire byte limit";
                 return false;
@@ -828,7 +894,7 @@ bool encode_sim_journal_snapshots(std::span<const SimJournalSnapshot> input,
         auto& wire = staged[i];
         wire.reserve(total_bytes);
         wire.append("RNJV", 4);
-        write_u16(wire, sim_journal_wire_version);
+        write_u16(wire, objectives ? sim_journal_wire_version : 1);
         write_u8(wire, snap.flags);
         write_u8(wire, 0);
         write_u64(wire, snap.world);
@@ -843,6 +909,7 @@ bool encode_sim_journal_snapshots(std::span<const SimJournalSnapshot> input,
             write_u32(wire, entry.xp_awarded);
             write_u8(wire, entry.completed ? 1u : 0u);
             write_u8(wire, 0);
+            if (objectives) { append_journal_objective(wire, entry.objective); }
         }
     }
 
@@ -877,7 +944,7 @@ bool decode_sim_journal_snapshots(std::span<const std::string_view> input,
         uint64_t actor_bits = 0;
         uint32_t entry_count = 0;
         if (!r.read_bytes(magic, 4) || std::memcmp(magic, "RNJV", 4) != 0
-            || !r.read_u16(version) || version != sim_journal_wire_version
+            || !r.read_u16(version) || (version != 1 && version != sim_journal_wire_version)
             || !r.read_u8(flags) || !r.read_u8(pad0) || pad0 != 0
             || !r.read_u64(world)
             || !r.read_u64(tick)
@@ -909,6 +976,10 @@ bool decode_sim_journal_snapshots(std::span<const std::string_view> input,
                 return false;
             }
             entry.completed = completed != 0u;
+            if (version >= 2 && (!read_journal_objective(r.data, r.pos, entry.objective) || (!entry.objective.name.empty() && entry.completed != (entry.objective.outcome == gameplay::JournalOutcome::completed)))) {
+                error = "malformed RNJV objective";
+                return false;
+            }
         }
 
         if (r.pos != input[i].size()) {

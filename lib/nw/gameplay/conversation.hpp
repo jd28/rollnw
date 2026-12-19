@@ -21,6 +21,7 @@ struct Runtime;
 namespace nw::gameplay {
 
 constexpr uint64_t default_conversation_script_gas_limit = 50'000;
+constexpr float conversation_observer_range = 6.0f;
 
 enum class ConversationStatus : uint8_t {
     active = 0,
@@ -35,9 +36,18 @@ enum class ConversationStatus : uint8_t {
     speaker_unavailable = 9,
 };
 
+// Immutable per turn. The original edge is the authority for actions.
+struct ConversationChoice {
+    uint32_t edge = 0;
+    bool locked = false;
+};
+
 struct ConversationReplyView {
     uint32_t reply_index = 0; // Index to pass to select_conversation_replies
     uint32_t node_index = UINT32_MAX;
+    std::string tag;
+    std::string check;
+    std::string locked_reason;
     std::string text;
     std::string speaker_tag;
     Resref sound{};
@@ -58,6 +68,7 @@ struct ConversationView {
     DialogAnimation animation = DialogAnimation::default_;
     uint32_t delay = 0;
     std::vector<ConversationReplyView> replies;
+    bool observing = false;
 };
 
 struct ConversationStartRequest {
@@ -80,8 +91,18 @@ struct ActiveConversation {
     Resref dialog_resref{};
     std::shared_ptr<const nw::Dialog> dialog;
     uint32_t current_entry_index = UINT32_MAX;
-    std::vector<uint32_t> visible_reply_ptr_indices;
+    std::vector<ConversationChoice> choices;
+    // The listener above is the sole controller. Observers have no reply authority.
+    std::vector<ObjectHandle> observers;
+    bool private_conversation = false;
     uint64_t started_tick = 0;
+};
+
+struct ConversationExit {
+    uint64_t conversation_id = 0;
+    ObjectHandle actor{};
+    ObjectHandle speaker{};
+    bool observing = false;
 };
 
 struct ConversationJournalEvent {
@@ -143,6 +164,10 @@ bool select_conversation_replies(ConversationSystem& system,
     std::span<ConversationView> out_views,
     std::vector<ConversationJournalEvent>* out_journal_events = nullptr);
 
+// Joins an existing public turn without firing scripts or granting reply authority.
+bool observe_conversations(ConversationSystem& system,
+    std::span<const ConversationStartRequest> requests, std::span<ConversationView> out_views);
+
 // Batch transform: aborts active conversations for the specified listeners,
 // running dialog->script_abort for each active session.
 bool abort_conversations(ConversationSystem& system,
@@ -150,16 +175,18 @@ bool abort_conversations(ConversationSystem& system,
     JournalState* journal,
     uint64_t current_tick,
     std::span<const ObjectHandle> listeners,
-    std::span<ConversationStatus> out_status);
+    std::span<ConversationStatus> out_status,
+    std::vector<ConversationExit>* exits = nullptr);
 
 // Scans active conversations and automatically aborts any whose listener or
 // speaker is stale/destroyed, dead (hp_current <= 0), or in different areas.
-// Appends aborted (listener, speaker) pairs to out_aborted when non-null.
+// Walk-away observers leave independently. Returns the number of conversations ended.
+// A departing actor (transfer/disconnect) also leaves any controller or observer role.
 size_t prune_conversations(ConversationSystem& system,
     nw::smalls::Runtime& rt,
     JournalState* journal,
     uint64_t current_tick,
-    std::vector<std::pair<ObjectHandle, ObjectHandle>>* out_aborted = nullptr);
+    std::vector<ConversationExit>* exits = nullptr, ObjectHandle departing = ObjectHandle{});
 
 // Batch transform: builds read-only ConversationView snapshots for requested listeners.
 bool query_conversation_views(const ConversationSystem& system,

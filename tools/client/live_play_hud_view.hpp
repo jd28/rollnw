@@ -16,8 +16,11 @@ namespace nw::toolset {
 struct LivePlayHudView {
     Rml::ElementDocument* document = nullptr;
     uint64_t synced_revision = 0;
-    int synced_left_offset_dp = -1;
+    uint64_t synced_conversation_revision = 0;
+    int synced_left_offset_px = -1;
+    int synced_bottom_offset_px = -1;
     bool visible = false;
+    bool scroll_history_to_end = false;
     bool return_to_launcher_requested = false;
 };
 
@@ -40,11 +43,10 @@ private:
     LivePlayHudView& view_;
 };
 
-// Synchronizes live_play_hud.rml DOM elements from the headless LivePlayHudState
-// snapshot. Offsets the HUD root by left_dock_offset_dp when the shared toolset
-// left dock is visible in DM mode. Only rewrites DOM markup when inputs change.
+// Match the live viewport's pixel insets so the HUD stays clear of the
+// DM sidebar and the shared console. A resize preserves the current turn.
 void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& hud, bool active,
-    int left_dock_offset_dp = 0);
+    int left_offset_px = 0, int bottom_offset_px = 0, std::span<const LiveDamageNumber> damage = {});
 
 // Returns true when point lies within any currently visible interactive live-play
 // HUD panel (conversation panel, journal drawer, or diagnostic banner).

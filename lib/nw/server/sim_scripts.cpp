@@ -35,12 +35,13 @@ uint64_t percentile_ns(const std::vector<uint64_t>& sorted, double p) noexcept
 bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget,
     std::span<const SimScriptCall> calls,
     std::span<SimScriptStatus> out_status,
-    SimScriptTickStats& out_stats)
+    SimScriptTickStats& out_stats, std::vector<SimScriptAttack>* attacks)
 {
     out_stats = {};
     if (calls.size() != out_status.size()) {
         return false;
     }
+    if (attacks) { attacks->clear(); }
     out_stats.requested = calls.size();
     if (calls.empty()) {
         return true;
@@ -55,6 +56,7 @@ bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget
 
     nw::Vector<nw::smalls::Value> args;
     args.reserve(2);
+    auto attack_type = smalls::invalid_type_id;
 
     for (size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls[i];
@@ -120,6 +122,14 @@ bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget
         if (res.ok()) {
             out_status[i] = SimScriptStatus::ok;
             ++out_stats.succeeded;
+            if (attacks && (call.kind == SimScriptKind::creature_heartbeat || call.kind == SimScriptKind::creature_event)
+                && fn->return_type != smalls::invalid_type_id && fn->return_type != rt.void_type()) {
+                // Resolve only after compilation, which may have imported core.combat.
+                if (attack_type == smalls::invalid_type_id) { attack_type = rt.type_id("core.combat.AttackTarget"); }
+                if (fn->return_type == attack_type && res.value.data.oval.type == ObjectType::creature) {
+                    attacks->push_back({call.self, res.value.data.oval, call.area});
+                }
+            }
         } else if (res.gas_exhausted) {
             out_status[i] = SimScriptStatus::gas_exhausted;
             ++out_stats.gas_exhausted;

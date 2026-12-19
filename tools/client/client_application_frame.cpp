@@ -161,6 +161,7 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
 
     if (!surfaces.window
         || SDL_GetMouseFocus() != surfaces.window
+        || state.play_preview.inventory_visible
         || state.shell.command_palette_visible
         || state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none
         || live.session.phase != nw::toolset::LiveSessionPhase::ready
@@ -232,7 +233,10 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
     const nw::ObjectHandle hovered_trigger = ground_hit.has_value()
         ? nw::toolset::find_live_hovered_trigger(live.trigger_overlay_anchors, *ground_hit)
         : nw::ObjectHandle{};
-    const bool hostile_modifier = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+    const auto mods = SDL_GetModState();
+    const bool hostile_modifier = live.session.role == nw::server::SimSessionRole::dm
+        ? (mods & SDL_KMOD_SHIFT) != 0
+        : (mods & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
 
     live.hovered_overlay_target = (hovered_door != nw::ObjectHandle{}) ? hovered_door
                                                                        : (object_claims_cursor ? hovered_obj : hovered_trigger);
@@ -837,6 +841,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             const double now_seconds = monotonic_steady_seconds();
             const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
+            if (state.play_preview.live_inventory) { nw::toolset::sync_play_preview_inventory(state.play_preview); }
             pump_live_play_frame(surfaces, renderer, state, live_rect, raw_frame_delta_seconds, now_seconds);
             (void)nw::toolset::sync_live_play_hud_state(
                 state.live_play.session, state.live_play.hud, state.live_play.selected_target,
@@ -864,9 +869,6 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             const bool dm_dock_open = live_dm_left_dock_visible(state);
             const bool bottom_dock_open = state.shell.bottom_dock_visible();
-            const int left_dock_offset_dp = dm_dock_open
-                ? state.shell.docks.pane(nw::toolset::DockRegion::left).size_px
-                : 0;
 
             const Uint64 begin_frame_start_counter = SDL_GetPerformanceCounter();
             renderer.begin_frame();
@@ -880,12 +882,21 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             const Uint64 ui_end_counter = SDL_GetPerformanceCounter();
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerViewport};
+                auto& live = state.live_play;
+                live.damage_numbers.clear();
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
                     const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
                     if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
                         viewer->set_weather_override(state.shell.viewer_area_weather, state.shell.viewer_area_wind);
-                        (void)renderer.draw_live_area_viewport(
-                            state.live_play.installed_scene_generation, live_rect, frame_delta_ms);
+                        update_live_play_hover_cursor(surfaces, renderer, state, live_rect);
+                        const auto hovered = live.hovered_overlay_target;
+                        viewer->set_area_hover_outline(nw::toolset::is_live_hostile(live.session, hovered)
+                                ? hovered
+                                : nw::ObjectHandle{});
+                        if (renderer.draw_live_area_viewport(live.installed_scene_generation, live_rect, frame_delta_ms)) {
+                            nw::toolset::project_live_damage_numbers(live.frame_updates, live.session.controlled_actor, *viewer,
+                                {live_rect.x, live_rect.y, live_rect.width, live_rect.height}, live.damage_numbers);
+                        }
                     }
                 }
             }
@@ -900,8 +911,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 fps_context->Render();
             }
             const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
-            nw::toolset::sync_live_play_hud_document(
-                state.live_play_hud, state.live_play.hud, true, left_dock_offset_dp);
+            nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true,
+                live_rect.x, surfaces.frame_height - static_cast<int>(live_rect.height), state.live_play.damage_numbers);
             if (state.shell.command_palette_visible
                 && (state.live_play.session.role != nw::server::SimSessionRole::dm
                     || state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready)) {
@@ -916,7 +927,6 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 palette_context->Update();
                 palette_context->Render();
             }
-            update_live_play_hover_cursor(surfaces, renderer, state, live_rect);
             const Uint64 palette_end_counter = SDL_GetPerformanceCounter();
             const Uint64 present_start_counter = palette_end_counter;
             {

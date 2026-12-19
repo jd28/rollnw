@@ -233,6 +233,12 @@ nw::gfx::Handle<nw::gfx::Pipeline> ModelGpuBackend::pipeline(ModelPipelineKey ke
             return key.material == MaterialMode::cutout ? pipeline(PipelineSlot::pbr_skinned_shadow_cutout, key.cull_mode) : pipeline(PipelineSlot::pbr_skinned_shadow, key.cull_mode);
         }
         return {};
+    case ModelPipelinePass::outline:
+        if (translucent || key.mesh == ModelPipelineMeshKind::pbr_static_instanced) { return {}; }
+        return pipeline(key.mesh == ModelPipelineMeshKind::pbr_skinned
+                ? PipelineSlot::skinned_outline
+                : PipelineSlot::static_outline,
+            key.cull_mode);
     case ModelPipelinePass::silhouette:
         if (translucent) {
             return {};
@@ -320,10 +326,13 @@ bool ModelGpuBackend::initialize_render_model_pbr_resources(nw::render::ShaderPr
     auto ps_water = shader_provider.get_shader("render_water.ps.hlsl");
     auto ps_pbr_shadow = shader_provider.get_shader("render_pbr_shadow.ps.hlsl");
     auto ps_silhouette = shader_provider.get_shader("render_silhouette.ps.hlsl");
+    auto vs_outline = shader_provider.get_shader("render_outline.vs.hlsl");
+    auto vs_outline_skinned = shader_provider.get_shader("render_outline_skinned.vs.hlsl");
+    auto ps_outline = shader_provider.get_shader("render_outline.ps.hlsl");
     // Every shipped model pass is required. Missing passes would silently drop
     // geometry or shadows; there is no rendering fallback for these failures.
     const std::array shaders{vs_pbr, vs_pbr_instanced, vs_pbr_skinned,
-        ps_pbr, ps_nwn, vs_water, ps_water, ps_pbr_shadow, ps_silhouette};
+        ps_pbr, ps_nwn, vs_water, ps_water, ps_pbr_shadow, ps_silhouette, vs_outline, vs_outline_skinned, ps_outline};
     if (std::any_of(shaders.begin(), shaders.end(), [](auto shader) { return !shader.valid(); })) {
         LOG_F(ERROR, "Failed to load required model shaders");
         return false;
@@ -361,6 +370,11 @@ bool ModelGpuBackend::initialize_render_model_pbr_resources(nw::render::ShaderPr
     create_pipeline_slot(PipelineSlot::pbr_static_silhouette, pbr_static_silhouette_desc);
     const auto pbr_skinned_silhouette_desc = nw::render::make_silhouette_pipeline_desc(pbr_skinned_desc, ps_silhouette);
     create_pipeline_slot(PipelineSlot::pbr_skinned_silhouette, pbr_skinned_silhouette_desc);
+
+    auto outline = make_pbr_static_pipeline_desc(vs_outline, ps_outline);
+    outline.depth_write = false;
+    create_pipeline_slot(PipelineSlot::static_outline, outline);
+    create_pipeline_slot(PipelineSlot::skinned_outline, make_pbr_skinned_pipeline_desc(outline, vs_outline_skinned));
 
     const auto nwn_desc = nw::render::make_shader_variant_pipeline_desc(pbr_desc, vs_pbr, ps_nwn);
     create_pipeline_slot(PipelineSlot::nwn_static_opaque, nwn_desc);

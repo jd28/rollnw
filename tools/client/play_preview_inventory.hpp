@@ -22,6 +22,7 @@ private:
 };
 
 void sync_play_preview_inventory(PlayPreviewState& preview);
+void toggle_live_inventory(PlayPreviewState& preview, LivePlaySession& session, RuntimeInputState& input);
 bool open_play_preview_inventory(PlayPreviewState& preview, RuntimeInputState& input);
 void toggle_play_preview_inventory(PlayPreviewState& preview, RuntimeInputState& input);
 

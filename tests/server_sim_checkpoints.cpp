@@ -508,6 +508,16 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
     ASSERT_TRUE(jres.completed);
     ASSERT_EQ(jres.xp_awarded, 500u);
 
+    const std::array objectives{
+        nw::gameplay::JournalObjectiveUpdate{hero_a->handle(), "q_main_gate", {.name = "Reach the bridge", .target = 1}},
+        nw::gameplay::JournalObjectiveUpdate{hero_a->handle(), "q_main_gate", {.name = "Escort villagers", .scope = nw::gameplay::JournalScope::party, .party = 1, .progress = 2, .target = 3}},
+        nw::gameplay::JournalObjectiveUpdate{hero_a->handle(), "q_main_gate", {.name = "Hold the gate", .scope = nw::gameplay::JournalScope::world, .outcome = nw::gameplay::JournalOutcome::failed, .target = 1, .optional = true}}};
+    std::array<nw::gameplay::JournalStatus, 3> results{};
+    ASSERT_TRUE(nw::gameplay::update_journal_objectives(sim_a.journal, objectives, 416, results));
+    for (auto result : results) {
+        ASSERT_EQ(result, nw::gameplay::JournalStatus::ok);
+    }
+
     // Verify scheduler strictly disables in preview_game mode.
     {
         World preview_world;
@@ -665,14 +675,22 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
     EXPECT_EQ(vitals_guard_b->hp_max, 28);
 
     // Verify journal state restored cleanly with catalog index resolved.
-    ASSERT_EQ(sim_b.journal.rows.size(), 1u);
-    EXPECT_EQ(sim_b.journal.rows[0].actor, hero_b->handle());
-    EXPECT_EQ(sim_b.journal.rows[0].quest_tag, "q_main_gate");
-    EXPECT_EQ(sim_b.journal.rows[0].entry_id, 20u);
-    EXPECT_EQ(sim_b.journal.rows[0].xp_awarded, 500u);
-    EXPECT_EQ(sim_b.journal.rows[0].updated_tick, 415u);
-    EXPECT_TRUE(sim_b.journal.rows[0].completed);
-    EXPECT_EQ(sim_b.journal.rows[0].category_index, 0u);
+    ASSERT_EQ(sim_b.journal.rows.size(), 4u);
+    const auto legacy = std::ranges::find_if(sim_b.journal.rows, [](const auto& row) { return row.objective.name.empty(); });
+    ASSERT_NE(legacy, sim_b.journal.rows.end());
+    EXPECT_EQ(legacy->actor, hero_b->handle());
+    EXPECT_EQ(legacy->quest_tag, "q_main_gate");
+    EXPECT_EQ(legacy->entry_id, 20u);
+    EXPECT_EQ(legacy->xp_awarded, 500u);
+    EXPECT_EQ(legacy->updated_tick, 415u);
+    EXPECT_TRUE(legacy->completed);
+    EXPECT_EQ(legacy->category_index, 0u);
+    std::vector<nw::gameplay::JournalEntryView> restored;
+    nw::gameplay::collect_actor_journal(sim_b.journal, hero_b->handle(), restored);
+    ASSERT_EQ(restored.size(), 4u);
+    for (const auto& expected : objectives) {
+        EXPECT_NE(std::ranges::find(restored, expected.objective, &nw::gameplay::JournalEntryView::objective), restored.end());
+    }
 
     // Verify spatial bucket reflects restored positions.
     const auto* spatial_bucket = components.spatial_index().find_area(area_b_obj->handle().id);

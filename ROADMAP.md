@@ -83,9 +83,12 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
     `nw::gameplay::ConversationSystem` (branching conditions, params, actions,
     automatic quest updates, end/abort, death/disconnect pruning) wired into
     `sim_protocol` (`RNSC`/`RNSE`) and `SimRuntime`.
+- **N1 follow-up** adds nearby co-op observers, private conversations,
+  reply labels and lock reasons, plus personal, party and world objectives
+  in the live HUD and checkpoints.
 - **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
-  check-annotated reply metadata, multi-objective journals, co-op observers,
-  and split toolset dialogue editor.
+  profile-driven checks and interjections, native dialogue assets and the
+  split toolset dialogue editor.
 - *Refs:* [phase3-events-and-conversations.md](issues/closed/phase3-events-and-conversations.md),
   [narrative-plot-and-dialogue-architecture.md](issues/narrative-plot-and-dialogue-architecture.md)
 
@@ -123,6 +126,9 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 - **Done:** Profile-agnostic combat/ability scheduler + near-complete NWN1 rules
   (reach, AoO, flanking, Cleave, two-phase casting with AoE/SR/Concentration/ASF,
   conditions, disease, 24 on-hit handlers).
+- **Playable encounter** — [The Missing Patrol](tools/client/README.md#playing-the-missing-patrol)
+  combines scout dialogue, Smalls-directed pursuit, hostile cursors, melee feedback,
+  live inventory, equipment and a journal-gated return. [Combat notes](issues/live-patrol-combat.md).
 - **Remaining:**
   - Turn-based, initiative-ordered scheduling mode alongside real-time ticks.
   - One non-NWN genre profile played end-to-end on its own policy.

@@ -12,6 +12,10 @@ import core.effects as effects;
 [[native]] fn effect_best_damage_reduction(obj: object, effect_type: EffectType, power: int): effects.Effect;
 [[native]] fn effect_best_damage_resistance(obj: object, effect_type: EffectType, damage_type: Damage): effects.Effect;
 [[native]] fn roll_dice(dice: int, sides: int, bonus: int, multiplier: int): int;
+// A creature event or heartbeat can return an AttackTarget to ask its idle NPC
+// to approach and attack a living creature in the same area. Invalid means pass.
+type AttackTarget(object);
+
 // Scheduling. These are requests, not callbacks: a script asks the engine to
 // schedule an attack, and the engine keeps no script state in its event queue.
 // `pacing_ticks` of 0 means "use the combat policy's own pacing".

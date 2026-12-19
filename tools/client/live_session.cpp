@@ -1,9 +1,14 @@
 #include "live_session.hpp"
 
 #include <nw/objects/scale.hpp>
+
+#include <nw/gameplay/actions.hpp>
+#include <nw/gameplay/conversation.hpp>
 #include <nw/log.hpp>
+#include <nw/rules/combat.hpp>
 #include <nw/server/protocol.hpp>
 #include <nw/server/protocol_json.hpp>
+#include <nw/server/sim_world.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -109,6 +114,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::equip_item:
     case SimCommandKind::unequip_item:
     case SimCommandKind::move_inventory:
+    case SimCommandKind::inventory_page:
     case SimCommandKind::attack_target:
     case SimCommandKind::stop_attack:
     case SimCommandKind::use_ability:
@@ -200,6 +206,15 @@ bool parse_run_mode(std::string_view text, server::RunMode& out) noexcept
     return false;
 }
 
+void clear_live_dialogue(LivePlaySession& session)
+{
+    session.active_conversation.reset();
+    session.observed_reply.clear();
+    session.dialogue_history.clear();
+    session.last_conversation_tick = 0;
+    session.has_conversation_tick = false;
+}
+
 } // namespace
 
 void reset_live_session(LivePlaySession& session) noexcept
@@ -232,13 +247,16 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.door_slot_by_index.clear();
 
     session.recent_events.clear();
+    session.outcomes = {};
+    session.item_transfers.clear();
+    session.inventory.reset();
+    session.inventory_error.clear();
+    session.pending_equipment_visual.reset();
     session.last_event_tick = 0;
     session.has_event_tick = false;
     session.resync_in_progress = false;
 
-    session.active_conversation.reset();
-    session.last_conversation_tick = 0;
-    session.has_conversation_tick = false;
+    clear_live_dialogue(session);
 
     session.active_journal.reset();
     session.last_journal_tick = 0;
@@ -425,6 +443,9 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
         }
     }
 
+    if (session.world != parsed_world || session.controlled_actor != parsed_actor) {
+        clear_live_dialogue(session);
+    }
     session.world = parsed_world;
     session.run_mode = parsed_mode;
     session.role = parsed_role;
@@ -632,6 +653,19 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
             if (it != session.actor_index_by_handle.end()) {
                 auto& state = session.actors[it->second];
                 if (state.has_pose_sample) {
+                    const auto dead = [](const server::SimPoseWireRow& pose) {
+                        return (pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0);
+                    };
+                    if (dead(row) != dead(state.current)) {
+                        if (dead(row)) {
+                            state.death_tick = frame.tick;
+                        } else {
+                            state.death_tick = state.swing_tick = state.reaction_tick = UINT64_MAX;
+                            state.damage = {};
+                            state.alternate_guard = false;
+                            state.lethal = false;
+                        }
+                    }
                     state.previous = state.current;
                     state.previous_tick = state.current_tick;
                     state.previous_time_s = state.current_time_s;
@@ -695,7 +729,66 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
         for (const auto& ev : batch.events) {
             switch (ev.kind) {
+            case server::SimEventKind::attack_resolved:
+            case server::SimEventKind::item_transferred: {
+                if (session.area_handle != ObjectHandle{} && batch.area != session.area_handle) { break; }
+                if (ev.kind == server::SimEventKind::attack_resolved) {
+                    const auto result = static_cast<AttackResult>(ev.value1);
+                    if (ev.status != static_cast<uint8_t>(server::Status::ok) || ev.source == ev.target
+                        || ev.source.type != ObjectType::creature || ev.target.type != ObjectType::creature
+                        || ev.value0 < 0 || (ev.value2 != 0 && ev.value2 != 1)
+                        || (!is_attack_type_hit(result) && !is_attack_type_miss(result))) { break; }
+                    const auto src = session.actor_index_by_handle.find(ev.source.to_ull());
+                    const auto dst = session.actor_index_by_handle.find(ev.target.to_ull());
+                    if (src == session.actor_index_by_handle.end() || dst == session.actor_index_by_handle.end()) { break; }
+                    auto& attacker = session.actors[src->second];
+                    if (attacker.swing_tick != batch.tick) {
+                        attacker.alternate_guard = !attacker.alternate_guard;
+                        attacker.swing_tick = batch.tick;
+                    }
+                    auto& defender = session.actors[dst->second];
+                    defender.reaction_tick = batch.tick;
+                    defender.dodged = is_attack_type_miss(result);
+                    defender.lethal = ev.value2 != 0;
+                    if (!defender.dodged) {
+                        std::shift_right(defender.damage.begin(), defender.damage.end(), 1);
+                        defender.damage.front() = {batch.tick, ev.value0, result == AttackResult::hit_by_critical, defender.lethal};
+                    }
+                    if (ev.source != session.controlled_actor && ev.target != session.controlled_actor) { break; }
+                } else {
+                    if (ev.target.type != ObjectType::item || !session.area_view
+                        || !std::ranges::any_of(session.area_view->view.objects,
+                            [&](const auto& row) { return row.object == ev.target; })) { break; }
+                    const bool baseline = (ev.flags & 1u) != 0u;
+                    if (ev.status != (baseline ? static_cast<uint8_t>(server::Status::ok) : static_cast<uint8_t>(gameplay::ActionStatus::applied))) { break; }
+                    if (ev.value0 == static_cast<int32_t>(gameplay::ActionKind::pickup)) {
+                        session.item_transfers[ev.target.to_ull()] = std::nullopt;
+                    } else if (ev.value0 == static_cast<int32_t>(gameplay::ActionKind::drop) && finite_vec3(ev.point)) {
+                        session.item_transfers[ev.target.to_ull()] = ev.point;
+                    } else {
+                        break;
+                    }
+                    if (baseline || ev.source != session.controlled_actor) { break; }
+                }
+                std::shift_right(session.outcomes.begin(), session.outcomes.end(), 1);
+                session.outcomes.front() = {batch.tick, batch.area, ev};
+                break;
+            }
+            case server::SimEventKind::command_rejected:
+                if (ev.source == session.controlled_actor) {
+                    const auto kind = static_cast<server::SimCommandKind>(ev.value0);
+                    if (kind == server::SimCommandKind::inventory_page) {
+                        session.inventory_error = "Inventory unavailable. Close and reopen to retry.";
+                    } else if (kind == server::SimCommandKind::equip_item || kind == server::SimCommandKind::unequip_item
+                        || kind == server::SimCommandKind::move_inventory || kind == server::SimCommandKind::drop_item) {
+                        session.inventory_error = "Cannot move that item. Check the slot, requirements and pack space.";
+                    }
+                }
+                break;
             case server::SimEventKind::resync_required:
+                session.inventory.reset();
+                session.pending_equipment_visual.reset();
+                session.outcomes = {};
                 session.resync_in_progress = true;
                 session.actors.clear();
                 session.actor_index_by_handle.clear();
@@ -776,6 +869,10 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 break;
 
             case server::SimEventKind::area_changed: {
+                session.item_transfers.clear();
+                session.inventory.reset();
+                session.pending_equipment_visual.reset();
+                session.outcomes = {};
                 session.area_handle = ev.target;
                 session.current_area_slot = ev.value0 >= 0
                     ? static_cast<uint32_t>(ev.value0)
@@ -825,7 +922,12 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
             }
 
             case server::SimEventKind::control_changed:
-                if (ev.target != ObjectHandle{}) {
+                session.outcomes = {};
+                if (ev.target != ObjectHandle{} && ev.target != session.controlled_actor) {
+                    clear_live_dialogue(session);
+                    session.inventory.reset();
+                    session.pending_equipment_visual.reset();
+                    session.active_journal.reset();
                     session.controlled_actor = ev.target;
                 }
                 session.possessing = (ev.value0 != 0);
@@ -855,13 +957,75 @@ LiveIngestStats apply_live_conversation_snapshots(LivePlaySession& session,
             ++stats.dropped_invalid;
             continue;
         }
+        if (session.controlled_actor != ObjectHandle{} && snap.listener != session.controlled_actor) {
+            ++stats.dropped_invalid;
+            continue;
+        }
         if (session.has_conversation_tick && snap.tick < session.last_conversation_tick) {
             ++stats.dropped_stale;
             continue;
         }
+        const auto& previous = session.active_conversation;
+        if (previous && *previous == snap) {
+            ++stats.applied;
+            continue;
+        }
+        const bool same_turn_source = previous && previous->world == snap.world
+            && previous->conversation_id == snap.conversation_id && previous->listener == snap.listener
+            && previous->speaker == snap.speaker && previous->role == snap.role
+            && previous->status == uint8_t(gameplay::ConversationStatus::active);
+        const auto append = [&](const std::string& speaker, const std::string& text, bool reply) {
+            if (text.empty()) { return; }
+            auto& lines = session.dialogue_history;
+            if (lines.size() == live_dialogue_history_limit) { lines.pop_front(); }
+            lines.push_back({speaker, text, reply});
+        };
+        session.observed_reply.clear();
+        if (snap.status == uint8_t(gameplay::ConversationStatus::active)
+            || snap.status == uint8_t(gameplay::ConversationStatus::ended)) {
+            // Only an acknowledged choice can contribute a line. A late join
+            // has no previous visible choices to resolve against.
+            if (same_turn_source && snap.selected_reply != UINT32_MAX) {
+                const auto chosen = std::ranges::find(previous->replies, snap.selected_reply, &server::SimConversationReplyRow::reply_index);
+                if (chosen != previous->replies.end() && chosen->locked_reason.empty()) {
+                    const bool observing = snap.role == uint8_t(server::SimConversationRole::observer);
+                    if (observing) { session.observed_reply = chosen->text; }
+                    append(observing ? "Player" : "You", chosen->text, true);
+                }
+            }
+            const bool replay = same_turn_source && snap.selected_reply == UINT32_MAX
+                && previous->entry_node_index == snap.entry_node_index
+                && previous->entry_text == snap.entry_text && previous->speaker_tag == snap.speaker_tag;
+            if (!replay) { append(snap.speaker_tag.empty() ? "Speaker" : snap.speaker_tag, snap.entry_text, false); }
+        }
         session.active_conversation = snap;
         session.last_conversation_tick = snap.tick;
         session.has_conversation_tick = true;
+        ++stats.applied;
+    }
+    return stats;
+}
+
+LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
+    std::span<server::SimInventorySnapshot> snapshots)
+{
+    LiveIngestStats stats;
+    for (auto& snapshot : snapshots) {
+        const auto& grid = snapshot.grid;
+        if (!session.world || grid.context.world != session.world || grid.scope != session.controlled_actor
+            || grid.pages.size() != 1 || grid.pages[0].selection.owner != session.controlled_actor) {
+            ++stats.dropped_invalid;
+            continue;
+        }
+        if (session.inventory && grid.context.sequence <= session.inventory->grid.context.sequence) {
+            ++stats.dropped_stale;
+            continue;
+        }
+        if (!snapshot.appearance.view.objects.empty()) {
+            session.pending_equipment_visual = std::move(snapshot.appearance);
+        }
+        session.inventory_error.clear();
+        session.inventory = std::move(snapshot);
         ++stats.applied;
     }
     return stats;
@@ -873,6 +1037,10 @@ LiveIngestStats apply_live_journal_snapshots(LivePlaySession& session,
     LiveIngestStats stats{};
     for (const auto& snap : snapshots) {
         if (snap.world == 0 || (session.world != 0 && snap.world != session.world)) {
+            ++stats.dropped_invalid;
+            continue;
+        }
+        if (session.controlled_actor != ObjectHandle{} && snap.actor != session.controlled_actor) {
             ++stats.dropped_invalid;
             continue;
         }

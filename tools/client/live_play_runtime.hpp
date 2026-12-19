@@ -91,6 +91,13 @@ bool build_live_world_click_commands(std::span<const LiveWorldClickInput> inputs
 // touching ObjectManager. Retains allocations across frames.
 struct LiveSceneFrameUpdates {
     std::vector<LiveActorRenderPose> poses;
+    struct Damage {
+        uint32_t pose_index;
+        float progress;
+        int32_t amount;
+        bool critical;
+    };
+    std::vector<Damage> damage;
     std::vector<nw::ObjectSpatialState> spatial_rows;
     std::vector<render::viewer::AreaCreatureAnimationInput> creature_animations;
     std::vector<render::viewer::AreaDoorAnimationInput> door_animations;
@@ -114,6 +121,14 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
     double render_time_s,
     PreviewCameraState& camera,
     LiveSceneFrameUpdates& out);
+
+// Project only active hits against the current camera and target models.
+// Culled, unavailable and off-screen targets produce no HUD rows.
+void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandle controlled_actor,
+    const render::viewer::ViewerSession& viewer, render::viewer::ViewerViewport viewport,
+    std::vector<LiveDamageNumber>& out);
+
+[[nodiscard]] bool is_live_hostile(const LivePlaySession& session, ObjectHandle target) noexcept;
 
 // Batch transform: maps authoritative simulation tick numbers into normalized
 // viewer day/night cycle elapsed seconds in [0, kAreaDayNightCycleSeconds)
@@ -274,6 +289,7 @@ bool build_live_interactive_overlays(
 // Resolves the semantic live-play hover cursor role ("game_door", "game_lock",
 // "game_trap", "game_transition", "game_use", "game_pickup", "game_talk",
 // "game_attack", "game_walk", or "game_default") matching click priority.
+[[nodiscard]] bool live_click_attacks(const LivePlaySession& session, ObjectHandle target, bool modifier) noexcept;
 [[nodiscard]] const char* resolve_live_hover_cursor_name(
     const LivePlaySession& session,
     ObjectHandle hovered_door,
@@ -294,6 +310,7 @@ struct LivePlayRuntime {
     std::array<PreviewInputSample, pc_max_ticks_per_frame> tick_inputs{};
     LivePlayHudState hud;
     LiveSceneFrameUpdates frame_updates;
+    std::vector<LiveDamageNumber> damage_numbers;
 
     // Installed external area scene tracking & dynamic AOI actor membership.
     bool scene_installed = false;
@@ -310,6 +327,7 @@ struct LivePlayRuntime {
     double last_camera_render_time_s = -1.0;
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
+    absl::flat_hash_set<uint64_t> hidden_items;
 
     // Reusable scratch for interactive/door hit-testing and membership reconciliation.
     std::vector<ObjectHandle> door_handles_scratch;

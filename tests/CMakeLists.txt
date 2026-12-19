@@ -547,6 +547,7 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/client_runtime.cpp
         rollnw_client_rml_runtime.cpp
         ../tools/client/client_rml_runtime.cpp
+        ../tools/client/live_play_hud_view.cpp
         ../tools/client/client_rml_file_interface.cpp
         rollnw_client_browser_workspace.cpp
         rollnw_client_object_workbench.cpp
@@ -649,7 +650,7 @@ if(TARGET RmlUi::RmlUi)
         PROPERTIES
             INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/external/RmlUi-6.2/Backends"
             COMPILE_DEFINITIONS RMLUI_SDL_VERSION_MAJOR=3)
-    target_link_libraries(rollnw_test PRIVATE RmlUi::RmlUi SDL3::SDL3)
+    target_link_libraries(rollnw_test PRIVATE RmlUi::RmlUi SDL3::SDL3 rollnw_dialogue_text)
     set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
         COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_LOCAL_SERVER=1")
 endif()

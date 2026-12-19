@@ -115,7 +115,7 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                 } else {
                     click.kind = nw::toolset::LiveWorldClickKind::creature;
                     click.target = picked;
-                    click.hostile_modifier = hostile_modifier;
+                    click.hostile_modifier = nw::toolset::live_click_attacks(live.session, picked, hostile_modifier);
                 }
                 break;
             default:

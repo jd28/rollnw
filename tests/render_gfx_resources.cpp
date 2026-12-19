@@ -1903,7 +1903,8 @@ TEST_F(RenderGfxResources, RequiredModelShadersFailInitializationAndReloadThenRe
     const std::array names{"render_pbr_static.vs.hlsl", "render_pbr_static.ps.hlsl",
         "render_pbr_static_instanced.vs.hlsl", "render_pbr_skinned.vs.hlsl",
         "render_nwn_static.ps.hlsl", "render_water.vs.hlsl", "render_water.ps.hlsl",
-        "render_pbr_shadow.ps.hlsl", "render_silhouette.ps.hlsl"};
+        "render_pbr_shadow.ps.hlsl", "render_silhouette.ps.hlsl",
+        "render_outline.vs.hlsl", "render_outline_skinned.vs.hlsl", "render_outline.ps.hlsl"};
     for (const auto* name : names) {
         for (bool missing : {false, true}) {
             SCOPED_TRACE(name);
@@ -1946,6 +1947,8 @@ TEST_F(RenderGfxResources, RequiredModelShadersFailInitializationAndReloadThenRe
                     EXPECT_TRUE(service.model_backend().pipeline({mesh, mode, ModelPipelinePass::shadow}).valid());
                     const bool silhouette_supported = mesh != ModelPipelineMeshKind::pbr_static_instanced;
                     EXPECT_EQ(service.model_backend().pipeline({mesh, mode, ModelPipelinePass::silhouette}).valid(),
+                        silhouette_supported);
+                    EXPECT_EQ(service.model_backend().pipeline({mesh, mode, ModelPipelinePass::outline}).valid(),
                         silhouette_supported);
                 }
             }

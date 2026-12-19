@@ -270,10 +270,18 @@ nw::gfx::CullMode model_silhouette_cull_mode(
     return reverse ? nw::gfx::CullMode::front : nw::gfx::CullMode::back;
 }
 
+ModelPipelinePass model_color_pass(RenderPassSelection pass) noexcept
+{
+    if (pass == RenderPassSelection::outline) { return ModelPipelinePass::outline; }
+    if (pass == RenderPassSelection::silhouette) { return ModelPipelinePass::silhouette; }
+    return ModelPipelinePass::color;
+}
+
 bool render_model_material_visible_in_pass(MaterialMode mode, RenderPassSelection pass) noexcept
 {
     switch (pass) {
     case RenderPassSelection::opaque_cutout:
+    case RenderPassSelection::outline:
     case RenderPassSelection::silhouette:
         return mode == MaterialMode::opaque || mode == MaterialMode::cutout;
     case RenderPassSelection::water:
@@ -460,7 +468,8 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         forward_plus_bindings.cluster_light_indices,
         forward_plus_bindings.lights,
         draw_uniforms);
-    nw::gfx::cmd_draw_indexed(cmd, prim.index_count);
+    // Outline instance IDs address the eight pixel offsets in model_outline.inc.hlsl.
+    nw::gfx::cmd_draw_indexed(cmd, prim.index_count, pipeline_pass == ModelPipelinePass::outline ? 8u : 1u);
     return true;
 }
 
@@ -614,6 +623,7 @@ void add_prepared_render_model_surface_submission_stats(
     case RenderPassSelection::transparent:
         add_saturating(stats.transparent_submitted_run_count, 1u);
         break;
+    case RenderPassSelection::outline:
     case RenderPassSelection::silhouette:
         break;
     case RenderPassSelection::all:
@@ -711,9 +721,7 @@ void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx
     const nw::gfx::StorageSpan dummy_storage{render_ctx.gpu->dummy_storage_buffer()};
     const auto forward_plus_bindings = make_forward_plus_storage_bindings(ctx.forward_plus, dummy_storage);
     const auto view_cull_mode = model_view_cull_mode(ctx);
-    const auto pipeline_pass = pass == RenderPassSelection::silhouette
-        ? ModelPipelinePass::silhouette
-        : ModelPipelinePass::color;
+    const auto pipeline_pass = model_color_pass(pass);
 
     for (const auto& model_root : model_roots) {
         for (const auto& prim : model.primitives) {
@@ -864,9 +872,7 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
     const nw::gfx::StorageSpan dummy_storage{render_ctx.gpu->dummy_storage_buffer()};
     const auto forward_plus_bindings = make_forward_plus_storage_bindings(ctx.forward_plus, dummy_storage);
     const auto view_cull_mode = model_view_cull_mode(ctx);
-    const auto pipeline_pass = pass == RenderPassSelection::silhouette
-        ? ModelPipelinePass::silhouette
-        : ModelPipelinePass::color;
+    const auto pipeline_pass = model_color_pass(pass);
 
     uint32_t submitted_surface_count = 0;
     for (const uint32_t surface_index : packets.surface_indices) {
@@ -929,6 +935,7 @@ void render_prepared_render_model_surface_instances(
         || prototype.source_draw_index
             >= model.primitives.size()
         || prototype.skinned
+        || pass == RenderPassSelection::outline
         || pass == RenderPassSelection::silhouette
         || is_translucent_material(prototype.material_mode)
         || !render_model_material_visible_in_pass(
@@ -1048,6 +1055,7 @@ void render_prepared_render_model_surface_instances(
         || prototype.source_draw_index
             >= model.primitives.size()
         || prototype.skinned
+        || pass == RenderPassSelection::outline
         || pass == RenderPassSelection::silhouette
         || is_translucent_material(prototype.material_mode)
         || !render_model_material_visible_in_pass(

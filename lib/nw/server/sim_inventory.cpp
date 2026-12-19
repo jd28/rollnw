@@ -1,0 +1,173 @@
+#include "sim_inventory.hpp"
+
+#include "../kernel/Kernel.hpp"
+#include "../log.hpp"
+#include "../objects/ObjectManager.hpp"
+#include "../smalls/runtime.hpp"
+#include "sim_runtime.hpp"
+#include "view_protocol_internal.hpp"
+#include "workspace_views.hpp"
+
+namespace nw::server {
+namespace {
+
+// Reuse the bounded RNWV page, icon and selected-visual codecs, including
+// their handle, footprint, UTF-8, range and asset checks. The three strings
+// per item are the game audience's inventory_item projection in icon order.
+std::string capture_inventory_update(SimRuntime& runtime, uint32_t index)
+{
+    auto& objects = kernel::objects();
+    const auto& session = runtime.sessions[index];
+    const auto actor = runtime.world.session_controls[index].actor;
+    const ViewContext context{runtime.world.incarnation, uint64_t(index) + 1, runtime.world.clock.current_tick};
+    const WorkspaceInventorySelection selection{actor, session.inventory_page};
+    InventoryPageSnapshot grid{context, actor};
+    std::string error;
+    if (!capture_workspace_inventory_pages(objects, context.world, {&selection, 1}, grid.pages, error)) {
+        throw std::runtime_error(error);
+    }
+    const auto& page = grid.pages.front();
+    std::vector<ObjectHandle> items;
+    for (const auto item : page.equipment) {
+        if (item != ObjectHandle{}) { items.push_back(item); }
+    }
+    for (const auto& cell : page.items) {
+        items.push_back(cell.item);
+    }
+    view_wire::Writer w;
+    w.budget.limit = sim_inventory_bytes_limit - 4;
+    w.bytes = "RNIV";
+    w.u8(1);
+    view_wire::write(w, grid);
+    w.boolean(!items.empty());
+    if (!items.empty()) {
+        ItemIconViewSnapshot icons{context, actor};
+        const auto* visual = objects.components().find_visual(actor);
+        const uint8_t variant = visual && visual->body_variant == 1 ? 1 : 0;
+        if (!capture_workspace_item_icons(objects, context.world, items, variant, icons.icons, error)) {
+            throw std::runtime_error(error);
+        }
+        view_wire::write(w, icons);
+        for (size_t first = 0; first < items.size(); first += object_inspection_batch_limit) {
+            const auto count = std::min(object_inspection_batch_limit, items.size() - first);
+            std::vector<NamedInspectionSelection> selected;
+            for (auto item : std::span{items}.subspan(first, count)) {
+                selected.push_back({item, "inventory_item", 1, LanguageID::english});
+            }
+            std::vector<NamedInspection> summaries(count);
+            String diagnostic;
+            if (!kernel::runtime().profile_information(selected, summaries, diagnostic)) {
+                throw std::runtime_error(diagnostic.c_str());
+            }
+            for (size_t i = 0; i < count; ++i) {
+                require_with_context(summaries[i].selection == selected[i] && summaries[i].rows.size() == 3,
+                    "Incomplete inventory display");
+                for (const auto& row : summaries[i].rows) {
+                    w.string(row.value, object_inspection_text_limit);
+                }
+            }
+        }
+    }
+    ObjectVisualSnapshot appearance{context, actor};
+    if (session.equipment_visual_dirty
+        && !capture_workspace_object_visuals(objects, context.world, {&actor, 1}, false, appearance.view, error)) {
+        LOG_F(WARNING, "[inventory] Cannot update worn equipment: {}", error);
+        appearance.view = {};
+    }
+    w.boolean(!appearance.view.objects.empty());
+    if (!appearance.view.objects.empty()) { view_wire::write(w, appearance); }
+    require_with_context(w.bytes.size() <= sim_inventory_bytes_limit, "Inventory transmission too large");
+    return std::move(w.bytes);
+}
+} // namespace
+
+void collect_sim_inventory_updates(SimRuntime& runtime, std::span<const uint32_t> sessions,
+    std::vector<uint32_t>& recipients, std::vector<std::string>& wires)
+{
+    recipients.clear();
+    wires.clear();
+    if (!runtime.initialized) { return; }
+    for (auto index : sessions) {
+        if (index >= runtime.sessions.size() || index >= runtime.world.session_controls.size()) { continue; }
+        auto& session = runtime.sessions[index];
+        if (!session.inventory_dirty || session.resync_required || !runtime.world.session_controls[index].bound()) { continue; }
+        try {
+            wires.push_back(capture_inventory_update(runtime, index));
+            recipients.push_back(index);
+        } catch (const std::exception& ex) {
+            LOG_F(WARNING, "[inventory] Cannot publish session {}: {}", index, ex.what());
+            if (session.pending_reliable_events.size() < sim_peer_reliable_event_queue_limit) {
+                session.pending_reliable_events.push_back({
+                    .source = runtime.world.session_controls[index].actor,
+                    .value0 = static_cast<int32_t>(SimCommandKind::inventory_page),
+                    .kind = SimEventKind::command_rejected,
+                    .status = static_cast<uint8_t>(Status::unavailable),
+                });
+            }
+        }
+        session.inventory_dirty = session.equipment_visual_dirty = false;
+    }
+}
+
+bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
+    std::span<SimInventorySnapshot> snapshots, std::string& error)
+{
+    error.clear();
+    try {
+        require_with_context(wires.size() == snapshots.size() && wires.size() <= view_batch_limit,
+            "Invalid inventory update batch");
+        std::vector<SimInventorySnapshot> next(wires.size());
+        for (size_t i = 0; i < wires.size(); ++i) {
+            require_with_context(wires[i].starts_with("RNIV") && wires[i].size() <= sim_inventory_bytes_limit,
+                "Invalid inventory packet");
+            view_wire::Reader r{wires[i], 4};
+            require_with_context(r.u8() == 1, "Unsupported inventory version");
+            auto& out = next[i];
+            view_wire::read(r, out.grid);
+            const auto& grid = out.grid;
+            require_with_context(grid.pages.size() == 1 && grid.scope.type == ObjectType::creature
+                    && grid.pages[0].selection.owner == grid.scope,
+                "Unexpected inventory owner");
+            const auto& page = grid.pages[0];
+            std::vector<ObjectHandle> members;
+            for (auto item : page.equipment) {
+                if (item != ObjectHandle{}) { members.push_back(item); }
+            }
+            for (auto cell : page.items) {
+                members.push_back(cell.item);
+            }
+            require_with_context(r.boolean() == !members.empty(), "Inventory display count mismatch");
+            if (!members.empty()) {
+                view_wire::read(r, out.icons);
+                const auto& icons = out.icons;
+                require_with_context(icons.context == grid.context && icons.scope == grid.scope
+                        && icons.icons.items.size() == members.size(),
+                    "Inconsistent inventory icons");
+                for (size_t j = 0; j < members.size(); ++j) {
+                    require_with_context(icons.icons.items[j].item == members[j], "Unexpected inventory member");
+                    auto& summary = out.summaries.emplace_back();
+                    summary.selection = {members[j], "inventory_item", 1, LanguageID::english};
+                    summary.rows = {{"Inventory", "Name", {}}, {"Inventory", "Resref", {}}, {"Inventory", "Stack", {}}};
+                    for (auto& row : summary.rows) {
+                        r.string(row.value, object_inspection_text_limit);
+                    }
+                }
+            }
+            if (r.boolean()) {
+                view_wire::read(r, out.appearance);
+                const auto& visual = out.appearance;
+                require_with_context(visual.context == grid.context && visual.scope == grid.scope
+                        && visual.view.objects.size() == 1 && visual.view.objects[0].object == grid.scope,
+                    "Unexpected equipped appearance");
+            }
+            require_with_context(r.remaining() == 0, "Trailing inventory data");
+        }
+        std::move(next.begin(), next.end(), snapshots.begin());
+        return true;
+    } catch (const std::exception& ex) {
+        error = ex.what();
+        return false;
+    }
+}
+
+} // namespace nw::server

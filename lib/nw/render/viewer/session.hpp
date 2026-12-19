@@ -313,6 +313,12 @@ public:
     [[nodiscard]] nw::ObjectHandle update_area_item_hover(
         std::optional<glm::vec2> pixel, ViewerViewport viewport);
     void clear_area_item_hover() noexcept;
+    // One pointer per viewport. Only visible surfaces of the exact creature
+    // generation participate. An empty handle clears the outline.
+    void set_area_hover_outline(nw::ObjectHandle actor) noexcept
+    {
+        outlined_actor_ = actor.type == nw::ObjectType::creature ? actor : nw::ObjectHandle{};
+    }
     [[nodiscard]] AreaObjectCandidateSelection select_area_object_candidate(
         float pixel_x,
         float pixel_y,
@@ -382,6 +388,7 @@ public:
     bool set_area_gameplay_view(ViewerViewport viewport, float fov_degrees = 65.0f);
     void update_viewport(ViewerViewport viewport);
 
+    [[nodiscard]] bool area_record_visible(uint32_t record) const noexcept { return area_frame_.record_visible(record); }
     [[nodiscard]] Camera& camera() noexcept { return camera_; }
     [[nodiscard]] const Camera& camera() const noexcept { return camera_; }
     [[nodiscard]] PreviewScene* scene() noexcept { return scene_.get(); }
@@ -599,6 +606,8 @@ private:
     // occluded silhouette pass runs after world depth write and before actor depth write.
     std::vector<nw::render::PreparedModelSurfaceDraw> silhouette_world_draws_;
     std::vector<nw::render::PreparedModelSurfaceDraw> silhouette_actor_draws_;
+    nw::ObjectHandle outlined_actor_{};
+    std::vector<nw::render::PreparedModelSurfaceDraw> outlined_actor_draws_;
 };
 
 } // namespace nw::render::viewer

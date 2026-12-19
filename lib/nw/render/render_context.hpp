@@ -28,6 +28,7 @@ enum class RenderPassSelection {
     water,
     transparent,
     silhouette,
+    outline,
     all,
 };
 

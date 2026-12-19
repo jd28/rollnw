@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace nw::server {
 
@@ -66,6 +67,14 @@ struct SimScriptCall {
     AreaInstanceId area{};
     SimScriptKind kind = SimScriptKind::custom;
     std::span<const std::pair<String, String>> params{};
+};
+
+// Owner-thread output of one script batch. Only successful creature handlers
+// declaring core.combat.AttackTarget produce rows. Consume before the next tick.
+struct SimScriptAttack {
+    ObjectHandle actor{};
+    ObjectHandle target{};
+    AreaInstanceId area{};
 };
 
 struct SimScriptTickStats {
@@ -143,7 +152,7 @@ struct SimGcSummary {
 bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget,
     std::span<const SimScriptCall> calls,
     std::span<SimScriptStatus> out_status,
-    SimScriptTickStats& out_stats);
+    SimScriptTickStats& out_stats, std::vector<SimScriptAttack>* attacks = nullptr);
 
 // Runs at most one bounded incremental GC step at the end of a simulation tick (S8).
 // Advances major marking when active; otherwise steps an active or threshold-triggered

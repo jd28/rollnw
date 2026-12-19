@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gameplay/journal_types.hpp"
 #include "../objects/ObjectHandle.hpp"
 #include "world.hpp"
 
@@ -16,8 +17,8 @@ namespace nw::server {
 constexpr uint16_t sim_command_wire_version = 1;
 constexpr uint16_t sim_pose_wire_version = 2;
 constexpr uint16_t sim_event_wire_version = 1;
-constexpr uint16_t sim_conversation_wire_version = 1;
-constexpr uint16_t sim_journal_wire_version = 1;
+constexpr uint16_t sim_conversation_wire_version = 2;
+constexpr uint16_t sim_journal_wire_version = 2;
 
 constexpr size_t sim_command_batch_limit = 16;
 constexpr size_t sim_pose_frame_actor_limit = 256;
@@ -69,11 +70,12 @@ enum class SimCommandKind : uint8_t {
     interact_placeable = 13,
     start_conversation = 14,        // target = speaker (creature/door/placeable)
     select_conversation_reply = 15, // param0 = visible reply index
-    abort_conversation = 16,
-    dm_jump_area = 17,  // target = actor to move (or invalid for controlled actor), param0 = target area_slot (-1 same-area teleport), point = {x,y,z} (ignored when sim_command_flag_auto_position is set -> spawn near area center), param1 = optional yaw in milliradians (-1/0 = 0.0f)
-    dm_set_paused = 18, // param0 = 1 pause, 0 unpause
-    dm_possess = 19,    // target = live creature in current area to possess, or invalid ObjectHandle{} to unpossess back to own_avatar
-    dm_set_vitals = 20, // target = live actor, param0 = target hp_current clamped to [0, hp_max] (or -1 for full heal hp_max)
+    abort_conversation = 16,        // param0 = 1 leaves an observation, otherwise aborts as controller
+    dm_jump_area = 17,              // target = actor to move (or invalid for controlled actor), param0 = target area_slot (-1 same-area teleport), point = {x,y,z} (ignored when sim_command_flag_auto_position is set -> spawn near area center), param1 = optional yaw in milliradians (-1/0 = 0.0f)
+    dm_set_paused = 18,             // param0 = 1 pause, 0 unpause
+    dm_possess = 19,                // target = live creature in current area to possess, or invalid ObjectHandle{} to unpossess back to own_avatar
+    dm_set_vitals = 20,             // target = live actor, param0 = target hp_current clamped to [0, hp_max] (or -1 for full heal hp_max)
+    inventory_page = 21,            // param0 = page of the sender's controlled actor, read-only
 };
 
 struct SimCommand {
@@ -101,6 +103,7 @@ struct SimCommandPacket {
 };
 
 // Lane A replaceable actor pose row (Server -> Client, RNSP v1/v2, 20 Hz unreliable).
+constexpr uint16_t sim_pose_flag_hostile = 1u << 4; // Viewer-relative, never written into the simulation.
 struct SimPoseWireRow {
     ObjectHandle actor{};
     glm::vec3 position{0.0f};
@@ -154,7 +157,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::dm_set_vitals);
+        && raw <= static_cast<uint8_t>(SimCommandKind::inventory_page);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept
@@ -194,11 +197,15 @@ struct SimEventBatch {
     bool operator==(const SimEventBatch&) const = default;
 };
 
-// Lane B reliable rich conversation turn snapshot (Server -> Client, RNCV v1).
+// Lane B reliable rich conversation turn snapshot (Server -> Client, RNCV v1/v2).
 struct SimConversationReplyRow {
     uint32_t reply_index = 0;
     std::string text;
     std::string speaker_tag;
+
+    std::string tag;
+    std::string check;
+    std::string locked_reason;
 
     bool operator==(const SimConversationReplyRow&) const = default;
 };
@@ -219,19 +226,32 @@ struct SimConversationSnapshot {
     std::string speaker_tag;
     std::string sound;
     std::vector<SimConversationReplyRow> replies;
+    // Confirmed controller choice in the preceding turn, if available.
+    uint32_t selected_reply = UINT32_MAX;
 
     bool operator==(const SimConversationSnapshot&) const = default;
 };
 
-// Lane B reliable actor journal snapshot (Server -> Client, RNJV v1).
+// Lane B reliable actor journal snapshot (Server -> Client, RNJV v1/v2).
 struct SimJournalEntryRow {
     std::string quest_tag;
     uint32_t entry_id = 0;
     uint32_t xp_awarded = 0;
     bool completed = false;
 
+    gameplay::JournalObjective objective;
+
     bool operator==(const SimJournalEntryRow&) const = default;
 };
+
+// RNJV v2 and RNLC v2 share an objective suffix. A zero length denotes a legacy stage.
+inline size_t journal_objective_wire_bytes(const gameplay::JournalObjective& objective) noexcept
+{
+    return objective.name.empty() ? 1 : 20 + objective.name.size();
+}
+
+void append_journal_objective(std::string& wire, const gameplay::JournalObjective& objective);
+bool read_journal_objective(std::string_view data, size_t& offset, gameplay::JournalObjective& objective);
 
 struct SimJournalSnapshot {
     uint64_t world = 0;
@@ -285,14 +305,14 @@ bool encode_sim_event_batches(std::span<const SimEventBatch> input,
 bool decode_sim_event_batches(std::span<const std::string_view> input,
     std::span<SimEventBatch> output, std::string& error);
 
-// Batch RNCV v1 codecs (Lane B reliable rich conversation snapshots).
+// Batch RNCV v1/v2 codecs (Lane B reliable rich conversation snapshots).
 // Enforces reply count, string length, role/status, and 60 KiB packet limits atomically.
 bool encode_sim_conversation_snapshots(std::span<const SimConversationSnapshot> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_conversation_snapshots(std::span<const std::string_view> input,
     std::span<SimConversationSnapshot> output, std::string& error);
 
-// Batch RNJV v1 codecs (Lane B reliable actor journal snapshots).
+// Batch RNJV v1/v2 codecs (Lane B reliable actor journal snapshots).
 // Enforces entry count, non-empty bounded quest tags, and 60 KiB packet limits atomically.
 bool encode_sim_journal_snapshots(std::span<const SimJournalSnapshot> input,
     std::span<std::string> output, std::string& error);

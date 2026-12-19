@@ -111,7 +111,14 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
             .param0 = -1,
             .kind = SimCommandKind::dm_set_vitals,
         },
+        SimCommand{
+            .sequence = 5,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .param0 = 1,
+            .kind = SimCommandKind::inventory_page,
+        },
     };
+    EXPECT_FALSE(is_dm_command_kind(SimCommandKind::inventory_page));
 
     std::string wire;
     std::string error;
@@ -122,17 +129,18 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     ASSERT_TRUE(decode_sim_commands({&wire_view, 1}, {&decoded, 1}, error)) << error;
     EXPECT_EQ(decoded, pkt);
 
-    // Reject out-of-range command kind (21).
+    // The page request immediately after the DM commands is valid for players.
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::inventory_page) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
-    bad_cmd.commands[0].kind = static_cast<SimCommandKind>(21);
+    bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);
     std::string bad_wire;
     EXPECT_FALSE(encode_sim_commands({&bad_cmd, 1}, {&bad_wire, 1}, error));
 
-    // Mutated wire byte for command kind = 21 rejects on decode.
+    // Reject the same out-of-range kind on decode.
     std::string mutated_cmd_wire = wire;
     // Header is 20 bytes; row 0 kind is at offset 20 + 48 = 68.
-    mutated_cmd_wire[68] = static_cast<char>(21);
+    mutated_cmd_wire[68] = static_cast<char>(invalid_kind);
     const std::string_view mutated_cmd_view{mutated_cmd_wire};
     EXPECT_FALSE(decode_sim_commands({&mutated_cmd_view, 1}, {&decoded, 1}, error));
 
@@ -1218,7 +1226,7 @@ protected:
 
 TEST_F(SimDmLoopback, DmRoleRejectedInEditWorkspaceMode)
 {
-    start_host(RunMode::edit_workspace);
+    ASSERT_NO_FATAL_FAILURE(start_host(RunMode::edit_workspace));
     connect_raw(0);
     send_json(0, {{"version", protocol_version}, {"kind", "hello"}, {"token", std::string(64, '1')}, {"role", "dm"}});
     const Json reply = receive_json(0);
@@ -1229,7 +1237,7 @@ TEST_F(SimDmLoopback, DmRoleRejectedInEditWorkspaceMode)
 
 TEST_F(SimDmLoopback, DmHandshakeListsAreasAndJumpDeliversAreaChangedAndBaseline)
 {
-    start_host(RunMode::live_game);
+    ASSERT_NO_FATAL_FAILURE(start_host(RunMode::live_game));
     auto& objects = nw::kernel::objects();
     auto* area0 = objects.make<nw::Area>();
     auto* area1 = objects.make<nw::Area>();
@@ -1347,7 +1355,7 @@ TEST_F(SimDmLoopback, DmHandshakeListsAreasAndJumpDeliversAreaChangedAndBaseline
 TEST_F(SimDmLoopback, LargeWorld650AreasStreamsChunkedDmCatalogUnderWireLimit)
 {
     constexpr uint32_t k_area_count = 650;
-    start_host(RunMode::live_game, k_area_count);
+    ASSERT_NO_FATAL_FAILURE(start_host(RunMode::live_game, k_area_count));
     auto& objects = nw::kernel::objects();
 
     std::vector<nw::Area*> areas;

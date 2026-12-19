@@ -1205,7 +1205,7 @@ AreaObjectCandidateSelection ViewerSession::select_area_object_candidate(
     const auto& records = *scene_->area_render_scene;
     return nw::render::viewer::select_area_object_candidate(
         *ray, candidates, records, *scene_,
-        area_camera_occlusion_frame_.active_model_fade_amounts());
+        area_camera_occlusion_frame_.active_model_fade_amounts(), AreaCandidateMode::live_interaction);
 }
 
 nw::ObjectHandle ViewerSession::update_area_item_hover(
@@ -1651,6 +1651,8 @@ void ViewerSession::clear()
     prepared_model_surfaces_.clear();
     silhouette_world_draws_.clear();
     silhouette_actor_draws_.clear();
+    outlined_actor_ = nw::ObjectHandle{};
+    outlined_actor_draws_.clear();
     clear_transient_debug_geometry();
     clear_tile_grid_debug_geometry();
     clear_area_visibility_mask();
@@ -1998,6 +2000,8 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         forward_plus_frame_.clear();
         render_context.forward_plus = {};
     }
+    // Screen-space outlines use the viewport even in scenes without local lights.
+    render_context.forward_plus.viewport = glm::vec4{viewport.x, viewport.y, viewport.width, viewport.height};
     auto render_model_ctx = render_service.model_render_context();
     const auto setup_end = Clock::now();
     frame_stats.setup_seconds = elapsed_seconds(render_start, setup_end);
@@ -2137,8 +2141,11 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             && area_camera_occlusion_frame_.occluded
             && camera_occlusion_config_.ignored_object != nw::ObjectHandle{}
             && !prepared_model_surfaces_.draws.empty();
-        bool partitioned_for_silhouette = false;
-        if (silhouette_enabled) {
+        const bool outline_enabled = scene_kind_ == ViewerSceneKind::area
+            && outlined_actor_.type == nw::ObjectType::creature;
+        bool partitioned = false;
+        if (silhouette_enabled || outline_enabled) {
+            outlined_actor_draws_.clear();
             silhouette_world_draws_.clear();
             silhouette_actor_draws_.clear();
             const nw::ObjectHandle actor = camera_occlusion_config_.ignored_object;
@@ -2148,18 +2155,26 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                     && draw.material_mode != nw::render::MaterialMode::cutout) {
                     continue;
                 }
-                const bool is_actor = draw.instance_source_index < model_info.size()
-                    && model_info[draw.instance_source_index].object == actor;
-                if (is_actor) {
+                const auto owner = draw.instance_source_index < model_info.size()
+                    ? model_info[draw.instance_source_index].object
+                    : nw::ObjectHandle{};
+                if (outline_enabled && owner == outlined_actor_) {
+                    outlined_actor_draws_.push_back(draw);
+                } else if (silhouette_enabled && owner == actor) {
                     silhouette_actor_draws_.push_back(draw);
                 } else {
                     silhouette_world_draws_.push_back(draw);
                 }
             }
-            partitioned_for_silhouette = !silhouette_actor_draws_.empty();
+            partitioned = !silhouette_actor_draws_.empty() || !outlined_actor_draws_.empty();
         }
 
-        if (partitioned_for_silhouette) {
+        const auto draw_sky = [&] {
+            if (scene_->is_area && (scene_->area_flags & AreaFlags::interior) == AreaFlags::none) {
+                render_service.fog_renderer().render_sky(command_list, render_context);
+            }
+        };
+        if (partitioned) {
             const auto* render_model_skin_table = &prepared_model_surfaces_.render_model_skins;
             PreviewPreparedModelSurfaceSubmissionStats submission_stats{};
             if (area_render_scene && area_render_frame) {
@@ -2170,36 +2185,31 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                     active_model_fades);
                 add_prepared_surface_submission_stats(frame_stats, submission_stats);
             }
-            if (!silhouette_world_draws_.empty()) {
+            using Pass = nw::render::RenderPassSelection;
+            const auto submit = [&](const auto& draws, Pass pass) {
+                if (draws.empty()) { return; }
                 submission_stats = {};
                 submission_stats.render_model = render_prepared_render_model_surface_draws(
-                    render_model_ctx, command_list, *scene_, silhouette_world_draws_,
-                    render_context, nw::render::RenderPassSelection::opaque_cutout,
+                    render_model_ctx, command_list, *scene_, draws, render_context, pass,
                     render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets,
-                    active_model_fades);
+                    pass == Pass::opaque_cutout ? active_model_fades : std::span<const TileCutaway>{});
                 add_prepared_surface_submission_stats(frame_stats, submission_stats);
-            }
-            // Depth-fail Fresnel silhouette renders ONLY where world depth is already in front
-            // of the controlled actor (zero self-silhouetting on visible body parts).
-            submission_stats = {};
-            submission_stats.render_model = render_prepared_render_model_surface_draws(
-                render_model_ctx, command_list, *scene_, silhouette_actor_draws_,
-                render_context, nw::render::RenderPassSelection::silhouette,
-                render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets);
-            add_prepared_surface_submission_stats(frame_stats, submission_stats);
-            // Draw visible controlled-actor pixels normally and write depth for water/transparents.
-            submission_stats = {};
-            submission_stats.render_model = render_prepared_render_model_surface_draws(
-                render_model_ctx, command_list, *scene_, silhouette_actor_draws_,
-                render_context, nw::render::RenderPassSelection::opaque_cutout,
-                render_model_skin_table, &prepared_model_surfaces_.render_model_surface_packets);
-            add_prepared_surface_submission_stats(frame_stats, submission_stats);
+            };
+            submit(silhouette_world_draws_, Pass::opaque_cutout);
+            // Depth-fail against the world, then write the controlled actor's depth.
+            submit(silhouette_actor_draws_, Pass::silhouette);
+            submit(silhouette_actor_draws_, Pass::opaque_cutout);
+            // The sky fills untouched depth. Draw it before the outline,
+            // which only writes color, so the edge survives at the horizon.
+            draw_sky();
+            // Test against world and player depth. Cover the inner pixels of
+            // every expanded part together with the normal creature draw.
+            submit(outlined_actor_draws_, Pass::outline);
+            submit(outlined_actor_draws_, Pass::opaque_cutout);
         } else {
             render_scene_pass(render_context, nw::render::RenderPassSelection::opaque_cutout);
+            draw_sky();
         }
-    }
-    if (scene_->is_area && (scene_->area_flags & AreaFlags::interior) == AreaFlags::none) {
-        render_service.fog_renderer().render_sky(command_list, render_context);
     }
     const auto opaque_end = Clock::now();
     frame_stats.opaque_command_stats = command_stats_delta(command_stats_sample(), opaque_command_stats_start);
@@ -2509,6 +2519,8 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     prepared_model_surfaces_.clear();
     silhouette_world_draws_.clear();
     silhouette_actor_draws_.clear();
+    outlined_actor_ = nw::ObjectHandle{};
+    outlined_actor_draws_.clear();
     clear_transient_debug_geometry();
     clear_tile_grid_debug_geometry();
     clear_area_visibility_mask();

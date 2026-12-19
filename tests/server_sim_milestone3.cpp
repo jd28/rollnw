@@ -995,7 +995,7 @@ TEST(SimTimings, StageTimingsPopulateWithoutAlteringDeterministicWorldHash)
 
 TEST(SimCombat, MovementLeavingThreatZoneProvokesAoOInLiveSim)
 {
-    auto run_sim = [](uint64_t seed, int32_t& out_hp) -> uint64_t {
+    auto run_sim = [](uint64_t seed, bool lethal) {
         reset_kernel();
         auto& smalls_rt = nw::kernel::runtime();
         EXPECT_NE(smalls_rt.load_module_from_source("test.m3_aoo_move", R"(
@@ -1090,27 +1090,61 @@ fn get_hp(cre: Creature): int {
         Status cmd_st{};
         EXPECT_TRUE(enqueue_sim_commands(sim, 0, {&move_cmd, 1}, {&cmd_st, 1}));
 
+        const auto& pose = sim_area->poses[actor_indices[0]];
         for (int t = 0; t < 180; ++t) {
             SimTickStats stats{};
             advance_one_tick(sim, stats);
+            if (pose.flags & pose_flag_dead) { break; }
         }
 
-        EXPECT_GT(sim.world.areas[area_id.slot].poses[0].position.x, 9.0f) << "Runner must have walked past sentinel's threat zone";
+        const auto hp = smalls_rt.execute_script("test.m3_aoo_move", "get_hp", {make_cre_arg(runner)});
+        EXPECT_TRUE(hp.ok()) << hp.error_message;
+        EXPECT_LT(hp.value.data.ival, 200);
+        if (lethal) {
+            EXPECT_EQ(hp.value.data.ival, 0);
+            EXPECT_NE(pose.flags & pose_flag_dead, 0u);
+            EXPECT_EQ(pose.flags & pose_flag_moving, 0u);
+            EXPECT_EQ(pose.speed, 0.0f);
+            EXPECT_EQ(pose.locomotion, locomotion_idle);
+            EXPECT_EQ(sim_area->routes[actor_indices[0]].flags, route_flag_none);
+            const auto stopped = pose.position;
+            SimTickStats stats{};
+            advance_one_tick(sim, stats);
+            EXPECT_EQ(pose.position, stopped);
+            const std::array inputs{
+                SimCommand{.sequence = 2, .actor = runner->handle(), .point = {0, 1, 0}, .kind = SimCommandKind::move_axis},
+                SimCommand{.sequence = 3, .actor = runner->handle(), .point = {12, 10, 0}, .kind = SimCommandKind::move_to},
+            };
+            std::array<Status, 2> statuses{};
+            EXPECT_TRUE(enqueue_sim_commands(sim, 0, inputs, statuses));
+            advance_one_tick(sim, stats);
+            EXPECT_EQ(pose.position, stopped);
+            EXPECT_FALSE(sim.sessions[0].has_coalesced_move_axis);
+            EXPECT_TRUE(smalls_rt.execute_script("test.m3_aoo_move", "setup_fighter",
+                                     {make_cre_arg(runner), nw::smalls::Value::make_int(0), nw::smalls::Value::make_int(200), nw::smalls::Value::make_int(10)})
+                    .ok());
+            EXPECT_TRUE(components.set_vitals(runner->handle(), 200, 200));
+            advance_one_tick(sim, stats);
+            EXPECT_EQ(pose.flags & pose_flag_dead, 0u);
+            EXPECT_EQ(pose.position, stopped);
+            auto resume = move_cmd;
+            resume.sequence = 4;
+            EXPECT_TRUE(enqueue_sim_commands(sim, 0, {&resume, 1}, {&cmd_st, 1}));
+            advance_one_tick(sim, stats);
+            EXPECT_GT(pose.position.x, stopped.x);
+        } else {
+            EXPECT_GT(hp.value.data.ival, 0);
+            EXPECT_GT(pose.position.x, 9.0f) << "Runner must have walked past sentinel's threat zone";
+        }
 
-        auto hp_res = smalls_rt.execute_script("test.m3_aoo_move", "get_hp", {make_cre_arg(runner)});
-        EXPECT_TRUE(hp_res.ok()) << hp_res.error_message;
-        out_hp = hp_res.value.data.ival;
-        return compute_sim_world_hash(sim.world);
+        return std::pair{compute_sim_world_hash(sim.world), hp.value.data.ival};
     };
 
-    int32_t hp_a = 200;
-    int32_t hp_b = 200;
-    const uint64_t hash_a = run_sim(0xA007777ULL, hp_a);
-    const uint64_t hash_b = run_sim(0xA007777ULL, hp_b);
-
-    EXPECT_LT(hp_a, 200) << "Leaving sentinel's melee threat zone in live SimRuntime must provoke AoO damage";
-    EXPECT_EQ(hp_a, hp_b) << "Movement AoO must be bit-identical across deterministic runs";
-    EXPECT_EQ(hash_a, hash_b);
+    // Check both outcomes. The original seed kills the runner on leaving reach.
+    const auto a = run_sim(0xA007778ULL, false);
+    const auto b = run_sim(0xA007778ULL, false);
+    EXPECT_EQ(a, b) << "Movement and damage must be identical across deterministic runs";
+    run_sim(0xA007777ULL, true);
 }
 
 } // namespace

@@ -32,7 +32,11 @@ enum class AreaCreatureLocomotion : uint8_t {
 enum class AreaCreatureActionAnimation : uint8_t { none,
     pickup,
     draw_right,
-    draw_left };
+    draw_left,
+    swing,
+    dodge,
+    flinch,
+    fall };
 
 struct AreaCreatureAnimationInput {
     nw::ObjectHandle owner{};
@@ -40,6 +44,8 @@ struct AreaCreatureAnimationInput {
     float action_time = 0.0f;
     float playback_scale = 1.0f;
     AreaCreatureActionAnimation action = AreaCreatureActionAnimation::none;
+    bool combat_ready = false;
+    bool alternate_guard = false; // For a swing this is its starting guard.
 };
 
 struct AreaCreatureAnimationStats {
@@ -151,10 +157,10 @@ bool prime_scene_hold_animation(PreviewScene& scene);
 // missing clip leaves that model's current clip unchanged. Matching rows whose
 // clip is already selected keep their time, so fixed-tick updates do not
 // restart animation playback.
-// Pickup replaces the full pose; hand draws overlay only authored channels over
+// Pickup and combat replace the full pose. Hand draws overlay authored channels over
 // continuing locomotion. Actions sample finite, nonnegative action_time, clamped
 // to clip length, with no render-time advance. Missing pickup clips fall back to
-// idle; missing hand clips leave locomotion running. Invalid tags/times reject.
+// idle. Missing hand and combat clips keep locomotion. Invalid tags/times reject.
 AreaCreatureAnimationStats update_area_creature_animations(
     PreviewScene& scene,
     std::span<const AreaCreatureAnimationInput> inputs);

@@ -573,6 +573,16 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
             // Control / view messages flush any pending sim batch first.
             flush_sim_batches();
 
+            if (sv.starts_with("RNIV")) {
+                server::SimInventorySnapshot inventory;
+                std::string err;
+                if (!server::decode_sim_inventory_updates(input, {&inventory, 1}, err)) {
+                    return fail("Invalid inventory update: " + err);
+                }
+                apply_live_inventory_snapshots(session, {&inventory, 1});
+                continue;
+            }
+
             if (sv.starts_with("RNVI")) {
                 server::ViewInterestMessage interest;
                 std::string err;

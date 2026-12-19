@@ -2,6 +2,7 @@
 
 #include "ObjectHandle.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -37,6 +38,48 @@ struct ObjectNameSelection {
     ObjectHandle object{};
     bool last = false;
 };
+
+// Profile display v1. Indices match core.display. Clip names are ordered
+// alternatives. One-shot windows and offsets are seconds from the combat event.
+enum class CreatureMotion : uint8_t {
+    idle,
+    walk,
+    run,
+    back,
+    strafe_left,
+    strafe_right,
+    turn_left,
+    turn_right,
+    pickup,
+    draw_right,
+    draw_left,
+    ready,
+    armed_ready,
+    swing,
+    armed_swing,
+    dodge,
+    flinch,
+    fall,
+    dead,
+    count,
+};
+struct CreatureAnimationDisplay {
+    std::vector<std::string> clips;
+    // Optional second guard and its outgoing swing. Both use the same window.
+    std::vector<std::string> alternate_clips;
+    float delay = 0.0f;
+    float duration = 0.0f;
+};
+struct CreatureAnimationSet {
+    std::array<CreatureAnimationDisplay, static_cast<size_t>(CreatureMotion::count)> rows;
+    const CreatureAnimationDisplay& operator[](CreatureMotion motion) const noexcept
+    {
+        return rows[static_cast<size_t>(motion)];
+    }
+};
+
+// Immutable until the selected profile is unloaded.
+const CreatureAnimationSet& creature_animations();
 
 // Profile inputs are opaque integers; no native creature or propset is required.
 struct CreatureModelSelection {

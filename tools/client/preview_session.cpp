@@ -72,6 +72,7 @@ bool resolve_creature_action_animation_timings(std::span<const ObjectHandle> act
             LOG_F(WARNING, "Creature action model projection failed: {}", error);
         }
     }
+    const auto& motions = creature_animations();
     for (size_t row = 0; row < displays.size(); ++row) {
         if (!displays[row].valid()) { continue; }
         const size_t index = indices[row];
@@ -85,26 +86,28 @@ bool resolve_creature_action_animation_timings(std::span<const ObjectHandle> act
         if (!resource) { continue; }
         auto* mdl = kernel::models().load(*resource);
         if (!mdl) { continue; }
-        constexpr std::array names{"getlow", "drwright", "drwleft"};
-        for (size_t animation = 0; animation < names.size(); ++animation) {
-            for (auto* source = mdl; source; source = source->model.supermodel.get()) {
-                const auto* clip = source->model.find_animation(names[animation]);
-                if (!clip) { continue; }
-                if (!std::isfinite(clip->length) || clip->length <= 0.0f) { break; }
-                if (animation == 0) {
-                    timings[index].pickup_duration = clip->length;
-                } else {
-                    auto& hand = timings[index].hands[animation - 1];
-                    hand.duration = clip->length;
-                    for (const auto& event : clip->events) {
-                        if (event.name == "draw_weapon" && std::isfinite(event.time)
-                            && event.time >= 0.0f && event.time <= clip->length
-                            && (hand.draw_marker < 0.0f || event.time < hand.draw_marker)) {
-                            hand.draw_marker = event.time;
-                        }
-                    }
+        constexpr std::array actions{CreatureMotion::pickup, CreatureMotion::draw_right, CreatureMotion::draw_left};
+        for (size_t animation = 0; animation < actions.size(); ++animation) {
+            const model::Animation* clip = nullptr;
+            for (const auto& name : motions[actions[animation]].clips) {
+                for (auto* source = mdl; source && !clip; source = source->model.supermodel.get()) {
+                    clip = source->model.find_animation(name);
                 }
-                break;
+                if (clip) { break; }
+            }
+            if (!clip || !std::isfinite(clip->length) || clip->length <= 0.0f) { continue; }
+            if (animation == 0) {
+                timings[index].pickup_duration = clip->length;
+                continue;
+            }
+            auto& hand = timings[index].hands[animation - 1];
+            hand.duration = clip->length;
+            for (const auto& event : clip->events) {
+                if (event.name == "draw_weapon" && std::isfinite(event.time)
+                    && event.time >= 0.0f && event.time <= clip->length
+                    && (hand.draw_marker < 0.0f || event.time < hand.draw_marker)) {
+                    hand.draw_marker = event.time;
+                }
             }
         }
         kernel::models().release(*resource);

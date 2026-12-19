@@ -231,7 +231,26 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         }
         if (!event.key.repeat) {
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
-            if (event.key.key == SDLK_SPACE && no_cmd_mod && !text_focused
+            if ((event.key.key == SDLK_I && no_cmd_mod && !text_focused)
+                || (state.play_preview.live_inventory && event.key.key == SDLK_ESCAPE)) {
+                state.live_play.lmb_ground_held = state.live_play.lmb_hold_steering = false;
+                state.live_play.dm_jump_targeting = false;
+                nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session, state.runtime_input);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if ((event.key.key == SDLK_H && no_cmd_mod && !text_focused)
+                || (event.key.key == SDLK_ESCAPE && !state.live_play.hud.history.empty())) {
+                (void)nw::toolset::toggle_live_play_hud_history(state.live_play.session, state.live_play.hud);
+            } else if (event.key.key >= SDLK_1 && event.key.key <= SDLK_9 && no_cmd_mod && !text_focused
+                && state.live_play.hud.conversation_visible && state.live_play.hud.can_select_reply) {
+                const auto& hud = state.live_play.hud;
+                const size_t row = event.key.key - SDLK_1;
+                if (row < hud.replies.size()) {
+                    (void)nw::toolset::select_live_play_hud_reply(
+                        state.live_play.session, hud, hud.replies[row].reply_index);
+                }
+            } else if (event.key.key == SDLK_SPACE && no_cmd_mod && !text_focused
                 && !state.live_play.hud.conversation_visible
                 && state.live_play.session.role == nw::server::SimSessionRole::dm
                 && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
@@ -243,7 +262,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                     state.live_play.dm_jump_targeting = false;
                     system_interface.SetMouseCursor("arrow");
                 } else if (state.live_play.hud.conversation_visible) {
-                    (void)nw::toolset::abort_live_play_hud_conversation(
+                    (void)nw::toolset::leave_live_play_hud_conversation(
                         state.live_play.session, state.live_play.hud);
                 } else if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
                     const std::array cancel_action{nw::toolset::LiveActionRequest{

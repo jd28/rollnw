@@ -33,8 +33,8 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
     if (state.mode == ClientMode::live_play) {
         const bool world_available = state.live_play.session.phase == LiveSessionPhase::ready
             && state.live_play.scene_installed;
-        const bool conversation_blocking = state.live_play.hud.conversation_visible
-            && state.live_play.hud.can_select_reply;
+        const bool conversation_blocking = !state.live_play.hud.history.empty()
+            || (state.live_play.hud.conversation_visible && state.live_play.hud.can_select_reply);
         const ClientControlRole live_role = state.live_play.session.role == server::SimSessionRole::dm
             ? ClientControlRole::dm
             : ClientControlRole::player;
@@ -43,7 +43,7 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             .pointer_owner = state.viewer_viewport_pointer_owner,
             .world_available = world_available,
             .command_modal = false,
-            .world_input_blocked = conversation_blocking,
+            .world_input_blocked = conversation_blocking || state.play_preview.inventory_visible,
         };
     }
     const bool preview = state.play_preview.session.active() || state.play_preview.placement_pending();
@@ -507,8 +507,7 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
                 (void)resolve_editor_shortcut_actions(samples, shortcuts);
             }
             const bool preview_shortcut = event.type == SDL_EVENT_KEY_DOWN
-                && (event.key.key == SDLK_I || event.key.key == SDLK_ESCAPE || event.key.key == SDLK_F9
-                    || shortcuts[0] == EditorShortcutAction::palette_toggle);
+                && (event.key.key == SDLK_I || event.key.key == SDLK_ESCAPE || (!state.play_preview.live_inventory && (event.key.key == SDLK_F9 || shortcuts[0] == EditorShortcutAction::palette_toggle)));
             if (!preview_shortcut && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP || event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING || event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP || event.type == SDL_EVENT_MOUSE_WHEEL)) {
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                     nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
