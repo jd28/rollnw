@@ -1066,6 +1066,12 @@ TEST_F(LiveClientIntegrationTest, SingleAndTwoClientCoopOverLiveLocalServer)
     ASSERT_TRUE(ready.has_value());
     ASSERT_NE(ready->port, 0u) << ready->message;
 
+    // The entry area is ready before the server accepts players. Both joins
+    // and subsequent movement must work with its on-disk bake unavailable.
+    const auto entry_nav = project_dir / ".rollnw/cache/navigation/area-start.rnav";
+    ASSERT_TRUE(std::filesystem::is_regular_file(entry_nav));
+    std::filesystem::rename(entry_nav, root / "held-start.rnav");
+
     // Client 1 connects via host:port endpoint string.
     LivePlaySession session1;
     LiveConnection conn1;
@@ -1189,6 +1195,7 @@ TEST_F(LiveClientIntegrationTest, SingleAndTwoClientCoopOverLiveLocalServer)
 
     std::ifstream log_in{server.log_path()};
     const std::string log_text((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
+    EXPECT_FALSE(std::filesystem::exists(entry_nav));
     EXPECT_NE(log_text.find("Simulation host (live)"), std::string::npos) << log_text;
     EXPECT_NE(log_text.find("seed 42"), std::string::npos) << log_text;
 }

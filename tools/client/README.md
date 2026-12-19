@@ -32,6 +32,10 @@ the project before connecting and show the same progress while they prepare
 missing, changed or damaged area caches. You can return to the launcher and
 retry later. Completed areas are reused.
 
+Joining a running server skips module preparation. The host loads the entry
+area before accepting players. Other areas in large modules load their baked
+navigation on first use. Players do not download navigation caches.
+
 Projects use native JSON resources, with each area's data combined into a CAF
 file. The source module is kept separate from the editable project.
 
