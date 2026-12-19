@@ -67,6 +67,8 @@ TEST_F(ClientProjectImport, ImportsNativeProjectWithoutReplacingLiveRuntime)
     EXPECT_TRUE(is_project_directory(result->project_dir));
     EXPECT_TRUE(std::filesystem::is_regular_file(result->project_dir / "shared/areas/start.caf.json"));
     EXPECT_TRUE(std::filesystem::is_regular_file(result->project_dir / "import.log"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(result->project_dir / ".rollnw/cache/navigation/area-start.rnav"));
+    EXPECT_FALSE(std::filesystem::exists(result->project_dir / ".rollnw/cache/navigation/import.progress"));
     EXPECT_EQ(&nw::kernel::runtime(), runtime);
     ASSERT_TRUE(nw::kernel::objects().valid(handle));
     EXPECT_EQ(item->comment, "Keep this unsaved edit");

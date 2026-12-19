@@ -677,7 +677,17 @@ void run_command_form_action(Rml::ElementDocument* doc, ClientApplicationState& 
 void poll_project_import(Rml::ElementDocument* doc, ClientApplicationState& state)
 {
     const auto result = nw::toolset::poll_loading_import(state.loading, state.command_view, state.shell);
-    if (!result) { return; }
+    if (!result) {
+        const auto& job = state.loading.project_import;
+        if (job.active() && !job.navigation_status().empty() && state.loading.import_status != job.navigation_status()) {
+            state.loading.import_status = job.navigation_status();
+            // Import can run behind an active editor. Leave its controls and focus intact.
+            if (auto* status = doc ? doc->QuerySelector(".home_import_status") : nullptr) {
+                status->SetInnerRML(Rml::StringUtilities::EncodeRml(state.loading.import_status));
+            }
+        }
+        return;
+    }
     if (result->ok) {
         remember_recent_project(state, result->project_dir);
         if (nw::toolset::finish_loading_import(state.loading, *result,

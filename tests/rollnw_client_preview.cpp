@@ -235,7 +235,8 @@ TEST(ClientPreview, ReusesServerNavigationAtImportedProjectRoot)
     nw::server::NavigationBakeStats stats;
     std::string error;
     ASSERT_TRUE(nw::server::build_module_navigation(*module, project, assets, stats, error)) << error;
-    ASSERT_EQ(stats.baked, 1u);
+    EXPECT_EQ(stats.baked, 0u);
+    ASSERT_EQ(stats.reused, 1u);
     const auto path = assets.front().path;
     fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours{24});
     const auto stamp = fs::last_write_time(path);

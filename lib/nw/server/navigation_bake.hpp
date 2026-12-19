@@ -59,12 +59,16 @@ struct NavigationBakeStats {
 
 // Inputs and outputs are parallel. A nonempty project root enables persistent
 // per-area reuse. No handles or actor state are part of a navigation asset.
+// A local child can publish a separate, temporary progress file containing
+// completed, total and newly baked area counts. Reporting is best effort.
 bool bake_area_navigation(std::span<Area* const> areas,
     const std::filesystem::path& project, std::span<AreaNavAsset> assets,
-    NavigationBakeStats& stats, std::string& diagnostic);
+    NavigationBakeStats& stats, std::string& diagnostic,
+    const std::filesystem::path& progress_file = {});
 
 bool build_module_navigation(Module& module, const std::filesystem::path& project,
-    std::vector<AreaNavAsset>& assets, NavigationBakeStats& stats, std::string& diagnostic);
+    std::vector<AreaNavAsset>& assets, NavigationBakeStats& stats, std::string& diagnostic,
+    const std::filesystem::path& progress_file = {});
 
 // One area owns a single immutable source for the entire batch of profile
 // surfaces. A rejected load publishes none and never invokes Recast.

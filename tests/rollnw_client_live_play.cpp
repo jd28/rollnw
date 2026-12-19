@@ -239,6 +239,29 @@ TEST(LivePlayClientTest, DmHudStateSyncAndActions)
     EXPECT_EQ(packets[0].commands[5].param0, 0);
 }
 
+TEST(LivePlayClientTest, ShowsLocalBakeProgressUntilConnectionAndAreaAreReady)
+{
+    LivePlaySession session;
+    LivePlayHudState hud;
+    session.phase = LiveSessionPhase::connecting;
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud));
+    EXPECT_TRUE(hud.loading);
+    EXPECT_EQ(hud.status_badge, "Connecting...");
+    const auto progress = "Preparing navigation… 120 / 604 areas checked, 56 baked.";
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud, ObjectHandle{}, progress));
+    EXPECT_EQ(hud.status_badge, progress);
+    EXPECT_FALSE(sync_live_play_hud_state(session, hud, ObjectHandle{}, progress));
+    session.phase = LiveSessionPhase::dependencies;
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud, ObjectHandle{}, progress));
+    EXPECT_TRUE(hud.loading);
+    EXPECT_EQ(hud.status_badge, "Loading...");
+    session.phase = LiveSessionPhase::ready;
+    session.area_view.emplace();
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud));
+    EXPECT_FALSE(hud.loading);
+    EXPECT_EQ(hud.status_badge, "Connected");
+}
+
 TEST(LivePlayClientTest, SyncLivePlayHudStateCoversVitalsResyncConversationAndJournal)
 {
     LivePlaySession session;

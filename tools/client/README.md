@@ -26,6 +26,12 @@ when your current work allows it; otherwise, it is available in Recent Projects.
 Wait for import to finish before quitting. Failed imports retain their output
 folder and `import.log` for troubleshooting.
 
+Import bakes navigation for all five NWN1 creature sizes. The import dialog
+shows the number of areas checked and baked. **Play** and **Direct** check
+the project before connecting and show the same progress while they prepare
+missing, changed or damaged area caches. You can return to the launcher and
+retry later. Completed areas are reused.
+
 Projects use native JSON resources, with each area's data combined into a CAF
 file. The source module is kept separate from the editable project.
 
@@ -279,7 +285,8 @@ updates made to unopened documents; it does not restore the live area.
 Open an area, wait for pending edits to finish, and press **F9**. On first use,
 choose a Creature blueprint from the project tree. The project remembers this
 choice. Click a walkable point in the viewport to spawn, or press **F9** or
-**Escape** to cancel.
+**Escape** to cancel. Preview prepares navigation for the open area,
+including unsaved edits. No separate module build is needed.
 
 In a server workspace, the editor loads a private copy of the current area
 and test creature from the server. Movement and item interactions stay local

@@ -599,6 +599,7 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_rml_smalls_data_model.cpp
         rollnw_client_rml_smalls_expression_binding.cpp
         rollnw_client_rml_smalls_language_binding.cpp
+        ../tools/client/live_play_hud_view.cpp
         ../tools/client/play_preview_view.cpp
         ../tools/client/play_preview_inventory.cpp
         ../tools/client/play_preview_runtime.cpp

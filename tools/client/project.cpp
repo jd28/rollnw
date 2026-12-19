@@ -28,6 +28,7 @@
 #include <nw/resources/StaticErf.hpp>
 #include <nw/resources/assets.hpp>
 #include <nw/serialization/Gff.hpp>
+#include <nw/server/navigation_bake.hpp>
 #include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
@@ -1819,9 +1820,26 @@ ProjectResult import_module_project(const fs::path& module_path,
     }
 
     if (result.ok) {
+        // Bake the converted native inputs used by Play and Direct. The legacy
+        // container can differ in object transforms and resource resolution.
+        auto options = kernel::module_load_options_for_project(project_dir);
+        options.require_dependencies = true;
+        options.require_native_module = true;
+        auto* imported = kernel::load_module(project_dir, false, options);
+        if (!imported) { return failure("Cannot load the converted project to bake navigation"); }
+        const auto progress = project_dir / ".rollnw/cache/navigation/import.progress";
+        SCOPE_EXIT([&] { fs::remove(progress, ec); });
+        std::vector<server::AreaNavAsset> assets;
+        server::NavigationBakeStats stats;
+        if (!server::build_module_navigation(*imported, project_dir, assets, stats, error, progress)) {
+            return failure("Navigation for the converted project failed. " + error);
+        }
         result.message = "Imported " + std::to_string(result.resource_count)
             + " resources and " + std::to_string(result.area_map_count)
-            + " area maps into " + std::string{nw::path_to_string(project_dir)};
+            + " area maps into " + std::string{nw::path_to_string(project_dir)}
+            + ". Navigation baked for " + std::to_string(stats.baked)
+            + " areas, reused for " + std::to_string(stats.reused)
+            + ", no geometry in " + std::to_string(stats.without_geometry);
         if (result.area_map_degraded_count > 0) {
             result.message += " (" + std::to_string(result.area_map_degraded_count)
                 + " area maps contain missing-tile markers)";

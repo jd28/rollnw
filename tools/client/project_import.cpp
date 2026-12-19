@@ -112,13 +112,17 @@ bool ProjectImportJob::start(const std::filesystem::path& executable,
     SDL_DestroyProperties(props);
     if (!process_) { return false; }
     project_dir_ = destination;
+    progress_ = {};
+    progress_path_ = project_dir_ / ".rollnw/cache/navigation/import.progress";
     return true;
 }
 
 std::optional<ProjectImportCompletion> ProjectImportJob::poll()
 {
     int exit_code = 0;
-    if (!process_ || !SDL_WaitProcess(process_.get(), false, &exit_code)) {
+    if (!process_) { return std::nullopt; }
+    if (!SDL_WaitProcess(process_.get(), false, &exit_code)) {
+        progress_.poll(progress_path_, SDL_GetTicks());
         return std::nullopt;
     }
     process_.reset();

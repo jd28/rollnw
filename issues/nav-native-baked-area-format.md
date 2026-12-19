@@ -1,6 +1,7 @@
 # Baked area navigation
 
-Build a project with `rollnw-server --module <project-directory> --build`.
+Import bakes the converted project before reporting success. Reimporting
+reuses the same caches. To prepare an existing project separately, run `rollnw-server --module <project-directory> --build`.
 This command exits before opening a network connection. Live and preview
 launches run the same incremental preparation before simulation starts.
 Editor preview checks the selected area against its current geometry,
@@ -23,7 +24,18 @@ door approaches with all doors closed, then bakes each clearance row.
 A same-directory rename publishes the complete file. Missing or corrupt
 output gets replaced at build time. Tileless areas have an empty descriptor.
 Invalid input dimensions, unsupported clearances and failed writes stop the
-build. An empty tile within a class is legal.
+build. A legacy tile with no WOK or model contributes no floor and produces
+a warning. The build rejects unresolved areas with no remaining geometry,
+invalid tile IDs and malformed models. Editor placement requires complete
+geometry. An empty tile within a class is legal.
+
+For a local launch, the child atomically replaces `ready.json.nav` beside
+the readiness file. Import uses `.rollnw/cache/navigation/import.progress`
+and removes it on completion. Each contains one line of three decimal counts
+in order, completed areas, total areas and newly baked areas. Counts include
+cache hits and tileless areas in the completed total. The launcher reads
+at most 64 bytes. Only advancing valid counts renew the two-minute startup
+deadline. Only `ready.json` indicates that the server is listening.
 
 ## RNAV v2
 

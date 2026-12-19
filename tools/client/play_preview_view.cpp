@@ -133,7 +133,10 @@ void sync_play_preview_viewport_overlay(Rml::ElementDocument* fps_doc,
     const bool placement_failed = preview.placement_pending()
         && !preview.placement_diagnostic.empty();
     overlay->SetInnerRML(
-        loading
+        preview.pending_spawn_ray
+            ? "<div class=\"play_preview_viewport_title\">Preparing area navigation…</div>"
+              "<div class=\"play_preview_viewport_help\">Starting play preview</div>"
+            : loading
             ? "<div class=\"play_preview_viewport_title\">Loading area and creature…</div>"
               "<div class=\"play_preview_viewport_help\">F9 or Escape to cancel</div>"
             : preview.selecting_actor

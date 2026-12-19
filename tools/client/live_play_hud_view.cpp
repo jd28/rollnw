@@ -104,12 +104,15 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
     }
 
     if (auto* diag = doc->GetElementById("live_hud_diagnostic")) {
+        const bool loading = hud.loading && hud.diagnostic.empty();
+        const auto& message = loading ? hud.status_badge : hud.diagnostic;
         if (auto* text = doc->GetElementById("live_hud_diagnostic_text")) {
-            text->SetInnerRML(encode_rml(hud.diagnostic));
+            text->SetInnerRML(encode_rml(message));
         } else {
-            diag->SetInnerRML(encode_rml(hud.diagnostic));
+            diag->SetInnerRML(encode_rml(message));
         }
-        diag->SetClass("visible", !hud.diagnostic.empty());
+        diag->SetClass("loading", loading);
+        diag->SetClass("visible", !message.empty());
     }
 
     if (auto* conv = doc->GetElementById("live_hud_conversation")) {

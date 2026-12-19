@@ -415,8 +415,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                     if (const auto ray
                         = nw::toolset::acquire_runtime_viewport_ray(renderer,
                             {point.x, point.y}, viewer_viewport->rect)) {
-                        (void)start_play_preview_from_ray(renderer,
-                            system_interface, doc, state, *ray);
+                        state.play_preview.pending_spawn_ray = *ray;
                     } else {
                         state.play_preview.placement_diagnostic
                             = "Navigation ray could not be constructed";

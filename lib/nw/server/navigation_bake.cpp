@@ -3,6 +3,7 @@
 #include "../kernel/Kernel.hpp"
 #include "../kernel/Rules.hpp"
 #include "../kernel/TwoDACache.hpp"
+#include "../log.hpp"
 #include "../objects/Area.hpp"
 #include "../objects/Door.hpp"
 #include "../objects/Module.hpp"
@@ -15,6 +16,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -115,7 +117,15 @@ bool gather_inputs(const Area& area, Inputs& in, bool require_complete)
     nav::NavGeometry geometry;
     // The cache key and Recast consume triangles only. Welding edges sorts three rows per triangle.
     const auto tiles = nav::build_area_tile_nav_geometry(area, resources, geometry, /*build_adjacency=*/false);
-    if (!geometry.valid() || tiles.rejected_tile_count || tiles.missing_tile_count) { return false; }
+    if (!geometry.valid() || tiles.rejected_tile_count) { return false; }
+    if (tiles.missing_tile_count) {
+        // Legacy tilesets can include padding rows with no WOK or model.
+        // Keep the gap unwalkable. Never invent a floor or accept an entirely
+        // unresolved area, and keep editor placement strict about missing data.
+        LOG_F(WARNING, "[navigation] '{}' has {} tile(s) with no walkmesh or model",
+            area.resref.view(), tiles.missing_tile_count);
+        if (require_complete || !geometry.triangle_count()) { return false; }
+    }
     if (!geometry.triangle_count()) { return true; }
     auto& s = in.source;
     s.width = area.width;
@@ -388,7 +398,8 @@ bool load_placement_surfaces(const Area& area, const fs::path& project,
 }
 
 bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::path& project,
-    std::span<AreaNavAsset> assets, NavigationBakeStats& stats, std::string& diagnostic)
+    std::span<AreaNavAsset> assets, NavigationBakeStats& stats, std::string& diagnostic,
+    const fs::path& progress_file)
 {
     const auto started = Clock::now();
     stats = {};
@@ -406,8 +417,27 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
             return false;
         }
     }
+    // Report completed input rows, including cache hits and tileless areas.
+    // Limit writes during warm startup and never touch the readiness file.
+    auto next_report = started;
+    auto next_log = started;
+    auto report = [&](size_t completed) {
+        if (progress_file.empty() && areas.size() <= 1) { return; }
+        const auto now = Clock::now();
+        if (completed != areas.size() && now < next_report) { return; }
+        next_report = now + std::chrono::milliseconds{250};
+        if (now >= next_log || completed == areas.size()) {
+            fmt::print(stderr, "[navigation] checked {}/{} areas, {} baked, {} reused\n",
+                completed, areas.size(), stats.baked, stats.reused);
+            next_log = now + std::chrono::seconds{2};
+        }
+        if (!progress_file.empty()) {
+            publish(progress_file, fmt::format("{} {} {}\n", completed, areas.size(), stats.baked));
+        }
+    };
     std::string bytes;
     for (size_t i = 0; i < areas.size(); ++i) {
+        report(i);
         auto& asset = assets[i];
         asset = {};
         if (!areas[i]) {
@@ -456,12 +486,14 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
         }
         ++stats.baked;
     }
+    report(areas.size());
     stats.total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
     return true;
 }
 
 bool build_module_navigation(Module& module, const std::filesystem::path& project,
-    std::vector<AreaNavAsset>& assets, NavigationBakeStats& stats, std::string& diagnostic)
+    std::vector<AreaNavAsset>& assets, NavigationBakeStats& stats, std::string& diagnostic,
+    const fs::path& progress_file)
 {
     if ((!module.instantiated_ && !module.instantiate()) || !module.area_count()) {
         diagnostic = "Cannot instantiate module areas for navigation";
@@ -470,7 +502,7 @@ bool build_module_navigation(Module& module, const std::filesystem::path& projec
     std::vector<Area*> areas(module.area_count());
     for (size_t i = 0; i < areas.size(); ++i) { areas[i] = module.get_area(i); }
     assets.resize(areas.size());
-    return bake_area_navigation(areas, project, assets, stats, diagnostic);
+    return bake_area_navigation(areas, project, assets, stats, diagnostic, progress_file);
 }
 
 bool load_area_navigation(const Area& area, const AreaNavAsset& asset,

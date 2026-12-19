@@ -424,7 +424,12 @@ int main(int argc, char** argv)
             std::vector<AreaNavAsset> nav_assets;
             if (build_only || simulation_mode) {
                 NavigationBakeStats stats;
-                if (!build_module_navigation(*module, module_path, nav_assets, stats, diagnostic)) {
+                std::filesystem::path progress;
+                if (!ready_path.empty()) {
+                    progress = ready_path;
+                    progress += ".nav";
+                }
+                if (!build_module_navigation(*module, module_path, nav_assets, stats, diagnostic, progress)) {
                     throw std::runtime_error(diagnostic);
                 }
                 fmt::print("Module navigation: {} baked, {} reused, {} without geometry, {} bytes, {:.2f} ms gathering, {:.2f} ms total\n",

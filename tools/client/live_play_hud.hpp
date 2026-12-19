@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nw::toolset {
@@ -47,6 +48,7 @@ struct LivePlayHudState {
     bool has_vitals = false;
     size_t actor_count = 0;
     LiveSessionPhase session_phase = LiveSessionPhase::disconnected;
+    bool loading = false;
     bool resync_in_progress = false;
     bool paused = false;
     std::string status_badge;
@@ -81,7 +83,7 @@ struct LivePlayHudState {
 // LivePlaySession state. Returns true and bumps hud.revision if any displayed
 // field changed. Singleton exception: one local window displays one HUD.
 bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& hud,
-    ObjectHandle selected_target = ObjectHandle{});
+    ObjectHandle selected_target = ObjectHandle{}, std::string_view startup_progress = {});
 
 // Queues SimCommandKind::select_conversation_reply for the active conversation.
 // Explicitly rejects when conversation is not visible, role is observer

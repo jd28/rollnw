@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/objects/Area.hpp>
@@ -8,6 +9,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/server/sim_runtime.hpp>
 #include <nw/util/platform.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <array>
 #include <chrono>
@@ -111,6 +113,48 @@ TEST_F(SimNavBake, OnlyChangedGeometryIsRebaked)
     EXPECT_TRUE(build()) << error;
     EXPECT_EQ(stats.baked, 2u);
     radius = previous;
+}
+
+TEST_F(SimNavBake, MissingModelLeavesTheSameGapAsAVoidTile)
+{
+    ASSERT_NE(area->tileset, nullptr);
+    ASSERT_GT(area->tiles.size(), 1u);
+    auto* original = area->tileset;
+    auto tileset = *original;
+    area->tileset = &tileset;
+    SCOPE_EXIT([&] { area->tileset = original; });
+    const auto missing = static_cast<int32_t>(tileset.tiles.size());
+    tileset.tiles.push_back({.model = "rnw_missing_tile"});
+    area->tiles.front().id = missing;
+    ASSERT_TRUE(build()) << error;
+    EXPECT_EQ(stats.baked, 1u);
+    AreaNavigationInputs inputs;
+    EXPECT_FALSE(gather_placement_inputs(*area, inputs));
+    area->tiles.front().id = nw::kAreaTileVoidId;
+    ASSERT_TRUE(build()) << error;
+    EXPECT_EQ(stats.reused, 1u);
+    area->tiles.front().id = missing + 1;
+    EXPECT_FALSE(build());
+    for (auto& tile : area->tiles) {
+        tile.id = missing;
+    }
+    EXPECT_FALSE(build());
+}
+
+TEST_F(SimNavBake, ReportsAllAreasIncludingCacheHitsAndEmptyRows)
+{
+    auto* other = append_area(nw::Resref{"empty"});
+    ASSERT_NE(other, nullptr);
+    other->width = other->height = 0;
+    const auto progress = project / "ready.json.nav";
+    for (auto expected : {"2 2 1", "2 2 0"}) {
+        ASSERT_TRUE(build_module_navigation(*module, project, assets, stats, error, progress)) << error;
+        std::ifstream stream(progress);
+        std::string row;
+        ASSERT_TRUE(std::getline(stream, row));
+        EXPECT_EQ(row, expected);
+        EXPECT_EQ(stats.without_geometry, 1u);
+    }
 }
 
 TEST_F(SimNavBake, CorruptionIsRepairedOnlyByBuild)
