@@ -361,7 +361,7 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
     const Tileset& tileset,
     std::span<const AreaTile> tiles,
     const ResourceManager& resources,
-    NavGeometry& output)
+    NavGeometry& output, bool build_adjacency)
 {
     NavAreaGeometryStats stats;
     output.clear();
@@ -487,21 +487,21 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
 
     stats.unique_resource_count = cached_models.size();
     stats.append = append_nav_geometry_models(append_inputs, output);
-    stats.adjacency = build_nav_geometry_adjacency(output);
+    if (build_adjacency) { stats.adjacency = build_nav_geometry_adjacency(output); }
     return stats;
 }
 
 NavAreaGeometryStats build_area_tile_nav_geometry(
     const Area& area,
     const ResourceManager& resources,
-    NavGeometry& output)
+    NavGeometry& output, bool build_adjacency)
 {
     if (!area.tileset) {
         output.clear();
         return {};
     }
     return build_area_tile_nav_geometry(
-        area.width, area.height, *area.tileset, area.tiles, resources, output);
+        area.width, area.height, *area.tileset, area.tiles, resources, output, build_adjacency);
 }
 
 NavObjectGeometryStats build_area_object_nav_geometry(

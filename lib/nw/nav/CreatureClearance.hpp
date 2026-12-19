@@ -36,7 +36,7 @@ inline bool configure_clearance(NavTileBuildConfig& config, NavigationClearance 
     return true;
 }
 
-// Cold build only. The owner retains the immutable source and ordered limits
+// Cold build or activation. The owner retains the immutable source and ordered limits
 // for the lifetime of these worlds. Publish all rows together or none.
 inline bool build_clearance_surfaces(const NavAreaBuildSource& source, std::span<const uint8_t> active,
     NavTileBuildConfig config, std::span<const NavigationClearance> limits,
@@ -44,17 +44,21 @@ inline bool build_clearance_surfaces(const NavAreaBuildSource& source, std::span
     std::string_view* baked = nullptr)
 {
     if (limits.empty() || limits.size() > UINT16_MAX) { return false; }
+    if (baked) {
+        Vector<NavTileBuildConfig> configs(limits.size(), config);
+        for (size_t i = 0; i < limits.size(); ++i) {
+            if (!configure_clearance(configs[i], limits[i])) { return false; }
+        }
+        return load_tiled_nav_worlds(source, active, configs, *baked, worlds, first_stats) == NavStatus::ok;
+    }
     Vector<NavWorldState> staged(limits.size());
     for (size_t i = 0; i < limits.size(); ++i) {
         if (!configure_clearance(config, limits[i])) { return false; }
         NavTiledWorldBuildStats stats;
-        const auto status = baked
-            ? load_tiled_nav_world(source, active, config, *baked, staged[i], stats)
-            : build_tiled_nav_world(source, active, config, staged[i], stats);
+        const auto status = build_tiled_nav_world(source, active, config, staged[i], stats);
         if (i == 0 && first_stats) { *first_stats = stats; }
         if (status != NavStatus::ok) { return false; }
     }
-    if (baked && !baked->empty()) { return false; }
     worlds = std::move(staged);
     return true;
 }

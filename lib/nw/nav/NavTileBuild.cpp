@@ -132,25 +132,6 @@ bool valid_config(const NavTileBuildConfig& config) noexcept
         && std::abs(vertical_cells - std::round(vertical_cells)) <= 1.0e-4f;
 }
 
-bool valid_flat_geometry(std::span<const glm::vec3> vertices,
-    std::span<const uint32_t> indices, size_t triangle_rows) noexcept
-{
-    if (indices.size() % 3 != 0 || indices.size() / 3 != triangle_rows
-        || vertices.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
-        return false;
-    }
-    for (const auto& vertex : vertices) {
-        if (!finite(vertex)) return false;
-    }
-    for (uint32_t index : indices) {
-        if (index >= vertices.size()
-            || index > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
-            return false;
-        }
-    }
-    return true;
-}
-
 void append_recast_vertex(Vector<float>& output, const glm::vec3& vertex)
 {
     output.push_back(vertex.x);
@@ -367,6 +348,25 @@ bool triangle_tile_bounds(std::span<const glm::vec3> vertices,
 
 } // namespace
 
+bool valid_nav_triangles(std::span<const glm::vec3> vertices,
+    std::span<const uint32_t> indices, size_t triangle_rows) noexcept
+{
+    if (indices.size() % 3 != 0 || indices.size() / 3 != triangle_rows
+        || vertices.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    for (const auto& vertex : vertices) {
+        if (!finite(vertex)) return false;
+    }
+    for (uint32_t index : indices) {
+        if (index >= vertices.size()
+            || index > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void NavTileTriangleRanges::clear()
 {
     offsets.clear();
@@ -401,7 +401,7 @@ NavTileRangeStats build_nav_tile_triangle_ranges(
     if (width == 0 || height == 0 || !std::isfinite(border) || border < 0.0f
         || tile_count > std::numeric_limits<uint32_t>::max()
         || stats.input_triangle_count > std::numeric_limits<uint32_t>::max()
-        || !valid_flat_geometry(vertices, indices, stats.input_triangle_count)) {
+        || !valid_nav_triangles(vertices, indices, stats.input_triangle_count)) {
         return stats;
     }
     stats.tile_count = static_cast<size_t>(tile_count);

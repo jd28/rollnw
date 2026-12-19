@@ -143,7 +143,7 @@ bool build_area_navigation_source(
     output = {};
     diagnostic.clear();
     nav::NavGeometry ground;
-    output.tiles = nav::build_area_tile_nav_geometry(area, kernel::resman(), ground);
+    output.tiles = nav::build_area_tile_nav_geometry(area, kernel::resman(), ground, /*build_adjacency=*/false);
     if (!ground.valid() || ground.triangle_count() == 0) {
         diagnostic = "Area has no usable NWN tile walkmesh geometry";
         return false;

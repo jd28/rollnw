@@ -1,5 +1,6 @@
 #include "NavWorld.hpp"
 
+#include "../util/BatchWorkerPool.hpp"
 #include "../util/scope_exit.hpp"
 #include "NavTileBuild.hpp"
 
@@ -293,7 +294,7 @@ bool build_polygon_graph(
             }
             const uint32_t neighbor = polygon_graph_node(
                 mesh, candidate, tile->links[link_index].ref);
-            if (neighbor == UINT32_MAX) continue;
+            if (neighbor == UINT32_MAX) return false;
             const float cost = dtVdist(candidate.centers[node].data(),
                 candidate.centers[neighbor].data());
             if (!std::isfinite(cost) || cost < 0.0f) return false;
@@ -759,7 +760,7 @@ uint32_t nav_tile_payload_version() noexcept
 // Detour patches raw offsets into pointers without checking the allocation
 // length. Check the exact dtCreateNavMeshData layout before handing it a tile.
 static bool valid_baked_tile(const unsigned char* bytes, size_t length,
-    NavTileCoord tile, const NavTileBuildConfig& config)
+    NavTileCoord tile, const NavTileBuildConfig& config, Vector<uint8_t>& seen, uint32_t& first_free)
 {
     if (length < sizeof(dtMeshHeader)) { return false; }
     const auto& h = *reinterpret_cast<const dtMeshHeader*>(bytes);
@@ -794,6 +795,11 @@ static bool valid_baked_tile(const unsigned char* bytes, size_t length,
     if (!vertices || !polys || !links || !detail || !extra || !tris || !nodes || !connections || cursor != end) {
         return false;
     }
+    // A fresh Detour mesh allocates links from the front without removals.
+    // Check every active list and the remaining free suffix before any query.
+    seen.assign(h.maxLinkCount, 0);
+    uint32_t used = 0;
+    uint32_t high = 0;
     for (int i = 0; i < h.polyCount; ++i) {
         const auto& p = polys[i];
         const bool ground = i < h.offMeshBase;
@@ -801,6 +807,15 @@ static bool valid_baked_tile(const unsigned char* bytes, size_t length,
                    : (p.getType() != DT_POLYTYPE_OFFMESH_CONNECTION || p.vertCount != 2)) { return false; }
         for (int j = 0; j < p.vertCount; ++j) {
             if (p.verts[j] >= h.vertCount || (!(p.neis[j] & DT_EXT_LINK) && p.neis[j] > h.offMeshBase)) { return false; }
+        }
+        if (!(p.flags & nav_walkable_flag)) { return false; }
+        for (auto j = p.firstLink; j != DT_NULL_LINK; j = links[j].next) {
+            if (j >= seen.size() || seen[j] || !links[j].ref
+                || (links[j].edge != 0xff && links[j].edge >= p.vertCount)
+                || (links[j].side != 0xff && links[j].side >= 8)) { return false; }
+            seen[j] = 1;
+            ++used;
+            high = std::max(high, j + 1);
         }
         if (!ground) {
             const auto& c = connections[i - h.offMeshBase];
@@ -815,20 +830,74 @@ static bool valid_baked_tile(const unsigned char* bytes, size_t length,
             if (std::max({tri[0], tri[1], tri[2]}) >= p.vertCount + d.vertCount) { return false; }
         }
     }
+    if (used != high) { return false; }
+    first_free = used == seen.size() ? DT_NULL_LINK : used;
+    for (size_t i = used; i < seen.size(); ++i) {
+        if (links[i].next != (i + 1 == seen.size() ? DT_NULL_LINK : i + 1)) { return false; }
+    }
     for (int i = 0; i < h.bvNodeCount; ++i) {
         if (nodes[i].i >= h.offMeshBase || nodes[i].i < i - h.bvNodeCount) { return false; }
     }
     return true;
 }
 
+namespace {
+bool read_size(std::string_view& bytes, uint32_t& size) noexcept
+{
+    if (bytes.size() < sizeof(size)) { return false; }
+    std::memcpy(&size, bytes.data(), sizeof(size));
+    bytes.remove_prefix(sizeof(size));
+    return true;
+}
+
+// Only tiles touched by an obstacle state can appear in rebuild_nav_tiles.
+// Persist their terrain candidates in tile order, including inactive states.
+// Obstacle ranges determine which rows exist for this clearance.
+void append_rebuild_ranges(std::string& bytes, const NavTileTriangleRanges& surfaces,
+    const NavTileTriangleRanges& obstacles)
+{
+    for (size_t i = 0; i + 1 < obstacles.offsets.size(); ++i) {
+        if (obstacles.offsets[i] == obstacles.offsets[i + 1]) { continue; }
+        const uint32_t count = surfaces.offsets[i + 1] - surfaces.offsets[i];
+        bytes.append(reinterpret_cast<const char*>(&count), sizeof(count));
+        if (count) {
+            const auto* start = surfaces.triangles.data() + surfaces.offsets[i];
+            bytes.append(reinterpret_cast<const char*>(start), count * sizeof(uint32_t));
+        }
+    }
+}
+
+bool read_rebuild_ranges(std::string_view& bytes, size_t triangle_count,
+    const NavTileTriangleRanges& obstacles, NavTileTriangleRanges& surfaces)
+{
+    surfaces.offsets.resize(obstacles.offsets.size());
+    for (size_t i = 0; i + 1 < obstacles.offsets.size(); ++i) {
+        if (obstacles.offsets[i] != obstacles.offsets[i + 1]) {
+            uint32_t count;
+            if (!read_size(bytes, count) || count > bytes.size() / sizeof(uint32_t)
+                || count > triangle_count || count > UINT32_MAX - surfaces.triangles.size()) { return false; }
+            const size_t first = surfaces.triangles.size();
+            surfaces.triangles.resize(first + count);
+            if (count) {
+                std::memcpy(surfaces.triangles.data() + first, bytes.data(), count * sizeof(uint32_t));
+                bytes.remove_prefix(count * sizeof(uint32_t));
+                for (size_t j = first; j < first + count; ++j) {
+                    if (surfaces.triangles[j] >= triangle_count
+                        || (j > first && surfaces.triangles[j] <= surfaces.triangles[j - 1])) { return false; }
+                }
+            }
+        }
+        surfaces.offsets[i + 1] = static_cast<uint32_t>(surfaces.triangles.size());
+    }
+    return true;
+}
+} // namespace
+
 NavTileBuildStats load_nav_tile_data(std::string_view& bytes, NavTileCoord tile,
-    const NavTileBuildConfig& config, NavTileData& output)
+    const NavTileBuildConfig& config, NavTileData& output, Vector<uint8_t>& seen, uint32_t& first_free)
 {
     uint32_t length;
-    if (bytes.size() < sizeof(length)) { return {}; }
-    std::memcpy(&length, bytes.data(), sizeof(length));
-    bytes.remove_prefix(sizeof(length));
-    if (length > bytes.size() || length > INT_MAX) { return {}; }
+    if (!read_size(bytes, length) || length > bytes.size() || length > INT_MAX) { return {}; }
     NavTileBuildStats stats;
     if (length) {
         output.data_ = static_cast<unsigned char*>(dtAlloc(length, DT_ALLOC_PERM));
@@ -836,7 +905,7 @@ NavTileBuildStats load_nav_tile_data(std::string_view& bytes, NavTileCoord tile,
         output.size_ = static_cast<int>(length);
         std::memcpy(output.data_, bytes.data(), length);
         bytes.remove_prefix(length);
-        if (!valid_baked_tile(output.data_, length, tile, config)) { return {}; }
+        if (!valid_baked_tile(output.data_, length, tile, config, seen, first_free)) { return {}; }
         const auto& h = *reinterpret_cast<const dtMeshHeader*>(output.data_);
         stats.enabled_door_link_count = h.offMeshConCount;
         stats.polygon_count = h.offMeshBase;
@@ -876,14 +945,9 @@ static NavStatus prepare_tiled_nav_world(const NavAreaBuildSource& source,
 
     const float border
         = static_cast<float>(config.erosion_cells + 3u) * config.cell_size;
-    NavTileTriangleRanges surface_ranges;
-    const auto surface_range_stats = build_nav_tile_triangle_ranges(
-        source.surface_vertices, source.surface_indices, source.width,
-        source.height, border, surface_ranges);
-    if (surface_range_stats.status != NavStatus::ok) {
+    if (input_bytes && stats.declared_tile_count > input_bytes->size() / sizeof(uint32_t)) {
         return NavStatus::rejected;
     }
-    stats.surface_triangle_overlap_count = surface_range_stats.overlap_count;
     NavTileTriangleRanges obstacle_ranges;
     const auto obstacle_range_stats = build_nav_tile_triangle_ranges(
         source.obstacle_vertices, source.obstacle_indices, source.width,
@@ -892,6 +956,16 @@ static NavStatus prepare_tiled_nav_world(const NavAreaBuildSource& source,
         return NavStatus::rejected;
     }
     stats.obstacle_triangle_overlap_count = obstacle_range_stats.overlap_count;
+    NavTileTriangleRanges surface_ranges;
+    if (input_bytes) {
+        if (!read_rebuild_ranges(*input_bytes, source.surface_ids.size(), obstacle_ranges, surface_ranges)) {
+            return NavStatus::rejected;
+        }
+    } else if (build_nav_tile_triangle_ranges(source.surface_vertices, source.surface_indices,
+                   source.width, source.height, border, surface_ranges).status != NavStatus::ok) {
+        return NavStatus::rejected;
+    }
+    stats.surface_triangle_overlap_count = surface_ranges.triangles.size();
 
     Vector<uint32_t> link_offsets;
     Vector<uint32_t> link_indices;
@@ -906,10 +980,9 @@ static NavStatus prepare_tiled_nav_world(const NavAreaBuildSource& source,
         return NavStatus::rejected;
     }
 
-    if (input_bytes && stats.declared_tile_count > input_bytes->size() / sizeof(uint32_t)) {
-        return NavStatus::rejected;
-    }
     Vector<NavTileData> payloads(stats.declared_tile_count);
+    Vector<uint32_t> first_free(input_bytes ? stats.declared_tile_count : 0);
+    Vector<uint8_t> seen;
     size_t observed_maximum_tile_polygons = 1;
     for (uint32_t y = 0; y < source.height; ++y) {
         for (uint32_t x = 0; x < source.width; ++x) {
@@ -932,7 +1005,7 @@ static NavStatus prepare_tiled_nav_world(const NavAreaBuildSource& source,
                 .tile = {x, y},
             };
             const auto built = input_bytes
-                ? load_nav_tile_data(*input_bytes, input.tile, config, payloads[tile])
+                ? load_nav_tile_data(*input_bytes, input.tile, config, payloads[tile], seen, first_free[tile])
                 : build_nav_tile_data(input, config, payloads[tile]);
             stats.tile_build_nanoseconds += built.build_nanoseconds;
             stats.rasterized_surface_triangle_count
@@ -966,15 +1039,7 @@ static NavStatus prepare_tiled_nav_world(const NavAreaBuildSource& source,
         return NavStatus::rejected;
     }
     stats.polygon_capacity_per_tile = maximum_tile_polygons;
-    if (output_bytes) {
-        for (const auto& payload : payloads) {
-            const uint32_t length = static_cast<uint32_t>(payload.size());
-            output_bytes->append(reinterpret_cast<const char*>(&length), sizeof(length));
-            if (length) { output_bytes->append(reinterpret_cast<const char*>(payload.data()), length); }
-        }
-        return NavStatus::ok;
-    }
-
+    if (input_bytes && !input_bytes->empty()) { return NavStatus::rejected; }
     auto impl = std::make_unique<NavWorldState::Impl>();
     impl->mesh.reset(dtAllocNavMesh());
     if (!impl->mesh) return NavStatus::rejected;
@@ -987,13 +1052,32 @@ static NavStatus prepare_tiled_nav_world(const NavAreaBuildSource& source,
         return NavStatus::rejected;
     }
     impl->tile_payloads = std::move(payloads);
-    for (auto& payload : impl->tile_payloads) {
+    // The same dimensions, capacity and insertion order reproduce all tile
+    // references. Only the initial snapshot can skip Detour's link search.
+    for (size_t i = 0; i < impl->tile_payloads.size(); ++i) {
+        auto& payload = impl->tile_payloads[i];
         if (payload.empty()) continue;
         if (dtStatusFailed(impl->mesh->addTile(
-                payload.data(), payload.size(), 0, 0, nullptr))) {
+                payload.data(), payload.size(), 0, 0, nullptr, input_bytes ? &first_free[i] : nullptr))) {
             return NavStatus::rejected;
         }
     }
+    if (output_bytes) {
+        const size_t begin = output_bytes->size();
+        output_bytes->resize(begin + sizeof(uint32_t));
+        append_rebuild_ranges(*output_bytes, surface_ranges, obstacle_ranges);
+        for (const auto& payload : impl->tile_payloads) {
+            const uint32_t length = static_cast<uint32_t>(payload.size());
+            output_bytes->append(reinterpret_cast<const char*>(&length), sizeof(length));
+            if (length) { output_bytes->append(reinterpret_cast<const char*>(payload.data()), length); }
+        }
+        const size_t size = output_bytes->size() - begin - sizeof(uint32_t);
+        if (size > UINT32_MAX) { return NavStatus::rejected; }
+        const auto length = static_cast<uint32_t>(size);
+        std::memcpy(output_bytes->data() + begin, &length, sizeof(length));
+        return NavStatus::ok;
+    }
+
     impl->query.reset(dtAllocNavMeshQuery());
     if (!impl->query
         || dtStatusFailed(impl->query->init(impl->mesh.get(), k_query_nodes))) {
@@ -1052,11 +1136,44 @@ NavStatus bake_tiled_nav_world(const NavAreaBuildSource& source,
     return prepare_tiled_nav_world(source, obstacle_active, config, unused, stats, nullptr, &bytes);
 }
 
-NavStatus load_tiled_nav_world(const NavAreaBuildSource& source,
-    std::span<const uint8_t> obstacle_active, const NavTileBuildConfig& config,
-    std::string_view& bytes, NavWorldState& world, NavTiledWorldBuildStats& stats)
+NavStatus load_tiled_nav_worlds(const NavAreaBuildSource& source,
+    std::span<const uint8_t> obstacle_active, std::span<const NavTileBuildConfig> configs,
+    std::string_view bytes, Vector<NavWorldState>& worlds, NavTiledWorldBuildStats* first_stats)
 {
-    return prepare_tiled_nav_world(source, obstacle_active, config, world, stats, &bytes, nullptr);
+    if (configs.empty() || configs.size() > UINT16_MAX
+        || !valid_nav_triangles(source.surface_vertices, source.surface_indices, source.surface_ids.size())) {
+        return NavStatus::rejected;
+    }
+    Vector<std::string_view> sections(configs.size());
+    for (auto& section : sections) {
+        uint32_t length;
+        if (!read_size(bytes, length) || length > bytes.size()) { return NavStatus::rejected; }
+        section = bytes.substr(0, length);
+        bytes.remove_prefix(length);
+    }
+    if (!bytes.empty()) { return NavStatus::rejected; }
+
+    // Detour mutates links during addTile, so each job owns a complete mesh.
+    // Source arrays and file bytes remain read-only until all jobs join.
+    Vector<NavWorldState> staged(configs.size());
+    Vector<NavTiledWorldBuildStats> stats(configs.size());
+    auto load = [&](size_t i) {
+        prepare_tiled_nav_world(source, obstacle_active, configs[i], staged[i], stats[i], &sections[i], nullptr);
+    };
+    if (configs.size() > 1 && uint64_t{source.width} * source.height >= 128) {
+        thread_local BatchWorkerPool workers(std::min<size_t>(configs.size(), std::thread::hardware_concurrency()), "nav-load");
+        workers.run_batches(configs.size(), [](void* ctx, size_t i) noexcept {
+            (*static_cast<decltype(load)*>(ctx))(i);
+        }, &load);
+    } else {
+        for (size_t i = 0; i < configs.size(); ++i) { load(i); }
+    }
+    if (first_stats) { *first_stats = stats.front(); }
+    for (const auto& row : stats) {
+        if (row.status != NavStatus::ok) { return NavStatus::rejected; }
+    }
+    worlds = std::move(staged);
+    return NavStatus::ok;
 }
 
 namespace {

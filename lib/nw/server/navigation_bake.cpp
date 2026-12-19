@@ -19,6 +19,13 @@
 #include <fstream>
 #include <limits>
 
+#ifndef ROLLNW_OS_WINDOWS
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace nw::server {
 namespace {
 namespace fs = std::filesystem;
@@ -28,7 +35,7 @@ using Clock = std::chrono::steady_clock;
 // door projection, or the byte protocol. Field-only records have no padding.
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(glm::vec3) == 12 && sizeof(NavigationClearance) == 8);
-constexpr uint32_t format_version = 1;
+constexpr uint32_t format_version = 2;
 constexpr size_t max_asset_bytes = 1u << 30;
 constexpr nav::NavTileBuildConfig settings{.erosion_cells = 1};
 
@@ -119,7 +126,8 @@ bool gather_inputs(const Area& area, Inputs& in)
     if (area.tiles.empty()) { return true; }
     auto& resources = kernel::resman();
     nav::NavGeometry geometry;
-    const auto tiles = nav::build_area_tile_nav_geometry(area, resources, geometry);
+    // The cache key and Recast consume triangles only. Welding edges sorts three rows per triangle.
+    const auto tiles = nav::build_area_tile_nav_geometry(area, resources, geometry, /*build_adjacency=*/false);
     if (!geometry.valid() || tiles.rejected_tile_count || tiles.missing_tile_count) { return false; }
     if (!geometry.triangle_count()) { return true; }
     auto& s = in.source;
@@ -263,16 +271,53 @@ bool append_surfaces(Inputs& in, std::string& bytes)
     return true;
 }
 
-bool read_file(const fs::path& path, std::string& bytes)
-{
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    const auto size = stream.tellg();
-    if (size < static_cast<std::streamoff>(sizeof(ContentReceipt))
-        || size > static_cast<std::streamoff>(max_asset_bytes)) { return false; }
-    bytes.resize(static_cast<size_t>(size));
-    stream.seekg(0);
-    return bool(stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size())));
-}
+// Published files are immutable. A rebuild replaces the directory entry,
+// so this read-only view pins one revision until all clearance jobs return.
+struct NavigationFile {
+    NavigationFile() = default;
+    NavigationFile(const NavigationFile&) = delete;
+    NavigationFile& operator=(const NavigationFile&) = delete;
+
+    std::string_view bytes;
+#ifdef ROLLNW_OS_WINDOWS
+    std::string storage;
+
+    bool open(const fs::path& path)
+    {
+        std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        const auto size = stream.tellg();
+        if (size < static_cast<std::streamoff>(sizeof(ContentReceipt))
+            || size > static_cast<std::streamoff>(max_asset_bytes)) { return false; }
+        storage.resize(static_cast<size_t>(size));
+        stream.seekg(0);
+        if (!stream.read(storage.data(), static_cast<std::streamsize>(size))) { return false; }
+        bytes = storage;
+        return true;
+    }
+#else
+    ~NavigationFile()
+    {
+        if (!bytes.empty()) { ::munmap(const_cast<char*>(bytes.data()), bytes.size()); }
+    }
+
+    bool open(const fs::path& path)
+    {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { return false; }
+        struct stat info {};
+        void* data = MAP_FAILED;
+        if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode)
+            && info.st_size >= static_cast<off_t>(sizeof(ContentReceipt))
+            && info.st_size <= static_cast<off_t>(max_asset_bytes)) {
+            data = ::mmap(nullptr, static_cast<size_t>(info.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        }
+        ::close(fd);
+        if (data == MAP_FAILED) { return false; }
+        bytes = {static_cast<const char*>(data), static_cast<size_t>(info.st_size)};
+        return true;
+    }
+#endif
+};
 
 bool verify(std::string_view bytes, ContentReceipt& receipt)
 {
@@ -333,7 +378,7 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
             return false;
         }
     }
-    std::string bytes, previous;
+    std::string bytes;
     for (size_t i = 0; i < areas.size(); ++i) {
         auto& asset = assets[i];
         asset = {};
@@ -361,10 +406,11 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
         // door projection or rasterization, including for shared dependencies.
         if (!project.empty()) {
             asset.path = directory / area_filename(area);
-            if (read_file(asset.path, previous) && previous.starts_with(bytes)
-                && verify(previous, asset.receipt)) {
+            NavigationFile previous;
+            if (previous.open(asset.path) && previous.bytes.starts_with(bytes)
+                && verify(previous.bytes, asset.receipt)) {
                 ++stats.reused;
-                stats.bytes += previous.size();
+                stats.bytes += previous.bytes.size();
                 continue;
             }
         }
@@ -402,9 +448,9 @@ bool build_module_navigation(Module& module, const std::filesystem::path& projec
 bool load_area_navigation(const Area& area, const AreaNavAsset& asset,
     AreaNavigationState& output, nav::NavTiledWorldBuildStats* first_stats)
 {
-    std::string storage;
-    if (!asset.path.empty() && !read_file(asset.path, storage)) { return false; }
-    std::string_view bytes = asset.path.empty() ? asset.bytes : storage;
+    NavigationFile file;
+    if (!asset.path.empty() && !file.open(asset.path)) { return false; }
+    std::string_view bytes = asset.path.empty() ? std::string_view{asset.bytes} : file.bytes;
     ContentReceipt receipt;
     std::string header;
     if (!verify(bytes, receipt) || receipt != asset.receipt

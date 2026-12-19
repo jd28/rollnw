@@ -113,12 +113,12 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
     const Tileset& tileset,
     std::span<const AreaTile> tiles,
     const ResourceManager& resources,
-    NavGeometry& output);
+    NavGeometry& output, bool build_adjacency = true);
 
 NavAreaGeometryStats build_area_tile_nav_geometry(
     const Area& area,
     const ResourceManager& resources,
-    NavGeometry& output);
+    NavGeometry& output, bool build_adjacency = true);
 
 struct NavObjectGeometryStats {
     size_t placeable_count = 0;
