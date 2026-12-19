@@ -115,6 +115,73 @@ TEST_F(SimNavBake, OnlyChangedGeometryIsRebaked)
     radius = previous;
 }
 
+TEST_F(SimNavBake, MixedAreaBatchesMatchIndividualBakesInAuthoredOrder)
+{
+    // More than one dispatch even on a machine with the maximum worker count.
+    std::vector<nw::Area*> rows{area};
+    for (int i = 0; i < 259; ++i) {
+        auto* next = append_area(nw::Resref{"batch_" + std::to_string(i)});
+        ASSERT_NE(next, nullptr);
+        next->tileset = area->tileset;
+        next->width = 1 + i % 3;
+        next->height = 1;
+        next->tiles.assign(next->width, area->tiles.front());
+        for (auto& tile : next->tiles) {
+            tile.height = i % 5;
+        }
+        rows.push_back(next);
+    }
+    assets.resize(rows.size());
+    ASSERT_TRUE(bake_area_navigation(rows, {}, assets, stats, error)) << error;
+    EXPECT_EQ(stats.baked, rows.size());
+    size_t bytes = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        AreaNavAsset single;
+        NavigationBakeStats one;
+        ASSERT_TRUE(bake_area_navigation({&rows[i], 1}, {}, {&single, 1}, one, error)) << error;
+        EXPECT_EQ(assets[i].receipt, single.receipt) << i;
+        EXPECT_TRUE(assets[i].bytes == single.bytes) << i;
+        bytes += single.bytes.size();
+    }
+    EXPECT_EQ(stats.bytes, bytes);
+}
+
+TEST_F(SimNavBake, InvalidInputStillPublishesEarlierRowsForRetry)
+{
+    std::array<nw::Area*, 2> rows{area, nullptr};
+    assets.resize(rows.size());
+    ASSERT_FALSE(bake_area_navigation(rows, project, assets, stats, error));
+    EXPECT_EQ(error, "Missing module area at index 1");
+    EXPECT_EQ(stats.baked, 1u);
+    EXPECT_TRUE(fs::is_regular_file(assets.front().path));
+    ASSERT_TRUE(build()) << error;
+    EXPECT_EQ(stats.reused, 1u);
+    EXPECT_EQ(stats.baked, 0u);
+}
+
+TEST_F(SimNavBake, PublishFailureKeepsCompletedAreasReusable)
+{
+    std::array<nw::Area*, 3> rows{area, append_area(nw::Resref{"blocked"}), append_area(nw::Resref{"last"})};
+    for (size_t i = 1; i < rows.size(); ++i) {
+        ASSERT_NE(rows[i], nullptr);
+        rows[i]->width = area->width;
+        rows[i]->height = area->height;
+        rows[i]->tileset = area->tileset;
+        rows[i]->tiles = area->tiles;
+    }
+    const auto blocked = project / ".rollnw/cache/navigation/area-blocked.rnav";
+    ASSERT_TRUE(fs::create_directories(blocked));
+    ASSERT_FALSE(build());
+    EXPECT_NE(error.find("Cannot publish navigation for 'blocked'"), std::string::npos) << error;
+    EXPECT_EQ(stats.baked, 2u);
+    EXPECT_TRUE(fs::is_regular_file(assets.front().path));
+    EXPECT_TRUE(fs::is_regular_file(assets.back().path));
+    ASSERT_TRUE(fs::remove(blocked));
+    ASSERT_TRUE(build()) << error;
+    EXPECT_EQ(stats.reused, 2u);
+    EXPECT_EQ(stats.baked, 1u);
+}
+
 TEST_F(SimNavBake, MissingModelLeavesTheSameGapAsAVoidTile)
 {
     ASSERT_NE(area->tileset, nullptr);

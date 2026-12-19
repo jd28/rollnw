@@ -8,18 +8,25 @@
 #include "../objects/Door.hpp"
 #include "../objects/Module.hpp"
 #include "../resources/ResourceManager.hpp"
+#include "../util/BatchWorkerPool.hpp"
 #include "sim_navigation.hpp"
 
 #include <fmt/core.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <numeric>
+#include <optional>
+#include <thread>
 
 #ifndef ROLLNW_OS_WINDOWS
 #include <fcntl.h>
@@ -196,11 +203,11 @@ bool read_inputs(std::string_view& bytes, Inputs& in)
         && s.obstacle_indices.size() == 3 * s.obstacle_surface_ids.size();
 }
 
-bool project_doors(const Inputs& in, Vector<DoorOutput>& output)
+bool project_doors(const Inputs& in, const NavigationClearance& limit, Vector<DoorOutput>& output)
 {
     if (in.doors.empty()) { return true; }
     auto config = settings;
-    if (!nav::configure_clearance(config, kernel::rules().navigation_clearances.front())) { return false; }
+    if (!nav::configure_clearance(config, limit)) { return false; }
     auto active = in.active;
     Vector<nav::NavAgentRegistrationInput> points;
     Vector<uint32_t> closed_to_door(active.size(), UINT32_MAX);
@@ -262,12 +269,12 @@ void append_door_links(Inputs& in, const Vector<DoorOutput>& projected)
     }
 }
 
-bool append_surfaces(Inputs& in, std::string& bytes)
+bool append_surfaces(Inputs& in, std::span<const NavigationClearance> limits, std::string& bytes)
 {
     Vector<DoorOutput> projected;
-    if (!project_doors(in, projected) || !append_rows(bytes, projected)) { return false; }
+    if (!project_doors(in, limits.front(), projected) || !append_rows(bytes, projected)) { return false; }
     append_door_links(in, projected);
-    for (const auto& limit : kernel::rules().navigation_clearances) {
+    for (const auto& limit : limits) {
         auto config = settings;
         if (!nav::configure_clearance(config, limit)
             || nav::bake_tiled_nav_world(in.source, in.active, config, bytes) != nav::NavStatus::ok
@@ -421,7 +428,8 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
     // Limit writes during warm startup and never touch the readiness file.
     auto next_report = started;
     auto next_log = started;
-    auto report = [&](size_t completed) {
+    auto report = [&] {
+        const auto completed = stats.baked + stats.reused + stats.without_geometry;
         if (progress_file.empty() && areas.size() <= 1) { return; }
         const auto now = Clock::now();
         if (completed != areas.size() && now < next_report) { return; }
@@ -435,30 +443,112 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
             publish(progress_file, fmt::format("{} {} {}\n", completed, areas.size(), stats.baked));
         }
     };
+
+    // Only the owner resolves kernel resources and tests cache keys. Each
+    // miss owns its geometry through the join, and each worker writes a
+    // distinct output slot with the surfaces in profile order.
+    struct Job {
+        size_t index;
+        Inputs inputs;
+        std::string prefix;
+        enum class Status { bake_failed,
+            publish_failed,
+            ready };
+        Status status = Status::bake_failed;
+        std::exception_ptr error{};
+    };
+    // Limit both row count and serialized input bytes. Scheduling more
+    // than one row per worker lets small areas fill gaps between big grids.
+    constexpr size_t prefix_budget = 32u << 20;
+    constexpr size_t jobs_per_thread = 16;
+    const size_t concurrency = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, BatchWorkerPool::max_threads);
+    std::optional<BatchWorkerPool> workers;
+    std::vector<Job> jobs;
+    size_t queued_bytes = 0;
+    auto flush = [&] {
+        if (jobs.empty()) { return true; }
+        const std::span<const NavigationClearance> limits = kernel::rules().navigation_clearances;
+        std::array<size_t, jobs_per_thread * BatchWorkerPool::max_threads> order;
+        std::iota(order.begin(), order.begin() + jobs.size(), size_t{0});
+        // Start the largest grids first. Leave diagnostics in authored order.
+        std::sort(order.begin(), order.begin() + jobs.size(), [&](size_t a, size_t b) {
+            const auto& x = jobs[a].inputs.source;
+            const auto& y = jobs[b].inputs.source;
+            return uint64_t{x.width} * x.height > uint64_t{y.width} * y.height;
+        });
+        std::mutex progress;
+        auto bake = [&](size_t row) noexcept {
+            auto& job = jobs[order[row]];
+            auto& asset = assets[job.index];
+            try {
+                auto bytes = std::move(job.prefix);
+                if (!append_surfaces(job.inputs, limits, bytes)) { return; }
+                if (!asset.path.empty() && !publish(asset.path, bytes)) {
+                    job.status = Job::Status::publish_failed;
+                    return;
+                }
+                const size_t size = bytes.size();
+                std::memcpy(&asset.receipt, bytes.data() + size - sizeof(ContentReceipt), sizeof(ContentReceipt));
+                if (asset.path.empty()) { asset.bytes = std::move(bytes); }
+                job.status = Job::Status::ready;
+
+                // Count published files as they finish, including while a
+                // slower area is still baking. Only the counters and report
+                // file are shared across jobs.
+                std::lock_guard lock(progress);
+                ++stats.baked;
+                stats.bytes += size;
+                report();
+            } catch (...) {
+                job.error = std::current_exception();
+            }
+        };
+        if (jobs.size() == 1) {
+            bake(0);
+        } else {
+            const auto count = std::min(jobs.size(), concurrency);
+            if (!workers || workers->thread_count() < count) { workers.emplace(count, "nav-bake"); }
+            workers->run_batches(jobs.size(), [](void* ctx, size_t i) noexcept { (*static_cast<decltype(bake)*>(ctx))(i); }, &bake);
+        }
+        for (const auto& job : jobs) {
+            if (job.error) { std::rethrow_exception(job.error); }
+            if (job.status == Job::Status::ready) { continue; }
+            const auto name = areas[job.index]->resref.view();
+            diagnostic = job.status == Job::Status::publish_failed
+                ? fmt::format("Cannot publish navigation for '{}' to '{}'", name, assets[job.index].path.string())
+                : fmt::format("Navigation bake failed for '{}'", name);
+            return false;
+        }
+        jobs.clear();
+        queued_bytes = 0;
+        return true;
+    };
+
+    report();
     std::string bytes;
     for (size_t i = 0; i < areas.size(); ++i) {
-        report(i);
         auto& asset = assets[i];
         asset = {};
         if (!areas[i]) {
             diagnostic = fmt::format("Missing module area at index {}", i);
-            return false;
+            break;
         }
         const auto& area = *areas[i];
         const auto gather = Clock::now();
         Inputs in;
         if (!gather_inputs(area, in, false)) {
             diagnostic = fmt::format("Invalid navigation geometry in '{}'", area.resref.view());
-            return false;
+            break;
         }
         stats.gather_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - gather).count();
         if (in.source.surface_indices.empty()) {
             ++stats.without_geometry;
+            report();
             continue;
         }
         if (!append_header(area, bytes) || !append_inputs(in, bytes)) {
             diagnostic = fmt::format("Invalid navigation inputs for '{}'", area.resref.view());
-            return false;
+            break;
         }
         // The input prefix is the key. Compare it byte-for-byte before any
         // door projection or rasterization, including for shared dependencies.
@@ -469,24 +559,19 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
                 && verify(previous.bytes, asset.receipt)) {
                 ++stats.reused;
                 stats.bytes += previous.bytes.size();
+                report();
                 continue;
             }
         }
-        if (!append_surfaces(in, bytes)) {
-            diagnostic = fmt::format("Navigation bake failed for '{}'", area.resref.view());
-            return false;
-        }
-        std::memcpy(&asset.receipt, bytes.data() + bytes.size() - sizeof(ContentReceipt), sizeof(ContentReceipt));
-        stats.bytes += bytes.size();
-        if (project.empty()) {
-            asset.bytes = std::move(bytes);
-        } else if (!publish(asset.path, bytes)) {
-            diagnostic = fmt::format("Cannot publish navigation for '{}' to '{}'", area.resref.view(), asset.path.string());
-            return false;
-        }
-        ++stats.baked;
+        // An oversized row runs alone. A warm build starts no threads.
+        if (queued_bytes + bytes.size() > prefix_budget && !flush()) { return false; }
+        queued_bytes += bytes.size();
+        jobs.push_back({i, std::move(in), std::move(bytes)});
+        if ((jobs.size() == concurrency * jobs_per_thread || queued_bytes >= prefix_budget)
+            && !flush()) { return false; }
     }
-    report(areas.size());
+    // Finish valid rows preceding a bad input, as in a serial build.
+    if (!flush() || !diagnostic.empty()) { return false; }
     stats.total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
     return true;
 }

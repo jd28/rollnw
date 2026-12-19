@@ -29,6 +29,19 @@ a warning. The build rejects unresolved areas with no remaining geometry,
 invalid tile IDs and malformed models. Editor placement requires complete
 geometry. An empty tile within a class is legal.
 
+The calling thread gathers resources and checks the cache. Only misses go
+into the work queue. A batch holds up to 16 areas per worker and 32 MiB of
+serialized input prefixes. A larger individual area runs alone. These limits
+bound staging, while geometry arrays and Recast scratch use additional memory.
+One miss runs on the caller. Multiple misses share up to 16 threads including
+the caller, capped at the reported hardware concurrency.
+
+Workers take the largest tile grids first. Each owns the geometry, door
+projection and clearance meshes for one area. They publish independently
+and update the progress counts after each successful write. The caller
+waits for the batch and reports the first failure in module order.
+A retry can use any completed file, even if another area failed.
+
 For a local launch, the child atomically replaces `ready.json.nav` beside
 the readiness file. Import uses `.rollnw/cache/navigation/import.progress`
 and removes it on completion. Each contains one line of three decimal counts
@@ -89,6 +102,31 @@ geometry for camera collision. They only need welded triangle adjacency
 for the boundary extrusion fallback.
 
 ## Measurements
+
+### Cold module builds
+
+A Linux Release build of The Awakening on a Ryzen AI 9 HX 370 processed
+604 areas with 48,471 tiles. The median area contained 64 tiles and the
+largest contained 512. Each cold run started with an empty navigation cache.
+Times measure the navigation stage of `rollnw-server --build`. Peak resident
+memory covers the whole process, including the loaded module.
+
+| Threads including caller | Maximum queued areas | Cold bake | Peak memory |
+| ---: | ---: | ---: | ---: |
+| 1 (serial baseline) | 1 | 225.6 s | 348 MiB |
+| 12 | 48 | 39.2 s | 435 MiB |
+| 16 | 64 | 33.0 s | 457 MiB |
+| 16 | 128 | 27.2 s | 478 MiB |
+| 16 | 256 | 24.0–25.4 s | 505–509 MiB |
+
+The last row covers three runs. Other rows are single observations.
+All 604 files matched the serial baseline byte for byte in every run.
+Larger batches reduced idle time between dispatches. The final build used
+more aggregate CPU time to reduce wall time. Alternating three unchanged
+builds of each version gave median navigation checks of 628 ms before and
+618 ms after. All six checks reused all files.
+
+### Individual areas
 
 Linux Release build on a Ryzen AI 9 HX 370. The 16×16 area is Chapter 1
 `map_m1q5a`. Larger cases repeat its terrain while retaining the original
