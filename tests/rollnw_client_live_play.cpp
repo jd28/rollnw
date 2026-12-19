@@ -572,6 +572,7 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     f1.tick = 13;
     f1.flags = 0;
     f1.actors[0].position = {4.0f, 2.0f, 1.0f};
+    f1.actors[1].scale = {2.0f, 0.5f, 1.5f};
     f1.actors[0].yaw = 1.0f;
     (void)apply_live_pose_frames(session, std::span{&f1, 1}, 10.1);
 
@@ -612,6 +613,7 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     EXPECT_NEAR(updates.spatial_rows[0].orientation.x, std::cos(0.5f), 1e-4f);
     EXPECT_NEAR(updates.spatial_rows[0].orientation.y, std::sin(0.5f), 1e-4f);
     EXPECT_FLOAT_EQ(updates.spatial_rows[0].scale.x, 1.0f);
+    EXPECT_EQ(updates.spatial_rows[1].scale, glm::vec3(1.5f, 0.75f, 1.25f));
 
     ASSERT_EQ(updates.creature_animations.size(), 4u);
     EXPECT_EQ(updates.creature_animations[0].owner, hero);

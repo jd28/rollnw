@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gameplay/actions.hpp"
+#include "../nav/CreatureClearance.hpp"
 #include "../nav/NavGeometry.hpp"
 #include "../nav/NavTileBuild.hpp"
 #include "../nav/NavWorld.hpp"
@@ -65,6 +66,9 @@ struct AreaNavDoorState {
     bool transitioned_this_tick = false;
 };
 
+inline constexpr float door_approach_tolerance = 0.65f;
+glm::vec3 door_interaction_position(const AreaNavDoorState& door, glm::vec3 point, float padding, float margin) noexcept;
+
 struct AreaDoorToggleRequest {
     uint32_t door_index = sim_invalid_slot;
     nav::NavDoorState target_state = nav::NavDoorState::closed;
@@ -103,13 +107,16 @@ struct AreaNavigationStepStats {
 // Owns the immutable NavAreaBuildSource and Detour NavWorldState so tile
 // rebuilds and route invalidations execute in batches without per-actor heap churn.
 struct AreaNavigationState {
-    // Heap-pinned cold build source so nav_world's internal area_source pointer
+    // Heap-pinned cold build source so each world's internal area_source pointer
     // remains valid across AreaNavigationState moves.
     std::unique_ptr<nav::NavAreaBuildSource> source;
     Vector<uint8_t> obstacle_active;
-    nav::NavWorldState nav_world;
+    nav::NavTileBuildConfig config;
+    // Parallel rows in profile order, retained even when a class has no actors.
+    Vector<NavigationClearance> clearances;
+    Vector<nav::NavWorldState> surfaces;
     std::vector<AreaNavDoorState> doors;
-    float radius_class = 0.0f;
+    float agent_height = 0.0f;
     float default_walk_rate = sim_default_walk_rate;
     float turn_radians_per_second = sim_default_turn_radians_per_second;
     uint32_t max_paths_per_tick = sim_default_max_paths_per_area_tick;
@@ -129,19 +136,61 @@ struct AreaNavigationState {
     Vector<glm::vec3> batch_corners_scratch;
     nav::NavRouteArena batch_route_arena_scratch;
     std::vector<uint32_t> rebuilt_tile_keys_scratch;
+    std::vector<uint32_t> blockers_by_x;
+    std::vector<glm::vec2> actor_steps;
 
     bool initialized = false;
 };
 
 // Cold area navigation initialization. Moves immutable source & obstacle_active
-// into nav and builds the Detour snapshot once. Failure leaves nav unchanged.
+// into nav and builds every profile surface once. Failure leaves nav unchanged.
+// out_stats reports the first surface. radius_class is the unprofiled fallback.
 bool initialize_area_navigation(AreaNavigationState& nav,
     nav::NavAreaBuildSource&& source,
     Vector<uint8_t>&& obstacle_active,
     const nav::NavTileBuildConfig& config,
     std::span<const AreaNavDoorSpec> doors,
     float radius_class,
-    nav::NavTiledWorldBuildStats* out_stats = nullptr);
+    nav::NavTiledWorldBuildStats* out_stats = nullptr,
+    std::string_view* baked = nullptr);
+
+struct AreaLocationRequest {
+    ObjectHandle actor{};
+    glm::vec3 position{0.0f};
+    bool dead = false;
+    bool search_area = false; // Auto-position DM jumps may look beyond the local surface.
+};
+
+struct AreaSafeLocation {
+    glm::vec3 position{0.0f};
+    float collision_radius = 0.0f;
+    nav::NavStatus status = nav::NavStatus::rejected;
+    uint32_t agent = sim_invalid_slot;
+    uint16_t surface = 0;
+    AreaActorDimensions dimensions;
+
+    bool valid() const noexcept { return status == nav::NavStatus::ok || status == nav::NavStatus::clamped; }
+};
+
+// Each row queries the same live area independently, excluding its own actor.
+// A probe retains nothing. Transfers reserve the destination agent before
+// removing the source and must install or release it in the same operation.
+// Commit in order so each request sees the preceding landings.
+bool find_safe_actor_locations(const AreaSimState& area, AreaNavigationState& nav,
+    std::span<const AreaLocationRequest> requests, std::span<AreaSafeLocation> results,
+    bool reserve_agents = false);
+
+// Consume or discard on the owning area before the next navigation mutation.
+void release_area_nav_locations(AreaNavigationState& nav, std::span<AreaSafeLocation> locations);
+
+// Apply pending shape changes, renewing routes and active attack ranges.
+void refresh_area_actor_dimensions(AreaSimState& area, AreaNavigationState& nav);
+
+nav::NavWorldState& actor_nav_world(AreaNavigationState& nav, uint16_t surface);
+
+// Consume reservations for unregistered dense rows. No surface query is repeated.
+void install_area_nav_actors(AreaSimState& area, AreaNavigationState& nav,
+    std::span<const uint32_t> actor_indices, std::span<AreaSafeLocation> locations);
 
 // Batch registers dense actor indices on the navigation mesh, snapping poses
 // to the admitted walkable surface and syncing live ObjectSpatialState rows.
@@ -151,6 +200,11 @@ bool register_area_nav_actors(AreaSimState& area, AreaNavigationState& nav,
 
 // Batch releases Detour agents for dense actor indices and clears nav_agent.
 bool release_area_nav_actors(AreaSimState& area, AreaNavigationState& nav,
+    std::span<const uint32_t> actor_indices);
+
+// Cancel active and queued paths without releasing the actors' nav agents.
+// Indices outside the area are ignored.
+void cancel_area_routes(AreaSimState& area, AreaNavigationState& nav,
     std::span<const uint32_t> actor_indices);
 
 // Applies explicit door state transitions in a single nav tile rebuild batch,
@@ -165,7 +219,8 @@ bool apply_area_door_toggles(AreaSimState& area, AreaNavigationState& nav,
 //   1. Apply explicit door toggles (tile rebuild + nav::invalidate_nav_routes).
 //   2. Ingest action_movements and direct_inputs (enqueuing move_to into FIFO).
 //   3. Run up to nav.max_paths_per_tick pathfinds in one nav::find_nav_paths batch.
-//   4. Step all moving actors in one nav::move_nav_agents batch and sync poses.
+//   4. Constrain direct and routed steps against live bodies, project onto
+//      the mesh in one batch, reject conflicting slides, then sync poses.
 //   5. Open doors & relocate crossing actors on pending-door arrival.
 //   6. Emit per-actor ActionMovementStatus and compact retained arenas if needed.
 // Rejects (returns false without mutation) on invalid dt or mismatched span sizes.

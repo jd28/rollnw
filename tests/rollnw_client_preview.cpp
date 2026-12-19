@@ -6,6 +6,7 @@
 #include "../tools/client/object_edits.hpp"
 #include "../tools/client/pc_input.hpp"
 #include "../tools/client/preview_session.hpp"
+#include "../tools/client/project.hpp"
 #ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
 #include "../tools/client/runtime_input.hpp"
 #endif
@@ -20,9 +21,14 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/component_propset_json.hpp>
+#include <nw/server/navigation_bake.hpp>
+#include <nw/util/platform.hpp>
+#include <nw/util/scope_exit.hpp>
 
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <ranges>
 
@@ -209,6 +215,39 @@ TEST(ClientPreview, DestroysStoppedSessionAfterKernelShutdown)
     nw::toolset::stop_toolset_preview(session);
 
     nw::kernel::services().shutdown();
+}
+
+TEST(ClientPreview, ReusesServerNavigationAtImportedProjectRoot)
+{
+    namespace fs = std::filesystem;
+    const auto tmp = nw::create_unique_tmp_path();
+    SCOPE_EXIT([&] { fs::remove_all(tmp); });
+    const auto project = tmp / "demo";
+    const auto imported = nw::toolset::import_module_project("test_data/user/modules/DockerDemo.mod", project);
+    ASSERT_TRUE(imported.ok) << imported.message;
+    auto* module = nw::kernel::load_module(project);
+    ASSERT_NE(module, nullptr);
+    auto* area = module->get_area(0);
+    ASSERT_NE(area, nullptr);
+    std::vector<nw::server::AreaNavAsset> assets;
+    nw::server::NavigationBakeStats stats;
+    std::string error;
+    ASSERT_TRUE(nw::server::build_module_navigation(*module, project, assets, stats, error)) << error;
+    ASSERT_EQ(stats.baked, 1u);
+    const auto path = assets.front().path;
+    fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours{24});
+    const auto stamp = fs::last_write_time(path);
+    nw::toolset::ToolsetPreviewSession session;
+    const auto started = nw::toolset::start_toolset_preview(session, {
+        .area = area->handle(),
+        .actor = nw::Resource{nw::Resref{"pl_agent_001"}, nw::ResourceType::utc},
+        .spawn_position = module->entry_position,
+        .camera = {.focus = module->entry_position},
+    });
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+    EXPECT_GT(started.stats.navigation_payload_bytes, 0u);
+    EXPECT_EQ(fs::last_write_time(path), stamp);
+    EXPECT_FALSE(fs::exists(project / "shared" / ".rollnw" / "cache" / "navigation"));
 }
 
 TEST(ClientPreview, RunsDetachedActorDeterministicallyAndRestoresLifetimeState)
@@ -954,6 +993,16 @@ TEST(ClientPreview, NavigationDebugSnapshotTracksRouteAndToggleLifetime)
     const auto routed = nw::toolset::toolset_preview_navigation_debug(session);
     EXPECT_TRUE(routed.has_requested_target);
     EXPECT_GT(routed.revision, initial_revision);
+
+    const glm::vec3 resized{0.5f, 0.5f, 0.75f};
+    ASSERT_TRUE(nw::kernel::objects().components().set_scale(started.actor, resized));
+    const std::array idle{nw::toolset::PreviewInputSample{}};
+    ASSERT_EQ(nw::toolset::tick_toolset_preview(session, idle, spatial, locomotion).status,
+        nw::toolset::PreviewStatus::ok);
+    EXPECT_EQ(spatial[0].scale, resized);
+    const auto after_resize = nw::toolset::toolset_preview_navigation_debug(session);
+    EXPECT_GT(after_resize.revision, routed.revision);
+    EXPECT_FALSE(after_resize.triangles.empty());
 
     ASSERT_EQ(nw::toolset::set_toolset_preview_navigation_debug(session, false),
         nw::toolset::PreviewStatus::ok);

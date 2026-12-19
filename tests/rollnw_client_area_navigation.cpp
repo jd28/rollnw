@@ -258,6 +258,30 @@ TEST_F(ClientAreaNavigation, UnknownRadiusAndMalformedInputsRejectWithoutNavigat
     EXPECT_FALSE(navigation.source_attempted);
 }
 
+TEST_F(ClientAreaNavigation, ScaleSelectsPrebuiltSurfacesAcrossEditorMutations)
+{
+    nw::toolset::AreaPlacementNavigation navigation;
+    std::array rows{row};
+    ASSERT_TRUE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
+    ASSERT_EQ(navigation.surfaces.size(), 5u);
+    std::array<const void*, 5> worlds{};
+    for (size_t i = 0; i < worlds.size(); ++i) {
+        worlds[i] = navigation.surfaces[i].impl.get();
+    }
+    const auto first = navigation.surface;
+    rows[0].scale.z = 2.0f;
+    nw::toolset::publish_area_structure_changes(area->handle(), row.owner);
+    const auto changed = nw::toolset::validate_area_placements(navigation, area->handle(), rows);
+    ASSERT_TRUE(changed.ok()) << changed.diagnostic;
+    EXPECT_NE(navigation.surface, first);
+    rows[0].scale.z = 5.0f;
+    EXPECT_FALSE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
+    ASSERT_EQ(navigation.surfaces.size(), worlds.size());
+    for (size_t i = 0; i < worlds.size(); ++i) {
+        EXPECT_EQ(navigation.surfaces[i].impl.get(), worlds[i]);
+    }
+}
+
 TEST_F(ClientAreaNavigation, ChangedEpochInvalidatesTheGestureBeforeAnotherQuery)
 {
     nw::toolset::AreaPlacementNavigation navigation;

@@ -148,6 +148,7 @@ struct NavDoorObstacleRow {
     std::array<glm::vec3, 2> approach_positions{};
     std::array<uint8_t, 2> approach_valid{};
     float closed_half_depth = 0.0f;
+    float closed_half_width = 0.0f;
     uint32_t door_index = UINT32_MAX;
     uint32_t closed_obstacle_state = UINT32_MAX;
     uint32_t open1_obstacle_state = UINT32_MAX;

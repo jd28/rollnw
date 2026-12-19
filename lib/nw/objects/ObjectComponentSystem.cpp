@@ -1,4 +1,5 @@
 #include "ObjectComponentSystem.hpp"
+#include "scale.hpp"
 
 #include "../kernel/Kernel.hpp"
 #include "../serialization/Gff.hpp"
@@ -38,9 +39,12 @@ bool has_geometry_payload(const ObjectGeometryState& row) noexcept
     return !row.points.empty() || !row.spawn_points.empty() || row.highlight_height != 0.0f;
 }
 
-bool is_valid_scale(glm::vec3 value) noexcept
+void expand_creature_bound(AreaSpatialIndex& index, const ObjectSpatialState& row)
 {
-    return is_finite(value) && value.x > 0.0f && value.y > 0.0f && value.z > 0.0f;
+    if (horizontal_scale(row.scale) <= 1.0f || !(spatial_type_bit(row.owner.type) & spatial_type_mask_creatures)) { return; }
+    if (auto* bucket = index.find_area(row.area)) {
+        bucket->max_creature_scale = std::max(bucket->max_creature_scale, horizontal_scale(row.scale));
+    }
 }
 
 bool read_scale(const nlohmann::json& archive, glm::vec3& out)
@@ -195,8 +199,10 @@ bool ObjectComponentSystem::from_json_spatial(ObjectHandle obj, const nlohmann::
     row->area = parsed.area;
     row->position = parsed.position;
     row->orientation = parsed.orientation;
+    if (row->scale != scale) { ++dimension_revision_; }
     row->scale = scale;
     spatial_index_table_.on_area_changed(old_area, parsed.area, obj, parsed.position);
+    expand_creature_bound(spatial_index_table_, *row);
     return true;
 }
 
@@ -252,6 +258,7 @@ bool ObjectComponentSystem::set_location(ObjectHandle obj, Location location)
     row->position = location.position;
     row->orientation = location.orientation;
     spatial_index_table_.on_area_changed(old_area, location.area, obj, location.position);
+    expand_creature_bound(spatial_index_table_, *row);
     return true;
 }
 
@@ -265,6 +272,7 @@ bool ObjectComponentSystem::set_area(ObjectHandle obj, ObjectID area)
     const ObjectID old_area = row->area;
     row->area = area;
     spatial_index_table_.on_area_changed(old_area, area, obj, row->position);
+    expand_creature_bound(spatial_index_table_, *row);
     return true;
 }
 
@@ -554,6 +562,7 @@ bool ObjectComponentSystem::clear_visual(ObjectHandle obj, int32_t appearance)
         return false;
     }
 
+    if (row->appearance != appearance) { ++dimension_revision_; }
     row->appearance = appearance;
     row->body_variant = 0;
     row->hold_animation = {};
@@ -1247,7 +1256,13 @@ bool ObjectComponentSystem::set_scale(ObjectHandle obj, glm::vec3 scale)
         return false;
     }
 
+    if (row->scale == scale) { return true; }
+    ++dimension_revision_;
+    if (horizontal_scale(row->scale) > 1 && horizontal_scale(scale) < horizontal_scale(row->scale)) {
+        spatial_index_table_.notify_membership_changed(row->area);
+    }
     row->scale = scale;
+    expand_creature_bound(spatial_index_table_, *row);
     return true;
 }
 
@@ -1361,6 +1376,7 @@ void ObjectComponentSystem::remove_spatial(ObjectHandle obj) noexcept
     if (it != spatial_index_.end()) {
         const size_t index = it->second;
         const size_t last = spatial_.size() - 1;
+        ++dimension_revision_;
         spatial_index_table_.on_removed(spatial_[index].area, obj);
         spatial_index_.erase(it);
 
@@ -1461,6 +1477,7 @@ void ObjectComponentSystem::remove_visual(ObjectHandle obj) noexcept
         return;
     }
 
+    ++dimension_revision_;
     const size_t index = visual_it->second;
     const size_t last = visual_.size() - 1;
     visual_index_.erase(visual_it);

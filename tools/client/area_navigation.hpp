@@ -3,6 +3,7 @@
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/nav/NavTileBuild.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
+#include <nw/rules/attributes.hpp>
 
 #include <span>
 #include <string>
@@ -26,18 +27,18 @@ struct AreaNavigationSource {
 bool build_area_navigation_source(
     const Area& area, AreaNavigationSource& output, std::string& diagnostic);
 
-// Matches play-preview clearance: authored PERSPACE plus 0.1 m. Unknown or
+// Matches play-preview clearance from the selected profile. Unknown or
 // non-finite radii reject; scale is applied conservatively in the XY plane.
 float creature_navigation_clearance(ObjectHandle creature, glm::vec3 scale);
 
 struct AreaPlacementCandidate {
     uint32_t input_index = 0;
-    uint16_t erosion_cells = 0;
+    uint16_t surface = 0;
 };
 
-// Gesture-owned cold cache; command admission instead uses fresh stack storage.
+// One snapshot per active editor gesture or command thread.
 // Non-movable because world borrows source.geometry. Input handles are
-// non-owning generation checks; candidate sorting and all navigation work use
+// non-owning generation checks. Placement and navigation queries use
 // contiguous index rows.
 struct AreaPlacementNavigation {
     AreaPlacementNavigation() = default;
@@ -45,14 +46,15 @@ struct AreaPlacementNavigation {
     AreaPlacementNavigation& operator=(const AreaPlacementNavigation&) = delete;
 
     AreaNavigationSource source;
-    nav::NavWorldState world;
+    Vector<NavigationClearance> clearances;
+    Vector<nav::NavWorldState> surfaces;
     Vector<AreaPlacementCandidate> candidates;
     Vector<glm::vec3> region_points;
     Vector<nav::NavDebugTriangle> debug_triangles;
     ObjectHandle area{};
     uint64_t epoch = 0;
     uint64_t revision = 0;
-    uint16_t erosion_cells = 0;
+    uint16_t surface = 0;
     bool source_attempted = false;
     bool world_ready = false;
     std::string diagnostic;
@@ -79,6 +81,11 @@ AreaPlacementResult validate_area_placements(
     AreaPlacementNavigation& navigation,
     ObjectHandle area,
     std::span<const ObjectSpatialState> rows);
+
+// Commands re-read the live input geometry before admitting rows, including redo.
+// Reuse the last set of worlds only when the build inputs match exactly.
+AreaPlacementResult validate_area_placements(
+    ObjectHandle area, std::span<const ObjectSpatialState> rows);
 
 // Explicit cold overlay collection; not performed by command validation.
 bool collect_placement_navigation_debug(AreaPlacementNavigation& navigation);

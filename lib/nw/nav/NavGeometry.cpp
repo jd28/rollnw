@@ -853,6 +853,10 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
             = maximums[1] - minimums[1] < maximums[0] - minimums[0] ? 1 : 0;
         door.normal = axes[normal_axis];
         door.closed_half_depth = half_depths[normal_axis];
+        const auto tangent = 1 - normal_axis;
+        if (maximums[tangent] > minimums[tangent]) {
+            door.closed_half_width = 0.5f * (maximums[tangent] - minimums[tangent]);
+        }
     }
     return stats;
 }

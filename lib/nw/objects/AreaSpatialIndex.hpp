@@ -57,6 +57,8 @@ struct AreaSpatialBucket {
     absl::flat_hash_map<uint64_t, uint32_t> index_by_handle;
     uint64_t generation = 0;
     uint32_t churn_count = 0;
+    // Conservative horizontal bound for scale-aware radius queries.
+    float max_creature_scale = 1.0f;
     bool dirty = false;
     bool needs_sync = false;
 };

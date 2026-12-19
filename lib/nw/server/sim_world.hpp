@@ -62,7 +62,7 @@ struct AreaActorPose {
     uint32_t actor_index = sim_invalid_slot;
     uint16_t locomotion = 0;
     uint16_t flags = pose_flag_none;
-    uint32_t _pad = 0;
+    float collision_radius = 0.0f; // Derived at nav admission, never sent on the wire.
 };
 static_assert(sizeof(AreaActorPose) == 32);
 static_assert(std::is_trivially_copyable_v<AreaActorPose>);
@@ -80,7 +80,7 @@ struct AreaRouteState {
     uint32_t pending_door = sim_invalid_slot;
     uint8_t pending_door_side = 0;
     uint8_t flags = route_flag_none;
-    uint16_t _pad = 0;
+    uint16_t surface = 0; // Index into the area’s fixed clearance surfaces.
 };
 static_assert(sizeof(AreaRouteState) == 36);
 static_assert(std::is_trivially_copyable_v<AreaRouteState>);
@@ -101,6 +101,12 @@ struct SessionControlBinding {
 static_assert(sizeof(SessionControlBinding) == 24);
 static_assert(std::is_trivially_copyable_v<SessionControlBinding>);
 
+// Cold inputs last accepted by simulation, parallel to the dense actor table.
+struct AreaActorDimensions {
+    glm::vec3 scale{1.0f};
+    int32_t appearance = -1;
+};
+
 // Area-local simulation shard. Hot actor arrays are parallel and dense over
 // [0, actor_handles.size()), maintained via O(1) swap-remove on despawn.
 struct AreaSimState {
@@ -112,6 +118,8 @@ struct AreaSimState {
 
     std::vector<ObjectHandle> actor_handles;
     std::vector<AreaActorPose> poses;
+    std::vector<AreaActorDimensions> dimensions;
+    uint64_t dimension_revision = 0;
     std::vector<gameplay::ActorActionState> actions;
     std::vector<AreaRouteState> routes;
     std::vector<uint64_t> dirty_pose_bits;

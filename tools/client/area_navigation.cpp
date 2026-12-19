@@ -6,6 +6,7 @@
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TwoDACache.hpp>
+#include <nw/nav/CreatureClearance.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -65,58 +66,73 @@ void reset_navigation_if_stale(
     if (navigation.area == area && navigation.epoch == epoch) {
         return;
     }
-    navigation.world = {};
-    navigation.source = {};
+    if (navigation.area != area) {
+        navigation.surfaces.clear();
+        navigation.source = {};
+    }
     navigation.candidates.clear();
     navigation.region_points.clear();
     navigation.debug_triangles.clear();
     navigation.area = area;
     navigation.epoch = epoch;
     navigation.source_attempted = false;
-    navigation.erosion_cells = 0;
+    navigation.surface = 0;
     navigation.world_ready = false;
     navigation.diagnostic.clear();
     ++navigation.revision;
 }
 
-bool ensure_navigation_source(
-    AreaPlacementNavigation& navigation, const Area& area)
+bool same_placement_geometry(const AreaNavigationSource& a, const AreaNavigationSource& b)
 {
-    if (!navigation.source_attempted) {
-        navigation.source_attempted = true;
-        if (build_area_navigation_source(
-                area, navigation.source, navigation.diagnostic)
-            && !complete_geometry(navigation.source)) {
-            navigation.diagnostic
-                = "Area navigation geometry is incomplete";
-        }
-    }
-    return navigation.diagnostic.empty();
+    // Placement has static obstacles only. Door traversal links belong to play.
+    const auto& x = a.geometry;
+    const auto& y = b.geometry;
+    return x.width == y.width && x.height == y.height
+        && a.obstacle_active == b.obstacle_active
+        && x.surface_walkable == y.surface_walkable && x.surface_ids == y.surface_ids
+        && x.surface_vertices == y.surface_vertices && x.surface_indices == y.surface_indices
+        && x.obstacle_owner == y.obstacle_owner && x.obstacle_surface_ids == y.obstacle_surface_ids
+        && x.obstacle_vertices == y.obstacle_vertices && x.obstacle_indices == y.obstacle_indices
+        && x.door_links.empty() && y.door_links.empty();
 }
 
-bool ensure_navigation_world(
-    AreaPlacementNavigation& navigation, uint16_t erosion_cells)
+bool ensure_navigation_surfaces(AreaPlacementNavigation& navigation, const Area& area)
 {
-    if (navigation.world_ready
-        && navigation.erosion_cells == erosion_cells) {
+    if (navigation.source_attempted) { return navigation.world_ready; }
+    navigation.source_attempted = true;
+    navigation.world_ready = false;
+    AreaNavigationSource next;
+    if (!build_area_navigation_source(area, next, navigation.diagnostic)) { return false; }
+    if (!complete_geometry(next)) {
+        navigation.diagnostic = "Area navigation geometry is incomplete";
+        return false;
+    }
+    const auto& limits = kernel::rules().navigation_clearances;
+    if (!navigation.surfaces.empty()
+        && std::ranges::equal(navigation.clearances, limits, [](const auto& a, const auto& b) {
+               return a.radius == b.radius && a.height == b.height;
+           })
+        && same_placement_geometry(navigation.source, next)) {
+        navigation.world_ready = true;
         return true;
     }
-    navigation.world = {};
+    navigation.surfaces.clear();
     navigation.debug_triangles.clear();
-    navigation.erosion_cells = erosion_cells;
-    nav::NavTileBuildConfig config{
-        .erosion_cells = erosion_cells,
-    };
-    nav::NavTiledWorldBuildStats stats;
-    navigation.world_ready = nav::build_tiled_nav_world(
-                                 navigation.source.geometry,
-                                 navigation.source.obstacle_active,
-                                 config,
-                                 navigation.world,
-                                 stats)
-        == nav::NavStatus::ok;
+    navigation.source = std::move(next);
+    navigation.clearances = limits;
+    navigation.world_ready = nav::build_clearance_surfaces(navigation.source.geometry,
+        navigation.source.obstacle_active, {}, limits, navigation.surfaces);
+    if (!navigation.world_ready) { navigation.diagnostic = "Area navigation build failed"; }
     ++navigation.revision;
     return navigation.world_ready;
+}
+
+void select_placement_surface(AreaPlacementNavigation& navigation, uint16_t surface)
+{
+    if (navigation.surface == surface) { return; }
+    navigation.surface = surface;
+    navigation.debug_triangles.clear();
+    ++navigation.revision;
 }
 
 } // namespace
@@ -164,16 +180,9 @@ float creature_navigation_clearance(ObjectHandle creature, glm::vec3 scale)
 {
     const auto* visual = kernel::objects().components().find_visual(creature);
     if (creature.type != ObjectType::creature || !kernel::objects().valid(creature)
-        || !visual || !finite(scale) || scale.x <= 0.0f || scale.y <= 0.0f || scale.z <= 0.0f) {
-        return -1.0f;
-    }
+        || !visual) { return -1.0f; }
     const auto* appearance = kernel::rules().appearances.get(Appearance::make(visual->appearance));
-    if (!appearance || !std::isfinite(appearance->personal_space)
-        || appearance->personal_space < 0.0f) {
-        return -1.0f;
-    }
-    const float clearance = appearance->personal_space * std::max(scale.x, scale.y) + 0.1f;
-    return std::isfinite(clearance) ? clearance : -1.0f;
+    return appearance ? nav::creature_clearance(*appearance, scale) : -1.0f;
 }
 
 AreaPlacementResult validate_area_placements(
@@ -189,7 +198,6 @@ AreaPlacementResult validate_area_placements(
     const float max_y = static_cast<float>(live_area->height) * nav::nav_tile_size;
     reset_navigation_if_stale(navigation, area);
     navigation.candidates.clear();
-    nav::NavTileBuildConfig config;
     try {
         for (size_t index = 0; index < rows.size(); ++index) {
             const auto& row = rows[index];
@@ -259,29 +267,24 @@ AreaPlacementResult validate_area_placements(
             }
             if (row.owner.type != ObjectType::creature) continue;
             const float clearance = creature_navigation_clearance(row.owner, row.scale);
-            const double cells = std::ceil(static_cast<double>(clearance) / static_cast<double>(config.cell_size));
-            if (!std::isfinite(cells) || cells < 1.0 || cells > UINT16_MAX) {
+            const auto surface = nav::clearance_surface(kernel::rules().navigation_clearances,
+                clearance, nav::NavTileBuildConfig{}.agent_height * row.scale.z);
+            if (surface == UINT16_MAX) {
                 return {nav::NavStatus::rejected, static_cast<uint32_t>(index),
-                    "Creature has no valid navigation clearance (PERSPACE and scale)"};
+                    "Creature has no valid navigation clearance at this scale"};
             }
-            navigation.candidates.push_back({static_cast<uint32_t>(index), static_cast<uint16_t>(cells)});
+            navigation.candidates.push_back({static_cast<uint32_t>(index), surface});
         }
         if (navigation.candidates.empty()) return {nav::NavStatus::ok, UINT32_MAX, {}};
 
-        if (!ensure_navigation_source(navigation, *live_area)) {
+        if (!ensure_navigation_surfaces(navigation, *live_area)) {
             return {nav::NavStatus::rejected, navigation.candidates.front().input_index, navigation.diagnostic};
         }
-        std::sort(navigation.candidates.begin(), navigation.candidates.end(), [](const auto& left, const auto& right) {
-            return left.erosion_cells < right.erosion_cells;
-        });
         for (const auto candidate : navigation.candidates) {
-            if (!ensure_navigation_world(
-                    navigation, candidate.erosion_cells)) {
-                return {nav::NavStatus::rejected, candidate.input_index, "Creature navigation build failed"};
-            }
+            select_placement_surface(navigation, candidate.surface);
             const std::array positions{rows[candidate.input_index].position};
             std::array<nav::NavStatus, 1> result{};
-            nav::validate_nav_positions(navigation.world, positions, result);
+            nav::validate_nav_positions(navigation.surfaces[navigation.surface], positions, result);
             if (result[0] != nav::NavStatus::ok) {
                 return {result[0], candidate.input_index,
                     "Creature must be on walkable ground with sufficient navigation clearance"};
@@ -299,12 +302,21 @@ AreaPlacementResult validate_area_placements(
     return {nav::NavStatus::ok, UINT32_MAX, {}};
 }
 
+AreaPlacementResult validate_area_placements(ObjectHandle area, std::span<const ObjectSpatialState> rows)
+{
+    // One current authoring area per command thread. Detour queries are
+    // non-reentrant. Commands can see edits before the mutation epoch advances.
+    static thread_local AreaPlacementNavigation navigation;
+    navigation.source_attempted = false;
+    return validate_area_placements(navigation, area, rows);
+}
+
 bool collect_placement_navigation_debug(AreaPlacementNavigation& navigation)
 {
     if (!navigation.world_ready) return false;
     if (!navigation.debug_triangles.empty()) return true;
     try {
-        const auto stats = nav::collect_nav_debug_triangles(navigation.world, navigation.debug_triangles);
+        const auto stats = nav::collect_nav_debug_triangles(navigation.surfaces[navigation.surface], navigation.debug_triangles);
         if (stats.rejected_count == 0) return true;
     } catch (const std::bad_alloc&) {
     } catch (const std::length_error&) {
@@ -340,20 +352,14 @@ nav::NavBatchStats project_area_navigation_rays(
 
     reset_navigation_if_stale(navigation, area);
     try {
-        if (!ensure_navigation_source(navigation, *live_area)) {
+        if (!ensure_navigation_surfaces(navigation, *live_area)) {
             stats.rejected_count = inputs.size();
             diagnostic = navigation.diagnostic;
             return stats;
         }
-        // Recast cannot emit Detour tile data with a zero walkable radius.
-        // One cell is the narrowest valid surface used by the toolset.
-        if (!ensure_navigation_world(navigation, 1)) {
-            stats.rejected_count = inputs.size();
-            diagnostic = "Area navigation build failed";
-            return stats;
-        }
+        select_placement_surface(navigation, 0);
         stats = nav::project_nav_rays(
-            navigation.world, inputs, results);
+            navigation.surfaces[navigation.surface], inputs, results);
         if (stats.output_count != inputs.size()) {
             diagnostic = "Region ray did not hit walkable navigation geometry";
         }

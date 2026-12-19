@@ -5,7 +5,9 @@
     "entry_type": "nwn1.rules.CreatureSizeEntry",
     "fields": [
       { "target": "id", "value": { "kind": "row_index" } },
-      { "target": "ac_attack_mod", "value": { "kind": "column", "column": "ACATTACKMOD", "type": "int", "on_missing": "default", "default": 0 } }
+      { "target": "ac_attack_mod", "value": { "kind": "column", "column": "ACATTACKMOD", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "nav_radius", "value": { "kind": "column", "column": "NAVRADIUS", "type": "float", "on_missing": "default", "default": -1.0 } },
+      { "target": "nav_height", "value": { "kind": "column", "column": "NAVHEIGHT", "type": "float", "on_missing": "default", "default": -1.0 } }
     ]
   }
 }

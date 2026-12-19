@@ -217,6 +217,7 @@ add_executable(rollnw_test
     gameplay_events_dialog.cpp
     server_sim_milestone3.cpp
     server_navigation.cpp
+    server_navigation_bake.cpp
     server_protocol.cpp
     server_tile_bindings.cpp
     server_tile_assignments.cpp

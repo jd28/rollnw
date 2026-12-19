@@ -312,6 +312,7 @@ struct ObjectComponentSystem {
     bool set_position(ObjectHandle obj, glm::vec3 position);
     bool set_orientation(ObjectHandle obj, glm::vec3 orientation);
     bool set_scale(ObjectHandle obj, glm::vec3 scale);
+    uint64_t dimension_revision() const noexcept { return dimension_revision_; }
     bool set_velocity(ObjectHandle obj, glm::vec3 velocity);
     bool set_angular_velocity(ObjectHandle obj, glm::vec3 velocity);
     bool set_movement_rate(ObjectHandle obj, float value);
@@ -347,6 +348,7 @@ private:
     absl::flat_hash_map<uint64_t, size_t> spatial_index_;
     Vector<ObjectSpatialState> spatial_;
     AreaSpatialIndex spatial_index_table_;
+    uint64_t dimension_revision_ = 1;
 
     absl::flat_hash_map<uint64_t, size_t> local_data_index_;
     Vector<ObjectLocalDataState> local_data_;

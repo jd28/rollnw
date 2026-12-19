@@ -452,7 +452,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
             .area = session.area_handle.id,
             .position = pose.position,
             .orientation = {std::cos(pose.yaw), std::sin(pose.yaw), 0.0f},
-            .scale = {1.0f, 1.0f, 1.0f},
+            .scale = pose.scale,
         });
 
         if (pose.actor.type == ObjectType::creature) {
@@ -1346,7 +1346,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             for (const auto& obj : snapshot.view.objects) {
                 if (obj.object == session.controlled_actor && finite_vec3(obj.position)) {
                     runtime.camera.focus = obj.position
-                        + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset};
+                        + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset * obj.scale.z};
                     if (!runtime.frame_updates.has_camera_heading
                         && finite_vec3(obj.orientation)
                         && (obj.orientation.x != 0.0f || obj.orientation.y != 0.0f)) {

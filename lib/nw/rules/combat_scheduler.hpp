@@ -137,12 +137,14 @@ bool mark_acted_in_combat(const Creature* actor);
 /// Batch authoritative attack reach resolution via the policy's optional
 /// `resolve_attack_range` hook. Invalid attackers, missing hooks, or non-finite/
 /// non-positive hook results fall back explicitly to `fallback` (must be finite > 0).
+/// Optional targets align with attackers. The two-argument hook receives an
+/// invalid object when omitted. Attacker-only policies ignore the targets.
 /// Mismatched span sizes or invalid fallback return false without mutating out_ranges.
 bool resolve_attack_ranges(std::span<const Creature* const> attackers,
-    std::span<float> out_ranges, float fallback = 2.5f);
+    std::span<float> out_ranges, float fallback = 2.5f, std::span<const ObjectHandle> targets = {});
 
 /// Singular thin wrapper over resolve_attack_ranges (count = 1).
-float resolve_attack_range(const Creature* attacker, float fallback = 2.5f);
+float resolve_attack_range(const Creature* attacker, float fallback = 2.5f, ObjectHandle target = ObjectHandle{});
 
 /// Returns true when the active combat policy provides a movement reaction hook.
 bool has_movement_reaction_policy() noexcept;

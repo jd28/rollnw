@@ -238,6 +238,104 @@ fn paralyze_target(target: Creature) {
     EXPECT_EQ(ab_with_pbs, ab_clear);
 }
 
+TEST(Nwn1CombatSubsystems, MeleeApproachIncludesTheTargetsHitDistance)
+{
+    auto& rt = kernel::runtime();
+    ASSERT_TRUE(combat::initialize_policy(rt));
+    ASSERT_NE(rt.load_module_from_source("test.melee_spacing", R"(
+import core.item as CoreItem;
+import nwn1.constants as Const;
+from nwn1.propsets import { CreatureAppearance, ItemStats };
+
+fn equip(cre: Creature, weapon: Item, base: int) {
+    var stats = get_propset!(ItemStats)(weapon);
+    stats.base_item = base;
+    CoreItem.equip_item_in_slot(cre, weapon, Const.equip_index_righthand);
+}
+
+fn set_appearance(cre: Creature, id: int) {
+    var appearance = get_propset!(CreatureAppearance)(cre);
+    appearance.appearance = id;
+}
+)"),
+        nullptr);
+    ScopedCombatObjects scope;
+    auto* attacker = scope.load_creature("test_data/user/development/dexweapfin.utc");
+    auto* target = scope.make_creature();
+    auto* dagger = scope.make_item();
+    auto* bow = scope.make_item();
+    ASSERT_TRUE(attacker && target && dagger && bow);
+    const auto equip = [&](Item* weapon, int id) {
+        auto result = rt.execute_script("test.melee_spacing", "equip",
+            {nwn1::bridge::make_object_arg(attacker->handle()), nwn1::bridge::make_object_arg(weapon->handle()), smalls::Value::make_int(id)});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+    };
+    const auto appearance = [&](Creature* actor, int id) {
+        auto result = rt.execute_script("test.melee_spacing", "set_appearance",
+            {nwn1::bridge::make_object_arg(actor->handle()), smalls::Value::make_int(id)});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+    };
+
+    ASSERT_NO_FATAL_FAILURE(equip(dagger, 22));
+    ASSERT_NO_FATAL_FAILURE(appearance(attacker, 6)); // Human
+    ASSERT_NO_FATAL_FAILURE(appearance(target, 181)); // Wolf
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(target, 2.5f, attacker->handle()), 2.6f);
+    const std::array<const Creature*, 3> attackers{attacker, attacker, nullptr};
+    const std::array targets{target->handle(), dagger->handle(), target->handle()};
+    std::array<float, 3> ranges{};
+    EXPECT_FALSE(combat::resolve_attack_ranges(attackers, ranges, 2.5f, std::span{targets}.first(1)));
+    EXPECT_FLOAT_EQ(ranges.front(), 0.0f);
+    ASSERT_TRUE(combat::resolve_attack_ranges(attackers, ranges, 2.5f, targets));
+    EXPECT_FLOAT_EQ(ranges[0], 1.8f);
+    EXPECT_FLOAT_EQ(ranges[1], 1.1f);
+    EXPECT_FLOAT_EQ(ranges[2], 2.5f);
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker), 1.1f);
+    // A pursuing attack retains its state while either endpoint changes size.
+    auto& components = kernel::objects().components();
+    server::AreaSimState shard;
+    server::AreaNavigationState navigation;
+    shard.actor_handles = {attacker->handle(), target->handle()};
+    shard.poses.resize(2);
+    shard.routes.resize(2);
+    shard.actions.resize(2);
+    shard.dirty_pose_bits.resize(1);
+    shard.actor_index_by_handle.emplace(target->handle().to_ull(), 1);
+    auto& action = shard.actions[0];
+    action.actor = attacker->handle();
+    action.target = target->handle();
+    action.kind = gameplay::ActionKind::attack;
+    action.phase = gameplay::ActionPhase::moving;
+    action.ability_range = ranges[0];
+    ASSERT_TRUE(components.set_scale(target->handle(), {1, 2, 3}));
+    server::refresh_area_actor_dimensions(shard, navigation);
+    EXPECT_FLOAT_EQ(action.ability_range, 2.5f);
+    ASSERT_TRUE(components.set_scale(attacker->handle(), {0.5f, 0.25f, 1.0f}));
+    server::refresh_area_actor_dimensions(shard, navigation);
+    EXPECT_FLOAT_EQ(action.ability_range, 1.95f);
+    EXPECT_EQ(action.phase, gameplay::ActionPhase::moving);
+    ASSERT_TRUE(components.set_scale(target->handle(), glm::vec3{1.0f}));
+    ASSERT_TRUE(components.set_scale(attacker->handle(), glm::vec3{1.0f}));
+    server::refresh_area_actor_dimensions(shard, navigation);
+    EXPECT_FLOAT_EQ(action.ability_range, 1.8f);
+    ASSERT_NO_FATAL_FAILURE(appearance(attacker, 5)); // Half-orc, weapon scale 1.3
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 2.13f);
+    ASSERT_NO_FATAL_FAILURE(appearance(attacker, 6));
+    ASSERT_NO_FATAL_FAILURE(appearance(target, 6));
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 1.4f);
+    ASSERT_TRUE(components.set_scale(target->handle(), {5, 5, 1}));
+    // The two bodies touch at 3 m, beyond the nominal 1.1 + 1.5 m.
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 3.01f);
+    ASSERT_TRUE(components.set_scale(target->handle(), glm::vec3{1}));
+    ASSERT_NO_FATAL_FAILURE(appearance(target, -1));
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(target, 2.5f, attacker->handle()), 2.0f);
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 1.1f);
+    ASSERT_NO_FATAL_FAILURE(appearance(target, 181));
+    ASSERT_NO_FATAL_FAILURE(equip(bow, 8));
+    ASSERT_TRUE(components.set_scale(attacker->handle(), glm::vec3{2.0f}));
+    ASSERT_TRUE(components.set_scale(target->handle(), glm::vec3{0.5f}));
+    EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 30.0f);
+}
+
 TEST(Nwn1CombatSubsystems, ThreatRangeAndAttacksOfOpportunity)
 {
     auto& rt = kernel::runtime();
@@ -359,6 +457,12 @@ fn trigger_ranged_aoo(area: Area, shooter: Creature): int {
     place_in_area(guard->handle(), area->handle().id, {10.0f, 10.0f, 0.0f});
     place_in_area(mover->handle(), area->handle().id, {11.0f, 10.0f, 0.0f});
 
+    // A 3x halberd threatens beyond the original four-metre search radius.
+    ASSERT_TRUE(kernel::objects().components().set_scale(guard->handle(), {3, 2, 1}));
+    EXPECT_EQ(call_int("trigger_move_aoo", {nwn1::bridge::make_object_arg(area->handle()), nwn1::bridge::make_object_arg(mover->handle()), smalls::Value::make_float(14.5f), smalls::Value::make_float(10.0f), smalls::Value::make_float(16.0f), smalls::Value::make_float(10.0f)}), 1);
+    ASSERT_TRUE(kernel::objects().components().set_scale(guard->handle(), glm::vec3{1.0f}));
+    reindex_area_spatials(kernel::objects().components(), {});
+    kernel::events().advance(360);
     // Moving WITHIN threat range (11.0 -> 11.2, still <= 1.7m) does NOT provoke.
     EXPECT_EQ(call_int("trigger_move_aoo", {nwn1::bridge::make_object_arg(area->handle()), nwn1::bridge::make_object_arg(mover->handle()), smalls::Value::make_float(11.0f), smalls::Value::make_float(10.0f), smalls::Value::make_float(11.2f), smalls::Value::make_float(10.0f)}), 0);
 

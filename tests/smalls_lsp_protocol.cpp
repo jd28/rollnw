@@ -1753,7 +1753,7 @@ TEST_F(SmallsLSP, ProtocolTypesAppearanceSnapshotsAndReportsDataProvenance)
         helmet_scale_f = 0.95,
         weapon_scale = 1.0,
         has_arms = true,
-        personal_space = 0.3
+        navigation_radius = 0.3
     },
     rules = AppearanceRules {
         size = 3,

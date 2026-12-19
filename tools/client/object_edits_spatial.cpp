@@ -313,8 +313,7 @@ ObjectEditApplyResult apply_membership_state(
                     return edit_result(ObjectEditStatus::invalid_batch,
                         std::move(door_diagnostic));
                 }
-                AreaPlacementNavigation navigation;
-                const auto admission = validate_area_placements(navigation, state.area, placements);
+                const auto admission = validate_area_placements(state.area, placements);
                 if (!admission.ok()) {
                     return edit_result(ObjectEditStatus::invalid_batch, admission.diagnostic);
                 }
@@ -767,8 +766,7 @@ ObjectEditApplyResult apply_object_transform_edit(
             return edit_result(ObjectEditStatus::invalid_batch,
                 std::move(door_diagnostic));
         }
-        AreaPlacementNavigation navigation;
-        const auto admission = validate_area_placements(navigation, edit.area, rows);
+        const auto admission = validate_area_placements(edit.area, rows);
         if (!admission.ok()) {
             return edit_result(ObjectEditStatus::invalid_batch, admission.diagnostic);
         }

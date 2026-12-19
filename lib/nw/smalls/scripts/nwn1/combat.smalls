@@ -3196,9 +3196,13 @@ fn provoke_aoo_ranged(area: Area, shooter: Creature): int {
 // - resolve_reaction_attack: routes reaction swings to NWN1 AoO resolution
 // - on_actor_moved: routes actor movement to NWN1 movement AoO provocation
 // - on_attack_committed: schedules NWN1 Cleave / Great Cleave follow-ups on kill
-// - resolve_attack_range: authoritative attack reach from equipped weapon
+// - resolve_attack_range: center distance for the selected weapon and target
 fn resolve_reaction_attack(attacker: Creature, target: object): AttackData {
     return resolve_aoo_attack(attacker, target);
+}
+
+fn movement_reaction_radius(): float {
+    return SpatialCombat.max_melee_threat_range;
 }
 
 fn on_actor_moved(area: Area, mover: Creature,
@@ -3222,8 +3226,7 @@ fn resolve_cleave_target(attacker: Creature, slain_target: object): object {
     return SpatialCombat.select_cleave_target(attacker, slain_target, SpatialCombat.current_round());
 }
 
-// Optional combat-scheduler policy hook: authoritative attack reach in metres
-// derived from the attacker's equipped weapon (baseitems.2da PrefAttackDist + fallback).
-fn resolve_attack_range(attacker: Creature): float {
-    return SpatialCombat.weapon_attack_range(attacker);
+// The server resolves center distance in metres at admission and on resize.
+fn resolve_attack_range(attacker: Creature, target: object): float {
+    return SpatialCombat.weapon_attack_range(attacker, target);
 }

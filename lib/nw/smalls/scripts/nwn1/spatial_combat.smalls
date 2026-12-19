@@ -12,13 +12,15 @@ import core.array as arr;
 import core.combat as NativeCombat;
 import core.item as CoreItem;
 import core.object as Obj;
+import nwn1.appearances as Appearances;
 import nwn1.baseitems as baseitems;
 import nwn1.combat_primitives as C;
 import nwn1.constants as Const;
 import nwn1.creature as NCre;
 import nwn1.creature_state as Cre;
 import nwn1.item as item;
-from nwn1.propsets import { CreatureCombat, CreatureHealth };
+from nwn1.propsets import { CreatureAppearance, CreatureCombat, CreatureHealth };
+from nwn1.rules import { appearance_model_type_parts, appearance_model_type_full };
 
 // Explicit melee threat fallback when unarmed or baseitems.2da PrefAttackDist <= 0.
 const default_melee_threat_range = 2.0;
@@ -70,6 +72,11 @@ fn is_enemy(a: Creature, b: Creature): bool {
     return ha.faction_id != hb.faction_id;
 }
 
+fn horizontal_scale(cre: Creature): float {
+    var scale = Obj.get_scale(cre as object);
+    return scale.x > scale.y ? scale.x : scale.y;
+}
+
 // Data-driven melee threat range in metres:
 // - Ranged weapons do NOT threaten melee AoOs (returns 0.0).
 // - Melee weapons read baseitems.2da PrefAttackDist when > 0.0.
@@ -81,39 +88,61 @@ fn weapon_threat_range(cre: Creature): float {
     var rh = CoreItem.get_equipped_item(cre, Const.equip_index_righthand);
     var base_item = item.get_baseitem_type(rh);
     if (base_item == Const.base_item_invalid) {
-        return default_melee_threat_range;
+        return default_melee_threat_range * horizontal_scale(cre);
     }
     if (baseitems.ranged(base_item)) {
         return 0.0;
     }
     var pref = baseitems.pref_attack_dist(base_item);
     if (pref > 0.0) {
-        return pref;
+        return pref * horizontal_scale(cre);
     }
-    return default_melee_threat_range;
+    return default_melee_threat_range * horizontal_scale(cre);
 }
 
-// Authoritative weapon attack reach in metres (both melee and ranged):
-// - Unarmed falls back to default_melee_threat_range (2.0m).
-// - Equipped weapons use baseitems.2da PrefAttackDist when > 0.0.
-// - Ranged weapons without PrefAttackDist fall back to default_ranged_attack_range (20.0m).
-fn weapon_attack_range(cre: Creature): float {
-    if (!Obj.is_valid(cre as object)) {
-        return default_melee_threat_range;
-    }
+// Center distance in metres for pursuit. Ranged weapons already supply
+// a center distance. Only melee needs the target's hit distance.
+fn weapon_attack_range(cre: Creature, target: object): float {
+    if (!Obj.is_valid(cre as object)) { return default_melee_threat_range; }
     var rh = CoreItem.get_equipped_item(cre, Const.equip_index_righthand);
     var base_item = item.get_baseitem_type(rh);
-    if (base_item == Const.base_item_invalid) {
-        return default_melee_threat_range;
+    var reach = 0.0;
+    if (base_item != Const.base_item_invalid) {
+        reach = baseitems.pref_attack_dist(base_item);
+        if (baseitems.ranged(base_item)) {
+            return reach > 0.0 ? reach : default_ranged_attack_range;
+        }
     }
-    var pref = baseitems.pref_attack_dist(base_item);
-    if (pref > 0.0) {
-        return pref;
+
+    var attacker = get_propset!(CreatureAppearance)(cre);
+    var info = Appearances.get_info(attacker.appearance);
+    var attacker_body = info.collision_radius;
+    var size = horizontal_scale(cre);
+    if (reach > 0.0) {
+        if ((info.model_type == appearance_model_type_parts || info.model_type == appearance_model_type_full)
+            && info.weapon_scale > 0.0) {
+            reach *= info.weapon_scale;
+        }
+    } else {
+        reach = Appearances.get_rules(attacker.appearance).preferred_attack_distance;
+        if (reach <= 0.0) { return default_melee_threat_range * size; }
     }
-    if (baseitems.ranged(base_item)) {
-        return default_ranged_attack_range;
+    reach *= size;
+    if (target is Creature && Obj.is_valid(target)) {
+        var defender = get_propset!(CreatureAppearance)(target);
+        var radius = Appearances.get_rules(defender.appearance).hit_distance;
+        var target_size = horizontal_scale(target);
+        if (radius > 0.0) { reach += radius * target_size; }
+        // Attackers must be able to reach a legal contact point even when
+        // hit distance is smaller than the defender's collision radius.
+        var defender_info = Appearances.get_info(defender.appearance);
+        var body = defender_info.collision_radius;
+        if (attacker_body > 0.0 && body > 0.0) {
+            var contact = attacker_body * size + body * target_size + 0.01;
+            if (contact > reach) { return contact; }
+        }
     }
-    return default_melee_threat_range;
+    return reach;
 }
 
 // Whether `threatener` actively threatens a point (px, py, pz) against `subject`.
@@ -167,7 +196,7 @@ fn is_flanked_spatial(target: Creature, attacker: Creature, distance_sq: float):
     var adx = apos.x - tpos.x;
     var ady = apos.y - tpos.y;
 
-    var nearby = Area.creatures_within(area, tpos.x, tpos.y, tpos.z, max_melee_threat_range);
+    var nearby = Area.creatures_within(area, tpos.x, tpos.y, tpos.z, max_melee_threat_range * Area.max_creature_scale(area));
     for (var cand in nearby) {
         if ((cand as object) == (target as object) || (cand as object) == (attacker as object)) {
             continue;
@@ -208,7 +237,7 @@ fn is_firing_into_melee(attacker: Creature, target: Creature): bool {
         return false;
     }
     var tpos = Obj.get_position(target as object);
-    var nearby = Area.creatures_within(area, tpos.x, tpos.y, tpos.z, max_melee_threat_range);
+    var nearby = Area.creatures_within(area, tpos.x, tpos.y, tpos.z, max_melee_threat_range * Area.max_creature_scale(area));
     for (var cand in nearby) {
         if ((cand as object) == (target as object) || (cand as object) == (attacker as object)) {
             continue;
@@ -304,7 +333,7 @@ fn collect_movement_aoo_reactors(area: Area, mover: Creature,
 
     var mover_health = get_propset!(CreatureHealth)(mover);
     var mover_faction = mover_health.faction_id;
-    var nearby = Area.creatures_within(area, from_x, from_y, from_z, max_melee_threat_range);
+    var nearby = Area.creatures_within(area, from_x, from_y, from_z, max_melee_threat_range * Area.max_creature_scale(area));
     for (var cand in nearby) {
         if ((cand as object) == (mover as object)) {
             continue;
@@ -355,7 +384,7 @@ fn collect_stationary_aoo_reactors(area: Area, subject: Creature): array!(Creatu
         return reactors;
     }
     var spos = Obj.get_position(subject as object);
-    var nearby = Area.creatures_within(area, spos.x, spos.y, spos.z, max_melee_threat_range);
+    var nearby = Area.creatures_within(area, spos.x, spos.y, spos.z, max_melee_threat_range * Area.max_creature_scale(area));
     for (var cand in nearby) {
         if (threatens_point(cand, subject, spos.x, spos.y, spos.z)) {
             arr.push(reactors, cand);

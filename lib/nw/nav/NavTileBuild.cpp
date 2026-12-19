@@ -653,7 +653,8 @@ NavTileBuildStats build_nav_tile_data(const NavTileBuildInput& input,
         bool valid = finite(link.start) && finite(link.end)
             && std::isfinite(link.radius) && link.radius > 0.0f;
         const uint32_t user_id = door_user_id(link.door_index, link.side, valid);
-        if (!valid) return stats;
+        if (!valid || !std::isfinite(link.max_radius) || link.max_radius < 0) return stats;
+        if (config.erosion_cells * config.cell_size > link.max_radius) continue;
         append_recast_vertex(scratch.link_vertices, link.start);
         append_recast_vertex(scratch.link_vertices, link.end);
         scratch.link_radii.push_back(link.radius);

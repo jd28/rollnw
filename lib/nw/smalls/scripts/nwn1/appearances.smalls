@@ -18,7 +18,11 @@ fn init(): bool {
     for (var index = 0; index < Array.len(definitions); index += 1) {
         var definition = Array.get(definitions, index);
         if (definition.id == index && definition.info.id == index) {
-            Array.push(infos, definition.info);
+            // PERSPACE is terrain clearance. Missing CREPERSPACE inherits it.
+            var info = definition.info;
+            if (info.collision_radius < 0.0) { info.collision_radius = info.navigation_radius; }
+            info.navigation_margin = 0.1;
+            Array.push(infos, info);
             Array.push(rules, definition.rules);
             Array.push(valid, true);
         } else {

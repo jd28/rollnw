@@ -105,9 +105,15 @@ cmake -S . -B build-server -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DROLLNW_BUILD_SERVER=ON -DROLLNW_BUILD_RENDERER=OFF
 cmake --build build-server
 ./build/tools/client/rollnw-client import /path/to/module.mod /path/to/project
+./build-server/tools/server/rollnw-server --module /path/to/project --build
 ./build-server/tools/server/rollnw-server --module /path/to/project
 ./build-server/tools/server/rollnw-server --module /path/to/project --mode live --max-players 64 --seed 42
 ```
+
+The standalone `--build` command bakes navigation for all profile clearance
+classes and exits before networking. Live and preview launches check the
+same [per-area files](../../issues/nav-native-baked-area-format.md) and
+rebake changed inputs or missing and damaged files before simulation starts.
 
 A native JSON project directory without `--config` enables full multi-client
 authoring for up to eight editors. NWN resources need to be available through

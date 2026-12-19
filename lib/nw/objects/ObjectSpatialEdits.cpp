@@ -169,6 +169,11 @@ void PreparedObjectSpatialFields::publish_unchecked() noexcept
     for (size_t i = 0; i < count_; ++i) {
         const auto& row = rows_[i];
         if (auto* dest = field(components.find_spatial(row.target.owner), row.target.field)) {
+            if (row.target.field == ObjectSpatialField::scale) {
+                // Preparation validated the value and the existing component.
+                components.set_scale(row.target.owner, row.desired);
+                continue;
+            }
             *dest = row.desired;
             if (row.target.field == ObjectSpatialField::position && areas_[i] != object_invalid) {
                 components.spatial_index().notify_membership_changed(areas_[i]);

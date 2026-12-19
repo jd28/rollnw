@@ -1,5 +1,8 @@
 #include "sim_protocol.hpp"
 
+#include "../objects/scale.hpp"
+
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -12,6 +15,7 @@ constexpr size_t rnsc_row_bytes = 52;
 
 constexpr size_t rnsp_header_bytes = 40;
 constexpr size_t rnsp_row_bytes = 44;
+constexpr size_t rnsp_scale_bytes = 12;
 
 constexpr size_t rnse_header_bytes = 36;
 constexpr size_t rnse_row_bytes = 44;
@@ -326,11 +330,12 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
             return false;
         }
 
+        const bool scaled = std::ranges::any_of(frame.actors, [](const auto& row) { return row.scale != glm::vec3{1.0f}; });
         auto& wire = staged[i];
-        wire.reserve(rnsp_header_bytes + frame.actors.size() * rnsp_row_bytes
+        wire.reserve(rnsp_header_bytes + frame.actors.size() * (rnsp_row_bytes + (scaled ? rnsp_scale_bytes : 0))
             + frame.removed.size() * sizeof(uint64_t));
         wire.append("RNSP", 4);
-        write_u16(wire, sim_pose_wire_version);
+        write_u16(wire, scaled ? sim_pose_wire_version : 1);
         write_u8(wire, frame.flags);
         write_u8(wire, 0);
         write_u64(wire, frame.world);
@@ -340,8 +345,8 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
         write_u32(wire, static_cast<uint32_t>(frame.removed.size()));
 
         for (const auto& row : frame.actors) {
-            if (!finite_vec3(row.position) || !std::isfinite(row.yaw) || !std::isfinite(row.speed)) {
-                error = "sim pose row has non-finite transform";
+            if (!is_valid_scale(row.scale) || !finite_vec3(row.position) || !std::isfinite(row.yaw) || !std::isfinite(row.speed)) {
+                error = "sim pose row has invalid transform";
                 return false;
             }
             write_u64(wire, row.actor.to_ull());
@@ -357,6 +362,11 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
             write_u16(wire, 0);
             write_i32(wire, row.hp_current);
             write_i32(wire, row.hp_max);
+            if (scaled) {
+                write_f32(wire, row.scale.x);
+                write_f32(wire, row.scale.y);
+                write_f32(wire, row.scale.z);
+            }
         }
 
         for (const auto h : frame.removed) {
@@ -392,7 +402,7 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
         uint32_t actor_count = 0;
         uint32_t removed_count = 0;
         if (!r.read_bytes(magic, 4) || std::memcmp(magic, "RNSP", 4) != 0
-            || !r.read_u16(version) || version != sim_pose_wire_version
+            || !r.read_u16(version) || (version != 1 && version != sim_pose_wire_version)
             || !r.read_u8(flags) || !r.read_u8(pad) || pad != 0
             || !r.read_u64(world)
             || !r.read_u64(tick)
@@ -403,7 +413,7 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
             return false;
         }
         const size_t expected_size = rnsp_header_bytes
-            + static_cast<size_t>(actor_count) * rnsp_row_bytes
+            + static_cast<size_t>(actor_count) * (rnsp_row_bytes + (version >= 2 ? rnsp_scale_bytes : 0))
             + static_cast<size_t>(removed_count) * sizeof(uint64_t);
         if (input[i].size() != expected_size) {
             error = "RNSP payload length mismatch";
@@ -434,6 +444,7 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
                 || reserved != 0
                 || !r.read_i32(row.hp_current)
                 || !r.read_i32(row.hp_max)
+                || (version >= 2 && (!r.read_f32(row.scale.x) || !r.read_f32(row.scale.y) || !r.read_f32(row.scale.z) || !is_valid_scale(row.scale)))
                 || !finite_vec3(row.position)
                 || !std::isfinite(row.yaw)
                 || !std::isfinite(row.speed)) {

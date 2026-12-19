@@ -27,7 +27,9 @@ struct ScriptAppearanceInfo {
     float helmet_scale_m = 1.0f;
     float helmet_scale_f = 1.0f;
     float weapon_scale = -1.0f;
-    float personal_space = -1.0f;
+    float navigation_radius = -1.0f;
+    float collision_radius = -1.0f;
+    float navigation_margin = 0.0f;
     bool has_arms = false;
 };
 
@@ -54,9 +56,38 @@ ScriptAppearanceInfo appearance_info(int32_t id)
         .helmet_scale_m = info->helmet_scale_m,
         .helmet_scale_f = info->helmet_scale_f,
         .weapon_scale = info->weapon_scale,
-        .personal_space = info->personal_space,
+        .navigation_radius = info->navigation_radius,
+        .collision_radius = info->collision_radius,
+        .navigation_margin = info->navigation_margin,
         .has_arms = info->has_arms,
     };
+}
+
+bool publish_navigation_clearances(Value value)
+{
+    auto& rt = nw::kernel::runtime();
+    const auto type = rt.type_id("core.creature.NavigationClearance");
+    auto* array = rt.get_array_typed(value.data.hptr);
+    if (!array || type == invalid_type_id || array->element_type() != type
+        || array->size() == 0 || array->size() > UINT16_MAX) {
+        return false;
+    }
+    auto& rules = nw::kernel::rules();
+    Vector<NavigationClearance> rows;
+    rows.reserve(array->size());
+    for (size_t i = 0; i < array->size(); ++i) {
+        Value element;
+        if (!array->get_value(i, element, rt) || element.type_id != type) { return false; }
+        const auto row = detail::value_cast<NavigationClearance>(&rt, element);
+        if (!std::isfinite(row.radius) || !std::isfinite(row.height)
+            || row.radius <= 0 || row.height <= 0
+            || (!rows.empty() && (row.radius < rows.back().radius || row.height < rows.back().height || (row.radius == rows.back().radius && row.height == rows.back().height)))) {
+            return false;
+        }
+        rows.push_back(row);
+    }
+    rules.navigation_clearances = std::move(rows);
+    return true;
 }
 
 bool publish_appearance_info(Value value)
@@ -102,8 +133,11 @@ bool publish_appearance_info(Value value)
             || !std::isfinite(source.helmet_scale_m)
             || !std::isfinite(source.helmet_scale_f)
             || !std::isfinite(source.weapon_scale)
-            || !std::isfinite(source.personal_space)
-            || source.personal_space < -1.0f) {
+            || !std::isfinite(source.navigation_radius)
+            || source.navigation_radius < -1.0f
+            || !std::isfinite(source.collision_radius)
+            || source.collision_radius < -1.0f
+            || !std::isfinite(source.navigation_margin) || source.navigation_margin < 0.0f) {
             return false;
         }
         next.entries.push_back({
@@ -117,7 +151,9 @@ bool publish_appearance_info(Value value)
             .helmet_scale_m = source.helmet_scale_m,
             .helmet_scale_f = source.helmet_scale_f,
             .weapon_scale = source.weapon_scale,
-            .personal_space = source.personal_space,
+            .navigation_radius = source.navigation_radius,
+            .collision_radius = source.collision_radius,
+            .navigation_margin = source.navigation_margin,
             .has_arms = source.has_arms,
         });
         ++valid_count;
@@ -376,6 +412,10 @@ void register_core_creature(Runtime& rt)
     }
 
     rt.module("core.creature")
+        .native_struct<NavigationClearance>("NavigationClearance")
+        .field("radius", &NavigationClearance::radius)
+        .field("height", &NavigationClearance::height)
+        .end_struct()
         .native_struct<ScriptAppearanceInfo>("AppearanceInfo")
         .field("id", &ScriptAppearanceInfo::id)
         .field("label", &ScriptAppearanceInfo::label)
@@ -388,7 +428,9 @@ void register_core_creature(Runtime& rt)
         .field("helmet_scale_m", &ScriptAppearanceInfo::helmet_scale_m)
         .field("helmet_scale_f", &ScriptAppearanceInfo::helmet_scale_f)
         .field("weapon_scale", &ScriptAppearanceInfo::weapon_scale)
-        .field("personal_space", &ScriptAppearanceInfo::personal_space)
+        .field("navigation_radius", &ScriptAppearanceInfo::navigation_radius)
+        .field("collision_radius", &ScriptAppearanceInfo::collision_radius)
+        .field("navigation_margin", &ScriptAppearanceInfo::navigation_margin)
         .field("has_arms", &ScriptAppearanceInfo::has_arms)
         .end_struct()
         .native_struct<ScriptCreatureAccessoryModelInfo>("CreatureAccessoryModelInfo")
@@ -398,6 +440,7 @@ void register_core_creature(Runtime& rt)
         .end_struct()
         .function("appearance_info", &appearance_info)
         .function("publish_appearance_info", &publish_appearance_info)
+        .function("publish_navigation_clearances", &publish_navigation_clearances)
         .function("publish_accessory_model_info", &publish_accessory_model_info)
         .function("publish_body_part_catalog", &publish_body_part_catalog)
         .function("publish_skill_count", +[](int32_t count) -> bool { return nw::kernel::rules().publish_skill_count(count); })

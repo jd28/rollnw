@@ -90,6 +90,8 @@ void clear_area_slot(AreaSimState& area) noexcept
     area.rng = DiceRng{};
     area.actor_handles.clear();
     area.poses.clear();
+    area.dimensions.clear();
+    area.dimension_revision = 0;
     area.actions.clear();
     area.routes.clear();
     area.dirty_pose_bits.clear();
@@ -306,6 +308,8 @@ bool spawn_sim_actors(SimWorld& sim, std::span<const SimActorSpawn> inputs,
             .locomotion = 0,
             .flags = pose_flag_dirty,
         });
+        area->dimensions.emplace_back();
+        area->dimension_revision = 0;
         area->actions.push_back(gameplay::ActorActionState{.actor = req.actor});
         area->routes.push_back(AreaRouteState{});
 
@@ -360,6 +364,7 @@ bool despawn_sim_actors(SimWorld& sim, std::span<const SimActorDespawn> inputs,
         if (remove_index != last_index) {
             area->actor_handles[remove_index] = swapped_handle;
             area->poses[remove_index] = area->poses[last_index];
+            area->dimensions[remove_index] = area->dimensions[last_index];
             area->poses[remove_index].actor_index = remove_index;
             area->actions[remove_index] = area->actions[last_index];
             area->routes[remove_index] = area->routes[last_index];
@@ -370,6 +375,7 @@ bool despawn_sim_actors(SimWorld& sim, std::span<const SimActorDespawn> inputs,
 
         area->actor_handles.pop_back();
         area->poses.pop_back();
+        area->dimensions.pop_back();
         area->actions.pop_back();
         area->routes.pop_back();
         const size_t required_words = (area->actor_handles.size() + 63u) / 64u;
@@ -526,6 +532,10 @@ uint64_t compute_sim_world_hash(const SimWorld& sim)
             hash_f32(h, pose.position.y);
             hash_f32(h, pose.position.z);
             hash_f32(h, pose.yaw);
+            const auto scale = area.dimensions[idx].scale;
+            hash_f32(h, scale.x);
+            hash_f32(h, scale.y);
+            hash_f32(h, scale.z);
             hash_f32(h, pose.speed);
             hash_u32(h, pose.locomotion);
             hash_u32(h, pose.flags);

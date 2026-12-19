@@ -7,7 +7,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace nw::nav {
 
@@ -78,6 +81,9 @@ struct NavDoorLink {
     float radius = 0.0f;
     uint32_t door_index = UINT32_MAX;
     uint8_t side = 0;
+    // Physical clearance across the opening. radius above is Detour's
+    // endpoint attachment tolerance and can be much smaller.
+    float max_radius = std::numeric_limits<float>::max();
 };
 
 /// Immutable, area-sized source protocol shared by every radius-class build.
@@ -164,6 +170,8 @@ private:
     unsigned char* data_ = nullptr;
     int size_ = 0;
 
+    friend NavTileBuildStats load_nav_tile_data(
+        std::string_view&, NavTileCoord, const NavTileBuildConfig&, NavTileData&);
     friend NavTileBuildStats build_nav_tile_data(
         const NavTileBuildInput&, const NavTileBuildConfig&, NavTileData&);
 };
@@ -210,6 +218,17 @@ NavStatus build_tiled_nav_world(
     const NavTileBuildConfig& config,
     NavWorldState& world,
     NavTiledWorldBuildStats& stats);
+
+/// Native Detour tile ABI. Bake appends width*height length-prefixed tiles
+/// before addTile patches them. Load consumes one such batch from the front of
+/// an integrity-checked area file. Discard the entire batch on failure.
+uint32_t nav_tile_payload_version() noexcept;
+NavStatus bake_tiled_nav_world(const NavAreaBuildSource& source,
+    std::span<const uint8_t> obstacle_active, const NavTileBuildConfig& config,
+    std::string& bytes);
+NavStatus load_tiled_nav_world(const NavAreaBuildSource& source,
+    std::span<const uint8_t> obstacle_active, const NavTileBuildConfig& config,
+    std::string_view& bytes, NavWorldState& world, NavTiledWorldBuildStats& stats);
 
 struct NavObstacleStateChange {
     uint32_t obstacle_state = UINT32_MAX;

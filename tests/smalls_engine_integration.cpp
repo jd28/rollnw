@@ -5191,7 +5191,7 @@ TEST_F(SmallsEngineIntegration, InvalidAppearancePublicationPreservesNativeTable
             invalid.helmet_scale_m = 1.0;
             invalid.helmet_scale_f = 1.0;
             invalid.weapon_scale = -1.0;
-            invalid.personal_space = -1.0;
+            invalid.navigation_radius = -1.0;
             if (invalid_field == 0) { invalid.id = 1; }
             elif (invalid_field == 1) { invalid.model_flags = 4; }
             elif (invalid_field == 2) { invalid.model_flags = 0; }

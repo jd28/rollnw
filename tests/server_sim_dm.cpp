@@ -300,6 +300,8 @@ fn get_a1_enter(): int { return a1_enter; }
     area1->resref = nw::Resref{"dm_dest"};
     area0->creatures.push_back(dm_actor);
     area0->creatures.push_back(npc);
+    components.get_or_create_visual(dm_actor->handle())->appearance = 6;
+    components.get_or_create_visual(npc->handle())->appearance = 181;
     components.set_area(dm_actor->handle(), area0->handle().id);
     components.set_position(dm_actor->handle(), {3.0f, 3.0f, 0.0f});
     components.set_area(npc->handle(), area0->handle().id);
@@ -361,6 +363,25 @@ fn get_a1_enter(): int { return a1_enter; }
         ASSERT_EQ(has_frame, 1u);
         EXPECT_EQ(initial_frame.area, area0->handle());
         EXPECT_FALSE(rt.sessions[0].needs_pose_baseline);
+    }
+
+    // An unreachable destination leaves the old pose, agent, binding and hooks intact.
+    {
+        const auto* area = find_sim_area(rt.world, area_ids[0]);
+        const auto old_agent = area->routes[0].nav_agent;
+        const auto old_position = area->poses[0].position;
+        const std::array attempts{
+            SimActorAreaTransfer{dm_actor->handle(), area_ids[0], {100, 100, 0}},
+            SimActorAreaTransfer{dm_actor->handle(), area_ids[1], {100, 100, 0}}};
+        std::array<Status, 2> statuses{};
+        ASSERT_TRUE(transfer_sim_actors_between_areas(rt, attempts, statuses));
+        EXPECT_EQ(statuses[0], Status::rejected);
+        EXPECT_EQ(statuses[1], Status::rejected);
+        EXPECT_EQ(rt.world.session_controls[0].area, area_ids[0]);
+        EXPECT_EQ(area->routes[0].nav_agent, old_agent);
+        EXPECT_EQ(area->poses[0].position, old_position);
+        EXPECT_EQ(components.find_spatial(dm_actor->handle())->position, old_position);
+        EXPECT_TRUE(area1->creatures.empty());
     }
 
     // 1. Same-area teleport (param0 = -1) moves DM within Area 0 without firing area_exit/enter.
@@ -453,13 +474,14 @@ fn get_a1_enter(): int { return a1_enter; }
         EXPECT_TRUE(saw_area_changed);
     }
 
-    // 3. DM jumps a target NPC from Area 0 -> Area 1.
+    // 3. Resize and jump a wolf onto the DM's occupied point in the same tick.
     {
+        ASSERT_TRUE(components.set_scale(npc->handle(), {2, 2, 2}));
         const SimCommand jump_npc{
             .sequence = 3,
             .actor = dm_actor->handle(),
             .target = npc->handle(),
-            .point = {11.0f, 11.0f, 0.0f},
+            .point = {8.0f, 9.0f, 0.0f},
             .param0 = static_cast<int32_t>(area_ids[1].slot),
             .param1 = 0,
             .kind = SimCommandKind::dm_jump_area,
@@ -477,6 +499,11 @@ fn get_a1_enter(): int { return a1_enter; }
         ASSERT_NE(a1, nullptr);
         EXPECT_FALSE(a0->actor_index_by_handle.contains(npc->handle().to_ull()));
         EXPECT_TRUE(a1->actor_index_by_handle.contains(npc->handle().to_ull()));
+        const auto& landing = a1->poses[a1->actor_index_by_handle.at(npc->handle().to_ull())];
+        const auto& dm = a1->poses[rt.world.session_controls[0].actor_index];
+        EXPECT_FLOAT_EQ(landing.collision_radius, 1.4f);
+        EXPECT_NEAR(glm::distance(landing.position, dm.position), 1.9f, 0.01f);
+        EXPECT_EQ(components.find_spatial(npc->handle())->position, landing.position);
         EXPECT_EQ(read_script_int(smalls_rt, "test.dm_area_hooks", "get_a0_exit"), 2);
         EXPECT_EQ(read_script_int(smalls_rt, "test.dm_area_hooks", "get_a1_enter"), 2);
     }
@@ -1466,6 +1493,15 @@ TEST(SimDm, DmAvatarSpawnsAndMovesAtDmFastSpeed)
     std::string diag;
     ASSERT_TRUE(bind_sim_session_on_join(rt, 0, dm_actor, dm_area, diag)) << diag;
     ASSERT_TRUE(bind_sim_session_on_join(rt, 1, pc_actor, pc_area, diag)) << diag;
+    // A failed join must leave no invisible actor or session in the area.
+    rt.entry_position = {500, 500, 0};
+    nw::ObjectHandle rejected{};
+    AreaInstanceId rejected_area{};
+    ASSERT_FALSE(bind_sim_session_on_join(rt, 2, rejected, rejected_area, diag));
+    EXPECT_NE(diag.find("safe location"), std::string::npos);
+    EXPECT_FALSE(rt.world.session_controls[2].bound());
+    EXPECT_EQ(rt.world.active_actor_count, 2u);
+    EXPECT_EQ(area_a->creatures.size(), 2u);
     struct SessionCleanup {
         SimRuntime& runtime;
         ~SessionCleanup()
