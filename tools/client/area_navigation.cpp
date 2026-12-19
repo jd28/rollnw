@@ -5,11 +5,11 @@
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Rules.hpp>
-#include <nw/kernel/TwoDACache.hpp>
 #include <nw/nav/CreatureClearance.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/resources/ResourceManager.hpp>
 
 #include <algorithm>
 #include <array>
@@ -43,22 +43,6 @@ bool authored_area_object(ObjectType type)
     }
 }
 
-bool complete_geometry(const AreaNavigationSource& source)
-{
-    const auto& tiles = source.tiles;
-    const auto& objects = source.obstacles;
-    // Missing PWK/DWK is the existing NWN adapter's no-authored-obstacle case,
-    // not permission to ignore a present but malformed walkmesh.
-    return tiles.missing_tile_count == 0 && tiles.rejected_tile_count == 0
-        && tiles.append.rejected_input_count == 0
-        && tiles.append.rejected_mesh_count == 0
-        && tiles.append.dropped_triangle_count == 0
-        && objects.missing_visual_count == 0 && objects.rejected_object_count == 0
-        && objects.append.rejected_input_count == 0
-        && objects.append.rejected_mesh_count == 0
-        && objects.append.dropped_triangle_count == 0;
-}
-
 void reset_navigation_if_stale(
     AreaPlacementNavigation& navigation, ObjectHandle area)
 {
@@ -68,7 +52,7 @@ void reset_navigation_if_stale(
     }
     if (navigation.area != area) {
         navigation.surfaces.clear();
-        navigation.source = {};
+        navigation.inputs = {};
     }
     navigation.candidates.clear();
     navigation.region_points.clear();
@@ -82,18 +66,17 @@ void reset_navigation_if_stale(
     ++navigation.revision;
 }
 
-bool same_placement_geometry(const AreaNavigationSource& a, const AreaNavigationSource& b)
+bool same_placement_geometry(const server::AreaNavigationInputs& a, const server::AreaNavigationInputs& b)
 {
-    // Placement has static obstacles only. Door traversal links belong to play.
-    const auto& x = a.geometry;
-    const auto& y = b.geometry;
+    // Projected door links are derived output, never part of the input key.
+    const auto& x = a.source;
+    const auto& y = b.source;
     return x.width == y.width && x.height == y.height
-        && a.obstacle_active == b.obstacle_active
+        && a.active == b.active && a.doors == b.doors
         && x.surface_walkable == y.surface_walkable && x.surface_ids == y.surface_ids
         && x.surface_vertices == y.surface_vertices && x.surface_indices == y.surface_indices
         && x.obstacle_owner == y.obstacle_owner && x.obstacle_surface_ids == y.obstacle_surface_ids
-        && x.obstacle_vertices == y.obstacle_vertices && x.obstacle_indices == y.obstacle_indices
-        && x.door_links.empty() && y.door_links.empty();
+        && x.obstacle_vertices == y.obstacle_vertices && x.obstacle_indices == y.obstacle_indices;
 }
 
 bool ensure_navigation_surfaces(AreaPlacementNavigation& navigation, const Area& area)
@@ -101,9 +84,8 @@ bool ensure_navigation_surfaces(AreaPlacementNavigation& navigation, const Area&
     if (navigation.source_attempted) { return navigation.world_ready; }
     navigation.source_attempted = true;
     navigation.world_ready = false;
-    AreaNavigationSource next;
-    if (!build_area_navigation_source(area, next, navigation.diagnostic)) { return false; }
-    if (!complete_geometry(next)) {
+    server::AreaNavigationInputs next;
+    if (!server::gather_placement_inputs(area, next)) {
         navigation.diagnostic = "Area navigation geometry is incomplete";
         return false;
     }
@@ -112,69 +94,55 @@ bool ensure_navigation_surfaces(AreaPlacementNavigation& navigation, const Area&
         && std::ranges::equal(navigation.clearances, limits, [](const auto& a, const auto& b) {
                return a.radius == b.radius && a.height == b.height;
            })
-        && same_placement_geometry(navigation.source, next)) {
+        && same_placement_geometry(navigation.inputs, next)) {
         navigation.world_ready = true;
         return true;
     }
     navigation.surfaces.clear();
     navigation.debug_triangles.clear();
-    navigation.source = std::move(next);
+    navigation.inputs = std::move(next);
     navigation.clearances = limits;
-    navigation.world_ready = nav::build_clearance_surfaces(navigation.source.geometry,
-        navigation.source.obstacle_active, {}, limits, navigation.surfaces);
-    if (!navigation.world_ready) { navigation.diagnostic = "Area navigation build failed"; }
+    const auto& resources = kernel::resman();
+    if (resources.module_format() != ModuleResourceFormat::native_json
+        || !server::load_placement_surfaces(area, resources.module_path(), navigation.inputs, navigation.surfaces)) {
+        // Unpackaged or edited geometry has no matching bake. Prepare only
+        // the rows actually queried and retain them for this input snapshot.
+        navigation.surfaces.resize(limits.size());
+    }
     ++navigation.revision;
-    return navigation.world_ready;
+    return true;
 }
 
-void select_placement_surface(AreaPlacementNavigation& navigation, uint16_t surface)
+bool select_placement_surface(AreaPlacementNavigation& navigation, uint16_t surface)
 {
-    if (navigation.surface == surface) { return; }
-    navigation.surface = surface;
-    navigation.debug_triangles.clear();
-    ++navigation.revision;
+    if (navigation.surface != surface) {
+        navigation.surface = surface;
+        navigation.debug_triangles.clear();
+        ++navigation.revision;
+    }
+    if (surface >= navigation.surfaces.size()) {
+        navigation.world_ready = false;
+        navigation.diagnostic = "Area navigation clearance is unavailable";
+        return false;
+    }
+    auto& world = navigation.surfaces[surface];
+    if (!world.impl) {
+        nav::NavTileBuildConfig config;
+        nav::NavTiledWorldBuildStats stats;
+        if (!nav::configure_clearance(config, navigation.clearances[surface])
+            || nav::build_tiled_nav_world(navigation.inputs.source, navigation.inputs.active, config,
+                   world, stats)
+                != nav::NavStatus::ok) {
+            navigation.world_ready = false;
+            navigation.diagnostic = "Area navigation build failed";
+            return false;
+        }
+    }
+    navigation.world_ready = true;
+    return true;
 }
 
 } // namespace
-
-bool build_area_navigation_source(
-    const Area& area, AreaNavigationSource& output, std::string& diagnostic)
-{
-    output = {};
-    diagnostic.clear();
-    nav::NavGeometry ground;
-    output.tiles = nav::build_area_tile_nav_geometry(area, kernel::resman(), ground, /*build_adjacency=*/false);
-    if (!ground.valid() || ground.triangle_count() == 0) {
-        diagnostic = "Area has no usable NWN tile walkmesh geometry";
-        return false;
-    }
-    const auto* surfaces = kernel::twodas().get("surfacemat");
-    auto& source = output.geometry;
-    if (!surfaces || nav::build_nav_surface_walkability(*surfaces, source.surface_walkable).walkable_count == 0) {
-        diagnostic = "NWN surface walkability data is unavailable";
-        return false;
-    }
-    nav::NavObjectObstacleSnapshot obstacles;
-    output.obstacles = nav::build_area_object_nav_obstacles(
-        area, kernel::resman(), obstacles);
-    if (!obstacles.geometry.valid() || obstacles.active.size() > UINT32_MAX) {
-        diagnostic = "Area obstacle geometry construction failed";
-        return false;
-    }
-    source.surface_vertices = std::move(ground.vertices);
-    source.surface_indices = std::move(ground.indices);
-    source.surface_ids = std::move(ground.surface);
-    source.obstacle_vertices = std::move(obstacles.geometry.vertices);
-    source.obstacle_indices = std::move(obstacles.geometry.indices);
-    source.obstacle_surface_ids = std::move(obstacles.geometry.surface);
-    source.obstacle_owner = std::move(obstacles.geometry.owner);
-    source.width = static_cast<uint32_t>(area.width);
-    source.height = static_cast<uint32_t>(area.height);
-    source.obstacle_state_count = static_cast<uint32_t>(obstacles.active.size());
-    output.obstacle_active = std::move(obstacles.active);
-    output.doors = std::move(obstacles.doors);
-    return true;
-}
 
 float creature_navigation_clearance(ObjectHandle creature, glm::vec3 scale)
 {
@@ -281,7 +249,9 @@ AreaPlacementResult validate_area_placements(
             return {nav::NavStatus::rejected, navigation.candidates.front().input_index, navigation.diagnostic};
         }
         for (const auto candidate : navigation.candidates) {
-            select_placement_surface(navigation, candidate.surface);
+            if (!select_placement_surface(navigation, candidate.surface)) {
+                return {nav::NavStatus::rejected, candidate.input_index, navigation.diagnostic};
+            }
             const std::array positions{rows[candidate.input_index].position};
             std::array<nav::NavStatus, 1> result{};
             nav::validate_nav_positions(navigation.surfaces[navigation.surface], positions, result);
@@ -352,12 +322,11 @@ nav::NavBatchStats project_area_navigation_rays(
 
     reset_navigation_if_stale(navigation, area);
     try {
-        if (!ensure_navigation_surfaces(navigation, *live_area)) {
+        if (!ensure_navigation_surfaces(navigation, *live_area) || !select_placement_surface(navigation, 0)) {
             stats.rejected_count = inputs.size();
             diagnostic = navigation.diagnostic;
             return stats;
         }
-        select_placement_surface(navigation, 0);
         stats = nav::project_nav_rays(
             navigation.surfaces[navigation.surface], inputs, results);
         if (stats.output_count != inputs.size()) {

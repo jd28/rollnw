@@ -13,6 +13,7 @@
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/ModelCache.hpp>
+#include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Door.hpp>
@@ -25,6 +26,7 @@
 #include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -246,6 +248,49 @@ TEST(ClientPreview, ReusesServerNavigationAtImportedProjectRoot)
     });
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     EXPECT_GT(started.stats.navigation_payload_bytes, 0u);
+    const auto* spatial = nw::kernel::objects().components().find_spatial(started.actor);
+    ASSERT_NE(spatial, nullptr);
+    const std::array placements{nw::toolset::AreaObjectBlueprintPlacement{
+        .resource = {nw::Resref{"pl_agent_001"}, nw::ResourceType::utc},
+        .transform = {spatial->position, spatial->orientation, spatial->scale},
+    }};
+    nw::toolset::stop_toolset_preview(session);
+    const auto loaded = nw::toolset::load_area_object_blueprints(area->handle(), placements);
+    ASSERT_TRUE(loaded.ok()) << loaded.diagnostic;
+    ASSERT_EQ(loaded.objects.size(), 1u);
+    auto* creature = nw::kernel::objects().get<nw::Creature>(loaded.objects[0]);
+    ASSERT_NE(creature, nullptr);
+    area->creatures.push_back(creature);
+    spatial = nw::kernel::objects().components().find_spatial(creature->handle());
+    ASSERT_NE(spatial, nullptr);
+    std::array rows{*spatial};
+
+    // A single placement activates every prelinked class on a cache hit.
+    nw::toolset::AreaPlacementNavigation navigation;
+    const auto valid = nw::toolset::validate_area_placements(navigation, area->handle(), rows);
+    ASSERT_TRUE(valid.ok()) << valid.diagnostic;
+    ASSERT_EQ(navigation.surfaces.size(), 5u);
+    std::array<const void*, 5> worlds{};
+    for (size_t i = 0; i < worlds.size(); ++i) {
+        worlds[i] = navigation.surfaces[i].impl.get();
+        ASSERT_NE(worlds[i], nullptr);
+    }
+    const auto first = navigation.surface;
+    rows[0].scale.z = 2.0f;
+    nw::toolset::publish_area_structure_changes(area->handle(), rows[0].owner);
+    ASSERT_TRUE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
+    EXPECT_NE(navigation.surface, first);
+    for (size_t i = 0; i < worlds.size(); ++i) {
+        EXPECT_EQ(navigation.surfaces[i].impl.get(), worlds[i]);
+    }
+
+    // Unsaved terrain invalidates the full bake and must not replace it.
+    for (auto& tile : area->tiles) {
+        ++tile.height;
+    }
+    nw::toolset::publish_area_structure_changes(area->handle(), rows[0].owner);
+    EXPECT_FALSE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
+    EXPECT_EQ(std::ranges::count_if(navigation.surfaces, [](const auto& surface) { return bool(surface.impl); }), 1);
     EXPECT_EQ(fs::last_write_time(path), stamp);
     EXPECT_FALSE(fs::exists(project / "shared" / ".rollnw" / "cache" / "navigation"));
 }
@@ -493,11 +538,8 @@ TEST(ClientPreview, OpensClosesAndReopensReplacementDoor)
     }
     ASSERT_TRUE(opened);
 
-    nw::toolset::AreaNavigationSource navigation;
-    std::string navigation_diagnostic;
-    ASSERT_TRUE(nw::toolset::build_area_navigation_source(
-        *area, navigation, navigation_diagnostic))
-        << navigation_diagnostic;
+    nw::nav::NavObjectObstacleSnapshot navigation;
+    nw::nav::build_area_object_nav_obstacles(*area, nw::kernel::resman(), navigation);
     const auto door_row = std::ranges::find(
         navigation.doors, replacement_door, &nw::nav::NavDoorObstacleRow::door);
     ASSERT_NE(door_row, navigation.doors.end());
@@ -593,10 +635,8 @@ TEST(ClientPreview, OpensClosesAndReopensReplacementDoor)
     nw::toolset::stop_toolset_preview(session);
     EXPECT_FALSE(nw::kernel::objects().valid(started.actor));
 
-    nw::toolset::AreaNavigationSource authored_navigation;
-    ASSERT_TRUE(nw::toolset::build_area_navigation_source(
-        *area, authored_navigation, navigation_diagnostic))
-        << navigation_diagnostic;
+    nw::nav::NavObjectObstacleSnapshot authored_navigation;
+    nw::nav::build_area_object_nav_obstacles(*area, nw::kernel::resman(), authored_navigation);
     ASSERT_EQ(authored_navigation.doors.size(), 1u);
     EXPECT_EQ(authored_navigation.doors[0].door, replacement_door);
     EXPECT_EQ(authored_navigation.doors[0].state, door_row->state);

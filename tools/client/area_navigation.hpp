@@ -1,9 +1,8 @@
 #pragma once
 
-#include <nw/nav/NavGeometry.hpp>
-#include <nw/nav/NavTileBuild.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/rules/attributes.hpp>
+#include <nw/server/navigation_bake.hpp>
 
 #include <span>
 #include <string>
@@ -13,19 +12,6 @@ struct Area;
 }
 
 namespace nw::toolset {
-
-// One assembled area is the singleton source for many navigation queries.
-// Source storage must not move/change while a NavWorld borrows its geometry.
-struct AreaNavigationSource {
-    nav::NavAreaBuildSource geometry;
-    Vector<uint8_t> obstacle_active;
-    Vector<nav::NavDoorObstacleRow> doors;
-    nav::NavAreaGeometryStats tiles;
-    nav::NavObjectGeometryStats obstacles;
-};
-
-bool build_area_navigation_source(
-    const Area& area, AreaNavigationSource& output, std::string& diagnostic);
 
 // Matches play-preview clearance from the selected profile. Unknown or
 // non-finite radii reject; scale is applied conservatively in the XY plane.
@@ -37,7 +23,7 @@ struct AreaPlacementCandidate {
 };
 
 // One snapshot per active editor gesture or command thread.
-// Non-movable because world borrows source.geometry. Input handles are
+// Non-movable because world borrows inputs.source. Input handles are
 // non-owning generation checks. Placement and navigation queries use
 // contiguous index rows.
 struct AreaPlacementNavigation {
@@ -45,7 +31,7 @@ struct AreaPlacementNavigation {
     AreaPlacementNavigation(const AreaPlacementNavigation&) = delete;
     AreaPlacementNavigation& operator=(const AreaPlacementNavigation&) = delete;
 
-    AreaNavigationSource source;
+    server::AreaNavigationInputs inputs;
     Vector<NavigationClearance> clearances;
     Vector<nav::NavWorldState> surfaces;
     Vector<AreaPlacementCandidate> candidates;

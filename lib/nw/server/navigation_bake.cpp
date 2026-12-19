@@ -39,14 +39,7 @@ constexpr uint32_t format_version = 2;
 constexpr size_t max_asset_bytes = 1u << 30;
 constexpr nav::NavTileBuildConfig settings{.erosion_cells = 1};
 
-struct DoorInput {
-    glm::vec3 position;
-    glm::vec3 normal;
-    float depth;
-    float width;
-    uint32_t area_index;
-    uint32_t closed;
-};
+using Inputs = AreaNavigationInputs;
 
 struct DoorOutput {
     glm::vec3 bounds_min;
@@ -54,13 +47,7 @@ struct DoorOutput {
     std::array<glm::vec3, 2> approach;
     uint32_t valid;
 };
-static_assert(sizeof(DoorInput) == 40 && sizeof(DoorOutput) == 52);
-
-struct Inputs {
-    nav::NavAreaBuildSource source;
-    Vector<uint8_t> active;
-    Vector<DoorInput> doors;
-};
+static_assert(sizeof(Inputs::Door) == 40 && sizeof(DoorOutput) == 52);
 
 template <typename T>
 void append(std::string& bytes, const T& value)
@@ -119,7 +106,7 @@ bool append_header(const Area& area, std::string& bytes)
 
 // Use only effective material bits. Unused surfacemat rows, render materials,
 // lighting, scripts, actors and object handles do not affect this input.
-bool gather_inputs(const Area& area, Inputs& in)
+bool gather_inputs(const Area& area, Inputs& in, bool require_complete)
 {
     if (area.width < 0 || area.height < 0
         || uint64_t(area.width) * area.height != area.tiles.size()) { return false; }
@@ -137,7 +124,16 @@ bool gather_inputs(const Area& area, Inputs& in)
     s.surface_indices = std::move(geometry.indices);
     s.surface_ids = std::move(geometry.surface);
     nav::NavObjectObstacleSnapshot obstacles;
-    nav::build_area_object_nav_obstacles(area, resources, obstacles);
+    const auto objects = nav::build_area_object_nav_obstacles(area, resources, obstacles);
+    // Missing PWK/DWK means no authored obstacle. Placement must still reject
+    // malformed walkmeshes and missing visuals before consulting a bake.
+    if (require_complete) {
+        const auto incomplete = [](const nav::NavGeometryAppendStats& stats) {
+            return stats.rejected_input_count || stats.rejected_mesh_count || stats.dropped_triangle_count;
+        };
+        if (objects.missing_visual_count || objects.rejected_object_count
+            || incomplete(tiles.append) || incomplete(objects.append)) { return false; }
+    }
     if (!obstacles.geometry.valid() || obstacles.active.size() > UINT32_MAX) { return false; }
     s.obstacle_vertices = std::move(obstacles.geometry.vertices);
     s.obstacle_indices = std::move(obstacles.geometry.indices);
@@ -359,6 +355,38 @@ fs::path area_filename(const Area& area)
 }
 } // namespace
 
+bool gather_placement_inputs(const Area& area, AreaNavigationInputs& inputs)
+{
+    inputs = {};
+    return gather_inputs(area, inputs, true) && !inputs.source.surface_indices.empty();
+}
+
+bool load_placement_surfaces(const Area& area, const fs::path& project,
+    AreaNavigationInputs& inputs, Vector<nav::NavWorldState>& surfaces)
+{
+    if (project.empty() || !inputs.source.door_links.empty() || !surfaces.empty()) { return false; }
+    NavigationFile file;
+    if (!file.open(project / ".rollnw" / "cache" / "navigation" / area_filename(area))) { return false; }
+    std::string prefix;
+    ContentReceipt receipt;
+    if (!append_header(area, prefix) || !append_inputs(inputs, prefix)
+        || !file.bytes.starts_with(prefix) || file.bytes.size() < prefix.size() + sizeof(receipt)
+        || !verify(file.bytes, receipt)) { return false; }
+
+    // The live inputs already own the geometry. Consume only the projected
+    // links and the prelinked Detour payload from this pinned revision.
+    auto bytes = file.bytes.substr(prefix.size());
+    bytes.remove_suffix(sizeof(receipt));
+    Vector<DoorOutput> projected;
+    if (!read_rows(bytes, projected) || projected.size() != inputs.doors.size()
+        || std::ranges::any_of(projected, [](const auto& door) { return door.valid > 3; })) { return false; }
+    append_door_links(inputs, projected);
+    if (nav::build_clearance_surfaces(inputs.source, inputs.active, settings,
+            kernel::rules().navigation_clearances, surfaces, nullptr, &bytes)) { return true; }
+    inputs.source.door_links.clear();
+    return false;
+}
+
 bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::path& project,
     std::span<AreaNavAsset> assets, NavigationBakeStats& stats, std::string& diagnostic)
 {
@@ -389,7 +417,7 @@ bool bake_area_navigation(std::span<Area* const> areas, const std::filesystem::p
         const auto& area = *areas[i];
         const auto gather = Clock::now();
         Inputs in;
-        if (!gather_inputs(area, in)) {
+        if (!gather_inputs(area, in, false)) {
             diagnostic = fmt::format("Invalid navigation geometry in '{}'", area.resref.view());
             return false;
         }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../nav/NavTileBuild.hpp"
 #include "../util/content_receipt.hpp"
 
 #include <filesystem>
@@ -10,13 +11,34 @@
 namespace nw {
 struct Area;
 struct Module;
-namespace nav {
-struct NavTiledWorldBuildStats;
-}
 }
 
 namespace nw::server {
 struct AreaNavigationState;
+
+// Normalized bake inputs. Door indices refer to authored area order.
+struct AreaNavigationInputs {
+    struct Door {
+        glm::vec3 position;
+        glm::vec3 normal;
+        float depth;
+        float width;
+        uint32_t area_index;
+        uint32_t closed;
+
+        bool operator==(const Door&) const = default;
+    };
+
+    nav::NavAreaBuildSource source;
+    Vector<uint8_t> active;
+    Vector<Door> doors;
+};
+
+// Placement requires complete geometry, even for edits which have not been saved.
+// A cache miss never invokes Recast or writes files. Worlds borrow inputs.source.
+bool gather_placement_inputs(const Area& area, AreaNavigationInputs& inputs);
+bool load_placement_surfaces(const Area& area, const std::filesystem::path& project,
+    AreaNavigationInputs& inputs, Vector<nav::NavWorldState>& surfaces);
 
 // One row per module area in authored order. Empty rows have no geometry.
 // Project rows pin a file revision. Unpackaged inputs own the same bytes in memory.

@@ -73,11 +73,13 @@ projected half-width bounds the automatic traversal link. Detour's link
 attachment tolerance is independent of that width. Door model height
 does not supply headroom. Low ceilings require navigation geometry.
 
-The placement editor prepares a set per geometry snapshot. Commands
-re-read terrain and obstacle inputs, comparing them with the last source
-on the command thread. A creature-only edit can reuse all five worlds.
-An area or geometry change may require a new build. The preview session
-owns its simulation surfaces separately.
+The placement editor checks the current geometry and ordered profile limits
+against its retained worlds, then against the project bake on a cold query.
+A match loads all five surfaces without rasterization. A creature-only edit
+reuses the loaded worlds. Unpackaged areas and unsaved changes can lack a
+matching bake. In that case the editor builds only the requested classes
+and retains them with the geometry snapshot. Placement never writes the
+project cache. F9 owns its simulation surfaces separately.
 
 ### Measured navigation costs
 

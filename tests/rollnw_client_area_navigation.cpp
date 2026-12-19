@@ -17,6 +17,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Placeable.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <limits>
@@ -135,7 +136,7 @@ TEST_F(ClientAreaNavigation, ReusesGestureSnapshotAndRejectsFloatingCreature)
     ASSERT_TRUE(valid.ok()) << valid.diagnostic;
     ASSERT_TRUE(navigation.world_ready);
     const auto revision = navigation.revision;
-    const auto* vertices = navigation.source.geometry.surface_vertices.data();
+    const auto* vertices = navigation.inputs.source.surface_vertices.data();
     for (size_t index = 0; index < 1000; ++index) {
         ASSERT_TRUE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
     }
@@ -143,7 +144,7 @@ TEST_F(ClientAreaNavigation, ReusesGestureSnapshotAndRejectsFloatingCreature)
     RecordProperty("cold_build_us", std::chrono::duration_cast<std::chrono::microseconds>(built - started).count());
     RecordProperty("warm_1000_queries_us", std::chrono::duration_cast<std::chrono::microseconds>(queried - built).count());
     EXPECT_EQ(navigation.revision, revision);
-    EXPECT_EQ(navigation.source.geometry.surface_vertices.data(), vertices);
+    EXPECT_EQ(navigation.inputs.source.surface_vertices.data(), vertices);
     ASSERT_TRUE(nw::toolset::collect_placement_navigation_debug(navigation));
     EXPECT_FALSE(navigation.debug_triangles.empty());
 
@@ -258,17 +259,19 @@ TEST_F(ClientAreaNavigation, UnknownRadiusAndMalformedInputsRejectWithoutNavigat
     EXPECT_FALSE(navigation.source_attempted);
 }
 
-TEST_F(ClientAreaNavigation, ScaleSelectsPrebuiltSurfacesAcrossEditorMutations)
+TEST_F(ClientAreaNavigation, UnpackagedGeometryRetainsOnlyQueriedClassesAcrossEditorMutations)
 {
     nw::toolset::AreaPlacementNavigation navigation;
     std::array rows{row};
     ASSERT_TRUE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
     ASSERT_EQ(navigation.surfaces.size(), 5u);
-    std::array<const void*, 5> worlds{};
-    for (size_t i = 0; i < worlds.size(); ++i) {
-        worlds[i] = navigation.surfaces[i].impl.get();
-    }
     const auto first = navigation.surface;
+    const auto* world = navigation.surfaces[first].impl.get();
+    ASSERT_NE(world, nullptr);
+    auto prepared = [&] {
+        return std::ranges::count_if(navigation.surfaces, [](const auto& surface) { return bool(surface.impl); });
+    };
+    EXPECT_EQ(prepared(), 1);
     rows[0].scale.z = 2.0f;
     nw::toolset::publish_area_structure_changes(area->handle(), row.owner);
     const auto changed = nw::toolset::validate_area_placements(navigation, area->handle(), rows);
@@ -276,10 +279,12 @@ TEST_F(ClientAreaNavigation, ScaleSelectsPrebuiltSurfacesAcrossEditorMutations)
     EXPECT_NE(navigation.surface, first);
     rows[0].scale.z = 5.0f;
     EXPECT_FALSE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
-    ASSERT_EQ(navigation.surfaces.size(), worlds.size());
-    for (size_t i = 0; i < worlds.size(); ++i) {
-        EXPECT_EQ(navigation.surfaces[i].impl.get(), worlds[i]);
-    }
+    EXPECT_EQ(prepared(), 2);
+    EXPECT_EQ(navigation.surfaces[first].impl.get(), world);
+    rows[0] = row;
+    ASSERT_TRUE(nw::toolset::validate_area_placements(navigation, area->handle(), rows).ok());
+    EXPECT_EQ(navigation.surface, first);
+    EXPECT_EQ(navigation.surfaces[first].impl.get(), world);
 }
 
 TEST_F(ClientAreaNavigation, ChangedEpochInvalidatesTheGestureBeforeAnotherQuery)
