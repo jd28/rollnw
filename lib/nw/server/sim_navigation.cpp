@@ -115,11 +115,14 @@ bool select_surface(const AreaNavigationState& nav, AreaSafeLocation& location)
     if (!is_valid_scale(dimensions.scale)) { return false; }
     const auto* info = dimensions.appearance < 0 ? nullptr
                                                  : kernel::rules().appearances.get(Appearance::make(dimensions.appearance));
+    // Unbound simulation actors have no appearance. Authored appearances must
+    // resolve their dimensions through the profile, just as in the editor.
+    if (dimensions.appearance >= 0 && !info) { return false; }
     if (info && info->collision_radius > 0) {
         location.collision_radius = info->collision_radius * horizontal_scale(dimensions.scale);
         if (!std::isfinite(location.collision_radius)) { return false; }
     }
-    const float radius = info && info->navigation_radius >= 0
+    const float radius = info
         ? nav::creature_clearance(*info, dimensions.scale)
         : nav.clearances.front().radius * horizontal_scale(dimensions.scale);
     const auto surface = nav::clearance_surface(nav.clearances, radius, nav.agent_height * dimensions.scale.z);

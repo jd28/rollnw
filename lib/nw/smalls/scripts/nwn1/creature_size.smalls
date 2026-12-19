@@ -4,7 +4,6 @@ import nwn1.creature_state as Cre;
 import nwn1.appearances as Appearances;
 import nwn1.races as races;
 from nwn1.rules import { CreatureSizeEntry };
-from core.creature import { NavigationClearance, publish_navigation_clearances };
 
 var _creature_sizes_loaded = false;
 var _creature_sizes: array!(CreatureSizeEntry);
@@ -15,28 +14,6 @@ fn _ensure_creature_sizes_loaded() {
     }
     _creature_sizes = load_config!(CreatureSizeEntry)("nwn1.data.creaturesize");
     _creature_sizes_loaded = true;
-}
-
-// Stock creaturesize.2da lacks NAVRADIUS and NAVHEIGHT. Rows 1..5 can
-// override these limits in metres without changing combat size modifiers.
-fn init_navigation(): bool {
-    _ensure_creature_sizes_loaded();
-    var limits: array!(NavigationClearance) = {
-        {radius = 0.375, height = 2.0},
-        {radius = 0.5, height = 2.0},
-        {radius = 0.75, height = 3.0},
-        {radius = 1.25, height = 4.0},
-        {radius = 3.125, height = 8.0}
-    };
-    for (var i = 1; i <= arr.len(limits) && i < arr.len(_creature_sizes); i += 1) {
-        var size = _creature_sizes[i];
-        if (size.id != i) { continue; }
-        var limit = limits[i - 1];
-        if (size.nav_radius != -1.0) { limit.radius = size.nav_radius; }
-        if (size.nav_height != -1.0) { limit.height = size.nav_height; }
-        limits[i - 1] = limit;
-    }
-    return publish_navigation_clearances(limits);
 }
 
 fn creature_size(obj: Creature): int {

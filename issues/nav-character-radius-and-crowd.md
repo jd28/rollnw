@@ -6,9 +6,11 @@ A profile publishes base dimensions in metres through `core.creature.AppearanceI
 NWN1 maps `PERSPACE` to `navigation_radius`, `CREPERSPACE` to
 `collision_radius`, and supplies a 0.1 m navigation margin. Only the NWN1
 profile substitutes the former when the latter is missing. An explicit
-zero body radius is valid. A missing body radius gives no blocker. Missing
-terrain clearance uses the first profile radius in live simulation.
-The placement editor and preview require an explicit navigation radius.
+zero body radius is valid. A missing body radius gives no blocker. A valid
+appearance missing terrain clearance gets the first configured radius with
+no extra margin. This radius scales with the actor in simulation, F9 and
+placement. Unused appearance slots remain invalid. See the
+[stock table audit](closed/nav-missing-perspace-policy.md).
 
 `core.object.set_scale` and prepared toolset edits update the spatial
 component. All three axes must be finite and strictly positive. A successful
@@ -28,7 +30,7 @@ boundary when the affected attack ranges are resolved in one batch.
 
 The NWN1 profile reads optional `NAVRADIUS` and `NAVHEIGHT` columns from
 `creaturesize.2da`. The stock table omits them. The five defaults below
-live in `nwn1.creature_size`. Values in metres include the terrain margin.
+live in `nwn1.appearances`. Values in metres include the terrain margin.
 The profile skips row zero and leaves the combat size modifiers alone.
 
 | Row | Radius limit (m) | Height limit (m) |

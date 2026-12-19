@@ -380,7 +380,13 @@ TEST(SimNavigation, ProfileSurfacesSurviveSpawnsProbesScaleChangesAndReleases)
     for (int spawn = 0; spawn < 2; ++spawn) {
         AreaSimState area;
         const auto actor = objects.make<nw::Creature>()->handle();
-        components.get_or_create_visual(actor)->appearance = 7; // Tiny, PERSPACE 0.13 m.
+        auto* visual = components.get_or_create_visual(actor);
+        visual->appearance = std::numeric_limits<int32_t>::max();
+        const AreaLocationRequest invalid{actor, start};
+        AreaSafeLocation rejected;
+        ASSERT_TRUE(find_safe_actor_locations(area, nav, {&invalid, 1}, {&rejected, 1}));
+        EXPECT_EQ(rejected.status, nw::nav::NavStatus::rejected);
+        visual->appearance = 7; // Tiny, PERSPACE 0.13 m.
         ASSERT_TRUE(components.set_position(actor, start));
         area.actor_handles.push_back(actor);
         area.actor_index_by_handle.emplace(actor.to_ull(), 0);

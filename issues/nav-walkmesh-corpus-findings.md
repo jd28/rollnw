@@ -73,8 +73,9 @@ load; these are recorded observations, not a realtime guarantee.
 
 The appearance audit observed 15,100 rows: 838 finite `PERSPACE` values and
 14,262 missing values. Finite values range from 0.01 m to 6.0 m and collapse to
-23 erosion-cell classes at 0.125 m after adding 0.1 m. Missing rows remain an
-explicit input-policy issue; no name-based or zero-radius inference is used.
+23 erosion-cell classes at 0.125 m after adding 0.1 m. All 14,262 missing rows
+also lack a label in the installed stock table. The profile omits these rows.
+See the [custom appearance policy](closed/nav-missing-perspace-policy.md).
 
 SET path-node retention observed 12,303 rows with no missing values, one
 multi-byte malformed value, no unknown one-byte value, and only quarter-turn

@@ -12,7 +12,6 @@ import core.display as DisplayRows;
 import core.types as T;
 import core.visual as Visual;
 import nwn1.appearances as Appearances;
-import nwn1.creature_size as CreatureSize;
 import nwn1.appearance_authoring as AppearanceAuthoring;
 import nwn1.baseitems as BaseItems;
 import nwn1.combat as Combat;
@@ -325,7 +324,6 @@ fn project_information(objects: array!(object), names: array!(string), clients: 
 fn init(): bool {
     var result = true;
     if (!Appearances.init()) { result = false; }
-    if (!CreatureSize.init_navigation()) { result = false; }
     if (!BaseItems.init()) { result = false; }
     if (!Placeables.init()) { result = false; }
     if (!DoorTypes.init()) { result = false; }
