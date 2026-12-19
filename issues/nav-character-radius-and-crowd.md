@@ -111,9 +111,11 @@ rows when every actor in a frame is unit scale. RNSP v2 appends three
 little-endian float32 scale values after maximum HP on every row in that
 frame. The client interpolates XYZ with the pose and updates the model root,
 attachments, bounds and camera. RNLC v3 adds the same three floats after yaw
-on saved actors and keeps the v2 journal layout. Unit-scale saves retain
-v1 or v2. Earlier frames and checkpoints decode with unit scale. An older
-reader will reject the newer scaled formats.
+on saved actors and keeps the v2 journal layout. Unit-scale saves use v1.
+The navigation-only reader accepts legacy journal stages in v2 and v3 and
+rejects unsupported objectives. Older frames and saves default to unit scale.
+Restore checks that a clearance class exists before applying the saved pose,
+then registers the actor against the restored door states.
 
 In the Linux release test with 64 moving actors at 20 Hz, unit-scale frames
 remained 2,856 bytes. The same batch with one resized actor encoded to 3,624

@@ -172,6 +172,10 @@ struct AreaSafeLocation {
     bool valid() const noexcept { return status == nav::NavStatus::ok || status == nav::NavStatus::clamped; }
 };
 
+// Check the saved scale against this profile before changing a live actor.
+// Actual position admission still depends on the restored doors and occupants.
+bool fits_area_clearance(const AreaNavigationState& nav, ObjectHandle actor, glm::vec3 scale);
+
 // Each row queries the same live area independently, excluding its own actor.
 // A probe retains nothing. Transfers reserve the destination agent before
 // removing the source and must install or release it in the same operation.

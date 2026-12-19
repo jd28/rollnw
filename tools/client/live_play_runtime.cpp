@@ -478,7 +478,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
         }
 
         if (pose.actor == session.controlled_actor) {
-            camera.focus = pose.position + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset};
+            camera.focus = pose.position + glm::vec3{0.0f, 0.0f, k_live_camera_focus_height_offset * pose.scale.z};
             if (!out.has_camera_heading) {
                 camera.yaw = pose.yaw;
                 out.has_camera_heading = true;

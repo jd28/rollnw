@@ -17,7 +17,7 @@
 
 namespace nw::server {
 
-constexpr uint16_t live_checkpoint_format_version = 1;
+constexpr uint16_t live_checkpoint_format_version = 3;
 constexpr uint32_t live_checkpoint_max_areas = sim_max_areas;
 constexpr uint32_t live_checkpoint_max_actors_per_area = sim_max_actors_per_area;
 constexpr uint32_t live_checkpoint_max_doors_per_area = 1024;
@@ -64,6 +64,7 @@ struct LiveCheckpointActorRow {
     int32_t hp_current = 0;
     int32_t hp_max = 0;
     std::vector<LiveCheckpointLocalVar> locals;
+    glm::vec3 scale{1.0f};
 
     bool operator==(const LiveCheckpointActorRow&) const = default;
 };
@@ -94,7 +95,7 @@ struct LiveCheckpointJournalRow {
 };
 
 // Self-contained owned frozen-cut snapshot of portable live simulation state
-// (RNLC v1). Completely separate from authoring WorkspaceStore. Contains ZERO
+// (RNLC v1/v2/v3). Completely separate from authoring WorkspaceStore. Contains ZERO
 // ObjectHandles, ZERO VM stacks/closures/pointers, and ZERO live native borrows,
 // so handing it off to the background writer thread requires no locking against
 // the 60 Hz simulation loop.
@@ -116,7 +117,7 @@ struct LiveCheckpointSnapshot {
     bool operator==(const LiveCheckpointSnapshot&) const = default;
 };
 
-// Batch RNLC v1 binary codec with XXH3-64 payload integrity check and explicit
+// Batch RNLC binary codec with XXH3-64 payload integrity check and explicit
 // count/size/range bounds. Both transforms are atomic: on any failure, `outputs`
 // is left completely untouched and `error` describes the rejection.
 // Singular callers pass span{&item, 1}.
@@ -137,7 +138,7 @@ bool capture_live_checkpoint(const SimRuntime& runtime,
 // Performs full structural/identity validation before mutating `runtime`; any
 // area/door/actor/journal mismatch fails loudly with `diagnostic`.
 // Restores tick/seed/PRNG state, door states (syncing nav door obstacles),
-// actor poses/vitals/dead flags/scalar locals, journal rows, and reindexes
+// actor poses/scales/vitals/dead flags/scalar locals, journal rows, and reindexes
 // spatial buckets in one batch.
 bool restore_live_checkpoint(SimRuntime& runtime,
     const LiveCheckpointSnapshot& snapshot,

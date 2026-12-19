@@ -698,6 +698,14 @@ nav::NavWorldState& actor_nav_world(AreaNavigationState& nav, uint16_t surface)
     return nav.surfaces[surface];
 }
 
+bool fits_area_clearance(const AreaNavigationState& nav, ObjectHandle actor, glm::vec3 scale)
+{
+    AreaSafeLocation location;
+    location.dimensions = actor_dimensions(actor);
+    location.dimensions.scale = scale;
+    return nav.initialized && select_surface(nav, location);
+}
+
 void release_area_nav_locations(AreaNavigationState& nav, std::span<AreaSafeLocation> locations)
 {
     for (auto& location : locations) {

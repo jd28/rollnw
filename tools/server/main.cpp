@@ -61,7 +61,7 @@ void usage()
                "  --seed UINT64    Deterministic simulation PRNG seed (live/preview only)\n"
                "  --checkpoint-dir PATH         Directory for periodic live-world checkpoints (live only)\n"
                "  --checkpoint-interval-sec N   Checkpoint cadence in seconds (1..86400, default 60, live only)\n"
-               "  --resume-checkpoint PATH      Resume live simulation from RNLC v1 checkpoint file (live only)\n"
+               "  --resume-checkpoint PATH      Resume live simulation from an RNLC checkpoint file (live only)\n"
                "  --install PATH   NWN resource installation (otherwise auto-detect)\n"
                "  --user PATH      NWN user resource directory (otherwise auto-detect)\n"
                "  --stdlib PATH    Smalls packages (default: beside the executable)\n"
