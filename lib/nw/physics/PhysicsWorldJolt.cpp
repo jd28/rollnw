@@ -607,7 +607,11 @@ PhysicsBatchStats create_mesh_shapes(
 
         JPH::MeshShapeSettings settings(std::move(vlist), std::move(tlist));
         settings.mMaxTrianglesPerLeaf = 4u;
-        settings.mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
+        // Camera-only worlds issue a handful of casts per frame and build
+        // their terrain and walls synchronously on area entry.
+        settings.mBuildQuality = impl.config.query_only
+            ? JPH::MeshShapeSettings::EBuildQuality::FavorBuildSpeed
+            : JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
         auto created = settings.Create();
         if (created.HasError()) {
             ++stats.rejected_count;

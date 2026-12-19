@@ -698,11 +698,11 @@ bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
 
     nav::NavGeometry tile_geom;
     (void)nav::build_area_tile_nav_geometry(
-        view.width, view.height, tileset, view.tiles, resman, tile_geom);
+        view.width, view.height, tileset, view.tiles, resman, tile_geom, /*build_adjacency=*/false);
     return build_gameplay_camera_world(tile_geom, out_world, out_handles, out_stats);
 }
 
-bool build_gameplay_camera_world(const nav::NavGeometry& tile_geom,
+bool build_gameplay_camera_world(nav::NavGeometry& tile_geom,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
     physics::NwnPhysicsHullStats& out_stats)
@@ -726,7 +726,15 @@ bool build_gameplay_camera_world(const nav::NavGeometry& tile_geom,
         }
     }
 
-    const physics::NwnPhysicsHullConfig hull_cfg{.extrude_boundaries = surface_obscuring.empty()};
+    // Only the legacy wall extrusion fallback needs welded edges. Camera
+    // casts already collide with both sides of the authored wall triangles.
+    if (surface_obscuring.empty() && !surface_walkable.empty() && tile_geom.adjacency.empty()) {
+        (void)nav::build_nav_geometry_adjacency(tile_geom);
+    }
+    const physics::NwnPhysicsHullConfig hull_cfg{
+        .double_sided_walls = false,
+        .extrude_boundaries = surface_obscuring.empty(),
+    };
     physics::NwnAreaPhysicsHulls hulls;
     out_stats = physics::build_nwn_area_physics_hulls(
         tile_geom, surface_walkable, nullptr, hull_cfg, hulls, surface_obscuring);
