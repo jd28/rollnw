@@ -39,6 +39,8 @@ from core.types import { ResRef };
 // Read-only spatial neighbor queries over the area's sorted-X spatial index.
 // Never creates spatial rows or mutates index state. Returns an empty array on
 // invalid area, non-finite coordinates, or negative radius.
+// Conservative horizontal scale bound, at least one.
+[[native]] fn max_creature_scale(area: Area): float;
 [[native]] fn creatures_within(area: Area, x: float, y: float, z: float, radius: float): array!(Creature);
 [[native]] fn objects_within(area: Area, x: float, y: float, z: float, radius: float, type_mask: int): array!(object);
 

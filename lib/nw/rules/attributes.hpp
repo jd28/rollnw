@@ -89,6 +89,12 @@ DEFINE_ENUM_FLAGS(AppearanceModelFlags)
 constexpr auto appearance_model_flags_all = AppearanceModelFlags::wings_allowed
     | AppearanceModelFlags::tail_allowed;
 
+// Profile-ordered navigation limits in metres, including terrain margin.
+struct NavigationClearance {
+    float radius = 0;
+    float height = 0;
+};
+
 struct AppearanceInfo {
     String label;
     uint32_t string_ref = std::numeric_limits<uint32_t>::max();
@@ -100,7 +106,10 @@ struct AppearanceInfo {
     float helmet_scale_m = 1.0f;
     float helmet_scale_f = 1.0f;
     float weapon_scale = -1.0f;
-    float personal_space = -1.0f;
+    // Profile-published metres at unit scale. A negative radius is unavailable.
+    float navigation_radius = -1.0f;
+    float collision_radius = -1.0f;
+    float navigation_margin = 0.0f;
     bool has_arms = false;
 
     /// Gets the name to display when using in contexts like a toolset.

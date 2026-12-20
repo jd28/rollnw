@@ -158,7 +158,8 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     bool reset_camera_smoothing = false) noexcept;
 
 // Live and preview cameras share the same query-only WOK terrain and walls.
-bool build_gameplay_camera_world(const nav::NavGeometry& tile_geom,
+// Fills adjacency only for tilesets requiring boundary extrusion.
+bool build_gameplay_camera_world(nav::NavGeometry& tile_geom,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
     physics::NwnPhysicsHullStats& out_stats);

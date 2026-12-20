@@ -1,4 +1,5 @@
 #include "AreaSpatialIndex.hpp"
+#include "scale.hpp"
 
 #include "ObjectComponentSystem.hpp"
 
@@ -73,9 +74,13 @@ void sync_bucket_from_components(const ObjectComponentSystem& components, Object
     AreaSpatialBucket& bucket)
 {
     bucket.entries.clear();
+    bucket.max_creature_scale = 1.0f;
     for (const auto& row : components.spatial_rows()) {
         if (row.area != area_id || row.owner == ObjectHandle{} || !is_finite_vec3(row.position)) {
             continue;
+        }
+        if (spatial_type_bit(row.owner.type) & spatial_type_mask_creatures) {
+            bucket.max_creature_scale = std::max(bucket.max_creature_scale, horizontal_scale(row.scale));
         }
         bucket.entries.push_back(SpatialEntry{
             .x = row.position.x,
@@ -271,6 +276,9 @@ size_t rebuild_area_spatials(ObjectComponentSystem& components, std::span<const 
                 continue;
             }
             auto& bucket = index.buckets[row.area];
+            if (spatial_type_bit(row.owner.type) & spatial_type_mask_creatures) {
+                bucket.max_creature_scale = std::max(bucket.max_creature_scale, horizontal_scale(row.scale));
+            }
             bucket.entries.push_back(SpatialEntry{
                 .x = row.position.x,
                 .y = row.position.y,

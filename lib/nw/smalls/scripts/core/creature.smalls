@@ -1,6 +1,14 @@
 from core.types import { ResRef };
 
 [[native, value_type]]
+type NavigationClearance {
+    radius: float;
+    height: float;
+};
+
+[[native]] fn publish_navigation_clearances(rows: array!(NavigationClearance)): bool;
+
+[[native, value_type]]
 type AppearanceInfo {
     id: int;
     label: string;
@@ -13,7 +21,9 @@ type AppearanceInfo {
     helmet_scale_m: float;
     helmet_scale_f: float;
     weapon_scale: float;
-    personal_space: float;
+    navigation_radius: float;
+    collision_radius: float;
+    navigation_margin: float;
     has_arms: bool;
 };
 

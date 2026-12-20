@@ -291,6 +291,7 @@ TEST(NavGeometry, BuildsExclusiveDoorObstacleStateCatalog)
     EXPECT_EQ(row.state, nw::nav::NavDoorState::closed);
     EXPECT_EQ(row.normal, glm::vec3(1.0f, 0.0f, 0.0f));
     EXPECT_GT(row.closed_half_depth, 0.0f);
+    EXPECT_GT(row.closed_half_width, 0.0f);
 
     nw::kernel::objects().destroy(placeable->handle());
     nw::kernel::objects().destroy(door->handle());
@@ -325,6 +326,7 @@ TEST(NavGeometry, DerivesDoorNormalFromClosedWalkmesh)
     ASSERT_EQ(snapshot.doors.size(), 1u);
     EXPECT_EQ(snapshot.doors[0].normal, glm::vec3(0.0f, 1.0f, 0.0f));
     EXPECT_GT(snapshot.doors[0].closed_half_depth, 0.0f);
+    EXPECT_GT(snapshot.doors[0].closed_half_width, 0.0f);
 
     nw::kernel::objects().destroy(door->handle());
     nw::kernel::objects().destroy(area->handle());

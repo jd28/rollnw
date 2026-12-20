@@ -108,8 +108,12 @@
             "value": { "kind": "column", "column": "HASARMS", "type": "bool", "on_missing": "default", "default": false, "warn_on_coerce": false }
           },
           {
-            "target": "personal_space",
+            "target": "navigation_radius",
             "value": { "kind": "column", "column": "PERSPACE", "type": "float", "on_missing": "default", "default": -1.0 }
+          },
+          {
+            "target": "collision_radius",
+            "value": { "kind": "column", "column": "CREPERSPACE", "type": "float", "on_missing": "default", "default": -1.0 }
           }
         ]
       },
@@ -121,6 +125,14 @@
           {
             "target": "size",
             "value": { "kind": "column", "column": "SIZECATEGORY", "type": "int", "on_missing": "default", "default": 0 }
+          },
+          {
+            "target": "hit_distance",
+            "value": { "kind": "column", "column": "HITDIST", "type": "float", "on_missing": "default", "default": 0.0 }
+          },
+          {
+            "target": "preferred_attack_distance",
+            "value": { "kind": "column", "column": "PREFATCKDIST", "type": "float", "on_missing": "default", "default": 0.0 }
           },
           {
             "target": "movement_rate",

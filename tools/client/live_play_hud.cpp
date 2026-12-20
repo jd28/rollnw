@@ -55,7 +55,7 @@ std::string build_selected_target_label(const LivePlaySession& session, ObjectHa
 } // namespace
 
 bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& hud,
-    ObjectHandle selected_target)
+    ObjectHandle selected_target, std::string_view startup_progress)
 {
     bool changed = false;
     auto assign = [&changed](auto& target, auto value) {
@@ -70,7 +70,12 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
     assign(hud.session_phase, session.phase);
     assign(hud.resync_in_progress, session.resync_in_progress);
     assign(hud.paused, session.paused);
-    assign(hud.status_badge, build_status_badge(session));
+    assign(hud.loading, session.phase == LiveSessionPhase::connecting || session.phase == LiveSessionPhase::dependencies || (session.phase == LiveSessionPhase::ready && !session.area_view));
+    if (session.phase == LiveSessionPhase::connecting && !startup_progress.empty()) {
+        assign(hud.status_badge, startup_progress);
+    } else {
+        assign(hud.status_badge, build_status_badge(session));
+    }
     assign(hud.diagnostic, session.diagnostic);
 
     if (const auto* self = find_live_actor(session, session.controlled_actor)) {

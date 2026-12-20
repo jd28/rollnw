@@ -9,6 +9,9 @@
 #include <vector>
 
 namespace nw::toolset {
+namespace {
+constexpr uint64_t startup_timeout_ms = 120000;
+}
 
 void LocalServer::ProcessDeleter::operator()(SDL_Process* process) const noexcept { SDL_DestroyProcess(process); }
 LocalServer::~LocalServer() { stop(); }
@@ -70,6 +73,9 @@ bool LocalServer::start(const std::filesystem::path& executable, const std::file
             return false;
         }
         ready_path_ = std::filesystem::absolute(directory / "ready.json");
+        progress_ = {};
+        progress_path_ = ready_path_;
+        progress_path_ += ".nav";
         log_path_ = std::filesystem::absolute(directory / "server.log");
         std::unique_ptr<SDL_IOStream, decltype(&SDL_CloseIO)> log{SDL_IOFromFile(log_path_.string().c_str(), "wb"), SDL_CloseIO};
         if (!log) {
@@ -123,7 +129,7 @@ bool LocalServer::start(const std::filesystem::path& executable, const std::file
         }
         port_ = 0;
         next_poll_ = 0;
-        deadline_ = SDL_GetTicks() + 120000;
+        deadline_ = SDL_GetTicks() + startup_timeout_ms;
         return true;
     } catch (const std::exception& ex) {
         error = "Cannot start local server: " + std::string{ex.what()};
@@ -164,6 +170,7 @@ std::optional<LocalServerEvent> LocalServer::poll()
         stop();
         return LocalServerEvent{0, "Invalid local server readiness. Log: " + log_path_.string()};
     }
+    if (progress_.poll(progress_path_, now)) { deadline_ = now + startup_timeout_ms; }
     if (now >= deadline_) {
         stop();
         return LocalServerEvent{0, "Local server startup timed out. Log: " + log_path_.string()};

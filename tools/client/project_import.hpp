@@ -1,5 +1,7 @@
 #pragma once
 
+#include "navigation_progress.hpp"
+
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -25,7 +27,11 @@ public:
     [[nodiscard]] bool active() const noexcept { return bool(process_); }
     [[nodiscard]] std::optional<ProjectImportCompletion> poll();
 
+    const std::string& navigation_status() const noexcept { return progress_.message; }
+
 private:
+    NavigationProgress progress_;
+    std::filesystem::path progress_path_;
     struct ProcessDeleter {
         void operator()(SDL_Process* process) const noexcept;
     };

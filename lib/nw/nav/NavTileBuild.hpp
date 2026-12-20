@@ -7,7 +7,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace nw::nav {
 
@@ -58,6 +61,10 @@ struct NavTileRangeStats {
     NavStatus status = NavStatus::rejected;
 };
 
+/// Finite vertices, three in-bounds indices per triangle, addressable by Recast.
+bool valid_nav_triangles(std::span<const glm::vec3> vertices,
+    std::span<const uint32_t> indices, size_t triangle_rows) noexcept;
+
 /// Replaces output with a tile CSR for every triangle AABB intersecting each
 /// 10 m tile expanded by border. Geometry is finite world-space, Z-up; invalid
 /// dimensions, indices, or values reject the complete output.
@@ -78,6 +85,9 @@ struct NavDoorLink {
     float radius = 0.0f;
     uint32_t door_index = UINT32_MAX;
     uint8_t side = 0;
+    // Physical clearance across the opening. radius above is Detour's
+    // endpoint attachment tolerance and can be much smaller.
+    float max_radius = std::numeric_limits<float>::max();
 };
 
 /// Immutable, area-sized source protocol shared by every radius-class build.
@@ -164,6 +174,8 @@ private:
     unsigned char* data_ = nullptr;
     int size_ = 0;
 
+    friend NavTileBuildStats load_nav_tile_data(
+        std::string_view&, NavTileCoord, const NavTileBuildConfig&, NavTileData&, Vector<uint8_t>&, uint32_t&);
     friend NavTileBuildStats build_nav_tile_data(
         const NavTileBuildInput&, const NavTileBuildConfig&, NavTileData&);
 };
@@ -210,6 +222,18 @@ NavStatus build_tiled_nav_world(
     const NavTileBuildConfig& config,
     NavWorldState& world,
     NavTiledWorldBuildStats& stats);
+
+/// Each length-prefixed class contains terrain candidates for mutable tiles,
+/// then width*height linked Detour payloads. Load consumes all classes in
+/// profile order. The source must outlive the worlds. File bytes are borrowed
+/// only during loading. Invalid input leaves the destination untouched.
+uint32_t nav_tile_payload_version() noexcept;
+NavStatus bake_tiled_nav_world(const NavAreaBuildSource& source,
+    std::span<const uint8_t> obstacle_active, const NavTileBuildConfig& config,
+    std::string& bytes);
+NavStatus load_tiled_nav_worlds(const NavAreaBuildSource& source,
+    std::span<const uint8_t> obstacle_active, std::span<const NavTileBuildConfig> configs,
+    std::string_view bytes, Vector<NavWorldState>& worlds, NavTiledWorldBuildStats* first_stats);
 
 struct NavObstacleStateChange {
     uint32_t obstacle_state = UINT32_MAX;

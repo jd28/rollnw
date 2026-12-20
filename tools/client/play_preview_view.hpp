@@ -41,6 +41,7 @@ struct PlayPreviewState {
     std::array<nw::ObjectSpatialState, 1> spatial_rows{};
     std::array<nw::toolset::PreviewActorLocomotion, 1> locomotion_rows{};
     nw::Resource pending_actor{};
+    std::optional<ClientViewportRay> pending_spawn_ray;
     std::optional<BrowserPlayPreview> browser;
     nw::ObjectHandle area{};
     uint64_t module_generation = 0;

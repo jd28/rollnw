@@ -112,6 +112,21 @@ TEST(SimProtocol, RoundTripsCommandsPoseFramesAndEvents)
     std::string_view frame_view{wire_frame};
     ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
     EXPECT_EQ(decoded_frame, frame);
+    EXPECT_EQ(wire_frame[4], 1);
+    const size_t unscaled_bytes = wire_frame.size();
+    frame.actors[0].scale = {0.75f, 2.0f, 1.25f};
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 2);
+    EXPECT_EQ(wire_frame.size(), unscaled_bytes + 12);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    // Zero the Z scale before the final removed handle. Reject atomically.
+    std::fill_n(wire_frame.end() - 12, 4, char{});
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    EXPECT_EQ(decoded_frame, frame);
+    frame.actors[0].scale.x = -1;
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
 
     // Event batch round-trip
     SimEventBatch batch;
@@ -311,6 +326,10 @@ TEST(SimProtocol, MeasureSixtyFourActorsTwentyHzLaneABandwidth)
     constexpr size_t max_bytes_per_peer_per_sec = 256u * 1024u;
     EXPECT_LT(total_bytes, max_bytes_per_peer_per_sec);
 
+    frames[0].actors[0].scale = glm::vec3{2};
+    ASSERT_TRUE(encode_sim_pose_frames(frames, wires, error)) << error;
+    EXPECT_EQ(wires[0].size(), first_frame_bytes + 12 * actor_count);
+    EXPECT_LT(wires[0].size() * frames_per_second, max_bytes_per_peer_per_sec);
     std::cout << "[MEASURE] Lane A 64 moving actors @ 20 Hz: "
               << first_frame_bytes << " B/frame, "
               << total_bytes << " B/s/peer ("

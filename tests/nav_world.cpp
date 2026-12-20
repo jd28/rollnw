@@ -2,9 +2,12 @@
 
 #include <nw/nav/NavTileBuild.hpp>
 
+#include <DetourNavMesh.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -342,4 +345,127 @@ TEST(NavWorld, RejectsMalformedMovementBatchRowsExplicitly)
     const auto stats = nw::nav::move_nav_agents(world, inputs, results);
     EXPECT_EQ(stats.rejected_count, 1u);
     EXPECT_EQ(results[0].status, nw::nav::NavStatus::rejected);
+}
+
+TEST(NavWorld, CachedClearancesRebuildOnlyObstacleTilesIncludingInactiveStates)
+{
+    using namespace nw::nav;
+    auto source = make_floor(16, 8);
+    append_wall(source, 10.0f, 2.0f, 8.0f, 0);
+    append_wall(source, 145.0f, 62.0f, 68.0f, 1);
+    constexpr std::array<uint8_t, 2> active{1, 0};
+    constexpr std::array configs{NavTileBuildConfig{.erosion_cells = 1}, NavTileBuildConfig{.erosion_cells = 6}};
+    std::string bytes;
+    for (const auto& config : configs) {
+        ASSERT_EQ(bake_tiled_nav_world(source, active, config, bytes), NavStatus::ok);
+    }
+    nw::Vector<NavWorldState> worlds;
+    NavTiledWorldBuildStats loaded;
+    ASSERT_EQ(load_tiled_nav_worlds(source, active, configs, bytes, worlds, &loaded), NavStatus::ok);
+    ASSERT_EQ(worlds.size(), configs.size());
+    EXPECT_EQ(loaded.tile_build_nanoseconds, 0u);
+    EXPECT_GT(loaded.surface_triangle_overlap_count, 0u);
+    EXPECT_LT(loaded.surface_triangle_overlap_count, source.surface_ids.size());
+    bytes.clear();
+
+    constexpr std::array changes{NavObstacleStateChange{0, 0}, NavObstacleStateChange{1, 1}};
+    for (size_t i = 0; i < configs.size(); ++i) {
+        NavWorldState reference;
+        NavTiledWorldBuildStats build;
+        ASSERT_EQ(build_tiled_nav_world(source, active, configs[i], reference, build), NavStatus::ok);
+        constexpr std::array paths{NavPathRequest{{5, 5, 0}, {25, 5, 0}}, NavPathRequest{{132, 65, 0}, {158, 65, 0}}};
+        const auto compare_routes = [&]() {
+            std::array<NavPathResult, 2> fresh{}, restored{};
+            nw::Vector<glm::vec3> a, b;
+            find_nav_paths(reference, paths, a, fresh);
+            find_nav_paths(worlds[i], paths, b, restored);
+            for (size_t row = 0; row < paths.size(); ++row) {
+                EXPECT_EQ(fresh[row].status, NavStatus::ok);
+                EXPECT_EQ(restored[row].status, fresh[row].status);
+                EXPECT_EQ(restored[row].corner_count, fresh[row].corner_count);
+            }
+            EXPECT_EQ(a, b);
+        };
+        compare_routes();
+        for (auto* world : {&worlds[i], &reference}) {
+            std::array<uint32_t, 3> keys{};
+            NavTileRebuildStats result;
+            ASSERT_EQ(rebuild_nav_tiles(*world, source, changes, keys, result), NavStatus::ok);
+            ASSERT_EQ(result.rebuilt_tile_count, 3u);
+            EXPECT_EQ(keys, (std::array<uint32_t, 3>{0, 1, 110}));
+        }
+        compare_routes();
+        nw::Vector<NavDebugTriangle> expected, actual;
+        collect_nav_debug_triangles(reference, expected);
+        collect_nav_debug_triangles(worlds[i], actual);
+        ASSERT_EQ(actual.size(), expected.size());
+        for (size_t j = 0; j < expected.size(); ++j) {
+            EXPECT_EQ(actual[j].a, expected[j].a);
+            EXPECT_EQ(actual[j].b, expected[j].b);
+            EXPECT_EQ(actual[j].c, expected[j].c);
+            EXPECT_EQ(actual[j].state, expected[j].state);
+        }
+    }
+}
+
+TEST(NavWorld, InvalidCachedClassOrTerrainIndexCannotReplaceLiveWorlds)
+{
+    using namespace nw::nav;
+    auto source = make_floor(2, 1);
+    append_wall(source, 5.0f, 1.0f, 9.0f, 0);
+    constexpr std::array<uint8_t, 1> active{1};
+    constexpr std::array configs{NavTileBuildConfig{.erosion_cells = 1}, NavTileBuildConfig{.erosion_cells = 3}};
+    std::string bytes;
+    ASSERT_EQ(bake_tiled_nav_world(source, active, configs[0], bytes), NavStatus::ok);
+    const size_t second = bytes.size();
+    ASSERT_EQ(bake_tiled_nav_world(source, active, configs[1], bytes), NavStatus::ok);
+    nw::Vector<NavWorldState> worlds;
+    const auto load = [&](std::string_view input) {
+        return load_tiled_nav_worlds(source, active, configs, input, worlds, nullptr);
+    };
+    ASSERT_EQ(load(bytes), NavStatus::ok);
+    const auto* first_world = worlds.front().impl.get();
+    EXPECT_EQ(load(std::string_view{bytes}.substr(0, bytes.size() - 1)), NavStatus::rejected);
+    EXPECT_EQ(load(bytes + "x"), NavStatus::rejected);
+    // Each section starts with byte length, then the first mutable tile's
+    // candidate count and its sorted terrain indices.
+    for (size_t word : {0u, 1u, 2u}) {
+        auto bad = bytes;
+        bad.replace(second + word * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), '\xff');
+        EXPECT_EQ(load(bad), NavStatus::rejected);
+    }
+    ASSERT_EQ(worlds.size(), 2u);
+    EXPECT_EQ(first_world, worlds.front().impl.get());
+}
+
+TEST(NavWorld, RejectsBrokenLinksInBakedTile)
+{
+    using namespace nw::nav;
+    const auto source = make_floor(2, 1);
+    constexpr std::array configs{NavTileBuildConfig{.erosion_cells = 1}};
+    std::string bytes;
+    ASSERT_EQ(bake_tiled_nav_world(source, {}, configs.front(), bytes), NavStatus::ok);
+    nw::Vector<NavWorldState> worlds;
+    // With no obstacles the first payload follows the class and tile lengths.
+    const size_t start = 2 * sizeof(uint32_t);
+    dtMeshHeader header;
+    ASSERT_GE(bytes.size(), start + sizeof(header));
+    std::memcpy(&header, bytes.data() + start, sizeof(header));
+    ASSERT_EQ(header.magic, DT_NAVMESH_MAGIC);
+    const size_t polygons = start + sizeof(header) + 3 * sizeof(float) * header.vertCount;
+    const size_t links = polygons + sizeof(dtPoly) * header.polyCount;
+    dtPoly polygon;
+    ASSERT_GE(bytes.size(), polygons + sizeof(polygon));
+    std::memcpy(&polygon, bytes.data() + polygons, sizeof(polygon));
+    ASSERT_LT(polygon.firstLink, static_cast<unsigned>(header.maxLinkCount));
+    const size_t first = links + sizeof(dtLink) * polygon.firstLink;
+    ASSERT_GE(bytes.size(), first + sizeof(dtLink));
+    auto cycle = bytes;
+    std::memcpy(cycle.data() + first + offsetof(dtLink, next), &polygon.firstLink, sizeof(polygon.firstLink));
+    EXPECT_EQ(load_tiled_nav_worlds(source, {}, configs, cycle, worlds, nullptr), NavStatus::rejected);
+    auto broken = bytes;
+    std::memset(broken.data() + first + offsetof(dtLink, ref), 0xff, sizeof(dtPolyRef));
+    EXPECT_EQ(load_tiled_nav_worlds(source, {}, configs, broken, worlds, nullptr), NavStatus::rejected);
+    EXPECT_TRUE(worlds.empty());
+    ASSERT_EQ(load_tiled_nav_worlds(source, {}, configs, bytes, worlds, nullptr), NavStatus::ok);
 }

@@ -9,6 +9,7 @@
 #include <nw/kernel/ModelCache.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TwoDACache.hpp>
+#include <nw/nav/CreatureClearance.hpp>
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/nav/NavTileBuild.hpp>
 #include <nw/nav/NavWorld.hpp>
@@ -19,6 +20,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/component_propset_json.hpp>
+#include <nw/server/navigation_bake.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_world.hpp>
 #include <nw/server/world.hpp>
@@ -215,92 +217,6 @@ PreviewDoorState to_preview_door_state(nav::NavDoorState state) noexcept
     }
 }
 
-bool build_projected_door_links(nav::NavAreaBuildSource& source,
-    Vector<nav::NavDoorObstacleRow>& doors,
-    std::span<const uint8_t> authored_active,
-    const nav::NavTileBuildConfig& config)
-{
-    source.door_links.clear();
-    if (doors.empty()) return true;
-
-    Vector<uint8_t> projection_active{
-        authored_active.begin(), authored_active.end()};
-    Vector<nav::NavAgentRegistrationInput> projection_inputs;
-    Vector<uint32_t> projection_doors;
-    projection_inputs.reserve(doors.size() * 2);
-    projection_doors.reserve(doors.size());
-    const float eroded_radius
-        = static_cast<float>(config.erosion_cells) * config.cell_size;
-    for (size_t door_index = 0; door_index < doors.size(); ++door_index) {
-        auto& door = doors[door_index];
-        if (door.closed_obstacle_state >= projection_active.size()
-            || door.open1_obstacle_state >= projection_active.size()
-            || door.open2_obstacle_state >= projection_active.size()
-            || !finite(door.position) || !finite(door.normal)
-            || !std::isfinite(door.closed_half_depth)
-            || door.closed_half_depth <= 0.0f) {
-            continue;
-        }
-        projection_active[door.closed_obstacle_state] = 0;
-        projection_active[door.open1_obstacle_state] = 0;
-        projection_active[door.open2_obstacle_state] = 0;
-        const float offset
-            = door.closed_half_depth + eroded_radius + config.cell_size;
-        projection_inputs.push_back(
-            {door.position - door.normal * offset});
-        projection_inputs.push_back(
-            {door.position + door.normal * offset});
-        projection_doors.push_back(static_cast<uint32_t>(door_index));
-    }
-    if (projection_inputs.empty()) return true;
-
-    nav::NavWorldState projection_world;
-    nav::NavTiledWorldBuildStats build_stats;
-    if (nav::build_tiled_nav_world(source, projection_active, config,
-            projection_world, build_stats)
-        != nav::NavStatus::ok) {
-        return false;
-    }
-    Vector<nav::NavAgentRegistrationResult> projected(
-        projection_inputs.size());
-    nav::register_nav_agents(
-        projection_world, projection_inputs, projected);
-    source.door_links.reserve(projection_doors.size() * 2);
-    for (size_t row = 0; row < projection_doors.size(); ++row) {
-        auto& door = doors[projection_doors[row]];
-        const auto& side0 = projected[row * 2];
-        const auto& side1 = projected[row * 2 + 1];
-        door.approach_valid[0] = static_cast<uint8_t>(
-            side0.status == nav::NavStatus::ok
-            || side0.status == nav::NavStatus::clamped);
-        door.approach_valid[1] = static_cast<uint8_t>(
-            side1.status == nav::NavStatus::ok
-            || side1.status == nav::NavStatus::clamped);
-        if (door.approach_valid[0]) {
-            door.approach_positions[0] = side0.position;
-        }
-        if (door.approach_valid[1]) {
-            door.approach_positions[1] = side1.position;
-        }
-        if (!door.approach_valid[0] || !door.approach_valid[1]) continue;
-        source.door_links.push_back({
-            .start = side0.position,
-            .end = side1.position,
-            .radius = config.cell_size,
-            .door_index = door.door_index,
-            .side = 0,
-        });
-        source.door_links.push_back({
-            .start = side1.position,
-            .end = side0.position,
-            .radius = config.cell_size,
-            .door_index = door.door_index,
-            .side = 1,
-        });
-    }
-    return true;
-}
-
 bool valid_item_request(const PreviewItemRequest& request) noexcept
 {
     if (request.item.type != ObjectType::item
@@ -389,6 +305,13 @@ struct ToolsetPreviewSession::Impl {
     server::AreaInstanceId sim_area_id{};
     server::AreaNavigationState sim_nav;
 
+    // The preview session owns exactly one controlled actor.
+    nav::NavWorldState& actor_world()
+    {
+        const auto* shard = server::find_sim_area(sim, sim_area_id);
+        return server::actor_nav_world(sim_nav, shard && !shard->routes.empty() ? shard->routes[0].surface : 0);
+    }
+
     Vector<ObjectHandle> door_handles;
     Vector<PreviewDoorVisualState> door_visual_states;
     Vector<glm::vec3> debug_route_corners;
@@ -406,8 +329,6 @@ struct ToolsetPreviewSession::Impl {
 
     uint32_t route_action_door = UINT32_MAX;
     uint8_t route_action_side = 0;
-    glm::vec3 route_action_bounds_min{0.0f};
-    glm::vec3 route_action_bounds_max{0.0f};
 
     ObjectSpatialState spatial;
     PreviewCameraState camera;
@@ -416,7 +337,6 @@ struct ToolsetPreviewSession::Impl {
     uint32_t debug_active_route_corner = 0;
     float walk_rate = 0.0f;
     float clearance = 0.0f;
-    float radius_class = 0.0f;
     nav::NavStatus debug_path_status = nav::NavStatus::rejected;
     uint64_t debug_revision = 0;
     bool active = false;
@@ -466,8 +386,6 @@ struct ToolsetPreviewSession::Impl {
         actor = ObjectHandle{};
         route_action_door = UINT32_MAX;
         route_action_side = 0;
-        route_action_bounds_min = {};
-        route_action_bounds_max = {};
         spatial = ObjectSpatialState{};
         camera = PreviewCameraState{};
         locomotion = PreviewActorLocomotion::idle;
@@ -475,7 +393,6 @@ struct ToolsetPreviewSession::Impl {
         debug_active_route_corner = 0;
         walk_rate = 0.0f;
         clearance = 0.0f;
-        radius_class = 0.0f;
         debug_path_status = nav::NavStatus::rejected;
         debug_revision = 0;
         active = false;
@@ -645,83 +562,51 @@ PreviewSessionStartResult start_toolset_preview(
     if (state.clearance < 0.0f) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
-        result.diagnostic = "Preview actor appearance has no valid PERSPACE clearance";
+        result.diagnostic = "Preview actor appearance has no valid navigation clearance";
         return result;
     }
     result.stats.actor_clearance = state.clearance;
 
-    AreaNavigationSource navigation;
-    if (!build_area_navigation_source(*area, navigation, result.diagnostic)) {
-        stop_toolset_preview(session);
-        result.status = PreviewStatus::navigation_failed;
-        return result;
-    }
-    result.stats.tile_count = navigation.tiles.tile_count;
-    result.stats.authored_surface_triangle_count
-        = navigation.geometry.surface_indices.size() / 3;
-    result.stats.obstacle_triangle_count
-        = navigation.geometry.obstacle_indices.size() / 3;
-
-    nav::NavTileBuildConfig nav_config;
-    const double erosion_cells = std::ceil(
-        static_cast<double>(state.clearance)
-        / static_cast<double>(nav_config.cell_size));
-    if (!std::isfinite(erosion_cells) || erosion_cells < 1.0
-        || erosion_cells > std::numeric_limits<uint16_t>::max()) {
+    const auto& limits = kernel::rules().navigation_clearances;
+    const auto spawn_surface = nav::clearance_surface(limits, state.clearance,
+        nav::NavTileBuildConfig{}.agent_height * placement.transform.scale.z);
+    if (spawn_surface == UINT16_MAX) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
-        result.diagnostic
-            = "Preview actor clearance is outside the navigation class range";
-        return result;
-    }
-    nav_config.erosion_cells = static_cast<uint16_t>(erosion_cells);
-    state.radius_class = static_cast<float>(nav_config.erosion_cells)
-        * nav_config.cell_size;
-    if (!build_projected_door_links(navigation.geometry, navigation.doors,
-            navigation.obstacle_active, nav_config)) {
-        stop_toolset_preview(session);
-        result.status = PreviewStatus::navigation_failed;
-        result.diagnostic = "Door approach projection failed";
+        result.diagnostic = "Preview actor clearance is outside the navigation class range";
         return result;
     }
 
+    // Editor previews may include unsaved geometry. Compare that one area to
+    // its project bake and use the same door sides and tile loader as live play.
+    const auto& resources = kernel::resman();
+    std::filesystem::path project;
+    if (resources.module_format() == ModuleResourceFormat::native_json) {
+        project = resources.module_path();
+    }
+    server::NavigationBakeStats bake_stats;
+    server::AreaNavAsset asset;
+    nav::NavTiledWorldBuildStats nav_stats;
+    if (!server::bake_area_navigation({&area, 1}, project, {&asset, 1}, bake_stats, result.diagnostic)
+        || !server::load_area_navigation(*area, asset, state.sim_nav, &nav_stats)) {
+        stop_toolset_preview(session);
+        result.status = PreviewStatus::navigation_failed;
+        if (result.diagnostic.empty()) { result.diagnostic = "Cannot load preview navigation"; }
+        return result;
+    }
+    result.stats.tile_count = nav_stats.declared_tile_count;
+    result.stats.authored_surface_triangle_count = state.sim_nav.source->surface_indices.size() / 3;
+    result.stats.obstacle_triangle_count = state.sim_nav.source->obstacle_indices.size() / 3;
     state.door_handles.clear();
-    state.door_handles.reserve(navigation.doors.size());
+    state.door_handles.reserve(state.sim_nav.doors.size());
     state.door_visual_states.clear();
-    state.door_visual_states.reserve(navigation.doors.size());
-    std::vector<server::AreaNavDoorSpec> door_specs;
-    door_specs.reserve(navigation.doors.size());
-    for (const auto& door : navigation.doors) {
+    state.door_visual_states.reserve(state.sim_nav.doors.size());
+    for (const auto& door : state.sim_nav.doors) {
         state.door_handles.push_back(door.door);
         state.door_visual_states.push_back({
             .door = door.door,
             .state = to_preview_door_state(door.state),
         });
-        door_specs.push_back(server::AreaNavDoorSpec{
-            .door = door.door,
-            .position = door.position,
-            .normal = door.normal,
-            .approach_positions = door.approach_positions,
-            .approach_valid = door.approach_valid,
-            .closed_obstacle_state = door.closed_obstacle_state,
-            .open1_obstacle_state = door.open1_obstacle_state,
-            .open2_obstacle_state = door.open2_obstacle_state,
-            .initial_state = door.state,
-        });
-    }
-
-    nav::NavTiledWorldBuildStats nav_stats;
-    if (!server::initialize_area_navigation(state.sim_nav,
-            std::move(navigation.geometry),
-            std::move(navigation.obstacle_active),
-            nav_config,
-            door_specs,
-            state.radius_class,
-            &nav_stats)) {
-        stop_toolset_preview(session);
-        result.status = PreviewStatus::navigation_failed;
-        result.diagnostic = "Area Recast navigation construction failed";
-        return result;
     }
     state.sim_nav.turn_radians_per_second = turn_radians_per_second;
     result.stats.navigation_payload_bytes = nav_stats.payload_bytes;
@@ -738,7 +623,7 @@ PreviewSessionStartResult start_toolset_preview(
     if (input.spawn_source
         == PreviewSessionStartInput::SpawnSource::navigation_ray) {
         std::array<nav::NavRayProjectionResult, 1> projected{};
-        nav::project_nav_rays(state.sim_nav.nav_world,
+        nav::project_nav_rays(state.sim_nav.surfaces[spawn_surface],
             std::span<const nav::NavRayProjectionInput>{&input.spawn_ray, 1},
             projected);
         if (projected[0].status != nav::NavStatus::ok) {
@@ -962,7 +847,7 @@ nav::NavBatchStats project_toolset_preview_rays(
         stats.rejected_count = inputs.size();
         return stats;
     }
-    return nav::project_nav_rays(session.impl_->sim_nav.nav_world, inputs, results);
+    return nav::project_nav_rays(session.impl_->actor_world(), inputs, results);
 }
 
 PreviewStatus set_toolset_preview_navigation_debug(
@@ -984,7 +869,7 @@ PreviewStatus set_toolset_preview_navigation_debug(
     }
 
     const auto stats = nav::collect_nav_debug_triangles(
-        state.sim_nav.nav_world, state.navigation_debug_triangles);
+        state.actor_world(), state.navigation_debug_triangles);
     if (stats.output_count == 0) {
         state.navigation_debug_triangles.clear();
         return PreviewStatus::navigation_failed;
@@ -1064,6 +949,11 @@ PreviewTickStats tick_toolset_preview(
     }
 
     server::SimExecutionScope exec{state.sim};
+    server::refresh_area_actor_dimensions(*sim_area, state.sim_nav);
+    if (state.spatial.scale != sim_area->dimensions[0].scale && state.navigation_debug_enabled) {
+        nav::collect_nav_debug_triangles(state.actor_world(), state.navigation_debug_triangles);
+        ++state.debug_revision;
+    }
     stats.status = PreviewStatus::ok;
     stats.sample_count = samples.size();
     for (auto& door : state.door_visual_states) {
@@ -1073,8 +963,6 @@ PreviewTickStats tick_toolset_preview(
     const auto clear_door_action = [&state]() noexcept {
         state.route_action_door = UINT32_MAX;
         state.route_action_side = 0;
-        state.route_action_bounds_min = {};
-        state.route_action_bounds_max = {};
     };
     const auto sync_debug_route = [&state, sim_area]() {
         const auto& route = sim_area->routes[0];
@@ -1191,17 +1079,22 @@ PreviewTickStats tick_toolset_preview(
             bool assigned = false;
             for (const uint8_t side : side_order) {
                 if (!door.approach_valid[side]) continue;
+                const auto clearance = state.sim_nav.clearances[sim_area->routes[0].surface].radius;
+                const auto approach = server::door_interaction_position(door, door.approach_positions[side],
+                    std::max(clearance, sim_area->poses[0].collision_radius), state.sim_nav.config.cell_size);
                 const std::array probe_req{
                     nav::NavPathRequest{
                         .start = sim_area->poses[0].position,
-                        .end = door.approach_positions[side],
+                        .end = approach,
                     },
                 };
                 std::array<nav::NavPathResult, 1> probe_res{};
-                nav::find_nav_paths(state.sim_nav.nav_world, probe_req,
+                nav::find_nav_paths(state.actor_world(), probe_req,
                     state.door_probe_corners, state.door_probe_arena, probe_res);
                 if (probe_res[0].status != nav::NavStatus::ok
-                    && probe_res[0].status != nav::NavStatus::clamped) {
+                    && (probe_res[0].status != nav::NavStatus::clamped || !probe_res[0].corner_count
+                        || horizontal_distance_squared(approach, state.door_probe_corners[probe_res[0].corner_count - 1])
+                            > server::door_approach_tolerance * server::door_approach_tolerance)) {
                     ++stats.path_request_count;
                     continue;
                 }
@@ -1216,12 +1109,10 @@ PreviewTickStats tick_toolset_preview(
                     continue;
                 }
                 action_movement[0].kind = gameplay::ActionMovementKind::move_to;
-                action_movement[0].destination = door.approach_positions[side];
+                action_movement[0].destination = approach;
                 state.route_action_door = sample.door_index;
                 state.route_action_side = side;
-                state.route_action_bounds_min = sample.door_bounds_min;
-                state.route_action_bounds_max = sample.door_bounds_max;
-                state.debug_requested_target = door.approach_positions[side];
+                state.debug_requested_target = approach;
                 state.debug_has_requested_target = true;
                 debug_route_changed = true;
                 assigned = true;
@@ -1278,10 +1169,9 @@ PreviewTickStats tick_toolset_preview(
             && motion_statuses[0] == gameplay::ActionMovementStatus::arrived) {
             const uint32_t door_index = state.route_action_door;
             if (door_index < state.sim_nav.doors.size()) {
-                auto& door = state.sim_nav.doors[door_index];
-                door.bounds_min = state.route_action_bounds_min;
-                door.bounds_max = state.route_action_bounds_max;
-                const auto current = door.state;
+                // The click target can be wider than the closed DWK. Keep the
+                // baked obstacle bounds for the same overlap test as live play.
+                const auto current = state.sim_nav.doors[door_index].state;
                 const uint8_t side = current == nav::NavDoorState::open1
                     ? 0
                     : current == nav::NavDoorState::open2
@@ -1332,7 +1222,7 @@ PreviewTickStats tick_toolset_preview(
         }
 
         if (doors_rebuilt_this_sample && state.navigation_debug_enabled) {
-            nav::collect_nav_debug_triangles(state.sim_nav.nav_world,
+            nav::collect_nav_debug_triangles(state.actor_world(),
                 state.navigation_debug_triangles);
             ++state.debug_revision;
         }
@@ -1368,7 +1258,7 @@ PreviewTickStats tick_toolset_preview(
             state.ground_items.reserve(area->items.size() + 1);
         }
 
-        gameplay::complete_actor_actions(state.item_area, state.sim_nav.nav_world, pickup_reach,
+        gameplay::complete_actor_actions(state.item_area, state.actor_world(), pickup_reach,
             action_states, {&motion_status, 1}, action_results);
         auto& components = kernel::objects().components();
         if (action.phase == gameplay::ActionPhase::grabbing

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "navigation_progress.hpp"
+
 #include <nw/server/world.hpp>
 
 #include <cstdint>
@@ -38,7 +40,11 @@ public:
     uint16_t port() const noexcept { return port_; }
     const std::filesystem::path& log_path() const noexcept { return log_path_; }
 
+    const std::string& navigation_status() const noexcept { return progress_.message; }
+
 private:
+    NavigationProgress progress_;
+    std::filesystem::path progress_path_;
     struct ProcessDeleter {
         void operator()(SDL_Process* process) const noexcept;
     };

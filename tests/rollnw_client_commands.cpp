@@ -803,8 +803,13 @@ TEST(ClientProject, JsonImportAutoInitializesTargetDirectory)
     input >> manifest;
     EXPECT_EQ(manifest["module"], "shared/module.ifo.json");
 
+    const auto baked = root / ".rollnw/cache/navigation/area-start.rnav";
+    ASSERT_TRUE(std::filesystem::is_regular_file(baked));
+    std::filesystem::last_write_time(baked, std::filesystem::file_time_type::clock::now() - std::chrono::hours{24});
+    const auto stamp = std::filesystem::last_write_time(baked);
     const auto import_again = import_module_project(module_path, root);
-    EXPECT_TRUE(import_again.ok);
+    EXPECT_TRUE(import_again.ok) << import_again.message;
+    EXPECT_EQ(std::filesystem::last_write_time(baked), stamp);
     EXPECT_FALSE(import_again.initialized);
 }
 

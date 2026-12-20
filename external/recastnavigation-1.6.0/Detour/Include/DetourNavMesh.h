@@ -368,6 +368,12 @@ public:
 	///  @param[out]	result		The tile reference. (If the tile was succesfully added.) [opt]
 	/// @return The status flags for the operation.
 	dtStatus addTile(unsigned char* data, int dataSize, int flags, dtTileRef lastRef, dtTileRef* result);
+
+	/// rollnw extension: restore validated tiles of a fully linked snapshot in
+	/// original insertion order on a fresh mesh with identical parameters.
+	/// Do not query or edit the mesh until all tiles have been installed.
+	dtStatus addTile(unsigned char* data, int dataSize, int flags, dtTileRef lastRef, dtTileRef* result,
+					 const unsigned int* restoredFreeList);
 	
 	/// Removes the specified tile from the navigation mesh.
 	///  @param[in]		ref			The reference of the tile to remove.

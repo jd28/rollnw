@@ -44,6 +44,7 @@ struct Rules : public Service {
     nlohmann::json stats() const override;
 
     AppearanceArray appearances;
+    Vector<NavigationClearance> navigation_clearances;
     WingModelArray wingmodels;
     TailModelArray tailmodels;
     CreatureBodyPartCatalog creature_body_parts;

@@ -196,6 +196,9 @@ void register_core_area(Runtime& rt)
             auto* base = nw::kernel::objects().get_object_base(obj);
             auto* area = base ? base->as_area() : nullptr;
             return area ? area->scripts.on_user_defined : nw::Resref{}; })
+        .function("max_creature_scale", +[](nw::ObjectHandle area_h) -> float {
+            const auto* bucket = nw::kernel::objects().components().spatial_index().find_area(area_h.id);
+            return bucket ? bucket->max_creature_scale : 1.0f; })
         .function("creatures_within", +[](nw::ObjectHandle area_h, float x, float y, float z, float radius) -> Value {
             auto& runtime = nw::kernel::runtime();
             return query_area_handles(runtime, area_h, x, y, z, radius,

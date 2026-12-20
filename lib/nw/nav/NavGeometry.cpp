@@ -361,7 +361,7 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
     const Tileset& tileset,
     std::span<const AreaTile> tiles,
     const ResourceManager& resources,
-    NavGeometry& output)
+    NavGeometry& output, bool build_adjacency)
 {
     NavAreaGeometryStats stats;
     output.clear();
@@ -487,21 +487,21 @@ NavAreaGeometryStats build_area_tile_nav_geometry(
 
     stats.unique_resource_count = cached_models.size();
     stats.append = append_nav_geometry_models(append_inputs, output);
-    stats.adjacency = build_nav_geometry_adjacency(output);
+    if (build_adjacency) { stats.adjacency = build_nav_geometry_adjacency(output); }
     return stats;
 }
 
 NavAreaGeometryStats build_area_tile_nav_geometry(
     const Area& area,
     const ResourceManager& resources,
-    NavGeometry& output)
+    NavGeometry& output, bool build_adjacency)
 {
     if (!area.tileset) {
         output.clear();
         return {};
     }
     return build_area_tile_nav_geometry(
-        area.width, area.height, *area.tileset, area.tiles, resources, output);
+        area.width, area.height, *area.tileset, area.tiles, resources, output, build_adjacency);
 }
 
 NavObjectGeometryStats build_area_object_nav_geometry(
@@ -853,6 +853,10 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
             = maximums[1] - minimums[1] < maximums[0] - minimums[0] ? 1 : 0;
         door.normal = axes[normal_axis];
         door.closed_half_depth = half_depths[normal_axis];
+        const auto tangent = 1 - normal_axis;
+        if (maximums[tangent] > minimums[tangent]) {
+            door.closed_half_width = 0.5f * (maximums[tangent] - minimums[tangent]);
+        }
     }
     return stats;
 }

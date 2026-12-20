@@ -66,6 +66,7 @@ struct LiveActorState {
 
 // Interpolated render-ready actor pose produced by sample_interpolated_live_poses.
 struct LiveActorRenderPose {
+    glm::vec3 scale{1.0f};
     ObjectHandle actor{};
     glm::vec3 position{0.0f};
     float yaw = 0.0f;

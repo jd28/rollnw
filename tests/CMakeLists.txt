@@ -217,6 +217,7 @@ add_executable(rollnw_test
     gameplay_events_dialog.cpp
     server_sim_milestone3.cpp
     server_navigation.cpp
+    server_navigation_bake.cpp
     server_protocol.cpp
     server_tile_bindings.cpp
     server_tile_assignments.cpp
@@ -598,6 +599,7 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_rml_smalls_data_model.cpp
         rollnw_client_rml_smalls_expression_binding.cpp
         rollnw_client_rml_smalls_language_binding.cpp
+        ../tools/client/live_play_hud_view.cpp
         ../tools/client/play_preview_view.cpp
         ../tools/client/play_preview_inventory.cpp
         ../tools/client/play_preview_runtime.cpp

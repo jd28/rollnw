@@ -3,6 +3,7 @@
 #include "../gameplay/conversation.hpp"
 #include "../gameplay/events.hpp"
 #include "../gameplay/journal.hpp"
+#include "navigation_bake.hpp"
 #include "sim_navigation.hpp"
 #include "sim_protocol.hpp"
 #include "sim_scripts.hpp"
@@ -102,6 +103,7 @@ struct SimActorAreaTransfer {
     AreaInstanceId target_area{};
     glm::vec3 position{0.0f};
     float yaw = 0.0f;
+    bool search_area = false;
 };
 
 struct SimTickStats {
@@ -168,7 +170,8 @@ constexpr float sim_default_placeable_interact_reach = 2.25f;
 struct SimRuntime {
     SimWorld world;
     std::vector<AreaNavigationState> area_nav;   // Parallel to world.areas
-    std::vector<uint8_t> area_nav_attempted;     // Parallel to world.areas; 1 once nav build attempted
+    std::vector<uint8_t> area_nav_attempted;     // Parallel to world.areas; 1 once loaded or absent
+    std::vector<AreaNavAsset> area_nav_assets;   // Pending deferred area loads by slot
     std::vector<AreaTriggerState> area_triggers; // Parallel to world.areas
     std::vector<uint32_t> area_document_ids;     // Parallel to world.areas; CatalogViews document ID or 0
     std::vector<SimSessionInputState> sessions;
@@ -205,17 +208,18 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
 
 // Explicit batch bootstrap transform from a loaded Module into an initialized
 // SimRuntime. Instantiates module areas if needed, registers all areas into
-// SimWorld in deterministic order, initializes spatial indices, builds Detour
+// SimWorld in deterministic order, initializes spatial indices, loads baked Detour
 // navigation + door states when area tiles/walkmeshes are available (gracefully
 // marking areas without tiles as nav-uninitialized), syncs trigger polygons,
 // spawns authored area creatures, and records the module entry location.
 bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
-    std::string& diagnostic, SimModuleBootstrapStats* out_stats = nullptr);
+    std::string& diagnostic, SimModuleBootstrapStats* out_stats = nullptr,
+    std::span<AreaNavAsset> assets = {});
 
 // Batch lazy navigation initializer for occupied areas whose Detour navmesh was
 // deferred at module startup. Attempts each requested area at most once; when
 // tile geometry yields a navmesh, registers all currently spawned actors in
-// that area into the newly built AreaNavigationState.
+// that area into the newly loaded AreaNavigationState.
 bool ensure_sim_areas_nav_initialized(SimRuntime& runtime,
     std::span<const AreaInstanceId> areas,
     SimAreaNavInitStats* out_stats = nullptr);

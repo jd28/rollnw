@@ -6,6 +6,7 @@
 #include "../objects/ObjectBase.hpp"
 #include "../objects/ObjectComponentSystem.hpp"
 #include "../objects/ObjectManager.hpp"
+#include "../objects/scale.hpp"
 #include "../util/platform.hpp"
 
 #include <absl/container/flat_hash_map.h>
@@ -537,6 +538,9 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
         write_u32(payload, static_cast<uint32_t>(snap.areas.size()));
         write_u32(payload, static_cast<uint32_t>(snap.journal_rows.size()));
 
+        const bool scaled = std::ranges::any_of(snap.areas, [](const auto& area) {
+            return std::ranges::any_of(area.actors, [](const auto& actor) { return actor.scale != glm::vec3{1.0f}; });
+        });
         for (const auto& area : snap.areas) {
             DiceRng area_rng_check;
             if (!DiceRng::from_state(area.area_rng_state, area_rng_check)) {
@@ -581,8 +585,8 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
             }
 
             for (const auto& actor : area.actors) {
-                if (!finite_vec3(actor.position) || !std::isfinite(actor.yaw)) {
-                    error = "live checkpoint actor row has non-finite pose";
+                if (!is_valid_scale(actor.scale) || !finite_vec3(actor.position) || !std::isfinite(actor.yaw)) {
+                    error = "live checkpoint actor row has invalid pose or scale";
                     return false;
                 }
                 if (actor.locals.size() > live_checkpoint_max_locals_per_actor) {
@@ -597,7 +601,7 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
                     || !write_string_u16(payload, actor.tag, live_checkpoint_max_name_bytes, error)) {
                     return false;
                 }
-                constexpr size_t actor_fixed_bytes = 4u * 4u + 2u + 1u + 1u + 4u * 2u + 4u;
+                const size_t actor_fixed_bytes = (scaled ? 12u : 0u) + 4u * 4u + 2u + 1u + 1u + 4u * 2u + 4u;
                 if (!check_payload_budget(payload, actor_fixed_bytes, error)) {
                     return false;
                 }
@@ -605,6 +609,11 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
                 write_f32(payload, actor.position.y);
                 write_f32(payload, actor.position.z);
                 write_f32(payload, actor.yaw);
+                if (scaled) {
+                    write_f32(payload, actor.scale.x);
+                    write_f32(payload, actor.scale.y);
+                    write_f32(payload, actor.scale.z);
+                }
                 write_u16(payload, actor.pose_flags);
                 write_u8(payload, actor.has_vitals ? 1u : 0u);
                 write_u8(payload, 0u);
@@ -676,7 +685,7 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
                 return false;
             }
             constexpr size_t journal_fixed_bytes = 4u + 4u + 8u + 2u;
-            if (!check_payload_budget(payload, journal_fixed_bytes, error)) {
+            if (!check_payload_budget(payload, journal_fixed_bytes + (scaled ? 1u : 0u), error)) {
                 return false;
             }
             write_u32(payload, jrow.entry_id);
@@ -684,13 +693,15 @@ bool encode_live_checkpoints(std::span<const LiveCheckpointSnapshot> inputs,
             write_u64(payload, jrow.updated_tick);
             write_u8(payload, jrow.completed ? 1u : 0u);
             write_u8(payload, 0u);
+            // RNLC v2+ rows end with a length-prefixed objective. Legacy stages have none.
+            if (scaled) { write_u8(payload, 0u); }
         }
 
         const uint64_t checksum = XXH3_64bits(payload.data(), payload.size());
         auto& out = staged[i];
         out.reserve(rnlc_header_bytes + payload.size());
         out.append(rnlc_magic, sizeof(rnlc_magic));
-        write_u16(out, live_checkpoint_format_version);
+        write_u16(out, scaled ? live_checkpoint_format_version : 1);
         write_u16(out, 0u);
         write_u32(out, static_cast<uint32_t>(payload.size()));
         write_u64(out, checksum);
@@ -737,8 +748,8 @@ bool decode_live_checkpoints(std::span<const std::string_view> inputs,
             error = "live checkpoint has invalid magic (expected RNLC)";
             return false;
         }
-        if (version != live_checkpoint_format_version) {
-            error = fmt::format("live checkpoint unsupported version {} (expected {})",
+        if (version < 1 || version > live_checkpoint_format_version) {
+            error = fmt::format("live checkpoint unsupported version {} (expected 1..{})",
                 version, live_checkpoint_format_version);
             return false;
         }
@@ -869,6 +880,7 @@ bool decode_live_checkpoints(std::span<const std::string_view> inputs,
                     || !r.read_f32(actor.position.y)
                     || !r.read_f32(actor.position.z)
                     || !r.read_f32(actor.yaw)
+                    || (version >= 3 && (!r.read_f32(actor.scale.x) || !r.read_f32(actor.scale.y) || !r.read_f32(actor.scale.z)))
                     || !r.read_u16(actor.pose_flags)
                     || !r.read_u8(has_vitals)
                     || !r.read_u8(pad)
@@ -878,9 +890,9 @@ bool decode_live_checkpoints(std::span<const std::string_view> inputs,
                     error = "live checkpoint actor row truncated";
                     return false;
                 }
-                if (!finite_vec3(actor.position) || !std::isfinite(actor.yaw)
+                if (!is_valid_scale(actor.scale) || !finite_vec3(actor.position) || !std::isfinite(actor.yaw)
                     || has_vitals > 1u || pad != 0u) {
-                    error = "live checkpoint actor row has invalid pose, flags, or padding";
+                    error = "live checkpoint actor row has invalid pose, scale, flags, or padding";
                     return false;
                 }
                 if (local_count > live_checkpoint_max_locals_per_actor) {
@@ -952,6 +964,11 @@ bool decode_live_checkpoints(std::span<const std::string_view> inputs,
                 return false;
             }
             jrow.completed = completed != 0u;
+            uint8_t objective_length = 0;
+            if (version >= 2 && (!r.read_u8(objective_length) || objective_length != 0)) {
+                error = "unsupported or truncated live checkpoint journal objective";
+                return false;
+            }
         }
 
         if (r.pos != payload_view.size()) {
@@ -1064,6 +1081,7 @@ bool capture_live_checkpoint(const SimRuntime& runtime,
                 pose.flags & ~(pose_flag_dirty | pose_flag_moving));
 
             if (components) {
+                if (const auto* spatial = components->find_spatial(handle)) { actor_row.scale = spatial->scale; }
                 if (const auto* vitals = components->find_vitals(handle)) {
                     actor_row.has_vitals = true;
                     actor_row.hp_current = vitals->hp_current;
@@ -1288,8 +1306,8 @@ bool restore_live_checkpoint(SimRuntime& runtime,
         resolved_indices.reserve(snap_area.actors.size());
 
         for (const auto& snap_actor : snap_area.actors) {
-            if (!finite_vec3(snap_actor.position) || !std::isfinite(snap_actor.yaw)) {
-                diagnostic = fmt::format("Checkpoint actor slot {} in area '{}' has non-finite pose",
+            if (!is_valid_scale(snap_actor.scale) || !finite_vec3(snap_actor.position) || !std::isfinite(snap_actor.yaw)) {
+                diagnostic = fmt::format("Checkpoint actor slot {} in area '{}' has invalid pose or scale",
                     snap_actor.authored_slot, snap_area.template_resref);
                 return false;
             }
@@ -1326,6 +1344,12 @@ bool restore_live_checkpoint(SimRuntime& runtime,
             if (match_idx == sim_invalid_slot) {
                 diagnostic = fmt::format("Checkpoint actor slot {} (resref='{}', tag='{}') not found in area '{}'",
                     snap_actor.authored_slot, snap_actor.resref, snap_actor.tag, snap_area.template_resref);
+                return false;
+            }
+            const auto& nav = runtime.area_nav[runtime_slot];
+            if (nav.initialized && !fits_area_clearance(nav, live_area.actor_handles[match_idx], snap_actor.scale)) {
+                diagnostic = fmt::format("Checkpoint actor slot {} in area '{}' exceeds navigation clearance",
+                    snap_actor.authored_slot, snap_area.template_resref);
                 return false;
             }
             matched[match_idx] = 1u;
@@ -1462,6 +1486,7 @@ bool restore_live_checkpoint(SimRuntime& runtime,
             if (components) {
                 components->set_area(handle, live_area.area_handle.id);
                 components->set_position(handle, pose.position);
+                components->set_scale(handle, snap_actor.scale);
                 components->set_orientation(handle,
                     glm::vec3{std::cos(pose.yaw), std::sin(pose.yaw), 0.0f});
                 components->set_velocity(handle, glm::vec3{0.0f});
@@ -1537,6 +1562,14 @@ bool restore_live_checkpoint(SimRuntime& runtime,
         if (live_nav.initialized && !all_actor_indices.empty()) {
             std::vector<nav::NavStatus> reg_results(all_actor_indices.size());
             register_area_nav_actors(live_area, live_nav, all_actor_indices, reg_results);
+            for (size_t i = 0; i < reg_results.size(); ++i) {
+                if (reg_results[i] != nav::NavStatus::ok && reg_results[i] != nav::NavStatus::clamped) {
+                    diagnostic = fmt::format("Cannot place restored actor {} in area '{}' at its saved size", i, snap_area.template_resref);
+                    return false;
+                }
+            }
+        } else {
+            refresh_area_actor_dimensions(live_area, live_nav);
         }
 
         live_area.spatial_dirty = true;

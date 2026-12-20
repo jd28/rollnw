@@ -5088,6 +5088,36 @@ TEST_F(SmallsEngineIntegration, LoadConfigIntrinsicArmorEntry)
     EXPECT_EQ(result.value.data.ival, 1);
 }
 
+TEST_F(SmallsEngineIntegration, Nwn1MissingPerspaceUsesConfiguredLimitWithoutInventingCollision)
+{
+    auto& rt = nw::kernel::runtime();
+    auto* script = rt.load_module_from_source("test.profile_clearance", R"(
+        import nwn1.appearances as A;
+        from core.creature import { AppearanceInfo };
+
+        fn main(): int {
+            var row: AppearanceInfo;
+            row.navigation_radius = -1.0;
+            row.collision_radius = -1.0;
+            var missing = A.resolve_dimensions(row, 0.625);
+            if (missing.navigation_radius != 0.625 || missing.navigation_margin != 0.0) { return -1; }
+            if (missing.collision_radius != -1.0) { return -2; }
+            row.navigation_radius = 0.3;
+            var inherited = A.resolve_dimensions(row, 0.625);
+            if (inherited.collision_radius != 0.3 || inherited.navigation_margin != 0.1) { return -3; }
+            row.collision_radius = 0.0;
+            var explicit_zero = A.resolve_dimensions(row, 0.625);
+            if (explicit_zero.collision_radius != 0.0) { return -4; }
+            return 1;
+        }
+    )");
+    ASSERT_NE(script, nullptr);
+    ASSERT_EQ(script->errors(), 0);
+    const auto result = rt.execute_script(script, "main", {});
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    EXPECT_EQ(result.value.data.ival, 1);
+}
+
 TEST_F(SmallsEngineIntegration, NativeAppearanceInfoAndSmallsRules)
 {
     auto& rt = nw::kernel::runtime();
@@ -5191,7 +5221,7 @@ TEST_F(SmallsEngineIntegration, InvalidAppearancePublicationPreservesNativeTable
             invalid.helmet_scale_m = 1.0;
             invalid.helmet_scale_f = 1.0;
             invalid.weapon_scale = -1.0;
-            invalid.personal_space = -1.0;
+            invalid.navigation_radius = -1.0;
             if (invalid_field == 0) { invalid.id = 1; }
             elif (invalid_field == 1) { invalid.model_flags = 4; }
             elif (invalid_field == 2) { invalid.model_flags = 0; }

@@ -124,6 +124,10 @@ struct ResourceManager final : public kernel::Service {
     /// Gets module container
     Container* module_container() const;
 
+    /// Original module path. A project manifest can place its resource
+    /// container in a subdirectory of this root.
+    const std::filesystem::path& module_path() const noexcept { return module_path_; }
+
     /// Gets the number of module hak containers opened for the active module.
     size_t module_hak_count() const noexcept { return module_haks_.size(); }
 

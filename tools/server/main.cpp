@@ -55,12 +55,13 @@ void usage()
     fmt::print("Usage: rollnw-server --module PATH [--mode edit|live|preview] [--config PATH] [--port 5121]\n"
                "       rollnw-server --broker --config PATH [--port 5120]\n"
                "       rollnw-server --generate-identity PATH\n"
+               "  --build          Incrementally bake module navigation and exit before networking\n"
                "  --mode MODE      Host run mode: edit (default), live, or preview\n"
                "  --max-players N  Standalone session cap (1..8 edit/preview, 1..256 live)\n"
                "  --seed UINT64    Deterministic simulation PRNG seed (live/preview only)\n"
                "  --checkpoint-dir PATH         Directory for periodic live-world checkpoints (live only)\n"
                "  --checkpoint-interval-sec N   Checkpoint cadence in seconds (1..86400, default 60, live only)\n"
-               "  --resume-checkpoint PATH      Resume live simulation from RNLC v1 checkpoint file (live only)\n"
+               "  --resume-checkpoint PATH      Resume live simulation from an RNLC checkpoint file (live only)\n"
                "  --install PATH   NWN resource installation (otherwise auto-detect)\n"
                "  --user PATH      NWN user resource directory (otherwise auto-detect)\n"
                "  --stdlib PATH    Smalls packages (default: beside the executable)\n"
@@ -220,6 +221,7 @@ int main(int argc, char** argv)
     uint32_t checkpoint_interval_sec = live_checkpoint_default_interval_sec;
     bool checkpoint_interval_set = false;
     uint16_t port = 5121;
+    bool build_only = false;
     bool broker_mode = false;
     bool bypass_authentication = false;
     bool port_set = false;
@@ -230,6 +232,10 @@ int main(int argc, char** argv)
         if (arg == "--help" || arg == "-h") {
             usage();
             return 0;
+        }
+        if (arg == "--build") {
+            build_only = true;
+            continue;
         }
         if (arg == "--broker") {
             broker_mode = true;
@@ -321,6 +327,10 @@ int main(int argc, char** argv)
         usage();
         return 1;
     }
+    if (build_only && (broker_mode || mode_set || !config_path.empty() || !ready_path.empty())) {
+        fmt::print(stderr, "--build requires a standalone module without --mode, --config or --ready-file\n");
+        return 1;
+    }
     if (broker_mode && (mode_set || max_players_set || seed_set || !checkpoint_dir.empty() || checkpoint_interval_set || !resume_checkpoint_path.empty())) {
         fmt::print(stderr, "--mode, --max-players, --seed, and checkpoint flags cannot be used with --broker\n");
         return 1;
@@ -394,7 +404,7 @@ int main(int argc, char** argv)
                 port, group.players.size(), group.instances.size());
         } else {
             if (!std::filesystem::exists(module_path)) { throw std::runtime_error("Module path does not exist"); }
-            if (!simulation_mode && std::filesystem::is_directory(module_path)
+            if (!build_only && !simulation_mode && std::filesystem::is_directory(module_path)
                 && !workspace.open_if_present_for_recovery(module_path, diagnostic)) {
                 throw std::runtime_error("Workspace recovery failed: " + diagnostic);
             }
@@ -411,6 +421,24 @@ int main(int argc, char** argv)
             dependency_options.require_native_module = true;
             auto* module = nw::kernel::load_module(module_path, false, dependency_options);
             if (!module) { throw std::runtime_error("Module load failed"); }
+            std::vector<AreaNavAsset> nav_assets;
+            if (build_only || simulation_mode) {
+                NavigationBakeStats stats;
+                std::filesystem::path progress;
+                if (!ready_path.empty()) {
+                    progress = ready_path;
+                    progress += ".nav";
+                }
+                if (!build_module_navigation(*module, module_path, nav_assets, stats, diagnostic, progress)) {
+                    throw std::runtime_error(diagnostic);
+                }
+                fmt::print("Module navigation: {} baked, {} reused, {} without geometry, {} bytes, {:.2f} ms gathering, {:.2f} ms total\n",
+                    stats.baked, stats.reused, stats.without_geometry, stats.bytes, static_cast<double>(stats.gather_ns) / 1e6, static_cast<double>(stats.total_ns) / 1e6);
+                if (build_only) {
+                    nw::kernel::services().shutdown();
+                    return 0;
+                }
+            }
             AccessToken token{};
             std::vector<AccessToken> credentials;
             BrokerLink broker;
@@ -487,7 +515,7 @@ int main(int argc, char** argv)
                     64u, sim_max_areas);
                 SimModuleBootstrapStats bootstrap_stats{};
                 if (!initialize_sim_runtime(sim_runtime, world, run_mode, sim_seed, monotonic_wall_ns(), area_capacity)
-                    || !populate_sim_runtime_from_module(sim_runtime, *module, diagnostic, &bootstrap_stats)) {
+                    || !populate_sim_runtime_from_module(sim_runtime, *module, diagnostic, &bootstrap_stats, nav_assets)) {
                     throw std::runtime_error("Cannot initialize server simulation runtime: " + diagnostic);
                 }
                 if (!resume_checkpoint_path.empty()) {

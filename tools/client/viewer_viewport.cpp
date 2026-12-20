@@ -1222,7 +1222,8 @@ struct ClientViewerViewport::Impl {
         preview_physics_ready = false;
         if (const auto* area = nw::kernel::objects().get<nw::Area>(items.area)) {
             nw::nav::NavGeometry tile_geom;
-            (void)nw::nav::build_area_tile_nav_geometry(*area, nw::kernel::resman(), tile_geom);
+            (void)nw::nav::build_area_tile_nav_geometry(
+                *area, nw::kernel::resman(), tile_geom, /*build_adjacency=*/false);
             nw::physics::NwnPhysicsHullStats stats{};
             preview_physics_ready = nw::toolset::build_gameplay_camera_world(
                 tile_geom, preview_physics_world, preview_physics_handles, stats);

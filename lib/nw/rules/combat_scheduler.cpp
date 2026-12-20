@@ -3,6 +3,7 @@
 #include "../kernel/Config.hpp"
 #include "../kernel/EventSystem.hpp"
 #include "../kernel/Kernel.hpp"
+#include "../objects/AreaSpatialIndex.hpp"
 #include "../objects/Creature.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../smalls/Array.hpp"
@@ -56,9 +57,7 @@ const smalls::StructDef* get_value_struct_def(
 
 smalls::Value make_object_arg(smalls::Runtime& runtime, ObjectHandle handle)
 {
-    auto result = smalls::Value::make_object(handle);
-    result.type_id = runtime.object_subtype_for_tag(handle.type);
-    return result;
+    return smalls::detail::make_value(&runtime, handle);
 }
 
 void read_effects_apply_at_offset(smalls::Runtime& rt, const smalls::Value& data,
@@ -142,8 +141,48 @@ struct CombatPolicyCache {
     const smalls::CompiledFunction* on_attack_committed = nullptr;
     const smalls::CompiledFunction* resolve_attack_range = nullptr;
     const smalls::CompiledFunction* on_actor_moved = nullptr;
+    float movement_reaction_radius = 0;
     AttackDataOffsetCache offsets;
 };
+
+bool has_departing_creature_within(const nw::AreaSpatialIndex& spatial, ObjectID area_id,
+    ObjectHandle exclude_actor, glm::vec3 from, glm::vec3 to, float radius) noexcept
+{
+    const auto* bucket = spatial.find_area(area_id);
+    if (!bucket || bucket->dirty || bucket->needs_sync) {
+        return true; // Conservative fallback when spatial bucket is unavailable.
+    }
+    radius *= bucket->max_creature_scale;
+    const auto& entries = bucket->entries;
+    const float min_x = from.x - radius;
+    const float max_x = from.x + radius;
+    const float r2 = radius * radius;
+    auto it = std::lower_bound(entries.begin(), entries.end(), min_x,
+        [](const nw::SpatialEntry& entry, float bound) noexcept {
+            return entry.x < bound;
+        });
+    for (; it != entries.end() && it->x <= max_x; ++it) {
+        if ((it->type_bit & nw::spatial_type_mask_creatures) == 0
+            || it->object == exclude_actor) {
+            continue;
+        }
+        const float fdx = it->x - from.x;
+        const float fdy = it->y - from.y;
+        const float fdz = it->z - from.z;
+        const float from_d2 = fdx * fdx + fdy * fdy + fdz * fdz;
+        if (from_d2 > r2) {
+            continue;
+        }
+        const float tdx = it->x - to.x;
+        const float tdy = it->y - to.y;
+        const float tdz = it->z - to.z;
+        const float to_d2 = tdx * tdx + tdy * tdy + tdz * tdz;
+        if (to_d2 > from_d2) {
+            return true;
+        }
+    }
+    return false;
+}
 
 thread_local CombatPolicyCache combat_policy;
 
@@ -584,8 +623,8 @@ bool initialize_policy(smalls::Runtime& runtime)
     const std::array attack_range_parameters{creature_type};
     candidate.resolve_attack_range = candidate.bytecode_module->get_function("resolve_attack_range");
     if (candidate.resolve_attack_range
-        && !(function_has_parameters(runtime, candidate.resolve_attack_range,
-                 attack_range_parameters)
+        && !((function_has_parameters(runtime, candidate.resolve_attack_range, attack_range_parameters)
+                 || function_has_parameters(runtime, candidate.resolve_attack_range, attack_parameters))
             && (candidate.resolve_attack_range->return_type == runtime.float_type()
                 || is_int_compatible_type(runtime, candidate.resolve_attack_range->return_type)))) {
         LOG_F(WARNING,
@@ -609,6 +648,16 @@ bool initialize_policy(smalls::Runtime& runtime)
             "[combat] package policy '{}.on_actor_moved' has an unexpected signature; ignoring it",
             candidate.module);
         candidate.on_actor_moved = nullptr;
+    }
+
+    // A policy may opt into a departure-distance filter. With no bound,
+    // every movement reaches the policy, including non-melee reactions.
+    if (const auto* bound = candidate.bytecode_module->get_function("movement_reaction_radius");
+        candidate.on_actor_moved && bound && bound->param_count == 0 && bound->return_type == runtime.float_type()) {
+        const auto result = runtime.execute_compiled(candidate.bytecode_module, bound, {});
+        if (result.ok() && std::isfinite(result.value.data.fval) && result.value.data.fval > 0) {
+            candidate.movement_reaction_radius = result.value.data.fval;
+        }
     }
 
     candidate.resolve_reaction_attack = candidate.bytecode_module->get_function("resolve_reaction_attack");
@@ -841,9 +890,10 @@ bool mark_acted_in_combat(const Creature* actor)
 }
 
 bool resolve_attack_ranges(std::span<const Creature* const> attackers,
-    std::span<float> out_ranges, float fallback)
+    std::span<float> out_ranges, float fallback, std::span<const ObjectHandle> targets)
 {
-    if (attackers.size() != out_ranges.size() || !std::isfinite(fallback) || fallback <= 0.0f) {
+    if (attackers.size() != out_ranges.size() || (!targets.empty() && targets.size() != attackers.size())
+        || !std::isfinite(fallback) || fallback <= 0.0f) {
         return false;
     }
     std::fill(out_ranges.begin(), out_ranges.end(), fallback);
@@ -853,13 +903,16 @@ bool resolve_attack_ranges(std::span<const Creature* const> attackers,
 
     auto& runtime = kernel::runtime();
     Vector<smalls::Value> args;
-    args.resize(1);
+    args.resize(combat_policy.resolve_attack_range->param_count);
     for (size_t i = 0; i < attackers.size(); ++i) {
         const Creature* attacker = attackers[i];
         if (!attacker) {
             continue;
         }
         args[0] = make_object_arg(runtime, attacker->handle());
+        if (args.size() == 2) {
+            args[1] = make_object_arg(runtime, targets.empty() ? ObjectHandle{} : targets[i]);
+        }
         const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
             combat_policy.resolve_attack_range, args);
         if (!result.ok()) {
@@ -880,10 +933,10 @@ bool resolve_attack_ranges(std::span<const Creature* const> attackers,
     return true;
 }
 
-float resolve_attack_range(const Creature* attacker, float fallback)
+float resolve_attack_range(const Creature* attacker, float fallback, ObjectHandle target)
 {
     float range = (std::isfinite(fallback) && fallback > 0.0f) ? fallback : 2.5f;
-    resolve_attack_ranges(std::span{&attacker, 1}, std::span{&range, 1}, range);
+    resolve_attack_ranges(std::span{&attacker, 1}, std::span{&range, 1}, range, std::span{&target, 1});
     return range;
 }
 
@@ -900,6 +953,12 @@ int32_t on_actor_moved(ObjectHandle area, ObjectHandle mover,
         || (mover.type != ObjectType::creature && mover.type != ObjectType::player)
         || !std::isfinite(from.x) || !std::isfinite(from.y) || !std::isfinite(from.z)
         || !std::isfinite(to.x) || !std::isfinite(to.y) || !std::isfinite(to.z)) {
+        return 0;
+    }
+
+    if (combat_policy.movement_reaction_radius > 0
+        && !has_departing_creature_within(kernel::objects().components().spatial_index(), area.id,
+            mover, from, to, combat_policy.movement_reaction_radius)) {
         return 0;
     }
 

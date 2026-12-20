@@ -78,6 +78,8 @@ if(CODE_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       -O1        # permit required inlining without the prohibitive -O0 test cost
       -g         # generate debug info
       --coverage # sets all required flags
+      # Worker threads share gcov counters. Lost increments can produce negative line counts.
+      $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fprofile-update=atomic>
     )
     target_link_libraries(coverage_config INTERFACE --coverage)
 endif(CODE_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

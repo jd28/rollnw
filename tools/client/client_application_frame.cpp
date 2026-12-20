@@ -796,6 +796,11 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                     continue;
                 }
                 nw::toolset::set_launcher_import_status(state.launcher, import_result->message, true, false);
+            } else if (state.loading.project_import.active() && !state.loading.project_import.navigation_status().empty()) {
+                const auto& status = state.loading.project_import.navigation_status();
+                if (state.launcher.import_modal.status_message != status) {
+                    nw::toolset::set_launcher_import_status(state.launcher, status, false, true);
+                }
             }
             nw::toolset::sync_launcher_document(state.launcher_view, state.launcher,
                 state.browser.recent_projects, ROLLNW_TOOL_NAME " " ROLLNW_TOOL_VERSION, true);
@@ -834,7 +839,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
             pump_live_play_frame(surfaces, renderer, state, live_rect, raw_frame_delta_seconds, now_seconds);
             (void)nw::toolset::sync_live_play_hud_state(
-                state.live_play.session, state.live_play.hud, state.live_play.selected_target);
+                state.live_play.session, state.live_play.hud, state.live_play.selected_target,
+                state.live_play.local_server_connecting ? std::string_view{state.live_local_server.navigation_status()} : std::string_view{});
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
                 state.live_play.hud.diagnostic = state.live_play.diagnostic;
                 ++state.live_play.hud.revision;
@@ -1031,6 +1037,11 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             seconds_between_performance_counters(overlay_end_counter, palette_end_counter),
             seconds_between_performance_counters(present_start_counter, present_end_counter));
 
+        // Present the overlay before the synchronous single-area F9 bake.
+        // Closing the tab or cancelling placement clears the pending ray.
+        if (const auto ray = std::exchange(state.play_preview.pending_spawn_ray, std::nullopt)) {
+            (void)start_play_preview_from_ray(renderer, *surfaces.system_interface, surfaces.doc, state, *ray);
+        }
         const Uint64 frame_elapsed_ms = SDL_GetTicks() - frame_start_ms;
         if (frame_pacing_enabled && frame_elapsed_ms < 16) {
             SDL_Delay(static_cast<Uint32>(16 - frame_elapsed_ms));

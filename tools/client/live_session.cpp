@@ -1,5 +1,6 @@
 #include "live_session.hpp"
 
+#include <nw/objects/scale.hpp>
 #include <nw/log.hpp>
 #include <nw/server/protocol.hpp>
 #include <nw/server/protocol_json.hpp>
@@ -622,7 +623,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
         };
 
         for (const auto& row : frame.actors) {
-            if (row.actor == ObjectHandle{} || !finite_vec3(row.position)
+            if (row.actor == ObjectHandle{} || !is_valid_scale(row.scale) || !finite_vec3(row.position)
                 || !std::isfinite(row.yaw) || !std::isfinite(row.speed)) {
                 continue;
             }
@@ -952,6 +953,7 @@ size_t sample_interpolated_live_poses(const LivePlaySession& session,
             : (from_pose->speed + (to_pose->speed - from_pose->speed) * t);
 
         output[i] = LiveActorRenderPose{
+            .scale = same_sample ? to_pose->scale : glm::mix(from_pose->scale, to_pose->scale, t),
             .actor = actor.actor,
             .position = pos,
             .yaw = yaw,

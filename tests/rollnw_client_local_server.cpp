@@ -21,6 +21,35 @@
 
 namespace nw::toolset {
 namespace {
+TEST(ClientLocalServerProgress, OnlyNewValidCountsExtendStartup)
+{
+    const auto directory = nw::create_unique_tmp_path();
+    SCOPE_EXIT([&] { std::filesystem::remove_all(directory); });
+    const auto file = directory / "ready.json.nav";
+    NavigationProgress progress;
+    uint64_t now = 0;
+    auto report = [&](const char* row) {
+        std::ofstream{file} << row;
+        now += 500;
+        return progress.poll(file, now);
+    };
+    EXPECT_FALSE(report("1 0 0"));
+    EXPECT_FALSE(report("2 604 3"));
+    EXPECT_FALSE(report("2 604 1 junk"));
+    EXPECT_TRUE(report("0 604 0"));
+    EXPECT_FALSE(report("0 604 0"));
+    EXPECT_TRUE(report("120 604 56"));
+    EXPECT_FALSE(report("119 604 55"));
+    EXPECT_FALSE(report("121 605 57"));
+    EXPECT_FALSE(report("605 604 541"));
+    EXPECT_NE(progress.message.find("120 / 604"), std::string::npos);
+    now += 120000;
+    EXPECT_FALSE(report("120 604 56"));
+    EXPECT_TRUE(report("604 604 540"));
+    EXPECT_EQ(progress.message, "Navigation ready.");
+    EXPECT_FALSE(report("604 604 540"));
+}
+
 class ClientLocalServer : public ::testing::Test {
 protected:
     void SetUp() override

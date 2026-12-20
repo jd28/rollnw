@@ -3,6 +3,7 @@
 #include "client_ui_action.hpp"
 #include "command_view.hpp"
 #include "editor_input.hpp"
+#include "live_play_hud_view.hpp"
 #include "object_workbench_view.hpp"
 #include "runtime_input.hpp"
 #include "workspace.hpp"
@@ -198,6 +199,52 @@ TEST(ClientInputValidation, RejectsInvalidPointerCoordinatesBeforeHitOrForwardin
     EXPECT_FALSE(valid_client_pointer_event(event));
     event.type = SDL_EVENT_KEY_DOWN;
     EXPECT_TRUE(valid_client_pointer_event(event));
+}
+
+TEST_F(ClientInput, LiveStartupShowsNavigationProgressAndKeepsReturnButtonAvailable)
+{
+    const auto path = std::filesystem::path{ROLLNW_TEST_SOURCE_DIR} / "tools/client/ui/live_play_hud.rml";
+    LivePlayHudView view{.document = context->LoadDocument(path.string())};
+    ASSERT_NE(view.document, nullptr);
+    LivePlaySession session;
+    session.phase = LiveSessionPhase::connecting;
+    LivePlayHudState hud;
+    const auto progress = "Preparing navigation… 467 / 604 areas checked, 403 baked.";
+    ASSERT_TRUE(sync_live_play_hud_state(session, hud, nw::ObjectHandle{}, progress));
+    sync_live_play_hud_document(view, hud, true, 260);
+    context->Update();
+    auto* panel = view.document->GetElementById("live_hud_diagnostic");
+    auto* text = view.document->GetElementById("live_hud_diagnostic_text");
+    auto* busy = view.document->GetElementById("live_hud_progress");
+    auto* back = view.document->GetElementById("live_hud_return_launcher");
+    ASSERT_NE(panel, nullptr);
+    ASSERT_NE(text, nullptr);
+    ASSERT_NE(back, nullptr);
+    ASSERT_NE(busy, nullptr);
+    EXPECT_TRUE(busy->IsVisible());
+    EXPECT_GT(busy->GetOffsetHeight(), 0);
+    EXPECT_TRUE(panel->IsVisible());
+    EXPECT_TRUE(panel->IsClassSet("loading"));
+    EXPECT_NE(text->GetInnerRML().find("467 / 604"), std::string::npos);
+    EXPECT_GT(text->GetOffsetHeight(), 0);
+    EXPECT_TRUE(back->IsVisible());
+    EXPECT_GT(back->GetOffsetWidth(), 0);
+    EXPECT_TRUE(live_play_hud_contains_point(view, back->GetAbsoluteOffset() + Rml::Vector2f(5, 5)));
+    session.phase = LiveSessionPhase::ready;
+    session.area_view.emplace();
+    ASSERT_TRUE(sync_live_play_hud_state(session, hud));
+    sync_live_play_hud_document(view, hud, true, 260);
+    context->Update();
+    EXPECT_FALSE(panel->IsVisible());
+
+    session.phase = LiveSessionPhase::failed;
+    session.diagnostic = "Local server exited";
+    ASSERT_TRUE(sync_live_play_hud_state(session, hud));
+    sync_live_play_hud_document(view, hud, true, 260);
+    context->Update();
+    EXPECT_TRUE(panel->IsVisible());
+    EXPECT_FALSE(busy->IsVisible());
+    EXPECT_EQ(text->GetInnerRML(), session.diagnostic);
 }
 
 TEST_F(ClientInput, ForwardingPreservesPropagationAndIsIndependentOfNativeHandling)

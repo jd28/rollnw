@@ -203,6 +203,10 @@ NavBatchStats release_nav_agents(
     NavWorldState& world,
     std::span<const uint32_t> agents);
 
+// Discard cached polygons for movements rejected after surface projection.
+// Invalid and inactive slots are ignored. The next move starts from its input.
+void invalidate_nav_agent_polygons(NavWorldState& world, std::span<const uint32_t> agents);
+
 struct NavAgentMotionInput {
     uint32_t agent = UINT32_MAX;
     glm::vec3 position{0.0f};

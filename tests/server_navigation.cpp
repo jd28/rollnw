@@ -271,7 +271,7 @@ TEST(SimNavigation, DirectMoveClampsToNavmeshAndSyncsSpatialIndex)
     }
 
     std::array<nw::nav::NavStatus, 4> admitted{};
-    EXPECT_EQ(nw::nav::validate_nav_positions(nav.nav_world, final_positions, admitted).output_count, 4u);
+    EXPECT_EQ(nw::nav::validate_nav_positions(nav.surfaces.front(), final_positions, admitted).output_count, 4u);
 
     // Reindex spatial index and verify all 4 actors are found near the east boundary.
     EXPECT_GE(nw::reindex_area_spatials(components, std::span{&area_obj_id, 1}), 1u);
@@ -291,6 +291,417 @@ TEST(SimNavigation, DirectMoveClampsToNavmeshAndSyncsSpatialIndex)
         objects.destroy(c->handle());
     }
     objects.destroy(live_area->handle());
+}
+
+TEST(SimNavigation, SharedEntrySeparatesScaledCreaturesOnTheWalkableSurface)
+{
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, make_tiled_floor(2, 2), {}, {}, {}, 0.35f));
+    AreaSimState area;
+    const glm::vec3 start{5, 5, 0};
+    constexpr std::array<uint32_t, 10> indices{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (const auto i : indices) {
+        auto* actor = objects.make<nw::Creature>();
+        ASSERT_TRUE(actor);
+        const auto handle = actor->handle();
+        components.get_or_create_visual(handle)->appearance = 6;
+        ASSERT_TRUE(components.set_position(handle, start));
+        if (i == 0) { ASSERT_TRUE(components.set_scale(handle, {1.5f, 1.5f, 1.5f})); }
+        area.actor_handles.push_back(handle);
+        area.poses.push_back({.position = start, .actor_index = i});
+    }
+    area.routes.resize(indices.size());
+    area.dirty_pose_bits.resize(1);
+    std::array<nw::nav::NavStatus, indices.size()> admission{};
+    ASSERT_TRUE(register_area_nav_actors(area, nav, indices, admission));
+    EXPECT_FLOAT_EQ(area.poses[0].collision_radius, 0.75f);
+    for (size_t i = 1; i < indices.size(); ++i) {
+        EXPECT_EQ(admission[i], nw::nav::NavStatus::clamped);
+        EXPECT_FLOAT_EQ(area.poses[i].collision_radius, 0.5f);
+        for (size_t j = 0; j < i; ++j) {
+            EXPECT_GE(glm::distance(area.poses[i].position, area.poses[j].position),
+                area.poses[i].collision_radius + area.poses[j].collision_radius);
+        }
+        EXPECT_EQ(components.find_spatial(area.actor_handles[i])->position, area.poses[i].position);
+    }
+    // Probing an occupied destination must never move the live actor.
+    const auto previous = area.poses.back().position;
+    const auto agent = area.routes.back().nav_agent;
+    area.actor_index_by_handle.emplace(area.actor_handles.back().to_ull(), indices.back());
+    const std::array queries{
+        AreaLocationRequest{area.actor_handles.back(), start},
+        AreaLocationRequest{area.actor_handles.back(), previous},
+        AreaLocationRequest{area.actor_handles.back(), {NAN, 1, 0}},
+    };
+    std::array<AreaSafeLocation, queries.size()> locations{};
+    ASSERT_TRUE(find_safe_actor_locations(area, nav, queries, locations));
+    EXPECT_EQ(locations[0].status, nw::nav::NavStatus::clamped);
+    EXPECT_GE(glm::distance(locations[0].position, start), 1.25f);
+    EXPECT_EQ(locations[1].status, nw::nav::NavStatus::ok);
+    EXPECT_EQ(locations[2].status, nw::nav::NavStatus::rejected);
+    EXPECT_EQ(area.poses.back().position, previous);
+    EXPECT_EQ(area.routes.back().nav_agent, agent);
+    area.poses.front().collision_radius = 30.0f;
+    ASSERT_TRUE(find_safe_actor_locations(area, nav, queries, locations));
+    EXPECT_EQ(locations[0].status, nw::nav::NavStatus::blocked);
+    EXPECT_FALSE(find_safe_actor_locations(area, nav, {}, locations));
+    EXPECT_EQ(locations[0].status, nw::nav::NavStatus::rejected);
+    ASSERT_TRUE(release_area_nav_actors(area, nav, indices));
+    for (auto handle : area.actor_handles) {
+        objects.destroy(handle);
+    }
+}
+
+TEST(SimNavigation, ProfileSurfacesSurviveSpawnsProbesScaleChangesAndReleases)
+{
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, make_tiled_floor(2, 2), {}, {}, {}, 0.35f));
+    ASSERT_EQ(nav.clearances.size(), 5u);
+    ASSERT_EQ(nav.surfaces.size(), nav.clearances.size());
+    std::array<const void*, 5> worlds{};
+    for (size_t i = 0; i < worlds.size(); ++i) {
+        worlds[i] = nav.surfaces[i].impl.get();
+        ASSERT_NE(worlds[i], nullptr);
+    }
+    const auto& limits = nav.clearances;
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 0.375f, 2), 0);
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 0.376f, 2), 1);
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 0.1f, 2.01f), 2);
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 1.25f, 4), 3);
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 3.125f, 8), 4);
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 3.126f, 1), UINT16_MAX);
+    EXPECT_EQ(nw::nav::clearance_surface(limits, 0.1f, 8.01f), UINT16_MAX);
+
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+    const glm::vec3 start{10, 10, 0};
+    for (int spawn = 0; spawn < 2; ++spawn) {
+        AreaSimState area;
+        const auto actor = objects.make<nw::Creature>()->handle();
+        auto* visual = components.get_or_create_visual(actor);
+        visual->appearance = std::numeric_limits<int32_t>::max();
+        const AreaLocationRequest invalid{actor, start};
+        AreaSafeLocation rejected;
+        ASSERT_TRUE(find_safe_actor_locations(area, nav, {&invalid, 1}, {&rejected, 1}));
+        EXPECT_EQ(rejected.status, nw::nav::NavStatus::rejected);
+        visual->appearance = 7; // Tiny, PERSPACE 0.13 m.
+        ASSERT_TRUE(components.set_position(actor, start));
+        area.actor_handles.push_back(actor);
+        area.actor_index_by_handle.emplace(actor.to_ull(), 0);
+        area.poses.push_back({.position = start});
+        area.routes.emplace_back();
+        area.dirty_pose_bits.resize(1);
+        const uint32_t idx = 0;
+        nw::nav::NavStatus status{};
+        ASSERT_TRUE(register_area_nav_actors(area, nav, {&idx, 1}, {&status, 1}));
+        ASSERT_NE(area.routes[0].nav_agent, sim_invalid_slot);
+        EXPECT_EQ(area.routes[0].surface, 0);
+        for (const auto scale : {glm::vec3{3, 1, 1}, glm::vec3{1, 1, 1.5f},
+                 glm::vec3{2}, glm::vec3{3}, glm::vec3{1}}) {
+            ASSERT_TRUE(components.set_scale(actor, scale));
+            refresh_area_actor_dimensions(area, nav);
+            ASSERT_EQ(area.dimensions[0].scale, scale);
+            const float radius = 0.13f * std::max(scale.x, scale.y) + 0.1f;
+            EXPECT_EQ(area.routes[0].surface, nw::nav::clearance_surface(limits, radius, 2 * scale.z));
+            const AreaLocationRequest request{actor, start};
+            AreaSafeLocation location;
+            ASSERT_TRUE(find_safe_actor_locations(area, nav, {&request, 1}, {&location, 1}, true));
+            ASSERT_TRUE(location.valid());
+            EXPECT_EQ(location.surface, area.routes[0].surface);
+            release_area_nav_locations(nav, {&location, 1});
+        }
+        ASSERT_TRUE(release_area_nav_actors(area, nav, {&idx, 1}));
+        ASSERT_TRUE(components.set_scale(actor, glm::vec3{5}));
+        ASSERT_TRUE(register_area_nav_actors(area, nav, {&idx, 1}, {&status, 1}));
+        EXPECT_EQ(status, nw::nav::NavStatus::rejected);
+        EXPECT_EQ(area.routes[0].nav_agent, sim_invalid_slot);
+        objects.destroy(actor);
+        ASSERT_EQ(nav.surfaces.size(), worlds.size());
+        for (size_t i = 0; i < worlds.size(); ++i) {
+            EXPECT_EQ(nav.surfaces[i].impl.get(), worlds[i]);
+        }
+    }
+}
+
+TEST(SimNavigation, DoorLinksRespectOpeningWidthAndIdleSurfacesReceiveToggles)
+{
+    auto fixture = make_two_room_fixture();
+    // Only one metre of usable width. The link endpoints remain reachable
+    // on both sides even when the middle of the gap has been eroded away.
+    append_vertical_wall(fixture.source, 15, 8, 9.5f, 0);
+    append_vertical_wall(fixture.source, 15, 10.5f, 12, 0);
+    for (auto& link : fixture.source.door_links) {
+        link.max_radius = 0.5f;
+    }
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, std::move(fixture.source),
+        std::move(fixture.obstacle_active), {}, fixture.doors, 0.35f));
+    ASSERT_EQ(nav.surfaces.size(), 5u);
+    auto path = [&](size_t slot) {
+        const nw::nav::NavPathRequest request{{10, 10, 0}, {20, 10, 0}};
+        nw::nav::NavPathResult result;
+        nw::Vector<glm::vec3> corners;
+        nw::nav::find_nav_paths(nav.surfaces[slot], {&request, 1}, corners, {&result, 1});
+        return result.status;
+    };
+    ASSERT_EQ(path(0), nw::nav::NavStatus::ok);
+    EXPECT_NE(path(2), nw::nav::NavStatus::ok);
+    AreaSimState area;
+    const AreaDoorToggleRequest request{.door_index = 0, .target_state = nw::nav::NavDoorState::open1};
+    Status status{};
+    AreaNavigationStepStats stats;
+    ASSERT_TRUE(apply_area_door_toggles(area, nav, {&request, 1}, {&status, 1}, stats));
+    ASSERT_EQ(status, Status::ok);
+    EXPECT_NE(path(2), nw::nav::NavStatus::ok);
+    EXPECT_GE(stats.rebuilt_tile_count, nav.surfaces.size());
+}
+
+TEST(SimNavigation, RuntimeScaleUpdatesSeparationClearanceAndSafePlacement)
+{
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, make_tiled_floor(2, 2), {}, {}, {}, 0.35f));
+    AreaSimState area;
+    const std::array<uint32_t, 2> indices{0, 1};
+    for (const auto i : indices) {
+        const auto actor = objects.make<nw::Creature>()->handle();
+        const glm::vec3 position{5.0f + static_cast<float>(i), 5, 0};
+        components.get_or_create_visual(actor)->appearance = 6;
+        ASSERT_TRUE(components.set_position(actor, position));
+        area.actor_handles.push_back(actor);
+        area.actor_index_by_handle.emplace(actor.to_ull(), i);
+        area.poses.push_back({.position = position, .actor_index = i});
+        area.routes.emplace_back();
+    }
+    area.dirty_pose_bits.resize(1);
+    std::array<nw::nav::NavStatus, 2> admission{};
+    ASSERT_TRUE(register_area_nav_actors(area, nav, indices, admission));
+    const auto actor = area.actor_handles[0];
+    const auto original = area.routes[0].surface;
+    ASSERT_NE(original, 0);
+    ASSERT_EQ(area.routes[1].surface, original);
+    const auto other_position = area.poses[1].position;
+    const glm::vec3 scale{1, 2, 1.5f};
+    ASSERT_TRUE(components.set_scale(actor, scale));
+    std::array<nw::gameplay::ActionMovementStatus, 2> status{};
+    AreaNavigationStepStats stats;
+    ASSERT_TRUE(step_area_navigation(area, nav, {}, {}, {}, 1.0f / 60, status, stats));
+    EXPECT_EQ(area.dimensions[0].scale, scale);
+    EXPECT_EQ(area.poses[1].position, other_position);
+    EXPECT_GE(glm::distance(area.poses[0].position, other_position), 1.5f);
+    EXPECT_FLOAT_EQ(area.poses[0].collision_radius, 1);
+    EXPECT_NE(area.routes[0].surface, original);
+    ASSERT_NE(area.routes[0].surface, 0);
+    EXPECT_FLOAT_EQ(nav.clearances[area.routes[0].surface].height, 3.0f);
+    EXPECT_EQ(components.find_spatial(actor)->position, area.poses[0].position);
+    const AreaLocationRequest query{actor, other_position};
+    AreaSafeLocation landing;
+    ASSERT_TRUE(find_safe_actor_locations(area, nav, {&query, 1}, {&landing, 1}));
+    ASSERT_TRUE(landing.valid());
+    EXPECT_GE(glm::distance(landing.position, other_position), 1.5f);
+    const auto accepted = area.poses[0].position;
+    const auto agent = area.routes[0].nav_agent;
+    // Exceeding either profile limit must preserve the last admitted shape.
+    for (const auto rejected : {glm::vec3{35, 1, 1}, glm::vec3{1000, 1, 1}, glm::vec3{1, 1, 20}}) {
+        ASSERT_TRUE(components.set_scale(actor, rejected));
+        refresh_area_actor_dimensions(area, nav);
+        EXPECT_EQ(components.find_spatial(actor)->scale, scale);
+        EXPECT_EQ(area.poses[0].position, accepted);
+        EXPECT_EQ(area.routes[0].nav_agent, agent);
+    }
+    EXPECT_FALSE(components.set_scale(actor, {0, 1, 1}));
+    EXPECT_FALSE(components.set_scale(actor, {1, NAN, 1}));
+    ASSERT_TRUE(components.set_scale(actor, glm::vec3{1}));
+    refresh_area_actor_dimensions(area, nav);
+    EXPECT_EQ(area.routes[0].surface, original);
+    EXPECT_FLOAT_EQ(area.poses[0].collision_radius, 0.5f);
+    ASSERT_TRUE(release_area_nav_actors(area, nav, indices));
+    for (const auto& surface : nav.surfaces) {
+        EXPECT_NE(surface.impl, nullptr);
+    }
+    for (auto handle : area.actor_handles) {
+        objects.destroy(handle);
+    }
+}
+
+TEST(SimNavigation, ChangingSizeReplansAnActiveRouteThroughANarrowPassage)
+{
+    auto source = make_tiled_floor(3, 2);
+    append_vertical_wall(source, 15, 0, 9, 0);
+    append_vertical_wall(source, 15, 11, 20, 0);
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, std::move(source), {1}, {}, {}, 0.35f));
+    auto& objects = nw::kernel::objects();
+    auto& components = objects.components();
+    const auto actor = objects.make<nw::Creature>()->handle();
+    components.get_or_create_visual(actor)->appearance = 6;
+    const glm::vec3 start{10, 10, 0};
+    ASSERT_TRUE(components.set_position(actor, start));
+    AreaSimState area;
+    area.actor_handles.push_back(actor);
+    area.actor_index_by_handle.emplace(actor.to_ull(), 0);
+    area.poses.push_back({.position = start, .actor_index = 0});
+    area.routes.emplace_back();
+    area.dirty_pose_bits.resize(1);
+    const uint32_t idx = 0;
+    nw::nav::NavStatus admission{};
+    ASSERT_TRUE(register_area_nav_actors(area, nav, {&idx, 1}, {&admission, 1}));
+    nw::gameplay::ActionMovementStatus status{};
+    AreaNavigationStepStats stats;
+    const nw::gameplay::ActionMovement move{.destination = {20, 10, 0}, .kind = nw::gameplay::ActionMovementKind::move_to};
+    ASSERT_TRUE(step_area_navigation(area, nav, {&move, 1}, {}, {}, 1.0f / 60, {&status, 1}, stats));
+    ASSERT_NE(area.routes[0].flags & route_flag_active, 0);
+    const auto original_agent = area.routes[0].nav_agent;
+    ASSERT_TRUE(components.set_scale(actor, {1.1f, 1.1f, 1}));
+    ASSERT_TRUE(step_area_navigation(area, nav, {}, {}, {}, 1.0f / 60, {&status, 1}, stats));
+    EXPECT_EQ(stats.path_requests_run, 0u);
+    EXPECT_EQ(area.routes[0].nav_agent, original_agent);
+    EXPECT_FLOAT_EQ(area.poses[0].collision_radius, 0.55f);
+    EXPECT_NE(area.routes[0].flags & route_flag_active, 0);
+    ASSERT_TRUE(components.set_scale(actor, {4, 4, 1}));
+    ASSERT_TRUE(step_area_navigation(area, nav, {}, {}, {}, 1.0f / 60, {&status, 1}, stats));
+    EXPECT_EQ(stats.path_requests_run, 1u);
+    // Detour can return a partial route up to the wall.
+    for (int tick = 0; tick < 200; ++tick) {
+        ASSERT_TRUE(step_area_navigation(area, nav, {}, {}, {}, 1.0f / 60, {&status, 1}, stats));
+    }
+    EXPECT_LT(area.poses[0].position.x, 15);
+    ASSERT_TRUE(components.set_scale(actor, {0.5f, 0.5f, 1}));
+    ASSERT_TRUE(step_area_navigation(area, nav, {&move, 1}, {}, {}, 1.0f / 60, {&status, 1}, stats));
+    EXPECT_EQ(stats.path_failures, 0u);
+    for (int tick = 0; tick < 400; ++tick) {
+        ASSERT_TRUE(step_area_navigation(area, nav, {}, {}, {}, 1.0f / 60, {&status, 1}, stats));
+    }
+    EXPECT_NEAR(area.poses[0].position.x, 20, 0.1f);
+    ASSERT_TRUE(release_area_nav_actors(area, nav, {&idx, 1}));
+    objects.destroy(actor);
+}
+
+TEST(SimNavigation, OnlyAutomaticPlacementSearchesBeyondTheRequestedTileNeighborhood)
+{
+    auto source = make_tiled_floor(1, 1);
+    source.width = 7; // Only the western tile has a floor.
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, std::move(source), {}, {}, {}, 0.35f));
+    const auto actor = make_handle(110005, nw::ObjectType::creature);
+    const std::array requests{
+        AreaLocationRequest{actor, {35, 5, 0}},
+        AreaLocationRequest{actor, {35, 5, 0}, false, true},
+        AreaLocationRequest{actor, {-1, 5, 0}},
+    };
+    std::array<AreaSafeLocation, requests.size()> results{};
+    ASSERT_TRUE(find_safe_actor_locations({}, nav, requests, results));
+    EXPECT_EQ(results[0].status, nw::nav::NavStatus::off_mesh);
+    for (size_t k : {1u, 2u}) {
+        EXPECT_EQ(results[k].status, nw::nav::NavStatus::clamped);
+        EXPECT_GE(results[k].position.x, 0);
+        EXPECT_LE(results[k].position.x, 10);
+        nw::nav::NavStatus status{};
+        EXPECT_EQ(nw::nav::validate_nav_positions(nav.surfaces.front(), {&results[k].position, 1}, {&status, 1}).output_count, 1u);
+    }
+}
+
+TEST(SimNavigation, LivingCreaturesStopHeadOnAndRoutesPassStationaryGuards)
+{
+    AreaSimState area;
+    area.actor_handles = {make_handle(110001, nw::ObjectType::creature), make_handle(110002, nw::ObjectType::creature)};
+    area.poses = {{.position = {4, 5, 0}}, {.position = {8, 5, 0}, .actor_index = 1}};
+    area.routes.resize(2);
+    area.dirty_pose_bits.resize(1);
+    area.actor_index_by_handle.emplace(area.actor_handles[0].to_ull(), 0);
+    area.actor_index_by_handle.emplace(area.actor_handles[1].to_ull(), 1);
+    AreaNavigationState nav;
+    ASSERT_TRUE(initialize_area_navigation(nav, make_tiled_floor(2, 2), {}, {}, {}, 0.35f));
+    constexpr std::array<uint32_t, 2> indices{0, 1};
+    std::array<nw::nav::NavStatus, 2> admission{};
+    ASSERT_TRUE(register_area_nav_actors(area, nav, indices, admission));
+    auto& a = area.poses[0];
+    auto& b = area.poses[1];
+    a.collision_radius = 0.5f;
+    b.collision_radius = 0.7f;
+    std::array<nw::gameplay::ActionMovementStatus, 2> status{};
+    AreaNavigationStepStats stats;
+    const std::array direct{
+        AreaDirectMoveInput{.actor_index = 0, .move_axis = {1, 0}, .walk_rate = 4, .world_relative = true},
+        AreaDirectMoveInput{.actor_index = 1, .move_axis = {-1, 0}, .walk_rate = 4, .world_relative = true}};
+    for (int i = 0; i < 50; ++i) {
+        ASSERT_TRUE(step_area_navigation(area, nav, {}, direct, {}, 1.0f / 60, status, stats));
+        ASSERT_GE(b.position.x - a.position.x, 1.2f - 1e-4f);
+    }
+    EXPECT_NEAR(b.position.x - a.position.x, 1.2f, 1e-4f);
+    EXPECT_EQ(a.speed, 0);
+    EXPECT_EQ(b.speed, 0);
+    // Even a single step longer than the diameter cannot tunnel through.
+    const auto forward = std::span{direct}.first(1);
+    ASSERT_TRUE(step_area_navigation(area, nav, {}, forward, {}, 1.0f, status, stats));
+    EXPECT_NEAR(b.position.x - a.position.x, 1.2f, 1e-4f);
+    const auto guard = b.position;
+    std::array<nw::gameplay::ActionMovement, 2> moves{};
+    moves[0] = {.destination = {12, 5, 0}, .kind = nw::gameplay::ActionMovementKind::move_to};
+    for (int i = 0; i < 200; ++i) {
+        ASSERT_TRUE(step_area_navigation(area, nav, moves, {}, {}, 1.0f / 60, status, stats));
+        moves[0] = {};
+        ASSERT_GE(glm::distance(a.position, b.position), 1.2f - 1e-4f);
+        ASSERT_EQ(b.position, guard);
+        if (status[0] == nw::gameplay::ActionMovementStatus::arrived) { break; }
+    }
+    EXPECT_NEAR(a.position.x, 12, sim_route_corner_epsilon);
+    EXPECT_NEAR(a.position.y, 5, sim_route_corner_epsilon);
+    b.flags |= pose_flag_dead;
+    const AreaDirectMoveInput reverse{.actor_index = 0, .move_axis = {-1, 0}, .walk_rate = 4, .world_relative = true};
+    for (int i = 0; i < 120; ++i) {
+        ASSERT_TRUE(step_area_navigation(area, nav, {}, {&reverse, 1}, {}, 1.0f / 60, status, stats));
+    }
+    EXPECT_LT(a.position.x, b.position.x - 1.2f);
+}
+
+TEST(SimNavigation, OccupiedDoorExitKeepsTheApproachAndReplans)
+{
+    auto fixture = make_two_room_fixture();
+    AreaNavigationState nav;
+    nw::nav::NavTileBuildConfig config;
+    config.erosion_cells = 1;
+    ASSERT_TRUE(initialize_area_navigation(nav, std::move(fixture.source),
+        std::move(fixture.obstacle_active), config, fixture.doors, 0.35f));
+    AreaSimState area;
+    const std::array starts{glm::vec3{10, 10, 0}, nav.doors[0].approach_positions[1]};
+    for (uint32_t i = 0; i < 2; ++i) {
+        const auto handle = make_handle(110003 + i, nw::ObjectType::creature);
+        area.actor_handles.push_back(handle);
+        area.actor_index_by_handle.emplace(handle.to_ull(), i);
+        area.poses.push_back({.position = starts[i], .actor_index = i});
+    }
+    area.routes.resize(2);
+    area.dirty_pose_bits.resize(1);
+    constexpr std::array<uint32_t, 2> indices{0, 1};
+    std::array<nw::nav::NavStatus, 2> admission{};
+    ASSERT_TRUE(register_area_nav_actors(area, nav, indices, admission));
+    for (auto& pose : area.poses) {
+        pose.collision_radius = 0.5f;
+    }
+    std::array<nw::gameplay::ActionMovement, 2> moves{};
+    moves[0] = {.destination = {20, 10, 0}, .kind = nw::gameplay::ActionMovementKind::move_to};
+    std::array<nw::gameplay::ActionMovementStatus, 2> status{};
+    AreaNavigationStepStats stats;
+    for (int tick = 0; tick < 100; ++tick) {
+        ASSERT_TRUE(step_area_navigation(area, nav, moves, {}, {}, 1.0f / 60, status, stats));
+        moves[0] = {};
+        ASSERT_EQ(stats.door_crossings, 0u);
+        ASSERT_LT(area.poses[0].position.x, nav.doors[0].position.x);
+        if (stats.doors_opened) { break; }
+    }
+    ASSERT_EQ(stats.doors_opened, 1u) << area.poses[0].position.x << " at corner " << area.routes[0].active_corner;
+    EXPECT_EQ(stats.blocked_actors, 1u);
+    ASSERT_EQ(nav.pending_paths.size(), 1u);
+    area.poses[1].flags |= pose_flag_dead;
+    for (int tick = 0; tick < 140; ++tick) {
+        ASSERT_TRUE(step_area_navigation(area, nav, {}, {}, {}, 1.0f / 60, status, stats));
+        if (status[0] == nw::gameplay::ActionMovementStatus::arrived) { break; }
+    }
+    EXPECT_NEAR(area.poses[0].position.x, 20, sim_route_corner_epsilon);
 }
 
 TEST(SimNavigation, SixtyFourActorsPathfindOpenCrossDoorAndRepathOnToggle)
@@ -419,7 +830,7 @@ TEST(SimNavigation, SixtyFourActorsPathfindOpenCrossDoorAndRepathOnToggle)
         EXPECT_GT(positions[i].x, 16.0f) << "actor " << i << " did not cross to east room";
     }
     std::vector<nw::nav::NavStatus> admitted(actor_count, nw::nav::NavStatus::off_mesh);
-    EXPECT_EQ(nw::nav::validate_nav_positions(nav.nav_world, positions, admitted).output_count, actor_count);
+    EXPECT_EQ(nw::nav::validate_nav_positions(nav.surfaces.front(), positions, admitted).output_count, actor_count);
 
     // Spatial index stays synced with live positions in the east room.
     EXPECT_GE(nw::reindex_area_spatials(components, std::span{&area_obj_id, 1}), 1u);
@@ -512,7 +923,7 @@ TEST(SimNavigation, SixtyFourActorsPathfindOpenCrossDoorAndRepathOnToggle)
         positions[i] = area->poses[i].position;
         EXPECT_LT(positions[i].x, 14.0f) << "actor " << i << " did not return to west room";
     }
-    EXPECT_EQ(nw::nav::validate_nav_positions(nav.nav_world, positions, admitted).output_count, actor_count);
+    EXPECT_EQ(nw::nav::validate_nav_positions(nav.surfaces.front(), positions, admitted).output_count, actor_count);
 
     ASSERT_TRUE(release_area_nav_actors(*area, nav, actor_indices));
     for (auto* c : creatures) {

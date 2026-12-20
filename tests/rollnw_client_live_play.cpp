@@ -6,6 +6,7 @@
 
 #include <nw/gameplay/conversation.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/TwoDACache.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_protocol.hpp>
 #include <nw/server/sim_world.hpp>
@@ -236,6 +237,29 @@ TEST(LivePlayClientTest, DmHudStateSyncAndActions)
     EXPECT_EQ(packets[0].commands[5].kind, server::SimCommandKind::dm_set_vitals);
     EXPECT_EQ(packets[0].commands[5].target, npc);
     EXPECT_EQ(packets[0].commands[5].param0, 0);
+}
+
+TEST(LivePlayClientTest, ShowsLocalBakeProgressUntilConnectionAndAreaAreReady)
+{
+    LivePlaySession session;
+    LivePlayHudState hud;
+    session.phase = LiveSessionPhase::connecting;
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud));
+    EXPECT_TRUE(hud.loading);
+    EXPECT_EQ(hud.status_badge, "Connecting...");
+    const auto progress = "Preparing navigation… 120 / 604 areas checked, 56 baked.";
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud, ObjectHandle{}, progress));
+    EXPECT_EQ(hud.status_badge, progress);
+    EXPECT_FALSE(sync_live_play_hud_state(session, hud, ObjectHandle{}, progress));
+    session.phase = LiveSessionPhase::dependencies;
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud, ObjectHandle{}, progress));
+    EXPECT_TRUE(hud.loading);
+    EXPECT_EQ(hud.status_badge, "Loading...");
+    session.phase = LiveSessionPhase::ready;
+    session.area_view.emplace();
+    EXPECT_TRUE(sync_live_play_hud_state(session, hud));
+    EXPECT_FALSE(hud.loading);
+    EXPECT_EQ(hud.status_badge, "Connected");
 }
 
 TEST(LivePlayClientTest, SyncLivePlayHudStateCoversVitalsResyncConversationAndJournal)
@@ -572,6 +596,8 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     f1.tick = 13;
     f1.flags = 0;
     f1.actors[0].position = {4.0f, 2.0f, 1.0f};
+    f1.actors[0].scale.z = 2.0f;
+    f1.actors[1].scale = {2.0f, 0.5f, 1.5f};
     f1.actors[0].yaw = 1.0f;
     (void)apply_live_pose_frames(session, std::span{&f1, 1}, 10.1);
 
@@ -602,7 +628,7 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     EXPECT_TRUE(updates.has_camera_focus);
     EXPECT_NEAR(camera.focus.x, 2.0f, 1e-4f);
     EXPECT_NEAR(camera.focus.y, 1.0f, 1e-4f);
-    EXPECT_NEAR(camera.focus.z, 1.0f + k_live_camera_focus_height_offset, 1e-4f);
+    EXPECT_NEAR(camera.focus.z, 1.0f + 1.5f * k_live_camera_focus_height_offset, 1e-4f);
 
     ASSERT_EQ(updates.spatial_rows.size(), 4u);
     EXPECT_EQ(updates.spatial_rows[0].owner, hero);
@@ -612,6 +638,7 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     EXPECT_NEAR(updates.spatial_rows[0].orientation.x, std::cos(0.5f), 1e-4f);
     EXPECT_NEAR(updates.spatial_rows[0].orientation.y, std::sin(0.5f), 1e-4f);
     EXPECT_FLOAT_EQ(updates.spatial_rows[0].scale.x, 1.0f);
+    EXPECT_EQ(updates.spatial_rows[1].scale, glm::vec3(1.5f, 0.75f, 1.25f));
 
     ASSERT_EQ(updates.creature_animations.size(), 4u);
     EXPECT_EQ(updates.creature_animations[0].owner, hero);
@@ -1202,6 +1229,44 @@ struct GameplayCameraTest : testing::Test {
         return viewer.camera().get_position();
     }
 };
+
+TEST_F(GameplayCameraTest, OneAuthoredWallStopsCameraCastsFromBothSides)
+{
+    using namespace nw::physics;
+    const auto* table = kernel::twodas().get("surfacemat");
+    ASSERT_NE(table, nullptr);
+    Vector<uint8_t> obscuring;
+    ASSERT_GT(nav::build_nav_surface_obscuring(*table, obscuring).obscuring_count, 0u);
+    const auto wall = std::ranges::find(obscuring, 1u);
+    ASSERT_NE(wall, obscuring.end());
+    nav::NavGeometry geometry;
+    geometry.vertices = {{0, -4, 0}, {0, 4, 0}, {0, 0, 4}};
+    geometry.indices = {0, 1, 2};
+    geometry.surface = {static_cast<uint32_t>(wall - obscuring.begin())};
+    geometry.kind = {nav::NavGeometryKind::tile_wok};
+    geometry.owner = {0};
+    NwnPhysicsHullStats stats{};
+    ASSERT_TRUE(build_gameplay_camera_world(geometry, world, handles, stats));
+    EXPECT_TRUE(geometry.adjacency.empty());
+    EXPECT_EQ(stats.structural_wall_triangle_count, 1u);
+
+    constexpr PhysicsCameraConfig camera_config{};
+    std::array<PhysicsSphereCastInput, 2> casts{};
+    for (size_t i = 0; i < casts.size(); ++i) {
+        const float side = i == 0 ? -1.0f : 1.0f;
+        casts[i].origin = {2.0f * side, 0, 1};
+        casts[i].displacement = {-4.0f * side, 0, 0};
+        casts[i].layer_mask = PhysicsLayer::camera_structural;
+        casts[i].back_face_mode = camera_config.back_face_mode;
+    }
+    std::array<PhysicsSphereCastHit, 2> hits{};
+    ASSERT_EQ(cast_spheres(world, casts, hits).output_count, 2u);
+    for (size_t i = 0; i < hits.size(); ++i) {
+        EXPECT_TRUE(hits[i].hit);
+        EXPECT_NEAR(std::abs(hits[i].center_at_hit.x), casts[i].radius, 0.001f);
+        EXPECT_LT(glm::dot(hits[i].normal, casts[i].displacement), 0.0f);
+    }
+}
 
 TEST_F(GameplayCameraTest, OrbitsAboveCityWallsInBothDirections)
 {

@@ -37,6 +37,7 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.visuals_attached = false;
     nw::toolset::stop_toolset_preview(preview.session);
     preview.pending_actor = {};
+    preview.pending_spawn_ray.reset();
     preview.browser.reset();
     preview.area = nw::ObjectHandle{};
     preview.module_generation = 0;
@@ -92,6 +93,7 @@ void arm_play_preview(PlayPreviewState& preview, RuntimeInputState& input, Resou
     ObjectHandle area, uint64_t module_generation, std::string_view tab_id)
 {
     preview.pending_actor = actor;
+    preview.pending_spawn_ray.reset();
     preview.area = area;
     preview.module_generation = module_generation;
     preview.tab_id = tab_id;

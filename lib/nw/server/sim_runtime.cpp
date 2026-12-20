@@ -2,7 +2,7 @@
 
 #include "../kernel/EventSystem.hpp"
 #include "../kernel/Kernel.hpp"
-#include "../kernel/TwoDACache.hpp"
+#include "../kernel/Rules.hpp"
 #include "../nav/NavGeometry.hpp"
 #include "../nav/NavTileBuild.hpp"
 #include "../objects/Area.hpp"
@@ -18,6 +18,7 @@
 #include "../serialization/Gff.hpp"
 #include "../smalls/PropsetPool.hpp"
 #include "../smalls/runtime.hpp"
+#include "../util/scope_exit.hpp"
 
 #include <fmt/core.h>
 
@@ -80,6 +81,9 @@ void ensure_runtime_area_tables(SimRuntime& runtime)
     if (runtime.area_nav.size() != runtime.world.areas.size()) {
         runtime.area_nav.resize(runtime.world.areas.size());
     }
+    if (runtime.area_nav_assets.size() != runtime.world.areas.size()) {
+        runtime.area_nav_assets.resize(runtime.world.areas.size());
+    }
     if (runtime.area_nav_attempted.size() != runtime.world.areas.size()) {
         runtime.area_nav_attempted.resize(runtime.world.areas.size(), 0u);
     }
@@ -107,30 +111,29 @@ float horizontal_dist_sq(glm::vec3 a, glm::vec3 b) noexcept
     return dx * dx + dy * dy;
 }
 
-glm::vec3 nearest_door_approach(const AreaNavDoorState& door, glm::vec3 actor_pos) noexcept
+glm::vec3 nearest_door_approach(const AreaNavDoorState& door, const AreaNavigationState& nav,
+    const AreaSimState& area, uint32_t actor) noexcept
 {
-    const bool v0 = door.approach_valid[0] != 0u && finite_vec3(door.approach_positions[0]);
-    const bool v1 = door.approach_valid[1] != 0u && finite_vec3(door.approach_positions[1]);
-    if (v0 && v1) {
-        return horizontal_dist_sq(actor_pos, door.approach_positions[0])
-                <= horizontal_dist_sq(actor_pos, door.approach_positions[1])
-            ? door.approach_positions[0]
-            : door.approach_positions[1];
+    const auto& pose = area.poses[actor];
+    const float padding = std::max(pose.collision_radius, nav.clearances[area.routes[actor].surface].radius);
+    glm::vec3 approach = door.position;
+    float best = std::numeric_limits<float>::infinity();
+    for (size_t side = 0; side < 2; ++side) {
+        if (!door.approach_valid[side]) { continue; }
+        const auto point = door_interaction_position(door, door.approach_positions[side], padding, nav.config.cell_size);
+        const float distance = horizontal_dist_sq(pose.position, point);
+        if (distance < best) {
+            best = distance;
+            approach = point;
+        }
     }
-    if (v0) { return door.approach_positions[0]; }
-    if (v1) { return door.approach_positions[1]; }
-    return door.position;
+    return approach;
 }
 
-bool within_door_interact_reach(const AreaNavDoorState& door, glm::vec3 actor_pos, float reach) noexcept
+bool within_door_interact_reach(const AreaNavDoorState& door, glm::vec3 actor_pos, glm::vec3 approach) noexcept
 {
-    const float reach_sq = reach * reach;
-    if (horizontal_dist_sq(actor_pos, door.position) <= reach_sq) {
-        return true;
-    }
-    constexpr float approach_arrive_sq = 0.65f * 0.65f;
-    const glm::vec3 approach = nearest_door_approach(door, actor_pos);
-    return horizontal_dist_sq(actor_pos, approach) <= approach_arrive_sq;
+    return horizontal_dist_sq(actor_pos, door.position) <= sim_default_door_interact_reach * sim_default_door_interact_reach
+        || horizontal_dist_sq(actor_pos, approach) <= door_approach_tolerance * door_approach_tolerance;
 }
 
 void clear_pending_door_interact(std::vector<SimPendingDoorInteract>& pending, ObjectHandle actor) noexcept
@@ -158,7 +161,7 @@ bool within_placeable_interact_reach(glm::vec3 plc_pos, glm::vec3 approach_pos,
     return horizontal_dist_sq(actor_pos, approach_pos) <= approach_arrive_sq;
 }
 
-glm::vec3 resolve_placeable_approach_position(const AreaNavigationState& nav,
+glm::vec3 resolve_placeable_approach_position(AreaNavigationState& nav, uint16_t surface,
     glm::vec3 plc_pos, glm::vec3 actor_pos) noexcept
 {
     if (!nav.initialized || !finite_vec3(plc_pos) || !finite_vec3(actor_pos)) {
@@ -189,7 +192,7 @@ glm::vec3 resolve_placeable_approach_position(const AreaNavigationState& nav,
                 };
             }
         }
-        (void)nav::validate_nav_positions(nav.nav_world, samples, statuses);
+        (void)nav::validate_nav_positions(actor_nav_world(nav, surface), samples, statuses);
         if (statuses[0] == nav::NavStatus::ok) {
             out_best = samples[0];
             return true;
@@ -375,44 +378,11 @@ void append_game_events_to_script_batch(const SimRuntime& runtime, nw::smalls::R
 
 constexpr float default_server_melee_attack_range = 2.5f;
 constexpr float default_server_ability_range = 12.0f;
-constexpr float movement_reaction_broadphase_radius = 4.0f;
 
-bool has_departing_creature_within(const nw::AreaSpatialIndex& spatial, ObjectID area_id,
-    ObjectHandle exclude_actor, glm::vec3 from, glm::vec3 to, float radius) noexcept
+gameplay::ActorActionRequest make_attack_request(uint32_t index, ObjectHandle actor, ObjectHandle target)
 {
-    const auto* bucket = spatial.find_area(area_id);
-    if (!bucket || bucket->dirty || bucket->needs_sync) {
-        return true; // Conservative fallback when spatial bucket is unavailable.
-    }
-    const auto& entries = bucket->entries;
-    const float min_x = from.x - radius;
-    const float max_x = from.x + radius;
-    const float r2 = radius * radius;
-    auto it = std::lower_bound(entries.begin(), entries.end(), min_x,
-        [](const nw::SpatialEntry& entry, float bound) noexcept {
-            return entry.x < bound;
-        });
-    for (; it != entries.end() && it->x <= max_x; ++it) {
-        if ((it->type_bit & nw::spatial_type_mask_creatures) == 0
-            || it->object == exclude_actor) {
-            continue;
-        }
-        const float fdx = it->x - from.x;
-        const float fdy = it->y - from.y;
-        const float fdz = it->z - from.z;
-        const float from_d2 = fdx * fdx + fdy * fdy + fdz * fdz;
-        if (from_d2 > r2) {
-            continue;
-        }
-        const float tdx = it->x - to.x;
-        const float tdy = it->y - to.y;
-        const float tdz = it->z - to.z;
-        const float to_d2 = tdx * tdx + tdy * tdy + tdz * tdz;
-        if (to_d2 > from_d2) {
-            return true;
-        }
-    }
-    return false;
+    const auto* attacker = kernel::objects().get<Creature>(actor);
+    return {.actor_index = index, .kind = gameplay::ActionKind::attack, .target = target, .ability_range = combat::resolve_attack_range(attacker, default_server_melee_attack_range, target)};
 }
 
 // Stages one reliable Lane B event into a session's bounded FIFO.
@@ -597,185 +567,6 @@ SimJournalSnapshot build_actor_journal_snapshot(const SimRuntime& runtime, Objec
     return snap;
 }
 
-void build_area_nav_from_area(const nw::Area& area_obj, AreaNavigationState& out_nav,
-    size_t& out_doors_registered)
-{
-    out_doors_registered = 0;
-    if (area_obj.width <= 0 || area_obj.height <= 0 || area_obj.tiles.empty()) {
-        return;
-    }
-
-    auto& resman = nw::kernel::resman();
-    nw::nav::NavGeometry tile_geom;
-    nw::nav::build_area_tile_nav_geometry(area_obj, resman, tile_geom);
-    if (tile_geom.triangle_count() == 0) {
-        return;
-    }
-
-    nw::nav::NavAreaBuildSource source;
-    source.width = static_cast<uint32_t>(area_obj.width);
-    source.height = static_cast<uint32_t>(area_obj.height);
-    source.surface_vertices = std::move(tile_geom.vertices);
-    source.surface_indices = std::move(tile_geom.indices);
-    source.surface_ids = std::move(tile_geom.surface);
-
-    if (const auto* surfacemat = nw::kernel::twodas().get("surfacemat")) {
-        nw::nav::build_nav_surface_walkability(*surfacemat, source.surface_walkable);
-    }
-    if (source.surface_walkable.empty()) {
-        uint32_t max_surface = 0;
-        for (const uint32_t s : source.surface_ids) {
-            if (s > max_surface) {
-                max_surface = s;
-            }
-        }
-        if (max_surface < 1024u) {
-            source.surface_walkable.assign(static_cast<size_t>(max_surface) + 1u, 1u);
-        }
-    }
-
-    nw::nav::NavObjectObstacleSnapshot obstacles;
-    nw::nav::build_area_object_nav_obstacles(area_obj, resman, obstacles);
-
-    nw::Vector<uint8_t> obstacle_active;
-    std::vector<AreaNavDoorSpec> door_specs;
-    nw::nav::NavTileBuildConfig nav_cfg{};
-    nav_cfg.erosion_cells = 1;
-    if (!obstacles.active.empty() && obstacles.geometry.triangle_count() > 0) {
-        source.obstacle_vertices = std::move(obstacles.geometry.vertices);
-        source.obstacle_indices = std::move(obstacles.geometry.indices);
-        source.obstacle_surface_ids = std::move(obstacles.geometry.surface);
-        source.obstacle_owner = std::move(obstacles.geometry.owner);
-        source.obstacle_state_count = static_cast<uint32_t>(obstacles.active.size());
-        obstacle_active = std::move(obstacles.active);
-
-        // Project side-specific door approach points onto the closed-door navmesh
-        // so both direct door approach and click-to-move door crossing have valid
-        // walkable stand points on each side of the doorway.
-        if (!obstacles.doors.empty()) {
-            nw::Vector<uint8_t> projection_active = obstacle_active;
-            nw::Vector<nw::nav::NavAgentRegistrationInput> projection_inputs;
-            nw::Vector<uint32_t> projection_doors;
-            projection_inputs.reserve(obstacles.doors.size() * 2);
-            projection_doors.reserve(obstacles.doors.size());
-            const float eroded_radius = static_cast<float>(nav_cfg.erosion_cells) * nav_cfg.cell_size;
-            for (size_t d = 0; d < obstacles.doors.size(); ++d) {
-                const auto& row = obstacles.doors[d];
-                if (row.closed_obstacle_state >= projection_active.size()
-                    || row.open1_obstacle_state >= projection_active.size()
-                    || row.open2_obstacle_state >= projection_active.size()) {
-                    continue;
-                }
-                projection_active[row.closed_obstacle_state] = 1u;
-                projection_active[row.open1_obstacle_state] = 0u;
-                projection_active[row.open2_obstacle_state] = 0u;
-                const float offset = std::max(row.closed_half_depth, 0.25f) + eroded_radius + nav_cfg.cell_size;
-                // Side 0 = +normal, Side 1 = -normal (matching interact_door facing sign).
-                projection_inputs.push_back({row.position + row.normal * offset});
-                projection_inputs.push_back({row.position - row.normal * offset});
-                projection_doors.push_back(static_cast<uint32_t>(d));
-            }
-            if (!projection_inputs.empty()) {
-                nw::nav::NavWorldState projection_world;
-                nw::nav::NavTiledWorldBuildStats proj_stats;
-                if (nw::nav::build_tiled_nav_world(source, projection_active, nav_cfg,
-                        projection_world, proj_stats)
-                    == nw::nav::NavStatus::ok) {
-                    nw::Vector<nw::nav::NavAgentRegistrationResult> projected(projection_inputs.size());
-                    nw::nav::register_nav_agents(projection_world, projection_inputs, projected);
-                    for (size_t i = 0; i < projection_doors.size(); ++i) {
-                        auto& row = obstacles.doors[projection_doors[i]];
-                        const auto& side0 = projected[i * 2];
-                        const auto& side1 = projected[i * 2 + 1];
-                        row.approach_valid[0] = static_cast<uint8_t>(
-                            side0.status == nw::nav::NavStatus::ok
-                            || side0.status == nw::nav::NavStatus::clamped);
-                        row.approach_valid[1] = static_cast<uint8_t>(
-                            side1.status == nw::nav::NavStatus::ok
-                            || side1.status == nw::nav::NavStatus::clamped);
-                        if (row.approach_valid[0]) {
-                            row.approach_positions[0] = side0.position;
-                        }
-                        if (row.approach_valid[1]) {
-                            row.approach_positions[1] = side1.position;
-                        }
-                    }
-                }
-            }
-        }
-
-        door_specs.reserve(obstacles.doors.size());
-        for (uint32_t d = 0; d < obstacles.doors.size(); ++d) {
-            const auto& row = obstacles.doors[d];
-            const float half = std::max(row.closed_half_depth, 0.5f);
-            glm::vec3 bmin = row.position - glm::vec3{half, half, 0.5f};
-            glm::vec3 bmax = row.position + glm::vec3{half, half, 2.5f};
-
-            if (row.closed_obstacle_state < source.obstacle_state_count) {
-                glm::vec3 tmin{std::numeric_limits<float>::infinity()};
-                glm::vec3 tmax{-std::numeric_limits<float>::infinity()};
-                bool found_tri = false;
-                const size_t tri_count = source.obstacle_owner.size();
-                for (size_t t = 0; t < tri_count; ++t) {
-                    if (source.obstacle_owner[t] != row.closed_obstacle_state) {
-                        continue;
-                    }
-                    for (size_t k = 0; k < 3; ++k) {
-                        const uint32_t vi = source.obstacle_indices[t * 3 + k];
-                        if (vi < source.obstacle_vertices.size()) {
-                            const glm::vec3 p = source.obstacle_vertices[vi];
-                            tmin = glm::min(tmin, p);
-                            tmax = glm::max(tmax, p);
-                            found_tri = true;
-                        }
-                    }
-                }
-                if (found_tri && finite_vec3(tmin) && finite_vec3(tmax)) {
-                    bmin = tmin;
-                    bmax = tmax;
-                }
-            }
-
-            const uint32_t door_idx = static_cast<uint32_t>(door_specs.size());
-            door_specs.push_back(AreaNavDoorSpec{
-                .door = row.door,
-                .position = row.position,
-                .normal = row.normal,
-                .bounds_min = bmin,
-                .bounds_max = bmax,
-                .approach_positions = row.approach_positions,
-                .approach_valid = row.approach_valid,
-                .closed_obstacle_state = row.closed_obstacle_state,
-                .open1_obstacle_state = row.open1_obstacle_state,
-                .open2_obstacle_state = row.open2_obstacle_state,
-                .initial_state = row.state,
-            });
-            if (row.approach_valid[0] && row.approach_valid[1]
-                && finite_vec3(row.approach_positions[0]) && finite_vec3(row.approach_positions[1])) {
-                source.door_links.push_back(nw::nav::NavDoorLink{
-                    .start = row.approach_positions[0],
-                    .end = row.approach_positions[1],
-                    .radius = 0.6f,
-                    .door_index = door_idx,
-                    .side = 0u,
-                });
-                source.door_links.push_back(nw::nav::NavDoorLink{
-                    .start = row.approach_positions[1],
-                    .end = row.approach_positions[0],
-                    .radius = 0.6f,
-                    .door_index = door_idx,
-                    .side = 1u,
-                });
-            }
-        }
-    }
-
-    if (initialize_area_navigation(out_nav, std::move(source), std::move(obstacle_active),
-            nav_cfg, door_specs, 0.35f)) {
-        out_doors_registered = door_specs.size();
-    }
-}
-
 void execute_owned_script_batch(nw::smalls::Runtime& rt, const SimScriptBudget& budget,
     const std::vector<OwnedScriptCall>& owned_calls, SimScriptTickStats& out_stats)
 {
@@ -947,7 +738,7 @@ bool initialize_sim_runtime(SimRuntime& runtime, const World& world, RunMode mod
 }
 
 bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
-    std::string& diagnostic, SimModuleBootstrapStats* out_stats)
+    std::string& diagnostic, SimModuleBootstrapStats* out_stats, std::span<AreaNavAsset> assets)
 {
     diagnostic.clear();
     if (out_stats) {
@@ -992,6 +783,19 @@ bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
         area_ptrs.push_back(area_obj);
     }
 
+    // Embedded callers can supply raw, unpackaged modules. Finish their entire
+    // build before registering any areas, including ones activated much later.
+    std::vector<AreaNavAsset> unpackaged;
+    if (assets.empty()) {
+        NavigationBakeStats bake_stats;
+        unpackaged.resize(area_count);
+        if (!bake_area_navigation(area_ptrs, {}, unpackaged, bake_stats, diagnostic)) { return false; }
+        assets = unpackaged;
+    }
+    if (assets.size() != area_count) {
+        diagnostic = "Navigation asset count differs from module area count";
+        return false;
+    }
     std::vector<AreaInstanceId> area_ids(regs.size());
     std::vector<Status> reg_statuses(regs.size(), Status::invalid_input);
     if (!register_sim_areas(runtime.world, regs, area_ids, reg_statuses)) {
@@ -1086,15 +890,19 @@ bool populate_sim_runtime_from_module(SimRuntime& runtime, nw::Module& module,
         // defer non-entry areas on large modules until first player/DM entry or restore.
         if (eager_all_nav || area_id == runtime.entry_area) {
             runtime.area_nav_attempted[area_id.slot] = 1u;
-            size_t doors_in_area = 0;
-            build_area_nav_from_area(*area_obj, runtime.area_nav[area_id.slot], doors_in_area);
-            if (runtime.area_nav[area_id.slot].initialized) {
+            auto& navigation = runtime.area_nav[area_id.slot];
+            if (assets[i].receipt.bytes) {
+                if (!load_area_navigation(*area_obj, assets[i], navigation)) {
+                    diagnostic = fmt::format("Failed to load baked navigation for '{}'", area_obj->resref.view());
+                    return false;
+                }
                 ++stats.areas_with_nav;
-                stats.doors_registered += doors_in_area;
+                stats.doors_registered += navigation.doors.size();
             } else {
                 ++stats.areas_without_nav;
             }
         } else {
+            runtime.area_nav_assets[area_id.slot] = std::move(assets[i]);
             ++stats.areas_nav_deferred;
         }
 
@@ -1203,20 +1011,21 @@ bool ensure_sim_areas_nav_initialized(SimRuntime& runtime,
         if (runtime.area_nav[slot].initialized || runtime.area_nav_attempted[slot] != 0u) {
             continue;
         }
-        runtime.area_nav_attempted[slot] = 1u;
+        auto& asset = runtime.area_nav_assets[slot];
+        if (!asset.receipt.bytes) {
+            runtime.area_nav_attempted[slot] = 1u;
+            ++stats.areas_without_nav;
+            continue;
+        }
         nw::Area* area_obj = objects.get<nw::Area>(sim_area->area_handle);
-        if (!area_obj) {
-            ++stats.areas_without_nav;
-            continue;
+        if (!area_obj || !load_area_navigation(*area_obj, asset, runtime.area_nav[slot])) {
+            LOG_F(ERROR, "Failed to load baked navigation for area slot %u", static_cast<unsigned>(slot));
+            return false;
         }
-        size_t doors_in_area = 0;
-        build_area_nav_from_area(*area_obj, runtime.area_nav[slot], doors_in_area);
-        if (!runtime.area_nav[slot].initialized) {
-            ++stats.areas_without_nav;
-            continue;
-        }
+        runtime.area_nav_attempted[slot] = 1u;
+        asset = {};
         ++stats.areas_initialized;
-        stats.doors_registered += doors_in_area;
+        stats.doors_registered += runtime.area_nav[slot].doors.size();
 
         const size_t actor_count = sim_area->actor_handles.size();
         if (actor_count > 0) {
@@ -1279,10 +1088,16 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
         diagnostic = "Simulation entry area is no longer active";
         return false;
     }
-    ensure_sim_areas_nav_initialized(runtime, std::span{&runtime.entry_area, 1});
+    // Module activation prepares the entry area before the first join.
+    // Binding a player may consume an existing surface but cannot build one.
+    ensure_runtime_area_tables(runtime);
 
     auto& objects = nw::kernel::objects();
     auto* area_obj = objects.get<nw::Area>(sim_area->area_handle);
+    if (area_obj && !area_obj->tiles.empty() && !runtime.area_nav[runtime.entry_area.slot].initialized) {
+        diagnostic = "Entry area has no walkable navigation surface";
+        return false;
+    }
     nw::Creature* actor = nullptr;
     bool loaded_from_template = false;
     if (!runtime.player_template_resref.empty()) {
@@ -1365,12 +1180,14 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
     if (area_obj) {
         area_obj->creatures.push_back(actor);
     }
+    bool placed = true;
     if (runtime.entry_area.slot < runtime.area_nav.size()
         && runtime.area_nav[runtime.entry_area.slot].initialized) {
         auto& entry_nav = runtime.area_nav[runtime.entry_area.slot];
         nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
-        register_area_nav_actors(*sim_area, entry_nav,
-            std::span{&actor_index, 1}, std::span{&nav_res, 1});
+        placed = register_area_nav_actors(*sim_area, entry_nav,
+                     std::span{&actor_index, 1}, std::span{&nav_res, 1})
+            && (nav_res == nav::NavStatus::ok || nav_res == nav::NavStatus::clamped);
         if (session.role == SimSessionRole::dm && actor_index < entry_nav.actor_walk_rates.size()) {
             entry_nav.actor_walk_rates[actor_index] = sim_default_dm_walk_rate;
         }
@@ -1382,7 +1199,7 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
         .actor = actor_handle,
     };
     Status bind_status = Status::invalid_input;
-    if (!bind_sim_sessions(runtime.world, std::span{&bind_req, 1}, std::span{&bind_status, 1})
+    if (!placed || !bind_sim_sessions(runtime.world, std::span{&bind_req, 1}, std::span{&bind_status, 1})
         || bind_status != Status::ok) {
         if (runtime.entry_area.slot < runtime.area_nav.size()
             && runtime.area_nav[runtime.entry_area.slot].initialized) {
@@ -1396,7 +1213,7 @@ bool bind_sim_session_on_join(SimRuntime& runtime, uint32_t session_index,
             std::erase(area_obj->creatures, actor);
         }
         objects.destroy(actor_handle);
-        diagnostic = "Failed to bind session to spawned actor";
+        diagnostic = placed ? "Failed to bind session to spawned actor" : "No safe location near the entry point";
         return false;
     }
 
@@ -1600,6 +1417,47 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
             continue;
         }
 
+        if (src_area != target_area) {
+            if (target_area->actor_index_by_handle.contains(req.actor.to_ull())) {
+                out_status[i] = Status::duplicate_conflict;
+                continue;
+            }
+            if (target_area->actor_handles.size() >= sim_max_actors_per_area) {
+                out_status[i] = Status::capacity;
+                continue;
+            }
+        }
+
+        // Resolve before cancelling interactions, combat, routes or controls.
+        // Ordered commits make earlier landings visible to later requests.
+        if (!ensure_sim_areas_nav_initialized(runtime, std::span{&req.target_area, 1})) {
+            out_status[i] = Status::unavailable;
+            continue;
+        }
+        auto& target_nav = runtime.area_nav[req.target_area.slot];
+        const bool was_dead = (src_area->poses[src_idx].flags & pose_flag_dead) != 0;
+        AreaSafeLocation location{.position = req.position};
+        if (target_nav.initialized) {
+            refresh_area_actor_dimensions(*target_area, target_nav);
+            const AreaLocationRequest query{req.actor, req.position, was_dead, req.search_area};
+            if (!find_safe_actor_locations(*target_area, target_nav, {&query, 1}, {&location, 1}, true)
+                || !location.valid()) {
+                out_status[i] = Status::rejected;
+                continue;
+            }
+        } else if (const auto* map = objects.get<nw::Area>(target_area->area_handle); map && !map->tiles.empty()) {
+            // Tileless simulation areas have no terrain contract. An authored
+            // map without baked navigation cannot accept a safe jump.
+            out_status[i] = Status::unavailable;
+            continue;
+        }
+        const auto release_unused = create_scope_exit([&] {
+            if (location.agent != sim_invalid_slot) {
+                release_area_nav_locations(target_nav, {&location, 1});
+            }
+        });
+        const auto destination = location.position;
+
         const uint16_t src_slot = src_area->instance_id.slot;
         if (src_slot < runtime.area_pending_doors.size()) {
             clear_pending_door_interact(runtime.area_pending_doors[src_slot], req.actor);
@@ -1622,21 +1480,19 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
             }
 
             auto& pose = src_area->poses[src_idx];
-            pose.position = req.position;
+            pose.position = destination;
             pose.yaw = req.yaw;
             pose.speed = 0.0f;
             pose.locomotion = locomotion_idle;
             pose.flags = static_cast<uint16_t>(pose.flags & ~pose_flag_moving);
 
             components.set_area(req.actor, src_area->area_handle.id);
-            components.set_position(req.actor, req.position);
+            components.set_position(req.actor, destination);
             components.set_orientation(req.actor, orientation);
             components.set_velocity(req.actor, glm::vec3{0.0f});
 
-            if (slot < runtime.area_nav.size() && runtime.area_nav[slot].initialized) {
-                nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
-                register_area_nav_actors(*src_area, runtime.area_nav[slot],
-                    std::span{&src_idx, 1}, std::span{&nav_res, 1});
+            if (target_nav.initialized) {
+                install_area_nav_actors(*src_area, target_nav, {&src_idx, 1}, {&location, 1});
             }
             mark_sim_actor_pose_dirty(*src_area, src_idx);
             src_area->spatial_dirty = true;
@@ -1645,22 +1501,8 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
             continue;
         }
 
-        // Cross-area transfer: validate target capacity & uniqueness before mutating source.
-        if (target_area->actor_index_by_handle.contains(req.actor.to_ull())) {
-            out_status[i] = Status::duplicate_conflict;
-            continue;
-        }
-        if (target_area->actor_handles.size() >= sim_max_actors_per_area) {
-            out_status[i] = Status::capacity;
-            continue;
-        }
-
-        ensure_sim_areas_nav_initialized(runtime, std::span{&req.target_area, 1});
-
         const AreaInstanceId old_area_id = src_area->instance_id;
         const ObjectHandle old_area_handle = src_area->area_handle;
-        const bool was_dead = (src_area->poses[src_idx].flags & pose_flag_dead) != 0;
-
         bound_sessions.clear();
         for (uint32_t s = 0; s < runtime.world.session_controls.size() && s < runtime.sessions.size(); ++s) {
             const auto& binding = runtime.world.session_controls[s];
@@ -1696,14 +1538,14 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
         }
 
         components.set_area(req.actor, target_area->area_handle.id);
-        components.set_position(req.actor, req.position);
+        components.set_position(req.actor, destination);
         components.set_orientation(req.actor, orientation);
         components.set_velocity(req.actor, glm::vec3{0.0f});
 
         const SimActorSpawn spawn_req{
             .area = req.target_area,
             .actor = req.actor,
-            .position = req.position,
+            .position = destination,
             .yaw = req.yaw,
         };
         uint32_t new_idx = sim_invalid_slot;
@@ -1720,71 +1562,8 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
             mark_sim_actor_pose_dirty(*target_area, new_idx);
         }
 
-        if (req.target_area.slot < runtime.area_nav.size() && runtime.area_nav[req.target_area.slot].initialized) {
-            auto& target_nav = runtime.area_nav[req.target_area.slot];
-            nw::nav::NavStatus nav_res = nw::nav::NavStatus::rejected;
-            register_area_nav_actors(*target_area, target_nav,
-                std::span{&new_idx, 1}, std::span{&nav_res, 1});
-            if (nav_res != nw::nav::NavStatus::ok && nav_res != nw::nav::NavStatus::clamped) {
-                std::vector<glm::vec3> fallback_positions;
-                if (const auto* target_area_obj = objects.get<nw::Area>(target_area->area_handle)) {
-                    if (target_area_obj->width > 0 && target_area_obj->height > 0) {
-                        const float max_x = static_cast<float>(target_area_obj->width) * 10.0f;
-                        const float max_y = static_cast<float>(target_area_obj->height) * 10.0f;
-                        const float center_x = max_x * 0.5f;
-                        const float center_y = max_y * 0.5f;
-                        fallback_positions.push_back(glm::vec3{center_x, center_y, 0.0f});
-                        // Expand outward in concentric 15m rings from map center so
-                        // center-blocked interiors still land as close to center as possible.
-                        const float max_radius = std::max(center_x, center_y);
-                        constexpr float k_ring_step = 15.0f;
-                        for (float r = k_ring_step; r <= max_radius; r += k_ring_step) {
-                            const int steps = std::max(1, static_cast<int>(std::ceil(r / k_ring_step)));
-                            const float step = r / static_cast<float>(steps);
-                            auto push_clamped = [&](float x, float y) {
-                                if (x >= 0.0f && x <= max_x && y >= 0.0f && y <= max_y) {
-                                    fallback_positions.push_back(glm::vec3{x, y, 0.0f});
-                                }
-                            };
-                            for (int k = -steps; k <= steps; ++k) {
-                                const float off = static_cast<float>(k) * step;
-                                push_clamped(center_x + off, center_y - r);
-                                push_clamped(center_x + off, center_y + r);
-                            }
-                            for (int k = -steps + 1; k <= steps - 1; ++k) {
-                                const float off = static_cast<float>(k) * step;
-                                push_clamped(center_x - r, center_y + off);
-                                push_clamped(center_x + r, center_y + off);
-                            }
-                        }
-                    }
-                    for (const auto* wp : target_area_obj->waypoints) {
-                        if (wp) {
-                            if (const auto* sp = components.find_spatial(wp->handle());
-                                sp && finite_vec3(sp->position)) {
-                                fallback_positions.push_back(sp->position);
-                                break;
-                            }
-                        }
-                    }
-                }
-                for (uint32_t other_idx = 0; other_idx < target_area->poses.size(); ++other_idx) {
-                    if (other_idx != new_idx && finite_vec3(target_area->poses[other_idx].position)) {
-                        fallback_positions.push_back(target_area->poses[other_idx].position);
-                        break;
-                    }
-                }
-                for (const glm::vec3& candidate : fallback_positions) {
-                    target_area->poses[new_idx].position = candidate;
-                    components.set_position(req.actor, candidate);
-                    nav_res = nw::nav::NavStatus::rejected;
-                    register_area_nav_actors(*target_area, target_nav,
-                        std::span{&new_idx, 1}, std::span{&nav_res, 1});
-                    if (nav_res == nw::nav::NavStatus::ok || nav_res == nw::nav::NavStatus::clamped) {
-                        break;
-                    }
-                }
-            }
+        if (target_nav.initialized) {
+            install_area_nav_actors(*target_area, target_nav, {&new_idx, 1}, {&location, 1});
             if (new_idx < target_nav.actor_walk_rates.size()) {
                 for (const auto& sess : runtime.sessions) {
                     if (sess.role == SimSessionRole::dm && sess.own_avatar == req.actor) {
@@ -2033,6 +1812,13 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     const float dt = 1.0f / static_cast<float>(runtime.world.clock.ticks_per_second);
 
     const size_t area_slots = runtime.world.areas.size();
+    const auto refresh_dimensions = [&] {
+        for (size_t slot = 0; slot < area_slots; ++slot) {
+            auto& area = runtime.world.areas[slot];
+            if (area.occupied) { refresh_area_actor_dimensions(area, runtime.area_nav[slot]); }
+        }
+    };
+    refresh_dimensions();
     std::vector<std::vector<gameplay::ActorActionRequest>> per_area_actions(area_slots);
     std::vector<std::vector<AreaDirectMoveInput>> per_area_direct(area_slots);
     std::vector<std::vector<AreaDoorToggleRequest>> per_area_doors(area_slots);
@@ -2065,6 +1851,11 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             transfer_sim_actors_between_areas(runtime, pending_jumps, statuses);
             for (size_t k = 0; k < statuses.size(); ++k) {
                 if (statuses[k] == Status::ok) {
+                    const auto s = pending_jump_meta[k].session_index;
+                    if (pending_jumps[k].actor == runtime.world.session_controls[s].actor) {
+                        runtime.sessions[s].has_coalesced_move_axis = false;
+                        runtime.sessions[s].move_axis_hold_ticks = 0;
+                    }
                     ++out_stats.admission.admitted;
                 } else {
                     ++out_stats.admission.rejected_invalid;
@@ -2152,12 +1943,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         .target_area = target_area,
                         .position = jump_position,
                         .yaw = yaw,
+                        .search_area = (cmd.flags & sim_command_flag_auto_position) != 0u,
                     });
                     pending_jump_meta.push_back(QueuedJumpMeta{.session_index = s, .cmd = cmd});
-                    if (subject == cur_binding.actor) {
-                        session.has_coalesced_move_axis = false;
-                        session.move_axis_hold_ticks = 0;
-                    }
                 } else if (cmd.kind == SimCommandKind::dm_possess) {
                     flush_pending_jumps();
                     const auto cur_binding = runtime.world.session_controls[s];
@@ -2485,15 +2273,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             case SimCommandKind::attack_target: {
                 // Client range parameters (param0/param1/param2) are ignored; attack reach
                 // is resolved strictly server-side from the actor's weapon / combat policy.
-                const auto* attacker = nw::kernel::objects().get<nw::Creature>(binding.actor);
-                const float attack_range = nw::combat::resolve_attack_range(
-                    attacker, default_server_melee_attack_range);
-                per_area_actions[slot].push_back(gameplay::ActorActionRequest{
-                    .actor_index = actor_idx,
-                    .kind = gameplay::ActionKind::attack,
-                    .target = cmd.target,
-                    .ability_range = attack_range,
-                });
+                per_area_actions[slot].push_back(make_attack_request(actor_idx, binding.actor, cmd.target));
                 break;
             }
             case SimCommandKind::stop_attack:
@@ -2593,14 +2373,14 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     continue;
                 }
                 clear_pending_door_interact(runtime.area_pending_doors[slot], cmd.actor);
-                if (within_door_interact_reach(door, area->poses[actor_idx].position, sim_default_door_interact_reach)) {
+                const glm::vec3 approach = nearest_door_approach(door, nav, *area, actor_idx);
+                if (within_door_interact_reach(door, area->poses[actor_idx].position, approach)) {
                     per_area_doors[slot].push_back(AreaDoorToggleRequest{
                         .door_index = door_idx,
                         .target_state = target_state,
                         .side = side,
                     });
                 } else {
-                    const glm::vec3 approach = nearest_door_approach(door, area->poses[actor_idx].position);
                     runtime.area_pending_doors[slot].push_back(SimPendingDoorInteract{
                         .actor = cmd.actor,
                         .door_index = door_idx,
@@ -2625,9 +2405,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     continue;
                 }
                 clear_pending_placeable_interact(runtime.area_pending_placeables[slot], cmd.actor);
-                const auto& nav = runtime.area_nav[slot];
+                auto& nav = runtime.area_nav[slot];
                 const glm::vec3 actor_pos = area->poses[actor_idx].position;
-                const glm::vec3 approach = resolve_placeable_approach_position(nav, plc_sp->position, actor_pos);
+                const glm::vec3 approach = resolve_placeable_approach_position(nav, area->routes[actor_idx].surface, plc_sp->position, actor_pos);
                 if (!nav.initialized
                     || within_placeable_interact_reach(
                         plc_sp->position, approach, actor_pos, sim_default_placeable_interact_reach)) {
@@ -2946,7 +2726,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         }
                         const uint32_t idx = it->second;
                         const auto& door = nav.doors[entry.door_index];
-                        if (within_door_interact_reach(door, area.poses[idx].position, sim_default_door_interact_reach)) {
+                        const auto approach = nearest_door_approach(door, nav, area, idx);
+                        if (within_door_interact_reach(door, area.poses[idx].position, approach)) {
                             const glm::vec3 to_actor = area.poses[idx].position - door.position;
                             const float facing = to_actor.x * door.normal.x + to_actor.y * door.normal.y;
                             const uint8_t side = (facing >= 0.0f) ? 0u : 1u;
@@ -3105,15 +2886,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     }
 
     // S4a: Movement reaction notifications via selected combat policy.
-    // Fast-path skips VM crossings completely when no other creature is within
-    // broadphase distance of the mover's departure point.
     if (!moved_actors.empty() && nw::combat::has_movement_reaction_policy()) {
-        const auto& spatial = components.spatial_index();
         for (const auto& moved : moved_actors) {
-            if (!has_departing_creature_within(spatial, moved.area.id, moved.actor,
-                    moved.from, moved.to, movement_reaction_broadphase_radius)) {
-                continue;
-            }
             nw::combat::on_actor_moved(moved.area, moved.actor, moved.from, moved.to);
         }
     }
@@ -3180,7 +2954,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         }
 
         complete_results.assign(actor_count, gameplay::ActorActionResult{});
-        gameplay::complete_actor_actions(area.area_handle, nav.nav_world, runtime.pickup_reach,
+        const nav::NavWorldState empty_world;
+        const auto& ground = nav.initialized ? nav.surfaces.front() : empty_world;
+        gameplay::complete_actor_actions(area.area_handle, ground, runtime.pickup_reach,
             area.actions, move_status, complete_results);
 
         for (size_t i = 0; i < actor_count; ++i) {
@@ -3545,6 +3321,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         out_timings->s6b_scripts_heartbeats_ns = elapsed_ns(s6b_start, SteadyClock::now());
     }
 
+    // Publish size changes made by scripts this tick, including stationary actors.
+    refresh_dimensions();
+
     // S7: Drain dirty propsets into Lane B events.
     const auto s7_start = now_if();
 
@@ -3689,6 +3468,7 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
                 .action_phase = static_cast<uint8_t>(area->actions[actor_idx].phase),
                 .hp_current = hp_cur,
                 .hp_max = hp_max,
+                .scale = area->dimensions[actor_idx].scale,
             });
         };
 

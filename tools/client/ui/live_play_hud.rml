@@ -21,6 +21,14 @@
       font-size: 12dp; pointer-events: auto;
     }
     #live_hud_diagnostic.visible { display: block; }
+    #live_hud_diagnostic.loading {
+      left: 50%; top: 42%; width: 390dp; margin-left: -195dp;
+      padding: 18dp 22dp; background: #151410f5; border-color: #a38c5e;
+      color: #eee5d2; font-size: 15dp; text-align: center;
+    }
+    #live_hud_progress { display: none; margin-top: 12dp; }
+    #live_hud_diagnostic.loading #live_hud_progress { display: block; }
+    #live_hud_diagnostic.loading #live_hud_diagnostic_actions { justify-content: center; margin-top: 14dp; }
     #live_hud_diagnostic_actions { display: flex; margin-top: 8dp; }
 
     #live_hud_conversation {
@@ -84,6 +92,9 @@
   <div id="live_play_hud_root">
     <div id="live_hud_diagnostic">
       <div id="live_hud_diagnostic_text"></div>
+      <div id="live_hud_progress" class="home_import_progress">
+        <div class="home_import_progress_fill"></div>
+      </div>
       <div id="live_hud_diagnostic_actions">
         <button id="live_hud_return_launcher" class="live_hud_button" type="button">Return to Launcher</button>
       </div>

@@ -14,7 +14,7 @@
 namespace nw::server {
 
 constexpr uint16_t sim_command_wire_version = 1;
-constexpr uint16_t sim_pose_wire_version = 1;
+constexpr uint16_t sim_pose_wire_version = 2;
 constexpr uint16_t sim_event_wire_version = 1;
 constexpr uint16_t sim_conversation_wire_version = 1;
 constexpr uint16_t sim_journal_wire_version = 1;
@@ -100,7 +100,7 @@ struct SimCommandPacket {
     bool operator==(const SimCommandPacket&) const = default;
 };
 
-// Lane A replaceable actor pose row (Server -> Client, RNSP v1, 20 Hz unreliable).
+// Lane A replaceable actor pose row (Server -> Client, RNSP v1/v2, 20 Hz unreliable).
 struct SimPoseWireRow {
     ObjectHandle actor{};
     glm::vec3 position{0.0f};
@@ -112,6 +112,8 @@ struct SimPoseWireRow {
     uint8_t action_phase = 0;
     int32_t hp_current = 0;
     int32_t hp_max = 0;
+
+    glm::vec3 scale{1.0f};
 
     bool operator==(const SimPoseWireRow&) const = default;
 };
@@ -271,7 +273,7 @@ bool encode_sim_commands(std::span<const SimCommandPacket> input,
 bool decode_sim_commands(std::span<const std::string_view> input,
     std::span<SimCommandPacket> output, std::string& error);
 
-// Batch RNSP v1 codecs (Lane A 20 Hz replaceable pose frames).
+// Batch RNSP v1/v2 codecs (Lane A 20 Hz replaceable pose frames).
 bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_pose_frames(std::span<const std::string_view> input,

@@ -185,6 +185,8 @@ type FeatEntry {
 [[value_type]]
 type AppearanceRules {
     size: int;
+    hit_distance: float;
+    preferred_attack_distance: float;
     movement_rate: int;
 };
 
@@ -201,6 +203,8 @@ type CreatureSizeEntry {
     [[index]]
     id: int;
     ac_attack_mod: int;
+    nav_radius: float;
+    nav_height: float;
 };
 
 [[value_type]]

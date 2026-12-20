@@ -267,6 +267,7 @@ TEST(SimCheckpoints, RnlcV1CodecRoundTripAndAtomicRejection)
     std::string error;
     ASSERT_TRUE(encode_live_checkpoints(batch, encoded, error)) << error;
     EXPECT_EQ(encoded[0].substr(0, 4), "RNLC");
+    EXPECT_EQ(encoded[0][4], 1);
 
     const std::array<std::string_view, 2> views{encoded[0], encoded[1]};
     std::array<LiveCheckpointSnapshot, 2> decoded;
@@ -299,7 +300,7 @@ TEST(SimCheckpoints, RnlcV1CodecRoundTripAndAtomicRejection)
     // Bad version.
     {
         std::string bad = encoded[0];
-        bad[4] = 2;
+        bad[4] = live_checkpoint_format_version + 1;
         check_decode_reject(bad, "bad_version");
     }
     // Non-zero header flags.
@@ -365,6 +366,11 @@ TEST(SimCheckpoints, RnlcV1CodecRoundTripAndAtomicRejection)
         auto bad = batch[0];
         bad.areas[0].actors[0].position.x = std::numeric_limits<float>::quiet_NaN();
         check_encode_reject(bad, "nan_position");
+    }
+    {
+        auto bad = batch[0];
+        bad.areas[0].actors[0].scale.y = 0.0f;
+        check_encode_reject(bad, "zero_scale");
     }
     {
         auto bad = batch[0];
@@ -435,6 +441,7 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
     auto* guard_a = objects.make<nw::Creature>();
     ASSERT_NE(hero_a, nullptr);
     ASSERT_NE(guard_a, nullptr);
+    components.get_or_create_visual(hero_a->handle())->appearance = 6;
     hero_a->resref = nw::Resref{"hero_bp"};
     hero_a->tag = nw::kernel::strings().intern("TAG_HERO");
     guard_a->resref = nw::Resref{"guard_bp"};
@@ -476,6 +483,8 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
 
     sim_a.world.areas[area_id_a.slot].poses[0].position = {11.0f, 9.0f, 0.0f};
     sim_a.world.areas[area_id_a.slot].poses[0].yaw = 1.25f;
+    const glm::vec3 saved_scale{1.25f, 1.5f, 0.75f};
+    ASSERT_TRUE(components.set_scale(hero_a->handle(), saved_scale));
     components.set_vitals(hero_a->handle(), 31, 45);
     auto* hero_locals = components.get_or_create_locals(hero_a->handle());
     ASSERT_NE(hero_locals, nullptr);
@@ -582,6 +591,7 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
     auto* guard_b = objects.make<nw::Creature>();
     ASSERT_NE(hero_b, nullptr);
     ASSERT_NE(guard_b, nullptr);
+    components.get_or_create_visual(hero_b->handle())->appearance = 6;
     hero_b->resref = nw::Resref{"hero_bp"};
     hero_b->tag = nw::kernel::strings().intern("TAG_HERO");
     guard_b->resref = nw::Resref{"guard_bp"};
@@ -626,6 +636,12 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
     EXPECT_NEAR(area_b.poses[0].position.x, 11.0f, 1e-3f);
     EXPECT_NEAR(area_b.poses[0].position.y, 9.0f, 1e-3f);
     EXPECT_FLOAT_EQ(area_b.poses[0].yaw, 1.25f);
+    ASSERT_NE(components.find_spatial(hero_b->handle()), nullptr);
+    EXPECT_EQ(components.find_spatial(hero_b->handle())->scale, saved_scale);
+    EXPECT_EQ(area_b.dimensions[0].scale, saved_scale);
+    EXPECT_NE(area_b.routes[0].nav_agent, sim_invalid_slot);
+    EXPECT_FLOAT_EQ(area_b.poses[0].collision_radius, 0.75f);
+    EXPECT_EQ(area_b.routes[0].surface, 2u);
     EXPECT_EQ((area_b.poses[0].flags & pose_flag_dead), 0u);
 
     const auto* vitals_hero_b = components.find_vitals(hero_b->handle());
@@ -671,6 +687,16 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
         }
     }
     EXPECT_TRUE(found_hero_spatial);
+
+    // Reject impossible scales before touching the running clock, actor or route.
+    auto oversized = loaded_snap;
+    oversized.current_tick = 9999;
+    oversized.areas[0].actors[0].scale.z = 5.0f;
+    EXPECT_FALSE(restore_live_checkpoint(sim_b, oversized, restore_diag));
+    EXPECT_NE(restore_diag.find("clearance"), std::string::npos);
+    EXPECT_EQ(sim_b.world.clock.current_tick, 420u);
+    EXPECT_EQ(components.find_spatial(hero_b->handle())->scale, saved_scale);
+    EXPECT_NE(area_b.routes[0].nav_agent, sim_invalid_slot);
 
     // Verify mismatched area template fails restore loudly without mutating runtime.
     LiveCheckpointSnapshot wrong_area_snap = loaded_snap;
