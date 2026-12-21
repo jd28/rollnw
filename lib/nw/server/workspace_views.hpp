@@ -25,6 +25,10 @@ bool capture_workspace_information_records(const PropsetManifest& manifest,
     std::span<const ObjectHandle> parents = {}, std::span<const ObjectHandle> container_roots = {},
     std::span<const smalls::ProfilePreviewContext> previews = {});
 
+// Project the same game-facing names for detached preview and area snapshots.
+// Output is aligned with the supplied ground items. Returns false on profile failure.
+bool capture_game_item_names(std::span<const ObjectHandle> items, std::span<std::string> names);
+
 struct WorkspaceAreaSource {
     ObjectHandle area{};
     uint32_t document = 0;

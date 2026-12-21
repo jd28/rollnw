@@ -128,6 +128,9 @@ void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandl
     const render::viewer::ViewerSession& viewer, render::viewer::ViewerViewport viewport,
     std::vector<LiveDamageNumber>& out);
 
+// Both preview and replicated actors sample the same item animation cursor.
+void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept;
+
 [[nodiscard]] bool is_live_hostile(const LivePlaySession& session, ObjectHandle target) noexcept;
 
 // Batch transform: maps authoritative simulation tick numbers into normalized
@@ -311,6 +314,8 @@ struct LivePlayRuntime {
     LivePlayHudState hud;
     LiveSceneFrameUpdates frame_updates;
     std::vector<LiveDamageNumber> damage_numbers;
+    std::vector<ObjectHandle> ground_items;
+    bool locate_items = false;
 
     // Installed external area scene tracking & dynamic AOI actor membership.
     bool scene_installed = false;

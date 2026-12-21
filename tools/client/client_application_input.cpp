@@ -554,6 +554,12 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             }
         }
 
+        if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && event.key.key == SDLK_TAB) {
+            const auto route = nw::toolset::resolve_client_event_input_route(event, window, context,
+                palette_context, palette_doc, state.command_view.command_overlay_document, client_input_ownership(state));
+            if (route.sources.keyboard && route.rml == nw::toolset::ClientRmlRecipient::none) { continue; }
+        }
+
         switch (event.type) {
         case SDL_EVENT_QUIT: {
             if (state.mode == ClientMode::live_play || state.mode == ClientMode::launcher) {

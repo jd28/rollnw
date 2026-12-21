@@ -1,10 +1,12 @@
 #include "area_object_editor.hpp"
 #include "client_input.hpp"
+#include "client_metrics.hpp"
 #include "client_ui_action.hpp"
 #include "command_view.hpp"
 #include "editor_input.hpp"
 #include "live_play_hud_view.hpp"
 #include "object_workbench_view.hpp"
+#include "play_preview_view.hpp"
 #include "runtime_input.hpp"
 #include "workspace.hpp"
 #include "workspace_view.hpp"
@@ -199,6 +201,30 @@ TEST(ClientInputValidation, RejectsInvalidPointerCoordinatesBeforeHitOrForwardin
     EXPECT_FALSE(valid_client_pointer_event(event));
     event.type = SDL_EVENT_KEY_DOWN;
     EXPECT_TRUE(valid_client_pointer_event(event));
+}
+
+TEST_F(ClientInput, ItemTooltipShowsOnlyTheHoveredNameAndClearsOnLeave)
+{
+    auto* doc = load_viewer_fps_document(*context);
+    ASSERT_NE(doc, nullptr);
+    doc->Show();
+    const ClientViewportRect rect{24, 0, 400, 300};
+    sync_item_tooltip(doc, rect, {160, 100}, "Sword <+1> & shield");
+    context->Update();
+    auto* label = doc->GetElementById("item_tooltip");
+    ASSERT_NE(label, nullptr);
+    ASSERT_EQ(label->GetNumChildren(), 1);
+    EXPECT_TRUE(label->IsVisible());
+    EXPECT_EQ(static_cast<Rml::ElementText*>(label->GetFirstChild())->GetText(), "Sword <+1> & shield");
+    EXPECT_LT(label->GetAbsoluteTop(), 100);
+    sync_item_tooltip(doc, rect, {25, 5}, "Short Sword");
+    context->Update();
+    EXPECT_GE(label->GetAbsoluteLeft(), 24);
+    EXPECT_GT(label->GetAbsoluteTop(), 5);
+    sync_item_tooltip(doc, rect, {}, {});
+    context->Update();
+    EXPECT_FALSE(label->IsVisible());
+    doc->Close();
 }
 
 TEST_F(ClientInput, LiveStartupShowsNavigationProgressAndKeepsReturnButtonAvailable)
@@ -953,6 +979,34 @@ TEST_F(ClientInput, VisiblePaletteRoutesThroughProductionCaptureResolveAndSdkOnc
                 EXPECT_EQ(actions[0].kind, EditorKeyActionKind::camera);
             }
         }
+    }
+}
+
+TEST_F(ClientInput, LocateTabBelongsToGameplayOnFirstPressRepeatAndRelease)
+{
+    SDL_Event event{};
+    event.key.key = SDLK_TAB;
+    for (const auto role : {ClientControlRole::editor, ClientControlRole::player, ClientControlRole::dm}) {
+        const ClientInputOwnership owner{.map = client_input_map(role, role == ClientControlRole::editor), .world_available = true};
+        const auto resolve = [&] {
+            return resolve_client_event_input_route(event, window, context, nullptr, nullptr, nullptr, owner);
+        };
+        for (const auto type : {SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP}) {
+            event.type = type;
+            const auto route = resolve();
+            EXPECT_TRUE(route.sources.keyboard);
+            EXPECT_EQ(route.rml, ClientRmlRecipient::none);
+            event.key.repeat = type == SDL_EVENT_KEY_DOWN && !event.key.repeat;
+        }
+        auto* input = document->GetElementById("variable");
+        ASSERT_NE(input, nullptr);
+        input->SetProperty("display", "block");
+        context->Update();
+        input->Focus();
+        event.type = SDL_EVENT_KEY_DOWN;
+        EXPECT_EQ(resolve().rml, ClientRmlRecipient::toolset);
+        EXPECT_FALSE(resolve().sources.keyboard);
+        input->Blur();
     }
 }
 

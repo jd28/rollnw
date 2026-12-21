@@ -114,26 +114,28 @@ std::optional<float> ray_triangle_intersection(
     constexpr float kEpsilon = 1.0e-7f;
     const glm::vec3 edge0 = triangle.v1 - triangle.v0;
     const glm::vec3 edge1 = triangle.v2 - triangle.v0;
-    const glm::vec3 perpendicular = glm::cross(ray.direction, edge1);
-    const float determinant = glm::dot(edge0, perpendicular);
+    // Use the same triangle normal for both distance terms. On a long,
+    // thin blade, crossing a distant ray origin with an edge loses precision.
+    const glm::vec3 normal = glm::cross(edge0, edge1);
+    const float determinant = -glm::dot(ray.direction, normal);
     if (!std::isfinite(determinant) || std::abs(determinant) <= kEpsilon) {
         return std::nullopt;
     }
 
     const float inverse_determinant = 1.0f / determinant;
     const glm::vec3 origin_delta = ray.origin - triangle.v0;
-    const float u = glm::dot(origin_delta, perpendicular) * inverse_determinant;
+    const glm::vec3 perpendicular = glm::cross(origin_delta, ray.direction);
+    const float u = glm::dot(perpendicular, edge1) * inverse_determinant;
     if (!std::isfinite(u) || u < 0.0f || u > 1.0f) {
         return std::nullopt;
     }
 
-    const glm::vec3 cross = glm::cross(origin_delta, edge0);
-    const float v = glm::dot(ray.direction, cross) * inverse_determinant;
+    const float v = -glm::dot(perpendicular, edge0) * inverse_determinant;
     if (!std::isfinite(v) || v < 0.0f || u + v > 1.0f) {
         return std::nullopt;
     }
 
-    const float distance = glm::dot(edge1, cross) * inverse_determinant;
+    const float distance = glm::dot(origin_delta, normal) * inverse_determinant;
     return std::isfinite(distance) && distance >= 0.0f
         ? std::optional<float>{distance}
         : std::nullopt;
@@ -722,13 +724,12 @@ glm::vec3 skinned_vertex_position(
 }
 
 template <typename Index, typename PositionAt>
-bool trace_indexed_triangles(
-    const ViewerRay& ray,
+bool visit_indexed_triangles(
+    const auto& visit,
     const Index* indices,
     uint32_t index_count,
     uint32_t vertex_count,
-    PositionAt&& position_at,
-    float& nearest_distance) noexcept
+    PositionAt&& position_at) noexcept
 {
     if (!indices) {
         return false;
@@ -753,24 +754,20 @@ bool trace_indexed_triangles(
             const auto normal = glm::cross(triangle.v1 - triangle.v0, triangle.v2 - triangle.v0);
             traceable = finite_vec3(normal) && glm::dot(normal, normal) > 0.0f;
         }
-        const auto distance = ray_triangle_intersection(ray, triangle);
-        if (distance && *distance < nearest_distance) {
-            nearest_distance = *distance;
-        }
+        visit(triangle);
     }
     return traceable;
 }
 
 template <typename Vertex>
-bool trace_static_geometry(
-    const ViewerRay& ray,
+bool visit_static_geometry(
+    const auto& visit,
     const Vertex* vertices,
     uint32_t vertex_count,
     const void* indices,
     uint32_t index_count,
     uint32_t index_stride,
-    const glm::mat4& world,
-    float& nearest_distance) noexcept
+    const glm::mat4& world) noexcept
 {
     if (!vertices || !indices) {
         return false;
@@ -779,26 +776,25 @@ bool trace_static_geometry(
         return glm::vec3(world * glm::vec4(vertices[index].position, 1.0f));
     };
     if (index_stride == sizeof(uint16_t)) {
-        return trace_indexed_triangles(
-            ray, static_cast<const uint16_t*>(indices), index_count, vertex_count, position_at, nearest_distance);
+        return visit_indexed_triangles(
+            visit, static_cast<const uint16_t*>(indices), index_count, vertex_count, position_at);
     } else if (index_stride == sizeof(uint32_t)) {
-        return trace_indexed_triangles(
-            ray, static_cast<const uint32_t*>(indices), index_count, vertex_count, position_at, nearest_distance);
+        return visit_indexed_triangles(
+            visit, static_cast<const uint32_t*>(indices), index_count, vertex_count, position_at);
     }
     return false;
 }
 
 template <typename Vertex>
-bool trace_skinned_geometry(
-    const ViewerRay& ray,
+bool visit_skinned_geometry(
+    const auto& visit,
     const Vertex* vertices,
     uint32_t vertex_count,
     const void* indices,
     uint32_t index_count,
     uint32_t index_stride,
     std::span<const glm::mat4> bones,
-    const glm::mat4& world,
-    float& nearest_distance) noexcept
+    const glm::mat4& world) noexcept
 {
     if (!vertices || !indices || bones.empty()) {
         return false;
@@ -808,11 +804,11 @@ bool trace_skinned_geometry(
         return glm::vec3(world * glm::vec4(local, 1.0f));
     };
     if (index_stride == sizeof(uint16_t)) {
-        return trace_indexed_triangles(
-            ray, static_cast<const uint16_t*>(indices), index_count, vertex_count, position_at, nearest_distance);
+        return visit_indexed_triangles(
+            visit, static_cast<const uint16_t*>(indices), index_count, vertex_count, position_at);
     } else if (index_stride == sizeof(uint32_t)) {
-        return trace_indexed_triangles(
-            ray, static_cast<const uint32_t*>(indices), index_count, vertex_count, position_at, nearest_distance);
+        return visit_indexed_triangles(
+            visit, static_cast<const uint32_t*>(indices), index_count, vertex_count, position_at);
     }
     return false;
 }
@@ -843,12 +839,11 @@ bool build_render_model_selection_bones(
 constexpr float kClickThroughFadeThreshold = 0.05f;
 
 // Returns whether the record had geometry available for picking.
-bool trace_render_model_record(
-    const ViewerRay& ray,
+bool visit_render_model_triangles(
+    const auto& visit,
     uint32_t model_index,
     const nw::render::ModelInstanceHandle instance_handle,
     const PreviewScene& scene,
-    float& nearest_distance,
     TileCutaway fade = {}) noexcept
 {
     if (model_index >= scene.static_models.size() || !scene.static_models[model_index]) {
@@ -887,27 +882,25 @@ bool trace_render_model_record(
         if (primitive.skinned) {
             std::array<glm::mat4, nw::render::kModelMaxSkinBones> bones;
             if (build_render_model_selection_bones(bones, model, primitive, instance)) {
-                traceable |= trace_skinned_geometry(
-                    ray,
+                traceable |= visit_skinned_geometry(
+                    visit,
                     static_cast<const nw::render::SkinnedVertex*>(vertices),
                     primitive.vertex_count,
                     indices,
                     primitive.index_count,
                     primitive.index_stride,
                     bones,
-                    world,
-                    nearest_distance);
+                    world);
             }
         } else {
-            traceable |= trace_static_geometry(
-                ray,
+            traceable |= visit_static_geometry(
+                visit,
                 static_cast<const nw::render::Vertex*>(vertices),
                 primitive.vertex_count,
                 indices,
                 primitive.index_count,
                 primitive.index_stride,
-                world,
-                nearest_distance);
+                world);
         }
         nw::gfx::unmap_buffer(primitive.vertices);
         nw::gfx::unmap_buffer(primitive.indices);
@@ -1038,13 +1031,15 @@ void trace_debug_shape_selection_range(
     const auto position_at = [&scene](uint32_t index) noexcept {
         return scene.debug_shape_vertices[index].position;
     };
-    trace_indexed_triangles(
-        ray,
+    visit_indexed_triangles(
+        [&](const AreaSurfaceTriangle& triangle) {
+            const auto distance = ray_triangle_intersection(ray, triangle);
+            if (distance && *distance < nearest_distance) { nearest_distance = *distance; }
+        },
         scene.debug_shape_indices.data() + debug_range.first_index,
         debug_range.index_count,
         static_cast<uint32_t>(scene.debug_shape_vertices.size()),
-        position_at,
-        nearest_distance);
+        position_at);
 }
 
 AreaObjectSelection select_area_object_geometry(
@@ -1118,13 +1113,12 @@ AreaObjectSelection select_area_object_geometry(
         } else {
             const auto model = model_indices[record_index];
             const auto fade = tile_cutaway_at(options.model_fade_amounts, model);
-            const bool traceable = trace_render_model_record(
-                *normalized_ray,
-                model_indices[record_index],
-                instance_handles[record_index],
-                scene,
-                record_distance,
-                fade);
+            const bool traceable = visit_render_model_triangles(
+                [&](const AreaSurfaceTriangle& triangle) {
+                    const auto distance = ray_triangle_intersection(*normalized_ray, triangle);
+                    if (distance && *distance < record_distance) { record_distance = *distance; }
+                },
+                model_indices[record_index], instance_handles[record_index], scene, fade);
             // Keep a fallback separately so even a farther mesh hit wins.
             if (mode == AreaCandidateMode::live_interaction && traceable
                 && kinds[record_index] == nw::ObjectType::creature
@@ -1521,6 +1515,43 @@ AreaObjectSelection select_area_object(
         std::span<AreaObjectSelection>{&result, 1u},
         options);
     return result;
+}
+
+std::optional<glm::vec2> nearest_item_sample(
+    const PreviewScene& scene, uint32_t model, ModelInstanceHandle instance,
+    const glm::mat4& view_projection, glm::vec2 origin, glm::vec2 extent,
+    glm::vec2 pointer, float& distance_squared)
+{
+    std::optional<glm::vec2> sample;
+    const auto visit = [&](const AreaSurfaceTriangle& triangle) {
+        std::array<glm::vec2, 3> points;
+        size_t index = 0;
+        for (const auto vertex : {triangle.v0, triangle.v1, triangle.v2}) {
+            const auto clip = view_projection * glm::vec4{vertex, 1.0f};
+            if (!(clip.w > 1.0e-8f && clip.z >= 0.0f && clip.z <= clip.w)) { return; }
+            points[index++] = origin + (glm::vec2{clip} / clip.w + 1.0f) * 0.5f * extent;
+        }
+        // The direct ray has already missed, so the closest point is on an
+        // edge. Bias toward the interior to avoid a second ray on a seam.
+        for (size_t i = 0; i < 3; ++i) {
+            const auto a = points[i];
+            const auto edge = points[(i + 1) % 3] - a;
+            const auto length_sq = glm::dot(edge, edge);
+            if (!(length_sq > 0)) { continue; }
+            const auto t = std::clamp(glm::dot(pointer - a, edge) / length_sq, 0.0f, 1.0f);
+            const auto closest = a + t * edge;
+            const auto delta = closest - pointer;
+            const auto d2 = glm::dot(delta, delta);
+            if (!(d2 <= distance_squared)) { continue; }
+            const auto center = (points[0] + points[1] + points[2]) / 3.0f;
+            const auto pixel = glm::mix(closest, center, 0.1f);
+            if (glm::any(glm::lessThan(pixel, origin)) || glm::any(glm::greaterThanEqual(pixel, origin + extent))) { continue; }
+            distance_squared = d2;
+            sample = pixel;
+        }
+    };
+    visit_render_model_triangles(visit, model, instance, scene);
+    return sample;
 }
 
 std::optional<nw::render::Bounds> area_tile_selection_bounds(

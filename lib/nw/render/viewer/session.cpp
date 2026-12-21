@@ -33,31 +33,7 @@ namespace {
 constexpr glm::vec4 kObjectSelectionOutlineColor{0.12f, 1.0f, 0.28f, 1.0f};
 constexpr glm::vec4 kTileSelectionOutlineColor{0.12f, 0.42f, 1.0f, 1.0f};
 
-constexpr int kItemPointerRadius = 6;
-struct PointerSampleOffset {
-    int x;
-    int y;
-};
-constexpr auto kItemPointerOffsets = [] {
-    std::array<PointerSampleOffset, 112> offsets{};
-    size_t count = 0;
-    for (int y = -kItemPointerRadius; y <= kItemPointerRadius; ++y) {
-        for (int x = -kItemPointerRadius; x <= kItemPointerRadius; ++x) {
-            const int distance = x * x + y * y;
-            if (distance > 0 && distance <= kItemPointerRadius * kItemPointerRadius) {
-                offsets[count++] = {x, y};
-            }
-        }
-    }
-    std::sort(offsets.begin(), offsets.end(), [](auto a, auto b) {
-        const int a_distance = a.x * a.x + a.y * a.y;
-        const int b_distance = b.x * b.x + b.y * b.y;
-        if (a_distance != b_distance) return a_distance < b_distance;
-        if (a.y != b.y) return a.y < b.y;
-        return a.x < b.x;
-    });
-    return offsets;
-}();
+constexpr float kItemPointerRadius = 18.0f;
 
 bool environment_flag_disabled(const char* name)
 {
@@ -141,9 +117,26 @@ std::optional<ViewerRay> viewer_ray_from_viewport(
         pixel_x, pixel_y, viewport);
 }
 
-bool item_bounds_near_pointer(glm::vec2 pixel, const glm::mat4& view_projection,
-    ViewerViewport viewport, const AreaRenderScene& records, const PreviewScene& scene)
+AreaObjectSelection pick_visible_object(const ViewerRay& ray, const AreaRenderScene& records,
+    const PreviewScene& scene, AreaObjectSelectionOptions options)
 {
+    const auto hit = select_area_object(ray, records, scene, options);
+    if (hit.status != AreaObjectSelectionStatus::hit || hit.kind != nw::ObjectType::item) { return hit; }
+    const auto tile = select_area_object(ray, records, scene,
+        {.target = AreaObjectSelectionTarget::tile, .model_fade_amounts = options.model_fade_amounts});
+    if (tile.status == AreaObjectSelectionStatus::hit && tile.distance + 1.0e-4f < hit.distance) {
+        return {.status = AreaObjectSelectionStatus::miss};
+    }
+    return hit;
+}
+
+void assist_item_pick(glm::vec2 pixel, const glm::mat4& view_projection, const glm::mat4& inverse_view_projection,
+    ViewerViewport viewport, const AreaRenderScene& records, const PreviewScene& scene,
+    AreaObjectSelectionOptions options, AreaObjectSelection& result)
+{
+    options.triggers_enabled = false;
+    options.encounters_enabled = false;
+    float best = kItemPointerRadius * kItemPointerRadius;
     const auto bounds = records.bounds();
     const auto flags = records.flags();
     const auto kinds = records.kinds();
@@ -153,31 +146,43 @@ bool item_bounds_near_pointer(glm::vec2 pixel, const glm::mat4& view_projection,
     for (size_t index = 0; index < bounds.size(); ++index) {
         if (kinds[index] != nw::ObjectType::item
             || (flags[index] & AreaRenderScene::RecordFlag::render_enabled) == 0
+            || (flags[index] & AreaRenderScene::RecordFlag::preview_suppressed) != 0
             || !scene.valid_object_identity(objects[index])) {
             continue;
         }
         glm::vec2 minimum{std::numeric_limits<float>::infinity()};
         glm::vec2 maximum{-std::numeric_limits<float>::infinity()};
+        unsigned projected_corners = 0;
         for (unsigned corner = 0; corner < 8; ++corner) {
             const glm::vec3 point{
                 (corner & 1u) ? bounds[index].max.x : bounds[index].min.x,
                 (corner & 2u) ? bounds[index].max.y : bounds[index].min.y,
                 (corner & 4u) ? bounds[index].max.z : bounds[index].min.z};
             const glm::vec4 clip = view_projection * glm::vec4{point, 1.0f};
-            // A near-plane crossing cannot be bounded by projecting corners.
-            // Conservatively let the exact, viewport-clipped samples decide.
-            if (!finite_vec4(clip) || clip.w <= 1.0e-8f || clip.z < 0.0f) return true;
+            if (!finite_vec4(clip) || clip.w <= 1.0e-8f || clip.z < 0.0f) { continue; }
+            ++projected_corners;
             const auto projected = viewport_origin
                 + (glm::vec2{clip} / clip.w + 1.0f) * 0.5f * viewport_size;
             minimum = glm::min(minimum, projected);
             maximum = glm::max(maximum, projected);
         }
-        if (glm::all(glm::greaterThanEqual(pixel, minimum - static_cast<float>(kItemPointerRadius)))
-            && glm::all(glm::lessThanEqual(pixel, maximum + static_cast<float>(kItemPointerRadius)))) {
-            return true;
+        if (projected_corners == 0) { continue; }
+        // A box crossing the near plane cannot be bounded by its corners.
+        if (projected_corners == 8) {
+            const auto delta = glm::clamp(pixel, minimum, maximum) - pixel;
+            if (glm::dot(delta, delta) > best) { continue; }
         }
+        auto distance_squared = best;
+        const auto sample = nearest_item_sample(scene, records.model_indices()[index], records.model_instance_handles()[index],
+            view_projection, viewport_origin, viewport_size, pixel, distance_squared);
+        if (!sample) { continue; }
+        const auto ray = viewer_ray_from_viewport(inverse_view_projection, sample->x, sample->y, viewport);
+        if (!ray) { continue; }
+        const auto hit = pick_visible_object(*ray, records, scene, options);
+        if (hit.status != AreaObjectSelectionStatus::hit || hit.object != objects[index]) { continue; }
+        best = distance_squared;
+        result = hit;
     }
-    return false;
 }
 
 std::optional<uint32_t> debug_shape_selection_index(
@@ -565,37 +570,13 @@ void select_area_pointer_objects(
         const auto ray = viewer_ray_from_viewport(inverse_view_projection, pixel.x, pixel.y, viewport);
         if (!ray) continue;
         auto& result = selections[index];
-        result = select_area_object(*ray, records, scene, options);
-        if (result.status == AreaObjectSelectionStatus::hit && result.kind == nw::ObjectType::item) {
-            const auto tile = select_area_object(*ray, records, scene,
-                {.target = AreaObjectSelectionTarget::tile});
-            if (tile.status == AreaObjectSelectionStatus::hit && tile.distance + 1.0e-4f < result.distance) {
-                result = {.status = AreaObjectSelectionStatus::miss};
-            }
-        }
+        result = pick_visible_object(*ray, records, scene, options);
         if (result.status == AreaObjectSelectionStatus::invalid_input
             || options.target != AreaObjectSelectionTarget::object
-            || result.source == AreaObjectSelectionSource::area_record
-            || !item_bounds_near_pointer(pixel, view_projection, viewport, records, scene)) {
+            || result.source == AreaObjectSelectionSource::area_record) {
             continue;
         }
-        for (const auto offset : kItemPointerOffsets) {
-            const auto sample_ray = viewer_ray_from_viewport(inverse_view_projection,
-                pixel.x + static_cast<float>(offset.x), pixel.y + static_cast<float>(offset.y), viewport);
-            if (!sample_ray) continue;
-            const auto hit = select_area_object(*sample_ray, records, scene,
-                {.triggers_enabled = false, .encounters_enabled = false});
-            if (hit.status != AreaObjectSelectionStatus::hit || hit.kind != nw::ObjectType::item) {
-                continue;
-            }
-            const auto tile = select_area_object(*sample_ray, records, scene,
-                {.target = AreaObjectSelectionTarget::tile});
-            if (tile.status == AreaObjectSelectionStatus::hit && tile.distance + 1.0e-4f < hit.distance) {
-                continue;
-            }
-            result = hit;
-            break;
-        }
+        assist_item_pick(pixel, view_projection, inverse_view_projection, viewport, records, scene, options, result);
     }
 }
 
@@ -1255,7 +1236,7 @@ nw::ObjectHandle ViewerSession::update_area_item_hover(
                 ? scene_->material_overrides.get(model.previous[index])
                 : nullptr;
             auto material = previous ? previous->material : materials[index];
-            material.emissive = {0.45f, 0.30f, 0.06f};
+            material.emissive = {0.16f, 0.45f, 0.84f};
             material.emissive_index = preview_resources_->fallback_albedo_index();
             model.highlighted.push_back(scene_->material_overrides.create({.material = material}));
         }
@@ -1651,7 +1632,8 @@ void ViewerSession::clear()
     prepared_model_surfaces_.clear();
     silhouette_world_draws_.clear();
     silhouette_actor_draws_.clear();
-    outlined_actor_ = nw::ObjectHandle{};
+    set_area_hover_outline(nw::ObjectHandle{});
+    outlined_item_draws_.clear();
     outlined_actor_draws_.clear();
     clear_transient_debug_geometry();
     clear_tile_grid_debug_geometry();
@@ -2143,22 +2125,28 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             && !prepared_model_surfaces_.draws.empty();
         const bool outline_enabled = scene_kind_ == ViewerSceneKind::area
             && outlined_actor_.type == nw::ObjectType::creature;
+        const bool items_enabled = scene_kind_ == ViewerSceneKind::area
+            && (locate_items_ || outlined_item_.type == nw::ObjectType::item);
         bool partitioned = false;
-        if (silhouette_enabled || outline_enabled) {
+        if (silhouette_enabled || outline_enabled || items_enabled) {
             outlined_actor_draws_.clear();
+            outlined_item_draws_.clear();
             silhouette_world_draws_.clear();
             silhouette_actor_draws_.clear();
             const nw::ObjectHandle actor = camera_occlusion_config_.ignored_object;
             const auto& model_info = scene_->static_area_model_info;
             for (const auto& draw : prepared_model_surfaces_.draws) {
-                if (draw.material_mode != nw::render::MaterialMode::opaque
-                    && draw.material_mode != nw::render::MaterialMode::cutout) {
-                    continue;
-                }
                 const auto owner = draw.instance_source_index < model_info.size()
                     ? model_info[draw.instance_source_index].object
                     : nw::ObjectHandle{};
-                if (outline_enabled && owner == outlined_actor_) {
+                // Weapon parts can be transparent. Outline them here and let
+                // the normal transparent pass draw their interiors later.
+                if (items_enabled && owner.type == nw::ObjectType::item && (locate_items_ || owner == outlined_item_)) {
+                    outlined_item_draws_.push_back(draw);
+                } else if (draw.material_mode != nw::render::MaterialMode::opaque
+                    && draw.material_mode != nw::render::MaterialMode::cutout) {
+                    continue;
+                } else if (outline_enabled && owner == outlined_actor_) {
                     outlined_actor_draws_.push_back(draw);
                 } else if (silhouette_enabled && owner == actor) {
                     silhouette_actor_draws_.push_back(draw);
@@ -2166,7 +2154,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                     silhouette_world_draws_.push_back(draw);
                 }
             }
-            partitioned = !silhouette_actor_draws_.empty() || !outlined_actor_draws_.empty();
+            partitioned = !silhouette_actor_draws_.empty() || !outlined_actor_draws_.empty() || !outlined_item_draws_.empty();
         }
 
         const auto draw_sky = [&] {
@@ -2206,6 +2194,11 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             // every expanded part together with the normal creature draw.
             submit(outlined_actor_draws_, Pass::outline);
             submit(outlined_actor_draws_, Pass::opaque_cutout);
+            if (!outlined_item_draws_.empty()) {
+                render_model_ctx.outline_color = {0.24f, 0.68f, 1.0f, 1.0f};
+                submit(outlined_item_draws_, Pass::outline);
+                submit(outlined_item_draws_, Pass::opaque_cutout);
+            }
         } else {
             render_scene_pass(render_context, nw::render::RenderPassSelection::opaque_cutout);
             draw_sky();
@@ -2519,7 +2512,8 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     prepared_model_surfaces_.clear();
     silhouette_world_draws_.clear();
     silhouette_actor_draws_.clear();
-    outlined_actor_ = nw::ObjectHandle{};
+    set_area_hover_outline(nw::ObjectHandle{});
+    outlined_item_draws_.clear();
     outlined_actor_draws_.clear();
     clear_transient_debug_geometry();
     clear_tile_grid_debug_geometry();

@@ -280,8 +280,9 @@ ModelPipelinePass model_color_pass(RenderPassSelection pass) noexcept
 bool render_model_material_visible_in_pass(MaterialMode mode, RenderPassSelection pass) noexcept
 {
     switch (pass) {
-    case RenderPassSelection::opaque_cutout:
     case RenderPassSelection::outline:
+        return mode != MaterialMode::water;
+    case RenderPassSelection::opaque_cutout:
     case RenderPassSelection::silhouette:
         return mode == MaterialMode::opaque || mode == MaterialMode::cutout;
     case RenderPassSelection::water:
@@ -446,8 +447,10 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         return false;
     }
 
-    const ModelDrawConstants draw{
+    ModelDrawConstants draw{
         world, normal_matrix, make_render_model_surface_constants(material, ctx, surface_fade_amount)};
+    // The outline pass only reads cutout inputs and the solid edge color.
+    if (pipeline_pass == ModelPipelinePass::outline) { draw.surface.emissive = render_ctx.outline_color; }
 
     auto draw_uniforms = nw::gfx::allocate_uniform_span(render_ctx.gfx, sizeof(ModelDrawConstants));
     if (!scene_uniforms.data || !draw_uniforms.data) {
@@ -682,7 +685,7 @@ bool upload_render_model_views(const ModelRenderContext& render_ctx,
 ModelRenderContext prepare_render_model_view(
     const ModelRenderContext& render_ctx, const SceneConstants& view)
 {
-    ModelRenderContext result{render_ctx.gfx, render_ctx.gpu};
+    ModelRenderContext result = render_ctx;
     if (!upload_render_model_views(render_ctx, {&view, 1}, {&result.view_uniforms, 1})) {
         return {render_ctx.gfx, render_ctx.gpu};
     }

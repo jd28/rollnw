@@ -29,8 +29,8 @@ then transfers the watch dagger. Ordinary equip rules still apply.
   Actor identities include generation because an area index can be reused or
   change on removal. The existing lookup converts each endpoint to an index.
 - The 20 Hz RNSP pose stream owns HP, death and the attack phase. The
-  client stores swing, reaction and first observed death ticks, two
-  outcome flags and the guard after the last swing per actor. Death and
+  client stores the pending windup, confirmed swing, reaction and first
+  observed death ticks and the guard after the last confirmed swing. Death and
   movement take precedence over swings and reactions. An idle attacker
   loops its ready stance between swings.
   Removal, a new baseline or resurrection clears old cues. A corpse first
@@ -43,8 +43,8 @@ then transfers the watch dagger. Ordinary equip rules still apply.
   have no cue. Additional storage is linear in visible actors and transferred
   snapshot items. An item transfer checks the area snapshot and membership
   reconciliation visits the changed item table. Only decisions from scripts
-  enter server admission. No new poller, wire message, navigation loop or
-  combat scheduler was added.
+  enter server admission. Windups reuse the combat scheduler, the existing
+  actor pass and the reliable event stream.
 
 ## Melee spacing
 
@@ -107,30 +107,81 @@ alternate list only for the second guard and falls back to the ordinary
 list when the rig lacks those clips. The two NWN1 one-handed slashes end
 in opposite guards, both with the weapon in the right hand.
 
-In the patrol resources the melee swings last 1 s and mark contact at
-0.5 s. NWN1 starts the dodge with the swing and offsets damage reactions
-and lethal falls to contact. HP and damage remain immediate on the server.
-Each fall lasts 1 s. Timing for other profiles belongs to their display rows.
+### Melee contact
+
+The patrol swings last one second and mark contact halfway through.
+When an actor action enters reach of a creature, the server calls the
+optional combat policy `resolve_attack_windup_ticks(Creature)` once for the
+sequence. NWN1 returns 30 ticks for melee and zero for ranged attacks.
+Missing or invalid hooks and results outside 0..255 use zero. Explicit
+script schedules, reactions and follow-ups keep their existing timing.
+
+On the simulation thread the action starts before the event clock advances.
+The first melee roll is due 30 ticks after the start is published. Later
+rolls retain the policy's impact-to-impact cooldown. Windup is capped at
+that interval. Leaving reach, stopping or changing target invalidates the
+old scheduled callback. A blocked roll produces no damage or confirmed hit.
+
+Each area keeps one 8-byte deadline per dense actor index until contact,
+cancellation or removal. It follows swap removal and resets on restore.
+The existing vitals pass compares these deadlines with the scheduler after
+event processing. Only active attacks need scheduler lookups. Actor handles
+retain their generation across the network because indices can change.
+
+RNSE v1 kind 18 adds one 44-byte reliable row at windup start, with source,
+target and 1..255 ticks to impact in value0. A new start replaces an older
+one. Zero with an empty target cancels the source's pending swing. Updated
+peers are required for this event kind. `attack_resolved` retains the kill
+bit and carries the actual windup in the high byte of flags. The client
+uses the result tick minus that lead to recover a missed start, even after
+a baseline. Invalid bounds and unseen actors produce no cue.
+
+Only a confirmed result changes guards. On melee contact, damage numbers
+and hit reactions start immediately. A miss samples the dodge at contact.
+Death still requires a dead pose. Immediate attacks use the profile's
+existing result-relative delays. No animation commits damage.
 
 The client retains the three newest confirmed hits per actor, including
-zero damage. Misses leave this history intact. Numbers start at the flinch
-or lethal fall delay, rise for one simulation second and pause with the
-simulation. The HUD projects the visible model and its attached parts once
+zero damage. Misses leave this history intact. Numbers rise for one
+simulation second and pause with the simulation. The HUD projects the
+visible model and its attached parts once
 per target with active numbers. Removal, baseline replacement and
 resurrection discard old hits.
 
 ## Live interaction and equipment
 
-- NWN1 opts in to the same faction comparison as its melee rules. RNSP v1/v2
+- NWN1 opts in to the same faction comparison as its melee rules. RNSP
   pose bit 4 means hostile to this viewer. An active attack against the
   controlled actor also sets the bit. Missing or invalid faction IDs outside
-  0..65535 do not establish hostility. The simulation compares only published
+  0..65535 do not establish hostility. Pose publication compares only published
   rows, up to 256 actors and the viewer per packet. It uses two bounded scratch
   arrays. No faction ID or extra bytes go on the wire. Player hover and click
   share one decision. A hovered living hostile gets a red outline. The
   renderer draws eight depth-tested offsets of its opaque and cutout
   geometry before filling the animated model. DM selection keeps its Shift
   override.
+- RNSP bit 5 marks the viewer's current attack target, including pursuit.
+  After a death the server checks players still attacking a dead creature.
+  It reads factions once for the affected area and scans up to 4,096 poses
+  per affected player. Within the horizontal area of interest, shortest
+  3D distance wins, then lowest packed handle. All choices use the settled
+  death flags before the next batch of attacks is submitted. No candidate
+  leaves the existing action to finish normally. NPC scripts and DM commands
+  retain control of their actors.
+- F9, Direct and Play use the same ground item picker and light blue
+  outline. Tab highlights visible items. Hover shows the game-facing name
+  in a shared tooltip. The NWN1 profile returns the base type for unidentified
+  items and the authored name for identified items. Area view flag 32 adds
+  one string per ground item in placement order. An absent name uses “Item”.
+- The simulation resolves pickup and hand clips from the actor's model and
+  supermodels. It stops and faces the actor toward the item within one unit.
+  The grab ends with one validated transfer, then plays in reverse. The
+  viewer hides every main-hand part until the action ends or is cancelled.
+  Equipment and off-hand visuals stay intact. Missing
+  clips keep the immediate transfer. RNSP v3 uses the v2 scale layout and
+  stores a clip index and 60 Hz sample in the reserved 16 bits on each pose.
+  Frames without item animation still use v1 or v2. A single viewer sampler
+  consumes both detached F9 and interpolated server poses.
 - RNSC v1 command 21 reads one page of the sender's controlled creature.
   Reject foreign targets and pages outside its current grid. Coalesce page
   requests without interrupting gameplay. A page request, item action,
@@ -157,24 +208,32 @@ resurrection discard old hits.
 player commands through the preview simulation. It consumes pose, event,
 inventory and journal batches in process. It checks the scout and wolf cursors,
 dagger handoff and visual, page selection, equipment changes, pursuit,
-both sides' swings, three kills, a single sword transfer, both completed
+both sides' swings, three kills from one attack command, a single sword transfer, both completed
 objectives and the follow-up greeting. Scene-action and RmlUi tests cover stale
 input, fallback clips, disabled picking and the health readout.
 
 With full assets, `ClientGfxResources.PatrolCombat` replays the scenario
-offscreen. It checks the ground sword, the three attached weapon parts,
+offscreen. It checks blue pixels on Tab and direct hover, picks the sword
+from its rendered bounds and checks that it disappears on transfer. The
+patrol replay checks pose and area codecs, the grab and recovery, inventory
+ownership and the Direct DM role.
+It checks the three attached weapon parts,
 unequipping and re-equipping, both strikes and both guards. For each swing,
 the sampled joint rotations at its start and end must be closer to the
 corresponding guard than to the opposite guard. It also compares the wolf
 with and without the hover outline and projects a confirmed hit above its
 target.
 
-- The client learns the outcome at resolution. Matching HUD damage timing
-  to an earlier swing onset would require scheduled starts and cancellation
-  data. A client clip must never decide damage.
+`SimPolicy.ForgedClientAttackRangeParam0CannotWidenReach` checks cancellation
+one tick before contact, loss of reach on a repeated click and the interval
+between windup and impact on consecutive swings. The two-peer combat
+loopback test receives starts and results on both clients. The live client
+tests cover a cancelled swing, miss, hit and lethal result after a baseline.
+
+- The pose and event streams arrive independently. A late HP or death
+  pose can still trail the result on a remote client.
 - An interactive session still needs to confirm picking and dropped-item
-  placement. The development sandbox denied loopback socket creation, so
-  acceptance here covers the in-process simulation and offscreen client paths.
+  placement.
 - The initial area snapshot has no ground model for items that started in
   someone's pack. Live play blocks dropping those items until a ground visual
   can be delivered with a transfer. Other players' worn equipment changes and

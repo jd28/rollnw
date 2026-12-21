@@ -1479,6 +1479,7 @@ bool restore_live_checkpoint(SimRuntime& runtime,
         for (uint32_t idx = 0; idx < live_area.actor_handles.size(); ++idx) {
             all_actor_indices.push_back(idx);
             live_area.actions[idx] = gameplay::ActorActionState{.actor = live_area.actor_handles[idx]};
+            live_area.announced_impacts[idx] = 0;
         }
         if (live_nav.initialized) {
             release_area_nav_actors(live_area, live_nav, all_actor_indices);

@@ -1,5 +1,6 @@
 #include "../tools/client/client_rml_runtime.hpp"
 #include "../tools/client/item_editor_data_model.hpp"
+#include "../tools/client/live_play_runtime.hpp"
 #include "../tools/client/play_preview_inventory.hpp"
 #include "../tools/client/rml_nwgfx_renderer.hpp"
 #include "../tools/client/runtime_input.hpp"
@@ -474,14 +475,7 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     const auto sample_equipment_pose = [&] {
         const auto action = toolset_preview_action_state(preview.session);
         viewer::AreaCreatureAnimationInput input{.owner = started.actor};
-        if (action.phase == nw::gameplay::ActionPhase::drawing) {
-            const auto duration = action.hand_timings[0].duration_ticks;
-            const auto pose_tick = action.kind == nw::gameplay::ActionKind::unequip
-                ? duration - std::min(action.elapsed_ticks, duration)
-                : action.elapsed_ticks;
-            input.action = viewer::AreaCreatureActionAnimation::draw_right;
-            input.action_time = static_cast<float>(pose_tick) / nw::gameplay::action_ticks_per_second;
-        }
+        apply_item_animation(input, nw::gameplay::item_action_pose(action));
         ASSERT_EQ(scene->update_area_creature_animations({&input, 1}).rejected_input_count, 0u);
         // Inspect a completed render so pose sampling and dependent attachment
         // updates run together, just as they do in the client.
@@ -653,7 +647,23 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             }
             EXPECT_GT(retained, 0u);
         }
-        if (action == PreviewItemAction::equip) { EXPECT_GT(scene->scene()->static_models.size(), model_count_before); }
+        if (action == PreviewItemAction::equip) {
+            EXPECT_GT(scene->scene()->static_models.size(), model_count_before);
+            // The detached F9 scene keeps the same attachment instances when
+            // a pickup is interrupted by a new movement command.
+            for (const auto motion : {viewer::AreaCreatureActionAnimation::pickup, viewer::AreaCreatureActionAnimation::none}) {
+                const viewer::AreaCreatureAnimationInput input{.owner = started.actor, .action = motion};
+                ASSERT_EQ(scene->update_area_creature_animations({&input, 1}).rejected_input_count, 0u);
+                size_t parts = 0;
+                for (size_t model = 0; model < scene->scene()->static_area_model_info.size(); ++model) {
+                    const auto& info = scene->scene()->static_area_model_info[model];
+                    if (info.object != started.actor || !info.main_hand_item) { continue; }
+                    ++parts;
+                    EXPECT_EQ(scene->scene()->static_model_instance(model)->visible, motion == viewer::AreaCreatureActionAnimation::none);
+                }
+                EXPECT_GT(parts, 0u);
+            }
+        }
         if (action == PreviewItemAction::unequip) { EXPECT_LT(scene->scene()->static_models.size(), model_count_before); }
         EXPECT_EQ(has_visual(item), action == PreviewItemAction::drop);
         EXPECT_TRUE(has_visual(started.actor));
@@ -950,18 +960,12 @@ TEST(ClientGfxResources, PickupApproachRendersAndPublishesInventory)
             EXPECT_GT(scene->update_area_object_spatial_states(preview.spatial_rows).render_model_root_count, 0u);
             const auto action = toolset_preview_action_state(preview.session);
             grab_frames += action.phase == nw::gameplay::ActionPhase::grabbing;
-            const std::array animations{viewer::AreaCreatureAnimationInput{
+            std::array animations{viewer::AreaCreatureAnimationInput{
                 .owner = started.actor,
                 .locomotion = preview.locomotion_rows[0] == PreviewActorLocomotion::walking_forward
                     ? viewer::AreaCreatureLocomotion::walking_forward
-                    : viewer::AreaCreatureLocomotion::idle,
-                .action_time = static_cast<float>(action.phase == nw::gameplay::ActionPhase::recovering
-                                       ? action.pickup_ticks - action.elapsed_ticks
-                                       : action.elapsed_ticks)
-                    / nw::gameplay::action_ticks_per_second,
-                .action = action.phase == nw::gameplay::ActionPhase::grabbing || action.phase == nw::gameplay::ActionPhase::recovering
-                    ? viewer::AreaCreatureActionAnimation::pickup
-                    : viewer::AreaCreatureActionAnimation::none}};
+                    : viewer::AreaCreatureLocomotion::idle}};
+            apply_item_animation(animations.front(), nw::gameplay::item_action_pose(action));
             ASSERT_EQ(scene->update_area_creature_animations(animations).rejected_input_count, 0u);
         }
         (void)scene->update_area_item_hover(frame < 64 ? std::optional{pixel} : std::nullopt, viewport);

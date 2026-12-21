@@ -10,6 +10,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/rules/items.hpp>
 #include <nw/serialization/GffBuilder.hpp>
+#include <nw/server/workspace_views.hpp>
 #include <nw/smalls/Array.hpp>
 #include <nw/smalls/runtime.hpp>
 
@@ -246,6 +247,24 @@ std::optional<nw::toolset::ItemPropertyRecord> first_available_property(
 }
 
 } // namespace
+
+TEST(ClientSmallsItemEditor, GameItemNamesRespectIdentification)
+{
+    ASSERT_TRUE(nwk::load_module("test_data/user/modules/DockerDemo.mod"));
+    auto* item = nwk::objects().load<nw::Item>("nw_wswss001");
+    ASSERT_NE(item, nullptr);
+    item->name = nw::LocString{};
+    item->name.add(nw::LanguageID::english, "Captain's Sword");
+    const std::array items{item->handle()};
+    std::array<std::string, 1> names;
+    ASSERT_TRUE(write_item_stats_int(nwk::runtime(), items[0], "identified", 0));
+    ASSERT_TRUE(nw::server::capture_game_item_names(items, names));
+    EXPECT_EQ(names[0], "Short Sword");
+    ASSERT_TRUE(write_item_stats_int(nwk::runtime(), items[0], "identified", 1));
+    ASSERT_TRUE(nw::server::capture_game_item_names(items, names));
+    EXPECT_EQ(names[0], "Captain's Sword");
+    EXPECT_FALSE(nw::server::capture_game_item_names(items, {}));
+}
 
 TEST(ClientSmallsItemEditor, GeneralRowsReadTheLiveItem)
 {

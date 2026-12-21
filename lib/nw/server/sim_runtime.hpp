@@ -34,7 +34,7 @@ constexpr uint32_t sim_default_pose_keyframe_slice = 8;
 constexpr size_t sim_eager_nav_area_threshold = 16;
 constexpr uint8_t sim_move_axis_hold_ticks = 6;
 constexpr float sim_default_aoi_radius = 60.0f;
-constexpr float sim_default_pickup_reach = 1.5f;
+constexpr float sim_default_pickup_reach = gameplay::default_pickup_reach;
 
 struct SimSessionInputState {
     uint64_t last_sequence = 0;
@@ -56,6 +56,7 @@ struct SimSessionInputState {
     bool journal_snapshot_baseline = true;
     uint32_t pose_keyframe_cursor = 0;
     uint32_t pose_overflow_cursor = 0;
+    ObjectHandle published_attack_target{};
     absl::flat_hash_set<uint64_t> visible_actors;
     std::deque<SimEventRow> pending_reliable_events;
     std::deque<SimConversationSnapshot> pending_conversation_snapshots;

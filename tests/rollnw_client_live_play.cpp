@@ -572,6 +572,89 @@ TEST(LivePlayClientTest, BuildLiveWorldClickCommandsMapsAllTargetsAndRejectsInva
     EXPECT_FALSE(dm_out[1].has_value());
 }
 
+TEST(LivePlayClientTest, WindupCanBeCancelledAndOnlyContactCommitsTheGuardAndDamage)
+{
+    using Action = render::viewer::AreaCreatureActionAnimation;
+    using Event = server::SimEventKind;
+    LivePlaySession session;
+    session.world = 7;
+    session.area_handle = make_handle(5, ObjectType::area);
+    const auto hero = make_handle(42, ObjectType::creature);
+    const auto wolf = make_handle(43, ObjectType::creature);
+    session.controlled_actor = hero;
+    server::SimPoseFrame poses{.world = 7, .area = session.area_handle, .actors = {{.actor = hero}, {.actor = wolf, .hp_current = 8, .hp_max = 8}}};
+    PreviewCameraState camera{};
+    LiveSceneFrameUpdates scene;
+    const auto sample = [&](uint64_t tick, std::vector<server::SimEventRow> rows) {
+        poses.tick = tick;
+        const double now = static_cast<double>(tick) / 60.0;
+        ASSERT_EQ(apply_live_pose_frames(session, {&poses, 1}, now).applied, 1u);
+        if (!rows.empty()) {
+            server::SimEventBatch batch{.world = 7, .tick = tick, .area = session.area_handle, .events = std::move(rows)};
+            ASSERT_EQ(apply_live_event_batches(session, {&batch, 1}).applied, 1u);
+        }
+        ASSERT_TRUE(build_live_scene_frame_updates(session, now, camera, scene));
+        ASSERT_EQ(scene.creature_animations.size(), 2u);
+    };
+    server::SimEventRow start{.source = hero, .target = wolf, .value0 = 30, .kind = Event::attack_windup};
+    auto invalid = start;
+    invalid.value0 = 256;
+    ASSERT_NO_FATAL_FAILURE(sample(57, {invalid}));
+    EXPECT_EQ(scene.creature_animations[0].action, Action::none);
+    ASSERT_NO_FATAL_FAILURE(sample(60, {start}));
+    ASSERT_NO_FATAL_FAILURE(sample(75, {}));
+    EXPECT_EQ(scene.creature_animations[0].action, Action::swing);
+    EXPECT_FLOAT_EQ(scene.creature_animations[0].action_time, 0.25f);
+    EXPECT_FALSE(session.actors[0].alternate_guard);
+    EXPECT_EQ(session.outcomes.front().event.kind, Event::none);
+    EXPECT_TRUE(scene.damage.empty());
+    ASSERT_NO_FATAL_FAILURE(sample(78, {{.source = hero, .kind = Event::attack_windup}}));
+    EXPECT_EQ(scene.creature_animations[0].action, Action::none);
+    EXPECT_FALSE(session.actors[0].alternate_guard);
+
+    ASSERT_NO_FATAL_FAILURE(sample(90, {start}));
+    server::SimEventRow hit{.source = hero, .target = wolf, .value0 = 4, .value1 = int(AttackResult::hit_by_roll), .kind = Event::attack_resolved, .flags = 30u << 8};
+    poses.actors[1].hp_current = 4;
+    ASSERT_NO_FATAL_FAILURE(sample(120, {hit}));
+    EXPECT_TRUE(session.actors[0].alternate_guard);
+    EXPECT_FALSE(scene.creature_animations[0].alternate_guard);
+    EXPECT_FLOAT_EQ(scene.creature_animations[0].action_time, 0.5f);
+    EXPECT_EQ(scene.creature_animations[1].action, Action::flinch);
+    EXPECT_FLOAT_EQ(scene.creature_animations[1].action_time, 0.0f);
+    ASSERT_EQ(scene.damage.size(), 1u);
+    EXPECT_FLOAT_EQ(scene.damage.front().progress, 0.0f);
+    LivePlayHudState hud;
+    ASSERT_TRUE(sync_live_play_hud_state(session, hud));
+    EXPECT_EQ(hud.opponent_hp, 4);
+    EXPECT_EQ(hud.outcomes.front().value0, 4);
+
+    auto miss = hit;
+    miss.value0 = 0;
+    miss.value1 = int(AttackResult::miss_by_roll);
+    ASSERT_NO_FATAL_FAILURE(sample(180, {start}));
+    ASSERT_NO_FATAL_FAILURE(sample(210, {miss}));
+    EXPECT_TRUE(scene.creature_animations[0].alternate_guard);
+    EXPECT_FALSE(session.actors[0].alternate_guard);
+    EXPECT_EQ(scene.creature_animations[1].action, Action::dodge);
+    EXPECT_TRUE(scene.damage.empty());
+
+    // A mid-swing baseline discards the start. Recover from the reliable
+    // resolution even when the dead pose was received first.
+    poses.flags = server::sim_pose_frame_flag_baseline;
+    ASSERT_NO_FATAL_FAILURE(sample(288, {}));
+    poses.flags = 0;
+    poses.actors[1].hp_current = 0;
+    poses.actors[1].pose_flags = server::pose_flag_dead;
+    hit.value2 = 1;
+    hit.flags |= 1u;
+    ASSERT_NO_FATAL_FAILURE(sample(300, {hit}));
+    EXPECT_FLOAT_EQ(scene.creature_animations[0].action_time, 0.5f);
+    EXPECT_EQ(scene.creature_animations[1].action, Action::fall);
+    EXPECT_FLOAT_EQ(scene.creature_animations[1].action_time, 0.0f);
+    ASSERT_EQ(scene.damage.size(), 1u);
+    EXPECT_FLOAT_EQ(scene.damage.front().progress, 0.0f);
+}
+
 TEST(LivePlayClientTest, LethalContactFallsOnceAndBaselinesStartAtRest)
 {
     using Loc = render::viewer::AreaCreatureLocomotion;
@@ -1459,13 +1542,15 @@ fn bind_scout(c: Creature) {
     block->creatures.push_back(guide);
 }
 
-void replay_missing_patrol(bool graphics)
+void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role)
 {
     namespace fs = std::filesystem;
     using Kind = server::SimCommandKind;
     TestGfxRuntime gpu;
     if (graphics && !gpu.initialize()) { GTEST_SKIP() << "Offscreen Vulkan unavailable"; }
-    const fs::path project{graphics ? "tmp/gameplay/patrol_visuals" : "tmp/gameplay/missing_patrol"};
+    const bool dm = role == server::SimSessionRole::dm;
+    const fs::path project{dm ? "tmp/gameplay/direct_pickup" : graphics ? "tmp/gameplay/patrol_visuals"
+                                                                        : "tmp/gameplay/missing_patrol"};
     auto& objects = kernel::objects();
     auto* block = objects.make<Area>();
     ASSERT_NE(block, nullptr);
@@ -1497,8 +1582,9 @@ fn bind_wolf(c: Creature) {
 }
 )"),
         nullptr);
+    // The nearest follow-up is deliberately last in storage order.
     const std::array pack_positions{glm::vec3{13.2f, 9.0f, 0.2f},
-        glm::vec3{15.5f, 7.0f, 0.2f}, glm::vec3{12.4f, 5.2f, 0.2f}};
+        glm::vec3{12.4f, 5.2f, 0.2f}, glm::vec3{15.5f, 7.0f, 0.2f}};
     for (auto pos : pack_positions) {
         auto* wolf = objects.load<Creature>("nw_wolf");
         ASSERT_NE(wolf, nullptr);
@@ -1515,9 +1601,10 @@ fn bind_wolf(c: Creature) {
     auto* blade = objects.load<Item>("nw_wswss001");
     ASSERT_NE(blade, nullptr);
     blade->tag = kernel::strings().intern("PATROL_BLADE");
-    ASSERT_TRUE(objects.components().set_position(blade->handle(), {13.5f, 3.5f, 0.2f}));
+    // Leave the blade in the open street, clear of the approach to the pack.
+    ASSERT_TRUE(objects.components().set_position(blade->handle(), {11.1f, 3.5f, 0.0f}));
     block->items.push_back(blade);
-    ASSERT_NO_FATAL_FAILURE(test::write_gameplay_module(project, *block, {13.3f, 17.2f, 0.2f}));
+    ASSERT_NO_FATAL_FAILURE(test::write_gameplay_module(project, *block, dm ? glm::vec3{11.1f, 5.0f, 0.2f} : glm::vec3{13.3f, 17.2f, 0.2f}));
     const auto shared = project / "shared";
     fs::create_directories(shared / "scripts");
     fs::create_directories(shared / "conversations");
@@ -1539,7 +1626,7 @@ fn bind_wolf(c: Creature) {
     thanks->add_string("I'll take the next watch.");
     auto* accept = offer->add_string("I'll go. Show me the way.");
     accept->node->script_action = Resref{"patrol:accept"};
-    auto* instructions = accept->add_string("Take my dagger. Press I to check your gear. Follow the street south and click a wolf to fight. Pick up the captain's sword beyond the pack, then come back to me. Press J to check your progress.");
+    auto* instructions = accept->add_string("Take my dagger. Press I to check your gear. Follow the street south and click a wolf to fight the pack. Hold Tab to spot the captain's sword in blue just beyond them. Pick it up and come back to me. Press J to check your progress.");
     instructions->node->speaker = "Gate scout";
     instructions->add_string("Understood.");
     nlohmann::json json;
@@ -1558,9 +1645,10 @@ fn bind_wolf(c: Creature) {
     server::World world;
     ASSERT_TRUE(server::initialize_world(world, 1, 1));
     server::SimRuntime sim;
-    ASSERT_TRUE(server::initialize_sim_runtime(sim, world, server::RunMode::preview_game, 1, 0));
+    ASSERT_TRUE(server::initialize_sim_runtime(sim, world, mode, 1, 0));
     std::string diagnostic;
     ASSERT_TRUE(server::populate_sim_runtime_from_module(sim, *module, diagnostic)) << diagnostic;
+    sim.sessions[0].role = role;
     ObjectHandle hero{};
     server::AreaInstanceId bound{};
     ASSERT_TRUE(server::bind_sim_session_on_join(sim, 0, hero, bound, diagnostic)) << diagnostic;
@@ -1576,6 +1664,8 @@ fn bind_wolf(c: Creature) {
     auto& client = play.session;
     client.world = sim.world.incarnation;
     client.controlled_actor = hero;
+    client.role = role;
+    client.run_mode = mode;
     client.area_handle = live->area_handle;
     client.area_view.emplace();
     const server::WorkspaceAreaSource source{area->handle(), 1, 1, false};
@@ -1583,6 +1673,13 @@ fn bind_wolf(c: Creature) {
     ASSERT_TRUE(server::capture_workspace_areas(objects, client.world, {&source, 1}, captured, diagnostic)) << diagnostic;
     client.area_view->context = {client.world, 1, 1};
     client.area_view->view = std::move(captured.front().view);
+    std::string area_wire;
+    ASSERT_TRUE(server::encode_area_views({&*client.area_view, 1}, {&area_wire, 1}, diagnostic)) << diagnostic;
+    const std::string_view area_bytes = area_wire;
+    client.area_view.emplace();
+    ASSERT_TRUE(server::decode_area_views({&area_bytes, 1}, {&*client.area_view, 1}, diagnostic)) << diagnostic;
+    ASSERT_EQ(client.area_view->view.item_names.size(), 1u);
+    EXPECT_FALSE(client.area_view->view.item_names.front().empty());
     render::viewer::ViewerDevice device{gpu.context, kernel::resman()};
     std::unique_ptr<render::viewer::ViewerSession> session;
     if (graphics) {
@@ -1631,6 +1728,15 @@ fn bind_wolf(c: Creature) {
         }
         ASSERT_EQ(parts.size(), armed ? 3u : 0u);
         if (!armed) { return; }
+        // Interrupt a pickup before transfer. All parts of the existing
+        // weapon must return on the first replacement pose.
+        for (const auto action : {Action::pickup, Action::none}) {
+            const render::viewer::AreaCreatureAnimationInput input{.owner = hero, .action = action};
+            ASSERT_EQ(viewer.update_area_creature_animations({&input, 1}).rejected_input_count, 0u);
+            for (const auto i : parts) {
+                EXPECT_EQ(scene.static_model_instance(i)->visible, action != Action::pickup);
+            }
+        }
         // Exercise the same rig and its socket children through two complete guard changes.
         const auto sample = [&](bool alternate, Action action, std::string_view expected) {
             const render::viewer::AreaCreatureAnimationInput input{
@@ -1684,7 +1790,8 @@ fn bind_wolf(c: Creature) {
     LivePlayHudState hud;
     LiveSceneFrameUpdates scene;
     PreviewCameraState camera{};
-    bool hero_swung = false, wolf_swung = false;
+    bool hero_wound_up = false, wolf_wound_up = false;
+    std::vector<uint64_t> expected_contact(live->actor_handles.size());
     bool checked_outline = false, checked_number = false;
     constexpr std::array<uint32_t, 1> peers{0};
     std::vector<uint32_t> recipients;
@@ -1700,7 +1807,14 @@ fn bind_wolf(c: Creature) {
         server::SimPoseFrame frame;
         uint8_t published = 0;
         ASSERT_TRUE(server::collect_sim_pose_frames(sim, peers, {&frame, 1}, {&published, 1}));
-        if (published) { ASSERT_EQ(apply_live_pose_frames(client, {&frame, 1}, now).applied, 1u); }
+        if (published) {
+            std::string wire;
+            ASSERT_TRUE(server::encode_sim_pose_frames({&frame, 1}, {&wire, 1}, diagnostic)) << diagnostic;
+            const std::string_view bytes = wire;
+            server::SimPoseFrame decoded;
+            ASSERT_TRUE(server::decode_sim_pose_frames({&bytes, 1}, {&decoded, 1}, diagnostic)) << diagnostic;
+            ASSERT_EQ(apply_live_pose_frames(client, {&decoded, 1}, now).applied, 1u);
+        }
         ASSERT_TRUE(server::collect_sim_event_batch_chunks(sim, peers, recipients, batches));
         ASSERT_EQ(apply_live_event_batches(client, batches).applied, batches.size());
         ASSERT_TRUE(server::collect_sim_journal_snapshots(sim, peers, recipients, journals));
@@ -1737,14 +1851,25 @@ fn bind_wolf(c: Creature) {
             checked_number = true;
         }
         for (const auto& animation : scene.creature_animations) {
-            if (animation.action == render::viewer::AreaCreatureActionAnimation::swing) {
-                hero_swung |= animation.owner == hero;
-                wolf_swung |= animation.owner != hero;
+            if (animation.action == render::viewer::AreaCreatureActionAnimation::swing && animation.action_time < 0.5f) {
+                hero_wound_up |= animation.owner == hero;
+                wolf_wound_up |= animation.owner != hero;
             }
         }
         for (const auto& batch : batches) {
             for (const auto& ev : batch.events) {
+                if (ev.kind == server::SimEventKind::attack_windup) {
+                    auto& due = expected_contact[live->actor_index_by_handle.at(ev.source.to_ull())];
+                    EXPECT_TRUE(ev.value0 == 0 || ev.value0 == 30);
+                    due = ev.value0 ? batch.tick + ev.value0 : 0;
+                }
                 if (ev.kind == server::SimEventKind::attack_resolved) {
+                    if (ev.flags >> 8) {
+                        EXPECT_EQ(ev.flags >> 8, 30);
+                        auto& due = expected_contact[live->actor_index_by_handle.at(ev.source.to_ull())];
+                        EXPECT_EQ(batch.tick, due);
+                        due = 0;
+                    }
                     if (ev.source == hero) {
                         const auto& player_pose = live->poses[live->actor_index_by_handle.at(hero.to_ull())];
                         const auto& target_pose = live->poses[live->actor_index_by_handle.at(ev.target.to_ull())];
@@ -1793,6 +1918,103 @@ fn bind_wolf(c: Creature) {
         ASSERT_EQ(status, server::Status::ok);
         ASSERT_NO_FATAL_FAILURE(step());
     };
+    const auto hero_idx = live->actor_index_by_handle.at(hero.to_ull());
+    const auto check_pickup = [&](ObjectHandle pick) {
+        const auto pickup = build_live_world_click_command({.kind = LiveWorldClickKind::item, .target = pick});
+        ASSERT_TRUE(pickup);
+        ASSERT_EQ(pickup->kind, Kind::pickup_item);
+        ASSERT_NO_FATAL_FAILURE(submit(pickup->kind, pickup->target));
+        using Motion = render::viewer::AreaCreatureActionAnimation;
+        const auto& action = live->actions[hero_idx];
+        float grab_time = 0, recovery_time = 0;
+        bool recovered = false;
+        bool rendered_grab = false, rendered_recovery = false;
+        const auto render_pose = [&](const char* file, float sample_time, bool holding) {
+            auto& viewer = *session;
+            const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+            ASSERT_TRUE(sync_live_play_scene(play, viewer, now));
+            viewer.camera().set_orbit_view(live->poses[hero_idx].position + glm::vec3{0, 0, 0.8f}, 4.5f, 174.0f, 23.0f);
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_NE(cmd, nullptr);
+            viewer.tick(0);
+            viewer.render(cmd, {0, 0, 256, 256});
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, file));
+            gfx::wait_idle(gpu.context);
+            const auto& installed = *viewer.scene();
+            const auto& records = *installed.area_render_scene;
+            size_t parts = 0;
+            bool sampled = false;
+            for (uint32_t k = 0; k < installed.static_models.size(); ++k) {
+                const auto& info = installed.static_area_model_info[k];
+                if (info.object != hero) { continue; }
+                const auto* instance = installed.static_model_instance(k);
+                ASSERT_NE(instance, nullptr);
+                if (info.main_hand_item) {
+                    ++parts;
+                    EXPECT_EQ(instance->visible, holding);
+                    const auto record = records.record_index_for_render_model(k);
+                    ASSERT_LT(record, records.flags().size());
+                    EXPECT_EQ((records.flags()[record] & render::viewer::AreaRenderScene::RecordFlag::render_enabled) != 0, holding);
+                }
+                if (info.main_hand_occupied && !holding) {
+                    EXPECT_FALSE(instance->animation.looping);
+                    EXPECT_NEAR(instance->animation.time, sample_time, 0.001f);
+                    sampled = true;
+                }
+            }
+            EXPECT_EQ(parts, 3u);
+            EXPECT_EQ(sampled, !holding);
+            ASSERT_TRUE(client.inventory);
+            EXPECT_NE(client.inventory->grid.pages.front().equipment[4], ObjectHandle{});
+        };
+        for (int i = 0; i < 360; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+            const auto actor = std::ranges::find(scene.creature_animations, hero, &render::viewer::AreaCreatureAnimationInput::owner);
+            ASSERT_NE(actor, scene.creature_animations.end());
+            if (actor->action == Motion::pickup) {
+                if (!pickups) {
+                    ASSERT_EQ(area->items.size(), 1u);
+                    EXPECT_GE(actor->action_time, grab_time);
+                    grab_time = actor->action_time;
+                    if (graphics && !rendered_grab && grab_time > 0.25f) {
+                        ASSERT_NO_FATAL_FAILURE(render_pose("tmp/gameplay/grab.png", grab_time, false));
+                        rendered_grab = true;
+                    }
+                } else {
+                    EXPECT_TRUE(area->items.empty());
+                    if (recovery_time > 0 && actor->action_time < recovery_time) { recovered = true; }
+                    recovery_time = actor->action_time;
+                    if (graphics && recovered && !rendered_recovery) {
+                        ASSERT_NO_FATAL_FAILURE(render_pose("tmp/gameplay/recover.png", recovery_time, false));
+                        rendered_recovery = true;
+                    }
+                }
+            }
+            if (pickups && action.phase == gameplay::ActionPhase::finished && actor->action != Motion::pickup) { break; }
+        }
+        ASSERT_EQ(pickups, 1u);
+        if (test::has_full_game_assets()) {
+            EXPECT_GT(action.pickup_ticks, 0u);
+            EXPECT_GT(grab_time, 0);
+            EXPECT_TRUE(recovered);
+        }
+        EXPECT_EQ(rendered_grab, graphics);
+        EXPECT_EQ(rendered_recovery, graphics);
+        if (graphics) { ASSERT_NO_FATAL_FAILURE(render_pose("tmp/gameplay/standing.png", 0, true)); }
+        EXPECT_EQ(action.phase, gameplay::ActionPhase::finished);
+        ASSERT_EQ(hud.outcomes.front().kind, server::SimEventKind::item_transferred);
+        EXPECT_EQ(hud.outcomes.front().target, sword);
+        EXPECT_TRUE(area->items.empty());
+        ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
+        ASSERT_EQ(client.inventory->grid.pages.front().items.front().item, sword);
+    };
+    if (dm) {
+        // Direct controls the DM avatar and skips the player's quest and combat.
+        ASSERT_NO_FATAL_FAILURE(check_pickup(sword));
+        server::release_sim_session_on_disconnect(sim, 0);
+        kernel::unload_module();
+        return;
+    }
     const auto& turns = sim.sessions[0].pending_conversation_snapshots;
     // Leave the hero stationary and go through the normal replication cadence.
     // The client must also return to unit scale on the next v1 frame.
@@ -1887,22 +2109,48 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         ASSERT_NO_FATAL_FAILURE(step());
     }
     ASSERT_GT(incoming, 0u);
+    auto target = area->creatures[1]->handle();
+    const auto click = build_live_world_click_command({.kind = LiveWorldClickKind::creature, .target = target, .hostile_modifier = live_click_attacks(client, target, false)});
+    ASSERT_TRUE(click);
+    ASSERT_EQ(click->kind, Kind::attack_target);
+    ASSERT_NO_FATAL_FAILURE(submit(click->kind, click->target));
     for (size_t i = 1; i <= 3; ++i) {
-        const auto target = area->creatures[i]->handle();
-        const auto click = build_live_world_click_command({.kind = LiveWorldClickKind::creature, .target = target, .hostile_modifier = live_click_attacks(client, target, false)});
-        ASSERT_TRUE(click);
-        ASSERT_EQ(click->kind, Kind::attack_target);
-        ASSERT_NO_FATAL_FAILURE(submit(click->kind, click->target));
         const auto idx = live->actor_index_by_handle.at(target.to_ull());
         for (int j = 0; j < 3600 && !(live->poses[idx].flags & server::pose_flag_dead); ++j) {
             ASSERT_NO_FATAL_FAILURE(step());
         }
         ASSERT_TRUE(live->poses[idx].flags & server::pose_flag_dead) << i;
+        target = ObjectHandle{};
+        float nearest = std::numeric_limits<float>::infinity();
+        for (size_t w = 1; w <= 3; ++w) {
+            const auto wolf = area->creatures[w]->handle();
+            const auto& pose = live->poses[live->actor_index_by_handle.at(wolf.to_ull())];
+            const float distance = glm::distance(live->poses[hero_idx].position, pose.position);
+            if (!(pose.flags & server::pose_flag_dead) && distance < nearest) {
+                nearest = distance;
+                target = wolf;
+            }
+        }
+        if (i < 3) { ASSERT_EQ(live->actions[hero_idx].target, target); }
+        for (int j = 0; j < 3; ++j) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        EXPECT_EQ(client.attack_target, target);
+        if (i < 3) {
+            const auto* vitals = objects.components().find_vitals(target);
+            ASSERT_NE(vitals, nullptr);
+            EXPECT_GT(vitals->hp_current, 0);
+            EXPECT_EQ(hud.opponent_hp, vitals->hp_current);
+            EXPECT_EQ(hud.opponent_max, vitals->hp_max);
+        } else {
+            EXPECT_EQ(hud.opponent_max, 0);
+        }
     }
+    EXPECT_EQ(live->actions[hero_idx].phase, gameplay::ActionPhase::finished);
     EXPECT_GE(hits, 3u);
     EXPECT_EQ(kills, 3u);
-    EXPECT_TRUE(hero_swung);
-    EXPECT_TRUE(wolf_swung);
+    EXPECT_TRUE(hero_wound_up);
+    EXPECT_TRUE(wolf_wound_up);
     if (graphics) {
         EXPECT_TRUE(checked_outline);
         EXPECT_TRUE(checked_number);
@@ -1911,16 +2159,72 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     EXPECT_EQ(sim.journal.rows[0].objective.progress, 3u);
     EXPECT_TRUE(sim.journal.rows[0].completed);
     EXPECT_FALSE(sim.journal.rows[1].completed);
-    ASSERT_NO_FATAL_FAILURE(submit(Kind::pickup_item, sword));
-    for (int i = 0; i < 240 && pickups == 0; ++i) {
-        ASSERT_NO_FATAL_FAILURE(step());
+    auto pick = sword;
+    constexpr render::viewer::ViewerViewport pickup_view{0, 0, 256, 256};
+    auto render_pickups = [&](ObjectHandle hover, bool locate, const char* file, size_t& blue) {
+        auto& viewer = *session;
+        play.camera.yaw = -glm::half_pi<float>();
+        const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+        ASSERT_TRUE(sync_live_play_scene(play, viewer, now));
+        viewer.set_area_hover_outline(hover, locate);
+        auto* cmd = gfx::begin_frame(gpu.context);
+        ASSERT_TRUE(cmd);
+        viewer.tick(0);
+        viewer.render(cmd, pickup_view);
+        ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, file));
+        gfx::wait_idle(gpu.context);
+        Image image{fs::path{file}};
+        ASSERT_TRUE(image.valid());
+        ASSERT_EQ(image.channels(), 4u);
+        blue = 0;
+        for (size_t px = 0; px < image.width() * image.height(); ++px) {
+            const auto* rgb = image.data() + 4 * px;
+            blue += rgb[0] < 110 && rgb[1] > 90 && rgb[2] > 235;
+        }
+    };
+    size_t clear = 0, located = 0, hovered = 0, collected = 0;
+    if (graphics) {
+        ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, false, "tmp/gameplay/sword.png", clear));
+        ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, true, "tmp/gameplay/locate.png", located));
+        EXPECT_GT(located, clear);
+        const auto& render_area = *session->scene()->area_render_scene;
+        const auto bounds = render::viewer::collect_area_object_bounds(sword, render_area.bounds(),
+            render_area.flags(), render_area.kinds(), render_area.object_handles());
+        ASSERT_EQ(bounds.status, render::viewer::AreaObjectBoundsStatus::found);
+        const auto clip = session->camera().get_projection_matrix() * session->camera().get_view_matrix()
+            * glm::vec4{(bounds.bounds.min + bounds.bounds.max) * 0.5f, 1.0f};
+        ASSERT_GT(clip.w, 0);
+        const auto anchor = (glm::vec2{clip} / clip.w + 1.0f) * 128.0f;
+        // Hover and click on empty pavement next to the blade. A direct
+        // geometry query at that pixel must miss, even when assistance hits.
+        const auto nearby = anchor + glm::vec2{14.0f, 0.0f};
+        EXPECT_NE(session->select_area_object_candidate(nearby.x, nearby.y, pickup_view, play.ground_items).object, sword);
+        pick = session->update_area_item_hover(nearby, pickup_view);
+        ASSERT_EQ(pick, sword);
+        ObjectHandle direct{};
+        for (int y = -6; y <= 6 && direct != sword; ++y) {
+            for (int x = -6; x <= 6 && direct != sword; ++x) {
+                const auto pixel = anchor + glm::vec2{x, y};
+                const auto hit = session->select_area_object_candidate(pixel.x, pixel.y, pickup_view, play.ground_items);
+                direct = hit.object;
+                if (direct == sword) {
+                    const auto tile = session->area_tile_hit(pixel.x, pixel.y, pickup_view);
+                    EXPECT_EQ(tile.status, render::viewer::AreaObjectSelectionStatus::hit);
+                    EXPECT_LT(hit.distance, tile.distance);
+                    EXPECT_NEAR(hit.bounds.min.z, tile.position.z, 0.03f);
+                }
+            }
+        }
+        EXPECT_EQ(direct, sword);
+        ASSERT_NO_FATAL_FAILURE(render_pickups(direct, false, "tmp/gameplay/sword-hover.png", hovered));
+        EXPECT_GT(hovered, clear);
     }
-    ASSERT_EQ(pickups, 1u);
-    ASSERT_EQ(hud.outcomes.front().kind, server::SimEventKind::item_transferred);
-    EXPECT_EQ(hud.outcomes.front().target, sword);
-    EXPECT_TRUE(area->items.empty());
-    ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
-    ASSERT_EQ(client.inventory->grid.pages.front().items.front().item, sword);
+    ASSERT_NO_FATAL_FAILURE(check_pickup(pick));
+    if (graphics) {
+        ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, true, "tmp/gameplay/collected.png", collected));
+        EXPECT_EQ(collected, clear);
+        EXPECT_TRUE(play.hidden_items.contains(sword.to_ull()));
+    }
     ASSERT_NO_FATAL_FAILURE(submit(Kind::equip_item, sword, 4));
     for (int i = 0; i < 240 && client.inventory->grid.pages.front().equipment[4] != sword; ++i) {
         ASSERT_NO_FATAL_FAILURE(step());
@@ -1951,13 +2255,23 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
 
 TEST(GameplayNarrative, MissingPatrol)
 {
-    replay_missing_patrol(false);
+    replay_missing_patrol(false, server::RunMode::preview_game, server::SimSessionRole::player);
+}
+
+TEST(GameplayNarrative, MissingPatrolLive)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player);
+}
+
+TEST(GameplayNarrative, MissingPatrolDirectPickup)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm);
 }
 
 TEST(ClientGfxResources, PatrolCombat)
 {
     if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop models unavailable"; }
-    replay_missing_patrol(true);
+    replay_missing_patrol(true, server::RunMode::live_game, server::SimSessionRole::player);
 }
 
 TEST(GameplayNarrative, ScoutAtTheGate)

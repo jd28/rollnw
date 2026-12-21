@@ -2180,6 +2180,13 @@ TEST(NamedInformationNwn, InventoryItemsUseProfileNamesInRequestedOrder)
         objects.destroy(first_handle);
         objects.destroy(second_handle);
     });
+    // Only an identified item exposes its authored translation to a game client.
+    auto& rt = kernel::runtime();
+    const auto type = rt.type_id("nwn1.propsets.ItemStats", false);
+    const auto* definition = rt.get_struct_def(type);
+    ASSERT_NE(definition, nullptr);
+    ASSERT_TRUE(rt.write_struct_value_field(rt.get_or_create_propset_ref(type, first_handle), definition,
+        definition->field_index("identified"), smalls::Value::make_int(1)));
     first->resref = Resref{"first_item"};
     first->name.add(LanguageID::english, "First item");
     first->name.add(LanguageID::french, "Premier objet");

@@ -375,7 +375,7 @@ PreviewStatus acquire_pc_device_sample(RuntimeInputState& input, double frame_se
     constexpr std::array scancodes{SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_Q,
         SDL_SCANCODE_E, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_LEFT,
         SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN,
-        SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_HOME};
+        SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_HOME, SDL_SCANCODE_TAB};
     static_assert(scancodes.size() == static_cast<size_t>(PcKey::count));
     int key_count = 0;
     const bool* keys = SDL_GetKeyboardState(&key_count);

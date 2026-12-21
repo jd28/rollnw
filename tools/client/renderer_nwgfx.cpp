@@ -427,9 +427,9 @@ std::optional<glm::vec3> ClientRendererNwgfx::viewer_area_surface_point(
 }
 
 nw::ObjectHandle ClientRendererNwgfx::update_viewer_area_item_hover(
-    std::optional<glm::vec2> pixel, ClientViewportRect viewport)
+    std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items)
 {
-    return viewer_viewport_ ? viewer_viewport_->update_area_item_hover(pixel, viewport) : nw::ObjectHandle{};
+    return viewer_viewport_ ? viewer_viewport_->update_area_item_hover(pixel, viewport, locate_items) : nw::ObjectHandle{};
 }
 
 std::optional<ClientAreaDoorHit> ClientRendererNwgfx::viewer_area_door_hit(

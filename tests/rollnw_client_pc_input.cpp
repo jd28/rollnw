@@ -512,12 +512,18 @@ TEST(ClientPcInput, TacticalPanIsRelativeToViewAndRecenterPreservesOrbit)
     EXPECT_NEAR(camera.orbit_focus().y, 18.0f, 0.001f);
     EXPECT_EQ(camera.focus, glm::vec3(2, 3, 4));
     keys.keys[static_cast<size_t>(PcKey::home)] = true;
+    keys.keys[static_cast<size_t>(PcKey::tab)] = true;
     keys.eligibility.keyboard = false;
     ASSERT_EQ(translate_pc_input_samples(std::span{&keys, 1}, std::span{&input, 1}), PreviewStatus::ok);
     EXPECT_FALSE(input.recenter_camera);
+    EXPECT_FALSE(input.locate_items);
     EXPECT_EQ(input.pan_axis, glm::vec2(0));
     keys.eligibility.keyboard = true;
     ASSERT_EQ(translate_pc_input_samples(std::span{&keys, 1}, std::span{&input, 1}), PreviewStatus::ok);
+    EXPECT_TRUE(input.locate_items);
+    keys.keys[static_cast<size_t>(PcKey::tab)] = false;
+    ASSERT_EQ(translate_pc_input_samples(std::span{&keys, 1}, std::span{&input, 1}), PreviewStatus::ok);
+    EXPECT_FALSE(input.locate_items);
     ASSERT_EQ(step_pc_follow_camera(camera, input, pc_fixed_step_seconds), PreviewStatus::ok);
     EXPECT_EQ(camera.focus, camera.orbit_focus());
     EXPECT_FLOAT_EQ(camera.yaw, glm::radians(90.0f));

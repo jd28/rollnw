@@ -59,6 +59,7 @@ struct PreviewInputSample {
     PreviewItemRequest item_action;
     glm::vec2 pan_axis{0.0f}; // screen right, forward
     bool recenter_camera = false;
+    bool locate_items = false;
 };
 
 /// Pointer actions are singular SDL events. Each setter replaces any pending

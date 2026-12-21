@@ -568,6 +568,7 @@ static bool add_render_model_equipped_visual_models(PreviewScene& scene,
             record_model_palette_row(scene, child_model_index, palette_visual_row_index(*visual, row));
             if (slot == EquipIndex::righthand) {
                 scene.static_area_model_info[owner_model_index].main_hand_occupied = true;
+                scene.static_area_model_info[child_model_index].main_hand_item = true;
             }
         }
         added = true;
@@ -1328,6 +1329,7 @@ size_t append_render_models(
                 target.static_area_model_info[target_model_index] = area_info;
                 const auto& source_info = source.static_area_model_info[source_model_index];
                 target.static_area_model_info[target_model_index].main_hand_occupied = source_info.main_hand_occupied;
+                target.static_area_model_info[target_model_index].main_hand_item = source_info.main_hand_item;
                 target.static_area_model_info[target_model_index].item_ground_rotation
                     = source_info.item_ground_rotation;
                 target.static_area_model_info[target_model_index].item_ground_offset

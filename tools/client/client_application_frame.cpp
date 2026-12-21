@@ -30,6 +30,7 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/render/viewer/session.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/workspace_views.hpp>
 #include <nw/util/profile.hpp>
 #include <thread>
 #include <utility>
@@ -82,6 +83,7 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
         }
     }
 
+    state.live_play.locate_items = false;
     if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
         const std::array facts{nw::toolset::capture_client_held_input_facts(
             surfaces.context, surfaces.palette_context, surfaces.palette_doc,
@@ -95,6 +97,7 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
         if (nw::toolset::acquire_gameplay_frame_sample(
                 state.runtime_input, frame_seconds, eligibility, frame_sample)
             == nw::toolset::PreviewStatus::ok) {
+            state.live_play.locate_items = frame_sample.locate_items;
             bool hold_steer_active = false;
             glm::vec2 hold_world_axis{0.0f};
             const bool manual_move_active = std::abs(frame_sample.move_axis.x) > 1e-4f
@@ -146,7 +149,7 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
 #endif
 }
 
-void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
     ClientApplicationState& state, const ClientViewportRect& live_rect)
 {
     auto& system_interface = *surfaces.system_interface;
@@ -167,7 +170,7 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
         || live.session.phase != nw::toolset::LiveSessionPhase::ready
         || !live.scene_installed) {
         clear_viewport_cursor();
-        return;
+        return {};
     }
 
     float mx = 0.0f;
@@ -181,14 +184,14 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
         || nw::toolset::live_play_hud_contains_point(state.live_play_hud, point);
     if (over_ui && !live.lmb_hold_steering) {
         clear_viewport_cursor();
-        return;
+        return {};
     }
 
     if (live.dm_jump_targeting) {
         live.hovered_overlay_target = nw::ObjectHandle{};
         live.viewport_cursor_active = true;
         system_interface.SetMouseCursor("cross");
-        return;
+        return {};
     }
 
     if (live.lmb_hold_steering) {
@@ -200,7 +203,7 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
         live.viewport_cursor_active = true;
         system_interface.SetMouseCursor(
             nw::toolset::select_live_hold_cursor_name(center, glm::vec2{point.x, point.y}));
-        return;
+        return {};
     }
 
     nw::toolset::collect_live_interactive_pick_candidates(
@@ -210,8 +213,7 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
     nw::ObjectHandle hovered_door{};
     nw::ObjectHandle hovered_obj{};
     if (!live.interactive_handles_scratch.empty()) {
-        const auto picked = renderer.pick_live_area_object(
-            point.x, point.y, live_rect, live.interactive_handles_scratch);
+        auto picked = renderer.pick_live_area_object(point.x, point.y, live_rect, live.interactive_handles_scratch);
         if (picked.type == nw::ObjectType::door) {
             hovered_door = picked;
         } else {
@@ -243,6 +245,7 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
     live.viewport_cursor_active = true;
     system_interface.SetMouseCursor(nw::toolset::resolve_live_hover_cursor_name(
         live.session, hovered_door, hovered_obj, ground_hit.has_value(), hostile_modifier, hovered_trigger));
+    return {point.x, point.y};
 }
 
 void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientApplicationState& state)
@@ -559,11 +562,23 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                 hover_pixel = glm::vec2{point.x, point.y};
             }
         }
-        const auto hovered = renderer.update_viewer_area_item_hover(hover_pixel, viewer_viewport->rect);
+        auto& preview = state.play_preview;
+        const auto hovered = renderer.update_viewer_area_item_hover(hover_pixel, viewer_viewport->rect, preview.locate_items);
+        if (hovered != preview.hovered_item) {
+            preview.hovered_item = hovered;
+            preview.hovered_item_name.clear();
+            if (hovered.type == nw::ObjectType::item
+                && !server::capture_game_item_names({&hovered, 1}, {&preview.hovered_item_name, 1})) {
+                preview.hovered_item_name = "Item";
+            }
+        }
+        sync_item_tooltip(surfaces.fps_doc, viewer_viewport->rect, hover_pixel.value_or(glm::vec2{}), preview.hovered_item_name);
         if (hover_pixel) {
             system_interface.SetMouseCursor(hovered.type == nw::ObjectType::item ? "pointer"
                                                                                  : nw::toolset::play_preview_pointer_cursor(renderer, state.play_preview, *hover_pixel, viewer_viewport->rect));
         }
+    } else {
+        sync_item_tooltip(surfaces.fps_doc, {}, {}, {});
     }
     if (const auto* tab = state.workspace.active_tab(); tab && tab->kind == nw::toolset::WorkspaceTabKind::area) {
         state.shell.advance_viewer_area_time(raw_frame_delta_seconds);
@@ -884,21 +899,33 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerViewport};
                 auto& live = state.live_play;
                 live.damage_numbers.clear();
+                std::string_view item_name;
+                glm::vec2 pointer{};
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
                     const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
                     if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
                         viewer->set_weather_override(state.shell.viewer_area_weather, state.shell.viewer_area_wind);
-                        update_live_play_hover_cursor(surfaces, renderer, state, live_rect);
+                        pointer = update_live_play_hover_cursor(surfaces, renderer, state, live_rect);
                         const auto hovered = live.hovered_overlay_target;
-                        viewer->set_area_hover_outline(nw::toolset::is_live_hostile(live.session, hovered)
+                        const bool item = hovered.type == nw::ObjectType::item;
+                        if (!item) { viewer->clear_area_item_hover(); }
+                        const bool locate = live.locate_items && !live.ground_items.empty();
+                        viewer->set_area_hover_outline(item || nw::toolset::is_live_hostile(live.session, hovered)
                                 ? hovered
-                                : nw::ObjectHandle{});
+                                : nw::ObjectHandle{},
+                            locate);
                         if (renderer.draw_live_area_viewport(live.installed_scene_generation, live_rect, frame_delta_ms)) {
+                            if (item && live.session.area_view) {
+                                const auto& names = live.session.area_view->view.item_names;
+                                const auto index = size_t(std::ranges::find(live.ground_items, hovered) - live.ground_items.begin());
+                                item_name = index < names.size() ? std::string_view{names[index]} : "Item";
+                            }
                             nw::toolset::project_live_damage_numbers(live.frame_updates, live.session.controlled_actor, *viewer,
                                 {live_rect.x, live_rect.y, live_rect.width, live_rect.height}, live.damage_numbers);
                         }
                     }
                 }
+                sync_item_tooltip(fps_doc, live_rect, pointer, item_name);
             }
             const Uint64 view_end_counter = SDL_GetPerformanceCounter();
             update_viewer_internal_metrics(state.metrics, renderer.last_viewer_frame_stats());
@@ -912,7 +939,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
             nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true,
-                live_rect.x, surfaces.frame_height - static_cast<int>(live_rect.height), state.live_play.damage_numbers);
+                live_rect.x, surfaces.frame_height - static_cast<int>(live_rect.height),
+                state.live_play.damage_numbers);
             if (state.shell.command_palette_visible
                 && (state.live_play.session.role != nw::server::SimSessionRole::dm
                     || state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready)) {

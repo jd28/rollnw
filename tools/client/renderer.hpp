@@ -140,7 +140,7 @@ public:
         nw::ObjectHandle object) const noexcept;
     bool focus_viewer_area_object_selection() noexcept;
     nw::ObjectHandle update_viewer_area_item_hover(
-        std::optional<glm::vec2> pixel, ClientViewportRect viewport);
+        std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items = false);
     [[nodiscard]] std::optional<ClientViewportRay> viewer_viewport_ray(
         float pixel_x, float pixel_y, ClientViewportRect viewport);
     [[nodiscard]] std::optional<glm::vec3> viewer_area_surface_point(

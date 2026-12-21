@@ -121,6 +121,8 @@ struct AreaSimState {
     std::vector<AreaActorDimensions> dimensions;
     uint64_t dimension_revision = 0;
     std::vector<gameplay::ActorActionState> actions;
+    // Last announced impact in EventSystem ticks, zero outside a windup.
+    std::vector<uint64_t> announced_impacts;
     std::vector<AreaRouteState> routes;
     std::vector<uint64_t> dirty_pose_bits;
     std::vector<AreaSpatialEntry> spatial_x;

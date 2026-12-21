@@ -63,6 +63,12 @@ Rml::ElementDocument* load_viewer_fps_document(Rml::Context& context)
       line-height: 15dp;
       text-align: right;
     }
+    #item_tooltip {
+      position: absolute; display: none; pointer-events: none;
+      padding: 4dp 9dp; border: 1dp #78cbff; background: #06182ced;
+      color: #d4efff; font-size: 14dp; line-height: 18dp;
+      text-align: center; white-space: nowrap; overflow: hidden;
+    }
     #play_preview_viewport_overlay {
       position: absolute;
       display: none;
@@ -103,6 +109,7 @@ Rml::ElementDocument* load_viewer_fps_document(Rml::Context& context)
 <body>
   <div id="viewer_fps_overlay">-- FPS</div>
   <div id="play_preview_viewport_overlay"></div>
+  <div id="item_tooltip"></div>
 </body>
 </rml>
 )RML";

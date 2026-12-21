@@ -386,6 +386,60 @@ gameplay::ActorActionRequest make_attack_request(uint32_t index, ObjectHandle ac
     return {.actor_index = index, .kind = gameplay::ActionKind::attack, .target = target, .ability_range = combat::resolve_attack_range(attacker, default_server_melee_attack_range, target)};
 }
 
+ObjectHandle active_attack_target(const gameplay::ActorActionState& action)
+{
+    return action.kind == gameplay::ActionKind::attack && action.phase != gameplay::ActionPhase::finished
+            && action.phase != gameplay::ActionPhase::idle
+        ? action.target
+        : ObjectHandle{};
+}
+
+bool enemy_factions(int32_t viewer, int32_t other)
+{
+    return viewer >= 0 && other >= 0 && viewer != other;
+}
+
+// Read the settled death flags and the same hostility inputs used for pose
+// publication. Choose every replacement before changing any player's action.
+void collect_followup_attacks(const SimRuntime& runtime, const AreaSimState& area,
+    std::vector<gameplay::ActorActionRequest>& requests)
+{
+    requests.clear();
+    const float radius = runtime.aoi_radius > 0 ? runtime.aoi_radius : sim_default_aoi_radius;
+    std::vector<int32_t> factions;
+    for (size_t s = 0; s < runtime.world.session_controls.size() && s < runtime.sessions.size(); ++s) {
+        const auto& player = runtime.world.session_controls[s];
+        const auto idx = player.actor_index;
+        if (runtime.sessions[s].role != SimSessionRole::player || player.area != area.instance_id
+            || idx >= area.poses.size() || (area.poses[idx].flags & pose_flag_dead)) { continue; }
+        const auto previous = active_attack_target(area.actions[idx]);
+        if (previous.type != ObjectType::creature) { continue; }
+        const auto target = area.actor_index_by_handle.find(previous.to_ull());
+        if (target == area.actor_index_by_handle.end() || !(area.poses[target->second].flags & pose_flag_dead)) { continue; }
+
+        if (factions.empty()) {
+            factions.resize(area.actor_handles.size());
+            kernel::runtime().profile_enemy_factions(area.actor_handles, factions);
+        }
+        ObjectHandle nearest{};
+        float best = std::numeric_limits<float>::infinity();
+        for (size_t i = 0; i < area.poses.size(); ++i) {
+            const auto candidate = area.actor_handles[i];
+            if (i == idx || candidate.type != ObjectType::creature || (area.poses[i].flags & pose_flag_dead)) { continue; }
+            const auto delta = area.poses[i].position - area.poses[idx].position;
+            const float distance = glm::dot(delta, delta);
+            if (!std::isfinite(distance) || delta.x * delta.x + delta.y * delta.y > radius * radius
+                || distance > best || (distance == best && candidate.to_ull() >= nearest.to_ull())) { continue; }
+            if (!enemy_factions(factions[idx], factions[i]) && active_attack_target(area.actions[i]) != player.actor) { continue; }
+            nearest = candidate;
+            best = distance;
+        }
+        if (nearest != ObjectHandle{}) {
+            requests.push_back(make_attack_request(idx, player.actor, nearest));
+        }
+    }
+}
+
 // Stages one reliable Lane B event into a session's bounded FIFO.
 // Overflow NEVER silently drops state: exceeding sim_peer_reliable_event_queue_limit
 // marks resync_required = true, needs_pose_baseline = true, and drops partial deltas
@@ -2802,6 +2856,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             const auto s2_start = now_if();
             if (!per_area_actions[slot].empty()) {
                 prepare_results.assign(per_area_actions[slot].size(), gameplay::ActorActionResult{});
+                for (const auto& request : per_area_actions[slot]) {
+                    if (request.actor_index >= area.actions.size()) { continue; }
+                    auto& state = area.actions[request.actor_index];
+                    if (gameplay::item_action_pose(state)) { mark_sim_actor_pose_dirty(area, request.actor_index); }
+                    if ((request.kind == gameplay::ActionKind::pickup || request.kind == gameplay::ActionKind::equip
+                            || request.kind == gameplay::ActionKind::unequip)
+                        && !state.pickup_ticks && !state.hand_timings[0].duration_ticks && !state.hand_timings[1].duration_ticks) {
+                        gameplay::resolve_actor_animation_timings({&state, 1});
+                    }
+                }
                 gameplay::submit_actor_actions(area.actions, per_area_actions[slot], prepare_results);
                 out_stats.actions_submitted += per_area_actions[slot].size();
             }
@@ -3086,7 +3150,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
 
         // Derive current ActionMovementStatus from route state after navigation step.
         move_status.assign(actor_count, gameplay::ActionMovementStatus::arrived);
-        for (size_t i = 0; i < actor_count; ++i) {
+        for (uint32_t i = 0; i < actor_count; ++i) {
+            // Include the last sample that returns to idle after completion.
+            if (gameplay::item_action_pose(area.actions[i])) { mark_sim_actor_pose_dirty(area, i); }
             const auto& route = area.routes[i];
             if ((route.flags & route_flag_active) != 0 && route.active_corner < route.corner_count) {
                 move_status[i] = gameplay::ActionMovementStatus::moving;
@@ -3094,10 +3160,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         }
 
         complete_results.assign(actor_count, gameplay::ActorActionResult{});
-        const nav::NavWorldState empty_world;
-        const auto& ground = nav.initialized ? nav.surfaces.front() : empty_world;
-        gameplay::complete_actor_actions(area.area_handle, ground, runtime.pickup_reach,
-            area.actions, move_status, complete_results);
+        if (!complete_area_actions(area, nav, move_status, complete_results, runtime.pickup_reach)) { return false; }
 
         for (size_t i = 0; i < actor_count; ++i) {
             const auto& res = complete_results[i];
@@ -3198,7 +3261,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
 
     // S6: Advance & process EventSystem (fires scheduled combat swings and recurring effect ticks).
     const auto s6_start = now_if();
-    nw::kernel::events().advance(1);
+    const auto event_tick = nw::kernel::events().advance(1);
     nw::kernel::events().process();
 
     // Publish combat attack events and queue attack/damage lifecycle hooks.
@@ -3254,13 +3317,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                                            .value2 = atk.killing_blow ? 1 : 0,
                                                            .kind = SimEventKind::attack_resolved,
                                                            .status = static_cast<uint8_t>(Status::ok),
-                                                           .flags = atk.killing_blow ? uint16_t{1} : uint16_t{0},
+                                                           .flags = static_cast<uint16_t>((atk.windup_ticks << 8) | atk.killing_blow),
                                                        });
             // Mark target pose dirty so next 20 Hz Lane A frame carries updated HP/dead flag.
             const auto it = area.actor_index_by_handle.find(atk.target.to_ull());
             if (it != area.actor_index_by_handle.end() && it->second < area.poses.size()) {
                 mark_sim_actor_pose_dirty(area, it->second);
                 const auto src = area.actor_index_by_handle.find(atk.attacker.to_ull());
+                if (atk.windup_ticks && src != area.actor_index_by_handle.end()) {
+                    area.announced_impacts[src->second] = 0;
+                }
                 if (src != area.actor_index_by_handle.end()
                     && area.actions[src->second].phase == gameplay::ActionPhase::attacking
                     && area.actions[src->second].target == atk.target) {
@@ -3290,9 +3356,39 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         if (!area.occupied) {
             continue;
         }
+        bool any_deaths = false;
         for (uint32_t i = 0; i < area.actor_handles.size(); ++i) {
             const ObjectHandle actor_h = area.actor_handles[i];
             const auto* vitals = components.find_vitals(actor_h);
+            // Publish only changes to a scheduled swing. After event processing
+            // an expired, uncommitted windup is a cancellation, including an
+            // aborted roll. Immediate reactions never consume the pending swing.
+            const auto& action = area.actions[i];
+            auto& announced = area.announced_impacts[i];
+            if (announced || action.phase == gameplay::ActionPhase::attacking) {
+                uint64_t impact = 0;
+                if (action.phase == gameplay::ActionPhase::attacking && (!vitals || vitals->hp_current > 0)) {
+                    const auto* row = runtime.world.combat_scheduler.find(actor_h);
+                    if (row && row->windup_ticks && row->target == action.target && row->next_attack_tick > event_tick
+                        && row->next_attack_tick - event_tick <= row->windup_ticks) {
+                        impact = row->next_attack_tick;
+                    }
+                }
+                if (impact != announced) {
+                    announced = impact;
+                    if (impact) {
+                        const auto target = area.actor_index_by_handle.find(action.target.to_ull());
+                        if (target != area.actor_index_by_handle.end()) { face_actor(area, i, target->second); }
+                    }
+                    mark_sim_actor_pose_dirty(area, i);
+                    push_area_event(runtime.area_events[slot], SimEventRow{
+                                                                   .source = actor_h,
+                                                                   .target = impact ? action.target : ObjectHandle{},
+                                                                   .value0 = impact ? static_cast<int32_t>(impact - event_tick) : 0,
+                                                                   .kind = SimEventKind::attack_windup,
+                                                               });
+                }
+            }
             if (!vitals) {
                 continue;
             }
@@ -3300,6 +3396,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             const bool was_dead = (area.poses[i].flags & pose_flag_dead) != 0;
             if (dead != was_dead) {
                 if (dead) {
+                    any_deaths = true;
                     // A movement reaction can kill an actor after navigation.
                     // Publish the stopped pose on that same tick.
                     auto& pose = area.poses[i];
@@ -3308,6 +3405,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     pose.speed = 0.0f;
                     components.set_velocity(actor_h, glm::vec3{0.0f});
                     cancel_area_routes(area, runtime.area_nav[slot], {&i, 1});
+                    runtime.world.combat_scheduler.remove(actor_h);
                     clear_pending_door_interact(runtime.area_pending_doors[slot], actor_h);
                     clear_pending_placeable_interact(runtime.area_pending_placeables[slot], actor_h);
                     area.actions[i].kind = gameplay::ActionKind::cancel;
@@ -3333,6 +3431,15 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     area.poses[i].flags = static_cast<uint16_t>(area.poses[i].flags & ~pose_flag_dead);
                 }
                 mark_sim_actor_pose_dirty(area, i);
+            }
+        }
+        if (any_deaths) {
+            auto& requests = per_area_actions[slot];
+            collect_followup_attacks(runtime, area, requests);
+            if (!requests.empty()) {
+                prepare_results.resize(requests.size());
+                gameplay::submit_actor_actions(area.actions, requests, prepare_results);
+                out_stats.actions_submitted += requests.size();
             }
         }
     }
@@ -3582,6 +3689,7 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
         }
 
         const glm::vec3 viewer_pos = area->poses[binding.actor_index].position;
+        const auto attack_target = active_attack_target(area->actions[binding.actor_index]);
         const bool baseline = force_all || session.needs_pose_baseline;
 
         auto& frame = out_frames[i];
@@ -3618,18 +3726,18 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
             int32_t hp_max = 0;
             read_actor_vitals(h, hp_cur, hp_max);
             const auto& action = area->actions[actor_idx];
-            const bool attacking_viewer = action.kind == gameplay::ActionKind::attack
-                && action.target == binding.actor && action.phase != gameplay::ActionPhase::finished
-                && action.phase != gameplay::ActionPhase::idle;
+            const bool attacking_viewer = active_attack_target(action) == binding.actor;
             frame.actors.push_back(SimPoseWireRow{
                 .actor = h,
                 .position = pose.position,
                 .yaw = pose.yaw,
                 .speed = pose.speed,
                 .locomotion = pose.locomotion,
-                .pose_flags = static_cast<uint16_t>(pose.flags | (attacking_viewer ? sim_pose_flag_hostile : 0)),
+                .pose_flags = static_cast<uint16_t>(pose.flags | (attacking_viewer ? sim_pose_flag_hostile : 0)
+                    | (h == attack_target ? sim_pose_flag_attack_target : 0)),
                 .action_kind = static_cast<uint8_t>(area->actions[actor_idx].kind),
                 .action_phase = static_cast<uint8_t>(area->actions[actor_idx].phase),
+                .item_pose = gameplay::item_action_pose(action),
                 .hp_current = hp_cur,
                 .hp_max = hp_max,
                 .scale = area->dimensions[actor_idx].scale,
@@ -3698,7 +3806,9 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
             if (newly_visible) {
                 stage_actor_entered(a);
             }
-            if (baseline || newly_visible || dirty) {
+            const bool selection_changed = attack_target != session.published_attack_target
+                && (h == attack_target || h == session.published_attack_target);
+            if (baseline || newly_visible || dirty || selection_changed) {
                 priority_visible.push_back(a);
             } else if (runtime.pose_keyframe_slice > 0) {
                 stationary_visible.push_back(a);
@@ -3789,12 +3899,13 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
             kernel::runtime().profile_enemy_factions({actors.data(), count}, {factions.data(), count});
             if (factions[0] >= 0) {
                 for (size_t k = 0; k < frame.actors.size(); ++k) {
-                    if (factions[k + 1] >= 0 && factions[k + 1] != factions[0]) {
+                    if (enemy_factions(factions[0], factions[k + 1])) {
                         frame.actors[k].pose_flags |= sim_pose_flag_hostile;
                     }
                 }
             }
         }
+        session.published_attack_target = attack_target;
         session.visible_actors = std::move(next_visible);
         session.needs_pose_baseline = false;
 

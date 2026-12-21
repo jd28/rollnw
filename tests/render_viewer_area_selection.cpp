@@ -273,6 +273,7 @@ TEST(RenderViewerAreaSelection, ThinItemPointerToleranceIsBoundedInViewportPixel
             camera.set_orbit_view({0.0f, 0.0f, 0.0f}, distance, 45.0f, 60.0f, mode);
             // Also exercise clipping of assistance samples at a viewport edge.
             for (const glm::vec2 center : {glm::vec2{123.0f, 131.0f}, glm::vec2{24.0f, 32.0f}}) {
+                SCOPED_TRACE(center.x);
                 viewer::PreviewScene scene;
                 auto model = make_thin_pointer_model(gfx.context, camera, viewport, center);
                 ASSERT_TRUE(model);
@@ -281,12 +282,14 @@ TEST(RenderViewerAreaSelection, ThinItemPointerToleranceIsBoundedInViewportPixel
                 viewer::AreaRenderScene records;
                 records.rebuild(scene);
                 const std::array pixels{center, center + glm::vec2{0.0f, 4.0f},
-                    center + glm::vec2{0.0f, 6.0f}, center + glm::vec2{0.0f, 7.0f}};
+                    center + glm::vec2{0.0f, 6.0f}, center + glm::vec2{0.0f, 18.0f},
+                    center + glm::vec2{18.5f, 13.5f}, center + glm::vec2{0.0f, 19.0f}};
                 EXPECT_EQ(viewer::select_area_object(pointer_test_ray(camera, viewport, pixels[1]), records, scene).status,
                     viewer::AreaObjectSelectionStatus::miss);
-                std::array<viewer::AreaObjectSelection, 4> hits;
+                std::array<viewer::AreaObjectSelection, pixels.size()> hits;
                 viewer::select_area_pointer_objects(pixels, camera, viewport, records, scene, hits);
-                for (size_t index = 0; index < 3; ++index) {
+                for (size_t index = 0; index + 1 < hits.size(); ++index) {
+                    SCOPED_TRACE(index);
                     EXPECT_EQ(hits[index].status, viewer::AreaObjectSelectionStatus::hit);
                     EXPECT_EQ(hits[index].object, item);
                     EXPECT_NEAR(hits[index].position.z, 0.0f, 1.0e-4f);
@@ -352,7 +355,7 @@ TEST(RenderViewerAreaSelection, ItemPointerAssistancePreservesDirectHitsAndRespe
             .tile_y = 0};
         viewer::AreaRenderScene records;
         records.rebuild(scene);
-        const std::array pixels{center + glm::vec2{0.0f, 4.0f}};
+        const std::array pixels{center + glm::vec2{0.0f, 15.0f}};
         std::array<viewer::AreaObjectSelection, 1> hits;
         viewer::select_area_pointer_objects(pixels, camera, viewport, records, scene, hits);
         EXPECT_EQ(hits[0].status, viewer::AreaObjectSelectionStatus::miss);

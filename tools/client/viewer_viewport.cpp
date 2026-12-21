@@ -433,13 +433,26 @@ struct ClientViewerViewport::Impl {
             const auto& scene = *session->scene();
             std::vector<nw::ObjectHandle> valid_candidates;
             valid_candidates.reserve(candidates.size());
+            bool has_items = false;
             for (const auto h : candidates) {
                 if (h.type == nw::ObjectType::invalid
                     || !scene.valid_object_identity(h)) {
                     continue;
                 }
+                // Items always go through the same occlusion and edge tolerance
+                // as F9. Only other objects use the exact candidate ray below.
+                if (h.type == nw::ObjectType::item) {
+                    has_items = true;
+                    continue;
+                }
                 if (std::ranges::find(valid_candidates, h) == valid_candidates.end()) {
                     valid_candidates.push_back(h);
+                }
+            }
+            if (has_items) {
+                const auto item = session->update_area_item_hover(glm::vec2{pixel_x, pixel_y}, vv);
+                if (item.type == nw::ObjectType::item && std::ranges::find(candidates, item) != candidates.end()) {
+                    return item;
                 }
             }
             if (valid_candidates.empty()) {
@@ -1292,21 +1305,7 @@ struct ClientViewerViewport::Impl {
                 return false;
             }
             const auto& action = actions[index];
-            input.action = viewer::AreaCreatureActionAnimation::none;
-            if (action.phase == nw::gameplay::ActionPhase::grabbing || action.phase == nw::gameplay::ActionPhase::recovering) {
-                input.action = viewer::AreaCreatureActionAnimation::pickup;
-            } else if (action.phase == nw::gameplay::ActionPhase::drawing && action.slot >= 4 && action.slot <= 5) {
-                input.action = action.slot == 4 ? viewer::AreaCreatureActionAnimation::draw_right : viewer::AreaCreatureActionAnimation::draw_left;
-            }
-            auto pose_ticks = action.phase == nw::gameplay::ActionPhase::recovering
-                ? action.pickup_ticks - std::min(action.elapsed_ticks, action.pickup_ticks)
-                : action.elapsed_ticks;
-            if (action.phase == nw::gameplay::ActionPhase::drawing && action.kind == nw::gameplay::ActionKind::unequip
-                && action.slot >= 4 && action.slot <= 5) {
-                const auto duration = action.hand_timings[action.slot - 4].duration_ticks;
-                pose_ticks = duration - std::min(action.elapsed_ticks, duration);
-            }
-            input.action_time = static_cast<float>(pose_ticks) / nw::gameplay::action_ticks_per_second;
+            nw::toolset::apply_item_animation(input, nw::gameplay::item_action_pose(action));
             switch (locomotion_rows[index]) {
             case nw::toolset::PreviewActorLocomotion::walking_forward:
                 input.locomotion = viewer::AreaCreatureLocomotion::walking_forward;
@@ -1962,7 +1961,10 @@ struct ClientViewerViewport::Impl {
         const auto restore_editor = create_scope_exit([&] {
             if (editor_session) { session = std::move(editor_session); }
         });
-        if (session) session->clear_area_item_hover();
+        if (session) {
+            session->clear_area_item_hover();
+            session->set_area_hover_outline(nw::ObjectHandle{});
+        }
         if (session) session->clear_transient_debug_geometry();
         if (session) session->clear_camera_occlusion();
         if (session) session->set_area_object_selection_enabled(true);
@@ -2521,11 +2523,12 @@ std::optional<glm::vec3> ClientViewerViewport::area_surface_point(
 }
 
 nw::ObjectHandle ClientViewerViewport::update_area_item_hover(
-    std::optional<glm::vec2> pixel, ClientViewportRect viewport)
+    std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items)
 {
-    return impl_ && impl_->session
-        ? impl_->session->update_area_item_hover(pixel, to_viewer_viewport(viewport))
-        : nw::ObjectHandle{};
+    if (!impl_ || !impl_->session) { return nw::ObjectHandle{}; }
+    const auto item = impl_->session->update_area_item_hover(pixel, to_viewer_viewport(viewport));
+    impl_->session->set_area_hover_outline(item, locate_items);
+    return item;
 }
 
 std::optional<ClientAreaDoorHit> ClientViewerViewport::area_door_hit(

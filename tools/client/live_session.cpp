@@ -71,6 +71,7 @@ void remove_actor_by_handle(LivePlaySession& session, ObjectHandle handle) noexc
         return;
     }
     const uint32_t idx = it->second;
+    if (handle == session.attack_target) { session.attack_target = ObjectHandle{}; }
     session.actor_index_by_handle.erase(it);
     const size_t last = session.actors.size() - 1;
     if (idx != last) {
@@ -248,6 +249,7 @@ void reset_live_session(LivePlaySession& session) noexcept
 
     session.recent_events.clear();
     session.outcomes = {};
+    session.attack_target = ObjectHandle{};
     session.item_transfers.clear();
     session.inventory.reset();
     session.inventory_error.clear();
@@ -597,6 +599,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
         }
 
         if (is_baseline) {
+            session.attack_target = ObjectHandle{};
             session.actors.clear();
             session.actor_index_by_handle.clear();
             if (frame.area != ObjectHandle{}) {
@@ -648,6 +651,12 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                 || !std::isfinite(row.yaw) || !std::isfinite(row.speed)) {
                 continue;
             }
+            if ((row.pose_flags & (server::sim_pose_flag_attack_target | server::pose_flag_dead)) == server::sim_pose_flag_attack_target
+                && row.actor.type == ObjectType::creature && row.actor != session.controlled_actor) {
+                session.attack_target = row.actor;
+            } else if (session.attack_target == row.actor) {
+                session.attack_target = ObjectHandle{};
+            }
             const uint64_t key = row.actor.to_ull();
             const auto it = session.actor_index_by_handle.find(key);
             if (it != session.actor_index_by_handle.end()) {
@@ -660,7 +669,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                         if (dead(row)) {
                             state.death_tick = frame.tick;
                         } else {
-                            state.death_tick = state.swing_tick = state.reaction_tick = UINT64_MAX;
+                            state.death_tick = state.windup_tick = state.swing_tick = state.reaction_tick = UINT64_MAX;
                             state.damage = {};
                             state.alternate_guard = false;
                             state.lethal = false;
@@ -729,30 +738,50 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
         for (const auto& ev : batch.events) {
             switch (ev.kind) {
+            case server::SimEventKind::attack_windup: {
+                if (batch.area != session.area_handle || ev.status != static_cast<uint8_t>(server::Status::ok)
+                    || ev.source.type != ObjectType::creature || ev.value0 < 0 || ev.value0 > UINT8_MAX) { break; }
+                const auto src = session.actor_index_by_handle.find(ev.source.to_ull());
+                if (src == session.actor_index_by_handle.end()) { break; }
+                auto& actor = session.actors[src->second];
+                if (ev.value0 == 0) {
+                    if (ev.target == ObjectHandle{}) { actor.windup_tick = UINT64_MAX; }
+                } else if (ev.target.type == ObjectType::creature && ev.target != ev.source
+                    && session.actor_index_by_handle.contains(ev.target.to_ull())) {
+                    actor.windup_tick = batch.tick;
+                }
+                break;
+            }
             case server::SimEventKind::attack_resolved:
             case server::SimEventKind::item_transferred: {
                 if (session.area_handle != ObjectHandle{} && batch.area != session.area_handle) { break; }
                 if (ev.kind == server::SimEventKind::attack_resolved) {
                     const auto result = static_cast<AttackResult>(ev.value1);
+                    const auto windup = static_cast<uint64_t>(ev.flags >> 8);
                     if (ev.status != static_cast<uint8_t>(server::Status::ok) || ev.source == ev.target
                         || ev.source.type != ObjectType::creature || ev.target.type != ObjectType::creature
-                        || ev.value0 < 0 || (ev.value2 != 0 && ev.value2 != 1)
+                        || windup > batch.tick || ev.value0 < 0 || (ev.value2 != 0 && ev.value2 != 1)
                         || (!is_attack_type_hit(result) && !is_attack_type_miss(result))) { break; }
                     const auto src = session.actor_index_by_handle.find(ev.source.to_ull());
                     const auto dst = session.actor_index_by_handle.find(ev.target.to_ull());
                     if (src == session.actor_index_by_handle.end() || dst == session.actor_index_by_handle.end()) { break; }
                     auto& attacker = session.actors[src->second];
-                    if (attacker.swing_tick != batch.tick) {
+                    // A baseline can arrive mid-swing. The confirmed lead alone
+                    // recovers the contact pose without replaying the windup.
+                    const auto start = batch.tick - windup;
+                    if (windup) { attacker.windup_tick = UINT64_MAX; }
+                    if (attacker.swing_tick != start) {
                         attacker.alternate_guard = !attacker.alternate_guard;
-                        attacker.swing_tick = batch.tick;
+                        attacker.swing_tick = start;
                     }
                     auto& defender = session.actors[dst->second];
-                    defender.reaction_tick = batch.tick;
                     defender.dodged = is_attack_type_miss(result);
+                    defender.reaction_tick = defender.dodged ? start : batch.tick;
+                    defender.reaction_at_contact = windup != 0;
                     defender.lethal = ev.value2 != 0;
                     if (!defender.dodged) {
                         std::shift_right(defender.damage.begin(), defender.damage.end(), 1);
-                        defender.damage.front() = {batch.tick, ev.value0, result == AttackResult::hit_by_critical, defender.lethal};
+                        defender.damage.front() = {batch.tick, ev.value0, result == AttackResult::hit_by_critical, defender.lethal, windup != 0};
                     }
                     if (ev.source != session.controlled_actor && ev.target != session.controlled_actor) { break; }
                 } else {
@@ -789,6 +818,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.inventory.reset();
                 session.pending_equipment_visual.reset();
                 session.outcomes = {};
+                session.attack_target = ObjectHandle{};
                 session.resync_in_progress = true;
                 session.actors.clear();
                 session.actor_index_by_handle.clear();
@@ -873,6 +903,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.inventory.reset();
                 session.pending_equipment_visual.reset();
                 session.outcomes = {};
+                session.attack_target = ObjectHandle{};
                 session.area_handle = ev.target;
                 session.current_area_slot = ev.value0 >= 0
                     ? static_cast<uint32_t>(ev.value0)
@@ -923,6 +954,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
             case server::SimEventKind::control_changed:
                 session.outcomes = {};
+                session.attack_target = ObjectHandle{};
                 if (ev.target != ObjectHandle{} && ev.target != session.controlled_actor) {
                     clear_live_dialogue(session);
                     session.inventory.reset();
@@ -1130,6 +1162,9 @@ size_t sample_interpolated_live_poses(const LivePlaySession& session,
             .pose_flags = to_pose->pose_flags,
             .action_kind = to_pose->action_kind,
             .action_phase = to_pose->action_phase,
+            .item_pose = to_pose->item_pose && !same_sample && (from_pose->item_pose >> 14) == (to_pose->item_pose >> 14)
+                ? static_cast<uint16_t>(std::lround(glm::mix(float(from_pose->item_pose), float(to_pose->item_pose), t)))
+                : to_pose->item_pose,
             .hp_current = to_pose->hp_current,
             .hp_max = to_pose->hp_max,
         };

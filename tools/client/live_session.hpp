@@ -56,6 +56,7 @@ struct LiveDamageCue {
     int32_t amount = 0;
     bool critical = false;
     bool lethal = false;
+    bool at_contact = false;
 };
 
 // Replicated per-actor inline snapshot ring for jitter-free 20 Hz -> render-rate interpolation.
@@ -72,12 +73,14 @@ struct LiveActorState {
     std::array<LiveActorPoseSample, live_pose_history_capacity> history{};
     uint8_t history_count = 0;
     // Transient presentation only. Newer results replace the same actor's cue.
+    uint64_t windup_tick = UINT64_MAX; // Unconfirmed, never changes the guard.
     uint64_t swing_tick = UINT64_MAX;
     uint64_t reaction_tick = UINT64_MAX;
     uint64_t death_tick = UINT64_MAX; // Only a witnessed living -> dead transition.
     bool alternate_guard = false;     // Guard after the last distinct swing tick.
     bool lethal = false;
     bool dodged = false;
+    bool reaction_at_contact = false;
     // Newest first. Rapid hits can overlap while the previous number rises.
     std::array<LiveDamageCue, 3> damage{};
 };
@@ -93,6 +96,7 @@ struct LiveActorRenderPose {
     uint16_t pose_flags = 0;
     uint8_t action_kind = 0;
     uint8_t action_phase = 0;
+    uint16_t item_pose = 0;
     int32_t hp_current = 0;
     int32_t hp_max = 0;
 };
@@ -166,6 +170,7 @@ struct LivePlaySession {
     server::ModuleDependencyMessage dependencies;
     uint64_t world = 0;
     ObjectHandle controlled_actor{};
+    ObjectHandle attack_target{};
     ObjectHandle area_handle{};
     server::RunMode run_mode = server::RunMode::live_game;
     server::SimSessionRole role = server::SimSessionRole::player;

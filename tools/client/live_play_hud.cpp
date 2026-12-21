@@ -2,6 +2,7 @@
 
 #include <fmt/format.h>
 #include <nw/gameplay/conversation.hpp>
+#include <nw/server/sim_world.hpp>
 
 #include <algorithm>
 #include <array>
@@ -134,16 +135,20 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
     assign(hud.controlled_actor, session.controlled_actor);
     const auto rate = session.module_time.ticks_per_second;
     const auto lifetime = 6u * (rate >= 1 && rate <= 1000 ? rate : 60u);
-    const LiveActorState* opponent = nullptr;
+    auto target = session.attack_target;
+    bool has_target = target != ObjectHandle{};
     for (size_t i = 0; i < session.outcomes.size(); ++i) {
         const auto& row = session.outcomes[i];
         const bool expired = session.last_pose_tick > row.tick && session.last_pose_tick - row.tick > lifetime;
         assign(hud.outcomes[i], expired ? server::SimEventRow{} : row.event);
-        if (!opponent && hud.outcomes[i].kind == server::SimEventKind::attack_resolved
+        if (!has_target && hud.outcomes[i].kind == server::SimEventKind::attack_resolved
             && row.event.source == session.controlled_actor) {
-            opponent = find_live_actor(session, row.event.target);
+            has_target = true;
+            if (!row.event.value2) { target = row.event.target; }
         }
     }
+    const auto* opponent = find_live_actor(session, target);
+    if (opponent && (opponent->current.pose_flags & server::pose_flag_dead)) { opponent = nullptr; }
     assign(hud.opponent_hp, opponent ? opponent->current.hp_current : 0);
     assign(hud.opponent_max, opponent ? opponent->current.hp_max : 0);
 

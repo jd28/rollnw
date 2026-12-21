@@ -783,6 +783,39 @@ bool register_area_nav_actors(AreaSimState& area, AreaNavigationState& nav,
     return true;
 }
 
+bool complete_area_actions(AreaSimState& area, AreaNavigationState& nav,
+    std::span<const gameplay::ActionMovementStatus> movement,
+    std::span<gameplay::ActorActionResult> results, float pickup_reach)
+{
+    if (area.actions.size() != area.poses.size() || area.actions.size() != area.routes.size()
+        || (nav.initialized && nav.surfaces.empty())) { return false; }
+    const nav::NavWorldState empty_world;
+    const auto& ground = nav.initialized ? nav.surfaces.front() : empty_world;
+    if (!gameplay::complete_actor_actions(area.area_handle, ground, pickup_reach,
+            area.actions, movement, results)) { return false; }
+    for (uint32_t i = 0; i < area.actions.size(); ++i) {
+        const auto& action = area.actions[i];
+        // Stop and turn once on entry. Subsequent samples stay stationary.
+        if (action.elapsed_ticks != 0 || !gameplay::item_action_pose(action)) { continue; }
+        mark_sim_actor_pose_dirty(area, i);
+        auto& pose = area.poses[i];
+        cancel_area_routes(area, nav, {&i, 1});
+        pose.locomotion = locomotion_idle;
+        pose.speed = 0.0f;
+        pose.flags &= ~pose_flag_moving;
+        auto& components = kernel::objects().components();
+        components.set_velocity(action.actor, glm::vec3{0.0f});
+        if (action.phase == gameplay::ActionPhase::grabbing) {
+            const glm::vec2 delta{action.destination - pose.position};
+            if (glm::dot(delta, delta) > 1.0e-6f) {
+                pose.yaw = std::atan2(delta.y, delta.x);
+                components.set_orientation(action.actor, glm::vec3{glm::normalize(delta), 0.0f});
+            }
+        }
+    }
+    return true;
+}
+
 void cancel_area_routes(AreaSimState& area, AreaNavigationState& nav,
     std::span<const uint32_t> actor_indices)
 {

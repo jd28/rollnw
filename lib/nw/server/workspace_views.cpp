@@ -105,6 +105,7 @@ std::vector<ObjectHandle> placed_objects(ObjectManager& objects, const Area& are
 
 struct PreparedDisplay {
     std::vector<ObjectHandle> members;
+    std::vector<ObjectHandle> items;
     std::vector<int32_t> item_poses;
     std::vector<Resref> animations;
     std::vector<ObjectMarkerDisplay> markers;
@@ -116,7 +117,8 @@ PreparedDisplay prepare_display(std::vector<ObjectHandle> members, bool toolset)
     ERRARE("[server/views] prepare selected objects count={}", members.size());
     PreparedDisplay result;
     result.members = std::move(members);
-    std::vector<ObjectHandle> items, markers, sounds;
+    auto& items = result.items;
+    std::vector<ObjectHandle> markers, sounds;
     for (const auto handle : result.members) {
         if (handle.type == ObjectType::item) { items.push_back(handle); }
         if (handle.type == ObjectType::waypoint) { markers.push_back(handle); }
@@ -297,6 +299,15 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
     out.tiles.assign(area.tiles.begin(), area.tiles.end());
 
     capture_objects(objects, area.handle().id, out, budget, prepared, toolset);
+    if (!prepared.items.empty() && kernel::runtime().profile_information_available()) {
+        budget.reserve(out.item_names, prepared.items.size());
+        out.item_names.resize(prepared.items.size());
+        require_with_context(capture_game_item_names(prepared.items, out.item_names),
+            "Failed to project ground item names");
+        for (const auto& name : out.item_names) {
+            budget.add(name.capacity() + 1);
+        }
+    }
     if (!prepared.members.empty()) {
         budget.reserve(out.interaction_flags, prepared.members.size());
         out.interaction_flags.assign(prepared.members.size(), uint8_t{0});
@@ -305,6 +316,33 @@ void capture_area(ObjectManager& objects, const Area& area, ViewArea& out, Budge
 }
 
 } // namespace
+
+bool capture_game_item_names(std::span<const ObjectHandle> items, std::span<std::string> names)
+{
+    if (items.size() != names.size()) { return false; }
+    for (size_t first = 0; first < items.size(); first += object_inspection_batch_limit) {
+        const auto count = std::min(object_inspection_batch_limit, items.size() - first);
+        std::vector<NamedInspectionSelection> selected;
+        selected.reserve(count);
+        for (auto item : items.subspan(first, count)) {
+            selected.push_back({item, "inventory_item", 1, LanguageID::english});
+        }
+        std::vector<NamedInspection> rows(count);
+        String diagnostic;
+        if (!kernel::runtime().profile_information(selected, rows, diagnostic)) {
+            LOG_F(WARNING, "Ground item name projection failed: {}", diagnostic);
+            return false;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (rows[i].selection != selected[i] || rows[i].rows.size() != 3
+                || rows[i].rows[0].value.size() > object_inspection_text_limit) { return false; }
+            auto& name = names[first + i];
+            name = rows[i].rows[0].value;
+            if (name.empty()) { name = "Item"; }
+        }
+    }
+    return true;
+}
 
 bool capture_workspace_areas(ObjectManager& objects, uint64_t world,
     std::span<const WorkspaceAreaSource> input, std::vector<WorkspaceAreaView>& output, std::string& error)

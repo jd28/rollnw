@@ -7,6 +7,7 @@
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <cmath>
 
 namespace nw::toolset {
@@ -105,6 +106,29 @@ PlayPreviewActorResult resolve_play_preview_actor(const std::filesystem::path& p
         return {.diagnostic = "Play-preview test actor must be a Creature blueprint"};
     }
     return {.actor = actor};
+}
+
+void sync_item_tooltip(Rml::ElementDocument* doc, ClientViewportRect viewport,
+    glm::vec2 point, std::string_view name)
+{
+    auto* label = find_el(doc, "item_tooltip");
+    if (!label) { return; }
+    if (name.empty() || !viewport.valid()) {
+        label->SetProperty("display", "none");
+        return;
+    }
+    if (!label->GetFirstChild()) { label->AppendChild(doc->CreateTextNode("")); }
+    auto* text = static_cast<Rml::ElementText*>(label->GetFirstChild());
+    if (text->GetText() != name) { text->SetText(std::string{name}); }
+    const float scale = Rml::ElementUtilities::GetDensityIndependentPixelRatio(label);
+    const float width = std::min(static_cast<float>(viewport.width),
+        20 * scale + static_cast<float>(Rml::ElementUtilities::GetStringWidth(label, text->GetText())));
+    const float left = std::clamp(point.x - width / 2, float(viewport.x), float(viewport.x + viewport.width) - width);
+    const float top = point.y - static_cast<float>(viewport.y) > 44 * scale ? point.y - 44 * scale : point.y + 16 * scale;
+    label->SetProperty(Rml::PropertyId::Width, Rml::Property(std::max(0.f, width - 20 * scale), Rml::Unit::PX));
+    label->SetProperty(Rml::PropertyId::Left, Rml::Property(left, Rml::Unit::PX));
+    label->SetProperty(Rml::PropertyId::Top, Rml::Property(top, Rml::Unit::PX));
+    label->SetProperty("display", "block");
 }
 
 void sync_play_preview_viewport_overlay(Rml::ElementDocument* fps_doc,

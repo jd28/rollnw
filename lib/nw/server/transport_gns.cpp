@@ -2264,7 +2264,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
     }
 
-    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1/v2 over UnreliableNoNagle.
+    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1/v2/v3 over UnreliableNoNagle.
     // Congested peers drop the stale pose frame without stalling or closing any peer.
     {
         std::vector<SimPoseFrame> frames(session_indices.size());

@@ -234,7 +234,7 @@ nw::gfx::Handle<nw::gfx::Pipeline> ModelGpuBackend::pipeline(ModelPipelineKey ke
         }
         return {};
     case ModelPipelinePass::outline:
-        if (translucent || key.mesh == ModelPipelineMeshKind::pbr_static_instanced) { return {}; }
+        if (key.material == MaterialMode::water || key.mesh == ModelPipelineMeshKind::pbr_static_instanced) { return {}; }
         return pipeline(key.mesh == ModelPipelineMeshKind::pbr_skinned
                 ? PipelineSlot::skinned_outline
                 : PipelineSlot::static_outline,

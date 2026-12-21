@@ -2,18 +2,23 @@
 
 #include <glm/geometric.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/ModelCache.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/equipment_changes.hpp>
+#include <nw/resources/ResourceManager.hpp>
 #include <nw/rules/combat_scheduler.hpp>
 #include <nw/smalls/runtime.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 namespace nw::gameplay {
 namespace {
@@ -124,6 +129,98 @@ bool actor_in_area(ObjectHandle actor, ObjectHandle area)
 
 } // namespace
 
+void resolve_actor_animation_timings(std::span<ActorActionState> states)
+{
+    std::vector<CreatureModelSelection> selections;
+    std::vector<size_t> indices;
+    for (size_t index = 0; index < states.size(); ++index) {
+        states[index].pickup_ticks = 0;
+        states[index].hand_timings = {};
+        const auto actor = states[index].actor;
+        const auto* visual = actor.type == ObjectType::creature && kernel::objects().valid(actor)
+            ? kernel::objects().components().find_visual(actor)
+            : nullptr;
+        if (!visual) { continue; }
+        selections.push_back({visual->appearance, visual->body_variant});
+        indices.push_back(index);
+    }
+    std::vector<CreatureModelDisplay> displays(selections.size());
+    for (size_t begin = 0; begin < selections.size(); begin += 4096) {
+        const size_t count = std::min(size_t{4096}, selections.size() - begin);
+        String error;
+        if (!kernel::runtime().profile_creature_models(std::span{selections}.subspan(begin, count),
+                std::span{displays}.subspan(begin, count), error)) {
+            LOG_F(WARNING, "Creature action model projection failed: {}", error);
+        }
+    }
+    const auto ticks = [](float seconds) {
+        const double value = std::ceil(static_cast<double>(seconds) * gameplay::action_ticks_per_second);
+        return std::isfinite(value) && value > 0.0 && value <= item_pose_tick_mask ? static_cast<uint32_t>(value) : 0u;
+    };
+    const auto& motions = creature_animations();
+    for (size_t row = 0; row < displays.size(); ++row) {
+        if (!displays[row].valid()) { continue; }
+        const size_t index = indices[row];
+        std::optional<std::string> resource;
+        for (const auto& candidate : displays[row].models) {
+            if (kernel::resman().contains({Resref{candidate}, ResourceType::mdl})) {
+                resource = candidate;
+                break;
+            }
+        }
+        if (!resource) { continue; }
+        auto* mdl = kernel::models().load(*resource);
+        if (!mdl) { continue; }
+        constexpr std::array actions{CreatureMotion::pickup, CreatureMotion::draw_right, CreatureMotion::draw_left};
+        for (size_t animation = 0; animation < actions.size(); ++animation) {
+            const model::Animation* clip = nullptr;
+            for (const auto& name : motions[actions[animation]].clips) {
+                for (auto* source = mdl; source && !clip; source = source->model.supermodel.get()) {
+                    clip = source->model.find_animation(name);
+                }
+                if (clip) { break; }
+            }
+            if (!clip || !std::isfinite(clip->length) || clip->length <= 0.0f) { continue; }
+            if (animation == 0) {
+                states[index].pickup_ticks = ticks(clip->length);
+                continue;
+            }
+            auto& hand = states[index].hand_timings[animation - 1];
+            hand.duration_ticks = ticks(clip->length);
+            if (hand.duration_ticks == 0) { continue; }
+            float marker = -1.0f;
+            for (const auto& event : clip->events) {
+                if (event.name == "draw_weapon" && std::isfinite(event.time)
+                    && event.time >= 0.0f && event.time <= clip->length
+                    && (marker < 0.0f || event.time < marker)) {
+                    marker = event.time;
+                }
+            }
+            hand.equip_tick = marker >= 0.0f ? ticks(marker) : hand.duration_ticks;
+            hand.unequip_tick = marker >= 0.0f ? ticks(clip->length - marker) : hand.duration_ticks;
+        }
+        kernel::models().release(*resource);
+    }
+}
+
+uint16_t item_action_pose(const ActorActionState& action) noexcept
+{
+    auto clip = ItemMotion::pickup;
+    uint32_t ticks = action.elapsed_ticks;
+    if (action.phase == ActionPhase::drawing && action.slot >= 4 && action.slot <= 5) {
+        clip = action.slot == 4 ? ItemMotion::draw_right : ItemMotion::draw_left;
+        if (action.kind == ActionKind::unequip) {
+            const auto duration = action.hand_timings[action.slot - 4].duration_ticks;
+            ticks = duration > ticks ? duration - ticks : 0;
+        }
+    } else if (action.phase == ActionPhase::recovering) {
+        ticks = action.pickup_ticks > ticks ? action.pickup_ticks - ticks : 0;
+    } else if (action.phase != ActionPhase::grabbing) {
+        return 0;
+    }
+    return ticks <= item_pose_tick_mask ? static_cast<uint16_t>((static_cast<uint16_t>(clip) << 14) | ticks) : 0;
+}
+
 bool submit_actor_actions(std::span<ActorActionState> states,
     std::span<const ActorActionRequest> requests, std::span<ActorActionResult> results)
 {
@@ -229,9 +326,9 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
             const float range = state.ability_range > 0.0f ? state.ability_range : default_melee_attack_range;
             const float dist = glm::distance(actor_sp->position, target_sp->position);
             if (dist > range) {
-                if (state.phase == ActionPhase::attacking) {
-                    stop_actor_auto_attack(state.actor);
-                }
+                // A retarget or repeated click can reset the phase to requested
+                // while the previous swing is still scheduled.
+                if (state.phase != ActionPhase::moving) { stop_actor_auto_attack(state.actor); }
                 if (state.phase != ActionPhase::moving || target_sp->position != state.destination) {
                     state.destination = target_sp->position;
                     motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
@@ -394,8 +491,7 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 const combat::AutoAttackStartRequest req{
                     .attacker = actor,
                     .target = target_obj,
-                    .initial_delay_ticks = 0,
-                    .pacing_ticks = 0,
+                    .use_policy_windup = state.target.type == ObjectType::creature,
                 };
                 bool started = false;
                 combat::start_auto_attacks(scheduler, std::span{&req, 1}, std::span{&started, 1});

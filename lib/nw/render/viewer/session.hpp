@@ -38,9 +38,9 @@ struct ViewerViewport {
 
 // Shared game/toolset pointer selection. Borrowed pixel rows produce parallel
 // selections without mutating the camera, scene, or live objects. Direct mesh
-// hits win; misses/debug footprints allow visible item hits sampled within a
-// six-pixel disk, nearest offset first. Bounds only reject candidates; accepted
-// hits come from real triangles; direct/assisted item hits check tile occlusion.
+// hits win. Misses and debug footprints allow an item within 18 viewport
+// pixels of its projected triangles. Bounds only reject candidates. Direct
+// and assisted item hits both check tile occlusion.
 // Invalid batch sizes, viewport coordinates, or rays produce invalid_input.
 // Exact world-ray and candidate queries intentionally have no pointer tolerance.
 void select_area_pointer_objects(
@@ -313,11 +313,13 @@ public:
     [[nodiscard]] nw::ObjectHandle update_area_item_hover(
         std::optional<glm::vec2> pixel, ViewerViewport viewport);
     void clear_area_item_hover() noexcept;
-    // One pointer per viewport. Only visible surfaces of the exact creature
-    // generation participate. An empty handle clears the outline.
-    void set_area_hover_outline(nw::ObjectHandle actor) noexcept
+    // One pointer per viewport. The held locate key includes every visible
+    // ground item, independently of the hostile creature under the pointer.
+    void set_area_hover_outline(nw::ObjectHandle hovered, bool locate_items = false) noexcept
     {
-        outlined_actor_ = actor.type == nw::ObjectType::creature ? actor : nw::ObjectHandle{};
+        outlined_actor_ = hovered.type == nw::ObjectType::creature ? hovered : nw::ObjectHandle{};
+        outlined_item_ = hovered.type == nw::ObjectType::item ? hovered : nw::ObjectHandle{};
+        locate_items_ = locate_items;
     }
     [[nodiscard]] AreaObjectCandidateSelection select_area_object_candidate(
         float pixel_x,
@@ -608,6 +610,9 @@ private:
     std::vector<nw::render::PreparedModelSurfaceDraw> silhouette_actor_draws_;
     nw::ObjectHandle outlined_actor_{};
     std::vector<nw::render::PreparedModelSurfaceDraw> outlined_actor_draws_;
+    nw::ObjectHandle outlined_item_{};
+    bool locate_items_ = false;
+    std::vector<nw::render::PreparedModelSurfaceDraw> outlined_item_draws_;
 };
 
 } // namespace nw::render::viewer

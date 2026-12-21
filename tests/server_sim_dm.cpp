@@ -176,11 +176,15 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     ASSERT_TRUE(decode_sim_event_batches({&ev_view, 1}, {&ev_decoded, 1}, error)) << error;
     EXPECT_EQ(ev_decoded, batch);
 
-    // Reject out-of-range event kind (18).
+    // Reject the first event kind beyond the supported range in both directions.
+    constexpr auto invalid_event = static_cast<uint8_t>(SimEventKind::attack_windup) + 1;
     SimEventBatch bad_ev = batch;
     bad_ev.events.resize(1);
-    bad_ev.events[0].kind = static_cast<SimEventKind>(18);
+    bad_ev.events[0].kind = static_cast<SimEventKind>(invalid_event);
     EXPECT_FALSE(encode_sim_event_batches({&bad_ev, 1}, {&bad_wire, 1}, error));
+    ev_wire[ev_wire.size() - 4] = static_cast<char>(invalid_event); // Last row ends with kind, status and u16 flags.
+    EXPECT_FALSE(decode_sim_event_batches({&ev_view, 1}, {&ev_decoded, 1}, error));
+    EXPECT_EQ(ev_decoded, batch);
 
     // Hello JSON role parsing: accepts optional "player" / "dm" and rejects unknown/invalid roles.
     const std::string token_hex(64, 'a');

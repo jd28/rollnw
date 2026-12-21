@@ -303,13 +303,17 @@ Pulling back gradually steepens the view. Hold **Shift + arrow keys** to pan
 around the followed character and press **Home** to center the view again.
 Home clears any leftover camera offset and stops at a solid wall if the
 return path is blocked. These camera controls also work in live play.
-Hover over a visible ground item to highlight it. The highlight follows camera
-movement and clears when the pointer leaves the item or an overlay captures input.
+In F9, Direct and Play, hold **Tab** to outline selectable ground items in
+light blue. Hover over an item to highlight it and see its name. Unidentified
+items show their base type. Moving the pointer away or opening an overlay
+clears the name. You can hover or click up to 18 pixels from the item's
+visible shape. Direct hits on other objects take priority.
 Click the item to approach and pick it up. Keyboard/controller movement or a new
 world click interrupts that action. When the actor has a pickup clip, it stops
 within one world unit, faces the item and
-plays the grab before transferring it. The return pose plays afterward. Movement
-or another command cancels an unfinished grab; cancelling after transfer keeps
+plays the grab before transferring it. The return pose plays afterward.
+The main-hand weapon stays equipped and is hidden during both poses. Movement
+or another command cancels an unfinished grab. Cancelling after transfer keeps
 the item. Actors without a pickup clip use an immediate transfer.
 Left-click an area surface to request a path there. Press **I**, or open the
 command palette with **Ctrl+Shift+P** and run **object.inventory.open**, to open
@@ -357,14 +361,20 @@ continues while it is open.
 
 Turn around and follow the street south. A storm rolls in on the module clock.
 Hover a living wolf for a red outline and the attack cursor. Click once to
-approach and keep fighting. Damage numbers rise above the target when the
-blow lands. Living creatures block movement. You can walk over defeated wolves.
+approach and keep fighting. When your target dies, you automatically approach
+and attack the nearest living hostile in the area of interest. Combat stops
+when none remain. A melee swing takes half a second to land.
+Click the ground during the windup to break off before contact. Damage numbers
+rise above the target when the blow lands. Living creatures block movement.
+You can walk over defeated wolves.
 **Ctrl-click** or **Shift-click** forces an attack on a neutral creature.
-Click the ground to break off. The lower
-left shows health, target HP and the last three results. A miss and a hit
+The lower left shows health, target HP and the last three results. A miss and a hit
 that dealt zero damage have different messages.
 
-Clear the three wolves and click the sword beyond them. Wait for **Item recovered**.
+Clear the three wolves. Look south along the street, just beyond the last
+wolf. Hold **Tab** to outline ground items in light blue. Hover over the
+sword to see its name and click it to approach. The sword enters your pack
+when the grab finishes. Wait for **Item recovered**.
 Press **J** to check your objectives. You can equip the sword or leave it in
 your pack. Click the scout to walk back and show the sword. After the report, talk again for the epilogue. Relaunch the command
 to restart after defeat. This adventure uses the live preview server. F9 runs

@@ -1476,6 +1476,14 @@ fn _item_editor_general_row(
     };
 }
 
+fn game_item_name(item: Item, authored: string): string {
+    var stats = get_propset!(ItemStats)(item);
+    if (stats.identified != 0) { return authored; }
+    var kind = base.BaseItemType(stats.base_item);
+    if (!BaseItems.exists(kind)) { return "Item"; }
+    return _localized_item_editor_name(BaseItems.get_info(kind).name, "Item");
+}
+
 fn baseitem_display_names(types: array!(int)): array!(string) {
     var result: array!(string) = {};
     Array.reserve(result, Array.len(types));

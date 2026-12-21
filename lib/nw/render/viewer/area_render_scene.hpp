@@ -35,6 +35,7 @@ struct AreaRenderSourceInfo {
     uint8_t tile_orientation = 0;
     bool static_candidate = false;
     bool main_hand_occupied = false; // Set only on a rig with an attached main-hand model.
+    bool main_hand_item = false;     // Every part attached from the reaching hand slot.
     // Transient replacement geometry is rendered but never owns a tile pick.
     // The suppressed authored tile remains the stable picking source.
     bool tile_preview = false;
@@ -200,6 +201,14 @@ void select_area_objects(
     const AreaRenderScene& records,
     const PreviewScene& scene,
     AreaObjectSelectionOptions options = {});
+
+// One candidate model already inside the pointer's broad phase. Find its
+// closest projected triangle edge within the squared pixel limit. The returned
+// sample lies just inside that triangle for the ordinary visibility ray.
+[[nodiscard]] std::optional<glm::vec2> nearest_item_sample(
+    const PreviewScene& scene, uint32_t model, ModelInstanceHandle instance,
+    const glm::mat4& view_projection, glm::vec2 origin, glm::vec2 extent,
+    glm::vec2 pointer, float& distance_squared);
 
 // Batch reduction over current area-render record columns. Repeated records
 // for one live object (body and attachments) produce one world-space bound.

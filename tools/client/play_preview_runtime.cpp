@@ -12,6 +12,9 @@ namespace nw::toolset {
 void reset_play_preview_input(PlayPreviewState& preview, RuntimeInputState& input) noexcept
 {
     preview.fixed_step = {};
+    preview.locate_items = false;
+    preview.hovered_item = ObjectHandle{};
+    preview.hovered_item_name.clear();
     reset_runtime_pending_input(input);
 }
 
@@ -112,6 +115,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
         frame_sample = {};
         frame_sample.flags = input.pending.flags & preview_input_cancel;
     }
+    preview.locate_items = frame_sample.locate_items;
     if (preview.pending_item && preview.inventory_actor == preview.session.actor()) {
         // A button press supplies one command to the same fixed tick as world
         // clicks. It remains pending across zero-tick render frames.

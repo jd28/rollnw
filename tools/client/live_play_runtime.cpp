@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <utility>
 
 namespace nw::toolset {
@@ -419,6 +420,14 @@ render::viewer::AreaCreatureLocomotion resolve_live_creature_locomotion(
     }
 }
 
+void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept
+{
+    using Action = render::viewer::AreaCreatureActionAnimation;
+    constexpr std::array clips{Action::none, Action::pickup, Action::draw_right, Action::draw_left};
+    input.action = clips[pose >> 14];
+    input.action_time = static_cast<float>(pose & gameplay::item_pose_tick_mask) / gameplay::action_ticks_per_second;
+}
+
 bool build_live_scene_frame_updates(const LivePlaySession& session,
     double render_time_s,
     PreviewCameraState& camera,
@@ -495,7 +504,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
             for (const auto& hit : actor.damage) {
                 if (hit.tick == UINT64_MAX) { break; }
                 const auto& contact = motions[hit.lethal ? CreatureMotion::fall : CreatureMotion::flinch];
-                const float age = elapsed(hit.tick) - contact.delay;
+                const float age = elapsed(hit.tick) - (hit.at_contact ? 0.0f : contact.delay);
                 constexpr float lifetime = 1.0f;
                 if (age >= 0.0f && age < lifetime) {
                     out.damage.push_back({static_cast<uint32_t>(i), age / lifetime, hit.amount, hit.critical});
@@ -503,7 +512,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
             }
             if (locomotion == Loc::dead && actor.death_tick != UINT64_MAX) {
                 const auto& fall = motions[CreatureMotion::fall];
-                const float age = actor.lethal ? elapsed(actor.reaction_tick) - fall.delay : elapsed(actor.death_tick);
+                const float age = actor.lethal ? elapsed(actor.reaction_tick) - (actor.reaction_at_contact ? 0.0f : fall.delay) : elapsed(actor.death_tick);
                 if (age < 0) {
                     animation.locomotion = Loc::idle;
                     animation.combat_ready = true;
@@ -511,23 +520,26 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
                     animation.action = Action::fall;
                     animation.action_time = age;
                 }
+            } else if (locomotion == Loc::idle && pose.item_pose) {
+                apply_item_animation(animation, pose.item_pose);
             } else if (locomotion == Loc::idle) {
                 animation.combat_ready = pose.action_kind == static_cast<uint8_t>(gameplay::ActionKind::attack)
                     && pose.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::attacking);
                 const auto cue = [&](uint64_t start, CreatureMotion motion, Action action) {
                     if (start == UINT64_MAX) { return false; }
                     const auto& window = motions[motion];
-                    const float age = elapsed(start) - window.delay;
+                    const float age = elapsed(start) - (action == Action::flinch && actor.reaction_at_contact ? 0.0f : window.delay);
                     // Each swing starts in the previous guard and ends in the new one.
                     if (action == Action::swing && age < window.duration) {
-                        animation.alternate_guard = !actor.alternate_guard;
+                        animation.alternate_guard = actor.windup_tick == UINT64_MAX ? !actor.alternate_guard : actor.alternate_guard;
                     }
                     if (age < 0 || age >= window.duration) { return false; }
                     animation.action = action;
                     animation.action_time = age;
                     return true;
                 };
-                if (!cue(actor.swing_tick, CreatureMotion::swing, Action::swing)) {
+                const auto swing = actor.windup_tick != UINT64_MAX ? actor.windup_tick : actor.swing_tick;
+                if (!cue(swing, CreatureMotion::swing, Action::swing)) {
                     cue(actor.reaction_tick, actor.dodged ? CreatureMotion::dodge : CreatureMotion::flinch,
                         actor.dodged ? Action::dodge : Action::flinch);
                 }
@@ -1237,6 +1249,7 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
     runtime.hidden_items.clear();
+    runtime.ground_items.clear();
     runtime.frame_updates.previous_door_states.clear();
     runtime.frame_updates.has_camera_heading = false;
     runtime.camera.pan_offset = {};
@@ -1289,6 +1302,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
         runtime.hidden_items.clear();
+        runtime.ground_items.clear();
         runtime.frame_updates.previous_door_states.clear();
         runtime.camera.pan_offset = {};
         runtime.overlay_anchors.clear();
@@ -1368,6 +1382,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
         runtime.hidden_items.clear();
+        runtime.ground_items.clear();
         runtime.frame_updates.previous_door_states.clear();
         runtime.overlay_anchors.clear();
         runtime.trigger_overlay_anchors.clear();
@@ -1381,6 +1396,10 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 | nw::object_interact_locked
                 | nw::object_interact_trapped;
             for (const auto& obj : snapshot.view.objects) {
+                if (obj.object.type == ObjectType::item) {
+                    runtime.ground_items.push_back(obj.object);
+                    continue;
+                }
                 if (obj.object.type != ObjectType::door && obj.object.type != ObjectType::placeable) {
                     continue;
                 }

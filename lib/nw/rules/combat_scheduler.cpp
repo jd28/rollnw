@@ -136,6 +136,7 @@ struct CombatPolicyCache {
     const smalls::CompiledFunction* resolve_attack = nullptr;
     const smalls::CompiledFunction* resolve_reaction_attack = nullptr;
     const smalls::CompiledFunction* resolve_attack_cooldown_ticks = nullptr;
+    const smalls::CompiledFunction* resolve_attack_windup_ticks = nullptr;
     const smalls::CompiledFunction* commit_attack_damage = nullptr;
     const smalls::CompiledFunction* resolve_initiative = nullptr;
     const smalls::CompiledFunction* on_attack_committed = nullptr;
@@ -308,7 +309,7 @@ bool creature_is_dead(const Creature& cre) noexcept
 constexpr size_t max_recent_attack_records = 4096;
 
 void record_attack_event(CombatSchedulerState& scheduler, ObjectHandle attacker, ObjectHandle target,
-    const AttackData& data, int damage_applied)
+    const AttackData& data, int damage_applied, uint8_t windup_ticks)
 {
     if (scheduler.recent_attacks.size() >= max_recent_attack_records) {
         return;
@@ -319,6 +320,7 @@ void record_attack_event(CombatSchedulerState& scheduler, ObjectHandle attacker,
         .damage_applied = damage_applied,
         .attack_result = static_cast<int32_t>(data.result),
         .killing_blow = data.is_killing_blow,
+        .windup_ticks = windup_ticks,
     });
 }
 
@@ -353,7 +355,7 @@ void notify_attack_committed(CombatSchedulerState& scheduler, Creature* attacker
 // cleanly without marking has_acted, committing damage/effects, recording an
 // attack event, or firing post-commit hooks.
 bool commit_and_bookkeep_attack(CombatSchedulerState& scheduler, Creature* attacker,
-    ObjectBase* target, AttackData& data)
+    ObjectBase* target, AttackData& data, uint8_t windup_ticks = 0)
 {
     if (!attacker || !target || data.attack_roll < 0) {
         return false;
@@ -372,7 +374,7 @@ bool commit_and_bookkeep_attack(CombatSchedulerState& scheduler, Creature* attac
             data.is_killing_blow = true;
         }
     }
-    record_attack_event(scheduler, attacker_handle, target_handle, data, applied);
+    record_attack_event(scheduler, attacker_handle, target_handle, data, applied, windup_ticks);
     notify_attack_committed(scheduler, attacker, target, data);
     return true;
 }
@@ -423,9 +425,10 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
     }
 
     const uint32_t pacing_ticks = state->pacing_ticks;
+    const auto windup = state->windup_ticks;
     AttackData data;
     if (combat::resolve_attack(attacker, target, &data)) {
-        commit_and_bookkeep_attack(scheduler, attacker, target, data);
+        commit_and_bookkeep_attack(scheduler, attacker, target, data, windup);
     }
 
     if (creature_is_dead(*attacker)) {
@@ -441,6 +444,10 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
     }
 
     const auto delay = combat::resolve_attack_cooldown_ticks(attacker, pacing_ticks);
+    updated = scheduler.find(attacker_handle);
+    if (!updated || updated->generation != event_generation) { return; }
+    updated->next_attack_tick = kernel::events().current_tick() + delay;
+    updated->windup_ticks = static_cast<uint8_t>(std::min<uint32_t>(delay, updated->policy_windup_ticks));
     kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback, delay,
         event_generation, combat_event_priority(updated));
 }
@@ -619,11 +626,20 @@ bool initialize_policy(smalls::Runtime& runtime)
         candidate.on_attack_committed = nullptr;
     }
 
+    // An absent hook preserves immediate auto-attack admission.
+    const std::array attacker_parameters{creature_type};
+    candidate.resolve_attack_windup_ticks = candidate.bytecode_module->get_function("resolve_attack_windup_ticks");
+    if (candidate.resolve_attack_windup_ticks
+        && (!function_has_parameters(runtime, candidate.resolve_attack_windup_ticks, attacker_parameters)
+            || !is_int_compatible_type(runtime, candidate.resolve_attack_windup_ticks->return_type))) {
+        LOG_F(WARNING, "[combat] {}.resolve_attack_windup_ticks has an unexpected signature; ignoring it", candidate.module);
+        candidate.resolve_attack_windup_ticks = nullptr;
+    }
+
     // Optional authoritative attack reach hook.
-    const std::array attack_range_parameters{creature_type};
     candidate.resolve_attack_range = candidate.bytecode_module->get_function("resolve_attack_range");
     if (candidate.resolve_attack_range
-        && !((function_has_parameters(runtime, candidate.resolve_attack_range, attack_range_parameters)
+        && !((function_has_parameters(runtime, candidate.resolve_attack_range, attacker_parameters)
                  || function_has_parameters(runtime, candidate.resolve_attack_range, attack_parameters))
             && (candidate.resolve_attack_range->return_type == runtime.float_type()
                 || is_int_compatible_type(runtime, candidate.resolve_attack_range->return_type)))) {
@@ -1040,6 +1056,17 @@ bool start_auto_attacks(CombatSchedulerState& state,
             continue;
         }
         const ObjectHandle attacker_handle = req.attacker->handle();
+        uint8_t windup = 0;
+        if (req.use_policy_windup && combat_policy_is_current() && combat_policy.resolve_attack_windup_ticks) {
+            auto& runtime = kernel::runtime();
+            const auto result = runtime.execute_compiled(combat_policy.bytecode_module,
+                combat_policy.resolve_attack_windup_ticks, {make_object_arg(runtime, attacker_handle)});
+            if (result.ok() && result.value.data.ival >= 0 && result.value.data.ival <= UINT8_MAX) {
+                windup = static_cast<uint8_t>(result.value.data.ival);
+            } else {
+                LOG_F(WARNING, "[combat] {}.resolve_attack_windup_ticks failed or returned a value outside 0..255", combat_policy.module);
+            }
+        }
         AutoAttackRow* existing = state.find(attacker_handle);
         const bool entering_combat = !existing || !existing->active;
         int32_t initiative = existing ? existing->initiative : 0;
@@ -1066,8 +1093,11 @@ bool start_auto_attacks(CombatSchedulerState& state,
         }
         row->generation = ++state.next_generation;
 
+        const uint64_t delay = windup ? uint64_t{windup} + 1 : req.initial_delay_ticks;
+        row->windup_ticks = row->policy_windup_ticks = windup;
+        row->next_attack_tick = kernel::events().current_tick() + delay;
         kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback,
-            req.initial_delay_ticks, row->generation, combat_event_priority(row));
+            delay, row->generation, combat_event_priority(row));
         results[i] = true;
     }
     return true;

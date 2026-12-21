@@ -122,6 +122,7 @@ PreviewStatus translate_pc_input_samples(std::span<const PcDeviceSample> inputs,
         const bool panning = key(PcKey::left_shift) || key(PcKey::right_shift);
         sample.pan_axis = panning ? glm::vec2{keyboard_look.x, -keyboard_look.y} : glm::vec2{0.0f};
         sample.recenter_camera = key(PcKey::home) != 0.0f;
+        sample.locate_items = key(PcKey::tab) != 0.0f;
         sample.look_axis = gamepad_look + (panning ? glm::vec2{0.0f} : keyboard_look);
         constexpr float mouse_radians_per_pixel = 0.0035f;
         if (input.mouse_sample_seconds > 0.0) {

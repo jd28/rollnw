@@ -6,7 +6,6 @@
 
 #include <nw/formats/StaticTwoDA.hpp>
 #include <nw/kernel/Kernel.hpp>
-#include <nw/kernel/ModelCache.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TwoDACache.hpp>
 #include <nw/nav/CreatureClearance.hpp>
@@ -37,89 +36,10 @@
 namespace nw::toolset {
 namespace {
 
-struct EquipmentAnimationTiming {
-    float duration = 0.0f;
-    float draw_marker = -1.0f;
-};
-
-struct CreatureActionAnimationTimings {
-    float pickup_duration = 0.0f;
-    std::array<EquipmentAnimationTiming, 2> hands;
-};
-
-bool resolve_creature_action_animation_timings(std::span<const ObjectHandle> actors,
-    std::span<CreatureActionAnimationTimings> timings)
-{
-    std::fill(timings.begin(), timings.end(), CreatureActionAnimationTimings{});
-    if (actors.size() != timings.size()) { return false; }
-    std::vector<CreatureModelSelection> selections;
-    std::vector<size_t> indices;
-    for (size_t index = 0; index < actors.size(); ++index) {
-        const auto actor = actors[index];
-        const auto* visual = actor.type == ObjectType::creature && kernel::objects().valid(actor)
-            ? kernel::objects().components().find_visual(actor)
-            : nullptr;
-        if (!visual) { continue; }
-        selections.push_back({visual->appearance, visual->body_variant});
-        indices.push_back(index);
-    }
-    std::vector<CreatureModelDisplay> displays(selections.size());
-    for (size_t begin = 0; begin < selections.size(); begin += 4096) {
-        const size_t count = std::min(size_t{4096}, selections.size() - begin);
-        String error;
-        if (!kernel::runtime().profile_creature_models(std::span{selections}.subspan(begin, count),
-                std::span{displays}.subspan(begin, count), error)) {
-            LOG_F(WARNING, "Creature action model projection failed: {}", error);
-        }
-    }
-    const auto& motions = creature_animations();
-    for (size_t row = 0; row < displays.size(); ++row) {
-        if (!displays[row].valid()) { continue; }
-        const size_t index = indices[row];
-        std::optional<std::string> resource;
-        for (const auto& candidate : displays[row].models) {
-            if (kernel::resman().contains({Resref{candidate}, ResourceType::mdl})) {
-                resource = candidate;
-                break;
-            }
-        }
-        if (!resource) { continue; }
-        auto* mdl = kernel::models().load(*resource);
-        if (!mdl) { continue; }
-        constexpr std::array actions{CreatureMotion::pickup, CreatureMotion::draw_right, CreatureMotion::draw_left};
-        for (size_t animation = 0; animation < actions.size(); ++animation) {
-            const model::Animation* clip = nullptr;
-            for (const auto& name : motions[actions[animation]].clips) {
-                for (auto* source = mdl; source && !clip; source = source->model.supermodel.get()) {
-                    clip = source->model.find_animation(name);
-                }
-                if (clip) { break; }
-            }
-            if (!clip || !std::isfinite(clip->length) || clip->length <= 0.0f) { continue; }
-            if (animation == 0) {
-                timings[index].pickup_duration = clip->length;
-                continue;
-            }
-            auto& hand = timings[index].hands[animation - 1];
-            hand.duration = clip->length;
-            for (const auto& event : clip->events) {
-                if (event.name == "draw_weapon" && std::isfinite(event.time)
-                    && event.time >= 0.0f && event.time <= clip->length
-                    && (hand.draw_marker < 0.0f || event.time < hand.draw_marker)) {
-                    hand.draw_marker = event.time;
-                }
-            }
-        }
-        kernel::models().release(*resource);
-    }
-    return true;
-}
-
 constexpr double fixed_step_seconds = 1.0 / gameplay::action_ticks_per_second;
 constexpr double maximum_frame_seconds = 0.1;
 constexpr size_t maximum_catchup_ticks = 6;
 constexpr float fallback_walk_rate = 2.0f;
-constexpr float pickup_reach = 1.0f;
 constexpr float movement_axis_epsilon = 1.0e-5f;
 constexpr float turn_radians_per_second = 2.5f;
 constexpr uint32_t edge_input_flags = preview_input_click_target
@@ -176,15 +96,6 @@ glm::vec2 clamped_movement_axis(glm::vec2 axis)
     axis = glm::clamp(axis, glm::vec2{-1.0f}, glm::vec2{1.0f});
     const float length_squared = glm::dot(axis, axis);
     return length_squared > 1.0f ? axis / std::sqrt(length_squared) : axis;
-}
-
-glm::vec3 horizontal_facing(glm::vec3 facing)
-{
-    facing.z = 0.0f;
-    const float facing_length_squared = glm::dot(facing, facing);
-    return facing_length_squared > movement_axis_epsilon
-        ? facing / std::sqrt(facing_length_squared)
-        : glm::vec3{1.0f, 0.0f, 0.0f};
 }
 
 PreviewActorLocomotion to_preview_locomotion(uint16_t locomotion) noexcept
@@ -770,21 +681,7 @@ PreviewSessionStartResult start_toolset_preview(
     state.item_revision = 1;
     auto& action = sim_area->actions[0];
     action.actor = state.actor;
-    CreatureActionAnimationTimings timings;
-    resolve_creature_action_animation_timings({&state.actor, 1}, {&timings, 1});
-    const auto ticks = [](float seconds) {
-        const double value = std::ceil(static_cast<double>(seconds) * gameplay::action_ticks_per_second);
-        return std::isfinite(value) && value > 0.0 && value <= UINT32_MAX ? static_cast<uint32_t>(value) : 0u;
-    };
-    action.pickup_ticks = ticks(timings.pickup_duration);
-    for (size_t hand = 0; hand < timings.hands.size(); ++hand) {
-        const auto& source = timings.hands[hand];
-        auto& target = action.hand_timings[hand];
-        target.duration_ticks = ticks(source.duration);
-        if (target.duration_ticks == 0) { continue; }
-        target.equip_tick = source.draw_marker >= 0.0f ? ticks(source.draw_marker) : target.duration_ticks;
-        target.unequip_tick = source.draw_marker >= 0.0f ? ticks(source.duration - source.draw_marker) : target.duration_ticks;
-    }
+    gameplay::resolve_actor_animation_timings({&action, 1});
     if (sim_area->spatial_dirty) {
         const std::array<ObjectID, 1> dirty_areas{state.item_area.id};
         nw::reindex_area_spatials(kernel::objects().components(), dirty_areas);
@@ -1261,26 +1158,15 @@ PreviewTickStats tick_toolset_preview(
             state.ground_items.reserve(area->items.size() + 1);
         }
 
-        gameplay::complete_actor_actions(state.item_area, state.actor_world(), pickup_reach,
-            action_states, {&motion_status, 1}, action_results);
+        if (!server::complete_area_actions(*sim_area, state.sim_nav, {&motion_status, 1}, action_results)) {
+            stats.status = PreviewStatus::actor_failed;
+            break;
+        }
         auto& components = kernel::objects().components();
-        if (action.phase == gameplay::ActionPhase::grabbing
-            || action.phase == gameplay::ActionPhase::recovering
-            || action.phase == gameplay::ActionPhase::drawing) {
-            clear_active_route();
-            sim_area->poses[0].locomotion = server::locomotion_idle;
-            sim_area->poses[0].speed = 0.0f;
-            sim_area->poses[0].flags = static_cast<uint16_t>(
-                sim_area->poses[0].flags & ~server::pose_flag_moving);
-            if (action.phase == gameplay::ActionPhase::grabbing && action.elapsed_ticks == 0) {
-                const auto delta = action.destination - sim_area->poses[0].position;
-                if (horizontal_distance_squared(action.destination, sim_area->poses[0].position) > movement_axis_epsilon) {
-                    const glm::vec3 facing = horizontal_facing(delta);
-                    sim_area->poses[0].yaw = std::atan2(facing.y, facing.x);
-                    components.set_orientation(state.actor, facing);
-                }
-            }
-            components.set_velocity(state.actor, glm::vec3{0.0f});
+        if (gameplay::item_action_pose(action)) {
+            state.debug_route_corners.clear();
+            state.debug_active_route_corner = 0;
+            clear_door_action();
         }
         if (action_results[0].status != gameplay::ActionStatus::none) {
             stats.action_result = action_results[0];

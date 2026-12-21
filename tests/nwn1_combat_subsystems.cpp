@@ -277,6 +277,13 @@ fn set_appearance(cre: Creature, id: int) {
     };
 
     ASSERT_NO_FATAL_FAILURE(equip(dagger, 22));
+    const auto check_windup = [&](int ticks) {
+        const auto result = rt.execute_script("nwn1.combat", "resolve_attack_windup_ticks",
+            {nwn1::bridge::make_object_arg(attacker->handle())});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        EXPECT_EQ(result.value.data.ival, ticks);
+    };
+    ASSERT_NO_FATAL_FAILURE(check_windup(30));
     ASSERT_NO_FATAL_FAILURE(appearance(attacker, 6)); // Human
     ASSERT_NO_FATAL_FAILURE(appearance(target, 181)); // Wolf
     EXPECT_FLOAT_EQ(combat::resolve_attack_range(target, 2.5f, attacker->handle()), 2.6f);
@@ -331,6 +338,7 @@ fn set_appearance(cre: Creature, id: int) {
     EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 1.1f);
     ASSERT_NO_FATAL_FAILURE(appearance(target, 181));
     ASSERT_NO_FATAL_FAILURE(equip(bow, 8));
+    ASSERT_NO_FATAL_FAILURE(check_windup(0));
     ASSERT_TRUE(components.set_scale(attacker->handle(), glm::vec3{2.0f}));
     ASSERT_TRUE(components.set_scale(target->handle(), glm::vec3{0.5f}));
     EXPECT_FLOAT_EQ(combat::resolve_attack_range(attacker, 2.5f, target->handle()), 30.0f);

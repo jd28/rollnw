@@ -359,7 +359,15 @@ ClientInputRoute resolve_client_event_input_route(const SDL_Event& event, SDL_Wi
     const std::array facts{capture_client_input_facts(event, window, toolset, command, palette, modals, ownership)};
     std::array<ClientInputRoute, 1> routes{};
     (void)resolve_client_input_routes(facts, routes);
-    return routes[0];
+    auto& route = routes[0];
+    // The held-key sampler owns Tab in gameplay. Forwarding a second time
+    // would move keyboard focus to the first focusable toolset control.
+    if (facts[0].category == ClientInputCategory::key && event.key.key == SDLK_TAB
+        && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) && route.sources.keyboard) {
+        route.rml = ClientRmlRecipient::none;
+        route.phase = ClientRmlForwardPhase::none;
+    }
+    return route;
 }
 
 ClientInputRoute resolve_client_forward_route(const SDL_Event& event, SDL_Window* window,

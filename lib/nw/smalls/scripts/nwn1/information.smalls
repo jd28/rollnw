@@ -85,6 +85,9 @@ fn project(objects: array!(object), names: array!(string), clients: array!(int),
             && (clients[i] == R.game || clients[i] == R.toolset)) {
             var item = inventory_rows[inventory_index];
             inventory_index += 1;
+            if (clients[i] == R.game) {
+                item.name = ItemPolicy.game_item_name(objects[i] as Item, item.name);
+            }
             if (item.stack_size < 0) {
                 error(f"Inventory item selection {i}: negative stack count {item.stack_size}");
                 return {};

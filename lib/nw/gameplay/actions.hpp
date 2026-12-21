@@ -112,6 +112,21 @@ struct ActorActionState {
     ActionStatus status = ActionStatus::none;
 };
 
+// Resolve from the actor's current model and supermodels. Missing clips
+// produce zero ticks. Call at admission, never while advancing a clip.
+void resolve_actor_animation_timings(std::span<ActorActionState> actions);
+
+// One item animation per action row. RNSP v3 uses the same 16-bit cursor:
+// clip in the high two bits and unsigned 60 Hz sample time in the low 14.
+// Zero is idle. Missing or oversized clips use the immediate fallback.
+enum class ItemMotion : uint16_t { none,
+    pickup,
+    draw_right,
+    draw_left };
+constexpr uint16_t item_pose_tick_mask = 0x3fff;
+constexpr float default_pickup_reach = 1.0f;
+uint16_t item_action_pose(const ActorActionState& action) noexcept;
+
 struct ActionMovement {
     glm::vec3 destination{0.0f};
     ActionMovementKind kind = ActionMovementKind::none;

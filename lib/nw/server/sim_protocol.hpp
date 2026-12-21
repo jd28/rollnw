@@ -15,7 +15,7 @@
 namespace nw::server {
 
 constexpr uint16_t sim_command_wire_version = 1;
-constexpr uint16_t sim_pose_wire_version = 2;
+constexpr uint16_t sim_pose_wire_version = 3;
 constexpr uint16_t sim_event_wire_version = 1;
 constexpr uint16_t sim_conversation_wire_version = 2;
 constexpr uint16_t sim_journal_wire_version = 2;
@@ -102,8 +102,9 @@ struct SimCommandPacket {
     bool operator==(const SimCommandPacket&) const = default;
 };
 
-// Lane A replaceable actor pose row (Server -> Client, RNSP v1/v2, 20 Hz unreliable).
+// Lane A replaceable actor pose row (Server -> Client, RNSP v1/v2/v3, 20 Hz unreliable).
 constexpr uint16_t sim_pose_flag_hostile = 1u << 4; // Viewer-relative, never written into the simulation.
+constexpr uint16_t sim_pose_flag_attack_target = 1u << 5; // This viewer's active attack, including pursuit.
 struct SimPoseWireRow {
     ObjectHandle actor{};
     glm::vec3 position{0.0f};
@@ -113,6 +114,7 @@ struct SimPoseWireRow {
     uint16_t pose_flags = 0;
     uint8_t action_kind = 0;
     uint8_t action_phase = 0;
+    uint16_t item_pose = 0; // v3 item_action_pose, reserved zero in v1/v2.
     int32_t hp_current = 0;
     int32_t hp_max = 0;
 
@@ -139,7 +141,7 @@ enum class SimEventKind : uint8_t {
     door_state_changed = 2,
     item_transferred = 3,
     equipment_changed = 4,
-    attack_resolved = 5,
+    attack_resolved = 5, // flags bit 0 = kill, high byte = preceding windup in ticks (0 for immediate attacks)
     ability_resolved = 6,
     vitals_changed = 7,
     propset_dirty = 8,
@@ -152,6 +154,7 @@ enum class SimEventKind : uint8_t {
     journal_updated = 15,       // source = actor, value0 = entry_id, value1 = completed (0/1), value2 = xp_awarded
     area_changed = 16,          // source = actor, target = new_area_handle, value0 = new_area_slot, value1 = new_area_document_id, value2 = 0
     control_changed = 17,       // source = previous_actor, target = new_controlled_actor, value0 = possessed (0/1)
+    attack_windup = 18,         // source starts a swing at target, value0 = 1..255 ticks to impact. Zero cancels source's windup.
 };
 
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
@@ -170,7 +173,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_event_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
-        && raw <= static_cast<uint8_t>(SimEventKind::control_changed);
+        && raw <= static_cast<uint8_t>(SimEventKind::attack_windup);
 }
 
 struct SimEventRow {
@@ -293,7 +296,7 @@ bool encode_sim_commands(std::span<const SimCommandPacket> input,
 bool decode_sim_commands(std::span<const std::string_view> input,
     std::span<SimCommandPacket> output, std::string& error);
 
-// Batch RNSP v1/v2 codecs (Lane A 20 Hz replaceable pose frames).
+// Batch RNSP v1/v2/v3 codecs (Lane A 20 Hz replaceable pose frames).
 bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_pose_frames(std::span<const std::string_view> input,

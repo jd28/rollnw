@@ -621,6 +621,8 @@ fn register_test_abilities(): bool {
     EXPECT_TRUE(has_event(rx[1], SimEventKind::equipment_changed));
     EXPECT_TRUE(has_event(rx[0], SimEventKind::door_state_changed));
     EXPECT_TRUE(has_event(rx[1], SimEventKind::door_state_changed));
+    EXPECT_TRUE(has_event(rx[0], SimEventKind::attack_windup));
+    EXPECT_TRUE(has_event(rx[1], SimEventKind::attack_windup));
     EXPECT_TRUE(has_event(rx[0], SimEventKind::attack_resolved));
     EXPECT_TRUE(has_event(rx[1], SimEventKind::attack_resolved));
 

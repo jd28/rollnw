@@ -446,6 +446,12 @@ AreaCreatureAnimationStats update_area_creature_animations(
 
         const auto& model = scene.static_models[model_index];
         auto* instance = scene.static_model_instance(model_index);
+        // Hand attachments have no clips of their own. Both halves of a
+        // pickup use this action, and any replacement restores the weapon.
+        if (instance && scene.static_area_model_info[model_index].main_hand_item) {
+            instance->visible = input->action != Action::pickup;
+            continue;
+        }
         if (!model || !instance || !instance->scene_animation_enabled
             || model->animations.empty() || model->skeletons.empty()) {
             ++stats.missing_clip_count;

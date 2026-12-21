@@ -53,6 +53,9 @@ struct PlayPreviewState {
     bool picker_was_showing_project_tree = false;
     bool picker_was_showing_areas = false;
     bool visuals_attached = false;
+    bool locate_items = false;
+    ObjectHandle hovered_item{};
+    std::string hovered_item_name;
     Rml::ElementDocument* inventory_document = nullptr; // borrowed from Rml runtime
     ItemIconTextureCache* inventory_icons = nullptr;    // shared client cache; borrowed while the UI is bound
     LivePlaySession* live_inventory = nullptr;          // Borrowed only while the shared grid is open in live play.
@@ -88,6 +91,8 @@ void request_play_preview_actor(Rml::ElementDocument* doc, PlayPreviewState& pre
     ShellController& shell, std::string_view reason);
 bool restore_play_preview_picker_shell(Rml::ElementDocument* doc, PlayPreviewState& preview,
     ShellController& shell);
+void sync_item_tooltip(Rml::ElementDocument* doc, ClientViewportRect viewport,
+    glm::vec2 point, std::string_view name);
 void sync_play_preview_viewport_overlay(Rml::ElementDocument* doc,
     const std::optional<ClientViewportRect>& viewport, const PlayPreviewState& preview);
 
