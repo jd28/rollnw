@@ -2,6 +2,7 @@
 
 #include "../kernel/Kernel.hpp"
 #include "../log.hpp"
+#include "../objects/Inventory.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../smalls/runtime.hpp"
 #include "sim_runtime.hpp"
@@ -37,8 +38,19 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index)
     view_wire::Writer w;
     w.budget.limit = sim_inventory_bytes_limit - 4;
     w.bytes = "RNIV";
-    w.u8(1);
+    const bool equipped = items.size() > page.items.size();
+    w.u8(equipped ? 2 : 1);
     view_wire::write(w, grid);
+    for (auto item : page.equipment) {
+        if (item == ObjectHandle{}) { continue; }
+        const auto* layout = objects.components().find_item_layout(item);
+        require_with_context(layout && layout->owner == item
+                && layout->inventory_width > 0 && layout->inventory_width <= Inventory::max_columns
+                && layout->inventory_height > 0 && layout->inventory_height <= Inventory::max_rows,
+            "Invalid equipped item footprint");
+        w.u8(static_cast<uint8_t>(layout->inventory_width));
+        w.u8(static_cast<uint8_t>(layout->inventory_height));
+    }
     w.boolean(!items.empty());
     if (!items.empty()) {
         ItemIconViewSnapshot icons{context, actor};
@@ -121,7 +133,8 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
             require_with_context(wires[i].starts_with("RNIV") && wires[i].size() <= sim_inventory_bytes_limit,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
-            require_with_context(r.u8() == 1, "Unsupported inventory version");
+            const auto version = r.u8();
+            require_with_context(version == 1 || version == 2, "Unsupported inventory version");
             auto& out = next[i];
             view_wire::read(r, out.grid);
             const auto& grid = out.grid;
@@ -130,8 +143,16 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 "Unexpected inventory owner");
             const auto& page = grid.pages[0];
             std::vector<ObjectHandle> members;
-            for (auto item : page.equipment) {
-                if (item != ObjectHandle{}) { members.push_back(item); }
+            for (size_t slot = 0; slot < page.equipment.size(); ++slot) {
+                if (page.equipment[slot] == ObjectHandle{}) { continue; }
+                members.push_back(page.equipment[slot]);
+                if (version == 2) {
+                    auto& size = out.equipment_sizes[slot];
+                    size = {r.u8(), r.u8()};
+                    require_with_context(size.width > 0 && size.width <= Inventory::max_columns
+                            && size.height > 0 && size.height <= Inventory::max_rows,
+                        "Invalid equipped item footprint");
+                }
             }
             for (auto cell : page.items) {
                 members.push_back(cell.item);

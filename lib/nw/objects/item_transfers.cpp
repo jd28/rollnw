@@ -110,11 +110,42 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
     spatial_rows.reserve(transfers.size());
     Vector<glm::vec3> corners;
     nav::NavRouteArena routes;
-    if (std::ranges::any_of(transfers, [](const auto& row) { return row.direction == ItemTransferDirection::pickup; })) {
-        corners.reserve(nav::maximum_nav_path_corners);
-        routes.polygons.reserve(nav::maximum_nav_path_polygons);
-        routes.tile_keys.reserve(nav::maximum_nav_path_polygons);
-        routes.traversals.reserve(nav::maximum_nav_path_corners);
+    corners.reserve(nav::maximum_nav_path_corners);
+    routes.polygons.reserve(nav::maximum_nav_path_polygons);
+    routes.tile_keys.reserve(nav::maximum_nav_path_polygons);
+    routes.traversals.reserve(nav::maximum_nav_path_corners);
+    const auto reachable = [&](glm::vec3 position) {
+        if (glm::distance(actor_position, position) > pickup_reach) { return ItemTransferStatus::out_of_reach; }
+        const std::array item_positions{position};
+        nav::validate_nav_positions(navigation, item_positions, admitted);
+        if (admitted[0] != nav::NavStatus::ok) { return ItemTransferStatus::blocked; }
+        const std::array paths{nav::NavPathRequest{actor_position, position}};
+        std::array<nav::NavPathResult, 1> path_results{};
+        nav::find_nav_paths(navigation, paths, corners, routes, path_results);
+        const auto& path = path_results[0];
+        if (path.status != nav::NavStatus::ok || path.traversal_count != 0 || path.corner_count == 0) {
+            return ItemTransferStatus::blocked;
+        }
+        float distance = 0.0f;
+        glm::vec3 previous = actor_position;
+        for (uint32_t i = 0; i < path.corner_count; ++i) {
+            const auto& next = corners[path.corner_offset + i];
+            distance += glm::distance(previous, next);
+            previous = next;
+        }
+        distance += glm::distance(previous, position);
+        if (distance > pickup_reach) { return ItemTransferStatus::out_of_reach; }
+        return ItemTransferStatus::success;
+    };
+
+    // Leave room to see and click the item. Only use the forward point if
+    // the same navigation check would admit an immediate pickup there.
+    glm::vec3 drop_position = actor_position;
+    const glm::vec2 facing{actor_spatial->orientation};
+    if (glm::dot(facing, facing) > 1.0e-6f
+        && std::ranges::any_of(transfers, [](const auto& row) { return row.direction == ItemTransferDirection::drop; })) {
+        const auto ahead = actor_position + glm::vec3{glm::normalize(facing) * std::min(0.8f, pickup_reach), 0.0f};
+        if (reachable(ahead) == ItemTransferStatus::success) { drop_position = ahead; }
     }
     for (const auto& transfer : transfers) {
         auto* item = objects.get<Item>(transfer.item);
@@ -126,26 +157,8 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
         const auto found = std::find(ground.begin(), ground.end(), item);
         if (transfer.direction == ItemTransferDirection::pickup) {
             if (found == ground.end()) { return {ItemTransferStatus::invalid_ownership}; }
-            if (glm::distance(actor_position, spatial->position) > pickup_reach) { return {ItemTransferStatus::out_of_reach}; }
-            const std::array item_positions{spatial->position};
-            nav::validate_nav_positions(navigation, item_positions, admitted);
-            if (admitted[0] != nav::NavStatus::ok) { return {ItemTransferStatus::blocked}; }
-            const std::array paths{nav::NavPathRequest{actor_position, spatial->position}};
-            std::array<nav::NavPathResult, 1> path_results{};
-            nav::find_nav_paths(navigation, paths, corners, routes, path_results);
-            const auto& path = path_results[0];
-            if (path.status != nav::NavStatus::ok || path.traversal_count != 0 || path.corner_count == 0) {
-                return {ItemTransferStatus::blocked};
-            }
-            float distance = 0.0f;
-            glm::vec3 previous = actor_position;
-            for (uint32_t i = 0; i < path.corner_count; ++i) {
-                const auto& next = corners[path.corner_offset + i];
-                distance += glm::distance(previous, next);
-                previous = next;
-            }
-            distance += glm::distance(previous, spatial->position);
-            if (distance > pickup_reach) { return {ItemTransferStatus::out_of_reach}; }
+            const auto status = reachable(spatial->position);
+            if (status != ItemTransferStatus::success) { return {status}; }
             if (staged.items.size() == staged.items.capacity() || !staged.add_item(item)) { return {ItemTransferStatus::no_space}; }
             ground.erase(found);
         } else {
@@ -167,7 +180,7 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
         auto& spatial = *spatial_rows[i];
         const bool drop = transfers[i].direction == ItemTransferDirection::drop;
         spatial.area = drop ? area_handle.id : object_invalid;
-        if (drop) { spatial.position = actor_position; }
+        if (drop) { spatial.position = drop_position; }
         spatial.velocity = {};
         spatial.angular_velocity = {};
     }

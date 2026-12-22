@@ -15,6 +15,10 @@
 #if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)
 #include "local_server.hpp"
 #include "project.hpp"
+#ifdef ROLLNW_TEST_HAS_SCENE
+#include "gameplay_module.hpp"
+#include "test_nwn_root.hpp"
+#endif
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/util/platform.hpp>
@@ -1130,6 +1134,96 @@ TEST_F(LiveClientIntegrationTest, PreviewModeLocalServerConnectsOverLocalhostEnd
     EXPECT_NE(log_text.find("Simulation host (preview)"), std::string::npos) << log_text;
     EXPECT_NE(log_text.find("seed 99"), std::string::npos) << log_text;
 }
+
+#ifdef ROLLNW_TEST_HAS_SCENE
+TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
+{
+    using Action = PreviewItemAction;
+    using Kind = server::SimCommandKind;
+    const auto path = root / "patrol";
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(path, false));
+    LocalServer server;
+    std::string error;
+    ASSERT_TRUE(server.start(server_exe, path, root / "sessions", error, {.mode = server::RunMode::preview_game})) << error;
+    const auto ready = wait_server_ready(server);
+    ASSERT_TRUE(ready);
+    ASSERT_NE(ready->port, 0u) << ready->message;
+    LivePlaySession session;
+    LiveConnection conn;
+    ASSERT_TRUE(connect_live(conn, session, ready->port, server::AccessToken{}, error)) << error;
+    const auto until = [&](auto done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        do {
+            ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+            ASSERT_TRUE(session.inventory_error.empty()) << session.inventory_error;
+            if (done()) { return; }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        } while (std::chrono::steady_clock::now() < deadline);
+        FAIL() << "Timed out waiting for inventory, phase " << static_cast<int>(session.phase)
+               << ", sequence " << (session.inventory ? session.inventory->grid.context.sequence : 0)
+               << ", area loaded " << session.area_view.has_value() << " " << conn.diagnostic;
+    };
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.area_view && session.phase == LiveSessionPhase::ready; }));
+    ObjectHandle scout{};
+    for (const auto& obj : session.area_view->view.objects) {
+        if (obj.object.type == ObjectType::creature && obj.object != session.controlled_actor && obj.position.y > 17.2f) {
+            scout = obj.object;
+        }
+    }
+    ASSERT_NE(scout, ObjectHandle{});
+    // Accept the watch dagger and training before opening the inventory.
+    const auto send = [&](LiveActionRequest request) {
+        ASSERT_EQ(enqueue_live_actions(session, {&request, 1}).enqueued, 1u);
+    };
+    ASSERT_NO_FATAL_FAILURE(send({Kind::start_conversation, scout}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 2; }));
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 1}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 1; }));
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 0}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return !session.active_conversation || session.active_conversation->status != 0; }));
+    const auto previous = session.inventory ? session.inventory->grid.context.sequence : 0;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = 0}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory && session.inventory->grid.context.sequence > previous; }));
+    const auto item = session.inventory->grid.pages.front().equipment[4];
+    ASSERT_NE(item, ObjectHandle{});
+    const auto perform = [&](PreviewItemRequest request) {
+        SCOPED_TRACE(static_cast<int>(request.action));
+        PreviewInputSample sample{};
+        ASSERT_TRUE(set_preview_item_action(sample, request));
+        const auto last = session.inventory->grid.context.sequence;
+        ASSERT_EQ(enqueue_live_preview_inputs(session, {&sample, 1}).enqueued, 1u);
+        bool animated = false;
+        ASSERT_NO_FATAL_FAILURE(until([&] {
+            const auto* actor = find_live_actor(session, session.controlled_actor);
+            if (!actor || !session.inventory) { return false; }
+            animated |= actor->current.item_pose != 0;
+            return session.inventory->grid.context.sequence > last && actor->current.item_pose == 0;
+        }));
+        if (test::has_full_game_assets() && request.action != Action::move_inventory) {
+            EXPECT_TRUE(animated) << static_cast<int>(request.action);
+        }
+        const auto& page = session.inventory->grid.pages.front();
+        if (request.action == Action::equip) {
+            EXPECT_EQ(page.equipment[4], item);
+            EXPECT_TRUE(page.items.empty());
+            EXPECT_GT(session.inventory->equipment_sizes[4].height, 0);
+        } else {
+            EXPECT_EQ(page.equipment[4], ObjectHandle{});
+            ASSERT_EQ(page.items.size(), 1u);
+            EXPECT_EQ(page.items.front().item, item);
+            if (request.inventory_cell.page >= 0) {
+                EXPECT_EQ(page.items.front().row, request.inventory_cell.row);
+                EXPECT_EQ(page.items.front().column, request.inventory_cell.col);
+            }
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::unequip, {0, 4, 2}}));
+    ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {0, 3, 5}}));
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
+    disconnect_live(conn, &session);
+    server.stop();
+}
+#endif
 
 TEST_F(LiveClientIntegrationTest, SingleAndTwoClientCoopOverLiveLocalServer)
 {

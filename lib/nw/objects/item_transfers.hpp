@@ -36,8 +36,8 @@ struct ItemTransferResult {
 // Synchronous kernel-owner batch, at most 1024 distinct live Items. The trusted
 // simulation supplies its area/navigation world and finite positive pickup reach.
 // Actor must belong to that area. Pickups require a strict ground position and a
-// complete route within reach without closed-door traversals. Drops use the
-// actor's admitted position and accept inventory Items only (unequip first).
+// complete route within reach without closed-door traversals. Drops try up to
+// 0.8 m ahead and fall back to the actor's admitted position. Unequip first.
 // Process rows in input order in scratch, then publish membership/occupancy/spatial
 // changes. Rejection leaves all objects unchanged; empty input is a no-op.
 // Inputs are borrowed for the call; ownership passes between Area and Inventory.

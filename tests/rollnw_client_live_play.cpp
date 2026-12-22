@@ -1542,15 +1542,11 @@ fn bind_scout(c: Creature) {
     block->creatures.push_back(guide);
 }
 
-void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role)
+} // namespace
+
+void write_missing_patrol(const std::filesystem::path& project, bool dm)
 {
     namespace fs = std::filesystem;
-    using Kind = server::SimCommandKind;
-    TestGfxRuntime gpu;
-    if (graphics && !gpu.initialize()) { GTEST_SKIP() << "Offscreen Vulkan unavailable"; }
-    const bool dm = role == server::SimSessionRole::dm;
-    const fs::path project{dm ? "tmp/gameplay/direct_pickup" : graphics ? "tmp/gameplay/patrol_visuals"
-                                                                        : "tmp/gameplay/missing_patrol"};
     auto& objects = kernel::objects();
     auto* block = objects.make<Area>();
     ASSERT_NE(block, nullptr);
@@ -1632,6 +1628,22 @@ fn bind_wolf(c: Creature) {
     nlohmann::json json;
     nw::serialize(json, dialog);
     ASSERT_TRUE(std::ofstream(shared / "conversations/scout_talk.dlg.json") << json << std::flush);
+}
+
+namespace {
+
+void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role)
+{
+    namespace fs = std::filesystem;
+    using Kind = server::SimCommandKind;
+    TestGfxRuntime gpu;
+    if (graphics && !gpu.initialize()) { GTEST_SKIP() << "Offscreen Vulkan unavailable"; }
+    const bool dm = role == server::SimSessionRole::dm;
+    const fs::path project{dm ? "tmp/gameplay/direct_pickup" : graphics ? "tmp/gameplay/patrol_visuals"
+                                                                        : "tmp/gameplay/missing_patrol"};
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(project, dm));
+    auto& objects = kernel::objects();
+    auto& rt = kernel::runtime();
 
     // Replay the same module through normal server admission, navigation, Smalls
     // and inventory. No teleporting opponents, setting HP or granting credit here.
@@ -1816,6 +1828,15 @@ fn bind_wolf(c: Creature) {
             ASSERT_EQ(apply_live_pose_frames(client, {&decoded, 1}, now).applied, 1u);
         }
         ASSERT_TRUE(server::collect_sim_event_batch_chunks(sim, peers, recipients, batches));
+        for (auto& batch : batches) {
+            std::string wire;
+            ASSERT_TRUE(server::encode_sim_event_batches({&batch, 1}, {&wire, 1}, diagnostic)) << diagnostic;
+            const std::string_view bytes = wire;
+            server::SimEventBatch decoded;
+            ASSERT_TRUE(server::decode_sim_event_batches({&bytes, 1}, {&decoded, 1}, diagnostic)) << diagnostic;
+            ASSERT_EQ(batch, decoded);
+            batch = std::move(decoded);
+        }
         ASSERT_EQ(apply_live_event_batches(client, batches).applied, batches.size());
         ASSERT_TRUE(server::collect_sim_journal_snapshots(sim, peers, recipients, journals));
         ASSERT_EQ(apply_live_journal_snapshots(client, journals).applied, journals.size());
@@ -1911,8 +1932,8 @@ fn bind_wolf(c: Creature) {
             }
         }
     };
-    auto submit = [&](Kind kind, ObjectHandle target, int param = -1, glm::vec3 point = {}) {
-        server::SimCommand command{.sequence = ++sequence, .actor = hero, .target = target, .point = point, .param0 = param, .kind = kind};
+    auto submit = [&](Kind kind, ObjectHandle target, int param = -1, glm::vec3 point = {}, int cell = -1) {
+        server::SimCommand command{.sequence = ++sequence, .actor = hero, .target = target, .point = point, .param0 = param, .param1 = cell, .kind = kind};
         server::Status status{};
         ASSERT_TRUE(server::enqueue_sim_commands(sim, 0, {&command, 1}, {&status, 1}));
         ASSERT_EQ(status, server::Status::ok);
@@ -2081,24 +2102,72 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     EXPECT_FALSE(server::decode_sim_inventory_updates({&truncated, 1}, {&invalid, 1}, diagnostic));
     ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 0));
     ASSERT_EQ(client.inventory->grid.pages.front().selection.page, 0u);
-    ASSERT_NO_FATAL_FAILURE(submit(Kind::unequip_item, starter, 4));
-    for (int i = 0; i < 240 && weapon.is<ObjectHandle>(); ++i) {
-        ASSERT_NO_FATAL_FAILURE(step());
-    }
+    const auto* layout = objects.components().find_item_layout(starter);
+    ASSERT_TRUE(layout);
+    EXPECT_EQ(client.inventory->equipment_sizes[4].width, layout->inventory_width);
+    EXPECT_EQ(client.inventory->equipment_sizes[4].height, layout->inventory_height);
+    const auto change_hand = [&](Kind kind) {
+        const bool equip = kind == Kind::equip_item;
+        ASSERT_NO_FATAL_FAILURE(submit(kind, starter, 4));
+        const auto& action = live->actions[hero_idx];
+        const auto duration = action.hand_timings[0].duration_ticks;
+        if (test::has_full_game_assets()) { ASSERT_GT(duration, 0u); }
+        size_t samples = 0;
+        float previous = equip ? -1.0f : 1000.0f;
+        bool rendered = false;
+        for (int i = 0; i < 240 && action.phase != gameplay::ActionPhase::finished; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+            const auto& page = client.inventory->grid.pages.front();
+            EXPECT_EQ(page.equipment[4] == starter, weapon.is<ObjectHandle>());
+            EXPECT_EQ(page.items.size(), weapon.empty() ? 1u : 0u);
+            const auto pose = std::ranges::find(scene.creature_animations, hero, &render::viewer::AreaCreatureAnimationInput::owner);
+            ASSERT_NE(pose, scene.creature_animations.end());
+            if (pose->action != render::viewer::AreaCreatureActionAnimation::draw_right) { continue; }
+            if (pose->action_time == previous) { continue; }
+            EXPECT_TRUE(equip ? pose->action_time > previous : pose->action_time < previous);
+            previous = pose->action_time;
+            ++samples;
+            if (graphics && !rendered && previous > 0.1f && previous < 0.8f * static_cast<float>(duration) / gameplay::action_ticks_per_second) {
+                const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+                ASSERT_TRUE(sync_live_play_scene(play, *session, now));
+                auto* cmd = gfx::begin_frame(gpu.context);
+                ASSERT_TRUE(cmd);
+                session->tick(16);
+                session->render(cmd, {0, 0, 256, 256});
+                gfx::end_frame(gpu.context);
+                const auto& installed = *session->scene();
+                for (size_t k = 0; k < installed.static_models.size(); ++k) {
+                    if (installed.static_area_model_info[k].object != hero) { continue; }
+                    const auto* instance = installed.static_model_instance(k);
+                    if (!instance || !instance->animation.enabled) { continue; }
+                    const auto overlay = instance->animation.overlay;
+                    const auto& clips = installed.static_models[k]->animations;
+                    if (overlay.clip >= clips.size() || clips[overlay.clip].name != "drwright") { continue; }
+                    EXPECT_NEAR(overlay.time, previous, 0.001f);
+                    rendered = true;
+                }
+            }
+        }
+        EXPECT_EQ(action.phase, gameplay::ActionPhase::finished);
+        if (duration) { EXPECT_GT(samples, 2u); }
+        EXPECT_EQ(rendered, graphics);
+    };
+    ASSERT_NO_FATAL_FAILURE(change_hand(Kind::unequip_item));
     ASSERT_TRUE(weapon.empty());
     ASSERT_NO_FATAL_FAILURE(check_gear(ObjectHandle{}));
     ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
     EXPECT_EQ(client.inventory->grid.pages.front().items[0].item, starter);
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::move_inventory, starter, -1, {}, server::pack_sim_inventory_cell(0, 4, 4)));
+    ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
+    EXPECT_EQ(client.inventory->grid.pages.front().items[0].row, 4);
+    EXPECT_EQ(client.inventory->grid.pages.front().items[0].column, 4);
     ASSERT_NO_FATAL_FAILURE(submit(Kind::equip_item, starter, 0)); // head is not a weapon slot
     for (int i = 0; i < 180 && client.inventory_error.empty(); ++i) {
         ASSERT_NO_FATAL_FAILURE(step());
     }
     ASSERT_FALSE(client.inventory_error.empty());
     EXPECT_TRUE(weapon.empty());
-    ASSERT_NO_FATAL_FAILURE(submit(Kind::equip_item, starter, 4));
-    for (int i = 0; i < 240 && weapon.empty(); ++i) {
-        ASSERT_NO_FATAL_FAILURE(step());
-    }
+    ASSERT_NO_FATAL_FAILURE(change_hand(Kind::equip_item));
     ASSERT_TRUE(weapon.is<ObjectHandle>());
     ASSERT_EQ(client.inventory->grid.pages.front().equipment[4], starter);
     EXPECT_TRUE(client.inventory_error.empty());
@@ -2223,7 +2292,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     if (graphics) {
         ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, true, "tmp/gameplay/collected.png", collected));
         EXPECT_EQ(collected, clear);
-        EXPECT_TRUE(play.hidden_items.contains(sword.to_ull()));
+        EXPECT_FALSE(play.installed_items.contains(sword.to_ull()));
     }
     ASSERT_NO_FATAL_FAILURE(submit(Kind::equip_item, sword, 4));
     for (int i = 0; i < 240 && client.inventory->grid.pages.front().equipment[4] != sword; ++i) {
@@ -2233,6 +2302,91 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_NO_FATAL_FAILURE(check_gear(sword));
     ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
     EXPECT_EQ(client.inventory->grid.pages.front().items.front().item, starter);
+
+    // The watch dagger began in the scout's pack, outside the area snapshot.
+    ASSERT_EQ(std::ranges::count(client.area_view->view.objects, starter, &server::ViewObject::object), 0);
+    const auto dagger_name = client.inventory->summaries.back().rows.front().value;
+    for (unsigned cycle = 0; cycle < 2; ++cycle) {
+        SCOPED_TRACE(cycle);
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, starter));
+        ASSERT_EQ(area->items.size(), 1u) << client.inventory_error;
+        ASSERT_EQ(area->items.front()->handle(), starter);
+        ASSERT_TRUE(client.inventory->grid.pages.front().items.empty());
+        ASSERT_TRUE(client.item_transfers.contains(starter.to_ull()));
+        const auto& drop = client.item_transfers.at(starter.to_ull());
+        ASSERT_TRUE(drop);
+        EXPECT_EQ(drop->name, dagger_name);
+        EXPECT_EQ(drop->position, objects.components().find_spatial(starter)->position);
+        ASSERT_EQ(drop->visual.objects.size(), 1u);
+        EXPECT_EQ(drop->visual.objects.front().object, starter);
+        ASSERT_FALSE(drop->visual.models.empty());
+        if (cycle == 0) {
+            std::vector<server::SimEventBatch> recovery;
+            absl::flat_hash_set<uint64_t> visible;
+            ASSERT_TRUE(server::build_sim_resync_event_batches(sim, 0, recovery, visible));
+            LivePlaySession observer;
+            observer.world = client.world;
+            observer.area_handle = client.area_handle;
+            observer.area_view = client.area_view;
+            for (const auto& batch : recovery) {
+                std::string wire;
+                ASSERT_TRUE(server::encode_sim_event_batches({&batch, 1}, {&wire, 1}, diagnostic)) << diagnostic;
+                std::string_view bytes = wire;
+                server::SimEventBatch decoded;
+                ASSERT_TRUE(server::decode_sim_event_batches({&bytes, 1}, {&decoded, 1}, diagnostic)) << diagnostic;
+                EXPECT_EQ(apply_live_event_batches(observer, {&decoded, 1}).applied, 1u);
+                if (decoded.dropped_items.objects.empty()) { continue; }
+                bytes.remove_suffix(1);
+                EXPECT_FALSE(server::decode_sim_event_batches({&bytes, 1}, {&decoded, 1}, diagnostic));
+                EXPECT_EQ(decoded, batch);
+                decoded.dropped_items.objects.front().object = sword;
+                EXPECT_FALSE(server::encode_sim_event_batches({&decoded, 1}, {&wire, 1}, diagnostic));
+            }
+            ASSERT_TRUE(observer.item_transfers.contains(starter.to_ull()));
+            ASSERT_TRUE(observer.item_transfers.at(starter.to_ull()));
+            EXPECT_EQ(observer.item_transfers.at(starter.to_ull())->visual, drop->visual);
+            EXPECT_EQ(observer.item_transfers.at(starter.to_ull())->name, drop->name);
+            EXPECT_EQ(observer.outcomes.front().event.kind, server::SimEventKind::none);
+        }
+        std::vector<ObjectHandle> doors, picks;
+        std::vector<uint32_t> indices;
+        collect_live_interactive_pick_candidates(client, doors, indices, picks);
+        EXPECT_EQ(std::ranges::count(picks, starter), 1);
+        if (graphics) {
+            ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, false, "tmp/gameplay/dagger.png", clear));
+            ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, true, "tmp/gameplay/dagger-locate.png", located));
+            EXPECT_GT(located, clear);
+            ASSERT_TRUE(play.installed_items.contains(starter.to_ull()));
+            const auto& records = *session->scene()->area_render_scene;
+            const auto bounds = render::viewer::collect_area_object_bounds(starter, records.bounds(),
+                records.flags(), records.kinds(), records.object_handles());
+            ASSERT_EQ(bounds.status, render::viewer::AreaObjectBoundsStatus::found);
+            const auto clip = session->camera().get_projection_matrix() * session->camera().get_view_matrix()
+                * glm::vec4{bounds.bounds.center(), 1.0f};
+            ASSERT_GT(clip.w, 0);
+            EXPECT_EQ(session->update_area_item_hover((glm::vec2{clip} / clip.w + 1.0f) * 128.0f, pickup_view), starter);
+        }
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::pickup_item, starter));
+        const bool animated = live->actions[hero_idx].pickup_ticks != 0;
+        if (test::has_full_game_assets()) { EXPECT_TRUE(animated); }
+        if (!animated) { EXPECT_TRUE(area->items.empty()); }
+        bool grabbing = false;
+        for (int i = 0; i < 240 && !area->items.empty(); ++i) {
+            grabbing |= live->actions[hero_idx].phase == gameplay::ActionPhase::grabbing;
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        EXPECT_EQ(grabbing, animated);
+        ASSERT_TRUE(area->items.empty());
+        ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
+        EXPECT_EQ(client.inventory->grid.pages.front().items.front().item, starter);
+        EXPECT_EQ(client.inventory->grid.pages.front().equipment[4], sword);
+        collect_live_interactive_pick_candidates(client, doors, indices, picks);
+        EXPECT_EQ(std::ranges::count(picks, starter), 0);
+        if (graphics) {
+            ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, true, "tmp/gameplay/dagger-collected.png", collected));
+            EXPECT_FALSE(play.installed_items.contains(starter.to_ull()));
+        }
+    }
     ASSERT_NO_FATAL_FAILURE(submit(Kind::start_conversation, scout));
     for (int i = 0; i < 480 && sim.conversations.active.empty(); ++i) {
         ASSERT_NO_FATAL_FAILURE(step());

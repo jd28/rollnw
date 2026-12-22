@@ -93,6 +93,24 @@ TEST_F(ItemTransfers, PickupDropAndPickupPreserveIdentityAndOwnership)
     }
 }
 
+TEST_F(ItemTransfers, DropsAheadWithinReachAndFallsBackAtAnEdge)
+{
+    auto* value = item();
+    const auto handle = value->handle();
+    auto& components = nw::kernel::objects().components();
+    const std::array pickup{nw::ItemTransfer{handle, nw::ItemTransferDirection::pickup}};
+    const std::array drop{nw::ItemTransfer{handle, nw::ItemTransferDirection::drop}};
+    ASSERT_TRUE(transfer(pickup).ok());
+    ASSERT_TRUE(components.set_orientation(actor->handle(), {1, 0, 0}));
+    ASSERT_TRUE(transfer(drop).ok());
+    EXPECT_EQ(components.find_spatial(handle)->position, glm::vec3(4.8f, 4, 0));
+    ASSERT_TRUE(transfer(pickup).ok());
+    ASSERT_TRUE(components.set_position(actor->handle(), {9.5f, 4, 0}));
+    ASSERT_TRUE(transfer(drop).ok());
+    EXPECT_EQ(components.find_spatial(handle)->position, glm::vec3(9.5f, 4, 0));
+    EXPECT_TRUE(transfer(pickup).ok());
+}
+
 TEST_F(ItemTransfers, InvalidSecondRowAndDuplicateRowsRejectEntireBatch)
 {
     auto* value = item();

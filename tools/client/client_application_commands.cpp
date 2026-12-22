@@ -76,7 +76,7 @@ nw::toolset::CommandResult resolve_command_result(ClientApplicationState& state,
     if (nw::toolset::take_command_form_prompt(state.command_view, result)) { sync_command_form(state); }
     state.quit_requested |= result.ok() && result.quit_requested;
     if (result.ok() && result.inventory_open_requested) {
-        (void)open_play_preview_inventory(state.play_preview, state.runtime_input);
+        (void)open_play_preview_inventory(state.play_preview);
     }
 
     nw::toolset::release_area_map_textures(
@@ -138,7 +138,7 @@ void enter_launcher_mode(ClientApplicationSurfaces& surfaces, ClientRenderer& re
         renderer.release_viewer_resources();
     } else if (state.mode == ClientMode::live_play) {
         if (state.play_preview.live_inventory) {
-            nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session, state.runtime_input);
+            nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
         }
 #ifdef ROLLNW_WITH_SERVER
         nw::toolset::disconnect_live(state.live_play.connection, &state.live_play.session);

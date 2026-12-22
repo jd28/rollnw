@@ -317,7 +317,8 @@ or another command cancels an unfinished grab. Cancelling after transfer keeps
 the item. Actors without a pickup clip use an immediate transfer.
 Left-click an area surface to request a path there. Press **I**, or open the
 command palette with **Ctrl+Shift+P** and run **object.inventory.open**, to open
-inventory. Opening it stops the actor. Drag the panel's top edge to move it.
+inventory. You can keep moving or click outside the panel to walk.
+Drag the panel's top edge to move it.
 The panel shows equipment slots and a
 paged item grid using the items' actual icons and footprints. Drag a carried item
 onto an equipment slot to equip it, or drag equipped gear into the pack to
@@ -326,8 +327,9 @@ pointer and a footprint outline marks the exact destination cells. Occupied or
 out-of-bounds drops leave the item unchanged. Hover over an item to see its name.
 Dropping elsewhere cancels the drag. You can also select
 a carried item and click a slot, or click equipped gear to unequip it when no
-carried item is selected. Select a carried item and press **Delete** to drop it
-at the actor's current walkable position. Use **< / >** to cycle pack pages.
+carried item is selected. Select a carried item and press **Delete** to drop it.
+The item lands up to 0.8 metres ahead. If that spot is blocked or beyond
+pickup reach, the item lands at your feet. Use **< / >** to cycle pack pages.
 Failed requests leave ownership unchanged; equipment follows the current gameplay
 rules. The inventory command is available only during play mode.
 
@@ -354,10 +356,14 @@ Use a full NWN installation for the models and animations.
 ```
 
 Click the scout ahead of you. Choose **I'll go** to receive a dagger in your
-right hand. Press **I** to see your gear. Click an equipped item to stow it.
-Select a carried item and click a slot, or drag it onto the slot, to equip it.
-The server checks the move. **I** or **Escape** closes the window. Live play
-continues while it is open.
+right hand. Press **I** to see your gear. Click an equipped item to stow it,
+or drag it to a free spot in your backpack. Drag it between cells to rearrange
+the pack. The outline shows the cells the item will occupy. Drag the dagger
+back to your right hand to draw it, or select it and click the hand slot.
+To drop the dagger, stow it, select it in your pack and press **Delete**.
+The server checks the move. **I** or **Escape** closes the window. You can
+walk and steer with inventory open. Hold **Tab** to locate the dagger, hover to see
+its name, then click to recover it. Equip it again before fighting.
 
 Turn around and follow the street south. A storm rolls in on the module clock.
 Hover a living wolf for a red outline and the attack cursor. Click once to

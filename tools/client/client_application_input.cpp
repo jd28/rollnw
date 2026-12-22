@@ -9,8 +9,8 @@
 #include "client_application_workspace.hpp"
 #include "client_preferences.hpp"
 #include "client_runtime.hpp"
-#include "editor_input.hpp"
 #include "gameplay_input.hpp"
+#include "play_preview_inventory.hpp"
 #include "runtime_input.hpp"
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/ElementUtilities.h>
@@ -43,7 +43,7 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             .pointer_owner = state.viewer_viewport_pointer_owner,
             .world_available = world_available,
             .command_modal = false,
-            .world_input_blocked = conversation_blocking || state.play_preview.inventory_visible,
+            .world_input_blocked = conversation_blocking,
         };
     }
     const bool preview = state.play_preview.session.active() || state.play_preview.placement_pending();
@@ -62,8 +62,7 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             && (state.play_preview.placement_pending() || nw::kernel::objects().valid(state.play_preview.session.actor())),
         .command_modal = project_load_overlay_active(state) || state.command_view.command_form.has_value() || state.backend.blueprint_operation_active()
             || state.backend.blueprint_publication_pending(),
-        .world_input_blocked = state.loading.module_dialog_open || state.loading.project_load.active()
-            || state.play_preview.inventory_visible,
+        .world_input_blocked = state.loading.module_dialog_open || state.loading.project_load.active(),
     };
 }
 
@@ -500,18 +499,32 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             }
         }
 
-        if (state.play_preview.inventory_visible) {
-            std::array<EditorShortcutAction, 1> shortcuts{};
-            if (event.type == SDL_EVENT_KEY_DOWN) {
-                const std::array samples{EditorShortcutInput{event.key.key, event.key.mod, event.key.repeat}};
-                (void)resolve_editor_shortcut_actions(samples, shortcuts);
+        if (state.play_preview.inventory_visible && !state.shell.command_palette_visible && !state.command_view.command_form) {
+            // A gesture stays with the surface where it started, even if the
+            // pointer crosses the panel while steering, orbiting or dragging.
+            const auto& preview = state.play_preview;
+            const bool world_gesture = state.viewer_viewport_pointer_owner != ClientPointerOwner::none
+                || (state.mode == ClientMode::live_play && state.live_play.lmb_ground_held);
+            const bool delete_item = event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_DELETE
+                && !focused_text_input(context) && !focused_text_input(palette_context);
+            std::optional<Rml::Vector2f> point;
+            if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                point = to_context_point(window, event.motion.x, event.motion.y);
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                point = to_context_point(window, event.button.x, event.button.y);
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
             }
-            const bool preview_shortcut = event.type == SDL_EVENT_KEY_DOWN
-                && (event.key.key == SDLK_I || event.key.key == SDLK_ESCAPE || (!state.play_preview.live_inventory && (event.key.key == SDLK_F9 || shortcuts[0] == EditorShortcutAction::palette_toggle)));
-            if (!preview_shortcut && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP || event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING || event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP || event.type == SDL_EVENT_MOUSE_WHEEL)) {
-                (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
-                    nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
+            if (delete_item || (point && !world_gesture && play_inventory_owns_pointer(preview, *point))) {
+                (void)forward_client_input(dispatch, ClientRmlRecipient::command,
+                    ClientRmlForwardPhase::after_native, palette_context, window, event);
                 continue;
+            }
+            if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                auto* hovered = palette_context->GetHoverElement();
+                if (hovered && hovered->GetOwnerDocument() == preview.inventory_document) {
+                    palette_context->ProcessMouseLeave();
+                }
             }
         }
 

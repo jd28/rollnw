@@ -2304,7 +2304,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
     }
 
-    // Phase 3 (Lane B reliable): multi-chunk RNSE v1 event batches over ReliableNoNagle.
+    // Phase 3 (Lane B reliable): multi-chunk RNSE v1/v2 event batches over ReliableNoNagle.
     // Drains all queued events per peer across <=64-row chunks so bursts never truncate
     // silently; queue overflow or socket congestion marks resync_required explicitly.
     {

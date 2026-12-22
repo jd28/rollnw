@@ -453,8 +453,9 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
         context->ProcessMouseButtonUp(0, 0);
         context->Update();
     };
-    move_window(110, -60);
-    EXPECT_NEAR(panel->GetAbsoluteLeft(), original_position.x + 110, 1.0f);
+    EXPECT_GT(original_position.x, 500.0f);
+    move_window(-110, -60);
+    EXPECT_NEAR(panel->GetAbsoluteLeft(), original_position.x - 110, 1.0f);
     EXPECT_NEAR(panel->GetAbsoluteTop(), original_position.y - 60, 1.0f);
     EXPECT_FALSE(preview.inventory_dragging);
     EXPECT_FALSE(preview.pending_item);
@@ -762,12 +763,11 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     context->ProcessMouseButtonDown(0, 0);
     context->ProcessMouseMove(drag_x + 8, drag_y + 8, 0);
     ASSERT_TRUE(preview.inventory_dragging);
-    RuntimeInputState inventory_input;
-    toggle_play_preview_inventory(preview, inventory_input);
+    toggle_play_preview_inventory(preview);
     EXPECT_FALSE(preview.inventory_dragging);
     EXPECT_FALSE(preview.pending_item);
     capture("tmp/preview-inventory-drag-cancelled.png");
-    ASSERT_TRUE(open_play_preview_inventory(preview, inventory_input));
+    ASSERT_TRUE(open_play_preview_inventory(preview));
     context->ProcessMouseButtonUp(0, 0);
     EXPECT_FALSE(preview.pending_item);
     // The same panel must remain usable in smaller windows; its content scrolls.

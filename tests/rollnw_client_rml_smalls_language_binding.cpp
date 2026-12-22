@@ -6833,17 +6833,14 @@ TEST(ClientPlayInventory, SlotsPagesAndPendingActionsKeepSimulationAuthoritative
     ASSERT_NE(preview.inventory_document, nullptr);
     ItemIconTextureCache icons;
     preview.inventory_icons = &icons;
-    RuntimeInputState input;
-    ASSERT_TRUE(open_play_preview_inventory(preview, input));
-    EXPECT_EQ(input.pending.flags, preview_input_cancel);
+    ASSERT_TRUE(open_play_preview_inventory(preview));
+    EXPECT_FALSE(preview.inventory_document->IsModal());
     ASSERT_EQ(preview.inventory_rows.status, InventoryViewStatus::ready) << preview.inventory_rows.diagnostic;
     const auto* first_board = preview.inventory_document->GetElementById("preview_inventory_board");
     ASSERT_NE(first_board, nullptr);
     sync_play_preview_inventory(preview);
     EXPECT_EQ(preview.inventory_document->GetElementById("preview_inventory_board"), first_board);
-    input.pending.flags = preview_input_none;
-    ASSERT_TRUE(open_play_preview_inventory(preview, input));
-    EXPECT_EQ(input.pending.flags, preview_input_none);
+    ASSERT_TRUE(open_play_preview_inventory(preview));
     EXPECT_EQ(preview.inventory_document->GetElementById("preview_inventory_board"), first_board);
     PlayPreviewInventoryListener listener{preview};
     for (const auto* event : play_inventory_events) {
@@ -6941,7 +6938,7 @@ TEST(ClientPlayInventory, SlotsPagesAndPendingActionsKeepSimulationAuthoritative
     slot->DispatchEvent("click", {});
     ASSERT_TRUE(preview.pending_item);
     EXPECT_EQ(preview.pending_item->action, PreviewItemAction::unequip);
-    toggle_play_preview_inventory(preview, input);
+    toggle_play_preview_inventory(preview);
     EXPECT_FALSE(preview.inventory_visible);
     EXPECT_FALSE(preview.inventory_document->IsVisible());
 }

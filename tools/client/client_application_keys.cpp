@@ -233,9 +233,8 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
             if ((event.key.key == SDLK_I && no_cmd_mod && !text_focused)
                 || (state.play_preview.live_inventory && event.key.key == SDLK_ESCAPE)) {
-                state.live_play.lmb_ground_held = state.live_play.lmb_hold_steering = false;
                 state.live_play.dm_jump_targeting = false;
-                nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session, state.runtime_input);
+                nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
                 dispatch.native_handled = true;
                 return ClientEventFlow::finish;
             }
@@ -290,7 +289,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             cancel_area_tile_stroke(renderer, state);
             cancel_inventory_workbench_drag(doc, state.workbench.inventory_view);
             if (state.play_preview.inventory_visible) {
-                toggle_play_preview_inventory(state.play_preview, state.runtime_input);
+                toggle_play_preview_inventory(state.play_preview);
             }
             if (state.play_preview.session.active()) {
                 reset_play_preview_input(state.play_preview, state.runtime_input);
@@ -329,7 +328,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                 && ((event.key.key == SDLK_I && (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0)
                     || (event.key.key == SDLK_ESCAPE && state.play_preview.inventory_visible))) {
                 if (state.play_preview.inventory_visible) {
-                    toggle_play_preview_inventory(state.play_preview, state.runtime_input);
+                    toggle_play_preview_inventory(state.play_preview);
                 } else {
                     (void)dispatch_command_flow(state, "object.inventory.open", {}, nw::toolset::CommandSource::shortcut);
                 }

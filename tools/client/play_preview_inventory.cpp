@@ -2,7 +2,6 @@
 #include "browser_view.hpp"
 #include "client_runtime.hpp"
 #include "live_session.hpp"
-#include "runtime_input.hpp"
 
 #include <RmlUi/Core.h>
 #include <nw/kernel/Kernel.hpp>
@@ -124,31 +123,36 @@ void request_page(PlayPreviewState& preview, int32_t page)
 
 bool inventory_drop_allowed(const PlayPreviewState& preview, const PreviewItemRequest& request)
 {
-    // Live handles belong to the server. It alone checks proficiencies and space.
-    if (preview.live_inventory) { return true; }
-    const bool equip = request.action == PreviewItemAction::equip;
-    if (equip) {
-        auto& rt = kernel::runtime();
-        auto actor_val = smalls::Value::make_object(preview.inventory_actor);
-        actor_val.type_id = rt.object_subtype_for_tag(preview.inventory_actor.type);
-        auto item_val = smalls::Value::make_object(request.item);
-        item_val.type_id = rt.object_subtype_for_tag(request.item.type);
-        const Vector<smalls::Value> args{actor_val, item_val, smalls::Value::make_int(request.slot)};
-        const auto result = rt.execute_script("nwn1.item", "can_equip_item", args);
-        if (!result.ok() || result.value.type_id != rt.bool_type() || !result.value.data.bval) {
-            return false;
-        }
+    const auto& rows = preview.inventory_rows;
+    if (request.action != PreviewItemAction::equip) {
+        // Use the displayed bottom-anchored rectangles for both play paths.
+        // A move can overlap its own old cells. The simulation rechecks on commit.
+        const auto cell = request.inventory_cell;
+        const auto& drag = preview.inventory_drag;
+        const int top = cell.row + 1 - drag.height;
+        const int right = cell.col + drag.width;
+        if (top < 0 || cell.row >= rows.row_count || cell.col < 0 || right > rows.column_count) { return false; }
+        return std::ranges::none_of(rows.inventory, [&](const InventoryRow& row) {
+            return row.page == cell.page && row.item != request.item
+                && row.column < right && row.column + row.width > cell.col
+                && row.row >= top && row.row - row.height < cell.row;
+        });
     }
-    // Reuse the storage preflight for displaced gear and pack capacity. This is
-    // advisory feedback only; the action revalidates at the simulation tick.
-    const bool moving = request.action == PreviewItemAction::move_inventory;
-    const std::array changes{EquipmentChange{request.slot, moving ? ObjectHandle{} : preview.inventory_rows.equipment[request.slot].item,
-        equip ? request.item : ObjectHandle{}}};
-    const std::array placements{InventoryPlacement{request.item, request.inventory_cell}};
-    return prepare_equipment_changes(preview.inventory_actor,
-        moving ? std::span<const EquipmentChange>{} : std::span<const EquipmentChange>{changes},
-        equip ? std::span<const InventoryPlacement>{} : std::span<const InventoryPlacement>{placements})
-        .has_value();
+    // Live handles belong to the server. It checks proficiency and space
+    // for displaced gear, which may require a different page.
+    if (preview.live_inventory) { return true; }
+    auto& rt = kernel::runtime();
+    auto actor_val = smalls::Value::make_object(preview.inventory_actor);
+    actor_val.type_id = rt.object_subtype_for_tag(preview.inventory_actor.type);
+    auto item_val = smalls::Value::make_object(request.item);
+    item_val.type_id = rt.object_subtype_for_tag(request.item.type);
+    const Vector<smalls::Value> args{actor_val, item_val, smalls::Value::make_int(request.slot)};
+    const auto result = rt.execute_script("nwn1.item", "can_equip_item", args);
+    if (!result.ok() || result.value.type_id != rt.bool_type() || !result.value.data.bval) {
+        return false;
+    }
+    const std::array changes{EquipmentChange{request.slot, rows.equipment[request.slot].item, request.item}};
+    return prepare_equipment_changes(preview.inventory_actor, changes).has_value();
 }
 
 void append_equipment_slots(const PlayPreviewState& preview, std::string& markup)
@@ -162,7 +166,7 @@ void append_equipment_slots(const PlayPreviewState& preview, std::string& markup
         const auto& row = rows.equipment[slot];
         const auto name = rows.text_view(row.name);
         markup += fmt::format("<button class=\"preview_equipment_slot {}\" data-slot=\"{}\" title=\"{}\" style=\"left:{}dp;top:{}dp;width:{}dp;height:{}dp\">",
-            row.assigned() ? "assigned inventory_draggable" : "empty", slot,
+            row.assigned() ? "assigned" : "empty", slot,
             row.assigned() ? escaped(name) : view.name, view.x, view.y, view.width, view.height);
         const auto icon = rows.text_view(row.icon_source);
         if (row.assigned() && !icon.empty()) {
@@ -217,34 +221,38 @@ void append_inventory_grid(const PlayPreviewState& preview, std::string& markup)
 
 } // namespace
 
-bool open_play_preview_inventory(PlayPreviewState& preview, RuntimeInputState& input)
+bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point)
+{
+    if (!preview.inventory_visible || !preview.inventory_document) { return false; }
+    auto* panel = preview.inventory_document->GetElementById("preview_inventory");
+    // Keep the press through release, including the first motion outside the panel.
+    return panel && (panel->IsPseudoClassSet("active") || preview.inventory_dragging || panel->IsPointWithinElement(point));
+}
+
+bool open_play_preview_inventory(PlayPreviewState& preview)
 {
     if (!preview.session.active() || !preview.inventory_document) { return false; }
     if (!preview.inventory_visible) {
         preview.inventory_visible = true;
         preview.inventory_dirty = true;
-        reset_play_preview_input(preview, input);
-        input.pending.flags |= preview_input_cancel;
     }
     sync_play_preview_inventory(preview);
     return preview.inventory_visible;
 }
 
-void toggle_play_preview_inventory(PlayPreviewState& preview, RuntimeInputState& input)
+void toggle_play_preview_inventory(PlayPreviewState& preview)
 {
     if (!preview.inventory_visible) {
-        (void)open_play_preview_inventory(preview, input);
+        (void)open_play_preview_inventory(preview);
         return;
     }
     preview.inventory_visible = false;
-    reset_play_preview_input(preview, input);
     sync_play_preview_inventory(preview);
 }
 
-void toggle_live_inventory(PlayPreviewState& preview, LivePlaySession& session, RuntimeInputState& input)
+void toggle_live_inventory(PlayPreviewState& preview, LivePlaySession& session)
 {
     if (!preview.inventory_document || preview.session.active()) { return; }
-    reset_runtime_pending_input(input);
     if (preview.live_inventory) {
         preview.inventory_visible = false;
     } else {
@@ -283,7 +291,7 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
             clear_inventory_drag_feedback(doc);
             preview.inventory_dragging = false;
             // Match pointer cancellation on window focus loss. Visibility is
-            // already false, so releasing the native ghost cannot queue a drop.
+            // already false, so releasing the pointer cannot queue a drop.
             doc->GetContext()->ProcessMouseLeave();
             doc->GetContext()->ProcessMouseButtonUp(0, 0);
         }
@@ -330,6 +338,11 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
                 std::string error;
                 if (build_selected_inventory_rows(update.grid, update.summaries, update.icons, *preview.inventory_icons,
                         {&preview.inventory_rows, 1}, error)) {
+                    for (size_t slot = 0; slot < update.equipment_sizes.size(); ++slot) {
+                        auto& equipped = preview.inventory_rows.equipment[slot];
+                        equipped.width = update.equipment_sizes[slot].width;
+                        equipped.height = update.equipment_sizes[slot].height;
+                    }
                     preview.inventory_page = preview.inventory_rows.selected_page;
                     preview.item_message.clear();
                 } else {
@@ -364,7 +377,7 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
     auto* message_element = doc->GetElementById("preview_inventory_message");
     message_element->SetInnerRML(escaped(message));
     message_element->SetClass("visible", !message.empty());
-    if (!doc->IsVisible()) { doc->Show(Rml::ModalFlag::Modal); }
+    if (!doc->IsVisible()) { doc->Show(); }
 }
 
 void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
@@ -401,6 +414,16 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
         }
         return;
     }
+    if (type == "drag") {
+        if (preview_.inventory_dragging && target->IsClassSet("preview_equipment_slot")) {
+            auto* icon = preview_.inventory_document->GetElementById("preview_equipped_drag");
+            const auto& drag = preview_.inventory_drag;
+            const float half_cell = inventory_cell_dp * 0.5f * icon->GetContext()->GetDensityIndependentPixelRatio();
+            icon->SetProperty(Rml::PropertyId::Left, Rml::Property(event.GetParameter<float>("mouse_x", 0) - static_cast<float>(drag.width) * half_cell, Rml::Unit::PX));
+            icon->SetProperty(Rml::PropertyId::Top, Rml::Property(event.GetParameter<float>("mouse_y", 0) - static_cast<float>(drag.height) * half_cell, Rml::Unit::PX));
+        }
+        return;
+    }
     if (type == "dragend") {
         clear_inventory_drag_feedback(preview_.inventory_document);
         preview_.inventory_dragging = false;
@@ -420,18 +443,27 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
             preview_.inventory_document->GetElementById("preview_inventory_tooltip")->SetClass("visible", false);
             if (!target->IsClassSet("preview_inventory_item")
                 && !(target->IsClassSet("preview_equipment_slot") && target->IsClassSet("assigned"))) { return; }
-            ObjectHandle item;
             const bool carried = target->IsClassSet("preview_inventory_item");
             const auto index = element_index(*target, carried ? "data-item" : "data-slot");
             if (!index) { return; }
-            if (carried) {
-                if (*index >= preview_.inventory_rows.inventory.size()) { return; }
-                item = preview_.inventory_rows.inventory[*index].item;
-            } else {
-                if (*index >= equipment_slots.size()) { return; }
-                item = preview_.inventory_rows.equipment[*index].item;
+            // The displayed rows own their footprints. A live item handle
+            // belongs to the server and cannot address the client's objects.
+            const auto begin = [&](const auto& rows) {
+                return *index < rows.size() && begin_inventory_drag(preview_.inventory_drag, rows[*index].width, rows[*index].height, *target, event, carried);
+            };
+            if (!(carried ? begin(preview_.inventory_rows.inventory) : begin(preview_.inventory_rows.equipment))) { return; }
+            if (!carried) {
+                // An equipment slot is larger than its item. Only one pointer
+                // can drag at once, so share one uncropped icon across slots.
+                const auto& rows = preview_.inventory_rows;
+                const auto& row = rows.equipment[*index];
+                auto* icon = preview_.inventory_document->GetElementById("preview_equipped_drag");
+                const auto image = rows.text_view(row.icon_source);
+                icon->SetInnerRML(image.empty() ? escaped(rows.text_view(row.name)) : "<img src=\"" + escaped(image) + "\"/>");
+                icon->SetProperty(Rml::PropertyId::Width, Rml::Property(float(row.width * inventory_cell_dp), Rml::Unit::DP));
+                icon->SetProperty(Rml::PropertyId::Height, Rml::Property(float(row.height * inventory_cell_dp), Rml::Unit::DP));
+                icon->SetClass("inventory_drag_source", true);
             }
-            if (!begin_inventory_drag(preview_.inventory_drag, item, *target, event, carried)) { return; }
             preview_.inventory_dragging = true;
             target->SetClass("inventory_drag_source", true);
             return;
@@ -465,13 +497,6 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
         const auto& rows = preview_.inventory_rows.inventory;
         const auto selected = std::ranges::find(rows, preview_.inventory_selection, &InventoryRow::item);
         if (selected != rows.end()) {
-            // Only ground items in the active area baseline have a model to
-            // restore on drop. Never discard an item the player cannot pick up.
-            if (auto* live = preview_.live_inventory; live && (!live->area_view || std::ranges::find(live->area_view->view.objects, selected->item, &server::ViewObject::object) == live->area_view->view.objects.end())) {
-                preview_.item_message = "This item cannot be dropped in this area.";
-                preview_.inventory_dirty = true;
-                return;
-            }
             preview_.pending_item = PreviewItemRequest{selected->item, -1, PreviewItemAction::drop};
         }
         return;

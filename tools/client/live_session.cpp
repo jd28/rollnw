@@ -785,15 +785,41 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     }
                     if (ev.source != session.controlled_actor && ev.target != session.controlled_actor) { break; }
                 } else {
-                    if (ev.target.type != ObjectType::item || !session.area_view
-                        || !std::ranges::any_of(session.area_view->view.objects,
-                            [&](const auto& row) { return row.object == ev.target; })) { break; }
+                    if (ev.target.type != ObjectType::item) { break; }
                     const bool baseline = (ev.flags & 1u) != 0u;
                     if (ev.status != (baseline ? static_cast<uint8_t>(server::Status::ok) : static_cast<uint8_t>(gameplay::ActionStatus::applied))) { break; }
                     if (ev.value0 == static_cast<int32_t>(gameplay::ActionKind::pickup)) {
                         session.item_transfers[ev.target.to_ull()] = std::nullopt;
                     } else if (ev.value0 == static_cast<int32_t>(gameplay::ActionKind::drop) && finite_vec3(ev.point)) {
-                        session.item_transfers[ev.target.to_ull()] = ev.point;
+                        LivePlaySession::GroundItem item{.position = ev.point};
+                        // Take only this item's columns. Both the transfer and the
+                        // v1 area fallback expire independently of its placement.
+                        const auto copy_visual = [&](const auto& rows, const server::ViewObject& src) {
+                            if (src.models.first > rows.models.size() || src.models.count > rows.models.size() - src.models.first
+                                || src.lights.first > rows.lights.size() || src.lights.count > rows.lights.size() - src.lights.first) {
+                                return false;
+                            }
+                            auto& object = item.visual.objects.emplace_back(src);
+                            const auto models = std::span{rows.models}.subspan(src.models.first, src.models.count);
+                            const auto lights = std::span{rows.lights}.subspan(src.lights.first, src.lights.count);
+                            item.visual.models.assign(models.begin(), models.end());
+                            item.visual.lights.assign(lights.begin(), lights.end());
+                            object.models.first = object.lights.first = 0;
+                            return true;
+                        };
+                        const auto& rows = batch.dropped_items;
+                        const auto found = std::ranges::find(rows.objects, ev.target, &server::ViewObject::object);
+                        if (found != rows.objects.end()) {
+                            const auto index = static_cast<size_t>(found - rows.objects.begin());
+                            if (index >= batch.drop_names.size() || !copy_visual(rows, *found)) { break; }
+                            item.name = batch.drop_names[index];
+                        } else {
+                            if (!session.area_view) { break; }
+                            const auto& view = session.area_view->view;
+                            const auto src = std::ranges::find(view.objects, ev.target, &server::ViewObject::object);
+                            if (src == view.objects.end() || !copy_visual(view, *src)) { break; }
+                        }
+                        session.item_transfers[ev.target.to_ull()] = std::move(item);
                     } else {
                         break;
                     }

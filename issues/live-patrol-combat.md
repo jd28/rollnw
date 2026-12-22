@@ -35,10 +35,21 @@ then transfers the watch dagger. Ordinary equip rules still apply.
   loops its ready stance between swings.
   Removal, a new baseline or resurrection clears old cues. A corpse first
   seen dead starts at rest. Repeated dead poses do not restart the fall.
-- Successful item transfer rows for items in the area snapshot update picking
-  and scene membership. A held item has no ground position. A drop supplies
-  a finite position. Recovery rows restore membership without a pickup notice.
-  Area change discards the table. This path does not supply new item models.
+- F9, Direct and Play use the same item transfer. A drop tries up to 0.8 m
+  ahead, checking walkability, traversal and route length with the pickup
+  query. A blocked point or missing facing uses the actor's admitted position.
+  Held items have no ground position. Each successful drop publishes the
+  item's committed position.
+- RNSE v2 adds display data for distinct dropped items, including those
+  received from a character. After 1–64 event rows, the payload contains
+  the existing game object, model and light columns followed by one bounded
+  UTF-8 name per object. The server sends only the items exposed by drops.
+  The message limit is 64 KiB. Peers must understand v2 to see new drops.
+  Batches without display rows keep v1. A v1 drop can restore an area model.
+- Each client owns the latest transfer per item handle in the current area.
+  It retains the visual and name until pickup. The renderer reconciles
+  positions with the installed models. Recovery restores ground items
+  without replaying pickup notices. Changing areas clears the table.
 - The Linux client walks the existing dense actor rows linearly. Most rows
   have no cue. Additional storage is linear in visible actors and transferred
   snapshot items. An item transfer checks the area snapshot and membership
@@ -186,8 +197,11 @@ resurrection discard old hits.
   Reject foreign targets and pages outside its current grid. Coalesce page
   requests without interrupting gameplay. A page request, item action,
   dialogue gear change, control transfer or resync marks the session dirty.
-- For dirty sessions the simulation thread sends RNIV v1 on the reliable lane.
-  It contains the existing RNWV page, an icon batch with three game display
+- For dirty sessions the simulation thread sends RNIV on the reliable lane.
+  With equipped items, v2 adds a width and height byte per occupied equipment
+  slot in slot order after the RNWV page. Empty equipment keeps v1. Legacy
+  v1 gear supports clicks without guessing a drag footprint. Both versions
+  follow the page data with an icon batch and three game display
   columns per item in icon order (name, resref and stack), and optionally
   the controlled creature's prepared visual. Each section is scoped to the
   controlled actor, world and tick. Native handles include generations because
@@ -216,7 +230,9 @@ With full assets, `ClientGfxResources.PatrolCombat` replays the scenario
 offscreen. It checks blue pixels on Tab and direct hover, picks the sword
 from its rendered bounds and checks that it disappears on transfer. The
 patrol replay checks pose and area codecs, the grab and recovery, inventory
-ownership and the Direct DM role.
+ownership and the Direct DM role. The scout's dagger starts outside the
+area view. Two drop and pickup cycles check the name, model, ownership and
+recovery stream. The offscreen run checks Tab and hover at the drop point.
 It checks the three attached weapon parts,
 unequipping and re-equipping, both strikes and both guards. For each swing,
 the sampled joint rotations at its start and end must be closer to the
@@ -232,9 +248,5 @@ tests cover a cancelled swing, miss, hit and lethal result after a baseline.
 
 - The pose and event streams arrive independently. A late HP or death
   pose can still trail the result on a remote client.
-- An interactive session still needs to confirm picking and dropped-item
-  placement.
-- The initial area snapshot has no ground model for items that started in
-  someone's pack. Live play blocks dropping those items until a ground visual
-  can be delivered with a transfer. Other players' worn equipment changes and
-  shared quest turn-in rules remain open.
+- An interactive session still needs to confirm dropped-item placement.
+- Other players' worn equipment changes and shared quest turn-in rules remain open.

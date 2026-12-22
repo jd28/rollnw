@@ -565,6 +565,32 @@ fn register_test_abilities(): bool {
     EXPECT_TRUE(live_area->items.empty());
     EXPECT_TRUE(p0->inventory().has_item(sword));
 
+    // Both peers need the ground appearance, even if only the owner sees
+    // the inventory update. Use the real reliable connection and decoder.
+    send_sim_command(0, SimCommand{
+                            .actor = p0->handle(),
+                            .target = sword->handle(),
+                            .kind = SimCommandKind::drop_item,
+                        });
+    const auto received_drop = [&](const ReceivedPackets& peer) {
+        return std::ranges::any_of(peer.events, [&](const auto& batch) {
+            const auto& dropped = batch.dropped_items;
+            return dropped.objects.size() == 1 && dropped.objects[0].object == sword->handle()
+                && !dropped.models.empty() && batch.drop_names.size() == 1 && !batch.drop_names.front().empty();
+        });
+    };
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return received_drop(rx[0]) && received_drop(rx[1]); }));
+    ASSERT_EQ(live_area->items.size(), 1u);
+    EXPECT_EQ(live_area->items.front(), sword);
+    EXPECT_FALSE(p0->inventory().has_item(sword));
+    send_sim_command(0, SimCommand{
+                            .actor = p0->handle(),
+                            .target = sword->handle(),
+                            .kind = SimCommandKind::pickup_item,
+                        });
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return p0->inventory().has_item(sword); }));
+    EXPECT_TRUE(live_area->items.empty());
+
     send_sim_command(0, SimCommand{
                             .actor = p0->handle(),
                             .target = sword->handle(),

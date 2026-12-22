@@ -40,6 +40,8 @@ struct EquipmentRow {
     uint32_t icon_visible_y = 0;
     uint32_t icon_visible_width = 0;
     uint32_t icon_visible_height = 0;
+    uint8_t width = 0;
+    uint8_t height = 0;
     int32_t stack_size = 0;
 
     [[nodiscard]] bool assigned() const noexcept

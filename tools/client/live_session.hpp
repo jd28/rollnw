@@ -199,10 +199,16 @@ struct LivePlaySession {
 
     // Bounded reliable event history + resync tracking.
     std::deque<LiveRecordedEvent> recent_events;
-    // Last three local outcomes, newest first. Ground items in the area snapshot
-    // keep their identities when the server transfers them to an inventory.
+    // Last three local outcomes, newest first.
     std::array<LiveRecordedEvent, 3> outcomes{};
-    absl::flat_hash_map<uint64_t, std::optional<glm::vec3>> item_transfers;
+    // A missing entry uses the area baseline. An empty optional hides a
+    // collected item. Only dropped items own display rows, until picked up.
+    struct GroundItem {
+        glm::vec3 position{};
+        server::ViewObjectRows visual;
+        std::string name;
+    };
+    absl::flat_hash_map<uint64_t, std::optional<GroundItem>> item_transfers;
     uint64_t last_event_tick = 0;
     bool has_event_tick = false;
     bool resync_in_progress = false;

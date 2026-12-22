@@ -234,6 +234,8 @@ void read(Reader& r, AreaTileDelta& value);
 
 void validate_object_rows(const ViewArea& value);
 void validate_object_rows(const ViewObjectRows& value);
+void write_ground_items(Writer& w, const ViewObjectRows& rows, std::span<const std::string> names);
+void read_ground_items(Reader& r, ViewObjectRows& rows, std::vector<std::string>& names, size_t limit);
 void write(Writer&, const ObjectVisualSnapshot&);
 void read(Reader&, ObjectVisualSnapshot&);
 

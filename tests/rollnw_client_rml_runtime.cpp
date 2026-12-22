@@ -1,8 +1,9 @@
+#include "client_input.hpp"
 #include "client_rml_runtime.hpp"
 #include "dialogue_text.hpp"
 #include "live_play_hud_view.hpp"
+#include "pc_input.hpp"
 #include "play_preview_inventory.hpp"
-#include "runtime_input.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/util/scope_exit.hpp>
@@ -94,9 +95,9 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     const nw::ObjectHandle hero{nw::ObjectID{91}, nw::ObjectType::creature, 2};
     const nw::ObjectHandle item{nw::ObjectID{92}, nw::ObjectType::item, 3};
     session.controlled_actor = hero;
-    RuntimeInputState input;
-    toggle_live_inventory(panel, session, input);
+    toggle_live_inventory(panel, session);
     ASSERT_TRUE(doc->IsVisible());
+    EXPECT_FALSE(doc->IsModal());
     ASSERT_EQ(session.pending_commands.size(), 1u);
     EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);
     EXPECT_EQ(session.pending_commands.back().param0, 0);
@@ -142,6 +143,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     equipped.grid.context.sequence = equipped.icons.context.sequence = 6;
     equipped.grid.pages[0].items.clear();
     equipped.grid.pages[0].equipment[4] = item;
+    equipped.equipment_sizes[4] = {1, 2};
     ASSERT_EQ(apply_live_inventory_snapshots(session, {&equipped, 1}).applied, 1u);
     sync_play_preview_inventory(panel);
     ASSERT_TRUE(panel.inventory_rows.equipment[4].assigned());
@@ -149,6 +151,160 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     sync_play_preview_inventory(panel);
     EXPECT_EQ(session.pending_commands.back().kind, Kind::unequip_item);
     EXPECT_EQ(session.pending_commands.back().target, item);
+
+    // Use native mouse gestures with a server-only item. Keep the same panel
+    // open across each response, including a move within the backpack.
+    const auto receive = [&](bool held, uint8_t row, uint8_t col) {
+        auto next = *session.inventory;
+        next.icons.context.sequence = ++next.grid.context.sequence;
+        auto& grid = next.grid.pages.front();
+        grid.items.clear();
+        grid.equipment[4] = held ? item : nw::ObjectHandle{};
+        next.equipment_sizes[4] = {};
+        if (held) {
+            next.equipment_sizes[4] = {1, 2};
+        } else {
+            grid.items.push_back({item, 0, row, col, 1, 2, false});
+        }
+        ASSERT_EQ(apply_live_inventory_snapshots(session, {&next, 1}).applied, 1u);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        ASSERT_TRUE(doc->IsVisible());
+        ASSERT_EQ(panel.inventory_rows.equipment[4].assigned(), held);
+        ASSERT_EQ(panel.inventory_rows.inventory.size(), held ? 0u : 1u);
+        if (!held) {
+            EXPECT_EQ(panel.inventory_rows.inventory[0].row, row);
+            EXPECT_EQ(panel.inventory_rows.inventory[0].column, col);
+        }
+    };
+    const auto drag = [&](Kind kind) {
+        auto* slot = doc->GetElementById("preview_equipment_slots")->GetChild(4);
+        auto* board = doc->GetElementById("preview_inventory_board");
+        auto* origin = kind == Kind::unequip_item ? slot : doc->QuerySelector(".preview_inventory_item");
+        ASSERT_NE(origin, nullptr);
+        const auto center = [](Rml::Element* element) {
+            return Rml::Vector2i{static_cast<int>(element->GetAbsoluteLeft() + element->GetOffsetWidth() / 2),
+                static_cast<int>(element->GetAbsoluteTop() + element->GetOffsetHeight() / 2)};
+        };
+        const auto from = center(origin);
+        const auto to = kind == Kind::equip_item ? center(slot) : Rml::Vector2i{static_cast<int>(board->GetAbsoluteLeft() + board->GetClientLeft()) + 4 * 32 + 16, static_cast<int>(board->GetAbsoluteTop() + board->GetClientTop()) + 2 * 32 + 16};
+        context->ProcessMouseMove(from.x, from.y, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(from.x + 4, from.y + 4, 0);
+        ASSERT_TRUE(panel.inventory_dragging);
+        EXPECT_EQ(panel.inventory_drag.width, 1);
+        EXPECT_EQ(panel.inventory_drag.height, 2);
+        if (kind != Kind::equip_item) {
+            // A two-row item grabbed in its lower cell cannot end at row zero.
+            context->ProcessMouseMove(to.x, to.y - 2 * 32, 0);
+            context->Update();
+            EXPECT_TRUE(board->IsClassSet("inventory_drop_invalid"));
+        }
+        context->ProcessMouseMove(to.x, to.y, 0);
+        context->Update();
+        if (kind != Kind::equip_item) {
+            EXPECT_TRUE(board->IsClassSet("inventory_drop_target"));
+            auto* outline = board->QuerySelector(".inventory_drop_outline");
+            EXPECT_EQ(outline->GetOffsetWidth(), 32);
+            EXPECT_EQ(outline->GetOffsetHeight(), 64);
+        }
+        context->ProcessMouseButtonUp(0, 0);
+        EXPECT_FALSE(panel.inventory_dragging);
+        ASSERT_TRUE(panel.pending_item);
+        const auto count = session.pending_commands.size();
+        sync_play_preview_inventory(panel);
+        ASSERT_EQ(session.pending_commands.size(), count + 1);
+        const auto& command = session.pending_commands.back();
+        EXPECT_EQ(command.kind, kind);
+        EXPECT_EQ(command.target, item);
+        if (kind != Kind::equip_item) {
+            EXPECT_EQ(command.param1, nw::server::pack_sim_inventory_cell(0, 2, 4));
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(receive(false, 1, 0));
+    ASSERT_NO_FATAL_FAILURE(drag(Kind::move_inventory));
+    ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
+    ASSERT_NO_FATAL_FAILURE(drag(Kind::equip_item));
+    ASSERT_NO_FATAL_FAILURE(receive(true, 0, 0));
+    // Start at opposite corners of the tall hand slot. Even a single large
+    // motion outside the window must carry the icon and keep the release.
+    const Rml::Vector2f outside{210, 190};
+    for (float scale : {1.0f, 1.25f}) {
+        context->SetDensityIndependentPixelRatio(scale);
+        context->Update();
+        auto* slot = doc->GetElementById("preview_equipment_slots")->GetChild(4);
+        auto* icon = doc->GetElementById("preview_equipped_drag");
+        ASSERT_TRUE(slot && icon);
+        EXPECT_FALSE(play_inventory_owns_pointer(panel, outside));
+        EXPECT_NE(context->GetElementAtPoint(outside)->GetOwnerDocument(), doc);
+        const int x = static_cast<int>(slot->GetAbsoluteLeft() + (scale == 1.f ? 3.f : slot->GetOffsetWidth() - 3));
+        const int y = static_cast<int>(slot->GetAbsoluteTop() + (scale == 1.f ? 3.f : slot->GetOffsetHeight() - 3));
+        ASSERT_TRUE(play_inventory_owns_pointer(panel, {float(x), float(y)}));
+        context->ProcessMouseMove(x, y, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        EXPECT_TRUE(play_inventory_owns_pointer(panel, outside));
+        for (int dx : {0, 51}) {
+            context->ProcessMouseMove(210 + dx, 190, 0);
+            context->Update();
+            ASSERT_TRUE(panel.inventory_dragging);
+            ASSERT_TRUE(icon->IsVisible());
+            EXPECT_NEAR(icon->GetOffsetWidth(), 32 * scale, 1);
+            EXPECT_NEAR(icon->GetOffsetHeight(), 64 * scale, 1);
+            EXPECT_NEAR(icon->GetAbsoluteLeft() + icon->GetOffsetWidth() / 2, 210 + dx, 1);
+            EXPECT_NEAR(icon->GetAbsoluteTop() + icon->GetOffsetHeight() / 2, 190, 1);
+        }
+        context->ProcessMouseButtonUp(0, 0);
+        context->Update();
+        EXPECT_FALSE(play_inventory_owns_pointer(panel, outside));
+        EXPECT_FALSE(icon->IsVisible());
+        EXPECT_FALSE(panel.pending_item);
+    }
+    context->SetDensityIndependentPixelRatio(1.0f);
+    context->Update();
+    ASSERT_NO_FATAL_FAILURE(drag(Kind::unequip_item));
+    ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
+
+    // Keyboard movement and ground clicks still go to the controlled actor
+    // with the inventory document open and focused.
+    const ClientInputOwnership ownership{.map = ClientInputMap::pc, .world_available = true};
+    const std::array held{capture_client_held_input_facts(runtime.contexts().toolset, context, nullptr, nullptr, ownership)};
+    std::array<ClientInputRoute, 1> routes;
+    ASSERT_TRUE(resolve_client_input_routes(held, routes));
+    EXPECT_TRUE(routes[0].sources.keyboard);
+    EXPECT_TRUE(routes[0].sources.controller);
+    EXPECT_TRUE(routes[0].sources.pointer);
+    PcDeviceSample keys{};
+    keys.eligibility = routes[0].sources;
+    keys.keys[static_cast<size_t>(PcKey::w)] = true;
+    PreviewInputSample walk{};
+    ASSERT_EQ(translate_pc_input_samples({&keys, 1}, {&walk, 1}), PreviewStatus::ok);
+    ASSERT_EQ(enqueue_live_preview_inputs(session, {&walk, 1}).enqueued, 1u);
+    ASSERT_TRUE(session.pending_move_axis);
+    EXPECT_EQ(session.pending_move_axis->point.y, 1);
+    SDL_Event click{};
+    click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    click.button.button = SDL_BUTTON_LEFT;
+    click.button.x = outside.x;
+    click.button.y = outside.y;
+    EXPECT_FALSE(play_inventory_owns_pointer(panel, outside));
+    EXPECT_EQ(resolve_client_event_input_route(click, nullptr, runtime.contexts().toolset, context,
+                  nullptr, nullptr, ownership)
+                  .native,
+        ClientNativeRecipient::pc);
+    EXPECT_TRUE(doc->IsVisible());
+
+    // A gift has no ground model in the initial area view. Delete requests
+    // the drop, leaving ownership with the server until its next update.
+    carried = doc->QuerySelector(".preview_inventory_item");
+    ASSERT_NE(carried, nullptr);
+    carried->Click();
+    Rml::Dictionary key;
+    key["key_identifier"] = static_cast<int>(Rml::Input::KI_DELETE);
+    carried->DispatchEvent("keydown", key);
+    sync_play_preview_inventory(panel);
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::drop_item);
+    EXPECT_EQ(session.pending_commands.back().target, item);
+    EXPECT_EQ(panel.inventory_rows.inventory.size(), 1u);
     doc->GetElementById("preview_inventory_next")->Click();
     EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);
     EXPECT_EQ(session.pending_commands.back().param0, 1);

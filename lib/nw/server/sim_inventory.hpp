@@ -3,10 +3,12 @@
 #include "protocol.hpp"
 #include "view_protocol.hpp"
 
+#include <array>
+
 namespace nw::server {
 struct SimRuntime;
 
-// RNIV v1, reliable and private to the controlled actor. One selected grid,
+// RNIV v1/v2, reliable and private to the controlled actor. One selected grid,
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
 struct SimInventorySnapshot {
@@ -14,6 +16,13 @@ struct SimInventorySnapshot {
     ItemIconViewSnapshot icons;
     std::vector<NamedInspection> summaries;
     ObjectVisualSnapshot appearance;
+    // v2 follows the page with two bytes per occupied slot, in slot order.
+    // A v1 packet has no equipment dimensions and still supports clicks.
+    struct Footprint {
+        uint8_t width = 0;
+        uint8_t height = 0;
+    };
+    std::array<Footprint, 18> equipment_sizes{};
 };
 
 inline constexpr size_t sim_inventory_bytes_limit = max_message_bytes;

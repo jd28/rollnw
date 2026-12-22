@@ -111,10 +111,6 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
     PreviewInputSample frame_sample{};
     const auto input_status = acquire_gameplay_frame_sample(
         input, frame_seconds, eligibility, frame_sample);
-    if (preview.inventory_visible) {
-        frame_sample = {};
-        frame_sample.flags = input.pending.flags & preview_input_cancel;
-    }
     preview.locate_items = frame_sample.locate_items;
     if (preview.pending_item && preview.inventory_actor == preview.session.actor()) {
         // A button press supplies one command to the same fixed tick as world

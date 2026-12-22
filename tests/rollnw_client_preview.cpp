@@ -1185,7 +1185,7 @@ TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
         EXPECT_EQ(actor->effects().size(), effects_before);
         ASSERT_TRUE(apply(PreviewItemAction::drop).ok());
         EXPECT_EQ(components.find_spatial(item)->area, runtime_area.id);
-        EXPECT_EQ(components.find_spatial(item)->position, components.find_spatial(started.actor)->position);
+        EXPECT_NEAR(glm::distance(components.find_spatial(item)->position, components.find_spatial(started.actor)->position), 0.8f, 1.0e-4f);
         ASSERT_TRUE(apply(PreviewItemAction::pickup).ok());
         if (repeat == 1) { ASSERT_TRUE(apply(PreviewItemAction::equip, static_cast<int32_t>(nw::EquipIndex::belt)).ok()); }
         if (repeat == 2) { ASSERT_TRUE(apply(PreviewItemAction::drop).ok()); }

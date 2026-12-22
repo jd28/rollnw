@@ -332,7 +332,7 @@ struct LivePlayRuntime {
     double last_camera_render_time_s = -1.0;
     absl::flat_hash_set<uint64_t> scene_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
-    absl::flat_hash_set<uint64_t> hidden_items;
+    absl::flat_hash_map<uint64_t, glm::vec3> installed_items;
 
     // Reusable scratch for interactive/door hit-testing and membership reconciliation.
     std::vector<ObjectHandle> door_handles_scratch;

@@ -1205,9 +1205,7 @@ void collect_live_interactive_pick_candidates(const LivePlaySession& session,
                 }
                 break;
             case ObjectType::item:
-                if (const auto it = session.item_transfers.find(h.to_ull());
-                    it != session.item_transfers.end() && !it->second) { break; }
-                append_unique(h);
+                if (!session.item_transfers.contains(h.to_ull())) { append_unique(h); }
                 break;
             case ObjectType::creature:
                 if (is_dm || h != session.controlled_actor) {
@@ -1220,6 +1218,9 @@ void collect_live_interactive_pick_candidates(const LivePlaySession& session,
         }
     }
 
+    for (const auto& [key, item] : session.item_transfers) {
+        if (item) { append_unique(ObjectHandle::from_ull(key)); }
+    }
     for (const auto& actor : session.actors) {
         if (actor.actor.type != ObjectType::creature) {
             continue;
@@ -1248,7 +1249,7 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.last_camera_render_time_s = -1.0;
     runtime.scene_actors.clear();
     runtime.skipped_actors.clear();
-    runtime.hidden_items.clear();
+    runtime.installed_items.clear();
     runtime.ground_items.clear();
     runtime.frame_updates.previous_door_states.clear();
     runtime.frame_updates.has_camera_heading = false;
@@ -1301,7 +1302,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.selected_target = ObjectHandle{};
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
-        runtime.hidden_items.clear();
+        runtime.installed_items.clear();
         runtime.ground_items.clear();
         runtime.frame_updates.previous_door_states.clear();
         runtime.camera.pan_offset = {};
@@ -1381,7 +1382,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.installed_area_sequence = snapshot.context.sequence;
         runtime.scene_actors.clear();
         runtime.skipped_actors.clear();
-        runtime.hidden_items.clear();
+        runtime.installed_items.clear();
         runtime.ground_items.clear();
         runtime.frame_updates.previous_door_states.clear();
         runtime.overlay_anchors.clear();
@@ -1398,6 +1399,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             for (const auto& obj : snapshot.view.objects) {
                 if (obj.object.type == ObjectType::item) {
                     runtime.ground_items.push_back(obj.object);
+                    runtime.installed_items.emplace(obj.object.to_ull(), obj.position);
                     continue;
                 }
                 if (obj.object.type != ObjectType::door && obj.object.type != ObjectType::placeable) {
@@ -1640,20 +1642,23 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         added_objects.push_back(std::move(prepared));
     }
 
-    // Reuse the membership batch so transferred ground objects disappear from
-    // rendering and picking together. A drop restores the snapshot's model.
-    for (const auto& [key, position] : session.item_transfers) {
+    // A pickup and a later drop can both arrive between frames. Remove the
+    // old placement first, then insert at the final position on the next sync.
+    for (const auto& [key, item] : session.item_transfers) {
         const auto handle = ObjectHandle::from_ull(key);
-        if (!position) {
-            if (!runtime.hidden_items.contains(key)) { removed_actors.push_back(handle); }
-        } else if (runtime.hidden_items.contains(key) && !runtime.skipped_actors.contains(key)) {
-            const auto obj = std::ranges::find_if(area_objects, [&](const auto& row) { return row.object == handle; });
-            render::viewer::PreparedAreaObject prepared{};
-            if (obj != area_objects.end() && prepare_single_view_object(snapshot.view, static_cast<size_t>(obj - area_objects.begin()), handle, *position, std::nullopt, resman, added_creatures, prepared)) {
-                added_handles.push_back(handle);
-                added_objects.push_back(std::move(prepared));
-            }
+        if (const auto installed = runtime.installed_items.find(key); installed != runtime.installed_items.end()) {
+            if (!item || installed->second != item->position) { removed_actors.push_back(handle); }
+            continue;
         }
+        if (!item || runtime.skipped_actors.contains(key)) { continue; }
+        render::viewer::PreparedAreaObject prepared{};
+        if (!prepare_single_view_object(item->visual, 0, handle, item->position, std::nullopt, resman, added_creatures, prepared)) {
+            LOG_F(WARNING, "Live play: missing ground model for dropped item {}", key);
+            runtime.skipped_actors.insert(key);
+            continue;
+        }
+        added_handles.push_back(handle);
+        added_objects.push_back(std::move(prepared));
     }
 
     std::vector<std::unique_ptr<render::viewer::PreviewScene>> inserted_scenes;
@@ -1686,7 +1691,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         if (update.ok()) {
             for (const auto handle : removed_actors) {
                 if (handle.type == ObjectType::item) {
-                    runtime.hidden_items.insert(handle.to_ull());
+                    runtime.installed_items.erase(handle.to_ull());
                     continue;
                 }
                 runtime.scene_actors.erase(handle.to_ull());
@@ -1694,7 +1699,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             }
             for (const auto handle : added_handles) {
                 if (handle.type == ObjectType::item) {
-                    runtime.hidden_items.erase(handle.to_ull());
+                    runtime.installed_items.emplace(handle.to_ull(), session.item_transfers.at(handle.to_ull())->position);
                     continue;
                 }
                 runtime.scene_actors.insert(handle.to_ull());

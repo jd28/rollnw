@@ -463,6 +463,25 @@ void validate_visual_scope(ObjectHandle scope)
         "Invalid object visual scope");
 }
 
+void write_ground_items(Writer& w, const ViewObjectRows& rows, std::span<const std::string> names)
+{
+    validate_object_rows(rows);
+    write_object_rows(w, rows, false);
+    for (const auto& name : names) {
+        w.string(name, object_inspection_text_limit);
+    }
+}
+
+void read_ground_items(Reader& r, ViewObjectRows& rows, std::vector<std::string>& names, size_t limit)
+{
+    read_object_rows(r, rows, false, limit);
+    validate_object_rows(rows);
+    names.resize(rows.objects.size());
+    for (auto& name : names) {
+        r.string(name, object_inspection_text_limit);
+    }
+}
+
 void write(Writer& w, const ObjectVisualSnapshot& value)
 {
     validate_visual_scope(value.scope);

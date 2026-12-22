@@ -1,4 +1,5 @@
 #include "sim_runtime.hpp"
+#include "workspace_views.hpp"
 
 #include "../kernel/EventSystem.hpp"
 #include "../kernel/Kernel.hpp"
@@ -392,6 +393,16 @@ ObjectHandle active_attack_target(const gameplay::ActorActionState& action)
             && action.phase != gameplay::ActionPhase::idle
         ? action.target
         : ObjectHandle{};
+}
+
+bool has_ground_model(ObjectHandle item)
+{
+    if (item.type != ObjectType::item) { return false; }
+    const auto* visual = kernel::objects().components().find_visual(item);
+    return visual && visual->owner == item
+        && std::ranges::any_of(visual->models, [](const auto& model) {
+               return !model.model.empty() && object_visual_model_visible_in_mode(model, ObjectVisualRenderMode::game);
+           });
 }
 
 bool enemy_factions(int32_t viewer, int32_t other)
@@ -2376,13 +2387,20 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     .target = cmd.target,
                 });
                 break;
-            case SimCommandKind::drop_item:
+            case SimCommandKind::drop_item: {
+                // A live drop must be representable before ownership changes.
+                // The shared action still checks ownership and walkability.
+                if (!has_ground_model(cmd.target)) {
+                    push_peer_rejection(runtime, s, cmd, Status::rejected);
+                    break;
+                }
                 per_area_actions[slot].push_back(gameplay::ActorActionRequest{
                     .actor_index = actor_idx,
                     .kind = gameplay::ActionKind::drop,
                     .target = cmd.target,
                 });
                 break;
+            }
             case SimCommandKind::equip_item:
                 per_area_actions[slot].push_back(gameplay::ActorActionRequest{
                     .actor_index = actor_idx,
@@ -3192,7 +3210,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     push_area_event(events, SimEventRow{
                                                 .source = area.actor_handles[i],
                                                 .target = res.item,
-                                                .point = area.poses[i].position,
+                                                .point = act.kind == gameplay::ActionKind::drop ? kernel::objects().components().find_spatial(res.item)->position : area.poses[i].position,
                                                 .value0 = static_cast<int32_t>(act.kind),
                                                 .value1 = static_cast<int32_t>(res.transfer_status),
                                                 .value2 = 0,
@@ -3926,6 +3944,36 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
     return true;
 }
 
+// Project only the items exposed by successful transfers, in first-drop
+// order. Recovery uses the same rows with the authoritative ground positions.
+static bool capture_ground_items(SimEventBatch& batch)
+{
+    std::vector<ObjectHandle> items;
+    for (const auto& event : batch.events) {
+        if (event.kind != SimEventKind::item_transferred
+            || event.value0 != static_cast<int32_t>(gameplay::ActionKind::drop)) { continue; }
+        const auto status = (event.flags & 1u) ? static_cast<uint8_t>(Status::ok)
+                                               : static_cast<uint8_t>(gameplay::ActionStatus::applied);
+        // Preserve the event stream for stale rows and baseline objects with
+        // no prepared model. Only valid drops get new display data.
+        if (event.status != status || !has_ground_model(event.target)
+            || std::ranges::find(items, event.target) != items.end()) { continue; }
+        items.push_back(event.target);
+    }
+    if (items.empty()) { return true; }
+
+    std::string error;
+    if (!capture_workspace_object_visuals(kernel::objects(), batch.world, items, false, batch.dropped_items, error)) {
+        LOG_F(WARNING, "Cannot publish dropped items: {}", error);
+        return false;
+    }
+    batch.drop_names.resize(items.size());
+    if (!capture_game_item_names(items, batch.drop_names)) {
+        batch.drop_names.assign(items.size(), "Item");
+    }
+    return true;
+}
+
 bool collect_sim_event_batches(SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::span<SimEventBatch> out_batches,
@@ -3969,6 +4017,11 @@ bool collect_sim_event_batches(SimRuntime& runtime,
         for (size_t k = 0; k < take; ++k) {
             batch.events.push_back(session.pending_reliable_events.front());
             session.pending_reliable_events.pop_front();
+        }
+        if (!capture_ground_items(batch)) {
+            session.resync_required = session.needs_pose_baseline = true;
+            session.pending_reliable_events.clear();
+            continue;
         }
         out_has_batch[i] = 1;
     }
@@ -4017,6 +4070,11 @@ bool collect_sim_event_batch_chunks(SimRuntime& runtime,
             for (size_t k = 0; k < take; ++k) {
                 batch.events.push_back(session.pending_reliable_events.front());
                 session.pending_reliable_events.pop_front();
+            }
+            if (!capture_ground_items(batch)) {
+                session.resync_required = session.needs_pose_baseline = true;
+                session.pending_reliable_events.clear();
+                break;
             }
             out_session_indices.push_back(s);
             out_batches.push_back(std::move(batch));
@@ -4315,6 +4373,10 @@ bool build_sim_resync_event_batches(const SimRuntime& runtime,
         batch.flags = 1u; // Recovery snapshot batch marker
         batch.events.assign(all_rows.begin() + static_cast<std::ptrdiff_t>(offset),
             all_rows.begin() + static_cast<std::ptrdiff_t>(offset + chunk_len));
+        if (!capture_ground_items(batch)) {
+            out_batches.clear();
+            return false;
+        }
         out_batches.push_back(std::move(batch));
     }
     return !out_batches.empty();

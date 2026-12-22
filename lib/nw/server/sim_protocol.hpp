@@ -2,6 +2,7 @@
 
 #include "../gameplay/journal_types.hpp"
 #include "../objects/ObjectHandle.hpp"
+#include "view_data.hpp"
 #include "world.hpp"
 
 #include <glm/vec3.hpp>
@@ -16,7 +17,7 @@ namespace nw::server {
 
 constexpr uint16_t sim_command_wire_version = 1;
 constexpr uint16_t sim_pose_wire_version = 3;
-constexpr uint16_t sim_event_wire_version = 1;
+constexpr uint16_t sim_event_wire_version = 2;
 constexpr uint16_t sim_conversation_wire_version = 2;
 constexpr uint16_t sim_journal_wire_version = 2;
 
@@ -134,7 +135,7 @@ struct SimPoseFrame {
     bool operator==(const SimPoseFrame&) const = default;
 };
 
-// Lane B reliable gameplay event row (Server -> Client, RNSE v1).
+// Lane B reliable gameplay event row (Server -> Client, RNSE v1/v2).
 enum class SimEventKind : uint8_t {
     none = 0,
     command_rejected = 1,
@@ -196,6 +197,11 @@ struct SimEventBatch {
     ObjectHandle area{};
     uint8_t flags = 0;
     std::vector<SimEventRow> events;
+
+    // RNSE v2 appends game-only display rows and names for distinct drops.
+    // Batches without visuals retain v1. No inventory or editor data is sent.
+    ViewObjectRows dropped_items;
+    std::vector<std::string> drop_names;
 
     bool operator==(const SimEventBatch&) const = default;
 };
@@ -302,7 +308,7 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
 bool decode_sim_pose_frames(std::span<const std::string_view> input,
     std::span<SimPoseFrame> output, std::string& error);
 
-// Batch RNSE v1 codecs (Lane B reliable gameplay events).
+// Batch RNSE v1/v2 codecs (Lane B reliable gameplay events).
 bool encode_sim_event_batches(std::span<const SimEventBatch> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_event_batches(std::span<const std::string_view> input,

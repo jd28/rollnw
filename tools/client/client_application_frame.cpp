@@ -164,7 +164,6 @@ glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, Cli
 
     if (!surfaces.window
         || SDL_GetMouseFocus() != surfaces.window
-        || state.play_preview.inventory_visible
         || state.shell.command_palette_visible
         || state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none
         || live.session.phase != nw::toolset::LiveSessionPhase::ready
@@ -179,6 +178,7 @@ glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, Cli
     const auto point = nw::toolset::to_context_point(surfaces.window, mx, my);
 
     const bool over_ui = !point_within_viewport(live_rect, point)
+        || play_inventory_owns_pointer(state.play_preview, point)
         || (state.shell.bottom_dock_visible() && point_within_element(surfaces.doc, "bottom_dock", point))
         || (live_dm_left_dock_visible(state) && point_within_element(surfaces.doc, "panel", point))
         || nw::toolset::live_play_hud_contains_point(state.live_play_hud, point);
@@ -558,6 +558,7 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
             const auto route = client_world_pointer_route(pointer, surfaces.window,
                 context, palette_context, palette_doc, state, viewer_viewport->kind);
             if (route.sources.pointer && point_within_viewport(viewer_viewport->rect, point)
+                && !play_inventory_owns_pointer(state.play_preview, point)
                 && !viewport_mouse_hit_blocked(doc, context->GetElementAtPoint(point), point, state)) {
                 hover_pixel = glm::vec2{point.x, point.y};
             }
@@ -856,8 +857,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             const double now_seconds = monotonic_steady_seconds();
             const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
-            if (state.play_preview.live_inventory) { nw::toolset::sync_play_preview_inventory(state.play_preview); }
             pump_live_play_frame(surfaces, renderer, state, live_rect, raw_frame_delta_seconds, now_seconds);
+            if (state.play_preview.live_inventory) { nw::toolset::sync_play_preview_inventory(state.play_preview); }
             (void)nw::toolset::sync_live_play_hud_state(
                 state.live_play.session, state.live_play.hud, state.live_play.selected_target,
                 state.live_play.local_server_connecting ? std::string_view{state.live_local_server.navigation_status()} : std::string_view{});
@@ -909,16 +910,22 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                         const auto hovered = live.hovered_overlay_target;
                         const bool item = hovered.type == nw::ObjectType::item;
                         if (!item) { viewer->clear_area_item_hover(); }
-                        const bool locate = live.locate_items && !live.ground_items.empty();
+                        const bool locate = live.locate_items && !live.installed_items.empty();
                         viewer->set_area_hover_outline(item || nw::toolset::is_live_hostile(live.session, hovered)
                                 ? hovered
                                 : nw::ObjectHandle{},
                             locate);
                         if (renderer.draw_live_area_viewport(live.installed_scene_generation, live_rect, frame_delta_ms)) {
                             if (item && live.session.area_view) {
-                                const auto& names = live.session.area_view->view.item_names;
-                                const auto index = size_t(std::ranges::find(live.ground_items, hovered) - live.ground_items.begin());
-                                item_name = index < names.size() ? std::string_view{names[index]} : "Item";
+                                const auto& transfers = live.session.item_transfers;
+                                const auto entry = transfers.find(hovered.to_ull());
+                                if (entry != transfers.end() && entry->second && !entry->second->name.empty()) {
+                                    item_name = entry->second->name;
+                                } else {
+                                    const auto& names = live.session.area_view->view.item_names;
+                                    const auto index = size_t(std::ranges::find(live.ground_items, hovered) - live.ground_items.begin());
+                                    item_name = index < names.size() ? std::string_view{names[index]} : "Item";
+                                }
                             }
                             nw::toolset::project_live_damage_numbers(live.frame_updates, live.session.controlled_actor, *viewer,
                                 {live_rect.x, live_rect.y, live_rect.width, live_rect.height}, live.damage_numbers);

@@ -393,6 +393,12 @@ void build_object_inventory_rows(smalls::Runtime& runtime,
             continue;
         }
         row.item = item->handle();
+        if (const auto* layout = kernel::objects().components().find_item_layout(row.item);
+            layout && layout->inventory_width > 0 && layout->inventory_width <= Inventory::max_columns
+            && layout->inventory_height > 0 && layout->inventory_height <= Inventory::max_rows) {
+            row.width = static_cast<uint8_t>(layout->inventory_width);
+            row.height = static_cast<uint8_t>(layout->inventory_height);
+        }
         const auto& display = display_rows[display_index++];
         row.name = display.name;
         row.resref = display.resref;

@@ -1,6 +1,9 @@
 #include "sim_protocol.hpp"
 
+#include "../gameplay/actions.hpp"
 #include "../objects/scale.hpp"
+#include "protocol.hpp"
+#include "view_protocol_internal.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -510,6 +513,23 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
     return true;
 }
 
+static bool valid_drop_rows(const SimEventBatch& batch)
+{
+    const auto& rows = batch.dropped_items;
+    if (rows.objects.empty() || rows.objects.size() > batch.events.size()
+        || rows.objects.size() != batch.drop_names.size() || batch.area.type != ObjectType::area
+        || !rows.toolset.objects.empty()) { return false; }
+    for (size_t i = 0; i < rows.objects.size(); ++i) {
+        const auto& row = rows.objects[i];
+        if (row.object.type != ObjectType::item || row.models.count == 0 || batch.drop_names[i].empty()
+            || !std::ranges::any_of(batch.events, [&](const SimEventRow& event) {
+                   return event.kind == SimEventKind::item_transferred && event.target == row.object
+                       && event.value0 == static_cast<int32_t>(gameplay::ActionKind::drop);
+               })) { return false; }
+    }
+    return true;
+}
+
 bool encode_sim_event_batches(std::span<const SimEventBatch> input,
     std::span<std::string> output, std::string& error)
 {
@@ -530,7 +550,8 @@ bool encode_sim_event_batches(std::span<const SimEventBatch> input,
         auto& wire = staged[i];
         wire.reserve(rnse_header_bytes + batch.events.size() * rnse_row_bytes);
         wire.append("RNSE", 4);
-        write_u16(wire, sim_event_wire_version);
+        const bool drops = !batch.dropped_items.objects.empty() || !batch.drop_names.empty();
+        write_u16(wire, drops ? sim_event_wire_version : 1);
         write_u8(wire, batch.flags);
         write_u8(wire, 0);
         write_u64(wire, batch.world);
@@ -555,6 +576,21 @@ bool encode_sim_event_batches(std::span<const SimEventBatch> input,
             write_u8(wire, kind);
             write_u8(wire, ev.status);
             write_u16(wire, ev.flags);
+        }
+        if (drops) {
+            if (!valid_drop_rows(batch)) {
+                error = "Invalid RNSE ground items";
+                return false;
+            }
+            try {
+                view_wire::Writer writer;
+                writer.budget.limit = max_message_bytes - wire.size();
+                view_wire::write_ground_items(writer, batch.dropped_items, batch.drop_names);
+                wire.append(writer.bytes);
+            } catch (const std::exception& ex) {
+                error = ex.what();
+                return false;
+            }
         }
     }
 
@@ -585,7 +621,7 @@ bool decode_sim_event_batches(std::span<const std::string_view> input,
         uint64_t area_bits = 0;
         uint32_t event_count = 0;
         if (!r.read_bytes(magic, 4) || std::memcmp(magic, "RNSE", 4) != 0
-            || !r.read_u16(version) || version != sim_event_wire_version
+            || !r.read_u16(version) || (version != 1 && version != sim_event_wire_version)
             || !r.read_u8(flags) || !r.read_u8(pad) || pad != 0
             || !r.read_u64(world)
             || !r.read_u64(tick)
@@ -595,7 +631,8 @@ bool decode_sim_event_batches(std::span<const std::string_view> input,
             return false;
         }
         const size_t expected_size = rnse_header_bytes + static_cast<size_t>(event_count) * rnse_row_bytes;
-        if (input[i].size() != expected_size) {
+        if (input[i].size() < expected_size || input[i].size() > max_message_bytes
+            || (version == 1 && input[i].size() != expected_size)) {
             error = "RNSE payload length mismatch";
             return false;
         }
@@ -630,6 +667,19 @@ bool decode_sim_event_batches(std::span<const std::string_view> input,
             ev.source = ObjectHandle::from_ull(source_bits);
             ev.target = ObjectHandle::from_ull(target_bits);
             ev.kind = static_cast<SimEventKind>(kind);
+        }
+        if (version == 2) {
+            try {
+                view_wire::Reader reader{input[i].substr(expected_size)};
+                view_wire::read_ground_items(reader, batch.dropped_items, batch.drop_names, event_count);
+                if (reader.remaining() || !valid_drop_rows(batch)) {
+                    error = "Invalid RNSE ground items";
+                    return false;
+                }
+            } catch (const std::exception& ex) {
+                error = ex.what();
+                return false;
+            }
         }
     }
 

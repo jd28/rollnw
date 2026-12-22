@@ -3,9 +3,9 @@
   <link type="text/rcss" href="panel.rcss" />
   <style>
     body { background: transparent; pointer-events: none; }
-    #preview_inventory_overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; pointer-events: auto; }
+    #preview_inventory_overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: flex-end; pointer-events: none; }
     #preview_inventory, #preview_inventory * { box-sizing: border-box; }
-    #preview_inventory { position: relative; width: 386dp; max-width: 96%; max-height: 94%; background: #10100eb0; border: 1dp #a38c5e; display: flex; flex-direction: column; color: #eee5d2; }
+    #preview_inventory { pointer-events: auto; position: relative; margin-right: 2%; width: 386dp; max-width: 96%; max-height: 94%; background: #10100eb0; border: 1dp #a38c5e; display: flex; flex-direction: column; color: #eee5d2; }
     .preview_inventory_header { display: flex; justify-content: flex-end; height: 26dp; padding: 1dp 3dp; flex-shrink: 0; }
     #preview_inventory_move { display: block; flex: 1; height: 24dp; cursor: move; }
     #preview_inventory_main { display: flex; flex-direction: column; align-items: center; min-height: 0dp; overflow-y: auto; padding: 0dp 10dp 10dp; }
@@ -13,13 +13,15 @@
     #preview_inventory_grid { flex-shrink: 0; }
     .preview_equipment_slot, .preview_inventory_item { box-sizing: border-box; color: #eee5d2; cursor: pointer; tab-index: auto; font-size: 12dp; padding: 0dp; }
     .preview_equipment_slot { position: absolute; display: flex; align-items: center; justify-content: center; background: transparent; border: 1dp #8d795335; overflow: hidden; }
-    .preview_equipment_slot.assigned { border-color: #a38c5e60; }
+    .preview_equipment_slot.assigned { border-color: #a38c5e60; drag: drag-drop; }
     .preview_equipment_slot:hover, .preview_equipment_slot:focus { border-color: #d5b980; background: #b89b5818; }
     .preview_equipment_slot.inventory_drop_invalid { border-color: #dc5c64; background: #dc5c6418; }
     .preview_equipment_slot *, .preview_inventory_item *, .preview_inventory_cell { pointer-events: none; }
     .preview_slot_placeholder { position: absolute; left: 0dp; top: 0dp; opacity: 0.35; }
     .preview_equipment_image { position: relative; display: block; flex-shrink: 0; overflow: hidden; }
     .preview_equipment_image img { position: absolute; }
+    #preview_equipped_drag { display: none; position: absolute; pointer-events: none; z-index: 10; box-sizing: border-box; border: 1dp #e4ca91; background: #b89b5830; opacity: 0.65; color: #eee5d2; font-size: 10dp; }
+    #preview_equipped_drag.inventory_drag_source { display: block; }
     #preview_inventory_board { position: relative; display: block; background: #08080630; border-top: 1dp #a38c5e70; border-left: 1dp #a38c5e70; }
     .preview_inventory_cell { position: absolute; display: block; width: 32dp; height: 32dp; border-right: 1dp #a38c5e70; border-bottom: 1dp #a38c5e70; }
     .preview_inventory_item { position: absolute; background: transparent; border: 1dp transparent; overflow: hidden; }
@@ -55,6 +57,7 @@
       </div>
       <div id="preview_inventory_message"></div>
     </div>
+    <div id="preview_equipped_drag"></div>
     <div id="preview_inventory_tooltip"></div>
   </div>
 </body>
