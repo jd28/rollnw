@@ -136,3 +136,27 @@ over the existing GNS transport. Contract and loopback coverage lives in
 `tests/server_sim_runtime.cpp`, `tests/server_sim_milestone3.cpp`, and
 `tests/server_sim_loopback.cpp`; see [server-simulation-plan.md](../../issues/closed/server-simulation-plan.md)
 and [server-simulation-baselines.md](../../issues/server-simulation-baselines.md).
+
+### Player death and respawn
+
+The simulation sends the module's `on_player_death` event on the transition
+to zero HP. Waiting requires no command. A living pose from the server ends
+the wait, including an in-place revival by a DM or script.
+
+The **Respawn** button sends `RNSC` v1 command 22 for the session's own dead
+avatar with all other fields at their defaults. The server runs the module's
+`on_spawnbtndn` script synchronously before moving the avatar. Both hooks
+receive the module and player in that order.
+
+A bare resource reference selects the Smalls module's default entry point
+when that module exists. An empty field or a bare reference with no Smalls
+module uses the active profile's `on_player_death` or `on_spawn_button_down`
+function. This also covers imported modules with legacy resource references.
+The default profile logs each event and allows the usual respawn. An explicit
+`module:function` binding takes precedence even if the function is missing.
+
+Return `true` to use the module entry point, a `vec3` to request a position
+in the entry area, or `false` to decline. A missing configured function,
+script error or failed placement rejects the request. The server checks the
+landing for a living creature before restoring full HP. The same character,
+equipment and journal remain in the running world.

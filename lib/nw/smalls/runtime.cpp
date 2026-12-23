@@ -1125,6 +1125,12 @@ bool Runtime::profile_match_qualifier(ObjectHandle object, int32_t type,
     return result.value.data.bval;
 }
 
+StringView Runtime::profile_module_for_hook(StringView function) const
+{
+    if (!profile_hook_module_ || !profile_hook_module_->get_function(function)) { return {}; }
+    return profile_hook_module_->module_name;
+}
+
 bool Runtime::profile_has_equipment_hooks() const noexcept
 {
     return profile_hook_module_ != nullptr
@@ -2865,7 +2871,7 @@ ModuleBuilder Runtime::module(StringView path)
     return ModuleBuilder(this, path);
 }
 
-Script* Runtime::load_module(StringView path)
+Script* Runtime::load_module(StringView path, bool report_missing)
 {
     if (path.empty()) { return nullptr; }
 
@@ -2909,7 +2915,7 @@ Script* Runtime::load_module(StringView path)
     auto data = resman_.demand({Resref(resref_str), ResourceType::smalls});
 
     if (!data.bytes.size()) {
-        LOG_F(ERROR, "[runtime] Failed to load module: {}", path);
+        if (report_missing) { LOG_F(ERROR, "[runtime] Failed to load module: {}", path); }
         loading_stack_.pop_back();
         return nullptr;
     }

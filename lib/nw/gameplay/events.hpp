@@ -3,8 +3,11 @@
 #include "../objects/ObjectHandle.hpp"
 #include "../resources/assets.hpp"
 
+#include <glm/vec3.hpp>
+
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -137,12 +140,13 @@ struct GameScriptResult {
     bool bool_value = false;
     uint64_t gas_used = 0;
     std::string error;
+    std::optional<glm::vec3> position; // Spawn button script destination in the entry area.
 };
 
 // Executes one bounded Smalls gameplay script ("module" or "module:function").
 // Passes 0, 1 (self), or 2 (self, other) arguments matching the compiled function's
 // arity, scopes optional read-only params (for core.object.get_script_param), and
-// captures any bool return value (for Dialog condition scripts).
+// captures condition results and optional respawn positions.
 GameScriptResult execute_game_script(nw::smalls::Runtime& rt,
     StringView spec,
     StringView default_fn,

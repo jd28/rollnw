@@ -334,6 +334,14 @@ bool is_user_defined_event(gameplay::GameEventKind kind) noexcept
         || kind == GK::trigger_user_defined;
 }
 
+// Imported resource references may have no Smalls implementation. Only
+// unbound references use profile defaults. Explicit module:function bindings
+// and existing modules retain their own diagnostics and return values.
+bool has_player_event_override(smalls::Runtime& rt, StringView spec)
+{
+    return !spec.empty() && (spec.find(':') != StringView::npos || rt.load_module(spec, false));
+}
+
 void append_game_events_to_script_batch(const SimRuntime& runtime, nw::smalls::Runtime& rt,
     std::span<const gameplay::GameEvent> events, std::vector<OwnedScriptCall>& out)
 {
@@ -361,9 +369,12 @@ void append_game_events_to_script_batch(const SimRuntime& runtime, nw::smalls::R
         if (spec.empty()) {
             spec = resolved[i].view();
         }
-        if (spec.empty()) {
+        if (ev.kind == gameplay::GameEventKind::module_player_death && !has_player_event_override(rt, spec)) {
+            append_owned_script_call(out, rt.profile_module_for_hook("on_player_death"), "on_player_death",
+                ev.target, ev.actor, AreaInstanceId{}, SimScriptKind::module_event);
             continue;
         }
+        if (spec.empty()) { continue; }
         std::vector<std::pair<String, String>> params;
         if (is_user_defined_event(ev.kind)) {
             char id_buf[16];
@@ -376,6 +387,40 @@ void append_game_events_to_script_batch(const SimRuntime& runtime, nw::smalls::R
             ev.target, ev.actor, AreaInstanceId{},
             sim_script_kind_for_game_event(ev.kind), std::move(params));
     }
+}
+
+// Explicit server health edits must reach the rules that apply the next hit
+// as well as the replicated vitals row. Ordinary damage uses the profile directly.
+bool set_creature_vitals(ObjectHandle actor, int32_t current, int32_t maximum)
+{
+    if (actor.type != ObjectType::creature || maximum <= 0) { return false; }
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("set_creature_vitals");
+    if (profile.empty()) { return kernel::objects().components().set_vitals(actor, current, maximum); }
+    auto creature = smalls::Value::make_object(actor);
+    creature.type_id = rt.object_subtype_for_tag(actor.type);
+    const auto result = rt.execute_script(profile, "set_creature_vitals",
+        {creature, smalls::Value::make_int(current), smalls::Value::make_int(maximum)}, sim_default_per_call_gas_limit);
+    return result.ok() && result.value.type_id == rt.bool_type() && result.value.data.bval;
+}
+
+// The button is a synchronous decision for one authenticated avatar. Only
+// the server chooses the area and commits an admitted landing in the jump batch.
+std::optional<glm::vec3> respawn_position(const SimRuntime& runtime, smalls::Runtime& rt, ObjectHandle actor)
+{
+    const auto* module = kernel::objects().get<Module>(runtime.module_handle);
+    const auto custom = module && has_player_event_override(rt, module->scripts.on_spawnbtndn.view());
+    const auto fallback = custom ? StringView{} : rt.profile_module_for_hook("on_spawn_button_down");
+    if (!custom && fallback.empty()) { return runtime.entry_position; }
+
+    const auto limit = runtime.script_budget.per_call_gas_limit;
+    const auto result = gameplay::execute_game_script(rt,
+        custom ? module->scripts.on_spawnbtndn.view() : fallback,
+        custom ? runtime.default_script_entrypoint : "on_spawn_button_down", runtime.module_handle, actor,
+        limit ? limit : sim_default_per_call_gas_limit);
+    if (result.status != gameplay::GameScriptStatus::ok) { return std::nullopt; }
+    if (result.bool_value) { return runtime.entry_position; }
+    return result.position;
 }
 
 constexpr float default_server_melee_attack_range = 2.5f;
@@ -1529,7 +1574,7 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
         AreaSafeLocation location{.position = req.position};
         if (target_nav.initialized) {
             refresh_area_actor_dimensions(*target_area, target_nav);
-            const AreaLocationRequest query{req.actor, req.position, was_dead, req.search_area};
+            const AreaLocationRequest query{req.actor, req.position, was_dead && !req.respawn, req.search_area};
             if (!find_safe_actor_locations(*target_area, target_nav, {&query, 1}, {&location, 1}, true)
                 || !location.valid()) {
                 out_status[i] = Status::rejected;
@@ -1546,6 +1591,16 @@ bool transfer_sim_actors_between_areas(SimRuntime& runtime,
                 release_area_nav_locations(target_nav, {&location, 1});
             }
         });
+        // No change to health until the destination and living radius are
+        // admitted. The normal end-of-tick vitals pass clears the dead pose.
+        if (req.respawn) {
+            const auto* vitals = components.find_vitals(req.actor);
+            if (!was_dead || !vitals || vitals->hp_current > 0
+                || !set_creature_vitals(req.actor, vitals->hp_max, vitals->hp_max)) {
+                out_status[i] = Status::rejected;
+                continue;
+            }
+        }
         const auto destination = location.position;
 
         const uint16_t src_slot = src_area->instance_id.slot;
@@ -1942,7 +1997,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     runtime.last_tick_trigger_crossings.clear();
     runtime.world.combat_scheduler.recent_attacks.clear();
 
-    // S1a: Execute structural DM commands (dm_jump_area, dm_possess, dm_set_vitals)
+    // S1a: Execute respawns and structural DM commands
     // before collecting dense per-area actor_index batches so swap-remove transfers
     // never invalidate actor indices for any session in S1b.
     const auto s1_start = now_if();
@@ -1979,35 +2034,59 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             pending_jump_meta.clear();
         };
 
+        const auto structural = [](const SimCommand& cmd) {
+            return is_dm_command_kind(cmd.kind) || cmd.kind == SimCommandKind::respawn;
+        };
         for (uint32_t s = 0; s < runtime.sessions.size() && drained_total < sim_tick_command_batch_limit; ++s) {
             auto& session = runtime.sessions[s];
             if (session.pending_commands.empty()) {
                 continue;
             }
-            const bool has_dm = std::ranges::any_of(session.pending_commands,
-                [](const SimCommand& c) noexcept { return is_dm_command_kind(c.kind); });
-            if (!has_dm) {
+            if (!std::ranges::any_of(session.pending_commands, structural)) {
                 continue;
             }
 
+            bool requested_respawn = false;
             std::deque<SimCommand> remaining;
             while (!session.pending_commands.empty() && drained_total < sim_tick_command_batch_limit) {
                 const SimCommand cmd = session.pending_commands.front();
                 session.pending_commands.pop_front();
-                if (!is_dm_command_kind(cmd.kind)) {
+                if (!structural(cmd)) {
                     remaining.push_back(cmd);
                     continue;
                 }
                 ++drained_total;
 
                 const auto& binding = runtime.world.session_controls[s];
-                if (session.role != SimSessionRole::dm || !binding.bound() || cmd.actor != binding.actor) {
+                if (!binding.bound() || cmd.actor != binding.actor
+                    || (is_dm_command_kind(cmd.kind) && session.role != SimSessionRole::dm)) {
                     ++out_stats.admission.rejected_unauthorized;
                     push_peer_rejection(runtime, s, cmd, Status::forbidden);
                     continue;
                 }
 
-                if (cmd.kind == SimCommandKind::dm_jump_area) {
+                if (cmd.kind == SimCommandKind::respawn) {
+                    const auto* area = find_sim_area(runtime.world, binding.area);
+                    const auto* vitals = kernel::objects().components().find_vitals(cmd.actor);
+                    if (requested_respawn || session.own_avatar != cmd.actor || cmd.target != ObjectHandle{}
+                        || cmd.param0 != -1 || cmd.param1 != -1 || cmd.param2 != -1 || cmd.flags || cmd.point != glm::vec3{}
+                        || !area || binding.actor_index >= area->poses.size()
+                        || !(area->poses[binding.actor_index].flags & pose_flag_dead)
+                        || !vitals || vitals->hp_current > 0 || vitals->hp_max <= 0) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::rejected);
+                        continue;
+                    }
+                    requested_respawn = true;
+                    const auto position = respawn_position(runtime, rt, cmd.actor);
+                    if (!position) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::rejected);
+                        continue;
+                    }
+                    pending_jumps.push_back({.actor = cmd.actor, .target_area = runtime.entry_area, .position = *position, .yaw = runtime.entry_yaw, .respawn = true});
+                    pending_jump_meta.push_back({.session_index = s, .cmd = cmd});
+                } else if (cmd.kind == SimCommandKind::dm_jump_area) {
                     if (cmd.param0 == -1 && !pending_jumps.empty()) {
                         flush_pending_jumps();
                     }
@@ -2231,9 +2310,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         continue;
                     }
                     const int32_t hp_max = std::max<int32_t>(vitals->hp_max, 0);
-                    vitals->hp_current = (cmd.param0 == -1)
-                        ? hp_max
-                        : std::clamp<int32_t>(cmd.param0, 0, hp_max);
+                    const int32_t hp = cmd.param0 == -1 ? hp_max : std::clamp<int32_t>(cmd.param0, 0, hp_max);
+                    if (cmd.target.type == ObjectType::creature && hp_max > 0) {
+                        if (!set_creature_vitals(cmd.target, hp, hp_max)) {
+                            ++out_stats.admission.rejected_invalid;
+                            push_peer_rejection(runtime, s, cmd, Status::unavailable);
+                            continue;
+                        }
+                    } else {
+                        vitals->hp_current = hp;
+                    }
                     mark_sim_actor_pose_dirty(*target_area, target_idx);
                     push_area_event(runtime.area_events[target_area->instance_id.slot], SimEventRow{
                                                                                             .source = cmd.actor,
@@ -2283,10 +2369,10 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         const uint16_t slot = binding.area.slot;
         const uint32_t actor_idx = binding.actor_index;
 
-        // DM changes above can kill an actor before the end-of-tick pose sync.
-        // Discard held input silently so it cannot resume after a revival.
+        // Check both sides of the end-of-tick pose sync. A DM kill takes
+        // effect immediately, and input queued with a revival is discarded.
         const auto* vitals = nw::kernel::objects().components().find_vitals(binding.actor);
-        const bool dead = vitals ? vitals->hp_current <= 0 : (area->poses[actor_idx].flags & pose_flag_dead) != 0;
+        const bool dead = (area->poses[actor_idx].flags & pose_flag_dead) != 0 || (vitals && vitals->hp_current <= 0);
         if (dead) {
             session.has_coalesced_move_axis = false;
             session.move_axis_hold_ticks = 0;
@@ -2827,6 +2913,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             case SimCommandKind::dm_set_paused:
             case SimCommandKind::dm_possess:
             case SimCommandKind::dm_set_vitals:
+            case SimCommandKind::respawn:
             case SimCommandKind::inventory_page:
             case SimCommandKind::none:
                 break;

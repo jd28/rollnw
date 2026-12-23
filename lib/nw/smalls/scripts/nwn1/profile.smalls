@@ -665,6 +665,21 @@ fn prepare_items(objects: array!(object)): bool {
     return true;
 }
 
+// Module scripts take precedence. These defaults only report the event and
+// leave placement and health restoration to the simulation.
+fn on_player_death(module: object, player: object) {
+    println("[profile] OnPlayerDeath");
+}
+
+fn on_spawn_button_down(module: object, player: object): bool {
+    println("[profile] OnSpawnButtonDown");
+    return true;
+}
+
+fn set_creature_vitals(creature: Creature, current: int, maximum: int): bool {
+    return Hitpoints.set_creature_vitals(creature, current, maximum);
+}
+
 fn equip_item(creature: Creature, item: Item, slot: int): bool {
     return Item.equip_item(creature, item, CoreItem.EquipIndex(slot));
 }

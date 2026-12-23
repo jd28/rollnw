@@ -41,6 +41,9 @@ struct LivePlayHudState {
     int32_t hp_current = 0;
     int32_t hp_max = 0;
     bool has_vitals = false;
+    bool defeated = false;
+    bool show_respawn = false;
+    LiveRespawnState respawn = LiveRespawnState::ready;
     std::array<server::SimEventRow, 3> outcomes{};
     ObjectHandle controlled_actor{};
     int32_t opponent_hp = 0;

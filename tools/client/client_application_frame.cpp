@@ -84,7 +84,7 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
     }
 
     state.live_play.locate_items = false;
-    if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
+    if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready && !state.live_play.hud.defeated) {
         const std::array facts{nw::toolset::capture_client_held_input_facts(
             surfaces.context, surfaces.palette_context, surfaces.palette_doc,
             state.command_view.command_overlay_document, client_input_ownership(state))};
@@ -165,6 +165,7 @@ glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, Cli
     if (!surfaces.window
         || SDL_GetMouseFocus() != surfaces.window
         || state.shell.command_palette_visible
+        || live.hud.defeated
         || state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none
         || live.session.phase != nw::toolset::LiveSessionPhase::ready
         || !live.scene_installed) {
@@ -858,10 +859,25 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             const double now_seconds = monotonic_steady_seconds();
             const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
             pump_live_play_frame(surfaces, renderer, state, live_rect, raw_frame_delta_seconds, now_seconds);
-            if (state.play_preview.live_inventory) { nw::toolset::sync_play_preview_inventory(state.play_preview); }
+            const bool was_defeated = state.live_play.hud.defeated;
             (void)nw::toolset::sync_live_play_hud_state(
                 state.live_play.session, state.live_play.hud, state.live_play.selected_target,
                 state.live_play.local_server_connecting ? std::string_view{state.live_local_server.navigation_status()} : std::string_view{});
+            if (!was_defeated && state.live_play.hud.defeated) {
+                if (state.play_preview.live_inventory) {
+                    nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
+                }
+                state.live_play.lmb_ground_held = state.live_play.lmb_hold_steering = false;
+                state.live_play.dm_jump_targeting = false;
+                state.live_play.selected_target = nw::ObjectHandle{};
+                if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+                    state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+                    (void)SDL_CaptureMouse(false);
+                }
+                nw::toolset::reset_runtime_pending_input(state.runtime_input);
+            } else if (state.play_preview.live_inventory) {
+                nw::toolset::sync_play_preview_inventory(state.play_preview);
+            }
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
                 state.live_play.hud.diagnostic = state.live_play.diagnostic;
                 ++state.live_play.hud.revision;

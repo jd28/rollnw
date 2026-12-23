@@ -236,7 +236,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         }
         if (!event.key.repeat) {
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
-            if ((event.key.key == SDLK_I && no_cmd_mod && !text_focused)
+            if ((event.key.key == SDLK_I && no_cmd_mod && !text_focused && !state.live_play.hud.defeated)
                 || (state.play_preview.live_inventory && event.key.key == SDLK_ESCAPE)) {
                 state.live_play.dm_jump_targeting = false;
                 nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);

@@ -117,8 +117,14 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
             .param0 = 1,
             .kind = SimCommandKind::inventory_page,
         },
+        SimCommand{
+            .sequence = 6,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .kind = SimCommandKind::respawn,
+        },
     };
     EXPECT_FALSE(is_dm_command_kind(SimCommandKind::inventory_page));
+    EXPECT_FALSE(is_dm_command_kind(SimCommandKind::respawn));
 
     std::string wire;
     std::string error;
@@ -129,8 +135,8 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     ASSERT_TRUE(decode_sim_commands({&wire_view, 1}, {&decoded, 1}, error)) << error;
     EXPECT_EQ(decoded, pkt);
 
-    // The page request immediately after the DM commands is valid for players.
-    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::inventory_page) + 1;
+    // Player requests follow the DM commands in the wire format.
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::respawn) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
     bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);
@@ -547,6 +553,51 @@ fn get_a1_enter(): int { return a1_enter; }
         EXPECT_NEAR(pose.position.x, 10.0f, 0.5f);
         EXPECT_NEAR(pose.position.y, 10.0f, 0.5f);
     }
+
+    // A failed landing must leave the avatar dead in the source area.
+    const auto actor = dm_actor->handle();
+    smalls_rt.profile_object_instantiated(actor);
+    ASSERT_TRUE(components.set_vitals(actor, 9, 9));
+    rt.entry_area = area_ids[1];
+    rt.entry_position = {100, 100, 0};
+    const SimCommand kill{.sequence = 5, .actor = actor, .target = actor, .param0 = 0, .kind = SimCommandKind::dm_set_vitals};
+    Status result{};
+    SimTickStats stats{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&kill, 1}, {&result, 1}));
+    ASSERT_EQ(result, Status::ok);
+    ASSERT_TRUE(step_sim_world(rt, stats));
+    ASSERT_EQ(components.find_vitals(actor)->hp_current, 0);
+    const SimCommand blocked{.sequence = 6, .actor = actor, .kind = SimCommandKind::respawn};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&blocked, 1}, {&result, 1}));
+    ASSERT_EQ(result, Status::ok);
+    ASSERT_TRUE(step_sim_world(rt, stats));
+    EXPECT_EQ(components.find_vitals(actor)->hp_current, 0);
+    EXPECT_EQ(rt.world.session_controls[0].area, area_ids[0]);
+
+    // Only one valid request can commit. Ignore client placement, stale
+    // movement and a second button press in the same batch.
+    rt.entry_position = {3, 3, 0};
+    const std::array attempts{
+        SimCommand{.sequence = 7, .actor = npc->handle(), .kind = SimCommandKind::respawn},
+        SimCommand{.sequence = 8, .actor = actor, .point = {9, 9, 0}, .kind = SimCommandKind::respawn},
+        SimCommand{.sequence = 9, .actor = actor, .point = {11, 11, 0}, .kind = SimCommandKind::move_to},
+        SimCommand{.sequence = 10, .actor = actor, .kind = SimCommandKind::respawn},
+        SimCommand{.sequence = 11, .actor = actor, .kind = SimCommandKind::respawn}};
+    std::array<Status, attempts.size()> results{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, attempts, results));
+    EXPECT_EQ(results[0], Status::forbidden);
+    ASSERT_TRUE(step_sim_world(rt, stats));
+    EXPECT_EQ(stats.admission.rejected_invalid, 3u);
+    EXPECT_EQ(stats.admission.admitted, 1u);
+    const auto& binding = rt.world.session_controls[0];
+    ASSERT_EQ(binding.area, rt.entry_area);
+    EXPECT_EQ(binding.actor, actor);
+    EXPECT_EQ(rt.sessions[0].own_avatar_area, rt.entry_area);
+    EXPECT_EQ(components.find_vitals(actor)->hp_current, 9);
+    const auto& pose = find_sim_area(rt.world, binding.area)->poses[binding.actor_index];
+    EXPECT_FALSE(pose.flags & pose_flag_dead);
+    EXPECT_NEAR(pose.position.x, 3.0f, 0.1f);
+    EXPECT_NEAR(pose.position.y, 3.0f, 0.1f);
 }
 
 TEST(SimDmRuntime, PauseAndUnpauseWorkWhileClockIsPaused)

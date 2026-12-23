@@ -104,6 +104,11 @@ bool enqueue_discrete_command(LivePlaySession& session, const server::SimCommand
     return true;
 }
 
+bool dead_pose(const server::SimPoseWireRow& pose) noexcept
+{
+    return (pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0);
+}
+
 bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
 {
     using server::SimCommandKind;
@@ -116,6 +121,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::unequip_item:
     case SimCommandKind::move_inventory:
     case SimCommandKind::inventory_page:
+    case SimCommandKind::respawn:
     case SimCommandKind::attack_target:
     case SimCommandKind::stop_attack:
     case SimCommandKind::use_ability:
@@ -249,6 +255,7 @@ void reset_live_session(LivePlaySession& session) noexcept
 
     session.recent_events.clear();
     session.outcomes = {};
+    session.respawn = LiveRespawnState::ready;
     session.attack_target = ObjectHandle{};
     session.item_transfers.clear();
     session.inventory.reset();
@@ -574,6 +581,12 @@ const LiveDoorState* find_live_door(const LivePlaySession& session, uint32_t doo
     return &session.doors[it->second];
 }
 
+bool live_controlled_actor_dead(const LivePlaySession& session) noexcept
+{
+    const auto* actor = find_live_actor(session, session.controlled_actor);
+    return actor && dead_pose(actor->current);
+}
+
 LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
     std::span<const server::SimPoseFrame> frames,
     double receive_time_s)
@@ -598,6 +611,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
             }
         }
 
+        const bool was_dead = live_controlled_actor_dead(session);
         if (is_baseline) {
             session.attack_target = ObjectHandle{};
             session.actors.clear();
@@ -662,13 +676,13 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
             if (it != session.actor_index_by_handle.end()) {
                 auto& state = session.actors[it->second];
                 if (state.has_pose_sample) {
-                    const auto dead = [](const server::SimPoseWireRow& pose) {
-                        return (pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0);
-                    };
-                    if (dead(row) != dead(state.current)) {
-                        if (dead(row)) {
+                    if (dead_pose(row) != dead_pose(state.current)) {
+                        if (dead_pose(row)) {
                             state.death_tick = frame.tick;
                         } else {
+                            // A respawn is a discontinuity even if the entry is
+                            // only a few steps away from the body.
+                            state.history_count = 0;
                             state.death_tick = state.windup_tick = state.swing_tick = state.reaction_tick = UINT64_MAX;
                             state.damage = {};
                             state.alternate_guard = false;
@@ -678,7 +692,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                     state.previous = state.current;
                     state.previous_tick = state.current_tick;
                     state.previous_time_s = state.current_time_s;
-                    state.has_previous = true;
+                    state.has_previous = state.history_count != 0;
                 } else {
                     state.previous = row;
                     state.previous_tick = frame.tick;
@@ -713,6 +727,15 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
             remove_actor_by_handle(session, removed);
         }
 
+        const bool dead = live_controlled_actor_dead(session);
+        if (dead) { session.attack_target = ObjectHandle{}; }
+        if (dead != was_dead) {
+            session.respawn = LiveRespawnState::ready;
+            session.pending_move_axis.reset();
+            session.last_move_axis_nonzero = false;
+            std::erase_if(session.pending_commands, [](const auto& cmd) { return !server::is_dm_command_kind(cmd.kind); });
+            if (!dead) { session.outcomes = {}; }
+        }
         session.paused = (frame.flags & server::sim_pose_frame_flag_paused) != 0;
         session.last_pose_tick = frame.tick;
         session.has_pose_tick = true;
@@ -832,7 +855,9 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
             case server::SimEventKind::command_rejected:
                 if (ev.source == session.controlled_actor) {
                     const auto kind = static_cast<server::SimCommandKind>(ev.value0);
-                    if (kind == server::SimCommandKind::inventory_page) {
+                    if (kind == server::SimCommandKind::respawn && live_controlled_actor_dead(session)) {
+                        session.respawn = LiveRespawnState::rejected;
+                    } else if (kind == server::SimCommandKind::inventory_page) {
                         session.inventory_error = "Inventory unavailable. Close and reopen to retry.";
                     } else if (kind == server::SimCommandKind::drop_item) {
                         session.inventory_error = "Cannot drop that item here.";
@@ -846,6 +871,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.inventory.reset();
                 session.pending_equipment_visual.reset();
                 session.outcomes = {};
+                session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
                 session.resync_in_progress = true;
                 session.actors.clear();
@@ -931,6 +957,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.inventory.reset();
                 session.pending_equipment_visual.reset();
                 session.outcomes = {};
+                session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
                 session.area_handle = ev.target;
                 session.current_area_slot = ev.value0 >= 0
@@ -982,6 +1009,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
             case server::SimEventKind::control_changed:
                 session.outcomes = {};
+                session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
                 if (ev.target != ObjectHandle{} && ev.target != session.controlled_actor) {
                     clear_live_dialogue(session);
@@ -1204,7 +1232,7 @@ LiveCommandBuildStats enqueue_live_preview_inputs(LivePlaySession& session,
     std::span<const PreviewInputSample> samples)
 {
     LiveCommandBuildStats stats{};
-    if (session.controlled_actor == ObjectHandle{}) {
+    if (session.controlled_actor == ObjectHandle{} || live_controlled_actor_dead(session)) {
         stats.rejected_invalid = samples.size();
         return stats;
     }
@@ -1343,8 +1371,12 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
         return stats;
     }
 
+    const bool dead = live_controlled_actor_dead(session);
     for (const auto& action : actions) {
-        if (!valid_discrete_action_kind(action.kind) || !finite_vec3(action.point)) {
+        const bool respawn = action.kind == server::SimCommandKind::respawn;
+        if (!valid_discrete_action_kind(action.kind) || !finite_vec3(action.point)
+            || (!server::is_dm_command_kind(action.kind) && dead != respawn)
+            || (respawn && (session.possessing || session.paused || session.resync_in_progress || session.phase != LiveSessionPhase::ready || session.respawn == LiveRespawnState::pending))) {
             ++stats.rejected_invalid;
             continue;
         }
@@ -1395,7 +1427,9 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
                 && (cmd.flags & server::sim_command_flag_auto_position) == 0u)) {
             cmd.flags |= server::sim_command_flag_has_point;
         }
-        enqueue_discrete_command(session, cmd, stats);
+        if (enqueue_discrete_command(session, cmd, stats) && respawn) {
+            session.respawn = LiveRespawnState::pending;
+        }
     }
 
     return stats;

@@ -43,7 +43,7 @@ nw::toolset::ClientInputOwnership client_input_ownership(const ClientApplication
             .pointer_owner = state.viewer_viewport_pointer_owner,
             .world_available = world_available,
             .command_modal = false,
-            .world_input_blocked = conversation_blocking,
+            .world_input_blocked = conversation_blocking || state.live_play.hud.defeated,
         };
     }
     const bool preview = state.play_preview.session.active() || state.play_preview.placement_pending();

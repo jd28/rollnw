@@ -81,6 +81,20 @@ void LivePlayHudListener::ProcessEvent(Rml::Event& event)
 
     for (auto* el = target; el; el = el->GetParentNode()) {
         const auto& id = el->GetId();
+        if (id == "live_hud_respawn" || id == "live_hud_wait") {
+            event.StopPropagation();
+            if (!hud_.show_respawn || !live_controlled_actor_dead(session_)
+                || session_.respawn == LiveRespawnState::pending) { return; }
+            if (id == "live_hud_wait") {
+                session_.respawn = LiveRespawnState::waiting;
+            } else {
+                const LiveActionRequest request{.kind = server::SimCommandKind::respawn};
+                if (!enqueue_live_actions(session_, {&request, 1}).enqueued) {
+                    session_.respawn = LiveRespawnState::rejected;
+                }
+            }
+            return;
+        }
         if (id == "live_hud_return_launcher") {
             view_.return_to_launcher_requested = true;
             event.StopPropagation();
@@ -157,8 +171,20 @@ void sync_live_play_hud_document(LivePlayHudView& view, const LivePlayHudState& 
     }
     view.synced_revision = hud.revision;
 
+    if (auto* panel = doc->GetElementById("live_hud_death")) {
+        panel->SetClass("visible", hud.show_respawn && hud.diagnostic.empty());
+        if (hud.show_respawn) {
+            const bool waiting = hud.respawn == LiveRespawnState::waiting;
+            const bool pending = hud.respawn == LiveRespawnState::pending;
+            panel->SetClass("waiting", waiting);
+            panel->SetClass("pending", pending);
+            panel->SetClass("rejected", hud.respawn == LiveRespawnState::rejected);
+            doc->GetElementById("live_hud_death_title")->SetInnerRML(waiting ? "Waiting for resurrection" : pending ? "Respawning…"
+                                                                                                                    : "You have fallen");
+        }
+    }
     if (auto* combat = doc->GetElementById("live_hud_combat")) {
-        const bool visible = hud.has_vitals && hud.hp_max > 0 && hud.diagnostic.empty()
+        const bool visible = !hud.show_respawn && hud.has_vitals && hud.hp_max > 0 && hud.diagnostic.empty()
             && !hud.conversation_visible && hud.history.empty() && !hud.journal_open;
         combat->SetClass("visible", visible);
         if (visible) {
@@ -325,7 +351,8 @@ bool live_play_hud_contains_point(const LivePlayHudView& view, Rml::Vector2f poi
     if (!view.visible || !view.document || !view.document->IsVisible()) {
         return false;
     }
-    return point_within_element(view.document, "live_hud_conversation", point)
+    return point_within_element(view.document, "live_hud_death", point)
+        || point_within_element(view.document, "live_hud_conversation", point)
         || point_within_element(view.document, "live_hud_journal", point)
         || point_within_element(view.document, "live_hud_diagnostic", point);
 }

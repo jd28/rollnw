@@ -389,9 +389,15 @@ wolf. Hold **Tab** to outline ground items in light blue. Hover over the
 sword to see its name and click it to approach. The sword enters your pack
 when the grab finishes. Wait for **Item recovered**.
 Press **J** to check your objectives. You can equip the sword or leave it in
-your pack. Click the scout to walk back and show the sword. After the report, talk again for the epilogue. Relaunch the command
-to restart after defeat. This adventure uses the live preview server. F9 runs
-the separate editor movement and inventory preview.
+your pack. Click the scout to walk back and show the sword. After the report,
+talk again for the epilogue.
+
+If you fall, choose **Respawn** to return near the scout at full health.
+You keep your gear and quest progress. **Wait for Resurrection** leaves the
+world running and keeps **Respawn** available. If a DM or script restores
+your health, the prompt clears and you can move again. This adventure uses
+the live preview server. F9 runs the separate editor movement and inventory
+preview.
 
 The [encounter script](../../tests/gameplay/patrol.smalls) owns the quest,
 target selection and completion checks. The [combat notes](../../issues/live-patrol-combat.md)

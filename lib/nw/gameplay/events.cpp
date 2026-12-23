@@ -9,6 +9,7 @@
 #include "../smalls/runtime.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 namespace nw::gameplay {
 
@@ -299,6 +300,10 @@ GameScriptResult execute_game_script(nw::smalls::Runtime& rt,
             out.bool_value = res.value.data.bval;
         } else if (res.value.type_id == rt.int_type()) {
             out.bool_value = res.value.data.ival != 0;
+        } else if (res.value.type_id == rt.vec3_type()) {
+            if (auto* data = rt.get_value_data_ptr(res.value)) {
+                std::memcpy(&out.position.emplace(), data, sizeof(glm::vec3));
+            }
         }
     } else if (res.gas_exhausted) {
         out.status = GameScriptStatus::gas_exhausted;

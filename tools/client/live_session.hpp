@@ -159,6 +159,14 @@ struct LiveCommandBuildStats {
     size_t rejected_overflow = 0;
 };
 
+// UI request state for a single controlled avatar. Life is always read from its pose.
+enum class LiveRespawnState : uint8_t {
+    ready,
+    waiting,
+    pending,
+    rejected,
+};
+
 // Pure headless owner of replicated live-play client state.
 // No SDL, GPU, RmlUi, or transport handles. All tables and queues are strictly
 // bounded and maintained on a single owner thread.
@@ -171,6 +179,7 @@ struct LivePlaySession {
     uint64_t world = 0;
     ObjectHandle controlled_actor{};
     ObjectHandle attack_target{};
+    LiveRespawnState respawn = LiveRespawnState::ready;
     ObjectHandle area_handle{};
     server::RunMode run_mode = server::RunMode::live_game;
     server::SimSessionRole role = server::SimSessionRole::player;
@@ -252,6 +261,8 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
 // for DM sessions on modules with >128 areas. Appends bounded area entries into
 // session.dm_areas and resolves session.current_area_slot if not yet matched.
 bool apply_live_dm_areas_chunk_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
+
+[[nodiscard]] bool live_controlled_actor_dead(const LivePlaySession& session) noexcept;
 
 // Dense read helpers (return nullptr if not present).
 [[nodiscard]] const LiveActorState* find_live_actor(const LivePlaySession& session, ObjectHandle actor) noexcept;

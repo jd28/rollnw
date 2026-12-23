@@ -25,6 +25,7 @@ checkpoint history. Related work that remains unresolved stays active.
 
 ## Gameplay work
 
+- [Functional gameplay UI](functional-gameplay-ui.md) — playtest screens that still need game design and presentation work.
 - [Live patrol combat](live-patrol-combat.md) — playable quest, server-timed melee contact and remaining inventory work.
 
 - [Ability use pipeline](server-ability-use-pipeline.md) — gameplay resolution is complete. Ground decals and wall clipping remain open.

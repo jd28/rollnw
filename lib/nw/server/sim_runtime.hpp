@@ -109,6 +109,7 @@ struct SimActorAreaTransfer {
     glm::vec3 position{0.0f};
     float yaw = 0.0f;
     bool search_area = false;
+    bool respawn = false; // Admit a dead avatar at living clearance and restore its health.
 };
 
 struct SimTickStats {

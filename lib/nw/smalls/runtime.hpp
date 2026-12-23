@@ -740,6 +740,8 @@ struct Runtime : public nw::kernel::Service {
         String& diagnostic);
 
     // Selected-profile gameplay & simulation hooks (optional on minimal profiles).
+    /// Returns the active profile module name when it defines this optional hook.
+    StringView profile_module_for_hook(StringView function) const;
     bool profile_has_equipment_hooks() const noexcept;
     bool profile_equip_item(ObjectHandle creature, ObjectHandle item, int32_t slot, bool& out_applied);
     bool profile_unequip_item(ObjectHandle creature, int32_t slot, ObjectHandle& out_removed);
@@ -1042,8 +1044,9 @@ struct Runtime : public nw::kernel::Service {
     /// Creates a builder for registering a C++/internal module
     ModuleBuilder module(StringView path);
 
-    /// Loads a module by path from disk
-    Script* load_module(StringView path);
+    /// Optional module lookups may suppress missing resource diagnostics.
+    /// Parse and compilation errors are always reported.
+    Script* load_module(StringView path, bool report_missing = true);
 
     /// Loads a module from source code
     Script* load_module_from_source(StringView path, StringView source);

@@ -6,6 +6,7 @@
 #include "play_preview_inventory.hpp"
 
 #include <nw/kernel/Kernel.hpp>
+#include <nw/server/sim_world.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <RmlUi/Core.h>
@@ -447,6 +448,97 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     doc->GetElementById("preview_inventory_close")->Click();
     EXPECT_FALSE(doc->IsVisible());
     EXPECT_EQ(panel.live_inventory, nullptr);
+}
+
+TEST_F(ClientRmlRuntime, DeathOffersWaitAndRespawnUntilTheServerRevivesThePlayer)
+{
+    using namespace nw::toolset;
+    using Kind = nw::server::SimCommandKind;
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    auto* context = runtime.contexts().toolset;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/live_play_hud"}, nw::ResourceType::rml});
+    ASSERT_NE(doc, nullptr);
+    LivePlayHudView view{.document = doc};
+    LivePlayHudState hud;
+    LivePlaySession session;
+    session.phase = LiveSessionPhase::ready;
+    session.area_view.emplace();
+    session.world = 9;
+    const nw::ObjectHandle hero{nw::ObjectID{91}, nw::ObjectType::creature, 2};
+    session.controlled_actor = hero;
+    LivePlayHudListener listener{session, hud, view};
+    context->AddEventListener("click", &listener);
+    const auto detach = create_scope_exit([&] { context->RemoveEventListener("click", &listener); });
+    auto refresh = [&] {
+        sync_live_play_hud_state(session, hud);
+        sync_live_play_hud_document(view, hud, true);
+        context->Update();
+    };
+    auto pose = [&](uint64_t tick, int hp) {
+        nw::server::SimPoseFrame frame{.world = session.world, .tick = tick};
+        frame.actors.push_back({.actor = hero, .hp_current = hp, .hp_max = 20});
+        if (!hp) { frame.actors.back().pose_flags = nw::server::pose_flag_dead; }
+        ASSERT_EQ(apply_live_pose_frames(session, {&frame, 1}, double(tick) / 60.0).applied, 1u);
+        refresh();
+    };
+    auto click = [&](const char* id) {
+        auto* button = doc->GetElementById(id);
+        ASSERT_TRUE(button && button->IsVisible());
+        auto point = button->GetAbsoluteOffset(Rml::BoxArea::Border);
+        point.x += button->GetOffsetWidth() * 0.5f;
+        point.y += button->GetOffsetHeight() * 0.5f;
+        ASSERT_TRUE(live_play_hud_contains_point(view, point));
+        context->ProcessMouseMove(int(point.x), int(point.y), 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseButtonUp(0, 0);
+        refresh();
+    };
+    const LiveActionRequest respawn{.kind = Kind::respawn};
+    const LiveActionRequest move{.kind = Kind::move_to, .point = {1, 2, 0}};
+    auto* panel = doc->GetElementById("live_hud_death");
+    ASSERT_NE(panel, nullptr);
+    pose(1, 20);
+    EXPECT_EQ(enqueue_live_actions(session, {&respawn, 1}).enqueued, 0u);
+    ASSERT_EQ(enqueue_live_actions(session, {&move, 1}).enqueued, 1u);
+    pose(2, 0);
+    EXPECT_TRUE(hud.defeated);
+    EXPECT_TRUE(session.pending_commands.empty());
+    EXPECT_FALSE(panel->IsVisible());
+    EXPECT_EQ(enqueue_live_actions(session, {&move, 1}).enqueued, 0u);
+    pose(202, 0);
+    ASSERT_TRUE(panel->IsVisible());
+    EXPECT_NEAR(panel->GetAbsoluteOffset(Rml::BoxArea::Border).x + panel->GetOffsetWidth() / 2, 480, 1);
+    click("live_hud_wait");
+    EXPECT_EQ(session.respawn, LiveRespawnState::waiting);
+    EXPECT_TRUE(session.pending_commands.empty());
+    EXPECT_FALSE(doc->GetElementById("live_hud_wait")->IsVisible());
+    pose(203, 5);
+    EXPECT_FALSE(panel->IsVisible());
+    EXPECT_EQ(session.respawn, LiveRespawnState::ready);
+
+    pose(204, 0);
+    pose(404, 0);
+    click("live_hud_wait");
+    click("live_hud_respawn");
+    EXPECT_EQ(session.respawn, LiveRespawnState::pending);
+    EXPECT_EQ(enqueue_live_actions(session, {&respawn, 1}).enqueued, 0u);
+    ASSERT_EQ(session.pending_commands.size(), 1u);
+    EXPECT_EQ(session.pending_commands.front().kind, Kind::respawn);
+    EXPECT_EQ(session.pending_commands.front().actor, hero);
+    session.pending_commands.clear();
+    nw::server::SimEventBatch batch{.world = session.world, .tick = 405};
+    batch.events.push_back({.source = hero, .value0 = int(Kind::respawn), .kind = nw::server::SimEventKind::command_rejected});
+    ASSERT_EQ(apply_live_event_batches(session, {&batch, 1}).applied, 1u);
+    refresh();
+    EXPECT_TRUE(doc->GetElementById("live_hud_death_error")->IsVisible());
+    click("live_hud_respawn");
+    EXPECT_EQ(session.respawn, LiveRespawnState::pending);
+    pose(406, 20);
+    EXPECT_FALSE(panel->IsVisible());
+    EXPECT_FALSE(hud.defeated);
+    EXPECT_EQ(session.actors.front().history_count, 1u);
+    EXPECT_EQ(enqueue_live_actions(session, {&move, 1}).enqueued, 1u);
 }
 
 TEST_F(ClientRmlRuntime, CombatReadoutShowsServerResultsAndNeverCapturesWorldClicks)

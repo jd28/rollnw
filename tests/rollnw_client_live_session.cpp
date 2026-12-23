@@ -1514,6 +1514,29 @@ TEST_F(LiveClientIntegrationTest, DmSessionHandshakePauseAndSameAreaTeleport)
         << target_pos.x << "," << target_pos.y << " last="
         << last_pos.x << "," << last_pos.y << ")";
 
+    // Direct uses the same player request over GNS, after the DM command
+    // has produced a dead pose on the unreliable channel.
+    const auto avatar = session.controlled_actor;
+    const auto await_death_state = [&](bool dead) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (!pump_live_connection(conn, session, steady_seconds())) { return false; }
+            if (find_live_actor(session, avatar) && live_controlled_actor_dead(session) == dead) { return true; }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return false;
+    };
+    ASSERT_EQ(enqueue_live_dm_set_vitals(session, avatar, 0).enqueued, 1u);
+    ASSERT_TRUE(await_death_state(true)) << conn.diagnostic;
+    const LiveActionRequest respawn{.kind = server::SimCommandKind::respawn};
+    ASSERT_EQ(enqueue_live_actions(session, {&respawn, 1}).enqueued, 1u);
+    ASSERT_TRUE(await_death_state(false)) << conn.diagnostic;
+    EXPECT_EQ(session.controlled_actor, avatar);
+    const auto& restored = find_live_actor(session, avatar)->current;
+    EXPECT_GT(restored.hp_current, 0);
+    EXPECT_EQ(restored.hp_current, restored.hp_max);
+    EXPECT_EQ(session.respawn, LiveRespawnState::ready);
+
     disconnect_live(conn, &session);
     server.stop();
     EXPECT_FALSE(server.active());

@@ -2059,6 +2059,11 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
     if (dm) {
         // Direct controls the DM avatar and skips the player's quest and combat.
         ASSERT_NO_FATAL_FAILURE(check_pickup(sword));
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::dm_set_vitals, hero, 0));
+        ASSERT_TRUE(live->poses[hero_idx].flags & server::pose_flag_dead);
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::respawn, ObjectHandle{}));
+        ASSERT_FALSE(live->poses[hero_idx].flags & server::pose_flag_dead);
+        ASSERT_EQ(client.inventory->grid.pages.front().items.front().item, sword);
         // Direct skips the scout's training in patrol.accept. Give only this
         // fixture the martial weapon proficiency required to equip the sword.
         const auto training = rt.execute_script("nwn1.creature_state", "add_feat",
@@ -2485,6 +2490,69 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_NO_FATAL_FAILURE(submit(Kind::select_conversation_reply, ObjectHandle{}, 0));
     ASSERT_NO_FATAL_FAILURE(submit(Kind::start_conversation, scout));
     EXPECT_NE(turns.back().entry_text.find("lit the south road"), std::string::npos);
+
+    // The quest has finished. Exercise death during dialogue using actual
+    // profile damage, then verify both the server state and replicated player.
+    ASSERT_NE(rt.load_module_from_source("test.res", R"(
+        import core.math as Math;
+        fn deny(self: object, pc: object): bool { return false; }
+        fn point(self: object, pc: object): vec3 { return Math.make_vec3(13.3, 15.8, 0.2); }
+    )"),
+        nullptr);
+    auto damage = [&](int amount) {
+        const auto result = rt.execute_script("nwn1.hitpoints", "apply_damage",
+            {smalls::Value::make_object(hero), smalls::Value::make_int(amount)});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        EXPECT_EQ(result.value.data.ival, amount);
+        ASSERT_NO_FATAL_FAILURE(step());
+    };
+    const auto* vitals = objects.components().find_vitals(hero);
+    ASSERT_NE(vitals, nullptr);
+    ASSERT_GT(vitals->hp_current, 0);
+    const auto maximum = vitals->hp_max;
+    const auto before = live->poses[hero_idx].position;
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::respawn, ObjectHandle{}));
+    EXPECT_EQ(live->poses[hero_idx].position, before);
+    ASSERT_NO_FATAL_FAILURE(damage(vitals->hp_current));
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_NO_FATAL_FAILURE(step());
+    }
+    EXPECT_TRUE(live_controlled_actor_dead(client));
+    EXPECT_TRUE(sim.conversations.active.empty());
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::move_to, ObjectHandle{}, -1, sim.entry_position));
+    module->scripts.on_spawnbtndn = Resref{"test.res:deny"};
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::respawn, ObjectHandle{}));
+    EXPECT_EQ(vitals->hp_current, 0);
+    EXPECT_EQ(live->poses[hero_idx].position, before);
+    // A broken explicit binding must never silently allow a respawn.
+    module->scripts.on_spawnbtndn = Resref{"test.res:absent"};
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::respawn, ObjectHandle{}));
+    EXPECT_EQ(vitals->hp_current, 0);
+    module->scripts.on_spawnbtndn = Resref{"test.res:point"};
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::respawn, ObjectHandle{}));
+    ASSERT_EQ(vitals->hp_current, maximum);
+    EXPECT_NEAR(live->poses[hero_idx].position.y, 15.8f, 0.1f);
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_NO_FATAL_FAILURE(step());
+    }
+    EXPECT_FALSE(live_controlled_actor_dead(client));
+    ASSERT_NO_FATAL_FAILURE(damage(1));
+    EXPECT_EQ(vitals->hp_current, maximum - 1);
+    ASSERT_NO_FATAL_FAILURE(damage(maximum - 1));
+    module->scripts.on_spawnbtndn = Resref{};
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::respawn, ObjectHandle{}));
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_NO_FATAL_FAILURE(step());
+    }
+    EXPECT_EQ(vitals->hp_current, maximum);
+    EXPECT_NEAR(live->poses[hero_idx].position.y, sim.entry_position.y, 0.1f);
+    EXPECT_FALSE(live_controlled_actor_dead(client));
+    EXPECT_EQ(hud.hp_current, maximum);
+    EXPECT_EQ(client.controlled_actor, hero);
+    EXPECT_EQ(client.inventory->grid.pages.front().equipment[4], sword);
+    EXPECT_TRUE(sim.journal.rows[1].completed);
+    ASSERT_EQ(hud.journal_entries.size(), 2u);
+    EXPECT_TRUE(std::ranges::all_of(hud.journal_entries, [](const auto& entry) { return entry.completed; }));
     ASSERT_NO_FATAL_FAILURE(drop_sword(drop_spot));
     server::release_sim_session_on_disconnect(sim, 0);
     session.reset();

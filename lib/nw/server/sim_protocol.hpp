@@ -77,6 +77,7 @@ enum class SimCommandKind : uint8_t {
     dm_possess = 19,                // target = live creature in current area to possess, or invalid ObjectHandle{} to unpossess back to own_avatar
     dm_set_vitals = 20,             // target = live actor, param0 = target hp_current clamped to [0, hp_max] (or -1 for full heal hp_max)
     inventory_page = 21,            // param0 = page of the sender's controlled actor, read-only
+    respawn = 22,                   // dead own avatar only, no target, location or parameters
 };
 
 struct SimCommand {
@@ -161,7 +162,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::inventory_page);
+        && raw <= static_cast<uint8_t>(SimCommandKind::respawn);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept

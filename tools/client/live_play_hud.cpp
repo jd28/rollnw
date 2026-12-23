@@ -2,6 +2,7 @@
 
 #include <fmt/format.h>
 #include <nw/gameplay/conversation.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/server/sim_world.hpp>
 
 #include <algorithm>
@@ -68,7 +69,11 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
 
     // Track turn changes separately. Other HUD updates must preserve
     // shaped text, focus and the reader's scroll position.
-    const bool conv_active = session.active_conversation.has_value()
+    const bool defeated = live_controlled_actor_dead(session);
+    assign(hud.defeated, defeated);
+    assign(hud.respawn, session.respawn);
+    if (defeated) { assign(hud.journal_open, false); }
+    const bool conv_active = !defeated && session.active_conversation.has_value()
         && session.active_conversation->status
             == static_cast<uint8_t>(gameplay::ConversationStatus::active);
     assign(hud.conversation_visible, conv_active);
@@ -104,7 +109,7 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
         ++hud.conversation_revision;
     }
 
-    if (!hud.history.empty() && (hud.history_actor != session.controlled_actor || session.dialogue_history.empty())) {
+    if (!hud.history.empty() && (defeated || hud.history_actor != session.controlled_actor || session.dialogue_history.empty())) {
         hud.history.clear();
         changed = true;
     }
@@ -122,7 +127,18 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
     }
     assign(hud.diagnostic, session.diagnostic);
 
-    if (const auto* self = find_live_actor(session, session.controlled_actor)) {
+    const auto* self = find_live_actor(session, session.controlled_actor);
+    const auto rate = session.module_time.ticks_per_second;
+    const auto ticks_per_second = rate >= 1 && rate <= 1000 ? rate : 60u;
+    bool offer = defeated && !session.possessing && session.phase == LiveSessionPhase::ready && !session.resync_in_progress;
+    if (offer && self && self->death_tick != UINT64_MAX) {
+        // Let the interpolated fall finish. A baseline corpse has no fall.
+        const auto& fall = creature_animations()[CreatureMotion::fall];
+        const auto elapsed = session.last_pose_tick - std::min(self->death_tick, session.last_pose_tick);
+        offer = double(elapsed) >= (double(fall.duration) + live_interpolation_delay_s) * double(ticks_per_second);
+    }
+    assign(hud.show_respawn, offer);
+    if (self) {
         assign(hud.has_vitals, true);
         assign(hud.hp_current, self->current.hp_current);
         assign(hud.hp_max, self->current.hp_max);
@@ -133,8 +149,7 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
     }
 
     assign(hud.controlled_actor, session.controlled_actor);
-    const auto rate = session.module_time.ticks_per_second;
-    const auto lifetime = 6u * (rate >= 1 && rate <= 1000 ? rate : 60u);
+    const auto lifetime = 6u * ticks_per_second;
     auto target = session.attack_target;
     bool has_target = target != ObjectHandle{};
     for (size_t i = 0; i < session.outcomes.size(); ++i) {
@@ -147,7 +162,7 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
             if (!row.event.value2) { target = row.event.target; }
         }
     }
-    const auto* opponent = find_live_actor(session, target);
+    const auto* opponent = defeated ? nullptr : find_live_actor(session, target);
     if (opponent && (opponent->current.pose_flags & server::pose_flag_dead)) { opponent = nullptr; }
     assign(hud.opponent_hp, opponent ? opponent->current.hp_current : 0);
     assign(hud.opponent_max, opponent ? opponent->current.hp_max : 0);
