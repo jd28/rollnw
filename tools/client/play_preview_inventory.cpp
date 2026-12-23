@@ -229,6 +229,38 @@ bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f 
     return panel && (panel->IsPseudoClassSet("active") || preview.inventory_dragging || panel->IsPointWithinElement(point));
 }
 
+void release_play_inventory_on_map(PlayPreviewState& preview, Rml::Vector2f point,
+    std::optional<glm::vec3> ground)
+{
+    if (!preview.inventory_dragging || !preview.inventory_visible || !preview.inventory_document
+        || preview.pending_item || !current_inventory(preview)) { return; }
+    auto* panel = preview.inventory_document->GetElementById("preview_inventory");
+    if (!panel || panel->IsPointWithinElement(point)) { return; }
+
+    // Resolve against the frozen rows before dragend removes the source class.
+    auto* source = panel->QuerySelector(".inventory_drag_source");
+    if (!source) { return; }
+    const auto& rows = preview.inventory_rows;
+    PreviewItemRequest request{.action = PreviewItemAction::drop};
+    if (source->IsClassSet("preview_equipment_slot")) {
+        const auto slot = element_index(*source, "data-slot");
+        if (!slot || *slot >= rows.equipment.size() || !rows.equipment[*slot].assigned()) { return; }
+        request.slot = static_cast<int32_t>(*slot);
+        request.item = rows.equipment[*slot].item;
+    } else {
+        const auto index = element_index(*source, "data-item");
+        if (!index || *index >= rows.inventory.size()) { return; }
+        request.item = rows.inventory[*index].item;
+    }
+    if (!ground) {
+        preview.item_message = "Choose walkable ground to drop an item.";
+        preview.inventory_dirty = true;
+        return;
+    }
+    request.drop_position = *ground;
+    preview.pending_item = request;
+}
+
 bool open_play_preview_inventory(PlayPreviewState& preview)
 {
     if (!preview.session.active() || !preview.inventory_document) { return false; }
@@ -489,18 +521,7 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
         }
         return;
     }
-    if (preview_.inventory_dragging || (type != "click" && type != "keydown")) { return; }
-    if (event.GetType() == "keydown") {
-        if (event.GetParameter<int>("key_identifier", Rml::Input::KI_UNKNOWN) != Rml::Input::KI_DELETE) { return; }
-        event.StopPropagation();
-        if (preview_.pending_item || !current_inventory(preview_)) { return; }
-        const auto& rows = preview_.inventory_rows.inventory;
-        const auto selected = std::ranges::find(rows, preview_.inventory_selection, &InventoryRow::item);
-        if (selected != rows.end()) {
-            preview_.pending_item = PreviewItemRequest{selected->item, -1, PreviewItemAction::drop};
-        }
-        return;
-    }
+    if (preview_.inventory_dragging || type != "click") { return; }
     for (auto* element = target; element; element = element->GetParentNode()) {
         if (element->GetId() == "preview_inventory_close") {
             preview_.inventory_visible = false;

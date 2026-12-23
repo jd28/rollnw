@@ -1207,6 +1207,12 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
             EXPECT_EQ(page.equipment[4], item);
             EXPECT_TRUE(page.items.empty());
             EXPECT_GT(session.inventory->equipment_sizes[4].height, 0);
+        } else if (request.action == Action::drop) {
+            EXPECT_EQ(page.equipment[4], ObjectHandle{});
+            EXPECT_TRUE(page.items.empty());
+            ASSERT_TRUE(session.item_transfers.contains(item.to_ull()));
+            ASSERT_TRUE(session.item_transfers.at(item.to_ull()));
+            EXPECT_EQ(session.item_transfers.at(item.to_ull())->position, *request.drop_position);
         } else {
             EXPECT_EQ(page.equipment[4], ObjectHandle{});
             ASSERT_EQ(page.items.size(), 1u);
@@ -1219,6 +1225,25 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     };
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::unequip, {0, 4, 2}}));
     ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {0, 3, 5}}));
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
+    const auto* player = find_live_actor(session, session.controlled_actor);
+    ASSERT_NE(player, nullptr);
+    // Obtain the actual height of a walkable point on the road from a
+    // server pose. This client has no renderer to pick a surface.
+    const auto start = player->current.position;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::move_to, .point = start + glm::vec3{0, -2.5f, 0}}));
+    ASSERT_NO_FATAL_FAILURE(until([&] {
+        const auto* self = find_live_actor(session, session.controlled_actor);
+        return self && glm::distance(self->current.position, start) > 2.0f;
+    }));
+    const auto ground = find_live_actor(session, session.controlled_actor)->current.position;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::move_to, .point = start}));
+    ASSERT_NO_FATAL_FAILURE(until([&] {
+        const auto* self = find_live_actor(session, session.controlled_actor);
+        return self && glm::distance(self->current.position, start) < 0.25f;
+    }));
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::drop, {}, ground}));
+    ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::pickup}));
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
     disconnect_live(conn, &session);
     server.stop();

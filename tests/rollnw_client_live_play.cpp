@@ -1932,8 +1932,8 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             }
         }
     };
-    auto submit = [&](Kind kind, ObjectHandle target, int param = -1, glm::vec3 point = {}, int cell = -1) {
-        server::SimCommand command{.sequence = ++sequence, .actor = hero, .target = target, .point = point, .param0 = param, .param1 = cell, .kind = kind};
+    auto submit = [&](Kind kind, ObjectHandle target, int param = -1, glm::vec3 point = {}, int cell = -1, uint8_t flags = 0) {
+        server::SimCommand command{.sequence = ++sequence, .actor = hero, .target = target, .point = point, .param0 = param, .param1 = cell, .kind = kind, .flags = flags};
         server::Status status{};
         ASSERT_TRUE(server::enqueue_sim_commands(sim, 0, {&command, 1}, {&status, 1}));
         ASSERT_EQ(status, server::Status::ok);
@@ -2029,9 +2029,46 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
         ASSERT_EQ(client.inventory->grid.pages.front().items.front().item, sword);
     };
+    const auto drop_sword = [&](glm::vec3 ground) {
+        const auto& action = live->actions[hero_idx];
+        const auto pack_count = client.inventory->grid.pages.front().items.size();
+        ASSERT_EQ(client.inventory->grid.pages.front().equipment[4], sword);
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, sword, 4, ground, -1, server::sim_command_flag_has_point));
+        bool bending = false;
+        for (int i = 0; i < 480 && area->items.empty(); ++i) {
+            ASSERT_EQ(client.inventory->grid.pages.front().equipment[4], sword);
+            ASSERT_EQ(client.inventory->grid.pages.front().items.size(), pack_count);
+            if (action.phase == gameplay::ActionPhase::grabbing) {
+                const auto animation = std::ranges::find(scene.creature_animations, hero, &render::viewer::AreaCreatureAnimationInput::owner);
+                ASSERT_NE(animation, scene.creature_animations.end());
+                bending |= animation->action == render::viewer::AreaCreatureActionAnimation::pickup && animation->action_time > 0;
+            }
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_EQ(area->items.size(), 1u);
+        EXPECT_EQ(area->items.front()->handle(), sword);
+        EXPECT_EQ(objects.components().find_spatial(sword)->position, ground);
+        EXPECT_EQ(client.inventory->grid.pages.front().equipment[4], ObjectHandle{});
+        EXPECT_EQ(client.inventory->grid.pages.front().items.size(), pack_count);
+        if (test::has_full_game_assets()) {
+            EXPECT_TRUE(bending);
+            EXPECT_EQ(action.phase, gameplay::ActionPhase::recovering);
+        }
+        ASSERT_NO_FATAL_FAILURE(check_gear(ObjectHandle{}));
+    };
     if (dm) {
         // Direct controls the DM avatar and skips the player's quest and combat.
         ASSERT_NO_FATAL_FAILURE(check_pickup(sword));
+        // Direct skips the scout's training in patrol.accept. Give only this
+        // fixture the martial weapon proficiency required to equip the sword.
+        const auto training = rt.execute_script("nwn1.creature_state", "add_feat",
+            {smalls::Value::make_object(hero), smalls::Value::make_int(45)});
+        ASSERT_TRUE(training.ok()) << training.error_message;
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::equip_item, sword, 4));
+        for (int i = 0; i < 240 && live->actions[hero_idx].phase == gameplay::ActionPhase::drawing; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_NO_FATAL_FAILURE(drop_sword(live->poses[hero_idx].position));
         server::release_sim_session_on_disconnect(sim, 0);
         kernel::unload_module();
         return;
@@ -2178,6 +2215,8 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         ASSERT_NO_FATAL_FAILURE(step());
     }
     ASSERT_GT(incoming, 0u);
+    // Reuse an admitted point on the road, including its actual ground height.
+    const auto drop_spot = live->poses[hero_idx].position;
     auto target = area->creatures[1]->handle();
     const auto click = build_live_world_click_command({.kind = LiveWorldClickKind::creature, .target = target, .hostile_modifier = live_click_attacks(client, target, false)});
     ASSERT_TRUE(click);
@@ -2308,8 +2347,53 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     const auto dagger_name = client.inventory->summaries.back().rows.front().value;
     for (unsigned cycle = 0; cycle < 2; ++cycle) {
         SCOPED_TRACE(cycle);
-        ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, starter));
-        ASSERT_EQ(area->items.size(), 1u) << client.inventory_error;
+        auto ground = drop_spot;
+        if (cycle == 0) {
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, starter));
+        } else {
+            if (graphics) {
+                session->camera().set_orbit_view(drop_spot, 6.0f, 0.0f, 65.0f);
+                const auto hit = session->area_surface_point(128, 128, pickup_view);
+                ASSERT_TRUE(hit);
+                ground = *hit;
+            }
+            ASSERT_GT(glm::distance(live->poses[hero_idx].position, ground), sim.pickup_reach);
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, starter, -1, ground, -1, server::sim_command_flag_has_point));
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::move_axis, ObjectHandle{}, -1, {0, 1, 0}));
+            EXPECT_EQ(live->actions[hero_idx].status, gameplay::ActionStatus::cancelled);
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::move_axis, ObjectHandle{}));
+            ASSERT_TRUE(area->items.empty());
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, starter, -1, ground, -1, server::sim_command_flag_has_point));
+            EXPECT_TRUE(area->items.empty());
+            EXPECT_EQ(live->actions[hero_idx].phase, gameplay::ActionPhase::moving);
+        }
+        const auto& action = live->actions[hero_idx];
+        bool bending = false;
+        for (int i = 0; i < 480 && area->items.empty(); ++i) {
+            ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
+            if (action.phase == gameplay::ActionPhase::grabbing) {
+                bending = true;
+                EXPECT_NE(gameplay::item_action_pose(action), 0);
+                EXPECT_FALSE(live->poses[hero_idx].flags & server::pose_flag_moving);
+            }
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        if (test::has_full_game_assets()) { EXPECT_TRUE(bending); }
+        if (bending) {
+            EXPECT_EQ(action.phase, gameplay::ActionPhase::recovering);
+            for (int i = 0; i < 120 && action.phase == gameplay::ActionPhase::recovering; ++i) {
+                ASSERT_NO_FATAL_FAILURE(step());
+            }
+            EXPECT_EQ(action.phase, gameplay::ActionPhase::finished);
+        }
+        ASSERT_EQ(area->items.size(), 1u) << client.inventory_error
+                                          << " action status " << int(live->actions[hero_idx].status)
+                                          << " distance " << glm::distance(live->poses[hero_idx].position, ground);
+        if (cycle == 1) {
+            EXPECT_EQ(objects.components().find_spatial(starter)->position, ground);
+            EXPECT_LE(glm::distance(live->poses[hero_idx].position, ground), sim.pickup_reach);
+            EXPECT_FALSE(live->poses[hero_idx].flags & server::pose_flag_moving);
+        }
         ASSERT_EQ(area->items.front()->handle(), starter);
         ASSERT_TRUE(client.inventory->grid.pages.front().items.empty());
         ASSERT_TRUE(client.item_transfers.contains(starter.to_ull()));
@@ -2401,6 +2485,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_NO_FATAL_FAILURE(submit(Kind::select_conversation_reply, ObjectHandle{}, 0));
     ASSERT_NO_FATAL_FAILURE(submit(Kind::start_conversation, scout));
     EXPECT_NE(turns.back().entry_text.find("lit the south road"), std::string::npos);
+    ASSERT_NO_FATAL_FAILURE(drop_sword(drop_spot));
     server::release_sim_session_on_disconnect(sim, 0);
     session.reset();
     if (graphics) { device.shutdown(); }

@@ -60,7 +60,7 @@ enum class SimCommandKind : uint8_t {
     move_to = 2,   // click-to-move destination in point
     cancel_action = 3,
     pickup_item = 4,    // target = item
-    drop_item = 5,      // target = item
+    drop_item = 5,      // target = item, param0 = source slot (-1 backpack). With has_point, approach and place at point.
     equip_item = 6,     // target = item, param0 = equip slot
     unequip_item = 7,   // target = item, param0 = equip slot, param1 = packed inventory cell (-1 auto)
     move_inventory = 8, // target = item, param1 = packed inventory cell

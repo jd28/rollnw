@@ -82,6 +82,7 @@ void finish(ActorActionState& state, ActorActionResult& result, ActionStatus sta
 
 bool valid_request(const ActorActionRequest& request)
 {
+    if (request.drop_at_point && (request.kind != ActionKind::drop || !finite(request.destination))) { return false; }
     const auto& cell = request.inventory_cell;
     const bool automatic = cell.page == -1 && cell.row == -1 && cell.col == -1;
     const bool explicit_cell = cell.page >= 0 && cell.page < UINT8_MAX && cell.row >= 0
@@ -97,8 +98,9 @@ bool valid_request(const ActorActionRequest& request)
     case ActionKind::equip:
     case ActionKind::unequip:
         return request.target.type == ObjectType::item && request.slot >= 0 && request.slot < 18;
-    case ActionKind::pickup:
     case ActionKind::drop:
+        return request.target.type == ObjectType::item && request.slot >= -1 && request.slot < 18;
+    case ActionKind::pickup:
     case ActionKind::move_inventory:
         return request.target.type == ObjectType::item;
     case ActionKind::attack:
@@ -237,6 +239,7 @@ bool submit_actor_actions(std::span<ActorActionState> states,
         }
         state.target = request.target;
         state.destination = request.destination;
+        state.drop_at_point = request.drop_at_point;
         state.slot = request.slot;
         state.inventory_cell = request.inventory_cell;
         state.ability_domain = request.ability_domain;
@@ -276,10 +279,10 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
             || timing.equip_tick > timing.duration_ticks || timing.unequip_tick > timing.duration_ticks
             || invalid_draw
             || ((state.phase == ActionPhase::grabbing || state.phase == ActionPhase::recovering)
-                && state.kind != ActionKind::pickup)
+                && state.kind != ActionKind::pickup && state.kind != ActionKind::drop)
             || (state.phase == ActionPhase::casting && state.kind != ActionKind::use_ability)
             || (state.phase == ActionPhase::attacking && state.kind != ActionKind::attack)
-            || (state.kind == ActionKind::move_to && !finite(state.destination))) {
+            || ((state.kind == ActionKind::move_to || (state.kind == ActionKind::drop && state.drop_at_point)) && !finite(state.destination))) {
             movement[index].kind = ActionMovementKind::stop;
             finish(state, results[index], ActionStatus::invalid_input);
             continue;
@@ -393,11 +396,31 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
                 motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
                 state.phase = ActionPhase::moving;
             }
-        } else if (state.kind == ActionKind::move_to) {
-            if (state.phase == ActionPhase::requested) {
-                motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
-                state.phase = ActionPhase::moving;
+        } else if (state.kind == ActionKind::move_to || state.kind == ActionKind::drop) {
+            if (state.phase == ActionPhase::moving) { continue; }
+            if (state.phase != ActionPhase::requested) {
+                motion.kind = ActionMovementKind::stop;
+                continue;
             }
+            if (state.kind == ActionKind::drop) {
+                auto* actor = kernel::objects().get<Creature>(state.actor);
+                auto* item = kernel::objects().get<Item>(state.target);
+                const bool owns_item = actor && item
+                    && (state.slot == -1 ? actor->inventory().has_item(item)
+                                         : get_equipped_item(actor, static_cast<EquipIndex>(state.slot)) == item);
+                if (!owns_item) {
+                    motion.kind = ActionMovementKind::stop;
+                    finish(state, result, ActionStatus::rejected);
+                    result.transfer_status = ItemTransferStatus::invalid_ownership;
+                    continue;
+                }
+                if (!state.drop_at_point) {
+                    motion.kind = ActionMovementKind::stop;
+                    continue;
+                }
+            }
+            motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
+            state.phase = ActionPhase::moving;
         } else {
             motion.kind = ActionMovementKind::stop;
         }
@@ -440,11 +463,17 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             if (state.elapsed_ticks >= state.pickup_ticks) { state.phase = ActionPhase::finished; }
             continue;
         }
-        if (state.kind == ActionKind::move_to
-            || (state.kind == ActionKind::pickup && state.phase != ActionPhase::grabbing)) {
+        if (state.phase != ActionPhase::grabbing
+            && (state.kind == ActionKind::move_to || state.drop_at_point || state.kind == ActionKind::pickup)) {
             if (movement[index] == ActionMovementStatus::failed) {
                 finish(state, result, ActionStatus::movement_failed);
                 continue;
+            }
+            if (state.drop_at_point && movement[index] == ActionMovementStatus::moving) {
+                // Keep the item with the actor during the walk. Only stage the
+                // ownership transfer once the actor can put the item down.
+                const auto* source = kernel::objects().components().find_spatial(state.actor);
+                if (source && glm::distance(source->position, state.destination) > std::min(0.8f, pickup_reach)) { continue; }
             }
             if (state.kind == ActionKind::move_to) {
                 if (movement[index] == ActionMovementStatus::arrived) { finish(state, result, ActionStatus::applied); }
@@ -644,14 +673,14 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             }
         }
         if (state.kind == ActionKind::pickup || state.kind == ActionKind::drop) {
-            if (state.kind == ActionKind::pickup && state.phase == ActionPhase::grabbing) {
+            const bool pickup = state.kind == ActionKind::pickup;
+            if (state.phase == ActionPhase::grabbing) {
                 if (state.elapsed_ticks < state.pickup_ticks) { ++state.elapsed_ticks; }
                 if (state.elapsed_ticks < state.pickup_ticks) { continue; }
-            } else if (state.kind == ActionKind::pickup) {
-                const auto& components = kernel::objects().components();
-                const auto* target = components.find_spatial(state.target);
-                const auto* source = components.find_spatial(state.actor);
-                const bool within_reach = target && source && glm::distance(source->position, target->position) <= pickup_reach;
+            } else {
+                const auto* source = kernel::objects().components().find_spatial(state.actor);
+                const bool within_reach = (!pickup && !state.drop_at_point)
+                    || (source && glm::distance(source->position, state.destination) <= pickup_reach);
                 if (!within_reach && movement[index] == ActionMovementStatus::moving) { continue; }
                 if (within_reach && state.pickup_ticks != 0) {
                     state.phase = ActionPhase::grabbing;
@@ -660,15 +689,24 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 }
             }
             const std::array transfers{ItemTransfer{state.target,
-                state.kind == ActionKind::pickup ? ItemTransferDirection::pickup : ItemTransferDirection::drop}};
+                pickup ? ItemTransferDirection::pickup : ItemTransferDirection::drop,
+                state.drop_at_point ? std::optional{state.destination} : std::nullopt,
+                pickup ? -1 : state.slot}};
             const auto transferred = transfer_area_items(area, state.actor, navigation, pickup_reach, transfers);
-            if (state.kind == ActionKind::pickup && state.phase != ActionPhase::grabbing
-                && movement[index] == ActionMovementStatus::moving
+            if (state.phase == ActionPhase::moving && movement[index] == ActionMovementStatus::moving
                 && (transferred.status == ItemTransferStatus::out_of_reach || transferred.status == ItemTransferStatus::blocked)) { continue; }
             result.transfer_status = transferred.status;
-            result.changed = transferred.transferred != 0;
-            finish(state, result, transferred.ok() ? ActionStatus::applied : ActionStatus::rejected);
-            if (transferred.ok() && state.kind == ActionKind::pickup && state.pickup_ticks != 0) {
+            if (!transferred.ok()) {
+                finish(state, result, ActionStatus::rejected);
+                continue;
+            }
+            result.changed = true;
+            result.equipment_changed = !pickup && state.slot >= 0;
+            const std::array changes{EquipmentChange{state.slot, state.target, {}}};
+            const bool notified = !result.equipment_changed
+                || kernel::runtime().profile_publish_equipment_changes(state.actor, changes);
+            finish(state, result, notified ? ActionStatus::applied : ActionStatus::profile_failed);
+            if (state.pickup_ticks != 0) {
                 state.phase = ActionPhase::recovering;
                 state.elapsed_ticks = 0;
             }

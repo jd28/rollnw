@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -25,6 +26,7 @@ struct PreviewItemRequest {
     int32_t slot = -1;
     PreviewItemAction action = PreviewItemAction::pickup;
     InventorySlot inventory_cell;
+    std::optional<glm::vec3> drop_position;
 };
 
 enum class PreviewStatus : uint8_t {

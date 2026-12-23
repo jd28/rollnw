@@ -93,6 +93,9 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
     requested.reserve(transfers.size());
     for (const auto& transfer : transfers) {
         if (transfer.item.type != ObjectType::item || !objects.valid(transfer.item)
+            || transfer.slot < -1 || transfer.slot >= static_cast<int32_t>(actor->equipment.equips.size())
+            || (transfer.slot != -1 && transfer.direction != ItemTransferDirection::drop)
+            || (transfer.drop_position && (transfer.direction != ItemTransferDirection::drop || !finite(*transfer.drop_position)))
             || (transfer.direction != ItemTransferDirection::pickup && transfer.direction != ItemTransferDirection::drop)) { return {}; }
         requested.push_back(transfer.item);
     }
@@ -143,7 +146,7 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
     glm::vec3 drop_position = actor_position;
     const glm::vec2 facing{actor_spatial->orientation};
     if (glm::dot(facing, facing) > 1.0e-6f
-        && std::ranges::any_of(transfers, [](const auto& row) { return row.direction == ItemTransferDirection::drop; })) {
+        && std::ranges::any_of(transfers, [](const auto& row) { return row.direction == ItemTransferDirection::drop && !row.drop_position; })) {
         const auto ahead = actor_position + glm::vec3{glm::normalize(facing) * std::min(0.8f, pickup_reach), 0.0f};
         if (reachable(ahead) == ItemTransferStatus::success) { drop_position = ahead; }
     }
@@ -162,7 +165,19 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
             if (staged.items.size() == staged.items.capacity() || !staged.add_item(item)) { return {ItemTransferStatus::no_space}; }
             ground.erase(found);
         } else {
-            if (found != ground.end() || !staged.remove_item(item)) { return {ItemTransferStatus::invalid_ownership}; }
+            if (found != ground.end()) { return {ItemTransferStatus::invalid_ownership}; }
+            if (transfer.slot >= 0) {
+                const auto& equipped = actor->equipment.equips[transfer.slot];
+                if (!equipped.is<ObjectHandle>() || equipped.as<ObjectHandle>() != transfer.item) {
+                    return {ItemTransferStatus::invalid_ownership};
+                }
+            } else if (!staged.remove_item(item)) {
+                return {ItemTransferStatus::invalid_ownership};
+            }
+            if (transfer.drop_position) {
+                const auto status = reachable(*transfer.drop_position);
+                if (status != ItemTransferStatus::success) { return {status}; }
+            }
             ground.push_back(item);
         }
     }
@@ -176,14 +191,20 @@ ItemTransferResult transfer_area_items(ObjectHandle area_handle, ObjectHandle ac
     }
     std::copy(staged.inventory_bitset.begin(), staged.inventory_bitset.end(), inventory.inventory_bitset.begin());
     area->items.swap(ground);
+    bool equipment_changed = false;
     for (size_t i = 0; i < transfers.size(); ++i) {
+        if (transfers[i].slot >= 0) {
+            actor->equipment.equips[transfers[i].slot] = EquipItem{};
+            equipment_changed = true;
+        }
         auto& spatial = *spatial_rows[i];
         const bool drop = transfers[i].direction == ItemTransferDirection::drop;
         spatial.area = drop ? area_handle.id : object_invalid;
-        if (drop) { spatial.position = drop_position; }
+        if (drop) { spatial.position = transfers[i].drop_position.value_or(drop_position); }
         spatial.velocity = {};
         spatial.angular_velocity = {};
     }
+    if (equipment_changed) { ++actor->equipment.equip_version; }
     components.spatial_index().notify_membership_changed(area_handle.id);
     return {ItemTransferStatus::success, static_cast<uint32_t>(transfers.size())};
 }
@@ -196,7 +217,7 @@ const char* item_transfer_message(ItemTransferStatus status) noexcept
     case ItemTransferStatus::invalid_input:
         return "Item request is invalid or stale";
     case ItemTransferStatus::invalid_ownership:
-        return "Item is not available here; unequip carried equipment before dropping it";
+        return "Item is no longer at the requested location";
     case ItemTransferStatus::invalid_inventory:
         return "Inventory or item layout is invalid";
     case ItemTransferStatus::out_of_reach:

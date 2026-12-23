@@ -1153,9 +1153,9 @@ TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
         ASSERT_NE(actor, nullptr);
         auto* clone = nw::kernel::objects().get<nw::Item>(item);
         ASSERT_NE(clone, nullptr);
-        const auto apply = [&](PreviewItemAction action, int32_t slot = -1) {
+        const auto apply = [&](PreviewItemAction action, int32_t slot = -1, std::optional<glm::vec3> point = std::nullopt) {
             PreviewInputSample sample;
-            EXPECT_TRUE(set_preview_item_action(sample, {item, slot, action}));
+            EXPECT_TRUE(set_preview_item_action(sample, {item, slot, action, {}, point}));
             std::array<nw::ObjectSpatialState, 1> spatial;
             std::array<PreviewActorLocomotion, 1> locomotion;
             auto result = tick_toolset_preview(session, {&sample, 1}, spatial, locomotion).action_result;
@@ -1188,7 +1188,19 @@ TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
         EXPECT_NEAR(glm::distance(components.find_spatial(item)->position, components.find_spatial(started.actor)->position), 0.8f, 1.0e-4f);
         ASSERT_TRUE(apply(PreviewItemAction::pickup).ok());
         if (repeat == 1) { ASSERT_TRUE(apply(PreviewItemAction::equip, static_cast<int32_t>(nw::EquipIndex::belt)).ok()); }
-        if (repeat == 2) { ASSERT_TRUE(apply(PreviewItemAction::drop).ok()); }
+        if (repeat == 2) {
+            const auto point = module->entry_position + glm::vec3{1, 0, 0};
+            const auto slot = static_cast<int32_t>(nw::EquipIndex::belt);
+            ASSERT_TRUE(apply(PreviewItemAction::equip, slot).ok());
+            ASSERT_GT(actor->effects().size(), effects_before);
+            const auto dropped = apply(PreviewItemAction::drop, slot, point);
+            ASSERT_TRUE(dropped.ok()) << preview_item_message(dropped);
+            EXPECT_TRUE(dropped.equipment_changed);
+            EXPECT_EQ(actor->effects().size(), effects_before);
+            EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::belt), nullptr);
+            EXPECT_EQ(components.find_spatial(item)->position, point);
+            EXPECT_FALSE(actor->inventory().has_item(clone));
+        }
         stop_toolset_preview(session);
         EXPECT_FALSE(nw::kernel::objects().valid(item));
         EXPECT_FALSE(nw::kernel::objects().valid(runtime_area));

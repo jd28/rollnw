@@ -2390,7 +2390,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             case SimCommandKind::drop_item: {
                 // A live drop must be representable before ownership changes.
                 // The shared action still checks ownership and walkability.
-                if (!has_ground_model(cmd.target)) {
+                if ((cmd.flags & ~sim_command_flag_has_point) != 0 || cmd.param0 < -1 || cmd.param0 >= 18 || !has_ground_model(cmd.target)) {
                     push_peer_rejection(runtime, s, cmd, Status::rejected);
                     break;
                 }
@@ -2398,6 +2398,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     .actor_index = actor_idx,
                     .kind = gameplay::ActionKind::drop,
                     .target = cmd.target,
+                    .destination = cmd.point,
+                    .slot = cmd.param0,
+                    .drop_at_point = (cmd.flags & sim_command_flag_has_point) != 0,
                 });
                 break;
             }
@@ -2878,7 +2881,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     if (request.actor_index >= area.actions.size()) { continue; }
                     auto& state = area.actions[request.actor_index];
                     if (gameplay::item_action_pose(state)) { mark_sim_actor_pose_dirty(area, request.actor_index); }
-                    if ((request.kind == gameplay::ActionKind::pickup || request.kind == gameplay::ActionKind::equip
+                    if ((request.kind == gameplay::ActionKind::pickup || request.kind == gameplay::ActionKind::drop
+                            || request.kind == gameplay::ActionKind::equip
                             || request.kind == gameplay::ActionKind::unequip)
                         && !state.pickup_ticks && !state.hand_timings[0].duration_ticks && !state.hand_timings[1].duration_ticks) {
                         gameplay::resolve_actor_animation_timings({&state, 1});
@@ -2888,6 +2892,16 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 out_stats.actions_submitted += per_area_actions[slot].size();
             }
 
+            // Steering cancels the route. Cancel the pending placement too,
+            // so a cleared route cannot be mistaken for arrival.
+            for (const auto& direct : per_area_direct[slot]) {
+                auto& action = area.actions[direct.actor_index];
+                if (action.kind == gameplay::ActionKind::drop && (action.phase == gameplay::ActionPhase::requested || action.phase == gameplay::ActionPhase::moving || action.phase == gameplay::ActionPhase::grabbing)) {
+                    if (action.phase == gameplay::ActionPhase::grabbing) { mark_sim_actor_pose_dirty(area, direct.actor_index); }
+                    action.phase = gameplay::ActionPhase::finished;
+                    action.status = gameplay::ActionStatus::cancelled;
+                }
+            }
             action_movements.assign(actor_count, gameplay::ActionMovement{});
             prepare_results.assign(actor_count, gameplay::ActorActionResult{});
             if (actor_count > 0) {
@@ -3190,8 +3204,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 ++out_stats.actions_completed;
             }
 
-            // Only the requesting player needs feedback on a rejected slot or cell.
-            if (!res.changed && (res.status == gameplay::ActionStatus::rejected || res.status == gameplay::ActionStatus::invalid_input || res.status == gameplay::ActionStatus::profile_failed)
+            // Only the requesting player needs feedback on a rejected item action.
+            if (!res.changed && (res.status == gameplay::ActionStatus::rejected || res.status == gameplay::ActionStatus::invalid_input || res.status == gameplay::ActionStatus::profile_failed || res.status == gameplay::ActionStatus::movement_failed)
                 && (act.kind == gameplay::ActionKind::equip || act.kind == gameplay::ActionKind::unequip
                     || act.kind == gameplay::ActionKind::move_inventory || act.kind == gameplay::ActionKind::drop)) {
                 const auto kind = act.kind == gameplay::ActionKind::equip ? SimCommandKind::equip_item
@@ -3203,6 +3217,31 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         push_peer_rejection(runtime, s, {.actor = act.actor, .target = act.target, .kind = kind}, Status::rejected);
                         break;
                     }
+                }
+            }
+            if (res.changed && (res.equipment_changed || act.kind == gameplay::ActionKind::move_inventory)) {
+                const auto equipment_kind = act.kind == gameplay::ActionKind::drop ? gameplay::ActionKind::unequip : act.kind;
+                push_area_event(events, SimEventRow{
+                                            .source = area.actor_handles[i],
+                                            .target = res.item,
+                                            .point = area.poses[i].position,
+                                            .value0 = static_cast<int32_t>(equipment_kind),
+                                            .value1 = act.slot,
+                                            .value2 = res.equipment_changed ? 1 : 0,
+                                            .kind = SimEventKind::equipment_changed,
+                                            .status = static_cast<uint8_t>(res.status),
+                                            .flags = 0,
+                                        });
+                if (runtime.module_handle != ObjectHandle{}
+                    && (equipment_kind == gameplay::ActionKind::equip || equipment_kind == gameplay::ActionKind::unequip)) {
+                    const gameplay::GameEvent eq_ev{
+                        .target = runtime.module_handle,
+                        .actor = res.item,
+                        .kind = (equipment_kind == gameplay::ActionKind::equip)
+                            ? gameplay::GameEventKind::module_player_equip
+                            : gameplay::GameEventKind::module_player_unequip,
+                    };
+                    gameplay::enqueue_game_events(runtime.game_events, std::span{&eq_ev, 1});
                 }
             }
             if (act.kind == gameplay::ActionKind::pickup || act.kind == gameplay::ActionKind::drop) {
@@ -3227,33 +3266,6 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                 : gameplay::GameEventKind::module_item_unacquire,
                         };
                         gameplay::enqueue_game_events(runtime.game_events, std::span{&item_ev, 1});
-                    }
-                }
-            } else if (act.kind == gameplay::ActionKind::equip
-                || act.kind == gameplay::ActionKind::unequip
-                || act.kind == gameplay::ActionKind::move_inventory) {
-                if (res.changed) {
-                    push_area_event(events, SimEventRow{
-                                                .source = area.actor_handles[i],
-                                                .target = res.item,
-                                                .point = area.poses[i].position,
-                                                .value0 = static_cast<int32_t>(act.kind),
-                                                .value1 = act.slot,
-                                                .value2 = res.equipment_changed ? 1 : 0,
-                                                .kind = SimEventKind::equipment_changed,
-                                                .status = static_cast<uint8_t>(res.status),
-                                                .flags = 0,
-                                            });
-                    if (runtime.module_handle != ObjectHandle{}
-                        && (act.kind == gameplay::ActionKind::equip || act.kind == gameplay::ActionKind::unequip)) {
-                        const gameplay::GameEvent eq_ev{
-                            .target = runtime.module_handle,
-                            .actor = res.item,
-                            .kind = (act.kind == gameplay::ActionKind::equip)
-                                ? gameplay::GameEventKind::module_player_equip
-                                : gameplay::GameEventKind::module_player_unequip,
-                        };
-                        gameplay::enqueue_game_events(runtime.game_events, std::span{&eq_ev, 1});
                     }
                 }
             } else if (act.kind == gameplay::ActionKind::use_ability

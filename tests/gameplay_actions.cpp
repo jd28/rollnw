@@ -7,6 +7,7 @@
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/equipment_changes.hpp>
 
 #include <array>
 #include <limits>
@@ -148,6 +149,133 @@ TEST_F(GameplayActions, ApproachRequestsMovementAndCommitsOnlyOnce)
     complete(ActionMovementStatus::arrived);
     EXPECT_EQ(results[0].status, ActionStatus::none);
     EXPECT_EQ(area->items.size(), 1u);
+}
+
+TEST_F(GameplayActions, MapDropStaysInPackUntilReachableAndCanBeCancelled)
+{
+    auto* target = item({2, 2, 0});
+    auto& pack = area->creatures.front()->inventory();
+    submit({.actor_index = 0, .kind = ActionKind::pickup, .target = target->handle()});
+    prepare();
+    complete();
+    ASSERT_TRUE(pack.has_item(target));
+    const glm::vec3 point{8, 2, 0};
+    const ActorActionRequest drop{.actor_index = 0, .kind = ActionKind::drop, .target = target->handle(), .destination = point, .drop_at_point = true};
+    submit(drop);
+    prepare();
+    EXPECT_EQ(motions[0].kind, ActionMovementKind::move_to);
+    EXPECT_EQ(motions[0].destination, point);
+    complete();
+    EXPECT_TRUE(pack.has_item(target));
+    EXPECT_TRUE(area->items.empty());
+    submit({.actor_index = 0, .kind = ActionKind::cancel});
+    prepare();
+    EXPECT_EQ(results[0].status, ActionStatus::cancelled);
+    complete(ActionMovementStatus::arrived);
+    EXPECT_TRUE(pack.has_item(target));
+
+    submit(drop);
+    prepare();
+    complete(ActionMovementStatus::failed);
+    EXPECT_EQ(results[0].status, ActionStatus::movement_failed);
+    EXPECT_TRUE(pack.has_item(target));
+    submit(drop);
+    prepare();
+    complete(ActionMovementStatus::arrived);
+    EXPECT_EQ(results[0].transfer_status, nw::ItemTransferStatus::out_of_reach);
+    EXPECT_TRUE(pack.has_item(target));
+
+    position(states[0].actor, {9, 2, 0});
+    auto blocked = drop;
+    blocked.destination = {10.5f, 2, 0};
+    submit(blocked);
+    prepare();
+    complete(ActionMovementStatus::arrived);
+    EXPECT_EQ(results[0].transfer_status, nw::ItemTransferStatus::blocked);
+    EXPECT_TRUE(pack.has_item(target));
+    EXPECT_TRUE(area->items.empty());
+
+    position(states[0].actor, {7.3f, 2, 0});
+    submit(drop);
+    prepare();
+    complete();
+    EXPECT_TRUE(results[0].changed);
+    EXPECT_FALSE(pack.has_item(target));
+    EXPECT_EQ(nw::kernel::objects().components().find_spatial(target->handle())->position, point);
+    complete();
+    EXPECT_FALSE(results[0].changed);
+    EXPECT_EQ(area->items.size(), 1u);
+}
+
+TEST_F(GameplayActions, EquippedDropWithFullPackCommitsOnceAtContact)
+{
+    auto* actor = area->creatures.front();
+    auto* target = item({2, 2, 0});
+    auto* filler = item({2, 2, 0});
+    ASSERT_TRUE(nw::kernel::objects().components().set_item_layout(filler->handle(), 2, 2));
+    const auto pickup = [&](nw::Item* value) {
+        submit({.actor_index = 0, .kind = ActionKind::pickup, .target = value->handle()});
+        prepare();
+        complete();
+        ASSERT_TRUE(results[0].ok());
+    };
+    ASSERT_NO_FATAL_FAILURE(pickup(target));
+    constexpr int32_t hand = static_cast<int32_t>(nw::EquipIndex::righthand);
+    const std::array change{nw::EquipmentChange{hand, {}, target->handle()}};
+    const auto batch = nw::prepare_equipment_changes(actor->handle(), change);
+    ASSERT_TRUE(batch);
+    ASSERT_TRUE(nw::apply_equipment_changes(*batch));
+    ASSERT_NO_FATAL_FAILURE(pickup(filler));
+    ASSERT_LT(actor->inventory().find_slot(1, 1).page, 0);
+    const auto version = actor->equipment.equip_version;
+    const glm::vec3 point{8, 2, 0};
+    const ActorActionRequest drop{.actor_index = 0, .kind = ActionKind::drop, .target = target->handle(), .destination = point, .slot = hand, .drop_at_point = true};
+    auto& action = states[0];
+    action.pickup_ticks = 3;
+    submit(drop);
+    prepare();
+    complete();
+    ASSERT_EQ(action.phase, ActionPhase::moving);
+    position(action.actor, {7.5f, 2, 0});
+    prepare();
+    complete();
+    ASSERT_EQ(action.phase, ActionPhase::grabbing);
+    submit({.actor_index = 0, .kind = ActionKind::cancel});
+    prepare();
+    EXPECT_EQ(results[0].status, ActionStatus::cancelled);
+    EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::righthand), target);
+    EXPECT_EQ(actor->equipment.equip_version, version);
+    EXPECT_TRUE(area->items.empty());
+
+    submit(drop);
+    prepare();
+    complete();
+    for (uint32_t i = 0; i < action.pickup_ticks; ++i) {
+        ASSERT_EQ(action.phase, ActionPhase::grabbing);
+        EXPECT_EQ(item_action_pose(action) & item_pose_tick_mask, i);
+        EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::righthand), target);
+        EXPECT_TRUE(area->items.empty());
+        prepare();
+        EXPECT_EQ(motions[0].kind, ActionMovementKind::stop);
+        complete();
+    }
+    ASSERT_TRUE(results[0].changed);
+    EXPECT_TRUE(results[0].equipment_changed);
+    EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::righthand), nullptr);
+    ASSERT_EQ(area->items.size(), 1u);
+    EXPECT_EQ(area->items.front(), target);
+    EXPECT_EQ(nw::kernel::objects().components().find_spatial(target->handle())->position, point);
+    for (uint32_t i = action.pickup_ticks; i > 0; --i) {
+        ASSERT_EQ(action.phase, ActionPhase::recovering);
+        EXPECT_EQ(item_action_pose(action) & item_pose_tick_mask, i);
+        prepare();
+        complete();
+        EXPECT_FALSE(results[0].changed);
+    }
+    EXPECT_EQ(action.phase, ActionPhase::finished);
+    EXPECT_EQ(actor->equipment.equip_version, version + 1);
+    EXPECT_EQ(actor->inventory().size(), 1u);
+    EXPECT_TRUE(actor->inventory().has_item(filler));
 }
 
 TEST_F(GameplayActions, CompetingActorsHaveOneOwnerInStableRowOrder)

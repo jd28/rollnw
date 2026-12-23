@@ -1262,13 +1262,13 @@ struct ClientViewerViewport::Impl {
         if (result.equipment_changed) {
             removed = transient_preview_objects;
             added = transient_preview_objects;
-        } else {
-            if (std::ranges::find(transient_ground_items, result.item) != transient_ground_items.end()) {
-                removed.push_back(result.item);
-            }
-            if (std::ranges::find(items.ground, result.item) != items.ground.end()) {
-                added.push_back(result.item);
-            }
+        }
+        // Dropping equipped gear changes the actor and the ground in one tick.
+        if (std::ranges::find(transient_ground_items, result.item) != transient_ground_items.end()) {
+            removed.push_back(result.item);
+        }
+        if (std::ranges::find(items.ground, result.item) != items.ground.end()) {
+            added.push_back(result.item);
         }
         // Moving an item between pack cells changes no scene visuals.
         if (removed.empty() && added.empty()) { return true; }

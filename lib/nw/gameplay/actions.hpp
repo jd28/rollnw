@@ -70,6 +70,7 @@ struct ActorActionRequest {
     float ability_aoe_radius = 0.0f;
     uint32_t cast_ticks = 0;
     uint8_t ability_flags = 0;
+    bool drop_at_point = false; // A drop with a map destination must first approach it.
 };
 
 struct EquipmentActionTiming {
@@ -78,7 +79,7 @@ struct EquipmentActionTiming {
     uint32_t unequip_tick = 0;
 };
 
-// Version 3 in-process state. One row per actor, in stable owner-defined order.
+// Version 4 in-process state. One row per actor, in stable owner-defined order.
 // The owner binds actor once, retains rows between ticks, and destroys them with
 // the world. All action progress is explicit data; no VM, callback or allocation
 // is retained. Object handles are existing kernel identities, not portable IDs:
@@ -107,6 +108,7 @@ struct ActorActionState {
     std::array<int32_t, 4> ability_context{};
     int32_t cast_last_hp = 0;
     uint8_t ability_flags = 0;
+    bool drop_at_point = false; // A drop with a map destination must first approach it.
     ActionKind kind = ActionKind::cancel;
     ActionPhase phase = ActionPhase::idle;
     ActionStatus status = ActionStatus::none;

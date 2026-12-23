@@ -834,8 +834,10 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     const auto kind = static_cast<server::SimCommandKind>(ev.value0);
                     if (kind == server::SimCommandKind::inventory_page) {
                         session.inventory_error = "Inventory unavailable. Close and reopen to retry.";
+                    } else if (kind == server::SimCommandKind::drop_item) {
+                        session.inventory_error = "Cannot drop that item here.";
                     } else if (kind == server::SimCommandKind::equip_item || kind == server::SimCommandKind::unequip_item
-                        || kind == server::SimCommandKind::move_inventory || kind == server::SimCommandKind::drop_item) {
+                        || kind == server::SimCommandKind::move_inventory) {
                         session.inventory_error = "Cannot move that item. Check the slot, requirements and pack space.";
                     }
                 }
@@ -1260,6 +1262,11 @@ LiveCommandBuildStats enqueue_live_preview_inputs(LivePlaySession& session,
                 break;
             case gameplay::ActionKind::drop:
                 item_cmd.kind = server::SimCommandKind::drop_item;
+                item_cmd.param0 = sample.item_action.slot;
+                if (sample.item_action.drop_position) {
+                    item_cmd.flags = server::sim_command_flag_has_point;
+                    item_cmd.point = *sample.item_action.drop_position;
+                }
                 valid_item = item_cmd.target != ObjectHandle{};
                 break;
             case gameplay::ActionKind::equip:

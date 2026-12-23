@@ -35,11 +35,15 @@ then transfers the watch dagger. Ordinary equip rules still apply.
   loops its ready stance between swings.
   Removal, a new baseline or resurrection clears old cues. A corpse first
   seen dead starts at rest. Repeated dead poses do not restart the fall.
-- F9, Direct and Play use the same item transfer. A drop tries up to 0.8 m
-  ahead, checking walkability, traversal and route length with the pickup
-  query. A blocked point or missing facing uses the actor's admitted position.
-  Held items have no ground position. Each successful drop publishes the
-  item's committed position.
+- F9, Direct and Play share the pickup and drop animation. Dragging from
+  the backpack or an equipment slot to the map takes one surface hit at
+  release. The drop command carries the source slot (-1 for the backpack)
+  and optional destination. The actor walks within reach and bends down.
+  At contact, the transfer checks the source, walkability, traversal and
+  route length before placing the item. Equipped items go directly to the
+  ground. Interrupting before contact preserves ownership and effects.
+  Actors without the clip transfer within reach. The inventory submits a
+  drop only when the drag ends on the map with a valid surface hit.
 - RNSE v2 adds display data for distinct dropped items, including those
   received from a character. After 1–64 event rows, the payload contains
   the existing game object, model and light columns followed by one bounded
@@ -231,8 +235,9 @@ offscreen. It checks blue pixels on Tab and direct hover, picks the sword
 from its rendered bounds and checks that it disappears on transfer. The
 patrol replay checks pose and area codecs, the grab and recovery, inventory
 ownership and the Direct DM role. The scout's dagger starts outside the
-area view. Two drop and pickup cycles check the name, model, ownership and
-recovery stream. The offscreen run checks Tab and hover at the drop point.
+area view. Quick and targeted drops check the name, model, ownership and
+recovery stream. The offscreen run uses a rendered surface hit and checks
+Tab and hover at the drop point.
 It checks the three attached weapon parts,
 unequipping and re-equipping, both strikes and both guards. For each swing,
 the sampled joint rotations at its start and end must be closer to the

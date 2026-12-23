@@ -134,6 +134,8 @@ PreviewDoorState to_preview_door_state(nav::NavDoorState state) noexcept
 bool valid_item_request(const PreviewItemRequest& request) noexcept
 {
     if (request.item.type != ObjectType::item
+        || (request.action == PreviewItemAction::drop && (request.slot < -1 || request.slot >= 18))
+        || (request.drop_position && (request.action != PreviewItemAction::drop || !finite(*request.drop_position)))
         || (request.action > PreviewItemAction::drop && request.action != PreviewItemAction::move_inventory)
         || ((request.action == PreviewItemAction::equip || request.action == PreviewItemAction::unequip)
             && (request.slot < 0 || request.slot >= 18))) { return false; }
@@ -942,6 +944,13 @@ PreviewTickStats tick_toolset_preview(
                 request.target = sample.item_action.item;
                 request.slot = sample.item_action.slot;
                 request.inventory_cell = sample.item_action.inventory_cell;
+                if (request.kind == gameplay::ActionKind::drop) {
+                    state.ground_items.reserve(state.ground_items.size() + 1);
+                }
+                if (sample.item_action.drop_position) {
+                    request.drop_at_point = true;
+                    request.destination = *sample.item_action.drop_position;
+                }
             } else if (!interrupt) {
                 request.kind = gameplay::ActionKind::move_to;
                 request.destination = sample.click_target;
@@ -1149,15 +1158,6 @@ PreviewTickStats tick_toolset_preview(
                 ? gameplay::ActionMovementStatus::arrived
                 : gameplay::ActionMovementStatus::failed;
         }
-        if (action.kind == gameplay::ActionKind::drop && action.phase == gameplay::ActionPhase::requested) {
-            const auto* area = kernel::objects().get<Area>(state.item_area);
-            if (!area) {
-                stats.status = PreviewStatus::actor_failed;
-                break;
-            }
-            state.ground_items.reserve(area->items.size() + 1);
-        }
-
         if (!server::complete_area_actions(*sim_area, state.sim_nav, {&motion_status, 1}, action_results)) {
             stats.status = PreviewStatus::actor_failed;
             break;

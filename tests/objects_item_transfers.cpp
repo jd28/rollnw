@@ -155,7 +155,7 @@ TEST_F(ItemTransfers, RejectsFarOffMeshAndForeignItems)
     EXPECT_EQ(area->items.size(), 2u);
 }
 
-TEST_F(ItemTransfers, EquippedItemsMustBeUnequippedBeforeDrop)
+TEST_F(ItemTransfers, EquippedDropsRequireTheExactSlotAndCommitWithTheBatch)
 {
     auto* value = item();
     const std::array pickup{nw::ItemTransfer{value->handle()}};
@@ -168,8 +168,22 @@ TEST_F(ItemTransfers, EquippedItemsMustBeUnequippedBeforeDrop)
     EXPECT_EQ(transfer(drop).status, nw::ItemTransferStatus::invalid_ownership);
     EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::belt), value);
     EXPECT_TRUE(area->items.empty());
-    ASSERT_TRUE(nw::apply_equipment_changes(*batch, true));
-    ASSERT_TRUE(transfer(drop).ok());
+    const auto version = actor->equipment.equip_version;
+    auto equipped_drop = drop.front();
+    equipped_drop.slot = 18;
+    EXPECT_EQ(transfer({&equipped_drop, 1}).status, nw::ItemTransferStatus::invalid_input);
+    equipped_drop.slot = static_cast<int32_t>(nw::EquipIndex::head);
+    EXPECT_EQ(transfer({&equipped_drop, 1}).status, nw::ItemTransferStatus::invalid_ownership);
+    equipped_drop.slot = static_cast<int32_t>(nw::EquipIndex::belt);
+    auto* far = item({8, 8, 0});
+    const std::array mixed{equipped_drop, nw::ItemTransfer{far->handle()}};
+    EXPECT_EQ(transfer(mixed).status, nw::ItemTransferStatus::out_of_reach);
+    EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::belt), value);
+    EXPECT_EQ(actor->equipment.equip_version, version);
+    ASSERT_TRUE(transfer({&equipped_drop, 1}).ok());
+    EXPECT_EQ(actor->equipment.equip_version, version + 1);
+    EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::belt), nullptr);
+    EXPECT_EQ(area->items.back(), value);
 }
 
 TEST_F(ItemTransfers, RejectsMalformedInventoryAndInvalidReach)

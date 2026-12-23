@@ -573,10 +573,18 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             auto* cell = preview.inventory_document->QuerySelector(
                 ".preview_inventory_item[data-item='" + std::to_string(index) + "']");
             ASSERT_NE(cell, nullptr);
-            cell->DispatchEvent("click", {});
-            Rml::Dictionary key_parameters;
-            key_parameters["key_identifier"] = static_cast<int>(Rml::Input::KI_DELETE);
-            cell->DispatchEvent("keydown", key_parameters);
+            context->ProcessMouseMove(static_cast<int>(cell->GetAbsoluteLeft() + 8),
+                static_cast<int>(cell->GetAbsoluteTop() + 8), 0);
+            context->ProcessMouseButtonDown(0, 0);
+            context->ProcessMouseMove(455, 380, 0);
+            context->Update();
+            ASSERT_TRUE(preview.inventory_dragging);
+            const auto ground = scene->area_surface_point(455, 380, viewport);
+            ASSERT_TRUE(ground);
+            release_play_inventory_on_map(preview, {455, 380}, ground);
+            context->ProcessMouseButtonUp(0, 0);
+            ASSERT_TRUE(preview.pending_item);
+            EXPECT_EQ(preview.pending_item->drop_position, ground);
         } else {
             // Pickup comes from the world, not an inventory-panel shortcut.
             preview.pending_item = PreviewItemRequest{item};
@@ -589,6 +597,12 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
         auto tick = tick_toolset_preview(preview.session, {&sample, 1}, preview.spatial_rows, preview.locomotion_rows);
         sample = {};
         const bool hand_action = action == PreviewItemAction::equip || action == PreviewItemAction::unequip;
+        if (action == PreviewItemAction::drop) {
+            const auto& dropping = toolset_preview_action_state(preview.session);
+            EXPECT_EQ(dropping.phase, nw::gameplay::ActionPhase::grabbing);
+            EXPECT_NE(nw::gameplay::item_action_pose(dropping), 0);
+            EXPECT_FALSE(tick.action_result.changed);
+        }
         if (hand_action) {
             ASSERT_EQ(toolset_preview_action_state(preview.session).phase, nw::gameplay::ActionPhase::drawing);
             EXPECT_FALSE(tick.action_result.changed);
@@ -666,6 +680,9 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             }
         }
         if (action == PreviewItemAction::unequip) { EXPECT_LT(scene->scene()->static_models.size(), model_count_before); }
+        if (action == PreviewItemAction::drop) {
+            EXPECT_EQ(toolset_preview_action_state(preview.session).phase, nw::gameplay::ActionPhase::recovering);
+        }
         EXPECT_EQ(has_visual(item), action == PreviewItemAction::drop);
         EXPECT_TRUE(has_visual(started.actor));
         if (hand_action) { sample_equipment_pose(); }

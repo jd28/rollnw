@@ -325,13 +325,14 @@ onto an equipment slot to equip it, or drag equipped gear into the pack to
 unequip it, or move carried items within the pack. A translucent item follows the
 pointer and a footprint outline marks the exact destination cells. Occupied or
 out-of-bounds drops leave the item unchanged. Hover over an item to see its name.
-Dropping elsewhere cancels the drag. You can also select
-a carried item and click a slot, or click equipped gear to unequip it when no
-carried item is selected. Select a carried item and press **Delete** to drop it.
-The item lands up to 0.8 metres ahead. If that spot is blocked or beyond
-pickup reach, the item lands at your feet. Use **< / >** to cycle pack pages.
-Failed requests leave ownership unchanged; equipment follows the current gameplay
-rules. The inventory command is available only during play mode.
+You can also select a carried item and click a slot, or click equipped gear
+to unequip it when no carried item is selected. Use **< / >** to cycle pack pages.
+
+Drag an item from your backpack or an equipment slot onto the map. Your
+character walks within reach and bends down to set it there. Equipped gear
+stays equipped until then, even with a full backpack. Steer away or click
+another destination to cancel the walk. If the spot is unreachable, the item
+stays where it was. Inventory is available only during play mode.
 
 **I** or **Escape** closes inventory. **F9**, or **Escape** with inventory closed,
 ends preview and restores the authored items, editor selection, and camera.
@@ -360,10 +361,11 @@ right hand. Press **I** to see your gear. Click an equipped item to stow it,
 or drag it to a free spot in your backpack. Drag it between cells to rearrange
 the pack. The outline shows the cells the item will occupy. Drag the dagger
 back to your right hand to draw it, or select it and click the hand slot.
-To drop the dagger, stow it, select it in your pack and press **Delete**.
-The server checks the move. **I** or **Escape** closes the window. You can
-walk and steer with inventory open. Hold **Tab** to locate the dagger, hover to see
-its name, then click to recover it. Equip it again before fighting.
+Drag the dagger from your hand or backpack to a spot on the street.
+Your character walks over and bends down to place it there. **I** or
+**Escape** closes the window. You can walk and steer with inventory open.
+Hold **Tab** to locate the dagger, hover to see its name, then click to
+recover it. Equip it again before fighting.
 
 Turn around and follow the street south. A storm rolls in on the module clock.
 Hover a living wolf for a red outline and the attack cursor. Click once to

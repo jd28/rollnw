@@ -208,6 +208,8 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
             EXPECT_EQ(outline->GetOffsetWidth(), 32);
             EXPECT_EQ(outline->GetOffsetHeight(), 64);
         }
+        release_play_inventory_on_map(panel, Rml::Vector2f{to}, glm::vec3{1, 2, 0});
+        EXPECT_FALSE(panel.pending_item);
         context->ProcessMouseButtonUp(0, 0);
         EXPECT_FALSE(panel.inventory_dragging);
         ASSERT_TRUE(panel.pending_item);
@@ -253,11 +255,22 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
             EXPECT_NEAR(icon->GetAbsoluteLeft() + icon->GetOffsetWidth() / 2, 210 + dx, 1);
             EXPECT_NEAR(icon->GetAbsoluteTop() + icon->GetOffsetHeight() / 2, 190, 1);
         }
+        const glm::vec3 destination{2, 5, 0};
+        const auto count = session.pending_commands.size();
+        release_play_inventory_on_map(panel, {261, 190}, destination);
         context->ProcessMouseButtonUp(0, 0);
+        sync_play_preview_inventory(panel);
         context->Update();
         EXPECT_FALSE(play_inventory_owns_pointer(panel, outside));
         EXPECT_FALSE(icon->IsVisible());
         EXPECT_FALSE(panel.pending_item);
+        ASSERT_EQ(session.pending_commands.size(), count + 1);
+        const auto& cmd = session.pending_commands.back();
+        EXPECT_EQ(cmd.kind, Kind::drop_item);
+        EXPECT_EQ(cmd.target, item);
+        EXPECT_EQ(cmd.param0, 4);
+        EXPECT_EQ(cmd.point, destination);
+        EXPECT_EQ(cmd.flags, nw::server::sim_command_flag_has_point);
     }
     context->SetDensityIndependentPixelRatio(1.0f);
     context->Update();
@@ -293,17 +306,58 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         ClientNativeRecipient::pc);
     EXPECT_TRUE(doc->IsVisible());
 
-    // A gift has no ground model in the initial area view. Delete requests
-    // the drop, leaving ownership with the server until its next update.
+    // A native drag outside the inventory resolves the dragged row, even
+    // with no item selected. Only a release with a map hit submits a command.
+    const glm::vec3 ground{13.3f, 12.0f, 0.2f};
+    const auto drag_to_map = [&](std::optional<glm::vec3> hit, bool changed) {
+        auto* origin = doc->QuerySelector(".preview_inventory_item");
+        ASSERT_NE(origin, nullptr);
+        const auto x = int(origin->GetAbsoluteLeft()) + 12;
+        const auto y = int(origin->GetAbsoluteTop()) + 9;
+        context->ProcessMouseMove(x, y, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(int(outside.x), int(outside.y), 0);
+        context->Update();
+        ASSERT_TRUE(panel.inventory_dragging);
+        ASSERT_TRUE(play_inventory_owns_pointer(panel, outside));
+        const auto count = session.pending_commands.size();
+        if (changed) { receive(false, 2, 4); }
+        release_play_inventory_on_map(panel, outside, hit);
+        context->ProcessMouseButtonUp(0, 0);
+        EXPECT_FALSE(panel.inventory_dragging);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        EXPECT_TRUE(doc->IsVisible());
+        EXPECT_EQ(panel.inventory_rows.inventory.size(), 1u);
+        if (changed || !hit) {
+            EXPECT_EQ(session.pending_commands.size(), count);
+            return;
+        }
+        ASSERT_EQ(session.pending_commands.size(), count + 1);
+        const auto& cmd = session.pending_commands.back();
+        EXPECT_EQ(cmd.kind, Kind::drop_item);
+        EXPECT_EQ(cmd.target, item);
+        EXPECT_EQ(cmd.flags, nw::server::sim_command_flag_has_point);
+        EXPECT_EQ(cmd.param0, -1);
+        EXPECT_EQ(cmd.point, *hit);
+    };
+    ASSERT_NO_FATAL_FAILURE(drag_to_map(std::nullopt, false));
+    ASSERT_NO_FATAL_FAILURE(drag_to_map(ground, true));
+    ASSERT_NO_FATAL_FAILURE(drag_to_map(ground, false));
+
+    // Delete must leave the selected backpack item alone.
     carried = doc->QuerySelector(".preview_inventory_item");
     ASSERT_NE(carried, nullptr);
     carried->Click();
+    ASSERT_EQ(panel.inventory_selection, item);
+    const auto before_delete = session.pending_commands.size();
     Rml::Dictionary key;
     key["key_identifier"] = static_cast<int>(Rml::Input::KI_DELETE);
     carried->DispatchEvent("keydown", key);
     sync_play_preview_inventory(panel);
-    EXPECT_EQ(session.pending_commands.back().kind, Kind::drop_item);
-    EXPECT_EQ(session.pending_commands.back().target, item);
+    EXPECT_FALSE(panel.pending_item);
+    EXPECT_EQ(session.pending_commands.size(), before_delete);
+    EXPECT_EQ(panel.inventory_selection, item);
     EXPECT_EQ(panel.inventory_rows.inventory.size(), 1u);
     doc->GetElementById("preview_inventory_next")->Click();
     EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);

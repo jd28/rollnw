@@ -6,7 +6,7 @@
 
 namespace nw::toolset {
 
-inline constexpr const char* play_inventory_events[]{"click", "keydown", "mouseover", "mousemove", "mouseout", "dragstart", "drag", "dragover", "dragmove", "dragout", "dragdrop", "dragend"};
+inline constexpr const char* play_inventory_events[]{"click", "mouseover", "mousemove", "mouseout", "dragstart", "drag", "dragover", "dragmove", "dragout", "dragdrop", "dragend"};
 
 // UI document/context owns elements. This adapter only queues session-bound
 // requests; simulation mutation occurs at the next preview tick boundary.
@@ -23,6 +23,10 @@ private:
 };
 
 bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point);
+// Call before forwarding left-button release to RmlUi. Only the native drag
+// source from the current inventory snapshot may submit a map drop.
+void release_play_inventory_on_map(PlayPreviewState& preview, Rml::Vector2f point,
+    std::optional<glm::vec3> ground);
 void sync_play_preview_inventory(PlayPreviewState& preview);
 void toggle_live_inventory(PlayPreviewState& preview, LivePlaySession& session);
 bool open_play_preview_inventory(PlayPreviewState& preview);

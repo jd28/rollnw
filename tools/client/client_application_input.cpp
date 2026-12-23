@@ -396,6 +396,28 @@ void sync_live_dm_left_dock(Rml::ElementDocument* doc, ClientApplicationState& s
     }
 }
 
+static void release_inventory_drag(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+    ClientApplicationState& state, Rml::Vector2f point)
+{
+    const auto input = client_input_ownership(state);
+    if (!input.world_available || input.world_input_blocked || input.command_modal
+        || point_within_element(state.play_preview.inventory_document, "preview_inventory", point)) { return; }
+
+    ClientViewportRect rect;
+    if (state.mode == ClientMode::live_play) {
+        if (live_play_hud_contains_point(state.live_play_hud, point)) { return; }
+        rect = live_play_viewport_rect(surfaces, state);
+    } else {
+        const auto viewport = active_workspace_viewer_viewport_request(
+            surfaces.doc, state, surfaces.frame_width, surfaces.frame_height);
+        if (!viewport || viewport->kind != WorkspaceViewerViewportKind::area
+            || viewport_mouse_hit_blocked(surfaces.doc, surfaces.context->GetElementAtPoint(point), point, state)) { return; }
+        rect = viewport->rect;
+    }
+    if (!point_within_viewport(rect, point)) { return; }
+    release_play_inventory_on_map(state.play_preview, point, renderer.viewer_area_surface_point(point.x, point.y, rect));
+}
+
 void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state, ObjectWorkbenchChangeListener& object_workbench_change_listener, bool& running)
 {
     auto* window = surfaces.window;
@@ -505,8 +527,6 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             const auto& preview = state.play_preview;
             const bool world_gesture = state.viewer_viewport_pointer_owner != ClientPointerOwner::none
                 || (state.mode == ClientMode::live_play && state.live_play.lmb_ground_held);
-            const bool delete_item = event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_DELETE
-                && !focused_text_input(context) && !focused_text_input(palette_context);
             std::optional<Rml::Vector2f> point;
             if (event.type == SDL_EVENT_MOUSE_MOTION) {
                 point = to_context_point(window, event.motion.x, event.motion.y);
@@ -515,7 +535,10 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
                 point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
             }
-            if (delete_item || (point && !world_gesture && play_inventory_owns_pointer(preview, *point))) {
+            if (point && !world_gesture && play_inventory_owns_pointer(preview, *point)) {
+                if (preview.inventory_dragging && event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
+                    release_inventory_drag(surfaces, renderer, state, *point);
+                }
                 (void)forward_client_input(dispatch, ClientRmlRecipient::command,
                     ClientRmlForwardPhase::after_native, palette_context, window, event);
                 continue;
