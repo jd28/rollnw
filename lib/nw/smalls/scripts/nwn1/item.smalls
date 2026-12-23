@@ -10,7 +10,7 @@ import core.string as String;
 import core.types as T;
 import core.visual as Visual;
 import core.effects as effects;
-from nwn1.propsets import { CreatureCombat };
+from nwn1.propsets import { CreatureAppearance, CreatureCombat };
 from core.visual import { VisualModelRow };
 import nwn1.appearances as Appearances;
 import nwn1.baseitems as BaseItems;
@@ -2432,6 +2432,19 @@ fn update_standalone_visual(item: Item, use_default_fallback: bool): bool {
     return ok;
 }
 
+fn hidden_equipment_slots(creature: Creature): int {
+    return get_propset!(CreatureAppearance)(creature).hidden_equipment_slots;
+}
+
+fn equipment_hidden(creature: Creature, slot: base.EquipIndex): bool {
+    return bit.and(hidden_equipment_slots(creature), bit.shl(1, slot as int)) != 0;
+}
+
+fn visible_equipped_item(creature: Creature, slot: base.EquipIndex): Item {
+    if (equipment_hidden(creature, slot)) { return O.invalid as Item; }
+    return base.get_equipped_item(creature, slot);
+}
+
 fn update_visual_for_slot(creature: Creature, item: Item, slot: base.EquipIndex): bool {
     // The creature body pass owns chest rows. Clearing them here can erase the
     // armor just rebuilt by the creature callback, depending on callback order.
@@ -2442,7 +2455,7 @@ fn update_visual_for_slot(creature: Creature, item: Item, slot: base.EquipIndex)
         return false;
     }
 
-    if (item == O.invalid) {
+    if (item == O.invalid || equipment_hidden(creature, slot)) {
         return true;
     }
 

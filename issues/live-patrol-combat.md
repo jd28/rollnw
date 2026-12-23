@@ -201,16 +201,32 @@ resurrection discard old hits.
   Reject foreign targets and pages outside its current grid. Coalesce page
   requests without interrupting gameplay. A page request, item action,
   dialogue gear change, control transfer or resync marks the session dirty.
+- Right-clicking equipped gear in F9, Direct or Play changes one bit of
+  the character's appearance. The NWN1 profile uses the mask only to build
+  the worn models, including the head and body underneath a helmet or armor.
+  RNSC command 23 carries the equipped item handle, slot in param0 and hidden
+  flag in param1 (0 or 1). Check authority, current occupant and the supported
+  slot indices (0, 1, 4, 5, 6). Keep the mask across gear swaps. No action
+  interruption, equipment callback or stat change is involved.
 - For dirty sessions the simulation thread sends RNIV on the reliable lane.
   With equipped items, v2 adds a width and height byte per occupied equipment
-  slot in slot order after the RNWV page. Empty equipment keeps v1. Legacy
-  v1 gear supports clicks without guessing a drag footprint. Both versions
-  follow the page data with an icon batch and three game display
+  slot in slot order after the RNWV page. A nonzero hidden mask selects v3,
+  which inserts that 32-bit mask between the page and the dimensions.
+  Empty equipment with no hidden slots keeps v1. Legacy v1 gear supports
+  clicks without guessing a drag footprint. All versions follow the page
+  data with an icon batch and three game display
   columns per item in icon order (name, resref and stack), and optionally
   the controlled creature's prepared visual. Each section is scoped to the
-  controlled actor, world and tick. Native handles include generations because
+  controlled actor, world and per-session inventory sequence. This sequence
+  advances even while paused. Native handles include generations because
   the server can recycle object IDs. A single session owns one selected page.
   No other creature's pack is sent.
+- Observers receive one reliable RNWV kind 19 visual per changed player
+  in view, also on entry and after resync. Its scope is the area, its
+  subscription is the actor handle, and its sequence is the simulation tick.
+  Encode once per actor, share the packet among viewers and retry a blocked
+  send from current state. The client keeps the latest model per actor until
+  a pose is available, then swaps the changed models at their current poses.
 - Capture scans the pack once, with 18 equipment slots, up to 100 cells,
   16 items per display query and a 64 KiB total message limit. Failed capture
   reports an unavailable inventory. Reject invalid bounds, trailing data or
@@ -247,6 +263,10 @@ corresponding guard than to the opposite guard. It also compares the wolf
 with and without the hover outline and projects a confirmed hit above its
 target.
 
+`LiveClientIntegrationTest.BackpackAndHandChangesWhileInventoryStaysOpen`
+checks a second player joining while the dagger is hidden, then seeing
+visibility changes, unequips, equips and drops without a private page.
+
 `SimPolicy.ForgedClientAttackRangeParam0CannotWidenReach` checks cancellation
 one tick before contact, loss of reach on a repeated click and the interval
 between windup and impact on consecutive swings. The two-peer combat
@@ -255,4 +275,4 @@ tests cover a cancelled swing, miss, hit and lethal result after a baseline.
 
 - The pose and event streams arrive independently. A late HP or death
   pose can still trail the result on a remote client.
-- Other players' worn equipment changes and shared quest turn-in rules remain open.
+- Shared quest turn-in rules remain open.

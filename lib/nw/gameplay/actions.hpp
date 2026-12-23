@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../kernel/EventSystem.hpp"
+#include "../objects/Equips.hpp"
 #include "../objects/Inventory.hpp"
 #include "../objects/item_transfers.hpp"
 
@@ -14,6 +15,22 @@ namespace nw::gameplay {
 
 // Alias of the engine-wide rate; kept under this name for existing callers.
 constexpr uint32_t action_ticks_per_second = static_cast<uint32_t>(kernel::ticks_per_second);
+
+// Cosmetic slot overrides never enter the action queue or alter equipment.
+struct EquipmentVisibility {
+    ObjectHandle actor{};
+    ObjectHandle item{};
+    int32_t slot = -1;
+    bool hidden = false;
+    bool applied = false; // output, false on unsupported, stale or failed edits
+};
+
+constexpr uint32_t visual_equipment_slots = static_cast<uint32_t>(EquipSlot::head)
+    | static_cast<uint32_t>(EquipSlot::chest) | static_cast<uint32_t>(EquipSlot::righthand)
+    | static_cast<uint32_t>(EquipSlot::lefthand) | static_cast<uint32_t>(EquipSlot::cloak);
+
+uint32_t hidden_equipment_slots(ObjectHandle actor);
+void set_equipment_visibility(std::span<EquipmentVisibility> requests);
 
 enum class ActionKind : uint8_t { pickup,
     equip,

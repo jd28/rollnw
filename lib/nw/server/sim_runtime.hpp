@@ -49,9 +49,12 @@ struct SimSessionInputState {
     bool needs_pose_baseline = true;
     bool resync_required = false;
     bool owns_spawned_actor = false;
+    uint64_t inventory_sequence = 0; // Private views can change while the simulation clock is paused.
     uint8_t inventory_page = 0;
     bool inventory_dirty = false;
     bool equipment_visual_dirty = false;
+    // Other visible actors whose public appearance must be refreshed reliably.
+    absl::flat_hash_set<uint64_t> pending_equipment_visuals;
     bool journal_snapshot_dirty = false;
     bool journal_snapshot_baseline = true;
     uint32_t pose_keyframe_cursor = 0;

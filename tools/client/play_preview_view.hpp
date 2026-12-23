@@ -71,6 +71,8 @@ struct PlayPreviewState {
     ObjectHandle inventory_selection{};
     int32_t inventory_page = 0;
     std::optional<PreviewItemRequest> pending_item;
+    std::optional<gameplay::EquipmentVisibility> pending_visibility;
+    uint32_t hidden_slots = 0;
     ObjectHandle inventory_actor{};
     uint64_t inventory_revision = 0;
     std::string item_message;

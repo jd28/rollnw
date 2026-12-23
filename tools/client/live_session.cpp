@@ -66,6 +66,7 @@ void remove_actor_by_handle(LivePlaySession& session, ObjectHandle handle) noexc
     if (handle == ObjectHandle{}) {
         return;
     }
+    session.pending_equipment_visuals.erase(handle.to_ull());
     const auto it = session.actor_index_by_handle.find(handle.to_ull());
     if (it == session.actor_index_by_handle.end()) {
         return;
@@ -120,6 +121,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::equip_item:
     case SimCommandKind::unequip_item:
     case SimCommandKind::move_inventory:
+    case SimCommandKind::equipment_visibility:
     case SimCommandKind::inventory_page:
     case SimCommandKind::respawn:
     case SimCommandKind::attack_target:
@@ -260,7 +262,7 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.item_transfers.clear();
     session.inventory.reset();
     session.inventory_error.clear();
-    session.pending_equipment_visual.reset();
+    session.pending_equipment_visuals.clear();
     session.last_event_tick = 0;
     session.has_event_tick = false;
     session.resync_in_progress = false;
@@ -857,6 +859,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     const auto kind = static_cast<server::SimCommandKind>(ev.value0);
                     if (kind == server::SimCommandKind::respawn && live_controlled_actor_dead(session)) {
                         session.respawn = LiveRespawnState::rejected;
+                    } else if (kind == server::SimCommandKind::equipment_visibility) {
+                        session.inventory_error = "Cannot change visibility for that item.";
                     } else if (kind == server::SimCommandKind::inventory_page) {
                         session.inventory_error = "Inventory unavailable. Close and reopen to retry.";
                     } else if (kind == server::SimCommandKind::drop_item) {
@@ -869,7 +873,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 break;
             case server::SimEventKind::resync_required:
                 session.inventory.reset();
-                session.pending_equipment_visual.reset();
+                session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
@@ -955,7 +959,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
             case server::SimEventKind::area_changed: {
                 session.item_transfers.clear();
                 session.inventory.reset();
-                session.pending_equipment_visual.reset();
+                session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
@@ -1014,7 +1018,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 if (ev.target != ObjectHandle{} && ev.target != session.controlled_actor) {
                     clear_live_dialogue(session);
                     session.inventory.reset();
-                    session.pending_equipment_visual.reset();
+                    session.pending_equipment_visuals.clear();
                     session.active_journal.reset();
                     session.controlled_actor = ev.target;
                 }
@@ -1094,6 +1098,36 @@ LiveIngestStats apply_live_conversation_snapshots(LivePlaySession& session,
     return stats;
 }
 
+LiveIngestStats apply_live_equipment_visuals(LivePlaySession& session,
+    std::span<server::ObjectVisualSnapshot> snapshots)
+{
+    LiveIngestStats stats;
+    for (auto& snapshot : snapshots) {
+        if (!session.world || snapshot.context.world != session.world || snapshot.scope != session.area_handle
+            || snapshot.scope.type != ObjectType::area || snapshot.view.objects.size() != 1
+            || !snapshot.view.toolset.objects.empty()) {
+            ++stats.dropped_invalid;
+            continue;
+        }
+        const auto actor = snapshot.view.objects.front().object;
+        const auto key = actor.to_ull();
+        // Reliable models can precede the first unreliable pose for a new actor.
+        auto& pending = session.pending_equipment_visuals;
+        if (actor.type != ObjectType::creature || actor == session.controlled_actor || snapshot.context.subscription != key
+            || (!pending.contains(key) && pending.size() >= live_max_replicated_actors)) {
+            ++stats.dropped_invalid;
+            continue;
+        }
+        if (const auto it = pending.find(key); it != pending.end() && it->second.context.sequence > snapshot.context.sequence) {
+            ++stats.dropped_stale;
+            continue;
+        }
+        pending[key] = std::move(snapshot);
+        ++stats.applied;
+    }
+    return stats;
+}
+
 LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
     std::span<server::SimInventorySnapshot> snapshots)
 {
@@ -1110,7 +1144,7 @@ LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
             continue;
         }
         if (!snapshot.appearance.view.objects.empty()) {
-            session.pending_equipment_visual = std::move(snapshot.appearance);
+            session.pending_equipment_visuals[grid.scope.to_ull()] = std::move(snapshot.appearance);
         }
         session.inventory_error.clear();
         session.inventory = std::move(snapshot);

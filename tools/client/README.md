@@ -366,6 +366,12 @@ right hand. Press **I** to see your gear. Click an equipped item to stow it,
 or drag it to a free spot in your backpack. Drag it between cells to rearrange
 the pack. The outline shows the cells the item will occupy. Drag the dagger
 back to your right hand to draw it, or select it and click the hand slot.
+
+Right-click an equipped helmet, chest piece, cloak or either hand item to
+hide it on your character for everyone. A muted blue background marks a
+hidden slot. The icon stays in place and the item keeps its effects.
+The choice follows the slot when you change gear. Right-click again to show it.
+
 Drag the dagger from your hand or backpack to a spot on the street.
 Your character walks over and bends down to place it there. **I** or
 **Escape** closes the window. You can walk and steer with inventory open.

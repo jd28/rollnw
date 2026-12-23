@@ -20,7 +20,7 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index)
     auto& objects = kernel::objects();
     const auto& session = runtime.sessions[index];
     const auto actor = runtime.world.session_controls[index].actor;
-    const ViewContext context{runtime.world.incarnation, uint64_t(index) + 1, runtime.world.clock.current_tick};
+    const ViewContext context{runtime.world.incarnation, uint64_t(index) + 1, session.inventory_sequence};
     const WorkspaceInventorySelection selection{actor, session.inventory_page};
     InventoryPageSnapshot grid{context, actor};
     std::string error;
@@ -39,8 +39,11 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index)
     w.budget.limit = sim_inventory_bytes_limit - 4;
     w.bytes = "RNIV";
     const bool equipped = items.size() > page.items.size();
-    w.u8(equipped ? 2 : 1);
+    const auto hidden = gameplay::hidden_equipment_slots(actor);
+    w.u8(hidden ? 3 : equipped ? 2
+                               : 1);
     view_wire::write(w, grid);
+    if (hidden) { w.u32(hidden); }
     for (auto item : page.equipment) {
         if (item == ObjectHandle{}) { continue; }
         const auto* layout = objects.components().find_item_layout(item);
@@ -103,7 +106,19 @@ void collect_sim_inventory_updates(SimRuntime& runtime, std::span<const uint32_t
         if (index >= runtime.sessions.size() || index >= runtime.world.session_controls.size()) { continue; }
         auto& session = runtime.sessions[index];
         if (!session.inventory_dirty || session.resync_required || !runtime.world.session_controls[index].bound()) { continue; }
+        if (session.equipment_visual_dirty) {
+            const auto& owner = runtime.world.session_controls[index];
+            const auto key = owner.actor.to_ull();
+            for (const auto viewer : sessions) {
+                if (viewer == index || viewer >= runtime.sessions.size() || viewer >= runtime.world.session_controls.size()) { continue; }
+                auto& observer = runtime.sessions[viewer];
+                if (runtime.world.session_controls[viewer].area == owner.area && observer.visible_actors.contains(key)) {
+                    observer.pending_equipment_visuals.insert(key);
+                }
+            }
+        }
         try {
+            ++session.inventory_sequence;
             wires.push_back(capture_inventory_update(runtime, index));
             recipients.push_back(index);
         } catch (const std::exception& ex) {
@@ -121,6 +136,41 @@ void collect_sim_inventory_updates(SimRuntime& runtime, std::span<const uint32_t
     }
 }
 
+void collect_sim_equipment_visuals(SimRuntime& runtime, std::span<const uint32_t> sessions,
+    absl::flat_hash_map<uint64_t, SimEquipmentVisual>& visuals)
+{
+    visuals.clear();
+    if (!runtime.initialized) { return; }
+
+    // Project and encode once per actor even when many peers can see it.
+    for (const auto index : sessions) {
+        if (index >= runtime.sessions.size() || index >= runtime.world.session_controls.size()) { continue; }
+        auto& session = runtime.sessions[index];
+        if (session.resync_required || session.pending_equipment_visuals.empty()) { continue; }
+        const auto& binding = runtime.world.session_controls[index];
+        const auto* area = find_sim_area(runtime.world, binding.area);
+        for (const auto key : session.pending_equipment_visuals) {
+            if (!area || !binding.bound() || key == binding.actor.to_ull()
+                || !session.visible_actors.contains(key) || !area->actor_index_by_handle.contains(key)) { continue; }
+            auto [it, fresh] = visuals.try_emplace(key);
+            auto& visual = it->second;
+            if (fresh) {
+                const auto actor = ObjectHandle::from_ull(key);
+                ObjectVisualSnapshot snapshot{{runtime.world.incarnation, key, runtime.world.clock.current_tick}, area->area_handle};
+                std::string error;
+                if (!capture_workspace_object_visuals(kernel::objects(), snapshot.context.world, {&actor, 1}, false, snapshot.view, error)
+                    || !encode_object_visuals({&snapshot, 1}, {&visual.wire, 1}, error)
+                    || visual.wire.size() > max_message_bytes) {
+                    LOG_F(WARNING, "[equipment] Cannot publish actor {}: {}", key, error);
+                    visual.wire.clear();
+                }
+            }
+            if (!visual.wire.empty()) { visual.recipients.push_back(index); }
+        }
+        session.pending_equipment_visuals.clear();
+    }
+}
+
 bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
     std::span<SimInventorySnapshot> snapshots, std::string& error)
 {
@@ -134,19 +184,23 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
             const auto version = r.u8();
-            require_with_context(version == 1 || version == 2, "Unsupported inventory version");
+            require_with_context(version >= 1 && version <= 3, "Unsupported inventory version");
             auto& out = next[i];
             view_wire::read(r, out.grid);
             const auto& grid = out.grid;
             require_with_context(grid.pages.size() == 1 && grid.scope.type == ObjectType::creature
                     && grid.pages[0].selection.owner == grid.scope,
                 "Unexpected inventory owner");
+            if (version == 3) {
+                out.hidden_slots = r.u32();
+                require_with_context(!(out.hidden_slots & ~gameplay::visual_equipment_slots), "Unsupported hidden equipment slots");
+            }
             const auto& page = grid.pages[0];
             std::vector<ObjectHandle> members;
             for (size_t slot = 0; slot < page.equipment.size(); ++slot) {
                 if (page.equipment[slot] == ObjectHandle{}) { continue; }
                 members.push_back(page.equipment[slot]);
-                if (version == 2) {
+                if (version >= 2) {
                     auto& size = out.equipment_sizes[slot];
                     size = {r.u8(), r.u8()};
                     require_with_context(size.width > 0 && size.width <= Inventory::max_columns

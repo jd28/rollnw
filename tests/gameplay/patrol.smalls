@@ -16,6 +16,27 @@ const quest = "The missing patrol";
 const pack = "Defeat the wolves south of the gate";
 const report = "Show the patrol sword to the scout";
 
+fn issue_gear(scout: object, hero: Creature, tag: string, slot: I.EquipIndex) {
+    for (var item in I.inventory_items(scout)) {
+        if (O.get_tag(item as object) != tag) { continue; }
+        if (!I.inventory_remove_item(scout, item)) { return; }
+        if (!I.inventory_add_item(hero as object, item)) {
+            I.inventory_add_item(scout, item);
+            return;
+        }
+        Gear.equip_item(hero, item, slot);
+        return;
+    }
+}
+
+fn enter(area: object, pc: object) {
+    if (!(pc is Creature)) { return; }
+    var hero = pc as Creature;
+    if (I.get_equipped_item(hero, Const.equip_index_head) != O.invalid) { return; }
+    var scout = Area.find_by_tag(area as Area, "WATCH_SCOUT", 0);
+    if (scout != O.invalid) { issue_gear(scout, hero, "WATCH_HELM", Const.equip_index_head); }
+}
+
 fn accept(speaker: object, pc: object) {
     if (!(pc is Creature) || J.objective_progress(pc, quest, report, 0) >= 0) { return; }
     // This preview starts with a fresh unarmed avatar. Grant the watch's
@@ -25,16 +46,7 @@ fn accept(speaker: object, pc: object) {
     // recruit in simple weapons (dagger) and martial weapons (short sword).
     Training.add_feat(hero, Feat(46));
     Training.add_feat(hero, Feat(45));
-    for (var weapon in I.inventory_items(speaker)) {
-        if (O.get_tag(weapon as object) != "WATCH_DAGGER") { continue; }
-        if (!I.inventory_remove_item(speaker, weapon)) { return; }
-        if (!I.inventory_add_item(pc, weapon)) {
-            I.inventory_add_item(speaker, weapon);
-            return;
-        }
-        Gear.equip_item(hero, weapon, Const.equip_index_righthand);
-        break;
-    }
+    issue_gear(speaker, hero, "WATCH_DAGGER", Const.equip_index_righthand);
     var stats = get_propset!(CreatureStats)(hero);
     stats.abilities[0] = 18;
     var health = get_propset!(CreatureHealth)(hero);

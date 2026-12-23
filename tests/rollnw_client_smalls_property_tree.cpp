@@ -141,7 +141,8 @@ TEST_F(ClientSmallsPropertyTree, BuildsPersistentPropsetsFromLiveObject)
     ASSERT_NE(appearance, nullptr);
     EXPECT_TRUE(nw::toolset::has_property_flag(
         appearance->flags, nw::toolset::PropertyNodeFlags::expanded));
-    EXPECT_EQ(appearance->direct_child_count, 30);
+    EXPECT_EQ(appearance->direct_child_count, 31);
+    EXPECT_NE(find_row(snapshot, "int", "hidden_equipment_slots"), nullptr);
 
     const auto visible = nw::toolset::slice_visible_property_rows(snapshot, 4, 7);
     EXPECT_EQ(visible.size(), 7);

@@ -680,6 +680,14 @@ fn set_creature_vitals(creature: Creature, current: int, maximum: int): bool {
     return Hitpoints.set_creature_vitals(creature, current, maximum);
 }
 
+fn hidden_equipment_slots(creature: Creature): int {
+    return Item.hidden_equipment_slots(creature);
+}
+
+fn set_equipment_hidden(creature: Creature, slot: int, hidden: bool): bool {
+    return CreatureRules.set_equipment_hidden(creature, CoreItem.EquipIndex(slot), hidden);
+}
+
 fn equip_item(creature: Creature, item: Item, slot: int): bool {
     return Item.equip_item(creature, item, CoreItem.EquipIndex(slot));
 }

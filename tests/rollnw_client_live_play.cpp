@@ -1590,10 +1590,23 @@ fn bind_wolf(c: Creature) {
         ASSERT_TRUE(objects.components().set_position(wolf->handle(), pos));
         block->creatures.push_back(wolf);
     }
+    block->scripts.on_enter = Resref{"patrol:enter"};
+    auto* scout = block->creatures.front();
+    scout->tag = kernel::strings().intern("WATCH_SCOUT");
+    auto* helmet = objects.make<Item>();
+    ASSERT_NE(helmet, nullptr);
+    helmet->resref = Resref{"watch_helm"};
+    helmet->tag = kernel::strings().intern("WATCH_HELM");
+    helmet->name.add(LanguageID::english, "Watch helmet");
+    const std::array kit{smalls::ProfileBlueprintInitialization{.object = helmet->handle(), .base_item = 17}};
+    String error;
+    ASSERT_TRUE(rt.profile_initialize_blueprints(kit, error)) << error;
+    ASSERT_TRUE(helmet->instantiate());
+    ASSERT_TRUE(scout->inventory().add_item(helmet));
     auto* dagger = objects.load<Item>("nw_wswdg001");
     ASSERT_NE(dagger, nullptr);
     dagger->tag = kernel::strings().intern("WATCH_DAGGER");
-    ASSERT_TRUE(block->creatures.front()->inventory().add_item(dagger));
+    ASSERT_TRUE(scout->inventory().add_item(dagger));
     auto* blade = objects.load<Item>("nw_wswss001");
     ASSERT_NE(blade, nullptr);
     blade->tag = kernel::strings().intern("PATROL_BLADE");
@@ -2078,6 +2091,10 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         kernel::unload_module();
         return;
     }
+    ASSERT_NO_FATAL_FAILURE(step());
+    const auto* helmet = get_equipped_item(objects.get<Creature>(hero), EquipIndex::head);
+    ASSERT_NE(helmet, nullptr);
+    EXPECT_EQ(helmet->resref, Resref{"watch_helm"});
     const auto& turns = sim.sessions[0].pending_conversation_snapshots;
     // Leave the hero stationary and go through the normal replication cadence.
     // The client must also return to unit scale on the next v1 frame.
@@ -2121,14 +2138,29 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_NE(starter, sword);
     ASSERT_TRUE(client.inventory);
     ASSERT_EQ(client.inventory->grid.pages.front().equipment[4], starter);
-    ASSERT_EQ(client.inventory->summaries.size(), 1u);
+    ASSERT_EQ(client.inventory->grid.pages.front().equipment[0], helmet->handle());
+    ASSERT_EQ(client.inventory->summaries.size(), 2u);
     EXPECT_FALSE(client.inventory->summaries.front().rows.front().value.empty());
-    ASSERT_TRUE(client.pending_equipment_visual);
-    EXPECT_EQ(client.pending_equipment_visual->scope, hero);
-    EXPECT_TRUE(std::ranges::any_of(client.pending_equipment_visual->view.models, [](const auto& model) {
+    ASSERT_TRUE(client.pending_equipment_visuals.contains(hero.to_ull()));
+    EXPECT_EQ(client.pending_equipment_visuals.at(hero.to_ull()).scope, hero);
+    EXPECT_TRUE(std::ranges::any_of(client.pending_equipment_visuals.at(hero.to_ull()).view.models, [](const auto& model) {
         return model.slot == static_cast<int>(EquipIndex::righthand);
     }));
     ASSERT_NO_FATAL_FAILURE(check_gear(starter));
+    const auto equip_version = player->equipment.equip_version;
+    for (const bool hidden : {true, false}) {
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::equipment_visibility, starter, 4, {}, int(hidden)));
+        ASSERT_TRUE(client.inventory);
+        EXPECT_EQ(client.inventory->hidden_slots, hidden ? (1u << 4) : 0u);
+        EXPECT_EQ(client.inventory->grid.pages.front().equipment[4], starter);
+        EXPECT_EQ(player->equipment.equip_version, equip_version);
+        ASSERT_TRUE(client.pending_equipment_visuals.contains(hero.to_ull()));
+        EXPECT_EQ(std::ranges::any_of(client.pending_equipment_visuals.at(hero.to_ull()).view.models, [](const auto& model) {
+            return model.slot == static_cast<int>(EquipIndex::righthand);
+        }),
+            !hidden);
+        ASSERT_NO_FATAL_FAILURE(check_gear(hidden ? ObjectHandle{} : starter));
+    }
     EXPECT_FALSE(is_live_hostile(client, scout));
     EXPECT_STREQ(resolve_live_hover_cursor_name(client, ObjectHandle{}, scout, false), "game_talk");
     for (size_t i = 1; i <= 3; ++i) {

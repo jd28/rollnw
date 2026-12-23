@@ -231,7 +231,7 @@ struct LivePlaySession {
 
     std::optional<server::SimInventorySnapshot> inventory;
     std::string inventory_error;
-    std::optional<server::ObjectVisualSnapshot> pending_equipment_visual;
+    absl::flat_hash_map<uint64_t, server::ObjectVisualSnapshot> pending_equipment_visuals;
     std::optional<server::SimJournalSnapshot> active_journal;
     uint64_t last_journal_tick = 0;
     bool has_journal_tick = false;
@@ -287,6 +287,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 LiveIngestStats apply_live_conversation_snapshots(LivePlaySession& session,
     std::span<const server::SimConversationSnapshot> snapshots);
 
+LiveIngestStats apply_live_equipment_visuals(LivePlaySession& session,
+    std::span<server::ObjectVisualSnapshot> snapshots);
 LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
     std::span<server::SimInventorySnapshot> snapshots);
 

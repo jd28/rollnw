@@ -156,8 +156,9 @@ void append_equipment_slots(const PlayPreviewState& preview, std::string& markup
         const auto& view = equipment_slots[slot];
         const auto& row = rows.equipment[slot];
         const auto name = rows.text_view(row.name);
+        const bool hidden = (preview.hidden_slots & (1u << slot)) != 0;
         markup += fmt::format("<button class=\"preview_equipment_slot {}\" data-slot=\"{}\" title=\"{}\" style=\"left:{}dp;top:{}dp;width:{}dp;height:{}dp\">",
-            row.assigned() ? "assigned" : "empty", slot,
+            row.assigned() ? (hidden ? "assigned concealed" : "assigned") : "empty", slot,
             row.assigned() ? escaped(name) : view.name, view.x, view.y, view.width, view.height);
         const auto icon = rows.text_view(row.icon_source);
         if (row.assigned() && !icon.empty()) {
@@ -410,6 +411,8 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
         preview.inventory_selection = ObjectHandle{};
         preview.inventory_page = 0;
     }
+    preview.hidden_slots = live ? (live->inventory ? live->inventory->hidden_slots : 0)
+                                : gameplay::hidden_equipment_slots(owner);
     if (rows_changed && preview.inventory_icons) {
         if (live) {
             preview.inventory_rows = {};
@@ -477,6 +480,29 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
     // The SDK handle owns window movement, including its default drag action.
     if (target->GetId() == "preview_inventory_move") { return; }
     const auto& type = event.GetType();
+    if (type == "mouseup" && event.GetParameter<int>("button", -1) == 1) {
+        if (preview_.inventory_dragging || preview_.pending_item || preview_.pending_visibility
+            || !target->IsClassSet("assigned") || !current_inventory(preview_)) { return; }
+        const auto index = element_index(*target, "data-slot");
+        if (!index || *index >= equipment_slots.size() || !(gameplay::visual_equipment_slots & (1u << *index))) { return; }
+        event.StopPropagation();
+        const auto item = preview_.inventory_rows.equipment[*index].item;
+        const auto slot = static_cast<int32_t>(*index);
+        const bool hide = !(preview_.hidden_slots & (1u << slot));
+        if (auto* live = preview_.live_inventory) {
+            const LiveActionRequest request{.kind = server::SimCommandKind::equipment_visibility,
+                .target = item,
+                .param0 = slot,
+                .param1 = hide ? 1 : 0};
+            if (!enqueue_live_actions(*live, {&request, 1}).enqueued) {
+                preview_.item_message = "Cannot change visibility for that item.";
+                preview_.inventory_dirty = true;
+            }
+        } else {
+            preview_.pending_visibility = gameplay::EquipmentVisibility{preview_.inventory_actor, item, slot, hide};
+        }
+        return;
+    }
     if (type == "mouseover" || type == "mousemove" || type == "mouseout") {
         auto* tooltip = preview_.inventory_document->GetElementById("preview_inventory_tooltip");
         auto* control = target;
@@ -487,7 +513,13 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
         const bool visible = type != "mouseout" && !preview_.inventory_dragging && !name.empty();
         tooltip->SetClass("visible", visible);
         if (visible) {
-            const auto encoded = escaped(name);
+            auto encoded = escaped(name);
+            if (control->IsClassSet("assigned")) {
+                const auto slot = element_index(*control, "data-slot");
+                if (slot && *slot < equipment_slots.size() && (gameplay::visual_equipment_slots & (1u << *slot))) {
+                    encoded += control->IsClassSet("concealed") ? "<br/>Hidden · Right-click to show" : "<br/>Right-click to hide";
+                }
+            }
             if (tooltip->GetInnerRML() != encoded) { tooltip->SetInnerRML(encoded); }
             const Rml::Vector2f dimensions{tooltip->GetContext()->GetDimensions()};
             const float x = event.GetParameter<float>("mouse_x", 0);

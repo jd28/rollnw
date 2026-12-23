@@ -117,6 +117,8 @@ type CreatureAppearance {
     body_part_thigh_right: int;
     body_part_torso: int;
     body_part_robe: int;
+    // Presentation only. One bit per equipment index, including empty slots.
+    hidden_equipment_slots: int;
 };
 
 [[propset(Creature)]]

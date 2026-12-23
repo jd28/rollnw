@@ -1846,6 +1846,25 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
             continue;
         }
 
+        // Character presentation is independent of movement and combat.
+        if (cmd.kind == SimCommandKind::equipment_visibility) {
+            gameplay::EquipmentVisibility change{binding.actor, cmd.target, cmd.param0, cmd.param1 == 1};
+            if ((cmd.param1 == 0 || cmd.param1 == 1) && !cmd.flags) {
+                gameplay::set_equipment_visibility({&change, 1});
+            }
+            if (!change.applied) {
+                results[i] = Status::invalid_input;
+                if (out_stats) { ++out_stats->rejected_invalid; }
+                push_peer_rejection(runtime, session_index, cmd, Status::invalid_input);
+                continue;
+            }
+            session.inventory_dirty = session.equipment_visual_dirty = true;
+            session.last_sequence = cmd.sequence;
+            results[i] = Status::ok;
+            if (out_stats) { ++out_stats->admitted; }
+            continue;
+        }
+
         // A page read cannot replace a queued action or interrupt an approach.
         if (cmd.kind == SimCommandKind::inventory_page) {
             const auto* actor = kernel::objects().get<Creature>(binding.actor);
@@ -1935,11 +1954,15 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     session.needs_pose_baseline = true;
     session.resync_required = false;
     session.owns_spawned_actor = false;
+    session.inventory_sequence = 0;
+    session.inventory_page = 0;
+    session.inventory_dirty = session.equipment_visual_dirty = false;
     session.journal_snapshot_dirty = false;
     session.journal_snapshot_baseline = true;
     session.pose_keyframe_cursor = 0;
     session.pose_overflow_cursor = 0;
     session.visible_actors.clear();
+    session.pending_equipment_visuals.clear();
     session.pending_reliable_events.clear();
     session.pending_conversation_snapshots.clear();
     if (session_index < runtime.peer_events.size()) {
@@ -2914,6 +2937,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             case SimCommandKind::dm_possess:
             case SimCommandKind::dm_set_vitals:
             case SimCommandKind::respawn:
+            case SimCommandKind::equipment_visibility:
             case SimCommandKind::inventory_page:
             case SimCommandKind::none:
                 break;
@@ -4019,6 +4043,17 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
                     if (enemy_factions(factions[0], factions[k + 1])) {
                         frame.actors[k].pose_flags |= sim_pose_flag_hostile;
                     }
+                }
+            }
+        }
+        // Area baselines can predate another player's arrival or last equipment
+        // change. Seed their current public model on entry and after resync.
+        if (baseline || next_visible.size() + all_removed.size() > session.visible_actors.size()) {
+            for (const auto& other : runtime.world.session_controls) {
+                if (other.area != binding.area || other.actor == binding.actor) { continue; }
+                const auto key = other.actor.to_ull();
+                if ((baseline || !session.visible_actors.contains(key)) && next_visible.contains(key)) {
+                    session.pending_equipment_visuals.insert(key);
                 }
             }
         }

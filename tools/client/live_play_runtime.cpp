@@ -1716,20 +1716,34 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         }
     }
 
-    // Equipment replaces only the controlled creature's prepared model. Keep
-    // the latest replicated transform, camera, terrain and all other actors.
-    if (session.pending_equipment_visual && runtime.scene_actors.contains(session.controlled_actor.to_ull())) {
-        const auto& equipment = *session.pending_equipment_visual;
-        const auto* actor = find_live_actor(session, session.controlled_actor);
+    // Swap only the changed models at their latest replicated transforms.
+    // A model arriving before its pose stays pending until membership is ready.
+    auto& pending = runtime.session.pending_equipment_visuals;
+    if (!pending.empty()) {
         std::vector<CreatureModelBinding> creatures;
-        render::viewer::PreparedAreaObject prepared{};
-        std::array<std::unique_ptr<render::viewer::PreviewScene>, 1> replacements;
+        std::vector<render::viewer::PreparedAreaObject> models;
+        for (auto it = pending.begin(); it != pending.end();) {
+            const auto key = it->first;
+            const auto* actor = find_live_actor(session, ObjectHandle::from_ull(key));
+            if (!actor || !runtime.scene_actors.contains(key)) {
+                ++it;
+                continue;
+            }
+            render::viewer::PreparedAreaObject prepared{};
+            const float yaw = actor->current.yaw;
+            if (prepare_single_view_object(it->second.view, 0, actor->actor, actor->current.position,
+                    glm::vec3{std::cos(yaw), std::sin(yaw), 0.0f}, resman, creatures, prepared)) {
+                models.push_back(std::move(prepared));
+            } else {
+                LOG_F(WARNING, "Live equipment model unavailable for {}", key);
+            }
+            pending.erase(it++);
+        }
+        std::vector<std::unique_ptr<render::viewer::PreviewScene>> replacements(models.size());
         std::string error;
-        if (actor && equipment.scope == session.controlled_actor && equipment.view.objects.size() == 1
-            && prepare_single_view_object(equipment.view, 0, actor->actor, actor->current.position,
-                glm::vec3{std::cos(actor->current.yaw), std::sin(actor->current.yaw), 0.0f}, resman, creatures, prepared)
-            && render::viewer::build_placed_object_visual_scenes(viewer.render_resources(), {&prepared, 1}, creatures, {},
-                replacements, error, {.visual_render_mode = ObjectVisualRenderMode::game, .area_object_editing = false})) {
+        if (!models.empty() && !render::viewer::build_placed_object_visual_scenes(viewer.render_resources(), models, creatures, {}, replacements, error, {.visual_render_mode = ObjectVisualRenderMode::game, .area_object_editing = false})) {
+            LOG_F(WARNING, "Live equipment model unavailable: {}", error);
+        } else if (!models.empty()) {
             const auto update = viewer.exchange_prepared_area_visuals(viewer.scene_generation(),
                 viewer.prepared_visual_publication(), replacements);
             if (!update.ok()) {
@@ -1739,10 +1753,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                     return false;
                 }
             }
-        } else {
-            LOG_F(WARNING, "Live equipment model unavailable: {}", error);
         }
-        runtime.session.pending_equipment_visual.reset();
     }
 
     const double tick = compute_live_continuous_tick(session, render_time_s);

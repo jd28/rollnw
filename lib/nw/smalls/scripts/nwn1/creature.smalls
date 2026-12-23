@@ -1035,7 +1035,7 @@ fn _set_creature_base_plt_colors(creature: Creature, equipment_visible: bool): b
     var leather2 = 0;
 
     if (equipment_visible) {
-        var chest_item = Item.get_equipped_item(creature, Const.equip_index_chest);
+        var chest_item = NwnItem.visible_equipped_item(creature, Const.equip_index_chest);
         if (chest_item != O.invalid
             && NwnItem.get_baseitem_type(chest_item) == Const.base_item_armor) {
             mask = bit.or(mask, Visual.visual_plt_mask_material);
@@ -1175,8 +1175,8 @@ fn update_humanoid_visual_parts(
     var head_item = O.invalid as Item;
     var chest_item = O.invalid as Item;
     if (equipment_visible) {
-        head_item = Item.get_equipped_item(creature, Const.equip_index_head);
-        chest_item = Item.get_equipped_item(creature, Const.equip_index_chest);
+        head_item = NwnItem.visible_equipped_item(creature, Const.equip_index_head);
+        chest_item = NwnItem.visible_equipped_item(creature, Const.equip_index_chest);
     }
     var chest_is_armor = chest_item != O.invalid
         && NwnItem.get_baseitem_type(chest_item) == Const.base_item_armor;
@@ -1469,6 +1469,31 @@ fn update_visual_by_appearance(creature: Creature, appearance: int): bool {
 
 fn _visual_body_slot(slot: Item.EquipIndex): bool {
     return slot == Const.equip_index_chest || slot == Const.equip_index_head;
+}
+
+fn _refresh_equipment_visual(creature: Creature, slot: Item.EquipIndex): bool {
+    if (_visual_body_slot(slot)) {
+        // A helmet replaces the head, and armor supplies body parts and dyes.
+        return update_visual_by_appearance(creature, Cre.get_appearance(creature))
+            && NwnItem.update_creature_visual_equipment(creature);
+    }
+    return NwnItem.update_visual_for_slot(creature, Item.get_equipped_item(creature, slot), slot);
+}
+
+fn set_equipment_hidden(creature: Creature, slot: Item.EquipIndex, hidden: bool): bool {
+    if (!_visual_body_slot(slot) && slot != Const.equip_index_righthand
+        && slot != Const.equip_index_lefthand && slot != Const.equip_index_cloak) {
+        return false;
+    }
+    if (Item.get_equipped_item(creature, slot) == O.invalid) { return false; }
+    if (NwnItem.equipment_hidden(creature, slot) == hidden) { return true; }
+    var appearance = get_propset!(CreatureAppearance)(creature);
+    var before = appearance.hidden_equipment_slots;
+    appearance.hidden_equipment_slots = bit.xor(before, bit.shl(1, slot as int));
+    if (_refresh_equipment_visual(creature, slot)) { return true; }
+    appearance.hidden_equipment_slots = before;
+    _refresh_equipment_visual(creature, slot);
+    return false;
 }
 
 fn _rebuild_visual_after_body_slot_change(creature: Creature, slot: Item.EquipIndex) {

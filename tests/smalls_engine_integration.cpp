@@ -5,6 +5,7 @@
 #include "nwn1_script_test_helpers.hpp"
 #include <nw/compat/nwn1/body_part_catalog.hpp>
 #include <nw/formats/StaticTwoDA.hpp>
+#include <nw/gameplay/actions.hpp>
 #include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/objects/Creature.hpp>
@@ -1236,6 +1237,17 @@ TEST_F(SmallsEngineIntegration, Nwn1EquipCallbacksUpdateVisualRowsForChangedSlot
     EXPECT_EQ(visual->models[0].kind, nw::ObjectVisualModelKind::creature_model_part);
     EXPECT_EQ(visual->models[0].slot, static_cast<int32_t>(nw::EquipIndex::cloak));
 
+    nw::gameplay::EquipmentVisibility visibility{creature->handle(), cloak->handle(), 6, true};
+    nw::gameplay::set_equipment_visibility({&visibility, 1});
+    ASSERT_TRUE(visibility.applied);
+    EXPECT_EQ(nw::get_equipped_item(creature, nw::EquipIndex::cloak), cloak);
+    EXPECT_TRUE(visual->models.empty());
+    visibility.hidden = false;
+    nw::gameplay::set_equipment_visibility({&visibility, 1});
+    ASSERT_TRUE(visibility.applied);
+    ASSERT_EQ(visual->models.size(), 1u);
+    EXPECT_EQ(visual->models[0].plt_texture, nw::Resref{"cloak_004"});
+
     auto unequip_cloak_result = rt.execute_script(script, "unequip_cloak", creature_arg);
     ASSERT_TRUE(unequip_cloak_result.ok()) << unequip_cloak_result.error_message;
     ASSERT_EQ(unequip_cloak_result.value.data.ival, 1);
@@ -1337,6 +1349,42 @@ TEST_F(SmallsEngineIntegration, Nwn1EquipCallbacksRebuildHumanoidBodyRowsForHead
     });
     ASSERT_NE(helmet_row, visual->models.end());
     EXPECT_EQ(helmet_row->attach_to, nw::Resref{"head_g"});
+
+    const auto version = creature->equipment.equip_version;
+    const auto effect_count = creature->effects().size();
+    const auto owner = creature->handle();
+    nw::gameplay::EquipmentVisibility visibility{owner, helmet->handle(), 0, true};
+    nw::gameplay::set_equipment_visibility({&visibility, 1});
+    ASSERT_TRUE(visibility.applied);
+    EXPECT_EQ(nw::gameplay::hidden_equipment_slots(owner), 1u);
+    EXPECT_EQ(nw::get_equipped_item(creature, nw::EquipIndex::head), helmet);
+    EXPECT_EQ(creature->equipment.equip_version, version);
+    EXPECT_EQ(creature->effects().size(), effect_count);
+    EXPECT_TRUE(has_visual_model(visual, nw::Resref{"pmh0_head001"}));
+    EXPECT_FALSE(has_slot_model(visual, nw::EquipIndex::head, nw::Resref{"helm_001"}));
+
+    std::array invalid{
+        nw::gameplay::EquipmentVisibility{owner, {}, 0, false},
+        nw::gameplay::EquipmentVisibility{owner, helmet->handle(), -1, false},
+        nw::gameplay::EquipmentVisibility{owner, helmet->handle(), 32, false},
+        nw::gameplay::EquipmentVisibility{owner, helmet->handle(), 7, false}};
+    nw::gameplay::set_equipment_visibility(invalid);
+    for (const auto& request : invalid) {
+        EXPECT_FALSE(request.applied);
+    }
+    EXPECT_EQ(nw::gameplay::hidden_equipment_slots(owner), 1u);
+    ASSERT_TRUE(rt.execute_script(script, "unequip_head", {object_arg(creature)}).ok());
+    ASSERT_TRUE(rt.execute_script(script, "equip_head", equip_args).ok());
+    EXPECT_EQ(nw::get_equipped_item(creature, nw::EquipIndex::head), helmet);
+    EXPECT_TRUE(has_visual_model(visual, nw::Resref{"pmh0_head001"}));
+    EXPECT_FALSE(has_slot_model(visual, nw::EquipIndex::head, nw::Resref{"helm_001"}));
+
+    visibility.hidden = false;
+    nw::gameplay::set_equipment_visibility({&visibility, 1});
+    ASSERT_TRUE(visibility.applied);
+    EXPECT_EQ(nw::gameplay::hidden_equipment_slots(owner), 0u);
+    EXPECT_FALSE(has_visual_model(visual, nw::Resref{"pmh0_head001"}));
+    EXPECT_TRUE(has_slot_model(visual, nw::EquipIndex::head, nw::Resref{"helm_001"}));
 
     nw::Vector<nw::smalls::Value> creature_arg;
     creature_arg.push_back(object_arg(creature));
@@ -1523,6 +1571,17 @@ TEST_F(SmallsEngineIntegration, Nwn1HumanoidArmorPreservesMissingSegmentsAndSupp
     EXPECT_EQ(visual->base_plt_colors.data[nw::plt_layer_cloth2], 32);
     EXPECT_EQ(visual->base_plt_colors.data[nw::plt_layer_leather1], 33);
     EXPECT_EQ(visual->base_plt_colors.data[nw::plt_layer_leather2], 34);
+
+    nw::gameplay::EquipmentVisibility visibility{creature->handle(), armor->handle(), 1, true};
+    nw::gameplay::set_equipment_visibility({&visibility, 1});
+    ASSERT_TRUE(visibility.applied);
+    EXPECT_EQ(nw::get_equipped_item(creature, nw::EquipIndex::chest), armor);
+    EXPECT_EQ(visual->base_plt_color_mask & material_plt_mask, 0u);
+    visibility.hidden = false;
+    nw::gameplay::set_equipment_visibility({&visibility, 1});
+    ASSERT_TRUE(visibility.applied);
+    EXPECT_EQ(visual->base_plt_color_mask & material_plt_mask, material_plt_mask);
+    EXPECT_EQ(visual->base_plt_colors.data[nw::plt_layer_metal1], 35);
 
     nw::kernel::objects().destroy(armor->handle());
     nw::kernel::objects().destroy(creature->handle());
@@ -3282,12 +3341,16 @@ TEST_F(SmallsEngineIntegration, Nwn1EquipmentArmorClassProducerUsesEquippedItems
         import nwn1.item as NItem;
         import nwn1.modifier as Mod;
 
+        import nwn1.creature as CreatureRules;
+
         fn main(target: Creature, armor: Item, shield: Item): int {
             Init.init();
 
             if (NItem.calculate_item_ac(shield) != 1) { return -1; }
             if (!NItem.equip_item(target, armor, equip_index_chest)) { return -2; }
             if (!NItem.equip_item(target, shield, equip_index_lefthand)) { return -3; }
+            if (!CreatureRules.set_equipment_hidden(target, equip_index_chest, true)) { return -11; }
+            if (!CreatureRules.set_equipment_hidden(target, equip_index_lefthand, true)) { return -12; }
 
             var combat = get_propset!(CreatureCombat)(target);
             if (combat.ac_armor_base != 1) { return -4; }

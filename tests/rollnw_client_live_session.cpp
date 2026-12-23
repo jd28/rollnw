@@ -1151,10 +1151,16 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     LivePlaySession session;
     LiveConnection conn;
     ASSERT_TRUE(connect_live(conn, session, ready->port, server::AccessToken{}, error)) << error;
+    LivePlaySession observer;
+    LiveConnection second;
+    bool connected = false;
     const auto until = [&](auto done) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
         do {
             ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+            if (connected) {
+                ASSERT_TRUE(pump_live_connection(second, observer, steady_seconds())) << second.diagnostic;
+            }
             ASSERT_TRUE(session.inventory_error.empty()) << session.inventory_error;
             if (done()) { return; }
             std::this_thread::sleep_for(std::chrono::milliseconds{5});
@@ -1186,6 +1192,37 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory && session.inventory->grid.context.sequence > previous; }));
     const auto item = session.inventory->grid.pages.front().equipment[4];
     ASSERT_NE(item, ObjectHandle{});
+    const auto key = session.controlled_actor.to_ull();
+    const auto observe_hand = [&](bool shown) {
+        ASSERT_NO_FATAL_FAILURE(until([&] {
+            return observer.pending_equipment_visuals.contains(key);
+        }));
+        EXPECT_NE(observer.controlled_actor, session.controlled_actor);
+        EXPECT_FALSE(observer.inventory); // No private page requested by this peer.
+        const auto& snapshot = observer.pending_equipment_visuals.at(key);
+        EXPECT_EQ(snapshot.scope, observer.area_handle);
+        ASSERT_EQ(snapshot.view.objects.size(), 1u);
+        EXPECT_EQ(snapshot.view.objects.front().object, session.controlled_actor);
+        EXPECT_EQ(std::ranges::any_of(snapshot.view.models, [](const auto& model) {
+            return model.slot == 4;
+        }),
+            shown);
+        observer.pending_equipment_visuals.erase(key);
+    };
+    const auto set_hidden = [&](bool hide) {
+        ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::equipment_visibility, .target = item, .param0 = 4, .param1 = int(hide)}));
+        ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->hidden_slots == (hide ? 1u << 4 : 0u); }));
+        EXPECT_EQ(session.inventory->grid.pages.front().equipment[4], item);
+    };
+    // A late join must see the current hidden state before any later edit.
+    ASSERT_NO_FATAL_FAILURE(set_hidden(true));
+    ASSERT_TRUE(connect_live(second, observer, ready->port, server::AccessToken{}, error)) << error;
+    connected = true;
+    ASSERT_NO_FATAL_FAILURE(observe_hand(false));
+    for (bool hide : {false, true, false}) {
+        ASSERT_NO_FATAL_FAILURE(set_hidden(hide));
+        ASSERT_NO_FATAL_FAILURE(observe_hand(!hide));
+    }
     const auto perform = [&](PreviewItemRequest request) {
         SCOPED_TRACE(static_cast<int>(request.action));
         PreviewInputSample sample{};
@@ -1201,6 +1238,9 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
         }));
         if (test::has_full_game_assets() && request.action != Action::move_inventory) {
             EXPECT_TRUE(animated) << static_cast<int>(request.action);
+        }
+        if (request.action == Action::equip || request.action == Action::unequip || request.action == Action::drop) {
+            ASSERT_NO_FATAL_FAILURE(observe_hand(request.action == Action::equip));
         }
         const auto& page = session.inventory->grid.pages.front();
         if (request.action == Action::equip) {
@@ -1252,6 +1292,7 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::drop, {}, ground}));
     ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::pickup}));
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
+    disconnect_live(second, &observer);
     disconnect_live(conn, &session);
     server.stop();
 }

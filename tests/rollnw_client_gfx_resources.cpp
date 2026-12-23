@@ -700,6 +700,35 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             }
             EXPECT_EQ(toolset_preview_action_state(preview.session).phase, nw::gameplay::ActionPhase::finished);
             capture(action == PreviewItemAction::equip ? "tmp/preview-equip-finished.png" : "tmp/preview-unequip-finished.png");
+            if (action == PreviewItemAction::equip) {
+                for (bool hidden : {true, false}) {
+                    context->Update();
+                    auto* hand = preview.inventory_document->QuerySelector(".preview_equipment_slot[data-slot='4']");
+                    ASSERT_TRUE(hand);
+                    context->ProcessMouseMove(int(hand->GetAbsoluteLeft() + 12), int(hand->GetAbsoluteTop() + 15), 0);
+                    context->ProcessMouseButtonDown(1, 0);
+                    context->ProcessMouseButtonUp(1, 0);
+                    ASSERT_TRUE(preview.pending_visibility);
+                    ASSERT_FALSE(preview.pending_item);
+                    auto change = *preview.pending_visibility;
+                    preview.pending_visibility.reset();
+                    EXPECT_EQ(change.hidden, hidden);
+                    nw::gameplay::set_equipment_visibility({&change, 1});
+                    ASSERT_TRUE(change.applied);
+                    ASSERT_TRUE(scene->replace_area_transient_visuals(removed, added, world.area).ok());
+                    preview.inventory_dirty = true;
+                    sync_play_preview_inventory(preview);
+                    context->ProcessMouseMove(0, 0, 0);
+                    context->Update();
+                    EXPECT_EQ(preview.inventory_rows.equipment[4].item, item);
+                    EXPECT_EQ(preview.inventory_document->QuerySelector(".preview_equipment_slot.concealed") != nullptr, hidden);
+                    EXPECT_EQ(std::ranges::any_of(scene->scene()->static_area_model_info, [&](const auto& info) {
+                        return info.object == started.actor && info.main_hand_item;
+                    }),
+                        !hidden);
+                    if (hidden) { capture("tmp/preview-equipped-hidden.png"); }
+                }
+            }
         }
     }
     // A carried item keeps the clicked cell under the pointer when rearranged.

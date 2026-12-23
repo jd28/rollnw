@@ -573,6 +573,16 @@ bool pump_live_connection(LiveConnection& conn, LivePlaySession& session, double
             // Control / view messages flush any pending sim batch first.
             flush_sim_batches();
 
+            if (sv.starts_with("RNWV")) {
+                server::ObjectVisualSnapshot visual;
+                std::string err;
+                if (sv.size() > server::max_message_bytes || !server::decode_object_visuals(input, {&visual, 1}, err)) {
+                    return fail("Invalid equipment visual: " + err);
+                }
+                apply_live_equipment_visuals(session, {&visual, 1});
+                continue;
+            }
+
             if (sv.starts_with("RNIV")) {
                 server::SimInventorySnapshot inventory;
                 std::string err;

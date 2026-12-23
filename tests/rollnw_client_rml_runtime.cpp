@@ -229,6 +229,33 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
     ASSERT_NO_FATAL_FAILURE(drag(Kind::equip_item));
     ASSERT_NO_FATAL_FAILURE(receive(true, 0, 0));
+    // Right-click is cosmetic. Wait for the authoritative reply to tint the
+    // slot, while keeping the icon and its ordinary left-button drag intact.
+    for (const bool hide : {true, false}) {
+        auto* slot = doc->GetElementById("preview_equipment_slots")->GetChild(4);
+        const auto count = session.pending_commands.size();
+        context->ProcessMouseMove(int(slot->GetAbsoluteLeft() + 14), int(slot->GetAbsoluteTop() + 15), 0);
+        EXPECT_NE(doc->GetElementById("preview_inventory_tooltip")->GetInnerRML().find(hide ? "Right-click to hide" : "Right-click to show"), Rml::String::npos);
+        context->ProcessMouseButtonDown(1, 0);
+        context->ProcessMouseButtonUp(1, 0);
+        sync_play_preview_inventory(panel);
+        ASSERT_EQ(session.pending_commands.size(), count + 1);
+        const auto& command = session.pending_commands.back();
+        EXPECT_EQ(command.kind, Kind::equipment_visibility);
+        EXPECT_EQ(command.param0, 4);
+        EXPECT_EQ(command.param1, int(hide));
+        EXPECT_EQ(command.target, item);
+        EXPECT_FALSE(panel.pending_item || panel.inventory_dragging);
+        EXPECT_EQ(slot->IsClassSet("concealed"), !hide);
+        auto next = *session.inventory;
+        next.icons.context.sequence = ++next.grid.context.sequence;
+        next.hidden_slots = hide ? 1u << 4 : 0u;
+        ASSERT_EQ(apply_live_inventory_snapshots(session, {&next, 1}).applied, 1u);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        EXPECT_EQ(doc->GetElementById("preview_equipment_slots")->GetChild(4)->IsClassSet("concealed"), hide);
+        EXPECT_EQ(panel.inventory_rows.equipment[4].item, item);
+    }
     // Start at opposite corners of the tall hand slot. Even a single large
     // motion outside the window must carry the icon and keep the release.
     const Rml::Vector2f outside{210, 190};

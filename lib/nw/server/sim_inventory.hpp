@@ -3,12 +3,13 @@
 #include "protocol.hpp"
 #include "view_protocol.hpp"
 
+#include <absl/container/flat_hash_map.h>
 #include <array>
 
 namespace nw::server {
 struct SimRuntime;
 
-// RNIV v1/v2, reliable and private to the controlled actor. One selected grid,
+// RNIV v1/v2/v3, reliable and private to the controlled actor. One selected grid,
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
 struct SimInventorySnapshot {
@@ -23,6 +24,7 @@ struct SimInventorySnapshot {
         uint8_t height = 0;
     };
     std::array<Footprint, 18> equipment_sizes{};
+    uint32_t hidden_slots = 0; // v3, before footprints. Does not remove equipment rows.
 };
 
 inline constexpr size_t sim_inventory_bytes_limit = max_message_bytes;
@@ -31,6 +33,15 @@ inline constexpr size_t sim_inventory_bytes_limit = max_message_bytes;
 // errors are logged per peer and never authorize reads of another actor.
 void collect_sim_inventory_updates(SimRuntime& runtime, std::span<const uint32_t> sessions,
     std::vector<uint32_t>& recipients, std::vector<std::string>& wires);
+
+// Drain after inventory collection. One area-scoped RNWV kind 19 per actor,
+// shared across observers for this publication. No private inventory data.
+struct SimEquipmentVisual {
+    std::string wire;
+    std::vector<uint32_t> recipients;
+};
+void collect_sim_equipment_visuals(SimRuntime& runtime, std::span<const uint32_t> sessions,
+    absl::flat_hash_map<uint64_t, SimEquipmentVisual>& visuals);
 
 bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
     std::span<SimInventorySnapshot> snapshots, std::string& error);

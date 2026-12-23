@@ -15,6 +15,8 @@
     .preview_equipment_slot { position: absolute; display: flex; align-items: center; justify-content: center; background: transparent; border: 1dp #8d795335; overflow: hidden; }
     .preview_equipment_slot.assigned { border-color: #a38c5e60; drag: drag-drop; }
     .preview_equipment_slot:hover, .preview_equipment_slot:focus { border-color: #d5b980; background: #b89b5818; }
+    .preview_equipment_slot.concealed { background: #669ec52e; border-color: #81b3d691; }
+    .preview_equipment_slot.concealed:hover { background: #669ec548; border-color: #abdaf7; }
     .preview_equipment_slot.inventory_drop_invalid { border-color: #dc5c64; background: #dc5c6418; }
     .preview_equipment_slot *, .preview_inventory_item *, #preview_inventory_drag *, .preview_inventory_cell { pointer-events: none; }
     .preview_slot_placeholder { position: absolute; left: 0dp; top: 0dp; opacity: 0.35; }

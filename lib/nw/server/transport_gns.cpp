@@ -2383,25 +2383,40 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
 
         if (!snapshot_sessions.empty()) {
+            const auto send_inventory_wire = [&](uint32_t index, const std::string& wire) {
+                const auto slot = slot_for_session[index];
+                if (slot == UINT32_MAX || peer_failed[slot]) { return false; }
+                const auto& peer = transport.connections[conn_indices[slot]];
+                if (!detail::connection_has_reliable_capacity(*transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                    || transport.sockets->SendMessageToConnection(peer.handle, wire.data(),
+                           static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                        != k_EResultOK) {
+                    return false;
+                }
+                out_stats.lane_b_bytes_sent += wire.size();
+                return true;
+            };
+
             std::vector<uint32_t> inventory_sessions;
             std::vector<std::string> inventories;
             collect_sim_inventory_updates(runtime, snapshot_sessions, inventory_sessions, inventories);
             for (size_t k = 0; k < inventories.size(); ++k) {
                 const auto index = inventory_sessions[k];
-                const auto slot = slot_for_session[index];
-                if (slot == UINT32_MAX || peer_failed[slot]) { continue; }
-                const auto& peer = transport.connections[conn_indices[slot]];
-                const auto& wire = inventories[k];
-                if (!detail::connection_has_reliable_capacity(*transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
-                    || transport.sockets->SendMessageToConnection(peer.handle, wire.data(),
-                           static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
-                        != k_EResultOK) {
-                    // Replaceable page. Retry from current authority, without losing events.
+                if (!send_inventory_wire(index, inventories[k])) {
                     auto& session = runtime.sessions[index];
                     session.inventory_dirty = session.equipment_visual_dirty = true;
-                    continue;
                 }
-                out_stats.lane_b_bytes_sent += wire.size();
+            }
+
+            absl::flat_hash_map<uint64_t, SimEquipmentVisual> equipment;
+            collect_sim_equipment_visuals(runtime, snapshot_sessions, equipment);
+            for (const auto& [actor, visual] : equipment) {
+                for (const auto viewer : visual.recipients) {
+                    if (!send_inventory_wire(viewer, visual.wire)) {
+                        // Retry only the missing model from current authority.
+                        runtime.sessions[viewer].pending_equipment_visuals.insert(actor);
+                    }
+                }
             }
 
             std::vector<uint32_t> conv_sessions;

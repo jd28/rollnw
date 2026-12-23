@@ -131,6 +131,39 @@ bool actor_in_area(ObjectHandle actor, ObjectHandle area)
 
 } // namespace
 
+uint32_t hidden_equipment_slots(ObjectHandle actor)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("hidden_equipment_slots");
+    if (profile.empty() || !kernel::objects().get<Creature>(actor)) { return 0; }
+    auto creature = smalls::Value::make_object(actor);
+    creature.type_id = rt.object_subtype_for_tag(actor.type);
+    const auto result = rt.execute_script(profile, "hidden_equipment_slots", {creature});
+    return result.ok() && result.value.type_id == rt.int_type()
+        ? static_cast<uint32_t>(result.value.data.ival) & visual_equipment_slots
+        : 0;
+}
+
+void set_equipment_visibility(std::span<EquipmentVisibility> requests)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("set_equipment_hidden");
+    for (auto& request : requests) {
+        request.applied = false;
+        if (profile.empty() || request.slot < 0 || request.slot >= 18
+            || !(visual_equipment_slots & (1u << request.slot))) { continue; }
+        const auto* actor = kernel::objects().get<Creature>(request.actor);
+        const auto* item = actor ? get_equipped_item(actor, static_cast<EquipIndex>(request.slot)) : nullptr;
+        if (!item || item->handle() != request.item) { continue; }
+
+        auto creature = smalls::Value::make_object(request.actor);
+        creature.type_id = rt.object_subtype_for_tag(request.actor.type);
+        const auto result = rt.execute_script(profile, "set_equipment_hidden",
+            {creature, smalls::Value::make_int(request.slot), smalls::Value::make_bool(request.hidden)});
+        request.applied = result.ok() && result.value.type_id == rt.bool_type() && result.value.data.bval;
+    }
+}
+
 void resolve_actor_animation_timings(std::span<ActorActionState> states)
 {
     std::vector<CreatureModelSelection> selections;

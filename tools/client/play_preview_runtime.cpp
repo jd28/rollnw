@@ -31,6 +31,7 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.inventory_visible = false;
     preview.inventory_dirty = true;
     preview.pending_item.reset();
+    preview.pending_visibility.reset();
     preview.inventory_actor = ObjectHandle{};
     preview.inventory_selection = ObjectHandle{};
     preview.inventory_rows = {};
@@ -132,7 +133,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
         return PreviewStatus::invalid_input;
     } else if (fixed_stats.tick_count > 0) {
         preview.pending_item.reset();
-        const auto tick_stats = tick_toolset_preview(
+        auto tick_stats = tick_toolset_preview(
             preview.session,
             std::span{preview.tick_inputs}.first(
                 fixed_stats.tick_count),
@@ -146,6 +147,20 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
                     || status == PreviewItemStatus::cancelled
                 ? ""
                 : preview_item_message(tick_stats.action_result);
+            preview.inventory_dirty = true;
+        }
+        if (tick_ok && preview.pending_visibility) {
+            auto& change = *preview.pending_visibility;
+            if (change.actor == preview.session.actor()) {
+                gameplay::set_equipment_visibility({&change, 1});
+            }
+            if (change.applied) {
+                tick_stats.action_result.changed = tick_stats.action_result.equipment_changed = true;
+                preview.item_message.clear();
+            } else {
+                preview.item_message = "Cannot change visibility for that item.";
+            }
+            preview.pending_visibility.reset();
             preview.inventory_dirty = true;
         }
         const bool items_ok = !tick_stats.action_result.changed || (tick_ok && renderer.update_toolset_preview_items(toolset_preview_item_world(preview.session), tick_stats.action_result));

@@ -122,9 +122,18 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
             .actor = nw::ObjectHandle::from_ull(0x101),
             .kind = SimCommandKind::respawn,
         },
+        SimCommand{
+            .sequence = 7,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .target = nw::ObjectHandle::from_ull(0x102),
+            .param0 = 4,
+            .param1 = 1,
+            .kind = SimCommandKind::equipment_visibility,
+        },
     };
     EXPECT_FALSE(is_dm_command_kind(SimCommandKind::inventory_page));
     EXPECT_FALSE(is_dm_command_kind(SimCommandKind::respawn));
+    EXPECT_FALSE(is_dm_command_kind(SimCommandKind::equipment_visibility));
 
     std::string wire;
     std::string error;
@@ -136,7 +145,7 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     EXPECT_EQ(decoded, pkt);
 
     // Player requests follow the DM commands in the wire format.
-    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::respawn) + 1;
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::equipment_visibility) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
     bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);
