@@ -33,6 +33,14 @@ struct BrowserPlayPreview {
     uint64_t area_open = 0;
 };
 
+// One pointer owns a drag until release. A live page read can replace every
+// displayed row, so keep the source identity independent of the row index.
+struct PlayInventoryDrag {
+    ObjectHandle item{};
+    int32_t slot = -1;
+    int32_t requested_page = -1;
+};
+
 // One detached F9 session/picker for the displayed area. The device connection
 // is owned separately. Simulation inputs/outputs retain existing batch layouts.
 struct PlayPreviewState {
@@ -68,7 +76,7 @@ struct PlayPreviewState {
     std::string item_message;
     bool inventory_visible = false;
     bool inventory_dirty = true;
-    bool inventory_dragging = false;
+    std::optional<PlayInventoryDrag> inventory_dragging;
     InventoryDragGeometry inventory_drag;
 
     bool placement_pending() const noexcept

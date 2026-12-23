@@ -16,15 +16,15 @@
     .preview_equipment_slot.assigned { border-color: #a38c5e60; drag: drag-drop; }
     .preview_equipment_slot:hover, .preview_equipment_slot:focus { border-color: #d5b980; background: #b89b5818; }
     .preview_equipment_slot.inventory_drop_invalid { border-color: #dc5c64; background: #dc5c6418; }
-    .preview_equipment_slot *, .preview_inventory_item *, .preview_inventory_cell { pointer-events: none; }
+    .preview_equipment_slot *, .preview_inventory_item *, #preview_inventory_drag *, .preview_inventory_cell { pointer-events: none; }
     .preview_slot_placeholder { position: absolute; left: 0dp; top: 0dp; opacity: 0.35; }
     .preview_equipment_image { position: relative; display: block; flex-shrink: 0; overflow: hidden; }
     .preview_equipment_image img { position: absolute; }
-    #preview_equipped_drag { display: none; position: absolute; pointer-events: none; z-index: 10; box-sizing: border-box; border: 1dp #e4ca91; background: #b89b5830; opacity: 0.65; color: #eee5d2; font-size: 10dp; }
-    #preview_equipped_drag.inventory_drag_source { display: block; }
+    #preview_inventory_drag { display: none; position: absolute; pointer-events: none; z-index: 10; box-sizing: border-box; border: 1dp #e4ca91; background: #b89b5830; opacity: 0.65; color: #eee5d2; font-size: 10dp; }
+    #preview_inventory_drag.inventory_drag_source { display: block; }
     #preview_inventory_board { position: relative; display: block; background: #08080630; border-top: 1dp #a38c5e70; border-left: 1dp #a38c5e70; }
     .preview_inventory_cell { position: absolute; display: block; width: 32dp; height: 32dp; border-right: 1dp #a38c5e70; border-bottom: 1dp #a38c5e70; }
-    .preview_inventory_item { position: absolute; background: transparent; border: 1dp transparent; overflow: hidden; }
+    .preview_inventory_item { drag: drag-drop; position: absolute; background: transparent; border: 1dp transparent; overflow: hidden; }
     .preview_inventory_item.selected { background: #b89b5820; border-color: #d5b980; }
     .preview_inventory_item:hover, .preview_inventory_item:focus { background: #b89b5818; border-color: #d5b980; }
     .preview_inventory_icon { position: absolute; left: 0dp; top: 0dp; }
@@ -36,8 +36,12 @@
     .inventory_chevron.left { transform: rotate(-135deg); margin-left: 3dp; }
     .inventory_chevron.right { transform: rotate(45deg); margin-right: 3dp; }
     .preview_inventory_page_marks { display: flex; align-items: center; }
-    .preview_inventory_page_mark { display: block; width: 4dp; height: 4dp; margin: 0dp 4dp; background: #a38c5e60; }
-    .preview_inventory_page_mark.active { background: #d5b980; }
+    .preview_inventory_page.preview_inventory_page_mark { width: 28dp; height: 28dp; background: transparent; border: 0dp; }
+    .preview_inventory_dot { display: block; width: 6dp; height: 6dp; border-radius: 3dp; background: #a38c5e98; pointer-events: none; }
+    .preview_inventory_page_mark.active .preview_inventory_dot { background: #efca85; width: 8dp; height: 8dp; border-radius: 4dp; }
+    .preview_inventory_page_mark:hover .preview_inventory_dot { background: #fff3d6; }
+    #preview_inventory_items.hidden { display: none; }
+    #preview_inventory_drag_items, #preview_inventory_drag_items * { pointer-events: none; }
     #preview_inventory_message { display: none; flex-shrink: 0; padding: 0dp 12dp 10dp; color: #e4c58d; font-size: 12dp; }
     #preview_inventory_message.visible { display: block; }
     #preview_inventory_tooltip { display: none; position: absolute; max-width: 240dp; padding: 4dp 7dp; background: #080806e8; border: 1dp #a38c5e90; color: #eee5d2; font-size: 12dp; pointer-events: none; z-index: 10; }
@@ -57,7 +61,7 @@
       </div>
       <div id="preview_inventory_message"></div>
     </div>
-    <div id="preview_equipped_drag"></div>
+    <div id="preview_inventory_drag"></div>
     <div id="preview_inventory_tooltip"></div>
   </div>
 </body>

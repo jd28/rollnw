@@ -33,6 +33,11 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (!event.key.repeat && event.key.key == SDLK_ESCAPE && state.play_preview.inventory_visible
+        && cancel_play_inventory_drag(state.play_preview)) {
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     if (state.mode == ClientMode::launcher) {
         if (state.launcher.import_modal.open) {
             if (!event.key.repeat && event.key.key == SDLK_ESCAPE && !state.launcher.import_modal.importing) {

@@ -326,7 +326,12 @@ unequip it, or move carried items within the pack. A translucent item follows th
 pointer and a footprint outline marks the exact destination cells. Occupied or
 out-of-bounds drops leave the item unchanged. Hover over an item to see its name.
 You can also select a carried item and click a slot, or click equipped gear
-to unequip it when no carried item is selected. Use **< / >** to cycle pack pages.
+to unequip it when no carried item is selected.
+
+Click a page dot or use **< / >** to browse the pack. To move an item
+between pages, keep holding the mouse button and hover over the destination dot.
+When the page opens, move the outline to the cells you want and release.
+Press **Escape** during a drag to cancel it and keep inventory open.
 
 Drag an item from your backpack or an equipment slot onto the map. Your
 character walks within reach and bends down to set it there. Equipped gear

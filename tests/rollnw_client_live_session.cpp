@@ -1218,6 +1218,7 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
             ASSERT_EQ(page.items.size(), 1u);
             EXPECT_EQ(page.items.front().item, item);
             if (request.inventory_cell.page >= 0) {
+                EXPECT_EQ(page.selection.page, request.inventory_cell.page);
                 EXPECT_EQ(page.items.front().row, request.inventory_cell.row);
                 EXPECT_EQ(page.items.front().column, request.inventory_cell.col);
             }
@@ -1225,6 +1226,12 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     };
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::unequip, {0, 4, 2}}));
     ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {0, 3, 5}}));
+    for (int page : {1, 0}) {
+        ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = page}));
+        ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->grid.pages.front().selection.page == page; }));
+        EXPECT_TRUE(session.inventory->grid.pages.front().items.empty());
+        ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {page, 2, 4}}));
+    }
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
     const auto* player = find_live_actor(session, session.controlled_actor);
     ASSERT_NE(player, nullptr);

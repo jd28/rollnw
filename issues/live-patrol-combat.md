@@ -216,7 +216,9 @@ resurrection discard old hits.
   reports an unavailable inventory. Reject invalid bounds, trailing data or
   mismatched identities. Ignore stale snapshots. Replace a held visual only
   on gear changes or recovery. The client owns the current page until replaced
-  or disconnected and retains the previous grid during native drag gestures.
+  or disconnected. During a drag, hovering over a page dot requests that page.
+  Keep the original item and grab point until release. Only a matching reply
+  replaces the destination grid. Escape cancels without closing the inventory.
   An idle frame checks the revision. Live clicks and drops use the same action
   commands as other clients. The server validates proficiency and space.
 
@@ -253,5 +255,4 @@ tests cover a cancelled swing, miss, hit and lethal result after a baseline.
 
 - The pose and event streams arrive independently. A late HP or death
   pose can still trail the result on a remote client.
-- An interactive session still needs to confirm dropped-item placement.
 - Other players' worn equipment changes and shared quest turn-in rules remain open.

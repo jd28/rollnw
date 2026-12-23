@@ -709,6 +709,16 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     context->ProcessMouseMove(static_cast<int>(pack_item->GetAbsoluteLeft() + 8),
         static_cast<int>(pack_item->GetAbsoluteTop() + 8), 0);
     context->ProcessMouseButtonDown(0, 0);
+    auto* second_page = preview.inventory_document->QuerySelector(".preview_inventory_page_mark[data-page='1']");
+    ASSERT_NE(second_page, nullptr);
+    context->ProcessMouseMove(static_cast<int>(second_page->GetAbsoluteLeft() + 12),
+        static_cast<int>(second_page->GetAbsoluteTop() + 12), 0);
+    sync_play_preview_inventory(preview);
+    context->Update();
+    ASSERT_TRUE(preview.inventory_dragging);
+    EXPECT_TRUE(second_page->IsClassSet("active"));
+    EXPECT_EQ(preview.inventory_page, 1);
+    EXPECT_FALSE(preview.pending_item);
     context->ProcessMouseMove(static_cast<int>(pack_board->GetAbsoluteLeft() + 6 * 32 + 8),
         static_cast<int>(pack_board->GetAbsoluteTop() + 2 * 32 + 8), 0);
     context->Update();
@@ -717,9 +727,12 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     ASSERT_NE(footprint, nullptr);
     EXPECT_EQ(footprint->GetOffsetWidth(), static_cast<float>(preview.inventory_drag.width * 32));
     EXPECT_EQ(footprint->GetOffsetHeight(), static_cast<float>(preview.inventory_drag.height * 32));
+    capture("tmp/preview-inventory-drag-page.png");
     context->ProcessMouseButtonUp(0, 0);
     ASSERT_TRUE(preview.pending_item);
     EXPECT_EQ(preview.pending_item->action, PreviewItemAction::move_inventory);
+    EXPECT_EQ(preview.pending_item->item, item);
+    EXPECT_EQ(preview.pending_item->inventory_cell.page, 1);
     EXPECT_EQ(preview.pending_item->inventory_cell.col, 6);
     EXPECT_EQ(preview.pending_item->inventory_cell.row, 2 + preview.inventory_drag.height - 1);
     const auto destination_cell = preview.pending_item->inventory_cell;
@@ -733,6 +746,7 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     sync_play_preview_inventory(preview);
     const auto relocated = std::ranges::find(preview.inventory_rows.inventory, item, &InventoryRow::item);
     ASSERT_NE(relocated, preview.inventory_rows.inventory.end());
+    EXPECT_EQ(relocated->page, destination_cell.page);
     EXPECT_EQ(relocated->column, destination_cell.col);
     EXPECT_EQ(relocated->row, destination_cell.row);
 
