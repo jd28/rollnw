@@ -1154,6 +1154,11 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     LivePlaySession observer;
     LiveConnection second;
     bool connected = false;
+    const auto rejected = [](const LivePlaySession& peer) {
+        return std::ranges::any_of(peer.recent_events, [&](const auto& row) {
+            return row.event.kind == server::SimEventKind::command_rejected && row.event.source == peer.controlled_actor;
+        });
+    };
     const auto until = [&](auto done) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
         do {
@@ -1161,10 +1166,16 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
             if (connected) {
                 ASSERT_TRUE(pump_live_connection(second, observer, steady_seconds())) << second.diagnostic;
             }
-            ASSERT_TRUE(session.inventory_error.empty()) << session.inventory_error;
+            ASSERT_FALSE(rejected(session));
             if (done()) { return; }
             std::this_thread::sleep_for(std::chrono::milliseconds{5});
         } while (std::chrono::steady_clock::now() < deadline);
+        for (const auto* peer : {&session, &observer}) {
+            if (const auto* actor = find_live_actor(*peer, peer->controlled_actor)) {
+                const auto pos = actor->current.position;
+                ADD_FAILURE() << "Last position " << pos.x << ", " << pos.y << ", " << pos.z << " loot seq " << peer->loot_sequence;
+            }
+        }
         FAIL() << "Timed out waiting for inventory, phase " << static_cast<int>(session.phase)
                << ", sequence " << (session.inventory ? session.inventory->grid.context.sequence : 0)
                << ", area loaded " << session.area_view.has_value() << " " << conn.diagnostic;
@@ -1292,6 +1303,94 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::drop, {}, ground}));
     ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::pickup}));
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
+    ObjectHandle chest{};
+    for (const auto& obj : session.area_view->view.objects) {
+        if (obj.object.type == ObjectType::placeable) { chest = obj.object; }
+    }
+    ASSERT_NE(chest, ObjectHandle{});
+    const LiveActionRequest open{Kind::interact_placeable, chest};
+    ASSERT_NO_FATAL_FAILURE(send(open));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.inventory; }));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return std::ranges::find(observer.open_containers, chest) != observer.open_containers.end(); }));
+    EXPECT_FALSE(observer.loot);
+    EXPECT_EQ(session.open_containers, observer.open_containers);
+    ASSERT_EQ(session.loot->grid.scope, chest);
+    ASSERT_EQ(session.loot->grid.pages.front().items.size(), 2u);
+    ASSERT_EQ(enqueue_live_actions(observer, {&open, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return observer.loot && observer.inventory; }));
+    EXPECT_EQ(session.loot->grid.pages, observer.loot->grid.pages);
+    const auto spare = session.loot->grid.pages.front().items.front().item;
+    using Op = server::LootOperation;
+    auto transfer = [&](Op op, int cell = -1) {
+        return LiveActionRequest{.kind = Kind::loot, .target = chest, .param0 = static_cast<int32_t>(spare.to_ull()), .param1 = static_cast<int32_t>(spare.to_ull() >> 32), .param2 = cell, .flags = static_cast<uint8_t>(op)};
+    };
+    const auto take = transfer(Op::take, server::pack_sim_inventory_cell(0, 4, 2));
+    ASSERT_NO_FATAL_FAILURE(send(take));
+    ASSERT_NO_FATAL_FAILURE(until([&] {
+        return session.loot && session.loot->grid.pages.front().items.size() == 1
+            && session.inventory->grid.pages.front().items.size() == 1;
+    }));
+    const auto cell = session.inventory->grid.pages.front().items.front();
+    EXPECT_EQ(cell.item, spare);
+    EXPECT_EQ(cell.row, 4);
+    EXPECT_EQ(cell.column, 2);
+    // A second take carrying a stale handle must fail without duplicating it.
+    ASSERT_EQ(enqueue_live_actions(observer, {&take, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return rejected(observer); }));
+    ASSERT_TRUE(observer.loot);
+    EXPECT_EQ(session.loot->grid.pages, observer.loot->grid.pages);
+    EXPECT_TRUE(observer.inventory->grid.pages.front().items.empty());
+    observer.recent_events.clear();
+    const auto stale_move = transfer(Op::move, server::pack_sim_inventory_cell(0, 4, 5));
+    ASSERT_EQ(enqueue_live_actions(observer, {&stale_move, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return rejected(observer); }));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::page, 1)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 1; }));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::store, server::pack_sim_inventory_cell(1, 4, 5))));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().items.size() == 1
+                                            && session.inventory->grid.pages.front().items.empty(); }));
+    const auto stored = session.loot->grid.pages.front().items.front();
+    EXPECT_EQ(stored.item, spare);
+    EXPECT_EQ(stored.column, 5);
+    EXPECT_EQ(stored.row, 4);
+
+    // Reorganize the chest without changing either player's backpack. The
+    // observer stays on page zero and must see the dagger arrive and leave.
+    const auto before_move = session.inventory->grid.context.sequence;
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::page, 0)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 0; }));
+    const auto to_first = server::pack_loot_drag_cell(1, server::pack_sim_inventory_cell(0, 4, 5));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::move, to_first)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 2
+                                            && session.loot->grid.pages == observer.loot->grid.pages; }));
+    const auto& items = observer.loot->grid.pages.front().items;
+    const auto moved = std::ranges::find_if(items, [&](const auto& row) { return row.item == spare; });
+    ASSERT_NE(moved, items.end());
+    EXPECT_EQ(moved->column, 5);
+    EXPECT_EQ(moved->row, 4);
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::page, 1)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 1; }));
+    const auto to_second = server::pack_loot_drag_cell(0, server::pack_sim_inventory_cell(1, 4, 5));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::move, to_second)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 1
+                                            && observer.loot->grid.pages.front().items.size() == 1; }));
+    EXPECT_EQ(session.inventory->grid.context.sequence, before_move);
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::take_all)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && observer.loot->grid.pages.front().items.empty()
+                                            && session.loot->grid.pages.front().items.empty() && session.inventory->grid.pages.front().items.size() == 2; }));
+    // A second Take All on the now-empty chest must produce neither a
+    // rejection nor a replacement backpack. Wait for the subsequent close.
+    const auto backpack_sequence = session.inventory->grid.context.sequence;
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::take_all)));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::close)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return !session.loot; }));
+    EXPECT_EQ(session.inventory->grid.context.sequence, backpack_sequence);
+    ASSERT_TRUE(observer.loot);
+    ASSERT_EQ(session.open_containers.size(), 1u);
+    EXPECT_EQ(session.open_containers.front(), chest);
+    const LiveActionRequest leave{.kind = Kind::move_to, .point = ground};
+    ASSERT_EQ(enqueue_live_actions(observer, {&leave, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return !observer.loot && session.open_containers.empty() && observer.open_containers.empty(); }));
     disconnect_live(second, &observer);
     disconnect_live(conn, &session);
     server.stop();

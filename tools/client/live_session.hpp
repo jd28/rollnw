@@ -204,6 +204,7 @@ struct LivePlaySession {
 
     // Replicated door states + door_index -> dense slot lookup.
     std::vector<LiveDoorState> doors;
+    std::vector<ObjectHandle> open_containers;
     absl::flat_hash_map<uint32_t, uint32_t> door_slot_by_index;
 
     // Bounded reliable event history + resync tracking.
@@ -230,7 +231,8 @@ struct LivePlaySession {
     bool has_conversation_tick = false;
 
     std::optional<server::SimInventorySnapshot> inventory;
-    std::string inventory_error;
+    std::optional<server::SimInventorySnapshot> loot;
+    uint64_t loot_sequence = 0;
     absl::flat_hash_map<uint64_t, server::ObjectVisualSnapshot> pending_equipment_visuals;
     std::optional<server::SimJournalSnapshot> active_journal;
     uint64_t last_journal_tick = 0;

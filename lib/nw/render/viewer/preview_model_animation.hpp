@@ -67,6 +67,8 @@ enum class AreaDoorAnimationPhase : uint8_t {
     transition,
 };
 
+// Placeable containers use the same transition/hold sampler and F9 lease.
+// Their states are closed and open1, with no directional side.
 struct AreaDoorAnimationInput {
     nw::ObjectHandle owner{};
     AreaDoorAnimationState state = AreaDoorAnimationState::closed;
@@ -81,6 +83,7 @@ struct AreaDoorAnimationStats {
     uint32_t changed_model_count = 0;
     uint32_t missing_clip_count = 0;
     uint32_t frozen_transition_count = 0;
+    uint32_t playing_transition_count = 0;
 };
 
 /// Cold F9 lease storage. Acquisition copies every matched door model's

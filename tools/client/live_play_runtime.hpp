@@ -355,7 +355,6 @@ struct LivePlayRuntime {
     double lmb_hold_start_s = 0.0;
     glm::vec2 lmb_hold_start_point{0.0f};
     glm::vec2 lmb_hold_cursor_point{0.0f};
-    bool viewport_cursor_active = false;
 
     // Per-area query-only physics world for camera terrain/ground clearance
     // and future dynamic/world queries.

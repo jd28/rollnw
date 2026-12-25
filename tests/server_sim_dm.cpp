@@ -145,7 +145,7 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     EXPECT_EQ(decoded, pkt);
 
     // Player requests follow the DM commands in the wire format.
-    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::equipment_visibility) + 1;
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::loot) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
     bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);
@@ -192,7 +192,7 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     EXPECT_EQ(ev_decoded, batch);
 
     // Reject the first event kind beyond the supported range in both directions.
-    constexpr auto invalid_event = static_cast<uint8_t>(SimEventKind::attack_windup) + 1;
+    constexpr auto invalid_event = static_cast<uint8_t>(SimEventKind::container_state_changed) + 1;
     SimEventBatch bad_ev = batch;
     bad_ev.events.resize(1);
     bad_ev.events[0].kind = static_cast<SimEventKind>(invalid_event);

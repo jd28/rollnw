@@ -121,6 +121,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::equip_item:
     case SimCommandKind::unequip_item:
     case SimCommandKind::move_inventory:
+    case SimCommandKind::loot:
     case SimCommandKind::equipment_visibility:
     case SimCommandKind::inventory_page:
     case SimCommandKind::respawn:
@@ -253,6 +254,7 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.has_pose_tick = false;
 
     session.doors.clear();
+    session.open_containers.clear();
     session.door_slot_by_index.clear();
 
     session.recent_events.clear();
@@ -261,7 +263,8 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.attack_target = ObjectHandle{};
     session.item_transfers.clear();
     session.inventory.reset();
-    session.inventory_error.clear();
+    session.loot.reset();
+    session.loot_sequence = 0;
     session.pending_equipment_visuals.clear();
     session.last_event_tick = 0;
     session.has_event_tick = false;
@@ -859,20 +862,24 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     const auto kind = static_cast<server::SimCommandKind>(ev.value0);
                     if (kind == server::SimCommandKind::respawn && live_controlled_actor_dead(session)) {
                         session.respawn = LiveRespawnState::rejected;
+                    } else if (kind == server::SimCommandKind::loot) {
+                        LOG_F(INFO, "[inventory] Cannot transfer that item. Check the space and try again.");
                     } else if (kind == server::SimCommandKind::equipment_visibility) {
-                        session.inventory_error = "Cannot change visibility for that item.";
+                        LOG_F(INFO, "[inventory] Cannot change visibility for that item.");
                     } else if (kind == server::SimCommandKind::inventory_page) {
-                        session.inventory_error = "Inventory unavailable. Close and reopen to retry.";
+                        LOG_F(INFO, "[inventory] Inventory unavailable. Close and reopen to retry.");
                     } else if (kind == server::SimCommandKind::drop_item) {
-                        session.inventory_error = "Cannot drop that item here.";
+                        LOG_F(INFO, "[inventory] Cannot drop that item here.");
                     } else if (kind == server::SimCommandKind::equip_item || kind == server::SimCommandKind::unequip_item
                         || kind == server::SimCommandKind::move_inventory) {
-                        session.inventory_error = "Cannot move that item. Check the slot, requirements and pack space.";
+                        LOG_F(INFO, "[inventory] Cannot move that item. Check the slot, requirements and pack space.");
                     }
                 }
                 break;
             case server::SimEventKind::resync_required:
                 session.inventory.reset();
+                session.loot.reset();
+                session.loot_sequence = 0;
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.respawn = LiveRespawnState::ready;
@@ -882,11 +889,25 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.actor_index_by_handle.clear();
                 session.has_pose_clock_origin = false;
                 session.doors.clear();
+                session.open_containers.clear();
                 session.door_slot_by_index.clear();
                 if (ev.target != ObjectHandle{}) {
                     session.area_handle = ev.target;
                 }
                 break;
+
+            case server::SimEventKind::container_state_changed: {
+                if (ev.source != session.area_handle || ev.target.type != ObjectType::placeable
+                    || ev.target.id == object_invalid || (ev.value0 != 0 && ev.value0 != 1)) { break; }
+                auto& open = session.open_containers;
+                const auto it = std::ranges::lower_bound(open, ev.target);
+                if (it != open.end() && *it == ev.target) {
+                    if (!ev.value0) { open.erase(it); }
+                } else if (ev.value0 && open.size() < live_max_replicated_doors) {
+                    open.insert(it, ev.target);
+                }
+                break;
+            }
 
             case server::SimEventKind::door_state_changed: {
                 if (ev.value0 >= 0 && ev.value1 >= 0 && ev.value1 <= 2 && finite_vec3(ev.point)) {
@@ -959,6 +980,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
             case server::SimEventKind::area_changed: {
                 session.item_transfers.clear();
                 session.inventory.reset();
+                session.loot.reset();
+                session.loot_sequence = 0;
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.respawn = LiveRespawnState::ready;
@@ -1003,6 +1026,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.actor_index_by_handle.clear();
                 session.has_pose_clock_origin = false;
                 session.doors.clear();
+                session.open_containers.clear();
                 session.door_slot_by_index.clear();
                 session.area_view.reset();
                 session.area_view_ready = false;
@@ -1018,6 +1042,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 if (ev.target != ObjectHandle{} && ev.target != session.controlled_actor) {
                     clear_live_dialogue(session);
                     session.inventory.reset();
+                    session.loot.reset();
+                    session.loot_sequence = 0;
                     session.pending_equipment_visuals.clear();
                     session.active_journal.reset();
                     session.controlled_actor = ev.target;
@@ -1134,6 +1160,25 @@ LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
     LiveIngestStats stats;
     for (auto& snapshot : snapshots) {
         const auto& grid = snapshot.grid;
+        if (snapshot.viewer != ObjectHandle{}) {
+            if (!session.world || grid.context.world != session.world || snapshot.viewer != session.controlled_actor
+                || snapshot.area != session.area_handle || (!grid.pages.empty() && (grid.pages.size() != 1 || grid.scope.type != ObjectType::placeable || grid.pages[0].selection.owner != grid.scope))) {
+                ++stats.dropped_invalid;
+                continue;
+            }
+            if (grid.context.sequence <= session.loot_sequence) {
+                ++stats.dropped_stale;
+                continue;
+            }
+            session.loot_sequence = grid.context.sequence;
+            if (grid.pages.empty()) {
+                session.loot.reset();
+            } else {
+                session.loot = std::move(snapshot);
+            }
+            ++stats.applied;
+            continue;
+        }
         if (!session.world || grid.context.world != session.world || grid.scope != session.controlled_actor
             || grid.pages.size() != 1 || grid.pages[0].selection.owner != session.controlled_actor) {
             ++stats.dropped_invalid;
@@ -1146,7 +1191,6 @@ LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
         if (!snapshot.appearance.view.objects.empty()) {
             session.pending_equipment_visuals[grid.scope.to_ull()] = std::move(snapshot.appearance);
         }
-        session.inventory_error.clear();
         session.inventory = std::move(snapshot);
         ++stats.applied;
     }

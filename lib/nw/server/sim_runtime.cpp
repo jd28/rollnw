@@ -163,6 +163,8 @@ bool within_placeable_interact_reach(glm::vec3 plc_pos, glm::vec3 approach_pos,
     return horizontal_dist_sq(actor_pos, approach_pos) <= approach_arrive_sq;
 }
 
+} // namespace
+
 glm::vec3 resolve_placeable_approach_position(AreaNavigationState& nav, uint16_t surface,
     glm::vec3 plc_pos, glm::vec3 actor_pos) noexcept
 {
@@ -226,6 +228,8 @@ glm::vec3 resolve_placeable_approach_position(AreaNavigationState& nav, uint16_t
     }
     return plc_pos;
 }
+
+namespace {
 
 struct OwnedScriptCall {
     std::string module;
@@ -306,6 +310,7 @@ SimScriptKind sim_script_kind_for_game_event(gameplay::GameEventKind kind) noexc
         return SimScriptKind::door_event;
     case GK::placeable_used:
     case GK::placeable_open:
+    case GK::placeable_inventory_disturbed:
     case GK::placeable_closed:
     case GK::placeable_damaged:
     case GK::placeable_death:
@@ -515,13 +520,25 @@ bool stage_session_reliable_event(SimSessionInputState& session, const SimEventR
     return true;
 }
 
+// The private view is per player. Publish the union of open lids in each
+// area, including to late arrivals, and close only after the last viewer.
 void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
 {
+    std::vector<std::pair<AreaInstanceId, ObjectHandle>> open;
+    for (size_t i = 0; i < runtime.sessions.size() && i < runtime.world.session_controls.size(); ++i) {
+        const auto& loot = runtime.sessions[i].loot;
+        if (loot.chest == ObjectHandle{}) { continue; }
+        const auto& binding = runtime.world.session_controls[i];
+        if (binding.bound() && binding.actor == loot.actor) { open.emplace_back(binding.area, loot.chest); }
+    }
+    std::ranges::sort(open, {}, &decltype(open)::value_type::second);
+    std::vector<ObjectHandle> current;
     for (size_t s = 0; s < runtime.sessions.size(); ++s) {
         auto& session = runtime.sessions[s];
         if (s < runtime.peer_events.size() && !runtime.peer_events[s].empty()) {
             for (const auto& ev : runtime.peer_events[s]) {
                 if (ev.kind == SimEventKind::control_changed || ev.kind == SimEventKind::area_changed) {
+                    if (ev.kind == SimEventKind::area_changed) { session.visible_open_containers.clear(); }
                     session.inventory_page = 0;
                     session.inventory_dirty = session.equipment_visual_dirty = true;
                 }
@@ -532,6 +549,23 @@ void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
         }
         if (s < runtime.world.session_controls.size()) {
             const auto& binding = runtime.world.session_controls[s];
+            auto& previous = session.visible_open_containers;
+            if (binding.bound() && (!open.empty() || !previous.empty()) && !session.resync_required) {
+                current.clear();
+                for (const auto& [area, chest] : open) {
+                    if (area == binding.area && (current.empty() || current.back() != chest)) { current.push_back(chest); }
+                }
+                if (const auto* area = find_sim_area(runtime.world, binding.area); area && previous != current) {
+                    const auto changes = [&](const auto& from, const auto& to, bool opened) {
+                        for (const auto chest : from) {
+                            if (std::ranges::binary_search(to, chest)) { continue; }
+                            if (!stage_session_reliable_event(session, {.source = area->area_handle, .target = chest, .value0 = int(opened), .kind = SimEventKind::container_state_changed, .status = static_cast<uint8_t>(Status::ok)})) { return false; }
+                        }
+                        return true;
+                    };
+                    if (changes(previous, current, false) && changes(current, previous, true)) { previous = current; }
+                }
+            }
             if (binding.bound() && binding.area.slot < runtime.area_events.size()
                 && !runtime.area_events[binding.area.slot].empty()) {
                 for (const auto& ev : runtime.area_events[binding.area.slot]) {
@@ -1428,8 +1462,13 @@ void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_ind
                         own_avatar != ObjectHandle{} ? own_avatar_area : binding.area,
                         leave_area, leave_idx);
 
-                    std::array<gameplay::GameEvent, 2> leave_events{};
+                    std::array<gameplay::GameEvent, 3> leave_events{};
                     size_t leave_count = 0;
+                    const auto& loot = runtime.sessions[session_index].loot;
+                    if (loot.chest != ObjectHandle{}) {
+                        leave_events[leave_count++] = gameplay::GameEvent{
+                            .target = loot.chest, .actor = loot.actor, .kind = gameplay::GameEventKind::placeable_closed};
+                    }
                     if (leave_area && leave_area->area_handle != ObjectHandle{}) {
                         leave_events[leave_count++] = gameplay::GameEvent{
                             .target = leave_area->area_handle,
@@ -1955,6 +1994,8 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     session.resync_required = false;
     session.owns_spawned_actor = false;
     session.inventory_sequence = 0;
+    session.loot = {};
+    session.visible_open_containers.clear();
     session.inventory_page = 0;
     session.inventory_dirty = session.equipment_visual_dirty = false;
     session.journal_snapshot_dirty = false;
@@ -2669,6 +2710,17 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 }
                 break;
             }
+            case SimCommandKind::loot: {
+                if (!apply_loot_commands(session.loot, cmd.actor, area->area_handle, area->poses[actor_idx].position, {&cmd, 1}, runtime.game_events)) {
+                    ++out_stats.admission.rejected_invalid;
+                    push_peer_rejection(runtime, s, cmd, Status::rejected);
+                    continue;
+                }
+                const auto op = static_cast<LootOperation>(cmd.flags);
+                session.inventory_dirty |= session.loot.dirty
+                    && (op == LootOperation::take || op == LootOperation::store || op == LootOperation::take_all);
+                break;
+            }
             case SimCommandKind::interact_placeable: {
                 auto& objects = nw::kernel::objects();
                 const auto* plc = objects.get<nw::Placeable>(cmd.target);
@@ -2696,11 +2748,15 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         .kind = gameplay::GameEventKind::placeable_used,
                     };
                     gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                    if (apply_loot_commands(session.loot, cmd.actor, area->area_handle, actor_pos, {&cmd, 1}, runtime.game_events)) {
+                        session.inventory_dirty = true;
+                        per_area_actions[slot].push_back({.actor_index = actor_idx, .kind = gameplay::ActionKind::cancel});
+                    }
                 } else {
                     runtime.area_pending_placeables[slot].push_back(SimPendingPlaceableInteract{
                         .actor = cmd.actor,
                         .placeable = cmd.target,
-                        .placeable_position = plc_sp->position,
+                        .session_index = s,
                         .approach_position = approach,
                     });
                     per_area_actions[slot].push_back(gameplay::ActorActionRequest{
@@ -3169,6 +3225,14 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                 .kind = gameplay::GameEventKind::placeable_used,
                             };
                             gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                            const auto s = entry.session_index;
+                            if (s < runtime.world.session_controls.size() && s < runtime.sessions.size()) {
+                                const auto& control = runtime.world.session_controls[s];
+                                if (!control.bound() || control.actor != entry.actor || control.area.slot != slot) { continue; }
+                                auto& session = runtime.sessions[s];
+                                const SimCommand open{.actor = entry.actor, .target = entry.placeable, .kind = SimCommandKind::interact_placeable};
+                                session.inventory_dirty |= apply_loot_commands(session.loot, entry.actor, area.area_handle, area.poses[idx].position, {&open, 1}, runtime.game_events);
+                            }
                             continue;
                         }
                         const bool still_moving = (idx < area.actions.size()
@@ -3585,6 +3649,17 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         }
     }
 
+    for (size_t s = 0; s < runtime.sessions.size() && s < runtime.world.session_controls.size(); ++s) {
+        auto& loot = runtime.sessions[s].loot;
+        if (loot.chest == ObjectHandle{}) { continue; }
+        const auto& control = runtime.world.session_controls[s];
+        const auto* area = control.bound() ? find_sim_area(runtime.world, control.area) : nullptr;
+        if (!area || control.actor != loot.actor || control.actor_index >= area->poses.size()
+            || (area->poses[control.actor_index].flags & pose_flag_dead)
+            || !can_loot(loot.chest, area->area_handle, area->poses[control.actor_index].position)) {
+            close_loot(loot, runtime.game_events);
+        }
+    }
     prune_session_conversations(runtime, rt);
     if (out_timings) {
         out_timings->s6_events_combat_ns = elapsed_ns(s6_start, SteadyClock::now());
@@ -4286,6 +4361,8 @@ bool stage_sim_resync_snapshots(SimRuntime& runtime, uint32_t session_index)
     auto& session = runtime.sessions[session_index];
     const auto& binding = runtime.world.session_controls[session_index];
     session.pending_conversation_snapshots.clear();
+    session.visible_open_containers.clear();
+    if (session.loot.chest != ObjectHandle{}) { session.loot.dirty = true; }
     if (!binding.bound()) {
         return false;
     }

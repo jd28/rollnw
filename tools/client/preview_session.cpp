@@ -16,11 +16,14 @@
 #include <nw/objects/AreaSpatialIndex.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/objects/ObjectDisplay.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/Placeable.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/component_propset_json.hpp>
 #include <nw/server/navigation_bake.hpp>
 #include <nw/server/sim_navigation.hpp>
+#include <nw/server/sim_runtime.hpp>
 #include <nw/server/sim_world.hpp>
 #include <nw/server/world.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -217,14 +220,14 @@ struct ToolsetPreviewSession::Impl {
     // (Resolved Decision #4: zero-latency local preview backed by SimWorld +
     // AreaNavigationState, keeping the --mode preview loopback seam clean).
     server::World sim_world_meta;
-    server::SimWorld sim;
+    server::SimRuntime runtime;
     server::AreaInstanceId sim_area_id{};
     server::AreaNavigationState sim_nav;
 
     // The preview session owns exactly one controlled actor.
     nav::NavWorldState& actor_world()
     {
-        const auto* shard = server::find_sim_area(sim, sim_area_id);
+        const auto* shard = server::find_sim_area(runtime.world, sim_area_id);
         return server::actor_nav_world(sim_nav, shard && !shard->routes.empty() ? shard->routes[0].surface : 0);
     }
 
@@ -239,6 +242,12 @@ struct ToolsetPreviewSession::Impl {
     ObjectHandle actor{};
     ObjectHandle item_area{};
     Vector<ObjectHandle> authored_items;
+    Vector<ObjectHandle> containers;
+    server::SimLootState loot;
+    ObjectHandle approaching{};
+    size_t approaching_index = 0;
+    ObjectHandle open_container{};
+    std::optional<server::SimCommand> pending_loot;
     Vector<ObjectHandle> ground_items;
     uint64_t service_generation = 0;
     uint64_t item_revision = 0;
@@ -263,8 +272,17 @@ struct ToolsetPreviewSession::Impl {
 
     void clear() noexcept
     {
+        if (loot.chest != ObjectHandle{} && service_generation == kernel::services().generation()) {
+            try {
+                server::close_loot(loot, runtime.game_events);
+                server::SimScriptTickStats scripts;
+                server::flush_sim_events(runtime, scripts);
+            } catch (...) {
+                // Always release owned objects, even if a close hook failed.
+            }
+        }
         if (sim_nav.initialized) {
-            if (auto* sim_area = server::find_sim_area(sim, sim_area_id)) {
+            if (auto* sim_area = server::find_sim_area(runtime.world, sim_area_id)) {
                 if (!sim_area->actor_handles.empty()) {
                     const std::array<uint32_t, 1> actor_indices{0};
                     server::release_area_nav_actors(*sim_area, sim_nav, actor_indices);
@@ -272,7 +290,7 @@ struct ToolsetPreviewSession::Impl {
             }
         }
         sim_nav = server::AreaNavigationState{};
-        sim = server::SimWorld{};
+        runtime = server::SimRuntime{};
         sim_world_meta = server::World{};
         sim_area_id = server::AreaInstanceId{};
 
@@ -289,6 +307,11 @@ struct ToolsetPreviewSession::Impl {
         }
         item_area = ObjectHandle{};
         authored_items.clear();
+        containers.clear();
+        loot = {};
+        approaching = ObjectHandle{};
+        pending_loot.reset();
+        open_container = ObjectHandle{};
         ground_items.clear();
         service_generation = 0;
         item_revision = 0;
@@ -593,6 +616,25 @@ PreviewSessionStartResult start_toolset_preview(
         state.authored_items.push_back(source->handle());
         state.ground_items.push_back(clone->handle());
     }
+    for (const auto* source : area->placeables) {
+        if (!source) { continue; }
+        const auto handle = source->handle();
+        uint8_t flags = 0;
+        if (!kernel::runtime().profile_object_interaction_flags({&handle, 1}, {&flags, 1})
+            || !(flags & object_interact_inventory)) { continue; }
+        nlohmann::json archive;
+        auto* clone = object_to_component_propset_json(source, archive, &kernel::runtime(), SerializationProfile::instance)
+            ? kernel::objects().load_instance<Placeable>(archive)
+            : nullptr;
+        if (clone) { item_area->placeables.push_back(clone); }
+        if (!clone || !kernel::objects().components().set_area(clone->handle(), state.item_area.id)) {
+            stop_toolset_preview(session);
+            result.status = PreviewStatus::actor_failed;
+            result.diagnostic = "Preview container snapshot failed";
+            return result;
+        }
+        state.containers.push_back(handle);
+    }
     if (!kernel::objects().components().set_area(state.actor, state.item_area.id)) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
@@ -603,7 +645,7 @@ PreviewSessionStartResult start_toolset_preview(
     // Mount the detached preview area inside an in-process SimWorld.
     state.sim_world_meta = server::World{};
     if (!server::initialize_world(state.sim_world_meta, 1, 1)
-        || !server::initialize_sim_world(state.sim, state.sim_world_meta,
+        || !server::initialize_sim_runtime(state.runtime, state.sim_world_meta,
             server::RunMode::preview_game, 0x50524556u, 0, 1)) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
@@ -615,7 +657,7 @@ PreviewSessionStartResult start_toolset_preview(
     };
     std::array<server::AreaInstanceId, 1> area_ids{};
     std::array<server::Status, 1> area_statuses{};
-    if (!server::register_sim_areas(state.sim, area_regs, area_ids, area_statuses)
+    if (!server::register_sim_areas(state.runtime.world, area_regs, area_ids, area_statuses)
         || area_statuses[0] != server::Status::ok) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
@@ -623,7 +665,7 @@ PreviewSessionStartResult start_toolset_preview(
         return result;
     }
     state.sim_area_id = area_ids[0];
-    auto* sim_area = server::find_sim_area(state.sim, state.sim_area_id);
+    auto* sim_area = server::find_sim_area(state.runtime.world, state.sim_area_id);
     if (!sim_area) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
@@ -642,7 +684,7 @@ PreviewSessionStartResult start_toolset_preview(
     };
     std::array<uint32_t, 1> spawn_indices{};
     std::array<server::Status, 1> spawn_statuses{};
-    if (!server::spawn_sim_actors(state.sim, spawn_reqs, spawn_indices, spawn_statuses)
+    if (!server::spawn_sim_actors(state.runtime.world, spawn_reqs, spawn_indices, spawn_statuses)
         || spawn_statuses[0] != server::Status::ok) {
         stop_toolset_preview(session);
         result.status = PreviewStatus::actor_failed;
@@ -696,17 +738,29 @@ PreviewSessionStartResult start_toolset_preview(
     return result;
 }
 
+bool ToolsetPreviewSession::queue_loot(const server::SimCommand& command)
+{
+    if (!active() || (command.kind != server::SimCommandKind::loot && command.kind != server::SimCommandKind::interact_placeable)) { return false; }
+    const auto page = static_cast<uint8_t>(server::LootOperation::page);
+    if (impl_->pending_loot && command.flags != static_cast<uint8_t>(server::LootOperation::close)
+        && !(impl_->pending_loot->flags == page && command.flags == page)) { return false; }
+    impl_->pending_loot = command;
+    impl_->pending_loot->actor = impl_->actor;
+    return true;
+}
+
 PreviewItemWorldView toolset_preview_item_world(const ToolsetPreviewSession& session) noexcept
 {
     if (!session.impl_ || !session.impl_->active) { return {}; }
     const auto& state = *session.impl_;
-    return {state.item_area, state.authored_items, state.ground_items, state.item_revision};
+    return {state.item_area, state.authored_items, state.ground_items, state.item_revision,
+        state.containers, state.loot.chest, state.loot.page, state.open_container};
 }
 
 gameplay::ActorActionState toolset_preview_action_state(const ToolsetPreviewSession& session) noexcept
 {
     if (!session.impl_ || !session.impl_->active) { return {}; }
-    const auto* sim_area = server::find_sim_area(session.impl_->sim, session.impl_->sim_area_id);
+    const auto* sim_area = server::find_sim_area(session.impl_->runtime.world, session.impl_->sim_area_id);
     if (!sim_area || sim_area->actions.empty()) { return {}; }
     return sim_area->actions[0];
 }
@@ -733,7 +787,7 @@ const char* preview_item_message(const PreviewItemResult& result) noexcept
     case PreviewItemStatus::rejected:
         return result.transfer_status != ItemTransferStatus::success
             ? item_transfer_message(result.transfer_status)
-            : "Equipment change rejected by the rules or available inventory space";
+            : "Item action rejected by the rules or available inventory space";
     }
     return "Item action failed";
 }
@@ -837,7 +891,7 @@ PreviewTickStats tick_toolset_preview(
         return stats;
     }
     auto& state = *session.impl_;
-    auto* sim_area = server::find_sim_area(state.sim, state.sim_area_id);
+    auto* sim_area = server::find_sim_area(state.runtime.world, state.sim_area_id);
     if (state.service_generation != kernel::services().generation()
         || !kernel::objects().valid(state.actor)
         || !sim_area
@@ -850,7 +904,7 @@ PreviewTickStats tick_toolset_preview(
         return stats;
     }
 
-    server::SimExecutionScope exec{state.sim};
+    server::SimExecutionScope exec{state.runtime.world};
     server::refresh_area_actor_dimensions(*sim_area, state.sim_nav);
     if (state.spatial.scale != sim_area->dimensions[0].scale && state.navigation_debug_enabled) {
         nav::collect_nav_debug_triangles(state.actor_world(), state.navigation_debug_triangles);
@@ -900,7 +954,7 @@ PreviewTickStats tick_toolset_preview(
         clear_door_action();
     };
 
-    for (const auto& sample : samples) {
+    for (auto sample : samples) {
         if (!finite(sample.move_axis) || !finite(sample.look_axis)
             || !std::isfinite(sample.turn_axis)
             || !std::isfinite(sample.zoom_axis)
@@ -929,6 +983,33 @@ PreviewTickStats tick_toolset_preview(
 
         if ((sample.flags & preview_input_cancel) != 0 || direct_input) {
             clear_door_action();
+        }
+
+        if (direct_input || (sample.flags & (preview_input_cancel | preview_input_click_target | preview_input_click_door | preview_input_item_action))) {
+            state.approaching = ObjectHandle{};
+        }
+        auto& events = state.runtime.game_events;
+        if (state.pending_loot) {
+            const auto cmd = *state.pending_loot;
+            state.pending_loot.reset();
+            if (cmd.kind == server::SimCommandKind::interact_placeable) {
+                const auto found = std::ranges::find(state.containers, cmd.target);
+                const auto* world = kernel::objects().get<Area>(state.item_area);
+                if (world && found != state.containers.end() && !direct_input) {
+                    const auto handle = world->placeables[found - state.containers.begin()]->handle();
+                    const auto* plc = kernel::objects().components().find_spatial(handle);
+                    if (plc && set_preview_click_target(sample, server::resolve_placeable_approach_position(state.sim_nav, sim_area->routes[0].surface, plc->position, sim_area->poses[0].position))) {
+                        state.approaching = handle;
+                        state.approaching_index = size_t(found - state.containers.begin());
+                    }
+                }
+            } else if (!server::apply_loot_commands(state.loot, state.actor, state.item_area, sim_area->poses[0].position, {&cmd, 1}, events)) {
+                stats.action_result.status = gameplay::ActionStatus::rejected;
+            } else if (cmd.flags == static_cast<uint8_t>(server::LootOperation::page)) {
+                // The local view exposes the selected page directly. Reading
+                // another page leaves the backpack and the item revision intact.
+                state.loot.dirty = false;
+            }
         }
 
         auto& action = sim_area->actions[0];
@@ -1191,6 +1272,35 @@ PreviewTickStats tick_toolset_preview(
             }
         }
 
+        const auto position = sim_area->poses[0].position;
+        if (state.approaching != ObjectHandle{}) {
+            if (server::can_loot(state.approaching, state.item_area, position)) {
+                const server::SimCommand open{.actor = state.actor, .target = state.approaching, .kind = server::SimCommandKind::interact_placeable};
+                const gameplay::GameEvent used{.target = open.target, .actor = state.actor, .kind = gameplay::GameEventKind::placeable_used};
+                gameplay::enqueue_game_events(events, {&used, 1});
+                if (server::apply_loot_commands(state.loot, state.actor, state.item_area, position, {&open, 1}, events)) {
+                    state.open_container = state.containers[state.approaching_index];
+                }
+                state.approaching = ObjectHandle{};
+                action.phase = gameplay::ActionPhase::idle;
+                action.kind = gameplay::ActionKind::cancel;
+                clear_active_route();
+            } else if (action_results[0].status != gameplay::ActionStatus::none) {
+                state.approaching = ObjectHandle{};
+            }
+        }
+        if (state.loot.chest != ObjectHandle{} && !server::can_loot(state.loot.chest, state.item_area, position)) {
+            server::close_loot(state.loot, events);
+        }
+        if (!events.pending.empty()) {
+            server::SimScriptTickStats scripts;
+            server::flush_sim_events(state.runtime, scripts);
+        }
+        if (state.loot.dirty) {
+            if (state.loot.chest == ObjectHandle{}) { state.open_container = ObjectHandle{}; }
+            ++state.item_revision;
+            state.loot.dirty = false;
+        }
         const auto* live_spatial = components.find_spatial(state.actor);
         if (!live_spatial) {
             stats.status = PreviewStatus::actor_failed;
@@ -1199,7 +1309,7 @@ PreviewTickStats tick_toolset_preview(
         state.spatial = *live_spatial;
         state.locomotion = to_preview_locomotion(sim_area->poses[0].locomotion);
         state.camera.focus = state.spatial.position;
-        ++state.sim.clock.current_tick;
+        ++state.runtime.world.clock.current_tick;
     }
 
     spatial_output[0] = state.spatial;

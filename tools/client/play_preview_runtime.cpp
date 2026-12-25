@@ -6,6 +6,7 @@
 #include "shell_controller.hpp"
 
 #include <fmt/format.h>
+#include <nw/log.hpp>
 
 namespace nw::toolset {
 
@@ -36,7 +37,6 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.inventory_selection = ObjectHandle{};
     preview.inventory_rows = {};
     preview.inventory_page = 0;
-    preview.item_message.clear();
     sync_play_preview_inventory(preview);
     preview.visuals_attached = false;
     nw::toolset::stop_toolset_preview(preview.session);
@@ -118,8 +118,8 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
         // clicks. It remains pending across zero-tick render frames.
         frame_sample.flags &= ~preview_input_cancel;
         if (!set_preview_item_action(frame_sample, *preview.pending_item)) {
-            preview.item_message = "Item selection is invalid or stale";
-            preview.inventory_dirty = true;
+            LOG_F(INFO, "[inventory] Item selection is invalid or stale.");
+            preview.pending_item.reset();
         }
     }
     const auto fixed_stats = input_status == PreviewStatus::ok
@@ -143,10 +143,10 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
             = tick_stats.status == PreviewStatus::ok;
         if (tick_stats.action_result.status != PreviewItemStatus::none) {
             const auto status = tick_stats.action_result.status;
-            preview.item_message = status == PreviewItemStatus::accepted || status == PreviewItemStatus::applied
-                    || status == PreviewItemStatus::cancelled
-                ? ""
-                : preview_item_message(tick_stats.action_result);
+            if (status != PreviewItemStatus::accepted && status != PreviewItemStatus::applied
+                && status != PreviewItemStatus::cancelled) {
+                LOG_F(INFO, "[inventory] {}", preview_item_message(tick_stats.action_result));
+            }
             preview.inventory_dirty = true;
         }
         if (tick_ok && preview.pending_visibility) {
@@ -156,14 +156,15 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
             }
             if (change.applied) {
                 tick_stats.action_result.changed = tick_stats.action_result.equipment_changed = true;
-                preview.item_message.clear();
             } else {
-                preview.item_message = "Cannot change visibility for that item.";
+                LOG_F(INFO, "[inventory] Cannot change visibility for that item.");
             }
             preview.pending_visibility.reset();
             preview.inventory_dirty = true;
         }
-        const bool items_ok = !tick_stats.action_result.changed || (tick_ok && renderer.update_toolset_preview_items(toolset_preview_item_world(preview.session), tick_stats.action_result));
+        const auto items = toolset_preview_item_world(preview.session);
+        const bool items_ok = (!tick_stats.action_result.changed && items.containers.empty())
+            || (tick_ok && renderer.update_toolset_preview_items(items, tick_stats.action_result));
         const std::array actions{toolset_preview_action_state(preview.session)};
         const bool visual_ok = tick_ok
             && items_ok
@@ -201,6 +202,10 @@ void apply_play_preview_pointer_action(ClientRenderer& renderer, PlayPreviewStat
         input.pending);
     preview.pending_item.reset();
     const auto item = renderer.update_viewer_area_item_hover(point, viewport);
+    if (item.type == ObjectType::placeable) {
+        preview.session.queue_loot({.target = item, .kind = server::SimCommandKind::interact_placeable});
+        return;
+    }
     if (item.type == ObjectType::item) {
         (void)set_preview_item_action(input.pending, {item});
         return;
@@ -271,12 +276,14 @@ void toggle_play_preview_navigation_debug(ClientRenderer& renderer, PlayPreviewS
 const char* play_preview_pointer_cursor(ClientRenderer& renderer, const PlayPreviewState& preview,
     glm::vec2 point, ClientViewportRect viewport)
 {
-    const auto door_hit = preview.session.active()
-        ? acquire_runtime_door_hit(renderer, point, viewport, toolset_preview_door_handles(preview.session))
-        : std::nullopt;
-    const bool interactable = door_hit && preview_door_requires_interaction(toolset_preview_door_visual_states(preview.session), door_hit->door_index);
-    return preview.placement_pending() ? "cross" : interactable ? "pointer"
-                                                                : "arrow";
+    if (preview.placement_pending()) { return "cross"; }
+    if (preview.hovered_item.type == ObjectType::item) { return "game_pickup"; }
+    if (preview.hovered_item.type == ObjectType::placeable) { return "game_use"; }
+    const auto door_hit = acquire_runtime_door_hit(renderer, point, viewport, toolset_preview_door_handles(preview.session));
+    if (door_hit && preview_door_requires_interaction(toolset_preview_door_visual_states(preview.session), door_hit->door_index)) {
+        return "game_door";
+    }
+    return renderer.viewer_area_surface_point(point.x, point.y, viewport) ? "game_walk" : "game_default";
 }
 
 } // namespace nw::toolset

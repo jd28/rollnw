@@ -1189,6 +1189,58 @@ AreaObjectCandidateSelection ViewerSession::select_area_object_candidate(
         area_camera_occlusion_frame_.active_model_fade_amounts(), AreaCandidateMode::live_interaction);
 }
 
+void ViewerSession::set_area_containers(std::span<const ObjectHandle> containers,
+    std::span<const ObjectHandle> open, AreaDoorAnimationLease* lease)
+{
+    area_containers_.assign(containers.begin(), containers.end());
+    std::ranges::sort(area_containers_);
+    open_containers_.assign(open.begin(), open.end());
+    container_transitions_.clear();
+    if (!scene_ || area_containers_.empty()) { return; }
+
+    // Start a new area at the current pose, without replaying older opens.
+    std::vector<AreaDoorAnimationInput> initial;
+    initial.reserve(containers.size());
+    for (auto owner : area_containers_) {
+        const bool opened = std::ranges::binary_search(open, owner);
+        initial.push_back({owner, opened ? AreaDoorAnimationState::open1 : AreaDoorAnimationState::closed});
+    }
+    if (lease) {
+        (void)begin_area_door_animation_lease(initial, *lease);
+    } else {
+        (void)update_area_door_animations(initial);
+    }
+}
+
+void ViewerSession::set_open_area_containers(std::span<const ObjectHandle> open)
+{
+    if (!scene_ || std::ranges::equal(open, open_containers_)) { return; }
+    const auto changed = [&](std::span<const ObjectHandle> from, std::span<const ObjectHandle> to, AreaDoorAnimationState state) {
+        for (const auto owner : from) {
+            if (!area_container(owner) || std::ranges::binary_search(to, owner)) { continue; }
+            auto found = std::ranges::find(container_transitions_, owner, &AreaDoorAnimationInput::owner);
+            const AreaDoorAnimationInput row{owner, state, AreaDoorAnimationPhase::transition};
+            if (found == container_transitions_.end()) {
+                container_transitions_.push_back(row);
+            } else {
+                *found = row;
+            }
+        }
+    };
+    changed(open_containers_, open, AreaDoorAnimationState::closed);
+    changed(open, open_containers_, AreaDoorAnimationState::open1);
+    open_containers_.assign(open.begin(), open.end());
+    (void)update_area_door_animations(container_transitions_);
+    for (auto& row : container_transitions_) {
+        row.phase = AreaDoorAnimationPhase::hold;
+    }
+}
+
+bool ViewerSession::area_container(ObjectHandle object) const noexcept
+{
+    return object.type == ObjectType::placeable && std::ranges::binary_search(area_containers_, object);
+}
+
 nw::ObjectHandle ViewerSession::update_area_item_hover(
     std::optional<glm::vec2> pixel, ViewerViewport viewport)
 {
@@ -1205,6 +1257,10 @@ nw::ObjectHandle ViewerSession::update_area_item_hover(
                 .encounters_enabled = false,
                 .model_fade_amounts = area_camera_occlusion_frame_.active_model_fade_amounts(),
             });
+        if (hits[0].status == AreaObjectSelectionStatus::hit && area_container(hits[0].object)) {
+            clear_area_item_hover();
+            return hits[0].object;
+        }
         if (hits[0].status == AreaObjectSelectionStatus::hit && hits[0].kind == nw::ObjectType::item) {
             item = hits[0].object;
         }
@@ -1633,6 +1689,9 @@ void ViewerSession::clear()
     silhouette_world_draws_.clear();
     silhouette_actor_draws_.clear();
     set_area_hover_outline(nw::ObjectHandle{});
+    area_containers_.clear();
+    open_containers_.clear();
+    container_transitions_.clear();
     outlined_item_draws_.clear();
     outlined_actor_draws_.clear();
     clear_transient_debug_geometry();
@@ -1664,6 +1723,9 @@ void ViewerSession::tick(int32_t dt_ms)
             set_area_day_night_elapsed_seconds(area_day_night_elapsed_seconds_ + dt, true);
         }
         advance_render_model_animation_times(*scene_, dt);
+        if (!container_transitions_.empty() && !update_area_door_animations(container_transitions_).playing_transition_count) {
+            container_transitions_.clear();
+        }
         scene_->update(dt_ms);
     }
     last_tick_seconds_ = elapsed_seconds(tick_start, Clock::now());
@@ -2126,7 +2188,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         const bool outline_enabled = scene_kind_ == ViewerSceneKind::area
             && outlined_actor_.type == nw::ObjectType::creature;
         const bool items_enabled = scene_kind_ == ViewerSceneKind::area
-            && (locate_items_ || outlined_item_.type == nw::ObjectType::item);
+            && (locate_items_ || outlined_item_ != ObjectHandle{});
         bool partitioned = false;
         if (silhouette_enabled || outline_enabled || items_enabled) {
             outlined_actor_draws_.clear();
@@ -2141,7 +2203,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
                     : nw::ObjectHandle{};
                 // Weapon parts can be transparent. Outline them here and let
                 // the normal transparent pass draw their interiors later.
-                if (items_enabled && owner.type == nw::ObjectType::item && (locate_items_ || owner == outlined_item_)) {
+                if (items_enabled && (locate_items_ ? owner.type == nw::ObjectType::item || area_container(owner) : owner == outlined_item_)) {
                     outlined_item_draws_.push_back(draw);
                 } else if (draw.material_mode != nw::render::MaterialMode::opaque
                     && draw.material_mode != nw::render::MaterialMode::cutout) {
@@ -2513,6 +2575,9 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     silhouette_world_draws_.clear();
     silhouette_actor_draws_.clear();
     set_area_hover_outline(nw::ObjectHandle{});
+    area_containers_.clear();
+    open_containers_.clear();
+    container_transitions_.clear();
     outlined_item_draws_.clear();
     outlined_actor_draws_.clear();
     clear_transient_debug_geometry();

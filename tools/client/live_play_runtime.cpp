@@ -1270,7 +1270,6 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.lmb_hold_start_s = 0.0;
     runtime.lmb_hold_start_point = glm::vec2{0.0f};
     runtime.lmb_hold_cursor_point = glm::vec2{0.0f};
-    runtime.viewport_cursor_active = false;
     runtime.physics_world = {};
     runtime.physics_handles.clear();
     runtime.camera_physics_state = {};
@@ -1393,6 +1392,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         if (const auto* installed_scene = viewer.scene();
             installed_scene && installed_scene->area_render_scene) {
             const auto& area_render = *installed_scene->area_render_scene;
+            std::vector<ObjectHandle> containers;
             constexpr uint8_t k_overlay_flag_mask = nw::object_interact_transition
                 | nw::object_interact_locked
                 | nw::object_interact_trapped;
@@ -1406,6 +1406,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                     continue;
                 }
                 const uint8_t flags = lookup_live_object_interaction_flags(session, obj.object);
+                if (flags & object_interact_inventory) { containers.push_back(obj.object); }
                 if ((flags & k_overlay_flag_mask) == 0u || !finite_vec3(obj.position)) {
                     continue;
                 }
@@ -1451,6 +1452,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                 runtime.overlay_anchors.push_back(anchor);
             }
 
+            viewer.set_area_containers(containers, session.open_containers);
             // Extract interactive trigger polygons (area transitions and traps)
             // from the replicated ViewToolset geometry extension.
             const auto& toolset = snapshot.view.toolset;
@@ -1764,6 +1766,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
 
     // Sample interpolated poses & apply batch spatial + animation updates + follow camera.
     const glm::vec3 previous_focus = runtime.camera.focus;
+    viewer.set_open_area_containers(session.open_containers);
     if (build_live_scene_frame_updates(session, render_time_s, runtime.camera, runtime.frame_updates)) {
         if (!runtime.frame_updates.spatial_rows.empty()) {
             (void)viewer.update_area_object_spatial_states(runtime.frame_updates.spatial_rows);

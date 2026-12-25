@@ -67,6 +67,9 @@ bool script_slot_for_event(GameEventKind kind, nw::smalls::ObjectScriptSlot& out
     case GameEventKind::placeable_open:
         out_slot = Slot::placeable_on_open;
         return true;
+    case GameEventKind::placeable_inventory_disturbed:
+        out_slot = Slot::placeable_on_inventory_disturbed;
+        return true;
     case GameEventKind::placeable_closed:
         out_slot = Slot::placeable_on_closed;
         return true;

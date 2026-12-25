@@ -315,10 +315,15 @@ public:
     void clear_area_item_hover() noexcept;
     // One pointer per viewport. The held locate key includes every visible
     // ground item, independently of the hostile creature under the pointer.
+    void set_area_containers(std::span<const ObjectHandle> containers,
+        std::span<const ObjectHandle> open = {}, AreaDoorAnimationLease* lease = nullptr);
+    // Sorted unique handles from the area event stream, or the single F9 selection.
+    void set_open_area_containers(std::span<const ObjectHandle> open);
+    bool area_container(ObjectHandle object) const noexcept;
     void set_area_hover_outline(nw::ObjectHandle hovered, bool locate_items = false) noexcept
     {
         outlined_actor_ = hovered.type == nw::ObjectType::creature ? hovered : nw::ObjectHandle{};
-        outlined_item_ = hovered.type == nw::ObjectType::item ? hovered : nw::ObjectHandle{};
+        outlined_item_ = hovered.type == nw::ObjectType::item || area_container(hovered) ? hovered : nw::ObjectHandle{};
         locate_items_ = locate_items;
     }
     [[nodiscard]] AreaObjectCandidateSelection select_area_object_candidate(
@@ -612,6 +617,9 @@ private:
     std::vector<nw::render::PreparedModelSurfaceDraw> outlined_actor_draws_;
     nw::ObjectHandle outlined_item_{};
     bool locate_items_ = false;
+    std::vector<ObjectHandle> area_containers_;
+    std::vector<ObjectHandle> open_containers_;
+    std::vector<AreaDoorAnimationInput> container_transitions_;
     std::vector<nw::render::PreparedModelSurfaceDraw> outlined_item_draws_;
 };
 

@@ -4,6 +4,7 @@
 #include "live_play_hud_view.hpp"
 #include "pc_input.hpp"
 #include "play_preview_inventory.hpp"
+#include "shell_view.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/server/sim_world.hpp>
@@ -18,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -269,7 +271,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         EXPECT_NE(context->GetElementAtPoint(outside)->GetOwnerDocument(), doc);
         const int x = static_cast<int>(slot->GetAbsoluteLeft() + (scale == 1.f ? 3.f : slot->GetOffsetWidth() - 3));
         const int y = static_cast<int>(slot->GetAbsoluteTop() + (scale == 1.f ? 3.f : slot->GetOffsetHeight() - 3));
-        ASSERT_TRUE(play_inventory_owns_pointer(panel, {float(x), float(y)}));
+        EXPECT_STREQ(play_inventory_cursor(panel, {float(x), float(y)}), "game_default");
         context->ProcessMouseMove(x, y, 0);
         context->ProcessMouseButtonDown(0, 0);
         EXPECT_TRUE(play_inventory_owns_pointer(panel, outside));
@@ -277,6 +279,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
             context->ProcessMouseMove(210 + dx, 190, 0);
             context->Update();
             ASSERT_TRUE(panel.inventory_dragging);
+            EXPECT_STREQ(play_inventory_cursor(panel, {float(210 + dx), 190}), "game_default");
             ASSERT_TRUE(icon->IsVisible());
             EXPECT_NEAR(icon->GetOffsetWidth(), 32 * scale, 1);
             EXPECT_NEAR(icon->GetOffsetHeight(), 64 * scale, 1);
@@ -289,7 +292,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         context->ProcessMouseButtonUp(0, 0);
         sync_play_preview_inventory(panel);
         context->Update();
-        EXPECT_FALSE(play_inventory_owns_pointer(panel, outside));
+        EXPECT_EQ(play_inventory_cursor(panel, outside), nullptr);
         EXPECT_FALSE(icon->IsVisible());
         EXPECT_FALSE(panel.pending_item);
         ASSERT_EQ(session.pending_commands.size(), count + 1);
@@ -304,6 +307,138 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     context->Update();
     ASSERT_NO_FATAL_FAILURE(drag(Kind::unequip_item));
     ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
+
+    // Drive both grids using ordinary RmlUi gestures. No map drop should
+    // escape a transfer, even when the source is in the other panel.
+    const nw::ObjectHandle chest{nw::ObjectID{93}, nw::ObjectType::placeable, 2};
+    const nw::ObjectHandle spare{nw::ObjectID{94}, nw::ObjectType::item, 2};
+    session.area_handle = nw::ObjectHandle{nw::ObjectID{95}, nw::ObjectType::area, 2};
+    auto loot = *session.inventory;
+    loot.viewer = hero;
+    loot.area = session.area_handle;
+    loot.grid.scope = loot.icons.scope = loot.grid.pages.front().selection.owner = chest;
+    loot.grid.pages.front().items.front().item = spare;
+    loot.icons.icons.items.front().item = spare;
+    loot.summaries.front().selection.object = spare;
+    auto close = loot;
+    ASSERT_EQ(apply_live_inventory_snapshots(session, {&loot, 1}).applied, 1u);
+    sync_play_preview_inventory(panel);
+    context->Update();
+    ASSERT_EQ(panel.loot_rows.status, InventoryViewStatus::ready) << panel.loot_rows.diagnostic;
+    ASSERT_FALSE(doc->IsModal());
+    using Op = nw::server::LootOperation;
+    for (const auto op : {Op::take, Op::store}) {
+        auto* origin = doc->GetElementById(op == Op::take ? "preview_loot_items" : "preview_inventory_items")->GetChild(0);
+        auto* board = doc->GetElementById(op == Op::take ? "preview_inventory_board" : "preview_loot_board");
+        ASSERT_NE(origin, nullptr);
+        ASSERT_NE(board, nullptr);
+        const auto x = int(origin->GetAbsoluteLeft()) + 12;
+        const auto y = int(origin->GetAbsoluteTop()) + 12;
+        const auto tx = int(board->GetAbsoluteLeft() + board->GetClientLeft()) + 32 + 12;
+        const auto ty = int(board->GetAbsoluteTop() + board->GetClientTop()) + 32 + 12;
+        EXPECT_STREQ(play_inventory_cursor(panel, {float(x), float(y)}), "game_default");
+        context->ProcessMouseMove(x, y, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(x + 4, y + 4, 0);
+        ASSERT_TRUE(panel.inventory_dragging);
+        EXPECT_EQ(panel.inventory_dragging->from_loot(), op == Op::take);
+        context->ProcessMouseMove(tx, ty, 0);
+        context->Update();
+        EXPECT_TRUE(board->IsClassSet("inventory_drop_target"));
+        release_play_inventory_on_map(panel, {float(tx), float(ty)}, glm::vec3{1, 2, 0});
+        EXPECT_FALSE(panel.pending_item);
+        context->ProcessMouseButtonUp(0, 0);
+        const auto& cmd = session.pending_commands.back();
+        EXPECT_EQ(cmd.kind, Kind::loot);
+        EXPECT_EQ(cmd.target, chest);
+        EXPECT_EQ(cmd.flags, uint8_t(op));
+        EXPECT_EQ(cmd.param2, nw::server::pack_sim_inventory_cell(0, 2, 1));
+    }
+    doc->GetElementById("preview_loot_take_all")->Click();
+    EXPECT_EQ(session.pending_commands.back().flags, uint8_t(Op::take_all));
+    // Keep the native drag alive across a live chest page reply. The
+    // new page supplies hit testing, while the old page owns the item.
+    {
+        const auto count = session.pending_commands.size();
+        auto* origin = doc->GetElementById("preview_loot_items")->GetChild(0);
+        auto* dot = doc->QuerySelector(".loot_page.preview_inventory_page_mark[data-page='1']");
+        ASSERT_TRUE(origin && dot);
+        context->ProcessMouseMove(int(origin->GetAbsoluteLeft()) + 8, int(origin->GetAbsoluteTop()) + 8, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(int(dot->GetAbsoluteLeft()) + 12, int(dot->GetAbsoluteTop()) + 12, 0);
+        context->Update();
+        ASSERT_TRUE(panel.inventory_dragging);
+        ASSERT_EQ(session.pending_commands.size(), count + 1);
+        EXPECT_EQ(session.pending_commands.back().flags, uint8_t(Op::page));
+        EXPECT_EQ(session.pending_commands.back().param2, 1);
+
+        const nw::ObjectHandle other{nw::ObjectID{98}, nw::ObjectType::item, 2};
+        auto destination = *session.loot;
+        destination.icons.context.sequence = ++destination.grid.context.sequence;
+        auto& chest_page = destination.grid.pages.front();
+        chest_page.selection.page = 1;
+        chest_page.items.front() = {other, 1, 2, 4, 1, 2, false};
+        destination.summaries.front().selection.object = other;
+        destination.icons.icons.items.front().item = other;
+        ASSERT_EQ(apply_live_inventory_snapshots(session, {&destination, 1}).applied, 1u);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        ASSERT_EQ(panel.loot_page, 1);
+        ASSERT_TRUE(panel.inventory_dragging);
+        EXPECT_EQ(panel.inventory_dragging->loot_source_page, 0);
+        auto* board = doc->GetElementById("preview_loot_board");
+        ASSERT_NE(board, nullptr);
+        const auto point_at = [&](int col) {
+            context->ProcessMouseMove(int(board->GetAbsoluteLeft()) + col * 32 + 8, int(board->GetAbsoluteTop()) + 32 + 8, 0);
+            context->Update();
+        };
+        point_at(4);
+        EXPECT_TRUE(board->IsClassSet("inventory_drop_invalid"));
+        point_at(5);
+        EXPECT_TRUE(board->IsClassSet("inventory_drop_target"));
+        EXPECT_EQ(session.pending_commands.size(), count + 1);
+        context->ProcessMouseButtonUp(0, 0);
+        ASSERT_EQ(session.pending_commands.size(), count + 2);
+        const auto& cmd = session.pending_commands.back();
+        EXPECT_EQ(cmd.kind, Kind::loot);
+        EXPECT_EQ(cmd.target, chest);
+        EXPECT_EQ(cmd.flags, uint8_t(Op::move));
+        EXPECT_EQ(cmd.param0, int32_t(spare.to_ull()));
+        EXPECT_EQ(cmd.param2, nw::server::pack_loot_drag_cell(0, nw::server::pack_sim_inventory_cell(1, 2, 5)));
+        sync_play_preview_inventory(panel);
+        context->Update();
+        EXPECT_FALSE(panel.inventory_dragging);
+        EXPECT_TRUE(doc->GetElementById("preview_loot_items")->IsVisible());
+    }
+    // Each rejection goes straight to Output, even if another update
+    // arrives before the panel syncs. The grid must stay in place.
+    {
+        LoguruOutputCapture capture;
+        auto* board = doc->GetElementById("preview_inventory_board");
+        ASSERT_NE(board, nullptr);
+        const auto top = board->GetAbsoluteTop();
+        nw::server::SimEventBatch batch{.world = session.world, .area = session.area_handle};
+        for (auto kind : {Kind::loot, Kind::drop_item}) {
+            batch.events.push_back({.source = hero, .value0 = static_cast<int32_t>(kind), .kind = nw::server::SimEventKind::command_rejected});
+        }
+        ASSERT_EQ(apply_live_event_batches(session, {&batch, 1}).applied, 1u);
+        sync_play_preview_inventory(panel);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        EXPECT_EQ(doc->GetElementById("preview_inventory_message"), nullptr);
+        EXPECT_EQ(doc->GetElementById("preview_inventory_board")->GetAbsoluteTop(), top);
+        const auto lines = capture.drain();
+        EXPECT_EQ(std::ranges::count_if(lines, [](const auto& line) { return line.message.find("Cannot transfer") != std::string::npos; }), 1);
+        EXPECT_EQ(std::ranges::count_if(lines, [](const auto& line) { return line.message.find("Cannot drop") != std::string::npos; }), 1);
+    }
+    close.grid.pages.clear();
+    close.grid.context.sequence = session.loot_sequence + 1;
+    ASSERT_EQ(apply_live_inventory_snapshots(session, {&close, 1}).applied, 1u);
+    sync_play_preview_inventory(panel);
+    context->Update();
+    EXPECT_FALSE(doc->GetElementById("preview_loot")->IsVisible());
+    EXPECT_TRUE(doc->IsVisible());
+    session.pending_commands.clear();
 
     // Keyboard movement and ground clicks still go to the controlled actor
     // with the inventory document open and focused.

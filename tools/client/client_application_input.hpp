@@ -1,7 +1,7 @@
 #pragma once
 #include "client_application_state.hpp"
+#include "client_system_interface.hpp"
 #include "renderer.hpp"
-#include <RmlUi_Platform_SDL.h>
 
 #include "client_ui_action.hpp"
 
@@ -13,7 +13,7 @@ namespace nw::toolset::client_application_detail {
 // are the existing current logical/pixel sizes, not a second viewport cache.
 struct ClientApplicationSurfaces {
     SDL_Window* window;
-    SystemInterface_SDL* system_interface;
+    ClientSystemInterface* system_interface;
     Rml::Context* context;
     Rml::Context* fps_context;
     Rml::Context* palette_context;

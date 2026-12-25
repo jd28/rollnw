@@ -67,6 +67,11 @@ bool ensure_render_model_animation_backend(
 DoorClipSelection door_clip_selection(
     const AreaDoorAnimationInput& input) noexcept
 {
+    if (input.owner.type == nw::ObjectType::placeable) {
+        return input.state == AreaDoorAnimationState::closed
+            ? DoorClipSelection{"open2close"sv, "close"sv}
+            : DoorClipSelection{"close2open"sv, "open"sv};
+    }
     switch (input.state) {
     case AreaDoorAnimationState::closed:
         return {
@@ -85,8 +90,10 @@ bool valid_door_animation_input(
     std::span<const AreaDoorAnimationInput> inputs,
     size_t index) noexcept
 {
-    if (inputs[index].owner.type != nw::ObjectType::door
-        || inputs[index].side > 1) {
+    const auto& input = inputs[index];
+    if (input.owner.type == nw::ObjectType::placeable) {
+        if (input.side || (input.state != AreaDoorAnimationState::closed && input.state != AreaDoorAnimationState::open1)) { return false; }
+    } else if (input.owner.type != nw::ObjectType::door || input.side > 1) {
         return false;
     }
     for (size_t previous = 0; previous < index; ++previous) {
@@ -638,7 +645,7 @@ AreaDoorAnimationStats update_area_door_animations(
     for (size_t model_index = 0; model_index < scene.static_models.size(); ++model_index) {
         if (model_index >= scene.static_area_model_info.size()) continue;
         const auto& info = scene.static_area_model_info[model_index];
-        if (info.kind != nw::ObjectType::door) continue;
+        if (info.kind != nw::ObjectType::door && info.kind != nw::ObjectType::placeable) continue;
 
         const auto* input = find_door_animation_input(inputs, info.object);
         if (!input) continue;
@@ -664,8 +671,20 @@ AreaDoorAnimationStats update_area_door_animations(
             = find_render_model_animation_clip(*model, names.hold);
 
         if (input->phase == AreaDoorAnimationPhase::transition) {
+            float start = 0.0f;
+            const auto& previous = instance->animation;
+            if (info.kind == ObjectType::placeable && previous.enabled && previous.playback_rate > 0.0f
+                && previous.clip < model->animations.size() && transition_clip < model->animations.size()) {
+                // Reversing a moving lid starts at the complementary fraction
+                // of its opposite clip. The two durations need not be equal.
+                const auto& old = model->animations[previous.clip];
+                const auto opposite = input->state == AreaDoorAnimationState::closed ? "close2open"sv : "open2close"sv;
+                if (old.name == opposite && old.duration > 0.f && previous.time < old.duration) {
+                    start = (1.f - std::clamp(previous.time / old.duration, 0.f, 1.f)) * model->animations[transition_clip].duration;
+                }
+            }
             if (select_door_clip(*instance, *model, model_index,
-                    transition_clip, 0.0f, 1.0f, false)) {
+                    transition_clip, start, 1.0f, false)) {
                 changed_particle_models.push_back(
                     static_cast<uint32_t>(model_index));
                 ++stats.changed_model_count;
@@ -688,6 +707,7 @@ AreaDoorAnimationStats update_area_door_animations(
             const float duration = model->animations[transition_clip].duration;
             if (std::isfinite(duration) && duration > 0.0f
                 && instance->animation.time < duration) {
+                ++stats.playing_transition_count;
                 continue;
             }
             if (hold_clip == std::numeric_limits<uint32_t>::max()) {
@@ -743,7 +763,7 @@ AreaDoorAnimationStats begin_area_door_animation_lease(
     for (size_t model_index = 0; model_index < scene.static_models.size(); ++model_index) {
         if (model_index >= scene.static_area_model_info.size()) continue;
         const auto& info = scene.static_area_model_info[model_index];
-        if (info.kind != nw::ObjectType::door
+        if ((info.kind != nw::ObjectType::door && info.kind != nw::ObjectType::placeable)
             || !find_door_animation_input(inputs, info.object)) {
             continue;
         }

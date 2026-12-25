@@ -1216,6 +1216,7 @@ struct ClientViewerViewport::Impl {
             return false;
         }
 
+        session->set_area_containers(items.containers, {}, &transient_container_lease);
         transient_animation_inputs.clear();
         transient_animation_inputs.reserve(objects.size());
         for (const auto object : objects) {
@@ -1256,6 +1257,7 @@ struct ClientViewerViewport::Impl {
         const nw::gameplay::ActorActionResult& result)
     {
         if (!session || transient_preview_objects.empty()) { return false; }
+        session->set_open_area_containers({&items.open_container, items.open_container == nw::ObjectHandle{} ? 0u : 1u});
         if (!result.changed) { return true; }
         std::vector<nw::ObjectHandle> removed;
         std::vector<nw::ObjectHandle> added;
@@ -1963,6 +1965,7 @@ struct ClientViewerViewport::Impl {
         });
         if (session) {
             session->clear_area_item_hover();
+            session->set_area_containers({});
             session->set_area_hover_outline(nw::ObjectHandle{});
         }
         if (session) session->clear_transient_debug_geometry();
@@ -1984,9 +1987,13 @@ struct ClientViewerViewport::Impl {
                                      area_tile_preview_lease)
                                  .ok();
         }
+        if (session && transient_container_lease.active) {
+            doors_restored = session->restore_area_door_animation_lease(transient_container_lease);
+        }
         if (session && transient_door_animation_lease.active) {
             doors_restored = session->restore_area_door_animation_lease(
-                transient_door_animation_lease);
+                                 transient_door_animation_lease)
+                && doors_restored;
         }
         transient_door_animation_inputs.clear();
         if (transient_preview_objects.empty()) {
@@ -2320,6 +2327,7 @@ struct ClientViewerViewport::Impl {
     std::vector<viewer::AreaCreatureAnimationInput> transient_animation_inputs;
     std::vector<viewer::AreaDoorAnimationInput> transient_door_animation_inputs;
     viewer::AreaDoorAnimationLease transient_door_animation_lease;
+    viewer::AreaDoorAnimationLease transient_container_lease;
     viewer::AreaTilePreviewLease area_tile_preview_lease;
     uint64_t area_tile_preview_generation = 0;
     std::vector<viewer::DebugShapeVertex> transient_debug_vertices;

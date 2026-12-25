@@ -39,6 +39,10 @@ struct PlayInventoryDrag {
     ObjectHandle item{};
     int32_t slot = -1;
     int32_t requested_page = -1;
+    int32_t requested_loot_page = -1;
+    int32_t loot_source_page = -1;
+    std::string icon_source; // Keep the borrowed drag icon resident across page replacements.
+    bool from_loot() const noexcept { return loot_source_page >= 0; }
 };
 
 // One detached F9 session/picker for the displayed area. The device connection
@@ -68,6 +72,10 @@ struct PlayPreviewState {
     ItemIconTextureCache* inventory_icons = nullptr;    // shared client cache; borrowed while the UI is bound
     LivePlaySession* live_inventory = nullptr;          // Borrowed only while the shared grid is open in live play.
     InventoryViewSnapshot inventory_rows;
+    InventoryViewSnapshot loot_rows;
+    ObjectHandle loot_chest{};
+    uint64_t loot_revision = 0;
+    int32_t loot_page = 0;
     ObjectHandle inventory_selection{};
     int32_t inventory_page = 0;
     std::optional<PreviewItemRequest> pending_item;
@@ -75,7 +83,6 @@ struct PlayPreviewState {
     uint32_t hidden_slots = 0;
     ObjectHandle inventory_actor{};
     uint64_t inventory_revision = 0;
-    std::string item_message;
     bool inventory_visible = false;
     bool inventory_dirty = true;
     std::optional<PlayInventoryDrag> inventory_dragging;

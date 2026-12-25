@@ -4,6 +4,10 @@ Track player-facing UI that lets us test a mechanic while its design is still
 open. Keep the working interactions when replacing a screen. Record the
 playtest or review that settles its design before moving it off this list.
 
+Send action feedback to the log. Keep messages out of the panels so the
+controls stay in place. The inventory and container panels use **Output**
+(**Ctrl+J**) for failed actions. Taking all from an empty container is silent.
+
 ## Confirmed during playtesting
 
 ### Death, respawn and resurrection

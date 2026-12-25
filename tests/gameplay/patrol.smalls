@@ -16,6 +16,10 @@ const quest = "The missing patrol";
 const pack = "Defeat the wolves south of the gate";
 const report = "Show the patrol sword to the scout";
 
+fn opened(chest: object, pc: object) { print("Watch supplies opened"); }
+fn changed(chest: object, pc: object) { print("Watch supplies changed"); }
+fn closed(chest: object, pc: object) { print("Watch supplies closed"); }
+
 fn issue_gear(scout: object, hero: Creature, tag: string, slot: I.EquipIndex) {
     for (var item in I.inventory_items(scout)) {
         if (O.get_tag(item as object) != tag) { continue; }

@@ -13,6 +13,8 @@ struct SimRuntime;
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
 struct SimInventorySnapshot {
+    // v4 is a separate chest page, bound to this actor and area. Empty pages close the view.
+    ObjectHandle viewer{}, area{};
     InventoryPageSnapshot grid;
     ItemIconViewSnapshot icons;
     std::vector<NamedInspection> summaries;

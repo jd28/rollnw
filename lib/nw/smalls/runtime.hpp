@@ -124,6 +124,7 @@ enum class ObjectScriptSlot : uint8_t {
     placeable_on_used,
     placeable_on_open,
     placeable_on_closed,
+    placeable_on_inventory_disturbed,
     placeable_on_damaged,
     placeable_on_death,
     placeable_on_heartbeat,

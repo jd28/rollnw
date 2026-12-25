@@ -22,10 +22,13 @@ public:
     void set_ui_dir(std::filesystem::path ui_dir);
     void clear_custom_cursors() noexcept;
 
+    // RmlUi and SDL events may request several cursors before the frame's
+    // world hit is known. Apply just the final choice to the single window.
     void SetMouseCursor(const Rml::String& cursor_name) override;
+    void apply_mouse_cursor(const char* play_cursor = nullptr);
 
 private:
-    static constexpr size_t kGameCursorCount = 26;
+    static constexpr size_t kGameCursorCount = 27;
 
     struct CachedCursor {
         SDL_Cursor* cursor = nullptr;
@@ -39,7 +42,8 @@ private:
     bool profile_bindings_loaded_ = false;
     std::array<std::string, kGameCursorCount> profile_overrides_{};
     std::array<CachedCursor, kGameCursorCount> game_cursors_{};
-    std::string active_cursor_name_;
+    Rml::String requested_cursor_name_;
+    Rml::String active_cursor_name_;
 };
 
 } // namespace nw::toolset

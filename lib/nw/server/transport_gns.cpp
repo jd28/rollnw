@@ -2404,7 +2404,11 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
                 const auto index = inventory_sessions[k];
                 if (!send_inventory_wire(index, inventories[k])) {
                     auto& session = runtime.sessions[index];
-                    session.inventory_dirty = session.equipment_visual_dirty = true;
+                    if (inventories[k][4] == 4) {
+                        session.loot.dirty = true;
+                    } else {
+                        session.inventory_dirty = session.equipment_visual_dirty = true;
+                    }
                 }
             }
 

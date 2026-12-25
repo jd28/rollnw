@@ -852,6 +852,7 @@ void Runtime::load_profile_gameplay_hooks()
                                                  {"on_used", ObjectScriptSlot::placeable_on_used},
                                                  {"on_open", ObjectScriptSlot::placeable_on_open},
                                                  {"on_closed", ObjectScriptSlot::placeable_on_closed},
+                                                 {"on_inventory_disturbed", ObjectScriptSlot::placeable_on_inventory_disturbed},
                                                  {"on_damaged", ObjectScriptSlot::placeable_on_damaged},
                                                  {"on_death", ObjectScriptSlot::placeable_on_death},
                                                  {"on_heartbeat", ObjectScriptSlot::placeable_on_heartbeat},

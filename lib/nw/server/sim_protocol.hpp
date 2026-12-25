@@ -7,6 +7,7 @@
 
 #include <glm/vec3.hpp>
 
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -79,7 +80,15 @@ enum class SimCommandKind : uint8_t {
     inventory_page = 21,            // param0 = page of the sender's controlled actor, read-only
     respawn = 22,                   // dead own avatar only, no target, location or parameters
     equipment_visibility = 23,      // target = equipped item, param0 = slot, param1 = hidden (0/1)
+    loot = 24,                      // target = open placeable, flags = LootOperation, param0/1 = item low/high, param2 = packed cell or page
 };
+
+enum class LootOperation : uint8_t { close = 1,
+    take,
+    store,
+    take_all,
+    page,
+    move };
 
 struct SimCommand {
     uint64_t sequence = 0;
@@ -151,19 +160,20 @@ enum class SimEventKind : uint8_t {
     resync_required = 9,
     actor_entered = 10,
     actor_left = 11,
-    conversation_started = 12,  // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
-    conversation_advanced = 13, // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
-    conversation_ended = 14,    // source = listener, target = speaker, value0 = aborted (0/1), value1 = entry_index
-    journal_updated = 15,       // source = actor, value0 = entry_id, value1 = completed (0/1), value2 = xp_awarded
-    area_changed = 16,          // source = actor, target = new_area_handle, value0 = new_area_slot, value1 = new_area_document_id, value2 = 0
-    control_changed = 17,       // source = previous_actor, target = new_controlled_actor, value0 = possessed (0/1)
-    attack_windup = 18,         // source starts a swing at target, value0 = 1..255 ticks to impact. Zero cancels source's windup.
+    conversation_started = 12,    // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
+    conversation_advanced = 13,   // source = listener, target = speaker, value0 = entry_index, value1 = reply_count
+    conversation_ended = 14,      // source = listener, target = speaker, value0 = aborted (0/1), value1 = entry_index
+    journal_updated = 15,         // source = actor, value0 = entry_id, value1 = completed (0/1), value2 = xp_awarded
+    area_changed = 16,            // source = actor, target = new_area_handle, value0 = new_area_slot, value1 = new_area_document_id, value2 = 0
+    control_changed = 17,         // source = previous_actor, target = new_controlled_actor, value0 = possessed (0/1)
+    attack_windup = 18,           // source starts a swing at target, value0 = 1..255 ticks to impact. Zero cancels source's windup.
+    container_state_changed = 19, // source = area, target = placeable, value0 = open (0/1), no contents
 };
 
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::equipment_visibility);
+        && raw <= static_cast<uint8_t>(SimCommandKind::loot);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept
@@ -176,7 +186,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_event_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
-        && raw <= static_cast<uint8_t>(SimEventKind::attack_windup);
+        && raw <= static_cast<uint8_t>(SimEventKind::container_state_changed);
 }
 
 struct SimEventRow {
@@ -295,6 +305,15 @@ constexpr void unpack_sim_inventory_cell(int32_t packed, int32_t& page, int32_t&
     page = (packed >> 16) & 0xFF;
     row = (packed >> 8) & 0xFF;
     col = packed & 0xFF;
+}
+
+// A drag can outlive its source page. For take and move, the high byte
+// of param2 is source page + 1, or zero for the currently displayed page.
+// The low 24 bits are the destination cell. -1 still means first-fit take.
+[[nodiscard]] constexpr int32_t pack_loot_drag_cell(int32_t source_page, int32_t cell) noexcept
+{
+    if (cell < 0 || cell > 0xffffff || source_page < 0 || source_page > 254) { return -1; }
+    return std::bit_cast<int32_t>((uint32_t(source_page + 1) << 24) | uint32_t(cell));
 }
 
 // Batch RNSC v1 codecs. Mismatched sizes, invalid kinds, non-finite coordinates,

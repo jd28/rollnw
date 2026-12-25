@@ -325,6 +325,8 @@ onto an equipment slot to equip it, or drag equipped gear into the pack to
 unequip it, or move carried items within the pack. A translucent item follows the
 pointer and a footprint outline marks the exact destination cells. Occupied or
 out-of-bounds drops leave the item unchanged. Hover over an item to see its name.
+The game pointer stays active over both panels and while dragging onto the map.
+After F9 preview ends, use **Ctrl+J** to review inventory errors in **Output**.
 You can also select a carried item and click a slot, or click equipped gear
 to unequip it when no carried item is selected.
 
@@ -360,6 +362,18 @@ Use a full NWN installation for the models and animations.
 (cd build/tests && ./rollnw_test --gtest_filter=GameplayNarrative.MissingPatrol)
 ./build/tools/client/rollnw-client --play build/tests/tmp/gameplay/missing_patrol --play-mode preview
 ```
+
+Hold **Tab** to find the supply chest beside the scout. Click it to walk
+over and open it. The chest and backpack can stay open while you move.
+Click an item to take it, or drag between the grids to choose exact cells.
+To rearrange the chest, drag an item over a chest page dot and release it
+on the cells you want. This works even with a full backpack. **Escape**
+cancels the drag.
+**Take All** tries every page and leaves anything that does not fit.
+An empty chest stays open without a message. Check **Output** (**Ctrl+J**)
+for inventory and container errors.
+Walking away closes just the chest. The spare short sword is separate from
+the patrol sword you need for the quest.
 
 Click the scout ahead of you. Choose **I'll go** to receive a dagger in your
 right hand. Press **I** to see your gear. Click an equipped item to stow it,
@@ -402,8 +416,9 @@ If you fall, choose **Respawn** to return near the scout at full health.
 You keep your gear and quest progress. **Wait for Resurrection** leaves the
 world running and keeps **Respawn** available. If a DM or script restores
 your health, the prompt clears and you can move again. This adventure uses
-the live preview server. F9 runs the separate editor movement and inventory
-preview.
+the live preview server. F9 applies the same [container rules](../../issues/live-loot.md)
+to a copy of the authored area contents. Direct starts near the patrol
+sword and has a supply chest nearby for testing.
 
 The [encounter script](../../tests/gameplay/patrol.smalls) owns the quest,
 target selection and completion checks. The [combat notes](../../issues/live-patrol-combat.md)

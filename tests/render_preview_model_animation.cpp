@@ -1093,6 +1093,38 @@ TEST(PreviewModelAnimation, DoorAnimationLeaseUpdatesEveryJoinedRowAndRestoresSt
     }
 }
 
+TEST(PreviewModelAnimation, ContainerReversesAndHoldsWithoutDedicatedPose)
+{
+    namespace viewer = nw::render::viewer;
+    auto model = make_two_clip_render_model("container");
+    model->animations[0].name = "close2open";
+    model->animations[1].name = "open2close";
+    model->animations[1].duration = 2.f;
+    constexpr nw::ObjectHandle chest{nw::ObjectID{12}, nw::ObjectType::placeable, 1};
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    scene.add(std::move(model));
+    scene.static_area_model_info[0] = {.kind = chest.type, .object = chest};
+    const auto* instance = scene.static_model_instance(0);
+    ASSERT_TRUE(instance);
+    using State = viewer::AreaDoorAnimationState;
+    using Phase = viewer::AreaDoorAnimationPhase;
+    const auto apply = [&](State state, Phase phase) {
+        const viewer::AreaDoorAnimationInput input{chest, state, phase};
+        return viewer::update_area_door_animations(scene, {&input, 1});
+    };
+    EXPECT_EQ(apply(State::open2, Phase::transition).rejected_input_count, 1u);
+    ASSERT_EQ(apply(State::open1, Phase::transition).changed_model_count, 1u);
+    viewer::advance_render_model_animation_times(scene, 0.25f);
+    EXPECT_EQ(apply(State::open1, Phase::hold).playing_transition_count, 1u);
+    ASSERT_EQ(apply(State::closed, Phase::transition).changed_model_count, 1u);
+    EXPECT_FLOAT_EQ(instance->animation.time, 1.5f);
+    viewer::advance_render_model_animation_times(scene, 0.6f);
+    EXPECT_EQ(apply(State::closed, Phase::hold).frozen_transition_count, 1u);
+    EXPECT_FLOAT_EQ(instance->animation.time, 2.f);
+    EXPECT_FLOAT_EQ(instance->animation.playback_rate, 0.f);
+}
+
 TEST(PreviewModelAnimation, DoorMissingHoldFreezesCompletedTransition)
 {
     namespace viewer = nw::render::viewer;

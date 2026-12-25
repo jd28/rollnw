@@ -4,8 +4,15 @@
   <style>
     body { background: transparent; pointer-events: none; }
     #preview_inventory_overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: flex-end; pointer-events: none; }
-    #preview_inventory, #preview_inventory * { box-sizing: border-box; }
-    #preview_inventory { pointer-events: auto; position: relative; margin-right: 2%; width: 386dp; max-width: 96%; max-height: 94%; background: #10100eb0; border: 1dp #a38c5e; display: flex; flex-direction: column; color: #eee5d2; }
+    #preview_inventory, #preview_inventory *, #preview_loot, #preview_loot * { box-sizing: border-box; }
+    #preview_loot, #preview_inventory { pointer-events: auto; position: relative; margin-right: 2%; width: 386dp; max-width: 96%; max-height: 94%; background: #10100eb0; border: 1dp #a38c5e; display: flex; flex-direction: column; color: #eee5d2; }
+    #preview_loot { display: none; width: 346dp; padding: 0dp 12dp 12dp; margin-right: 14dp; background: #10100ed9; }
+    #preview_loot.visible { display: flex; }
+    #preview_loot .preview_inventory_header { align-items: center; justify-content: space-between; height: 36dp; color: #efca85; }
+    #preview_loot_move { display: block; flex: 1; cursor: move; height: 24dp; line-height: 24dp; }
+    #preview_loot_grid { flex-shrink: 1; overflow: auto; }
+    #preview_loot_take_all { margin-top: 10dp; height: 30dp; flex-shrink: 0; color: #f3dcac; border: 1dp #a38c5e; background: #433a2a; cursor: pointer; }
+    #preview_loot_take_all:hover { background: #615036; }
     .preview_inventory_header { display: flex; justify-content: flex-end; height: 26dp; padding: 1dp 3dp; flex-shrink: 0; }
     #preview_inventory_move { display: block; flex: 1; height: 24dp; cursor: move; }
     #preview_inventory_main { display: flex; flex-direction: column; align-items: center; min-height: 0dp; overflow-y: auto; padding: 0dp 10dp 10dp; }
@@ -24,7 +31,7 @@
     .preview_equipment_image img { position: absolute; }
     #preview_inventory_drag { display: none; position: absolute; pointer-events: none; z-index: 10; box-sizing: border-box; border: 1dp #e4ca91; background: #b89b5830; opacity: 0.65; color: #eee5d2; font-size: 10dp; }
     #preview_inventory_drag.inventory_drag_source { display: block; }
-    #preview_inventory_board { position: relative; display: block; background: #08080630; border-top: 1dp #a38c5e70; border-left: 1dp #a38c5e70; }
+    #preview_loot_board, #preview_inventory_board { position: relative; display: block; background: #08080630; border-top: 1dp #a38c5e70; border-left: 1dp #a38c5e70; }
     .preview_inventory_cell { position: absolute; display: block; width: 32dp; height: 32dp; border-right: 1dp #a38c5e70; border-bottom: 1dp #a38c5e70; }
     .preview_inventory_item { drag: drag-drop; position: absolute; background: transparent; border: 1dp transparent; overflow: hidden; }
     .preview_inventory_item.selected { background: #b89b5820; border-color: #d5b980; }
@@ -32,7 +39,7 @@
     .preview_inventory_icon { position: absolute; left: 0dp; top: 0dp; }
     .preview_inventory_stack { position: absolute; right: 2dp; bottom: 0dp; padding: 0dp 2dp; background: #080806a0; color: #eee5d2; font-size: 11dp; }
     .preview_icon_fallback { font-size: 10dp; color: #eee5d2; }
-    #preview_inventory_pages { display: flex; align-items: center; justify-content: space-between; margin-top: 8dp; width: 320dp; }
+    #preview_loot_pages, #preview_inventory_pages { display: flex; align-items: center; justify-content: space-between; margin-top: 8dp; width: 320dp; }
     .preview_inventory_page { display: flex; align-items: center; justify-content: center; width: 28dp; height: 24dp; padding: 0dp; }
     .inventory_chevron { display: block; width: 7dp; height: 7dp; border-top: 2dp #d5b980; border-right: 2dp #d5b980; pointer-events: none; }
     .inventory_chevron.left { transform: rotate(-135deg); margin-left: 3dp; }
@@ -42,16 +49,22 @@
     .preview_inventory_dot { display: block; width: 6dp; height: 6dp; border-radius: 3dp; background: #a38c5e98; pointer-events: none; }
     .preview_inventory_page_mark.active .preview_inventory_dot { background: #efca85; width: 8dp; height: 8dp; border-radius: 4dp; }
     .preview_inventory_page_mark:hover .preview_inventory_dot { background: #fff3d6; }
-    #preview_inventory_items.hidden { display: none; }
-    #preview_inventory_drag_items, #preview_inventory_drag_items * { pointer-events: none; }
-    #preview_inventory_message { display: none; flex-shrink: 0; padding: 0dp 12dp 10dp; color: #e4c58d; font-size: 12dp; }
-    #preview_inventory_message.visible { display: block; }
+    #preview_loot_items.hidden, #preview_inventory_items.hidden { display: none; }
+    #preview_loot_drag_items, #preview_loot_drag_items *, #preview_inventory_drag_items, #preview_inventory_drag_items * { pointer-events: none; }
     #preview_inventory_tooltip { display: none; position: absolute; max-width: 240dp; padding: 4dp 7dp; background: #080806e8; border: 1dp #a38c5e90; color: #eee5d2; font-size: 12dp; pointer-events: none; z-index: 10; }
     #preview_inventory_tooltip.visible { display: block; }
   </style>
 </head>
 <body>
   <div id="preview_inventory_overlay">
+    <div id="preview_loot">
+      <div class="preview_inventory_header">
+        <handle id="preview_loot_move" move_target="preview_loot" edge_margin="4dp">Container</handle>
+        <button id="preview_loot_close" class="icon_button_x" title="Close container"><span>&#215;</span></button>
+      </div>
+      <div id="preview_loot_grid"></div>
+      <button id="preview_loot_take_all">Take All</button>
+    </div>
     <div id="preview_inventory">
       <div class="preview_inventory_header">
         <handle id="preview_inventory_move" move_target="preview_inventory" edge_margin="4dp" />
@@ -61,7 +74,6 @@
         <div id="preview_equipment_slots"></div>
         <div id="preview_inventory_grid"></div>
       </div>
-      <div id="preview_inventory_message"></div>
     </div>
     <div id="preview_inventory_drag"></div>
     <div id="preview_inventory_tooltip"></div>

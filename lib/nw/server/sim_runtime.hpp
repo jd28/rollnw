@@ -36,7 +36,16 @@ constexpr uint8_t sim_move_axis_hold_ticks = 6;
 constexpr float sim_default_aoi_radius = 60.0f;
 constexpr float sim_default_pickup_reach = gameplay::default_pickup_reach;
 
+struct SimLootState {
+    ObjectHandle actor{}, chest{};
+    uint64_t version = 0;
+    uint8_t page = 0;
+    bool dirty = false;
+};
+
 struct SimSessionInputState {
+    SimLootState loot;
+    std::vector<ObjectHandle> visible_open_containers; // Last reliable area state, independent of private inventory.
     uint64_t last_sequence = 0;
     std::deque<SimCommand> pending_commands;
     SimCommand coalesced_move_axis{};
@@ -166,12 +175,22 @@ struct SimPendingDoorInteract {
 struct SimPendingPlaceableInteract {
     ObjectHandle actor{};
     ObjectHandle placeable{};
-    glm::vec3 placeable_position{0.0f};
+    uint32_t session_index = UINT32_MAX;
     glm::vec3 approach_position{0.0f};
 };
 
 constexpr float sim_default_door_interact_reach = 2.25f;
 constexpr float sim_default_placeable_interact_reach = 2.25f;
+
+// Shared by server sessions and detached preview. One open grid per actor.
+// The owner thread supplies the current pose and area. Every move rechecks
+// membership and reach before publishing both inventories together.
+glm::vec3 resolve_placeable_approach_position(AreaNavigationState& nav, uint16_t surface,
+    glm::vec3 plc_pos, glm::vec3 actor_pos) noexcept;
+bool can_loot(ObjectHandle chest, ObjectHandle area, glm::vec3 position);
+void close_loot(SimLootState& loot, gameplay::GameEventQueue& events);
+bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle area, glm::vec3 position,
+    std::span<const SimCommand> commands, gameplay::GameEventQueue& events);
 constexpr float sim_default_conversation_reach = 2.25f;
 
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area

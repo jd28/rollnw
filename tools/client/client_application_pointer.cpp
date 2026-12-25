@@ -628,18 +628,6 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
             if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                     nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
-            } else {
-                const auto world_route = client_world_pointer_route(event, window, context, palette_context,
-                    palette_doc, state, WorkspaceViewerViewportKind::area);
-                glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
-                const auto action = nw::toolset::handle_gameplay_pointer_motion(
-                    state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
-                    {point.x, point.y}, last_point);
-                if (state.live_play.dm_jump_targeting && !state.shell.command_palette_visible) {
-                    system_interface.SetMouseCursor("cross");
-                } else {
-                    system_interface.SetMouseCursor(action.cursor ? action.cursor : "arrow");
-                }
             }
         }
         dispatch.native_handled = true;

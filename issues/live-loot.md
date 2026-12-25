@@ -1,0 +1,119 @@
+# Shared containers in play
+
+## Patterns & Conventions Found
+
+- `lib/nw/server/sim_runtime.cpp:168` resolves a walkable approach for
+  placeable use. The active profile supplies the inventory, lock and trap flags.
+- `lib/nw/objects/InventoryPlacements.cpp:454` stages a batch in one
+  direction. It checks source membership, item layout, occupancy, service
+  generation and collection version. Publishing a prepared grid cannot fail.
+- `tools/ui/smalls_creature_inventory.cpp:156` joins a selected page,
+  display summaries and icon rows. The local builder accepts placeables too.
+
+## Architecture Decision
+
+Each controlling session owns one open view. The simulation owns the two
+grids. An item has the same handle before and after a transfer. No lock is
+held while the panel is open. Concurrent commands run serially on the owner
+thread and each rechecks the current grids. F9 maps authored selections to
+detached objects and runs the same placement and event code on those objects.
+
+## Component Design
+
+The existing RNSC batch carries up to 16 commands. The actor comes from
+the current binding. Kind 13 opens a usable inventory through the usual
+placeable interaction. Kind 24 targets the exact open placeable. Its flags
+select close (1), take (2), store (3), take all (4), page (5) or move
+within the chest (6). The low and high halves of an item handle occupy
+param0 and param1. Param2 holds the destination page, bottom row and
+column in its low three bytes. For take and move the high byte is the
+source chest page plus one, or zero for the current page. A move requires
+exact cells. Take and store accept -1 for first fit. For a page read
+param2 holds just the requested page. All indices start at zero.
+
+RNIV v4 carries the viewer and area handles and an open bit. Open frames
+contain one bounded grid, its icons and the three inventory summary fields
+per member. A close frame contains just the world and sequence after the
+binding. Reject stale sequences, wrong bindings, equipment data in a chest,
+bad lengths and trailing data. Backpack frames keep versions 1 through 3.
+The client owns each decoded snapshot until replacement or session reset.
+The server sends changed pages only to current viewers. Each viewer has
+a separate selected page. Reconnect starts with the chest closed.
+
+## Implementation Map
+
+- `lib/nw/server/sim_inventory.cpp:28` selects items, reserves space for
+  Take All, and publishes matching detach and attach batches of up to 128.
+- `lib/nw/server/sim_inventory.cpp:209` validates and applies commands in
+  input order. A rejected command stops that batch. Earlier commits stand.
+- `tools/client/preview_session.cpp:738` queues a detached preview request.
+- `tools/client/play_preview_inventory.cpp:334` updates the second grid.
+  The existing RmlUi drag geometry handles the icon offset and cell outline.
+  Both panels share the workbench texture cache. Retain the other panel's
+  icon names during composition so the current batch cannot evict them.
+
+## Data Flow
+
+1. A click selects a placeable. After approach, the simulation checks the
+   area, live handle, profile flags and reach of 2.25 units horizontally
+   and vertically. A locked, trapped or static object exposes no inventory.
+2. Open, close and successful changes enqueue the matching placeable hooks
+   with the chest and acting creature. The Watch module logs these calls.
+   Each viewer has its own open and close events.
+3. Hovering a page control changes only the selected page. The client
+   keeps the source element and its icon until release or cancellation.
+   Releasing sends one handle and the destination cells. A move inside
+   the chest stages one placement in the existing grid, checks the source
+   page and new footprint, and leaves backpack space and membership alone.
+   Take All considers all source pages in native order and reserves the
+   first available rectangle per item. Full, infinite and invalid rows stay
+   behind. The simulation checks the entire container for emptiness because
+   the selected page can be empty while another page has items. An empty
+   Take All succeeds silently and skips the inventory disturbance hook.
+   A stale take or an occupied destination changes neither grid. Rejections
+   go to the client's Output log, including when the panels are closed.
+   Storage accepts backpack items. Worn equipment must be stowed first.
+4. Movement out of reach, death, control changes and disconnect end access.
+   The open view is transient. The items live with their owning objects.
+
+## Build Sequence
+
+Build `rollnw-server`, `rollnw-client` and `rollnw_test` together. Run
+`ClientPreview.Loot*`, `ClientRmlRuntime.LiveInventory*`,
+`GameplayNarrative.MissingPatrol*` and `LiveClientIntegrationTest.Backpack*`.
+With installed game assets, `ClientGfxResources.PlayPreviewItemLoop*` and
+`ClientGfxResources.PatrolCombat` capture the two panels and the Watch chest.
+
+## Critical Details
+
+On the Linux server, open views pay a reach and eligibility check per tick
+and a version check on collection. A transfer scans source membership and
+stages two grids. Only Take All allocates a scratch inventory for repeated
+first-fit searches. Cost grows with items and candidate cells, up to the
+capacity of each inventory. A failed batch leaves both grids intact for that
+batch. A successful earlier batch remains committed. The Linux viewer uses
+sorted area handles for Tab and an exact handle for hover. The common closed
+case requires no chest snapshot. F9 pays for copying participating chests
+and their nested items once per preview.
+
+## Container animation
+
+The server collects open handles by area from active sessions. Each peer's
+last published set determines which changes to send. RNSE event 19 carries
+the area, placeable and an open bit in value0. The first viewer opens the
+lid and the last viewer closes it, including on disconnect. Resync clears
+the previous set so the next collection republishes open lids. This adds a
+scan of sessions per event collection and a comparison against active
+views for each bound session while any chest is open.
+
+F9 maps the copied grid back to its authored visual and restores the
+editor's prior animation on exit. Both paths use the door animation
+sampler with the placeable clips `close2open`, `open2close`, `open` and
+`close`. The Watch chest has 0.633 second transitions. A reversal uses
+the complementary fraction of the opposite clip. Missing transitions
+use the destination pose. Missing holds freeze the transition's last
+frame. Models with neither keep their existing pose. The viewer only
+checks transition completion while lids are moving.
+
+The container panel is functional test UI. A final visual treatment and
+corpse interactions remain separate work.

@@ -5,6 +5,7 @@
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/item_transfers.hpp>
 #include <nw/resources/assets.hpp>
+#include <nw/server/sim_protocol.hpp>
 
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
@@ -223,6 +224,10 @@ struct PreviewItemWorldView {
     std::span<const ObjectHandle> authored;
     std::span<const ObjectHandle> ground;
     uint64_t revision = 0;
+    std::span<const ObjectHandle> containers; // Authored handles for selection only.
+    ObjectHandle loot_chest{};                // Detached inventory owner.
+    uint8_t loot_page = 0;
+    ObjectHandle open_container{}; // Authored visual for the detached open grid.
 };
 
 /// Headless owner of one preview actor and its navigation state. The pimpl is
@@ -238,6 +243,7 @@ public:
 
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] ObjectHandle actor() const noexcept;
+    bool queue_loot(const server::SimCommand& command);
     [[nodiscard]] const PreviewCameraState& camera() const noexcept;
 
 private:

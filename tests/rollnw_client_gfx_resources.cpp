@@ -13,8 +13,10 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/Placeable.hpp>
 #include <nw/render/viewer/device.hpp>
 #include <nw/render/viewer/session.hpp>
+#include <nw/smalls/runtime.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <RmlUi/Core.h>
@@ -292,6 +294,30 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     auto& components = nw::kernel::objects().components();
     ASSERT_TRUE(components.set_area(source->handle(), area->handle().id));
     ASSERT_TRUE(components.set_position(source->handle(), module->entry_position));
+    auto* chest = nw::kernel::objects().make<nw::Placeable>();
+    ASSERT_NE(chest, nullptr);
+    auto& rt = nw::kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.preview_supplies", R"(
+import nwn1.propsets as P;
+fn bind(c: Placeable) {
+    var ps = get_propset!(P.PlaceableState)(c);
+    ps.appearance = 7;
+    ps.has_inventory = 1;
+}
+)"),
+        nullptr);
+    auto arg = nw::smalls::Value::make_object(chest->handle());
+    arg.type_id = rt.object_subtype_for_tag(nw::ObjectType::placeable);
+    ASSERT_TRUE(rt.execute_script("test.preview_supplies", "bind", {arg}).ok());
+    ASSERT_TRUE(chest->instantiate());
+    area->placeables.push_back(chest);
+    ASSERT_TRUE(components.set_area(chest->handle(), area->handle().id));
+    ASSERT_TRUE(components.set_position(chest->handle(), module->entry_position + glm::vec3{1.7f, 0, 0}));
+    for (const auto resref : {"nw_wswdg001", "nw_wswss001"}) {
+        auto* spare = nw::kernel::objects().load<nw::Item>(resref);
+        ASSERT_NE(spare, nullptr);
+        ASSERT_TRUE(chest->inventory().add_item(spare));
+    }
     const std::filesystem::path root{ROLLNW_TEST_SOURCE_DIR};
     RmlNwgfxRenderer renderer;
     ASSERT_TRUE(renderer.initialize(core, ctx));
@@ -433,7 +459,72 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     };
     EXPECT_FALSE(has_visual(source->handle()));
     EXPECT_TRUE(has_visual(item));
-    preview.inventory_visible = true;
+    viewer::AreaDoorAnimationLease lids;
+    scene->set_area_containers(world.containers, {}, &lids);
+    ASSERT_TRUE(lids.active);
+    const auto chest_row = std::ranges::find_if(scene->scene()->static_area_model_info, [&](const auto& row) { return row.object == chest->handle(); });
+    ASSERT_NE(chest_row, scene->scene()->static_area_model_info.end());
+    const auto chest_index = size_t(chest_row - scene->scene()->static_area_model_info.begin());
+    const auto* chest_instance = scene->scene()->static_model_instance(chest_index);
+    ASSERT_TRUE(chest_instance);
+    const auto& lid_clips = scene->scene()->static_models[chest_index]->animations;
+    const auto& lid = chest_instance->animation;
+    ASSERT_LT(lid.clip, lid_clips.size());
+    EXPECT_EQ(lid_clips[lid.clip].name, "close");
+    ASSERT_TRUE(preview.session.queue_loot({.target = chest->handle(), .kind = nw::server::SimCommandKind::interact_placeable}));
+    const auto advance_loot = [&] {
+        PreviewInputSample sample;
+        nw::ObjectSpatialState spatial;
+        PreviewActorLocomotion motion;
+        tick_toolset_preview(preview.session, {&sample, 1}, {&spatial, 1}, {&motion, 1});
+        const auto open = toolset_preview_item_world(preview.session).open_container;
+        scene->set_open_area_containers({&open, open == nw::ObjectHandle{} ? 0u : 1u});
+        sync_play_preview_inventory(preview);
+        context->Update();
+    };
+    advance_loot();
+    EXPECT_EQ(lid_clips[lid.clip].name, "close2open");
+    scene->tick(2000);
+    EXPECT_EQ(lid_clips[lid.clip].name, "open");
+    ASSERT_TRUE(preview.inventory_visible);
+    ASSERT_EQ(preview.loot_rows.inventory.size(), 2u);
+    for (const auto& row : preview.loot_rows.inventory) {
+        const auto icon = preview.loot_rows.text_view(row.icon_source);
+        EXPECT_FALSE(icon.empty());
+        EXPECT_TRUE(std::ranges::any_of(inventory_icons.textures, [&](const auto& texture) { return texture.source == icon; }));
+    }
+    capture("tmp/preview-loot.png");
+    {
+        auto* origin = preview.inventory_document->GetElementById("preview_loot_items")->GetChild(0);
+        auto* dot = preview.inventory_document->QuerySelector(".loot_page.preview_inventory_page_mark[data-page='1']");
+        ASSERT_TRUE(origin && dot);
+        context->ProcessMouseMove(int(origin->GetAbsoluteLeft()) + 8, int(origin->GetAbsoluteTop()) + 8, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(int(dot->GetAbsoluteLeft()) + 12, int(dot->GetAbsoluteTop()) + 12, 0);
+        context->Update();
+        advance_loot();
+        ASSERT_EQ(preview.loot_page, 1);
+        ASSERT_TRUE(preview.inventory_dragging);
+        EXPECT_EQ(preview.inventory_dragging->loot_source_page, 0);
+        ASSERT_TRUE(cancel_play_inventory_drag(preview));
+        context->ProcessMouseButtonUp(0, 0);
+        advance_loot();
+        EXPECT_FALSE(preview.inventory_dragging);
+        EXPECT_EQ(preview.loot_page, 1);
+        ASSERT_EQ(preview.loot_rows.inventory.size(), 2u);
+        for (const auto& row : preview.loot_rows.inventory) {
+            EXPECT_EQ(row.page, 0);
+        }
+    }
+    preview.inventory_document->GetElementById("preview_loot_close")->Click();
+    advance_loot();
+    EXPECT_EQ(lid_clips[lid.clip].name, "open2close");
+    scene->tick(2000);
+    EXPECT_EQ(lid_clips[lid.clip].name, "close");
+    scene->set_area_containers({});
+    ASSERT_TRUE(scene->restore_area_door_animation_lease(lids));
+    EXPECT_EQ(preview.loot_chest, nw::ObjectHandle{});
+    EXPECT_TRUE(preview.inventory_visible);
     sync_play_preview_inventory(preview);
     context->Update();
     capture("tmp/preview-items-inventory.png");
@@ -686,7 +777,6 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
         EXPECT_EQ(has_visual(item), action == PreviewItemAction::drop);
         EXPECT_TRUE(has_visual(started.actor));
         if (hand_action) { sample_equipment_pose(); }
-        preview.item_message.clear();
         preview.inventory_dirty = true;
         sync_play_preview_inventory(preview);
         capture(action == PreviewItemAction::equip  ? "tmp/preview-items-equipped.png"

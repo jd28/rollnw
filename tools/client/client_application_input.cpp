@@ -401,7 +401,8 @@ static void release_inventory_drag(ClientApplicationSurfaces& surfaces, ClientRe
 {
     const auto input = client_input_ownership(state);
     if (!input.world_available || input.world_input_blocked || input.command_modal
-        || point_within_element(state.play_preview.inventory_document, "preview_inventory", point)) { return; }
+        || point_within_element(state.play_preview.inventory_document, "preview_inventory", point)
+        || point_within_element(state.play_preview.inventory_document, "preview_loot", point)) { return; }
 
     ClientViewportRect rect;
     if (state.mode == ClientMode::live_play) {

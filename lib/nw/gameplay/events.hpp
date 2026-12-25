@@ -79,6 +79,7 @@ enum class GameEventKind : uint8_t {
     trigger_user_defined = 39,
 
     custom = 40,
+    placeable_inventory_disturbed = 41,
 };
 
 struct GameEvent {

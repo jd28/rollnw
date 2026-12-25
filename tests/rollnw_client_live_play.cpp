@@ -24,6 +24,7 @@
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/Placeable.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
 #include <nw/render/viewer/preview_scene.hpp>
 #include <nw/rules/combat.hpp>
@@ -1561,6 +1562,15 @@ void write_missing_patrol(const std::filesystem::path& project, bool dm)
     ASSERT_NE(rt.load_module_from_source("test.pack_setup", R"(
 import core.types as T;
 import nwn1.propsets as P;
+fn bind_chest(c: Placeable) {
+    var state = get_propset!(P.PlaceableState)(c);
+    state.appearance = 7;
+    state.has_inventory = 1;
+    state.useable = 1;
+    state.on_open = T.resref("patrol:opened");
+    state.on_closed = T.resref("patrol:closed");
+    state.on_inventory_disturbed = T.resref("patrol:changed");
+}
 fn bind_wolf(c: Creature) {
     var cd = get_propset!(P.CreatureDescriptor)(c);
     cd.on_spawn = T.resref("");
@@ -1578,6 +1588,24 @@ fn bind_wolf(c: Creature) {
 }
 )"),
         nullptr);
+    auto* chest = objects.make<Placeable>();
+    ASSERT_NE(chest, nullptr);
+    chest->resref = Resref{"watch_supplies"};
+    chest->tag = kernel::strings().intern("WATCH_SUPPLIES");
+    chest->name.add(LanguageID::english, "Watch supplies");
+    auto chest_arg = smalls::Value::make_object(chest->handle());
+    chest_arg.type_id = rt.object_subtype_for_tag(ObjectType::placeable);
+    ASSERT_TRUE(rt.execute_script("test.pack_setup", "bind_chest", {chest_arg}).ok());
+    ASSERT_TRUE(chest->instantiate());
+    const auto supplies_pos = dm ? glm::vec3{13.6f, 3.8f, 0.0f} : glm::vec3{11.0f, 18.7f, 0.0f};
+    ASSERT_TRUE(objects.components().set_position(chest->handle(), supplies_pos));
+    ASSERT_TRUE(objects.components().set_orientation(chest->handle(), {0, -1, 0}));
+    for (const auto resref : {"nw_wswdg001", "nw_wswss001"}) {
+        auto* spare = objects.load<Item>(resref);
+        ASSERT_NE(spare, nullptr);
+        ASSERT_TRUE(chest->inventory().add_item(spare));
+    }
+    block->placeables.push_back(chest);
     // The nearest follow-up is deliberately last in storage order.
     const std::array pack_positions{glm::vec3{13.2f, 9.0f, 0.2f},
         glm::vec3{12.4f, 5.2f, 0.2f}, glm::vec3{15.5f, 7.0f, 0.2f}};
@@ -2069,6 +2097,66 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         }
         ASSERT_NO_FATAL_FAILURE(check_gear(ObjectHandle{}));
     };
+    ASSERT_EQ(area->placeables.size(), 1u);
+    const auto supplies = area->placeables.front()->handle();
+    ASSERT_TRUE(lookup_live_object_interaction_flags(client, supplies) & object_interact_inventory);
+    const auto check_lid = [&](bool opening) {
+        if (!graphics) { return; }
+        auto& viewer = *session;
+        const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+        ASSERT_TRUE(sync_live_play_scene(play, viewer, now)) << play.diagnostic;
+        const auto& rows = viewer.scene()->static_area_model_info;
+        const auto found = std::ranges::find(rows, supplies, &render::viewer::AreaRenderSourceInfo::object);
+        ASSERT_NE(found, rows.end());
+        const auto index = size_t(found - rows.begin());
+        const auto& model = viewer.scene()->static_models[index];
+        const auto* instance = viewer.scene()->static_model_instance(index);
+        ASSERT_TRUE(model && instance);
+        const auto& animation = instance->animation;
+        ASSERT_LT(animation.clip, model->animations.size());
+        const auto& clip = model->animations[animation.clip];
+        ASSERT_EQ(clip.name, opening ? "close2open" : "open2close");
+        ASSERT_GT(clip.duration, 0.0f);
+        EXPECT_FALSE(animation.looping);
+        const int half = int(clip.duration * 500);
+        const auto capture_lid = [&](int ms, const char* file) {
+            const auto* spatial = objects.components().find_spatial(supplies);
+            viewer.camera().set_orbit_view(spatial->position + glm::vec3{0, 0, 0.45f}, 4.5f, 180.0f, 30.0f);
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_TRUE(cmd);
+            viewer.tick(ms);
+            viewer.render(cmd, {0, 0, 256, 256});
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, file));
+            gfx::wait_idle(gpu.context);
+        };
+        ASSERT_NO_FATAL_FAILURE(capture_lid(half, opening ? "tmp/gameplay/opening.png" : "tmp/gameplay/closing.png"));
+        const auto midway = instance->attachment_node_world_transforms;
+        EXPECT_GT(animation.time, 0.f);
+        viewer.set_open_area_containers(client.open_containers);
+        EXPECT_GT(animation.time, 0.f);
+        ASSERT_NO_FATAL_FAILURE(capture_lid(half + 2, opening ? "tmp/gameplay/open.png" : "tmp/gameplay/closed.png"));
+        ASSERT_LT(animation.clip, model->animations.size());
+        EXPECT_EQ(model->animations[animation.clip].name, opening ? "open" : "close");
+        EXPECT_EQ(animation.playback_rate, 0.f);
+        EXPECT_NE(midway, instance->attachment_node_world_transforms);
+    };
+    const auto visit_chest = [&] {
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::interact_placeable, supplies));
+        for (int i = 0; i < 360 && !client.loot; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        const auto p = live->poses[hero_idx].position;
+        ASSERT_TRUE(client.loot) << "Stopped at " << p.x << ", " << p.y << ", " << p.z;
+        EXPECT_EQ(client.loot->grid.scope, supplies);
+        ASSERT_EQ(client.loot->grid.pages.front().items.size(), 2u);
+        ASSERT_EQ(client.open_containers.size(), 1u);
+        EXPECT_EQ(client.open_containers.front(), supplies);
+        ASSERT_NO_FATAL_FAILURE(check_lid(true));
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, supplies, -1, {}, -1, uint8_t(server::LootOperation::close)));
+        EXPECT_FALSE(client.loot);
+        EXPECT_TRUE(client.open_containers.empty());
+        ASSERT_NO_FATAL_FAILURE(check_lid(false));
+    };
     if (dm) {
         // Direct controls the DM avatar and skips the player's quest and combat.
         ASSERT_NO_FATAL_FAILURE(check_pickup(sword));
@@ -2087,11 +2175,29 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             ASSERT_NO_FATAL_FAILURE(step());
         }
         ASSERT_NO_FATAL_FAILURE(drop_sword(live->poses[hero_idx].position));
+        ASSERT_NO_FATAL_FAILURE(visit_chest());
         server::release_sim_session_on_disconnect(sim, 0);
         kernel::unload_module();
         return;
     }
     ASSERT_NO_FATAL_FAILURE(step());
+    if (graphics) {
+        auto& viewer = *session;
+        ASSERT_TRUE(sync_live_play_scene(play, viewer, 0)) << play.diagnostic;
+        EXPECT_TRUE(viewer.area_container(supplies));
+        const auto* spatial = objects.components().find_spatial(supplies);
+        ASSERT_TRUE(spatial);
+        viewer.camera().set_orbit_view(spatial->position + glm::vec3{0, 0, 0.45f}, 4.5f, 180.0f, 30.0f);
+        viewer.set_area_hover_outline(ObjectHandle{}, true);
+        auto* cmd = gfx::begin_frame(gpu.context);
+        ASSERT_TRUE(cmd);
+        viewer.tick(0);
+        viewer.render(cmd, {0, 0, 256, 256});
+        ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, "tmp/gameplay/supplies.png"));
+        gfx::wait_idle(gpu.context);
+        EXPECT_EQ(viewer.update_area_item_hover(glm::vec2{128, 128}, {0, 0, 256, 256}), supplies);
+        viewer.set_area_hover_outline(ObjectHandle{});
+    }
     const auto* helmet = get_equipped_item(objects.get<Creature>(hero), EquipIndex::head);
     ASSERT_NE(helmet, nullptr);
     EXPECT_EQ(helmet->resref, Resref{"watch_helm"});
@@ -2121,7 +2227,11 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         EXPECT_EQ(client.actors[client.actor_index_by_handle.at(hero.to_ull())].current.scale, scale);
         ASSERT_NO_FATAL_FAILURE(check_gear(ObjectHandle{}));
     }
+    ASSERT_NO_FATAL_FAILURE(visit_chest());
     ASSERT_NO_FATAL_FAILURE(submit(Kind::start_conversation, scout));
+    for (int i = 0; i < 120 && turns.empty(); ++i) {
+        ASSERT_NO_FATAL_FAILURE(step());
+    }
     ASSERT_FALSE(turns.empty());
     ASSERT_EQ(turns.back().replies.size(), 2u);
     EXPECT_FALSE(turns.back().replies[0].locked_reason.empty());
@@ -2236,15 +2346,20 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     EXPECT_EQ(client.inventory->grid.pages.front().items[0].row, 4);
     EXPECT_EQ(client.inventory->grid.pages.front().items[0].column, 4);
     ASSERT_NO_FATAL_FAILURE(submit(Kind::equip_item, starter, 0)); // head is not a weapon slot
-    for (int i = 0; i < 180 && client.inventory_error.empty(); ++i) {
+    const auto equip_rejected = [&] {
+        return std::ranges::any_of(client.recent_events, [&](const auto& row) {
+            return row.event.kind == server::SimEventKind::command_rejected && row.event.source == hero
+                && row.event.value0 == static_cast<int32_t>(Kind::equip_item);
+        });
+    };
+    for (int i = 0; i < 180 && !equip_rejected(); ++i) {
         ASSERT_NO_FATAL_FAILURE(step());
     }
-    ASSERT_FALSE(client.inventory_error.empty());
+    ASSERT_TRUE(equip_rejected());
     EXPECT_TRUE(weapon.empty());
     ASSERT_NO_FATAL_FAILURE(change_hand(Kind::equip_item));
     ASSERT_TRUE(weapon.is<ObjectHandle>());
     ASSERT_EQ(client.inventory->grid.pages.front().equipment[4], starter);
-    EXPECT_TRUE(client.inventory_error.empty());
     EXPECT_TRUE(client.inventory->grid.pages.front().items.empty());
     ASSERT_NO_FATAL_FAILURE(submit(Kind::move_to, ObjectHandle{}, -1, {13.3f, 13.4f, 0.2f}));
     // Wait for an authored heartbeat. The nearest wolf must approach on its own.
@@ -2423,8 +2538,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
             }
             EXPECT_EQ(action.phase, gameplay::ActionPhase::finished);
         }
-        ASSERT_EQ(area->items.size(), 1u) << client.inventory_error
-                                          << " action status " << int(live->actions[hero_idx].status)
+        ASSERT_EQ(area->items.size(), 1u) << " action status " << int(live->actions[hero_idx].status)
                                           << " distance " << glm::distance(live->poses[hero_idx].position, ground);
         if (cycle == 1) {
             EXPECT_EQ(objects.components().find_spatial(starter)->position, ground);
