@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 namespace nw::gfx {
 struct CommandList;
@@ -9,6 +10,7 @@ struct CommandList;
 namespace nw::render {
 struct RenderContext;
 struct RenderService;
+struct TileCutaway;
 } // namespace nw::render
 
 namespace nw::render::viewer {
@@ -22,6 +24,7 @@ struct ParticleRenderFilter {
     const AreaRenderScene* area_scene = nullptr;
     const AreaRenderFrame* area_frame = nullptr;
     bool cull_by_owner_area_record = false;
+    std::span<const TileCutaway> model_fade_amounts{};
 };
 
 struct ParticleRenderStats {

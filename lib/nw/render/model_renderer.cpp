@@ -705,7 +705,7 @@ ModelRenderContext prepare_render_model_view(
 
 void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx::CommandList* cmd,
     const RenderModel& model, std::span<const glm::mat4> model_roots,
-    const RenderContext& ctx, RenderPassSelection pass)
+    const RenderContext& ctx, RenderPassSelection pass, float surface_fade_amount)
 {
     if (!render_ctx.gfx || !render_ctx.gpu || !cmd || model.primitives.empty() || model_roots.empty()) {
         return;
@@ -743,7 +743,7 @@ void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx
             const glm::mat4 normal_matrix = make_normal_matrix(world);
             render_render_model_primitive(render_ctx, cmd, model, prim, material, ctx, scene_uniforms,
                 dummy_storage, forward_plus_bindings, world, normal_matrix, primitive_skin_matrices,
-                model_transform_winding(world), view_cull_mode, pipeline_pass);
+                model_transform_winding(world), view_cull_mode, pipeline_pass, surface_fade_amount);
         }
     }
 }

@@ -747,7 +747,6 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     std::span<const TileCutaway> model_fade_amounts = {})
 {
     constexpr float kActiveFadeEpsilon = 0.001f;
-    constexpr float kFullyFadedSkipThreshold = 0.99f;
 
     nw::render::PreparedRenderModelSurfaceSubmissionStats stats{};
     stats.dropped_invalid_surface_count = batches.dropped_invalid_surface_count;

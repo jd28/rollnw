@@ -2309,6 +2309,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             ParticleRenderFilter{
                 .area_scene = area_render_scene,
                 .area_frame = area_render_frame,
+                .model_fade_amounts = active_model_fades,
             });
     }
     const auto particles_end = Clock::now();

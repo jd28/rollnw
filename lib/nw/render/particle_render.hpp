@@ -52,6 +52,7 @@ struct ParticleRenderPacket {
     bool uniform_frame = false;
     bool uniform_rotation = false;
     bool tint_to_scene_ambient = false;
+    uint8_t tile_fade = 0;
     float opacity_scale = 1.0f;
     float blur_length = 0.0f;
     float deadspace_radians = 0.0f;

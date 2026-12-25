@@ -8,6 +8,7 @@
     float alpha_cutout_threshold;
     float additive_intensity;
     float alpha_intensity;
+    float fade_amount;
     float4 fog_color;
     float2 fog_range;
     float fog_amount;
