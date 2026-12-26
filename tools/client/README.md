@@ -404,8 +404,14 @@ You can walk over defeated wolves.
 The lower left shows health, target HP and the last three results. A miss and a hit
 that dealt zero damage have different messages.
 
-Clear the three wolves. Look south along the street, just beyond the last
-wolf. Hold **Tab** to outline ground items in light blue. Hover over the
+Clear the three wolves. Hold **Tab** to outline loot in light blue. The
+northern wolf leaves a lootable body with a dagger. The southern wolf
+leaves a pouch with a short sword after five seconds. The third wolf
+disappears after five seconds. Click **Remains** to approach and open
+the loot panel. Click an item, drag it into your pack, or use **Take All**.
+An empty pouch vanishes immediately. The emptied body lasts five seconds.
+
+Look south along the street, just beyond the last wolf. Hover over the
 sword to see its name and click it to approach. The sword enters your pack
 when the grab finishes. Wait for **Item recovered**.
 Press **J** to check your objectives. You can equip the sword or leave it in

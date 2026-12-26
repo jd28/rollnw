@@ -115,5 +115,35 @@ use the destination pose. Missing holds freeze the transition's last
 frame. Models with neither keep their existing pose. The viewer only
 checks transition completion while lids are moving.
 
-The container panel is functional test UI. A final visual treatment and
-corpse interactions remain separate work.
+## NPC remains
+
+Play and Direct use the same server simulation. The NWN profile reads
+`Lootable`, `DecayTime` in milliseconds and `BodyBag` once per NPC death.
+A lootable corpse stays until its last eligible item is taken, then starts
+its timer. Otherwise the timer starts on death. At expiry the body disappears
+and a treasure model replaces it only if loot remains. Zero delay applies
+on the same tick. The model follows [bodybag.2da](https://nwn.wiki/spaces/NWN1/pages/38176491/bodybag.2da).
+Row zero uses the creature appearance's `BODY_BAG`. The fallback is
+placeables row 13. If the model resource is missing, retain a selectable
+creature visual. Unclaimed bags currently last until emptied.
+
+The actor keeps its inventory and handle. RNSP pose bit 6 marks loot,
+bit 7 marks decay and the upper byte selects the treasure model. Both
+bits set mean a bag. Decay alone hides the actor. Revival clears both
+bits and the model. No replacement object is spawned. The server scans
+the area's pending remains each tick, checking inventory versions and
+deadlines. Only changed or expiring rows rescan items. The client checks
+these flags during its usual scene membership pass.
+
+RNSC kind 24 operation 7 approaches the actor. RNIV v5 uses the v4 viewer
+and area binding with a creature owner. The selected page contains only
+finite backpack items with `Dropable` set. Equipment stays private. The
+server checks eligibility again on take and Take All. Store and move
+within remains are rejected. Emptying the last page with loot closes
+every viewer's access. Placeable hooks and lid animations never run for
+remains. The [panel](functional-gameplay-ui.md) still needs visual design.
+
+Live checkpoints save poses and vitals. Inventory changes and remaining
+countdown durations aren't part of the checkpoint format. On load, fully
+decayed bodies stay hidden. Other dead actors use the restored grids,
+and pending decay timers start over.

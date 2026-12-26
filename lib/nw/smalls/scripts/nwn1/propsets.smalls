@@ -296,6 +296,7 @@ type ItemStats {
     [[edit(0, 1)]] identified: int;
     [[edit(0, 1)]] plot: int;
     [[edit(0, 1)]] stolen: int;
+    [[edit(0, 1)]] droppable: int;
 };
 
 [[propset(Door)]]

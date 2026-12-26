@@ -103,7 +103,10 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                 }
                 break;
             case nw::ObjectType::creature:
-                if (is_dm) {
+                if (nw::toolset::is_live_lootable_remains(live.session, picked)) {
+                    click.kind = nw::toolset::LiveWorldClickKind::remains;
+                    click.target = picked;
+                } else if (is_dm) {
                     live.selected_target = picked;
                     if (hostile_modifier && picked != live.session.controlled_actor) {
                         click.kind = nw::toolset::LiveWorldClickKind::creature;

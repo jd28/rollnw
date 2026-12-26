@@ -73,7 +73,7 @@ std::optional<PreviewItemRequest> inventory_drop_request(const PlayPreviewState&
 {
     const auto& drag = *preview.inventory_dragging;
     if (target.GetId() == "preview_loot_board") {
-        if (drag.slot >= 0) { return std::nullopt; }
+        if (drag.slot >= 0 || preview.loot_chest.type == ObjectType::creature) { return std::nullopt; }
         const auto cell = inventory_drag_cell(preview.inventory_drag, target, event, preview.loot_page);
         return PreviewItemRequest{drag.item, -1, PreviewItemAction::move_inventory, cell};
     }
@@ -399,6 +399,7 @@ void sync_loot(PlayPreviewState& preview, PreviewItemWorldView world)
     }
     auto* doc = preview.inventory_document;
     doc->GetElementById("preview_loot")->SetClass("visible", chest != ObjectHandle{});
+    doc->GetElementById("preview_loot_move")->SetInnerRML(chest.type == ObjectType::creature ? "Remains" : "Container");
     doc->GetElementById("preview_loot_grid")->SetInnerRML(grid);
     doc->GetElementById("preview_inventory_tooltip")->SetClass("visible", false);
     sync_page_buttons(preview, true);

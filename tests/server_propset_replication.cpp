@@ -2108,7 +2108,7 @@ TEST_F(PropsetSnapshots, BaselineBatchesPreserveGrantsAndAtomicPublication)
     EXPECT_EQ(output, before);
 }
 
-constexpr size_t nwn_scalar_assignments = 335;
+constexpr size_t nwn_scalar_assignments = 336;
 
 #ifdef ROLLNW_CHECKPOINT_ALLOCATIONS
 TEST(PropsetSnapshotNwnProfile, MetadataAllocationInventory)
@@ -2227,7 +2227,7 @@ TEST(PropsetSnapshotNwnProfile, CompiledSchemaInventory)
     });
     EXPECT_EQ(explicit_assignments, 46);
     EXPECT_EQ(editable, scalars.size() - explicit_assignments + text_fields);
-    EXPECT_EQ(editable, 365u);
+    EXPECT_EQ(editable, 366u);
     size_t all_fields = 0;
     for (const auto* definition : runtime.type_table_.structs_) {
         if (definition) { all_fields += definition->field_count; }
@@ -2268,6 +2268,7 @@ TEST(PropsetSnapshotNwnProfile, DeclaresSharedHealthAndAuthoredToolsetFieldsOnce
         PropsetAssignmentDefinition{"nwn1.propsets.DoorState", "lock_dc", 0, 250},
         PropsetAssignmentDefinition{"nwn1.propsets.ItemStats", "stack_size", 1, 65535},
         PropsetAssignmentDefinition{"nwn1.propsets.ItemStats", "charges", 0, 255},
+        PropsetAssignmentDefinition{"nwn1.propsets.ItemStats", "droppable", 0, 1},
         PropsetAssignmentDefinition{"nwn1.propsets.CreatureAppearance", "appearance"},
         PropsetAssignmentDefinition{"nwn1.propsets.CreatureAppearance", "hidden_equipment_slots"},
         PropsetAssignmentDefinition{"core.item.ItemProperties", "entries"},

@@ -431,6 +431,24 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         EXPECT_EQ(std::ranges::count_if(lines, [](const auto& line) { return line.message.find("Cannot transfer") != std::string::npos; }), 1);
         EXPECT_EQ(std::ranges::count_if(lines, [](const auto& line) { return line.message.find("Cannot drop") != std::string::npos; }), 1);
     }
+    // NPCs use the same private grid, with only outbound transfers.
+    const nw::ObjectHandle body{nw::ObjectID{99}, nw::ObjectType::creature, 2};
+    auto remains = close;
+    remains.icons.context.sequence = remains.grid.context.sequence = session.loot_sequence + 1;
+    remains.grid.scope = remains.icons.scope = remains.grid.pages.front().selection.owner = body;
+    ASSERT_EQ(apply_live_inventory_snapshots(session, {&remains, 1}).applied, 1u);
+    sync_play_preview_inventory(panel);
+    context->Update();
+    ASSERT_EQ(panel.loot_rows.status, InventoryViewStatus::ready) << panel.loot_rows.diagnostic;
+    EXPECT_EQ(doc->GetElementById("preview_loot_move")->GetInnerRML(), "Remains");
+    ASSERT_TRUE(doc->GetElementById("preview_loot_items")->GetChild(0));
+    doc->GetElementById("preview_loot_items")->GetChild(0)->Click();
+    EXPECT_EQ(session.pending_commands.back().target, body);
+    EXPECT_EQ(session.pending_commands.back().flags, uint8_t(Op::take));
+    doc->GetElementById("preview_loot_take_all")->Click();
+    EXPECT_EQ(session.pending_commands.back().target, body);
+    EXPECT_EQ(session.pending_commands.back().flags, uint8_t(Op::take_all));
+
     close.grid.pages.clear();
     close.grid.context.sequence = session.loot_sequence + 1;
     ASSERT_EQ(apply_live_inventory_snapshots(session, {&close, 1}).applied, 1u);

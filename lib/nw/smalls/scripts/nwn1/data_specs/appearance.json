@@ -127,6 +127,10 @@
             "value": { "kind": "column", "column": "SIZECATEGORY", "type": "int", "on_missing": "default", "default": 0 }
           },
           {
+            "target": "body_bag",
+            "value": { "kind": "column", "column": "BODY_BAG", "type": "int", "on_missing": "default", "default": 0 }
+          },
+          {
             "target": "hit_distance",
             "value": { "kind": "column", "column": "HITDIST", "type": "float", "on_missing": "default", "default": 0.0 }
           },

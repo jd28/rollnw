@@ -13,7 +13,8 @@ struct SimRuntime;
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
 struct SimInventorySnapshot {
-    // v4 is a separate chest page, bound to this actor and area. Empty pages close the view.
+    // v4 is a chest and v5 is a filtered NPC inventory. Both bind to the viewer and area.
+    // Empty page lists close the view. Neither version carries equipment.
     ObjectHandle viewer{}, area{};
     InventoryPageSnapshot grid;
     ItemIconViewSnapshot icons;

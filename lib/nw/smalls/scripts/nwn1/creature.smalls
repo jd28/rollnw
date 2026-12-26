@@ -505,7 +505,7 @@ fn get_property_display_rows_for_language(obj: Creature, language: int): array!(
         arr.push(rows, arr.get(skill_rows, skill_row));
     }
 
-    arr.push(rows, _integer_property_editor_row("Interface", "Corpse Decay Time",
+    arr.push(rows, _integer_property_editor_row("Interface", "Corpse Decay Time (ms)",
         "decay_time", -1, descriptor.decay_time, 0, 2147483647, "nwn1.propsets.CreatureDescriptor"));
     arr.push(rows, _boolean_property_editor_row("Interface", "Disarmable", "disarmable", stats.disarmable));
     arr.push(rows, _boolean_property_editor_row("Interface", "Immortal", "immortal", stats.immortal));
@@ -513,7 +513,7 @@ fn get_property_display_rows_for_language(obj: Creature, language: int): array!(
     arr.push(rows, _boolean_property_editor_row("Interface", "Lootable Corpse", "lootable", stats.lootable));
     arr.push(rows, _boolean_property_editor_row("Interface", "No Permanent Death", "chunk_death", stats.chunk_death));
     arr.push(rows, _boolean_property_editor_row("Interface", "Plot", "plot", stats.plot));
-    arr.push(rows, _integer_property_editor_row("Interface", "Bodybag", "bodybag", -1, stats.bodybag, 0, 255));
+    arr.push(rows, _integer_property_editor_row("Interface", "Treasure Model", "bodybag", -1, stats.bodybag, 0, 255));
 
     arr.push(rows, _choice_property_editor_row("Advanced", "Movement Rate",
         _walkrate_editor_name(levels.walkrate), creature_choice_walkrate, levels.walkrate));

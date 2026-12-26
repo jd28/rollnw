@@ -1490,6 +1490,10 @@ bool restore_live_checkpoint(SimRuntime& runtime,
             }
         }
 
+        // RNLC saves poses but no inventory deltas or decay deadlines. Rebuild
+        // active remains against the loaded grids. Finished decay stays hidden.
+        live_area.remains.clear();
+        std::vector<ObjectHandle> deaths;
         // Restore actor poses, vitals, scalar local variables, and spatial components.
         for (size_t k = 0; k < snap_area.actors.size(); ++k) {
             const auto& snap_actor = snap_area.actors[k];
@@ -1502,7 +1506,12 @@ bool restore_live_checkpoint(SimRuntime& runtime,
             pose.speed = 0.0f;
             pose.locomotion = 0;
             pose.flags = static_cast<uint16_t>(
-                (snap_actor.pose_flags & ~pose_flag_moving) | pose_flag_dirty);
+                (snap_actor.pose_flags & ~(pose_flag_moving | pose_remains_mask)) | pose_flag_dirty);
+            if (pose.flags & pose_flag_dead) {
+                const bool decayed = (snap_actor.pose_flags & pose_flag_decayed) != 0;
+                if (decayed) { pose.flags |= pose_flag_decayed; }
+                if (!decayed || lootable_remains(snap_actor.pose_flags)) { deaths.push_back(handle); }
+            }
 
             if (components) {
                 components->set_area(handle, live_area.area_handle.id);
@@ -1541,6 +1550,8 @@ bool restore_live_checkpoint(SimRuntime& runtime,
 
             mark_sim_actor_pose_dirty(live_area, idx);
         }
+
+        update_area_remains(live_area, deaths, snapshot.current_tick, static_cast<uint32_t>(snapshot.ticks_per_second));
 
         // Apply door states in a single nav tile rebuild batch.
         if (live_nav.initialized && !snap_area.doors.empty()) {

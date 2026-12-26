@@ -80,7 +80,7 @@ enum class SimCommandKind : uint8_t {
     inventory_page = 21,            // param0 = page of the sender's controlled actor, read-only
     respawn = 22,                   // dead own avatar only, no target, location or parameters
     equipment_visibility = 23,      // target = equipped item, param0 = slot, param1 = hidden (0/1)
-    loot = 24,                      // target = open placeable, flags = LootOperation, param0/1 = item low/high, param2 = packed cell or page
+    loot = 24,                      // target = placeable or remains, flags = LootOperation, param0/1 = item low/high, param2 = packed cell or page
 };
 
 enum class LootOperation : uint8_t { close = 1,
@@ -88,7 +88,8 @@ enum class LootOperation : uint8_t { close = 1,
     store,
     take_all,
     page,
-    move };
+    move,
+    open_remains };
 
 struct SimCommand {
     uint64_t sequence = 0;

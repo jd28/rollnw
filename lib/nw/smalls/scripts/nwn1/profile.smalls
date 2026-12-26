@@ -1,4 +1,5 @@
-from nwn1.propsets import { SpellEntry, EncounterSpawn };
+from nwn1.propsets import { SpellEntry, EncounterSpawn, CreatureDescriptor, CreatureStats, CreatureAppearance, ItemStats };
+from nwn1.rules import { BodyBagEntry };
 import core.combat as CoreCombat;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
@@ -663,6 +664,44 @@ fn prepare_items(objects: array!(object)): bool {
         if (!Item.update_standalone_visual(item, true)) { return false; }
     }
     return true;
+}
+
+// NPC death policy. A negative delay excludes the creature from decay.
+fn corpse_decay_ms(creature: Creature): int {
+    var stats = get_propset!(CreatureStats)(creature);
+    if (stats.pc != 0) { return -1; }
+    var descriptor = get_propset!(CreatureDescriptor)(creature);
+    return descriptor.decay_time;
+}
+
+// -1 keeps the corpse until emptied. Other values select a treasure model.
+fn corpse_treasure_model(creature: Creature): int {
+    var stats = get_propset!(CreatureStats)(creature);
+    if (stats.lootable != 0) { return -1; }
+    if (stats.bodybag > 0) { return stats.bodybag; }
+    var appearance = get_propset!(CreatureAppearance)(creature);
+    var row = Appearances.get_rules(appearance.appearance).body_bag;
+    if (row < 0 || row > 255) { return 0; }
+    return row;
+}
+
+fn item_drops_on_death(item: Item): bool {
+    var stats = get_propset!(ItemStats)(item);
+    return stats.droppable != 0;
+}
+
+fn treasure_model_resource(row: int): string {
+    var appearance = 13;
+    if (row > 0) {
+        var bags = load_config!(BodyBagEntry)("nwn1.data.bodybag");
+        if (row < Array.len(bags)) {
+            var entry = Array.get(bags, row);
+            if (entry.id == row && entry.appearance >= 0) { appearance = entry.appearance; }
+        }
+    }
+    var resolved = Placeables.resolve_placeable_model_by_appearance(appearance);
+    if (!resolved.valid) { resolved = Placeables.resolve_placeable_model_by_appearance(13); }
+    return T.resref_to_string(resolved.model);
 }
 
 // Module scripts take precedence. These defaults only report the event and

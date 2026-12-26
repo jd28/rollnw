@@ -108,6 +108,31 @@ constexpr size_t k_max_actor_removals_per_frame = 128;
     return true;
 }
 
+// Keep the dead actor's handle for picking. A fixed treasure model needs
+// neither the former body parts nor the actor's equipment.
+bool prepare_treasure_model(const ResourceManager& resman, uint8_t row, ObjectHandle actor,
+    CreatureModelSelection selection, glm::vec3 position, glm::vec3 orientation,
+    std::vector<CreatureModelBinding>& creatures, render::viewer::PreparedAreaObject& out)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("treasure_model_resource");
+    if (profile.empty()) { return false; }
+    const auto result = rt.execute_script(profile, "treasure_model_resource", {smalls::Value::make_int(row)});
+    if (!result.ok() || result.value.type_id != rt.string_type() || result.value.storage != smalls::ValueStorage::heap) { return false; }
+    const auto name = rt.get_string_view(result.value.data.hptr);
+    if (name.empty() || name.size() > Resref::maximum_size || !resman.contains({Resref{name}, ResourceType::mdl})) { return false; }
+    out.visual.owner = actor;
+    out.visual.appearance = selection.appearance;
+    out.visual.body_variant = selection.body_variant;
+    out.spatial = {position, orientation, glm::vec3{1.0f}};
+    out.creature = static_cast<uint32_t>(creatures.size());
+    auto& binding = creatures.emplace_back();
+    binding.selection = selection;
+    binding.model = std::string{name};
+    binding.display.models.push_back(binding.model);
+    return true;
+}
+
 template <typename Rows>
 bool prepare_single_view_object(const Rows& rows,
     size_t object_index,
@@ -338,6 +363,11 @@ bool build_live_world_click_commands(std::span<const LiveWorldClickInput> inputs
             }
             break;
 
+        case LiveWorldClickKind::remains:
+            if (in.target.type == ObjectType::creature && in.target.id != object_invalid) {
+                outputs[i] = LiveActionRequest{.kind = server::SimCommandKind::loot, .target = in.target, .flags = uint8_t(server::LootOperation::open_remains)};
+            }
+            break;
         case LiveWorldClickKind::creature:
             if (in.target.type == ObjectType::creature && in.target.id != object_invalid) {
                 outputs[i] = LiveActionRequest{
@@ -461,6 +491,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
             continue;
         }
 
+        if (pose.pose_flags & server::pose_flag_decayed) { continue; }
         out.spatial_rows.push_back(nw::ObjectSpatialState{
             .owner = pose.actor,
             .area = session.area_handle.id,
@@ -1183,7 +1214,8 @@ void collect_live_interactive_pick_candidates(const LivePlaySession& session,
         }
         if (handle.type == ObjectType::creature && session.role != server::SimSessionRole::dm) {
             const auto* actor = find_live_actor(session, handle);
-            if (actor && (actor->current.pose_flags & server::pose_flag_dead)) { return; }
+            if (actor && (actor->current.pose_flags & server::pose_flag_dead)
+                && !server::lootable_remains(actor->current.pose_flags)) { return; }
         }
         if (seen.insert(handle.to_ull()).second) {
             out_interactive_handles.push_back(handle);
@@ -1248,6 +1280,8 @@ void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
     runtime.dm_jump_targeting = false;
     runtime.last_camera_render_time_s = -1.0;
     runtime.scene_actors.clear();
+    runtime.installed_bags.clear();
+    runtime.lootable_actors.clear();
     runtime.skipped_actors.clear();
     runtime.installed_items.clear();
     runtime.ground_items.clear();
@@ -1300,6 +1334,8 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         }
         runtime.selected_target = ObjectHandle{};
         runtime.scene_actors.clear();
+        runtime.installed_bags.clear();
+        runtime.lootable_actors.clear();
         runtime.skipped_actors.clear();
         runtime.installed_items.clear();
         runtime.ground_items.clear();
@@ -1380,6 +1416,8 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         runtime.installed_area_handle = snapshot.view.area;
         runtime.installed_area_sequence = snapshot.context.sequence;
         runtime.scene_actors.clear();
+        runtime.installed_bags.clear();
+        runtime.lootable_actors.clear();
         runtime.skipped_actors.clear();
         runtime.installed_items.clear();
         runtime.ground_items.clear();
@@ -1572,7 +1610,10 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
     std::vector<ObjectHandle> removed_actors;
     if (session.has_pose_tick && !session.resync_in_progress) {
         for (const uint64_t key : runtime.scene_actors) {
-            if (!session.actor_index_by_handle.contains(key)) {
+            const auto* actor = find_live_actor(session, ObjectHandle::from_ull(key));
+            const bool decayed = actor && (actor->current.pose_flags & server::pose_flag_decayed);
+            const bool bag = decayed && server::lootable_remains(actor->current.pose_flags);
+            if (!actor || (decayed && !bag) || runtime.installed_bags.contains(key) != bag) {
                 removed_actors.push_back(ObjectHandle::from_ull(key));
                 if (removed_actors.size() >= k_max_actor_removals_per_frame) {
                     break;
@@ -1602,19 +1643,21 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
     }
 
     auto& resman = kernel::resman();
+    runtime.lootable_actors.clear();
     for (const auto& actor_state : session.actors) {
         const ObjectHandle handle = actor_state.actor;
-        if (handle.type != ObjectType::creature) {
+        if (handle.type != ObjectType::creature) { continue; }
+        const auto flags = actor_state.current.pose_flags;
+        if (server::lootable_remains(flags)) {
+            runtime.lootable_actors.push_back(handle);
+        } else if (flags & server::pose_flag_decayed) {
             continue;
         }
         const uint64_t key = handle.to_ull();
-        if (runtime.scene_actors.contains(key) || runtime.skipped_actors.contains(key)) {
+        if (added_objects.size() >= k_max_actor_inserts_per_frame
+            || runtime.scene_actors.contains(key) || runtime.skipped_actors.contains(key)) {
             continue;
         }
-        if (added_objects.size() >= k_max_actor_inserts_per_frame) {
-            break;
-        }
-
         size_t source_index = area_objects.size();
         for (size_t i = 0; i < area_objects.size(); ++i) {
             if (area_objects[i].object == handle) {
@@ -1635,14 +1678,22 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             : glm::vec3{0.0f};
         const float yaw = std::isfinite(actor_state.current.yaw) ? actor_state.current.yaw : 0.0f;
         render::viewer::PreparedAreaObject prepared{};
-        if (!prepare_single_view_object(snapshot.view, source_index, handle, pos,
-                glm::vec3{std::cos(yaw), std::sin(yaw), 0.0f}, resman, added_creatures, prepared)) {
+        const glm::vec3 orientation{std::cos(yaw), std::sin(yaw), 0.0f};
+        bool bag = false;
+        if (flags & server::pose_flag_decayed) {
+            const auto& src = area_objects[source_index];
+            bag = prepare_treasure_model(resman, uint8_t(flags >> 8), handle,
+                {src.appearance, src.body_variant}, pos, orientation, added_creatures, prepared);
+            if (!bag) { LOG_F(WARNING, "Missing treasure model for {}, retaining body", key); }
+        }
+        if (!bag && !prepare_single_view_object(snapshot.view, source_index, handle, pos, orientation, resman, added_creatures, prepared)) {
             runtime.skipped_actors.insert(key);
             continue;
         }
         added_handles.push_back(handle);
         added_objects.push_back(std::move(prepared));
     }
+    viewer.set_area_remains(runtime.lootable_actors);
 
     // A pickup and a later drop can both arrive between frames. Remove the
     // old placement first, then insert at the final position on the next sync.
@@ -1696,6 +1747,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                     runtime.installed_items.erase(handle.to_ull());
                     continue;
                 }
+                runtime.installed_bags.erase(handle.to_ull());
                 runtime.scene_actors.erase(handle.to_ull());
                 runtime.skipped_actors.erase(handle.to_ull());
             }
@@ -1705,6 +1757,9 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
                     continue;
                 }
                 runtime.scene_actors.insert(handle.to_ull());
+                if (const auto* actor = find_live_actor(session, handle); actor && (actor->current.pose_flags & server::pose_flag_decayed)) {
+                    runtime.installed_bags.insert(handle.to_ull());
+                }
             }
         } else {
             LOG_F(WARNING, "Live play: membership update failed: {}", update.diagnostic);
@@ -1727,6 +1782,10 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
         for (auto it = pending.begin(); it != pending.end();) {
             const auto key = it->first;
             const auto* actor = find_live_actor(session, ObjectHandle::from_ull(key));
+            if (actor && (actor->current.pose_flags & server::pose_flag_decayed)) {
+                pending.erase(it++);
+                continue;
+            }
             if (!actor || !runtime.scene_actors.contains(key)) {
                 ++it;
                 continue;
@@ -2282,6 +2341,13 @@ const char* select_live_hold_cursor_name(
     return k_hold_cursors[static_cast<size_t>(idx)];
 }
 
+bool is_live_lootable_remains(const LivePlaySession& session, ObjectHandle target) noexcept
+{
+    if (target.type != ObjectType::creature || target == session.controlled_actor) { return false; }
+    const auto* actor = find_live_actor(session, target);
+    return actor && server::lootable_remains(actor->current.pose_flags);
+}
+
 bool is_live_hostile(const LivePlaySession& session, ObjectHandle target) noexcept
 {
     if (target.type != ObjectType::creature || target == session.controlled_actor) { return false; }
@@ -2350,6 +2416,7 @@ const char* resolve_live_hover_cursor_name(
         case ObjectType::item:
             return "game_pickup";
         case ObjectType::creature:
+            if (is_live_lootable_remains(session, hovered_object)) { return "game_use"; }
             if (is_dm && !hostile_modifier) {
                 return "game_default";
             }

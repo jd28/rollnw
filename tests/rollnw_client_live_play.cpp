@@ -1571,6 +1571,18 @@ fn bind_chest(c: Placeable) {
     state.on_closed = T.resref("patrol:closed");
     state.on_inventory_disturbed = T.resref("patrol:changed");
 }
+fn bind_drop(c: Creature, item: Item, mode: int) {
+    var stats = get_propset!(P.CreatureStats)(c);
+    stats.lootable = mode;
+    stats.bodybag = 6;
+    var loot = get_propset!(P.ItemStats)(item);
+    loot.droppable = 1;
+    loot.identified = 1;
+}
+fn keep_item(item: Item) {
+    var loot = get_propset!(P.ItemStats)(item);
+    loot.droppable = 0;
+}
 fn bind_wolf(c: Creature) {
     var cd = get_propset!(P.CreatureDescriptor)(c);
     cd.on_spawn = T.resref("");
@@ -1579,6 +1591,7 @@ fn bind_wolf(c: Creature) {
     cd.on_heartbeat = T.resref("patrol:hunt");
     cd.on_attacked = T.resref("patrol:retaliate");
     cd.on_death = T.resref("patrol:fallen");
+    cd.decay_time = 5000;
     var h = get_propset!(P.CreatureHealth)(c);
     h.faction_id = 1;
     h.hp = 6;
@@ -1609,13 +1622,31 @@ fn bind_wolf(c: Creature) {
     // The nearest follow-up is deliberately last in storage order.
     const std::array pack_positions{glm::vec3{13.2f, 9.0f, 0.2f},
         glm::vec3{12.4f, 5.2f, 0.2f}, glm::vec3{15.5f, 7.0f, 0.2f}};
-    for (auto pos : pack_positions) {
+    for (size_t i = 0; i < pack_positions.size(); ++i) {
+        const auto pos = pack_positions[i];
         auto* wolf = objects.load<Creature>("nw_wolf");
         ASSERT_NE(wolf, nullptr);
         auto arg = smalls::Value::make_object(wolf->handle());
         arg.type_id = rt.object_subtype_for_tag(ObjectType::creature);
         ASSERT_TRUE(rt.execute_script("test.pack_setup", "bind_wolf", {arg}).ok());
         ASSERT_TRUE(objects.components().set_position(wolf->handle(), pos));
+        // A lootable body, a treasure bag, and an empty body.
+        if (i < 2) {
+            auto* drop = objects.load<Item>(i == 0 ? "nw_wswdg001" : "nw_wswss001");
+            ASSERT_NE(drop, nullptr);
+            auto item = smalls::Value::make_object(drop->handle());
+            item.type_id = rt.object_subtype_for_tag(ObjectType::item);
+            ASSERT_TRUE(rt.execute_script("test.pack_setup", "bind_drop", {arg, item, smalls::Value::make_int(i == 0 ? 1 : 0)}).ok());
+            ASSERT_TRUE(wolf->inventory().add_item(drop));
+            if (i == 0) {
+                auto* kept = objects.load<Item>("nw_wswss001");
+                ASSERT_NE(kept, nullptr);
+                item = smalls::Value::make_object(kept->handle());
+                item.type_id = rt.object_subtype_for_tag(ObjectType::item);
+                ASSERT_TRUE(rt.execute_script("test.pack_setup", "keep_item", {item}).ok());
+                ASSERT_TRUE(wolf->inventory().add_item(kept));
+            }
+        }
         block->creatures.push_back(wolf);
     }
     block->scripts.on_enter = Resref{"patrol:enter"};
@@ -2277,6 +2308,8 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         const auto wolf = area->creatures[i]->handle();
         EXPECT_STREQ(resolve_live_hover_cursor_name(client, ObjectHandle{}, wolf, false), "game_attack");
         EXPECT_TRUE(live_click_attacks(client, wolf, false));
+        const auto position = live->poses[live->actor_index_by_handle.at(wolf.to_ull())].position;
+        EXPECT_FALSE(server::can_loot(wolf, live->area_handle, position, live));
     }
     ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 1));
     ASSERT_EQ(client.inventory->grid.pages.front().selection.page, 1u);
@@ -2380,6 +2413,8 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
             ASSERT_NO_FATAL_FAILURE(step());
         }
         ASSERT_TRUE(live->poses[idx].flags & server::pose_flag_dead) << i;
+        EXPECT_EQ(server::lootable_remains(live->poses[idx].flags), target == area->creatures[1]->handle());
+        EXPECT_FALSE(live->poses[idx].flags & server::pose_flag_decayed);
         target = ObjectHandle{};
         float nearest = std::numeric_limits<float>::infinity();
         for (size_t w = 1; w <= 3; ++w) {
@@ -2664,6 +2699,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         ASSERT_NO_FATAL_FAILURE(step());
     }
     EXPECT_TRUE(live_controlled_actor_dead(client));
+    EXPECT_EQ(live->poses[hero_idx].flags & server::pose_remains_mask, 0);
     EXPECT_TRUE(sim.conversations.active.empty());
     ASSERT_NO_FATAL_FAILURE(submit(Kind::move_to, ObjectHandle{}, -1, sim.entry_position));
     module->scripts.on_spawnbtndn = Resref{"test.res:deny"};
@@ -2700,6 +2736,104 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_EQ(hud.journal_entries.size(), 2u);
     EXPECT_TRUE(std::ranges::all_of(hud.journal_entries, [](const auto& entry) { return entry.completed; }));
     ASSERT_NO_FATAL_FAILURE(drop_sword(drop_spot));
+
+    const auto body = area->creatures[1]->handle();
+    const auto bag = area->creatures[2]->handle();
+    const auto empty = area->creatures[3]->handle();
+    const auto flags = [&](ObjectHandle h) { return live->poses[live->actor_index_by_handle.at(h.to_ull())].flags; };
+    EXPECT_EQ(flags(body) & server::pose_remains_mask, server::pose_flag_lootable);
+    EXPECT_EQ(flags(bag) >> 8, 6);
+    EXPECT_TRUE(flags(bag) & server::pose_flag_decayed);
+    EXPECT_EQ(flags(empty) & server::pose_remains_mask, server::pose_flag_decayed);
+    std::vector<ObjectHandle> doors, picks;
+    std::vector<uint32_t> indices;
+    collect_live_interactive_pick_candidates(client, doors, indices, picks);
+    EXPECT_EQ(std::ranges::count(picks, empty), 0);
+    if (graphics) {
+        // One frame removes a former creature model, the next installs its bag.
+        ASSERT_NO_FATAL_FAILURE(render_pickups(ObjectHandle{}, true, "tmp/gameplay/remains.png", located));
+        ASSERT_NO_FATAL_FAILURE(render_pickups(bag, false, "tmp/gameplay/bag.png", hovered));
+        EXPECT_TRUE(play.installed_bags.contains(bag.to_ull()));
+        const auto& rows = session->scene()->static_area_model_info;
+        const auto record = std::ranges::find(rows, bag, &render::viewer::AreaRenderSourceInfo::object);
+        ASSERT_NE(record, rows.end());
+        const auto& model = session->scene()->static_models[size_t(record - rows.begin())];
+        ASSERT_TRUE(model);
+        const auto resource = rt.execute_script("nwn1.profile", "treasure_model_resource", {smalls::Value::make_int(6)});
+        ASSERT_TRUE(resource.ok()) << resource.error_message;
+        EXPECT_EQ(model->name, rt.get_string_view(resource.value.data.hptr));
+        const auto bag_position = live->poses[live->actor_index_by_handle.at(bag.to_ull())].position;
+        session->camera().set_orbit_view(bag_position + glm::vec3{0, 0, 0.15f}, 2.2f, 180.0f, 40.0f);
+        auto* cmd = gfx::begin_frame(gpu.context);
+        ASSERT_TRUE(cmd);
+        session->tick(0);
+        session->render(cmd, pickup_view);
+        ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, "tmp/gameplay/bag-closeup.png"));
+        gfx::wait_idle(gpu.context);
+        const auto hit = session->select_area_object_candidate(128, 128, pickup_view, picks);
+        EXPECT_EQ(hit.object, bag);
+        EXPECT_TRUE(session->area_container(bag));
+        EXPECT_TRUE(session->area_container(body));
+        EXPECT_FALSE(play.scene_actors.contains(empty.to_ull()));
+    }
+    for (const auto remains : {body, bag}) {
+        EXPECT_EQ(std::ranges::count(picks, remains), 1);
+        EXPECT_STREQ(resolve_live_hover_cursor_name(client, ObjectHandle{}, remains, false), "game_use");
+        const auto open = build_live_world_click_command({.kind = LiveWorldClickKind::remains, .target = remains});
+        ASSERT_TRUE(open);
+        ASSERT_NO_FATAL_FAILURE(submit(open->kind, open->target, -1, {}, -1, open->flags));
+        for (int i = 0; i < 480 && !client.loot; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_TRUE(client.loot);
+        EXPECT_TRUE(client.open_containers.empty());
+        ASSERT_EQ(client.loot->grid.scope, remains);
+        const auto& page = client.loot->grid.pages.front();
+        EXPECT_TRUE(std::ranges::all_of(page.equipment, [](auto h) { return h == ObjectHandle{}; }));
+        ASSERT_EQ(page.items.size(), 1u);
+        const auto drop = page.items.front().item;
+        const auto before_count = player->inventory().items.size();
+        using Op = server::LootOperation;
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, int32_t(starter.to_ull()), {}, int32_t(starter.to_ull() >> 32), uint8_t(Op::store)));
+        EXPECT_EQ(player->inventory().items.size(), before_count);
+        if (remains == body) {
+            const auto& items = area->creatures[1]->inventory().items;
+            ASSERT_EQ(items.size(), 2u);
+            const auto kept = std::ranges::find_if(items, [&](const InventoryItem& row) { return row.item.as<ObjectHandle>() != drop; });
+            ASSERT_NE(kept, items.end());
+            const auto key = kept->item.as<ObjectHandle>().to_ull();
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, int32_t(key), {}, int32_t(key >> 32), uint8_t(Op::take)));
+            ASSERT_EQ(items.size(), 2u);
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, -1, {}, -1, uint8_t(Op::take_all)));
+            EXPECT_EQ(items.size(), 1u);
+        } else {
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, int32_t(drop.to_ull()), {}, int32_t(drop.to_ull() >> 32), uint8_t(Op::take)));
+        }
+        const auto emptied_at = sim.world.clock.current_tick;
+        EXPECT_FALSE(client.loot);
+        EXPECT_EQ(player->inventory().items.size(), before_count + 1);
+        EXPECT_TRUE(std::ranges::any_of(client.inventory->grid.pages.front().items, [&](const auto& cell) { return cell.item == drop; }));
+        EXPECT_EQ(flags(remains) & server::pose_remains_mask, remains == bag ? server::pose_flag_decayed : 0);
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, -1, {}, -1, uint8_t(server::LootOperation::take_all)));
+        EXPECT_EQ(player->inventory().items.size(), before_count + 1);
+        if (remains == body) {
+            const auto expires = emptied_at + 5 * sim.world.clock.ticks_per_second;
+            while (sim.world.clock.current_tick + 1 < expires) {
+                ASSERT_NO_FATAL_FAILURE(step());
+            }
+            EXPECT_EQ(flags(body) & server::pose_remains_mask, 0);
+            ASSERT_NO_FATAL_FAILURE(step());
+            EXPECT_EQ(flags(body) & server::pose_remains_mask, server::pose_flag_decayed);
+            EXPECT_TRUE(server::lootable_remains(flags(bag)));
+        }
+    }
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_NO_FATAL_FAILURE(step());
+    }
+    EXPECT_TRUE(live->remains.empty());
+    collect_live_interactive_pick_candidates(client, doors, indices, picks);
+    EXPECT_EQ(std::ranges::count(picks, body), 0);
+    EXPECT_EQ(std::ranges::count(picks, bag), 0);
     server::release_sim_session_on_disconnect(sim, 0);
     session.reset();
     if (graphics) { device.shutdown(); }

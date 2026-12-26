@@ -527,7 +527,7 @@ void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
     std::vector<std::pair<AreaInstanceId, ObjectHandle>> open;
     for (size_t i = 0; i < runtime.sessions.size() && i < runtime.world.session_controls.size(); ++i) {
         const auto& loot = runtime.sessions[i].loot;
-        if (loot.chest == ObjectHandle{}) { continue; }
+        if (loot.chest.type != ObjectType::placeable) { continue; }
         const auto& binding = runtime.world.session_controls[i];
         if (binding.bound() && binding.actor == loot.actor) { open.emplace_back(binding.area, loot.chest); }
     }
@@ -1465,7 +1465,7 @@ void release_sim_session_on_disconnect(SimRuntime& runtime, uint32_t session_ind
                     std::array<gameplay::GameEvent, 3> leave_events{};
                     size_t leave_count = 0;
                     const auto& loot = runtime.sessions[session_index].loot;
-                    if (loot.chest != ObjectHandle{}) {
+                    if (loot.chest.type == ObjectType::placeable) {
                         leave_events[leave_count++] = gameplay::GameEvent{
                             .target = loot.chest, .actor = loot.actor, .kind = gameplay::GameEventKind::placeable_closed};
                     }
@@ -2711,21 +2711,32 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 break;
             }
             case SimCommandKind::loot: {
-                if (!apply_loot_commands(session.loot, cmd.actor, area->area_handle, area->poses[actor_idx].position, {&cmd, 1}, runtime.game_events)) {
-                    ++out_stats.admission.rejected_invalid;
-                    push_peer_rejection(runtime, s, cmd, Status::rejected);
-                    continue;
+                if (cmd.flags == uint8_t(LootOperation::open_remains)) {
+                    const auto target = area->actor_index_by_handle.find(cmd.target.to_ull());
+                    if (cmd.target.type != ObjectType::creature || target == area->actor_index_by_handle.end()
+                        || !lootable_remains(area->poses[target->second].flags)) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::unknown_target);
+                        continue;
+                    }
+                } else {
+                    if (!apply_loot_commands(session.loot, cmd.actor, area->area_handle, area->poses[actor_idx].position, {&cmd, 1}, runtime.game_events, area)) {
+                        ++out_stats.admission.rejected_invalid;
+                        push_peer_rejection(runtime, s, cmd, Status::rejected);
+                        continue;
+                    }
+                    const auto op = static_cast<LootOperation>(cmd.flags);
+                    session.inventory_dirty |= session.loot.dirty
+                        && (op == LootOperation::take || op == LootOperation::store || op == LootOperation::take_all);
+                    break;
                 }
-                const auto op = static_cast<LootOperation>(cmd.flags);
-                session.inventory_dirty |= session.loot.dirty
-                    && (op == LootOperation::take || op == LootOperation::store || op == LootOperation::take_all);
-                break;
+                [[fallthrough]];
             }
             case SimCommandKind::interact_placeable: {
                 auto& objects = nw::kernel::objects();
-                const auto* plc = objects.get<nw::Placeable>(cmd.target);
-                const auto* plc_sp = plc ? objects.components().find_spatial(cmd.target) : nullptr;
-                if (!plc || !plc_sp || plc_sp->area != area->area_handle.id || !finite_vec3(plc_sp->position)) {
+                const bool remains = cmd.kind == SimCommandKind::loot;
+                const auto* plc_sp = (remains || objects.get<nw::Placeable>(cmd.target)) ? objects.components().find_spatial(cmd.target) : nullptr;
+                if (!plc_sp || plc_sp->area != area->area_handle.id || !finite_vec3(plc_sp->position)) {
                     ++out_stats.admission.rejected_invalid;
                     push_peer_rejection(runtime, s, cmd, Status::unknown_target);
                     continue;
@@ -2742,13 +2753,15 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         area->poses[actor_idx].yaw = std::atan2(to_plc.y, to_plc.x);
                         mark_sim_actor_pose_dirty(*area, actor_idx);
                     }
-                    const gameplay::GameEvent used_ev{
-                        .target = cmd.target,
-                        .actor = cmd.actor,
-                        .kind = gameplay::GameEventKind::placeable_used,
-                    };
-                    gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
-                    if (apply_loot_commands(session.loot, cmd.actor, area->area_handle, actor_pos, {&cmd, 1}, runtime.game_events)) {
+                    if (!remains) {
+                        const gameplay::GameEvent used_ev{
+                            .target = cmd.target,
+                            .actor = cmd.actor,
+                            .kind = gameplay::GameEventKind::placeable_used,
+                        };
+                        gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                    }
+                    if (apply_loot_commands(session.loot, cmd.actor, area->area_handle, actor_pos, {&cmd, 1}, runtime.game_events, area)) {
                         session.inventory_dirty = true;
                         per_area_actions[slot].push_back({.actor_index = actor_idx, .kind = gameplay::ActionKind::cancel});
                     }
@@ -3193,9 +3206,13 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         if (it == area.actor_index_by_handle.end() || it->second >= actor_count) {
                             continue;
                         }
-                        const auto* plc = objects.get<nw::Placeable>(entry.placeable);
-                        const auto* plc_sp = plc ? objects.components().find_spatial(entry.placeable) : nullptr;
-                        if (!plc || !plc_sp || plc_sp->area != area.area_handle.id || !finite_vec3(plc_sp->position)) {
+                        const bool remains = entry.placeable.type == ObjectType::creature;
+                        if (remains) {
+                            const auto target = area.actor_index_by_handle.find(entry.placeable.to_ull());
+                            if (target == area.actor_index_by_handle.end() || !lootable_remains(area.poses[target->second].flags)) { continue; }
+                        }
+                        const auto* plc_sp = objects.components().find_spatial(entry.placeable);
+                        if (!plc_sp || plc_sp->area != area.area_handle.id || !finite_vec3(plc_sp->position)) {
                             continue;
                         }
                         const uint32_t idx = it->second;
@@ -3219,19 +3236,25 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                                 area.poses[idx].flags = static_cast<uint16_t>(area.poses[idx].flags & ~pose_flag_moving);
                                 mark_sim_actor_pose_dirty(area, idx);
                             }
-                            const gameplay::GameEvent used_ev{
-                                .target = entry.placeable,
-                                .actor = entry.actor,
-                                .kind = gameplay::GameEventKind::placeable_used,
-                            };
-                            gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                            if (!remains) {
+                                const gameplay::GameEvent used_ev{
+                                    .target = entry.placeable,
+                                    .actor = entry.actor,
+                                    .kind = gameplay::GameEventKind::placeable_used,
+                                };
+                                gameplay::enqueue_game_events(runtime.game_events, std::span{&used_ev, 1});
+                            }
                             const auto s = entry.session_index;
                             if (s < runtime.world.session_controls.size() && s < runtime.sessions.size()) {
                                 const auto& control = runtime.world.session_controls[s];
                                 if (!control.bound() || control.actor != entry.actor || control.area.slot != slot) { continue; }
                                 auto& session = runtime.sessions[s];
-                                const SimCommand open{.actor = entry.actor, .target = entry.placeable, .kind = SimCommandKind::interact_placeable};
-                                session.inventory_dirty |= apply_loot_commands(session.loot, entry.actor, area.area_handle, area.poses[idx].position, {&open, 1}, runtime.game_events);
+                                SimCommand open{.actor = entry.actor, .target = entry.placeable, .kind = SimCommandKind::interact_placeable};
+                                if (remains) {
+                                    open.kind = SimCommandKind::loot;
+                                    open.flags = uint8_t(LootOperation::open_remains);
+                                }
+                                session.inventory_dirty |= apply_loot_commands(session.loot, entry.actor, area.area_handle, area.poses[idx].position, {&open, 1}, runtime.game_events, &area);
                             }
                             continue;
                         }
@@ -3562,6 +3585,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             continue;
         }
         bool any_deaths = false;
+        std::vector<ObjectHandle> npc_deaths;
         for (uint32_t i = 0; i < area.actor_handles.size(); ++i) {
             const ObjectHandle actor_h = area.actor_handles[i];
             const auto* vitals = components.find_vitals(actor_h);
@@ -3624,7 +3648,11 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         };
                         gameplay::enqueue_game_events(runtime.game_events, std::span{&death_ev, 1});
                     }
-                    if (stop_controlled_actor(actor_h) && runtime.module_handle != ObjectHandle{}) {
+                    const bool controlled = stop_controlled_actor(actor_h);
+                    if (!controlled && std::ranges::none_of(runtime.sessions, [&](const auto& peer) { return peer.own_avatar == actor_h; })) {
+                        npc_deaths.push_back(actor_h);
+                    }
+                    if (controlled && runtime.module_handle != ObjectHandle{}) {
                         const gameplay::GameEvent pdeath_ev{
                             .target = runtime.module_handle,
                             .actor = actor_h,
@@ -3633,11 +3661,12 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         gameplay::enqueue_game_events(runtime.game_events, std::span{&pdeath_ev, 1});
                     }
                 } else {
-                    area.poses[i].flags = static_cast<uint16_t>(area.poses[i].flags & ~pose_flag_dead);
+                    area.poses[i].flags = static_cast<uint16_t>(area.poses[i].flags & ~(pose_flag_dead | pose_remains_mask));
                 }
                 mark_sim_actor_pose_dirty(area, i);
             }
         }
+        update_area_remains(area, npc_deaths, tick, static_cast<uint32_t>(runtime.world.clock.ticks_per_second));
         if (any_deaths) {
             auto& requests = per_area_actions[slot];
             collect_followup_attacks(runtime, area, requests);
@@ -3656,7 +3685,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
         const auto* area = control.bound() ? find_sim_area(runtime.world, control.area) : nullptr;
         if (!area || control.actor != loot.actor || control.actor_index >= area->poses.size()
             || (area->poses[control.actor_index].flags & pose_flag_dead)
-            || !can_loot(loot.chest, area->area_handle, area->poses[control.actor_index].position)) {
+            || !can_loot(loot.chest, area->area_handle, area->poses[control.actor_index].position, area)) {
             close_loot(loot, runtime.game_events);
         }
     }

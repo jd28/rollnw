@@ -94,6 +94,7 @@ void clear_area_slot(AreaSimState& area) noexcept
     area.dimension_revision = 0;
     area.actions.clear();
     area.announced_impacts.clear();
+    area.remains.clear();
     area.routes.clear();
     area.dirty_pose_bits.clear();
     area.spatial_x.clear();

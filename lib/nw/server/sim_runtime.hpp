@@ -187,10 +187,11 @@ constexpr float sim_default_placeable_interact_reach = 2.25f;
 // membership and reach before publishing both inventories together.
 glm::vec3 resolve_placeable_approach_position(AreaNavigationState& nav, uint16_t surface,
     glm::vec3 plc_pos, glm::vec3 actor_pos) noexcept;
-bool can_loot(ObjectHandle chest, ObjectHandle area, glm::vec3 position);
+void update_area_remains(AreaSimState& area, std::span<const ObjectHandle> deaths, uint64_t tick, uint32_t ticks_per_second);
+bool can_loot(ObjectHandle chest, ObjectHandle area, glm::vec3 position, const AreaSimState* simulation = nullptr);
 void close_loot(SimLootState& loot, gameplay::GameEventQueue& events);
 bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle area, glm::vec3 position,
-    std::span<const SimCommand> commands, gameplay::GameEventQueue& events);
+    std::span<const SimCommand> commands, gameplay::GameEventQueue& events, const AreaSimState* simulation = nullptr);
 constexpr float sim_default_conversation_reach = 2.25f;
 
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area

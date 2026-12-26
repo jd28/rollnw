@@ -1236,8 +1236,15 @@ void ViewerSession::set_open_area_containers(std::span<const ObjectHandle> open)
     }
 }
 
+void ViewerSession::set_area_remains(std::span<const ObjectHandle> remains)
+{
+    area_remains_.assign(remains.begin(), remains.end());
+    std::ranges::sort(area_remains_);
+}
+
 bool ViewerSession::area_container(ObjectHandle object) const noexcept
 {
+    if (object.type == ObjectType::creature) { return std::ranges::binary_search(area_remains_, object); }
     return object.type == ObjectType::placeable && std::ranges::binary_search(area_containers_, object);
 }
 
@@ -1690,6 +1697,7 @@ void ViewerSession::clear()
     silhouette_actor_draws_.clear();
     set_area_hover_outline(nw::ObjectHandle{});
     area_containers_.clear();
+    area_remains_.clear();
     open_containers_.clear();
     container_transitions_.clear();
     outlined_item_draws_.clear();
@@ -2577,6 +2585,7 @@ bool ViewerSession::set_scene(std::unique_ptr<PreviewScene> scene, ViewerSceneKi
     silhouette_actor_draws_.clear();
     set_area_hover_outline(nw::ObjectHandle{});
     area_containers_.clear();
+    area_remains_.clear();
     open_containers_.clear();
     container_transitions_.clear();
     outlined_item_draws_.clear();

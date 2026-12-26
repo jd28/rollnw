@@ -57,6 +57,7 @@ enum class LiveWorldClickKind : uint8_t {
     placeable = 3,
     item = 4,
     creature = 5,
+    remains = 6,
 };
 
 struct LiveWorldClickInput {
@@ -131,6 +132,7 @@ void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandl
 // Both preview and replicated actors sample the same item animation cursor.
 void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept;
 
+[[nodiscard]] bool is_live_lootable_remains(const LivePlaySession& session, ObjectHandle target) noexcept;
 [[nodiscard]] bool is_live_hostile(const LivePlaySession& session, ObjectHandle target) noexcept;
 
 // Batch transform: maps authoritative simulation tick numbers into normalized
@@ -331,6 +333,8 @@ struct LivePlayRuntime {
     bool dm_jump_targeting = false;
     double last_camera_render_time_s = -1.0;
     absl::flat_hash_set<uint64_t> scene_actors;
+    absl::flat_hash_set<uint64_t> installed_bags;
+    std::vector<ObjectHandle> lootable_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
     absl::flat_hash_map<uint64_t, glm::vec3> installed_items;
 

@@ -13,14 +13,34 @@
 #include "view_protocol_internal.hpp"
 #include "workspace_views.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <tuple>
 
 namespace nw::server {
 namespace {
 
+bool drops_on_death(ObjectHandle item)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("item_drops_on_death");
+    if (profile.empty() || item.type != ObjectType::item || !kernel::objects().valid(item)) { return false; }
+    auto arg = smalls::Value::make_object(item);
+    arg.type_id = rt.object_subtype_for_tag(item.type);
+    const auto result = rt.execute_script(profile, "item_drops_on_death", {arg});
+    return result.ok() && result.value.type_id == rt.bool_type() && result.value.data.bval;
+}
+
+bool has_drops(const Inventory& inventory)
+{
+    return std::ranges::any_of(inventory.items, [](const InventoryItem& row) {
+        return !row.infinite && row.item.is<ObjectHandle>() && drops_on_death(row.item.as<ObjectHandle>());
+    });
+}
+
 void post_loot_event(gameplay::GameEventQueue& events, const SimLootState& loot, gameplay::GameEventKind kind)
 {
+    if (loot.chest.type != ObjectType::placeable) { return; }
     const gameplay::GameEvent ev{.target = loot.chest, .actor = loot.actor, .kind = kind};
     gameplay::enqueue_game_events(events, {&ev, 1});
 }
@@ -67,6 +87,7 @@ bool move_loot(const SimLootState& loot, const SimCommand& cmd, Inventory& pack,
         if (!row.item.is<ObjectHandle>() || row.infinite) { continue; }
         const auto h = row.item.as<ObjectHandle>();
         if (!all && (h != item || (!store && source.xy_to_slot(row.pos_x, row.pos_y).page != source_page))) { continue; }
+        if (loot.chest.type == ObjectType::creature && !drops_on_death(h)) { continue; }
         if (move) {
             // Same owner. Clear the old footprint and check the new one in
             // a single placement, even if the two rectangles overlap.
@@ -120,7 +141,7 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     if (container) {
         const auto* area = find_sim_area(runtime.world, binding.area);
         require_with_context(area, "Missing container area");
-        w.u8(4);
+        w.u8(actor.type == ObjectType::creature ? 5 : 4);
         w.u64(binding.actor.to_ull());
         w.u64(area->area_handle.to_ull());
         w.boolean(actor != ObjectHandle{});
@@ -136,7 +157,11 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     if (!capture_workspace_inventory_pages(objects, context.world, {&selection, 1}, grid.pages, error)) {
         throw std::runtime_error(error);
     }
-    const auto& page = grid.pages.front();
+    auto& page = grid.pages.front();
+    if (container && actor.type == ObjectType::creature) {
+        page.equipment.fill(ObjectHandle{});
+        std::erase_if(page.items, [](const auto& cell) { return cell.infinite || !drops_on_death(cell.item); });
+    }
     std::vector<ObjectHandle> items;
     for (const auto item : page.equipment) {
         if (item != ObjectHandle{}) { items.push_back(item); }
@@ -202,18 +227,86 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
 }
 } // namespace
 
-bool can_loot(ObjectHandle chest, ObjectHandle area, glm::vec3 position)
+void update_area_remains(AreaSimState& area, std::span<const ObjectHandle> deaths, uint64_t tick, uint32_t ticks_per_second)
+{
+    if (deaths.empty() && area.remains.empty()) { return; }
+    auto& objects = kernel::objects();
+    if (!deaths.empty()) {
+        auto& rt = kernel::runtime();
+        const auto policy = [&](ObjectHandle actor, StringView hook, int32_t fallback) {
+            const auto profile = rt.profile_module_for_hook(hook);
+            if (profile.empty()) { return fallback; }
+            auto arg = smalls::Value::make_object(actor);
+            arg.type_id = rt.object_subtype_for_tag(actor.type);
+            const auto result = rt.execute_script(profile, hook, {arg});
+            return result.ok() && result.value.type_id == rt.int_type() ? result.value.data.ival : fallback;
+        };
+        for (const auto actor : deaths) {
+            if (actor.type != ObjectType::creature || !objects.valid(actor)) { continue; }
+            const auto ms = policy(actor, "corpse_decay_ms", -1);
+            if (ms < 0) { continue; }
+            const auto model = policy(actor, "corpse_treasure_model", -1);
+            const auto delay = (uint64_t(ms) * ticks_per_second + 999) / 1000;
+            area.remains.push_back({.actor = actor,
+                .delay_ticks = static_cast<uint32_t>(delay),
+                .treasure_model = model >= -1 && model <= 255 ? model : 0});
+        }
+    }
+
+    // Inventory changes arm the timer for a lootable body. A separate
+    // treasure model appears when the timer from death expires.
+    std::erase_if(area.remains, [&](SimRemains& row) {
+        const auto it = area.actor_index_by_handle.find(row.actor.to_ull());
+        if (it == area.actor_index_by_handle.end() || it->second >= area.poses.size()) { return true; }
+        auto& pose = area.poses[it->second];
+        const auto* creature = objects.get<Creature>(row.actor);
+        if (!creature || !(pose.flags & pose_flag_dead)) { return true; }
+        const auto& inventory = creature->inventory();
+        if (row.inventory_version == inventory.version && tick < row.deadline) { return false; }
+        row.inventory_version = inventory.version;
+        const bool loot = has_drops(inventory);
+        const bool keep_body = row.treasure_model < 0 && loot;
+        const bool bag = row.treasure_model >= 0 && (pose.flags & pose_flag_decayed);
+        if (keep_body) {
+            row.deadline = UINT64_MAX;
+        } else if (!bag && row.deadline == UINT64_MAX) {
+            row.deadline = tick + row.delay_ticks;
+        }
+        const bool decayed = bag || (!keep_body && tick >= row.deadline);
+        uint16_t flags = keep_body ? pose_flag_lootable : 0;
+        if (decayed) {
+            flags = pose_flag_decayed;
+            if (loot) { flags |= static_cast<uint16_t>(pose_flag_lootable | (row.treasure_model << 8)); }
+        }
+        if ((pose.flags & pose_remains_mask) != flags) {
+            pose.flags = static_cast<uint16_t>((pose.flags & ~pose_remains_mask) | flags);
+            mark_sim_actor_pose_dirty(area, it->second);
+        }
+        if (decayed) { row.deadline = UINT64_MAX; }
+        return decayed && !loot;
+    });
+}
+
+bool can_loot(ObjectHandle chest, ObjectHandle area, glm::vec3 position, const AreaSimState* simulation)
 {
     auto& objects = kernel::objects();
-    auto* plc = objects.get<Placeable>(chest);
-    const auto* spatial = plc ? objects.components().find_spatial(chest) : nullptr;
+    const auto* spatial = objects.components().find_spatial(chest);
     // Match the horizontal approach threshold on uneven ground. A surface
     // on another floor still cannot be reached through the ceiling.
     if (!spatial || spatial->area != area.id
         || !(glm::distance(glm::vec2(position), glm::vec2(spatial->position)) <= sim_default_placeable_interact_reach)
         || !(std::abs(position.z - spatial->position.z) <= sim_default_placeable_interact_reach)) { return false; }
+    if (chest.type == ObjectType::creature) {
+        if (!simulation || simulation->area_handle != area) { return false; }
+        const auto it = simulation->actor_index_by_handle.find(chest.to_ull());
+        const auto* vitals = objects.components().find_vitals(chest);
+        return it != simulation->actor_index_by_handle.end() && it->second < simulation->poses.size()
+            && lootable_remains(simulation->poses[it->second].flags) && vitals && vitals->hp_current <= 0
+            && objects.get<Creature>(chest);
+    }
+    auto* plc = objects.get<Placeable>(chest);
     uint8_t flags = 0;
-    return kernel::runtime().profile_object_interaction_flags({&chest, 1}, {&flags, 1})
+    return plc && kernel::runtime().profile_object_interaction_flags({&chest, 1}, {&flags, 1})
         && (flags & object_interact_inventory) && !(flags & (object_interact_locked | object_interact_trapped)) && plc->inventory().pages() > 0;
 }
 
@@ -225,14 +318,16 @@ void close_loot(SimLootState& loot, gameplay::GameEventQueue& events)
 }
 
 bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle area, glm::vec3 position,
-    std::span<const SimCommand> commands, gameplay::GameEventQueue& events)
+    std::span<const SimCommand> commands, gameplay::GameEventQueue& events, const AreaSimState* simulation)
 {
     auto* creature = kernel::objects().get<Creature>(actor);
     if (!creature || commands.empty()) { return false; }
     for (const auto& cmd : commands) {
-        if (cmd.actor != actor || cmd.target.type != ObjectType::placeable) { return false; }
-        if (cmd.kind == SimCommandKind::interact_placeable) {
-            if (!can_loot(cmd.target, area, position)) { return false; }
+        const bool remains = cmd.target.type == ObjectType::creature;
+        if (cmd.actor != actor || cmd.target == actor || (!remains && cmd.target.type != ObjectType::placeable)) { return false; }
+        if ((!remains && cmd.kind == SimCommandKind::interact_placeable)
+            || (remains && cmd.kind == SimCommandKind::loot && cmd.flags == uint8_t(LootOperation::open_remains))) {
+            if (!can_loot(cmd.target, area, position, simulation)) { return false; }
             if (loot.actor != actor || loot.chest != cmd.target) {
                 close_loot(loot, events);
                 loot = {.actor = actor, .chest = cmd.target};
@@ -247,11 +342,13 @@ bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle ar
             close_loot(loot, events);
             continue;
         }
-        if (!can_loot(cmd.target, area, position)) {
+        if (!can_loot(cmd.target, area, position, simulation)) {
             close_loot(loot, events);
             return false;
         }
-        auto& inventory = kernel::objects().get<Placeable>(cmd.target)->inventory();
+        if (remains && (op == LootOperation::store || op == LootOperation::move)) { return false; }
+        auto& inventory = remains ? kernel::objects().get<Creature>(cmd.target)->inventory()
+                                  : kernel::objects().get<Placeable>(cmd.target)->inventory();
         if (op == LootOperation::page) {
             if (cmd.param2 < 0 || cmd.param2 >= inventory.pages() || cmd.param2 >= 255) { return false; }
             loot.page = static_cast<uint8_t>(cmd.param2);
@@ -374,9 +471,9 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
             const auto version = r.u8();
-            require_with_context(version >= 1 && version <= 4, "Unsupported inventory version");
+            require_with_context(version >= 1 && version <= 5, "Unsupported inventory version");
             auto& out = next[i];
-            if (version == 4) {
+            if (version >= 4) {
                 out.viewer = ObjectHandle::from_ull(r.u64());
                 out.area = ObjectHandle::from_ull(r.u64());
                 require_with_context(out.viewer.type == ObjectType::creature && out.area.type == ObjectType::area
@@ -392,6 +489,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
             view_wire::read(r, out.grid);
             const auto& grid = out.grid;
             require_with_context(grid.pages.size() == 1 && grid.scope.type == (version == 4 ? ObjectType::placeable : ObjectType::creature)
+                    && (version != 5 || grid.scope != out.viewer)
                     && grid.pages[0].selection.owner == grid.scope,
                 "Unexpected inventory owner");
             if (version == 3) {
@@ -402,7 +500,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
             std::vector<ObjectHandle> members;
             for (size_t slot = 0; slot < page.equipment.size(); ++slot) {
                 if (page.equipment[slot] == ObjectHandle{}) { continue; }
-                require_with_context(version != 4, "Unexpected container equipment");
+                require_with_context(version < 4, "Unexpected container equipment");
                 members.push_back(page.equipment[slot]);
                 if (version >= 2) {
                     auto& size = out.equipment_sizes[slot];
@@ -433,7 +531,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 }
             }
             if (r.boolean()) {
-                require_with_context(version != 4, "Unexpected container appearance");
+                require_with_context(version < 4, "Unexpected container appearance");
                 view_wire::read(r, out.appearance);
                 const auto& visual = out.appearance;
                 require_with_context(visual.context == grid.context && visual.scope == grid.scope

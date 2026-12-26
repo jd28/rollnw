@@ -924,7 +924,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                                 : nw::ObjectHandle{},
                             locate);
                         if (renderer.draw_live_area_viewport(live.installed_scene_generation, live_rect, frame_delta_ms)) {
-                            if (container) { item_name = "Container"; }
+                            if (container) { item_name = hovered.type == nw::ObjectType::creature ? "Remains" : "Container"; }
                             if (item && live.session.area_view) {
                                 const auto& transfers = live.session.item_transfers;
                                 const auto entry = transfers.find(hovered.to_ull());

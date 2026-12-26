@@ -38,6 +38,7 @@ These screens work today. The questions below are suggestions for the next
 | [Inventory and equipment](../tools/client/ui/preview_inventory.rml) | Backpack, equipment slots, drag and drop, movement with the panel open | Can you see where the dagger fits, why a move failed and that dragging it onto the map places it there after an approach? |
 | Journal | Objectives, progress and completion | Can you tell what to do next and whom to return to without reading internal quest tags? |
 | Conversation and history | Replies, locked choices, observers and previous lines | Can you distinguish listening from choosing a reply and return to the current turn after reviewing history? |
+| Containers and remains | Shared grid, page controls, Take All and take-only NPC loot | Can you tell which bodies or bags hold loot, whether you can deposit items, and why the panel closed? |
 | Ground items | Tab and hover highlights, item names and pickup feedback | In a crowded scene, can you tell which item a click will collect and when it enters your pack? |
 
 Check shared item interactions in F9, Direct and Play. Use server-backed play

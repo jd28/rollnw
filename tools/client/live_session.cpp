@@ -1161,8 +1161,11 @@ LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
     for (auto& snapshot : snapshots) {
         const auto& grid = snapshot.grid;
         if (snapshot.viewer != ObjectHandle{}) {
+            const bool container = grid.scope.type == ObjectType::placeable
+                || (grid.scope.type == ObjectType::creature && grid.scope != snapshot.viewer);
             if (!session.world || grid.context.world != session.world || snapshot.viewer != session.controlled_actor
-                || snapshot.area != session.area_handle || (!grid.pages.empty() && (grid.pages.size() != 1 || grid.scope.type != ObjectType::placeable || grid.pages[0].selection.owner != grid.scope))) {
+                || snapshot.area != session.area_handle
+                || (!grid.pages.empty() && (!container || grid.pages.size() != 1 || grid.pages[0].selection.owner != grid.scope))) {
                 ++stats.dropped_invalid;
                 continue;
             }
