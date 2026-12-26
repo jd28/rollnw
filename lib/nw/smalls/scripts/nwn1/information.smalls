@@ -2,7 +2,8 @@ import core.array as A;
 import core.inspection as I;
 import core.replication as R;
 from core.inspection import { Row, View };
-from nwn1.propsets import { CreatureHealth };
+import core.types as T;
+from nwn1.propsets import { CreatureHealth, ItemStats, ItemDescriptor };
 import nwn1.creature as CreatureRules;
 import nwn1.hitpoints as Hitpoints;
 import nwn1.item as ItemPolicy;
@@ -36,6 +37,43 @@ fn progression(creature: Creature): View {
             return View {rows = {}};
         }
         A.push(rows, Row {group = "Classes", label = rule.label, value = f"{row.level}"});
+    }
+    return View {rows = rows};
+}
+
+// This private game view is only requested for an admitted inventory member.
+// Never send the identified description, modifiers or valuation for unknown gear.
+fn examine_item(item: Item, language: int): View {
+    var stats = get_propset!(ItemStats)(item);
+    var descriptor = get_propset!(ItemDescriptor)(item);
+    var names = ItemPolicy.get_inventory_display_rows({item}, language);
+    var name = ItemPolicy.game_item_name(item, names[0].name);
+    var identified = stats.identified != 0;
+    var description = T.resolve_authored_text(descriptor.description, language);
+    if (identified) {
+        var known = T.resolve_authored_text(descriptor.description_id, language);
+        if (known != "") { description = known; }
+    }
+    var rows: array!(Row) = {
+        Row {group = "Item", label = "Name", value = name},
+        Row {group = "Item", label = "Status", value = identified ? "Identified" : "Unidentified"},
+    };
+    if (description != "") {
+        A.push(rows, Row {group = "Item", label = "Description", value = description});
+    }
+    if (identified) {
+        A.push(rows, Row {group = "Item", label = "Value", value = f"{ItemPolicy.calculate_value(item)} gp"});
+        for (var p in ItemPolicy.get_applied_item_property_rows(item)) {
+            // Leave room for two group headings and an overflow row.
+            if (A.len(rows) >= 125) {
+                A.push(rows, Row {group = "Properties", label = "Additional properties", value = "…"});
+                break;
+            }
+            var value = p.subtype_label;
+            if (p.param_label != "") { value = value == "" ? p.param_label : f"{value} · {p.param_label}"; }
+            if (p.cost_label != "") { value = value == "" ? p.cost_label : f"{value} · {p.cost_label}"; }
+            A.push(rows, Row {group = "Properties", label = p.label, value = value});
+        }
     }
     return View {rows = rows};
 }
@@ -97,6 +135,10 @@ fn project(objects: array!(object), names: array!(string), clients: array!(int),
                 Row {group = "Inventory", label = "Resref", value = item.resref},
                 Row {group = "Inventory", label = "Stack", value = f"{item.stack_size}"},
             }});
+            continue;
+        }
+        if (names[i] == "item_examine" && clients[i] == R.game && objects[i] is Item) {
+            A.push(result, examine_item(objects[i] as Item, languages[i]));
             continue;
         }
         if (objects[i] is Creature && (clients[i] == R.game || clients[i] == R.toolset)) {

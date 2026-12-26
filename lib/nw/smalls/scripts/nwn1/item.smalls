@@ -1586,6 +1586,16 @@ fn get_inventory_editor_rows(items: array!(Item)): array!(ItemEditorInventoryRow
     return get_inventory_display_rows(items, -1);
 }
 
+fn get_inventory_game_rows(items: array!(Item)): array!(ItemEditorInventoryRow) {
+    var rows = get_inventory_display_rows(items, 0);
+    for (var i = 0; i < Array.len(rows); i += 1) {
+        var row = rows[i];
+        row.name = game_item_name(row.item, row.name);
+        rows[i] = row;
+    }
+    return rows;
+}
+
 fn _item_property_option_label(prop_type: int, field: int, value: int): string {
     return _localized_item_editor_name(
         base.ip_option_name(prop_type, field, value), f"Value {value}");

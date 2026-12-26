@@ -47,6 +47,14 @@ struct PlayInventoryDrag {
 
 // One detached F9 session/picker for the displayed area. The device connection
 // is owned separately. Simulation inputs/outputs retain existing batch layouts.
+// Only one menu or examination is open. A change to its source grid invalidates it.
+struct PlayItemMenu {
+    ObjectHandle item{};
+    int32_t source = -1;
+    int32_t request = 0;
+    float x = 0, y = 0;
+};
+
 struct PlayPreviewState {
     nw::toolset::ToolsetPreviewSession session;
     nw::toolset::PreviewFixedStepState fixed_step;
@@ -77,6 +85,8 @@ struct PlayPreviewState {
     uint64_t loot_revision = 0;
     int32_t loot_page = 0;
     ObjectHandle inventory_selection{};
+    PlayItemMenu item_menu;
+    int32_t last_menu_request = 0;
     int32_t inventory_page = 0;
     std::optional<PreviewItemRequest> pending_item;
     std::optional<gameplay::EquipmentVisibility> pending_visibility;

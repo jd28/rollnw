@@ -3,8 +3,10 @@
 #include "../kernel/Kernel.hpp"
 #include "../log.hpp"
 #include "../objects/Creature.hpp"
+#include "../objects/Equips.hpp"
 #include "../objects/Inventory.hpp"
 #include "../objects/InventoryPlacements.hpp"
+#include "../objects/Item.hpp"
 #include "../objects/ObjectDisplay.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../objects/Placeable.hpp"
@@ -36,6 +38,64 @@ bool has_drops(const Inventory& inventory)
     return std::ranges::any_of(inventory.items, [](const InventoryItem& row) {
         return !row.infinite && row.item.is<ObjectHandle>() && drops_on_death(row.item.as<ObjectHandle>());
     });
+}
+
+bool visible_member(const SimRuntime& runtime, uint32_t index)
+{
+    const auto& binding = runtime.world.session_controls[index];
+    const auto& session = runtime.sessions[index];
+    const auto& cmd = session.inspection;
+    auto& objects = kernel::objects();
+    const auto* actor = objects.get<Creature>(binding.actor);
+    const auto* area = find_sim_area(runtime.world, binding.area);
+    if (!actor || cmd.actor != binding.actor || !area || binding.actor_index >= area->poses.size()
+        || (area->poses[binding.actor_index].flags & pose_flag_dead)) { return false; }
+    if (cmd.param0 >= 0) {
+        const auto* item = get_equipped_item(actor, static_cast<EquipIndex>(cmd.param0));
+        return item && item->handle() == cmd.target;
+    }
+    const auto* inventory = &actor->inventory();
+    int page = session.inventory_page;
+    if (cmd.param0 == inspect_loot) {
+        const auto& loot = session.loot;
+        if (loot.actor != binding.actor || !can_loot(loot.chest, area->area_handle, area->poses[binding.actor_index].position, area)) { return false; }
+        if (loot.chest.type == ObjectType::creature) {
+            inventory = &objects.get<Creature>(loot.chest)->inventory();
+        } else {
+            inventory = &objects.get<Placeable>(loot.chest)->inventory();
+        }
+        page = loot.page;
+    }
+    return std::ranges::any_of(inventory->items, [&](const InventoryItem& row) {
+        return row.item.is<ObjectHandle>() && row.item.as<ObjectHandle>() == cmd.target
+            && inventory->xy_to_slot(row.pos_x, row.pos_y).page == page
+            && (cmd.param0 != inspect_loot || session.loot.chest.type != ObjectType::creature
+                || (!row.infinite && drops_on_death(cmd.target)));
+    });
+}
+
+std::string capture_item_inspection(const SimRuntime& runtime, uint32_t index)
+{
+    const auto& binding = runtime.world.session_controls[index];
+    const auto& cmd = runtime.sessions[index].inspection;
+    const auto* area = find_sim_area(runtime.world, binding.area);
+    require_with_context(area && binding.actor == cmd.actor, "Stale inventory viewer");
+    ItemInspection result;
+    if (!visible_member(runtime, index) || !inspect_inventory_item(cmd.actor, cmd.target, cmd.param0, result)) {
+        result = {};
+        result.details.selection = {cmd.target, "item_examine", 1, LanguageID::english};
+    }
+    view_wire::Writer w;
+    w.budget.limit = sim_inventory_bytes_limit - 4;
+    w.bytes = "RNIV";
+    w.u8(6);
+    w.u64(binding.actor.to_ull());
+    w.u64(area->area_handle.to_ull());
+    w.u64(runtime.world.incarnation);
+    w.u32(uint32_t(cmd.param1));
+    w.u32(result.equip_slots);
+    view_wire::inspection(w, result.details);
+    return std::move(w.bytes);
 }
 
 void post_loot_event(gameplay::GameEventQueue& events, const SimLootState& loot, gameplay::GameEventKind kind)
@@ -227,6 +287,34 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
 }
 } // namespace
 
+bool inspect_inventory_item(ObjectHandle actor, ObjectHandle item, int32_t source, ItemInspection& out)
+{
+    // One open context menu, one selected item. Use the same bounded profile
+    // projection for the server's admitted member and the detached F9 copy.
+    auto& rt = kernel::runtime();
+    const NamedInspectionSelection selection{item, "item_examine", 1, LanguageID::english};
+    String error;
+    out = {};
+    if (!rt.profile_information({&selection, 1}, {&out.details, 1}, error)
+        || out.details.selection != selection || out.details.rows.empty()) {
+        LOG_F(WARNING, "[inventory] Cannot examine item: {}", error);
+        return false;
+    }
+    if (source == -1) {
+        const auto profile = rt.profile_module_for_hook("item_action_slots");
+        if (profile.empty()) { return true; }
+        auto who = smalls::Value::make_object(actor);
+        auto what = smalls::Value::make_object(item);
+        who.type_id = rt.object_subtype_for_tag(actor.type);
+        what.type_id = rt.object_subtype_for_tag(item.type);
+        const auto result = rt.execute_script(profile, "item_action_slots", {who, what});
+        if (result.ok() && result.value.type_id == rt.int_type() && result.value.data.ival >= 0) {
+            out.equip_slots = uint32_t(result.value.data.ival) & 0x3fff;
+        }
+    }
+    return true;
+}
+
 void update_area_remains(AreaSimState& area, std::span<const ObjectHandle> deaths, uint64_t tick, uint32_t ticks_per_second)
 {
     if (deaths.empty() && area.remains.empty()) { return; }
@@ -376,6 +464,15 @@ void collect_sim_inventory_updates(SimRuntime& runtime, std::span<const uint32_t
         if (index >= runtime.sessions.size() || index >= runtime.world.session_controls.size()) { continue; }
         auto& session = runtime.sessions[index];
         if (session.resync_required || !runtime.world.session_controls[index].bound()) { continue; }
+        if (session.inspection_dirty) {
+            session.inspection_dirty = false;
+            try {
+                wires.push_back(capture_item_inspection(runtime, index));
+                recipients.push_back(index);
+            } catch (const std::exception& ex) {
+                LOG_F(WARNING, "[inventory] Cannot publish item details: {}", ex.what());
+            }
+        }
         auto& loot = session.loot;
         if (loot.dirty || loot.chest != ObjectHandle{}) {
             const auto revision = container_collection_version(loot.chest, ContainerCollectionKind::inventory);
@@ -471,7 +568,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
             const auto version = r.u8();
-            require_with_context(version >= 1 && version <= 5, "Unsupported inventory version");
+            require_with_context(version >= 1 && version <= 6, "Unsupported inventory version");
             auto& out = next[i];
             if (version >= 4) {
                 out.viewer = ObjectHandle::from_ull(r.u64());
@@ -479,6 +576,22 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 require_with_context(out.viewer.type == ObjectType::creature && out.area.type == ObjectType::area
                         && view_wire::valid_handle(out.viewer) && view_wire::valid_handle(out.area),
                     "Invalid container binding");
+                if (version == 6) {
+                    out.grid.context.world = r.u64();
+                    const auto request = r.u32();
+                    auto& inspection = out.inspection;
+                    inspection.equip_slots = r.u32();
+                    view_wire::inspection(r, inspection.details);
+                    const auto& selection = inspection.details.selection;
+                    require_with_context(out.grid.context.world && request && request <= INT32_MAX
+                            && inspection.equip_slots <= 0x3fff && selection.object.type == ObjectType::item
+                            && view_wire::valid_handle(selection.object) && selection.view == "item_examine"
+                            && selection.client == 1 && selection.language == LanguageID::english
+                            && validate_named_inspections({&inspection.details, 1}, error) && r.remaining() == 0,
+                        "Invalid inventory inspection");
+                    inspection.request = int32_t(request);
+                    continue;
+                }
                 if (!r.boolean()) {
                     out.grid.context.world = r.u64();
                     out.grid.context.sequence = r.u64();

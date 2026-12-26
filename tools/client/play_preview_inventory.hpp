@@ -6,7 +6,7 @@
 
 namespace nw::toolset {
 
-inline constexpr const char* play_inventory_events[]{"click", "mouseup", "mouseover", "mousemove", "mouseout", "dragstart", "drag", "dragover", "dragmove", "dragout", "dragdrop", "dragend"};
+inline constexpr const char* play_inventory_events[]{"click", "mousedown", "mouseup", "mouseover", "mousemove", "mouseout", "dragstart", "drag", "dragover", "dragmove", "dragout", "dragdrop", "dragend"};
 
 // UI document/context owns elements. This adapter only queues session-bound
 // requests; simulation mutation occurs at the next preview tick boundary.
@@ -22,6 +22,7 @@ private:
     PlayPreviewState& preview_;
 };
 
+bool dismiss_play_item_menu(PlayPreviewState& preview);
 bool cancel_play_inventory_drag(PlayPreviewState& preview);
 bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point);
 inline const char* play_inventory_cursor(const PlayPreviewState& preview, Rml::Vector2f point)

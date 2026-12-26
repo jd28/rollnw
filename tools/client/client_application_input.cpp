@@ -536,6 +536,11 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
                 point = to_context_point(window, event.wheel.mouse_x, event.wheel.mouse_y);
             }
+            if (point && !world_gesture && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN
+                && preview.item_menu.item != ObjectHandle{}
+                && !point_within_element(preview.inventory_document, "preview_item_popup", *point)) {
+                dismiss_play_item_menu(state.play_preview);
+            }
             if (point && !world_gesture && play_inventory_owns_pointer(preview, *point)) {
                 if (preview.inventory_dragging && event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
                     release_inventory_drag(surfaces, renderer, state, *point);

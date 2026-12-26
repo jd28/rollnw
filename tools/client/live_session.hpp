@@ -232,6 +232,7 @@ struct LivePlaySession {
 
     std::optional<server::SimInventorySnapshot> inventory;
     std::optional<server::SimInventorySnapshot> loot;
+    server::ItemInspection item_inspection;
     uint64_t loot_sequence = 0;
     absl::flat_hash_map<uint64_t, server::ObjectVisualSnapshot> pending_equipment_visuals;
     std::optional<server::SimJournalSnapshot> active_journal;

@@ -115,6 +115,28 @@ use the destination pose. Missing holds freeze the transition's last
 frame. Models with neither keep their existing pose. The viewer only
 checks transition completion while lids are moving.
 
+## Item actions and examination
+
+One right-click selects one item. F9 projects its detached copy locally.
+Direct and Play send RNSC kind 25 with the item handle, the source in
+param0 (−2 for open loot, −1 for the pack, 0 through 13 for equipment)
+and a positive request ID in param1. This is a read. It leaves queued
+movement and attacks alone.
+
+The server retains only the latest request per viewer. Before projection
+it checks the current actor and exact slot or selected page. Loot must
+still be open and within reach. Remains also check the drop flag. RNIV v6
+carries the viewer, area, world, request ID, eligible slot mask and one
+game inspection. An empty result discloses no details. The client discards
+a stale selection. Opening the menu adds one private reply and no fields
+to routine page messages.
+
+The profile chooses the name and description, withholds value and properties
+until identification, and checks eligible slots using the equip callbacks.
+Selecting an action uses the existing equipment, visibility, drop or loot
+command. The server checks the mutation again. Closing the menu changes
+neither inventory.
+
 ## NPC remains
 
 Play and Direct use the same server simulation. The NWN profile reads

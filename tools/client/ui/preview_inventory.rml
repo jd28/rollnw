@@ -53,6 +53,22 @@
     #preview_loot_drag_items, #preview_loot_drag_items *, #preview_inventory_drag_items, #preview_inventory_drag_items * { pointer-events: none; }
     #preview_inventory_tooltip { display: none; position: absolute; max-width: 240dp; padding: 4dp 7dp; background: #080806e8; border: 1dp #a38c5e90; color: #eee5d2; font-size: 12dp; pointer-events: none; z-index: 10; }
     #preview_inventory_tooltip.visible { display: block; }
+    #preview_item_popup, #preview_item_popup * { box-sizing: border-box; }
+    #preview_item_popup { display: none; pointer-events: auto; position: absolute; z-index: 12; width: 180dp; max-width: 96%; max-height: 48%; overflow-y: auto; padding: 5dp; border: 1dp #af9361; background: #131713fa; color: #eee5d2; font-size: 14dp; }
+    #preview_item_popup.visible { display: block; }
+    #preview_item_popup button { display: block; width: 100%; height: 30dp; text-align: left; line-height: 30dp; border: 0dp; background: transparent; padding: 0dp 9dp; color: #eee5d2; cursor: pointer; }
+    #preview_item_popup button:hover, #preview_item_popup button:focus { background: #39433e; color: #ffdfa6; }
+    #preview_item_popup .item_heading, #preview_item_actions, #preview_item_fields, #preview_item_fields div { display: block; }
+    #preview_item_popup .item_heading { padding: 6dp 9dp 9dp; margin-bottom: 4dp; border-bottom: 1dp #a38c5e7a; color: #efca85; font-weight: bold; word-break: break-word; }
+    #preview_item_popup.examining { width: 334dp; max-height: 78%; padding: 12dp 14dp; }
+    #preview_item_popup.examining .item_heading { font-size: 17dp; padding: 2dp 0dp 9dp; }
+    #preview_item_popup.examining #preview_item_actions, #preview_item_details { display: none; }
+    #preview_item_popup.examining #preview_item_details { display: block; }
+    #preview_item_details .item_field { margin-top: 6dp; line-height: 19dp; word-break: break-word; white-space: pre-wrap; }
+    #preview_item_details .item_label { color: #c8b58e; }
+    #preview_item_details .item_group { margin-top: 12dp; padding-top: 9dp; border-top: 1dp #a38c5e7a; color: #efca85; }
+    #preview_item_details #preview_item_done { margin-top: 14dp; background: #393526; text-align: center; color: #f3dcac; }
+    #preview_item_details #preview_item_done:hover { background: #615036; }
   </style>
 </head>
 <body>
@@ -73,6 +89,14 @@
       <div id="preview_inventory_main">
         <div id="preview_equipment_slots"></div>
         <div id="preview_inventory_grid"></div>
+      </div>
+    </div>
+    <div id="preview_item_popup">
+      <div id="preview_item_title" class="item_heading"></div>
+      <div id="preview_item_actions"></div>
+      <div id="preview_item_details">
+        <div id="preview_item_fields"></div>
+        <button id="preview_item_done">Close</button>
       </div>
     </div>
     <div id="preview_inventory_drag"></div>

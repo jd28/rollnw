@@ -9,6 +9,18 @@
 namespace nw::server {
 struct SimRuntime;
 
+// RNIV v6 answers one right-click. An empty row list means the item is
+// no longer available. A zero request id identifies ordinary grid packets.
+struct ItemInspection {
+    int32_t request = 0;
+    uint32_t equip_slots = 0;
+    NamedInspection details;
+};
+
+// The admitted source is -2 for open loot, -1 for the pack, or an equipped slot.
+inline constexpr int32_t inspect_loot = -2;
+bool inspect_inventory_item(ObjectHandle actor, ObjectHandle item, int32_t source, ItemInspection& out);
+
 // RNIV v1/v2/v3, reliable and private to the controlled actor. One selected grid,
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
@@ -16,6 +28,7 @@ struct SimInventorySnapshot {
     // v4 is a chest and v5 is a filtered NPC inventory. Both bind to the viewer and area.
     // Empty page lists close the view. Neither version carries equipment.
     ObjectHandle viewer{}, area{};
+    ItemInspection inspection;
     InventoryPageSnapshot grid;
     ItemIconViewSnapshot icons;
     std::vector<NamedInspection> summaries;

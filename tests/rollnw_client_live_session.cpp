@@ -1230,6 +1230,18 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_TRUE(connect_live(second, observer, ready->port, server::AccessToken{}, error)) << error;
     connected = true;
     ASSERT_NO_FATAL_FAILURE(observe_hand(false));
+    // A cosmetic update is public. The description is private even if
+    // another player knows the exact handle and slot.
+    const LiveActionRequest inspect{.kind = Kind::inspect_item, .target = item, .param0 = 4, .param1 = 1};
+    ASSERT_NO_FATAL_FAILURE(send(inspect));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.item_inspection.request == 1; }));
+    ASSERT_GE(session.item_inspection.details.rows.size(), 3u);
+    EXPECT_NE(session.item_inspection.details.rows[2].value.find("scout's dagger"), std::string::npos);
+    EXPECT_EQ(observer.item_inspection.request, 0);
+    ASSERT_EQ(enqueue_live_actions(observer, {&inspect, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return observer.item_inspection.request == 1; }));
+    EXPECT_TRUE(observer.item_inspection.details.rows.empty());
+    EXPECT_FALSE(observer.inventory);
     for (bool hide : {false, true, false}) {
         ASSERT_NO_FATAL_FAILURE(set_hidden(hide));
         ASSERT_NO_FATAL_FAILURE(observe_hand(!hide));

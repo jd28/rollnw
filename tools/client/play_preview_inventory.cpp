@@ -342,6 +342,161 @@ auto retain_other_grid(PlayPreviewState& preview, const InventoryViewSnapshot& g
     return create_scope_exit([&icons, count] { icons.retained_sources.resize(count); });
 }
 
+bool menu_current(const PlayPreviewState& preview)
+{
+    if (!current_inventory(preview)) { return false; }
+    if (preview.item_menu.source != server::inspect_loot) { return true; }
+    if (const auto* live = preview.live_inventory) {
+        return live->loot && live->loot->grid.scope == preview.loot_chest
+            && live->loot->grid.context.sequence == preview.loot_revision;
+    }
+    const auto world = toolset_preview_item_world(preview.session);
+    return world.loot_chest == preview.loot_chest && world.loot_page == preview.loot_page
+        && world.revision == preview.loot_revision;
+}
+
+void display_item_menu(PlayPreviewState& preview, const server::ItemInspection& inspection)
+{
+    auto& menu = preview.item_menu;
+    const auto& details = inspection.details;
+    if (details.selection.object != menu.item || details.rows.empty()) {
+        dismiss_play_item_menu(preview);
+        LOG_F(INFO, "[inventory] Item no longer available.");
+        return;
+    }
+    menu.request = 0;
+    auto* doc = preview.inventory_document;
+    auto* popup = doc->GetElementById("preview_item_popup");
+    doc->GetElementById("preview_item_title")->SetInnerRML(escaped(details.rows.front().value));
+    std::string actions = "<button id=\"preview_item_examine\">Examine</button>";
+    if (menu.source == server::inspect_loot) {
+        actions += "<button id=\"preview_item_take\">Take</button>";
+    } else {
+        if (menu.source >= 0) {
+            actions += "<button id=\"preview_item_unequip\">Unequip</button>";
+            if (gameplay::visual_equipment_slots & (1u << menu.source)) {
+                actions += fmt::format("<button id=\"preview_item_visibility\">{}</button>",
+                    preview.hidden_slots & (1u << menu.source) ? "Show" : "Hide");
+            }
+        } else {
+            for (size_t i = 0; i < equipment_slots.size(); ++i) {
+                if (!(inspection.equip_slots & (1u << i))) { continue; }
+                actions += fmt::format("<button data-equip=\"{}\">Equip{}</button>", i,
+                    std::has_single_bit(inspection.equip_slots) ? "" : fmt::format(" · {}", equipment_slots[i].name));
+            }
+        }
+        actions += "<button id=\"preview_item_drop\">Drop</button>";
+    }
+    doc->GetElementById("preview_item_actions")->SetInnerRML(actions);
+    std::string fields;
+    for (size_t i = 1; i < details.rows.size(); ++i) {
+        const auto& row = details.rows[i];
+        if (row.group != details.rows[i - 1].group) {
+            fields += fmt::format("<div class=\"item_group\">{}</div>", escaped(row.group));
+        }
+        fields += fmt::format("<div class=\"item_field\"><span class=\"item_label\">{}</span>  {}</div>", escaped(row.label), escaped(row.value));
+    }
+    doc->GetElementById("preview_item_fields")->SetInnerRML(fields);
+    const Rml::Vector2f size{doc->GetContext()->GetDimensions()};
+    const float width = 180 * Rml::ElementUtilities::GetDensityIndependentPixelRatio(doc);
+    popup->SetProperty("left", fmt::format("{}px", std::clamp(menu.x, 0.f, std::max(0.f, size.x - width))));
+    const bool above = menu.y > size.y / 2;
+    popup->SetProperty(above ? "top" : "bottom", "auto");
+    popup->SetProperty(above ? "bottom" : "top", fmt::format("{}px", above ? size.y - menu.y : menu.y));
+    popup->SetScrollTop(0);
+    popup->SetClass("examining", false);
+    popup->SetClass("visible", true);
+}
+
+void open_item_menu(PlayPreviewState& preview, Rml::Element& target, Rml::Event& event)
+{
+    dismiss_play_item_menu(preview);
+    if (preview.inventory_dragging || preview.pending_item || preview.pending_visibility || !current_inventory(preview)) { return; }
+    PlayItemMenu menu;
+    if (target.IsClassSet("assigned")) {
+        const auto slot = element_index(target, "data-slot");
+        if (!slot || *slot >= equipment_slots.size()) { return; }
+        menu.source = static_cast<int32_t>(*slot);
+        menu.item = preview.inventory_rows.equipment[*slot].item;
+    } else if (target.IsClassSet("preview_inventory_item")) {
+        const auto index = element_index(target, "data-item");
+        const bool loot = target.IsClassSet("loot_item");
+        const auto& rows = loot ? preview.loot_rows.inventory : preview.inventory_rows.inventory;
+        if (!index || *index >= rows.size() || rows[*index].page != (loot ? preview.loot_page : preview.inventory_page)) { return; }
+        menu.source = loot ? server::inspect_loot : -1;
+        menu.item = rows[*index].item;
+    }
+    if (menu.item.type != ObjectType::item) { return; }
+    menu.x = event.GetParameter<float>("mouse_x", 0);
+    menu.y = event.GetParameter<float>("mouse_y", 0);
+    preview.item_menu = menu;
+    if (!menu_current(preview)) {
+        dismiss_play_item_menu(preview);
+        return;
+    }
+    preview.inventory_document->GetElementById("preview_inventory_tooltip")->SetClass("visible", false);
+    if (auto* live = preview.live_inventory) {
+        if (preview.last_menu_request == INT32_MAX) { preview.last_menu_request = 0; }
+        preview.item_menu.request = ++preview.last_menu_request;
+        const LiveActionRequest request{.kind = server::SimCommandKind::inspect_item, .target = menu.item, .param0 = menu.source, .param1 = preview.item_menu.request};
+        if (!enqueue_live_actions(*live, {&request, 1}).enqueued) {
+            dismiss_play_item_menu(preview);
+            LOG_F(INFO, "[inventory] Cannot examine that item.");
+        }
+    } else {
+        server::ItemInspection inspection;
+        if (server::inspect_inventory_item(preview.inventory_actor, menu.item, menu.source, inspection)) {
+            display_item_menu(preview, inspection);
+        } else {
+            dismiss_play_item_menu(preview);
+        }
+    }
+}
+
+void activate_item_action(PlayPreviewState& preview, Rml::Element& control)
+{
+    const auto menu = preview.item_menu;
+    if (menu.item == ObjectHandle{} || menu.request || preview.pending_item || !menu_current(preview)) {
+        dismiss_play_item_menu(preview);
+        return;
+    }
+    const auto& id = control.GetId();
+    if (id == "preview_item_examine") {
+        auto* popup = preview.inventory_document->GetElementById("preview_item_popup");
+        const float width = 334 * Rml::ElementUtilities::GetDensityIndependentPixelRatio(popup);
+        const float left = std::clamp(menu.x - width / 2, 0.f, std::max(0.f, float(popup->GetContext()->GetDimensions().x) - width));
+        popup->SetProperty("left", fmt::format("{}px", left));
+        popup->SetProperty("top", "10%");
+        popup->SetProperty("bottom", "auto");
+        popup->SetScrollTop(0);
+        popup->SetClass("examining", true);
+        return;
+    }
+    dismiss_play_item_menu(preview);
+    if (id == "preview_item_take") {
+        request_loot(preview, server::LootOperation::take, menu.item);
+    } else if (id == "preview_item_unequip") {
+        preview.pending_item = PreviewItemRequest{menu.item, menu.source, PreviewItemAction::unequip};
+    } else if (id == "preview_item_drop") {
+        preview.pending_item = PreviewItemRequest{menu.item, menu.source, PreviewItemAction::drop};
+    } else if (id == "preview_item_visibility" && menu.source >= 0) {
+        const bool hide = !(preview.hidden_slots & (1u << menu.source));
+        if (auto* live = preview.live_inventory) {
+            const LiveActionRequest request{.kind = server::SimCommandKind::equipment_visibility,
+                .target = menu.item,
+                .param0 = menu.source,
+                .param1 = hide ? 1 : 0};
+            if (!enqueue_live_actions(*live, {&request, 1}).enqueued) {
+                LOG_F(INFO, "[inventory] Cannot change visibility for that item.");
+            }
+        } else {
+            preview.pending_visibility = gameplay::EquipmentVisibility{preview.inventory_actor, menu.item, menu.source, hide};
+        }
+    } else if (const auto slot = element_index(control, "data-equip"); slot && *slot < equipment_slots.size()) {
+        preview.pending_item = PreviewItemRequest{menu.item, static_cast<int32_t>(*slot), PreviewItemAction::equip};
+    }
+}
+
 // Keep the source subtree alive through a page reply. Any unrelated
 // change to the source chest invalidates the drag.
 void sync_loot(PlayPreviewState& preview, PreviewItemWorldView world)
@@ -367,6 +522,7 @@ void sync_loot(PlayPreviewState& preview, PreviewItemWorldView world)
     } else if (drag) {
         cancel_play_inventory_drag(preview);
     }
+    if (preview.item_menu.source == server::inspect_loot) { dismiss_play_item_menu(preview); }
     preview.loot_revision = revision;
     preview.loot_chest = chest;
     auto& rows = preview.loot_rows;
@@ -382,7 +538,7 @@ void sync_loot(PlayPreviewState& preview, PreviewItemWorldView world)
             }
             preview.loot_page = rows.selected_page;
         } else {
-            build_object_inventory_rows(kernel::runtime(), chest, *preview.inventory_icons, rows);
+            build_object_inventory_rows(kernel::runtime(), chest, *preview.inventory_icons, rows, true);
             preview.loot_page = world.loot_page;
         }
         if (rows.status == InventoryViewStatus::ready) {
@@ -410,10 +566,24 @@ void sync_loot(PlayPreviewState& preview, PreviewItemWorldView world)
 
 } // namespace
 
+bool dismiss_play_item_menu(PlayPreviewState& preview)
+{
+    if (preview.item_menu.item == ObjectHandle{}) { return false; }
+    preview.item_menu = {};
+    if (auto* doc = preview.inventory_document) {
+        doc->GetElementById("preview_item_popup")->SetClass("visible", false);
+    }
+    return true;
+}
+
 bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point)
 {
     if (!preview.inventory_visible || !preview.inventory_document) { return false; }
     auto* panel = preview.inventory_document->GetElementById("preview_inventory");
+    if (preview.item_menu.item != ObjectHandle{}) {
+        auto* popup = preview.inventory_document->GetElementById("preview_item_popup");
+        if (popup->IsVisible() && (popup->IsPseudoClassSet("active") || popup->IsPointWithinElement(point))) { return true; }
+    }
     // Keep the press through release, including the first motion outside the panel.
     auto* loot = preview.inventory_document->GetElementById("preview_loot");
     return (panel && (panel->IsPseudoClassSet("active") || preview.inventory_dragging || panel->IsPointWithinElement(point)))
@@ -502,6 +672,7 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
         preview.inventory_visible = preview.inventory_dirty = true;
     }
     if (!preview.inventory_visible || !available) {
+        dismiss_play_item_menu(preview);
         if (available && !preview.inventory_visible && preview.loot_chest != ObjectHandle{} && doc->IsVisible()) {
             request_loot(preview, server::LootOperation::close);
         }
@@ -527,6 +698,12 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
     const auto revision = inventory_revision(preview);
     const bool actor_changed = preview.inventory_actor != owner;
     const bool rows_changed = actor_changed || preview.inventory_revision != revision;
+    if (rows_changed || (preview.item_menu.item != ObjectHandle{} && live && live_controlled_actor_dead(*live))) {
+        dismiss_play_item_menu(preview);
+    } else if (live && preview.item_menu.request && live->item_inspection.request == preview.item_menu.request) {
+        display_item_menu(preview, live->item_inspection);
+        live->item_inspection = {};
+    }
     if (live && preview.pending_item) {
         PreviewInputSample sample;
         const auto request = *preview.pending_item;
@@ -585,7 +762,7 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
                 }
             }
         } else {
-            build_object_inventory_rows(kernel::runtime(), owner, *preview.inventory_icons, preview.inventory_rows);
+            build_object_inventory_rows(kernel::runtime(), owner, *preview.inventory_icons, preview.inventory_rows, true);
         }
         if (preview.inventory_rows.status != InventoryViewStatus::ready && (!live || live->inventory)) {
             LOG_F(WARNING, "[inventory] Inventory display unavailable. {}", preview.inventory_rows.diagnostic);
@@ -628,26 +805,20 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
     if (target->GetId() == "preview_inventory_move" || target->GetId() == "preview_loot_move") { return; }
     const auto& type = event.GetType();
     if (type == "mouseup" && event.GetParameter<int>("button", -1) == 1) {
-        if (preview_.inventory_dragging || preview_.pending_item || preview_.pending_visibility
-            || !target->IsClassSet("assigned") || !current_inventory(preview_)) { return; }
-        const auto index = element_index(*target, "data-slot");
-        if (!index || *index >= equipment_slots.size() || !(gameplay::visual_equipment_slots & (1u << *index))) { return; }
         event.StopPropagation();
-        const auto item = preview_.inventory_rows.equipment[*index].item;
-        const auto slot = static_cast<int32_t>(*index);
-        const bool hide = !(preview_.hidden_slots & (1u << slot));
-        if (auto* live = preview_.live_inventory) {
-            const LiveActionRequest request{.kind = server::SimCommandKind::equipment_visibility,
-                .target = item,
-                .param0 = slot,
-                .param1 = hide ? 1 : 0};
-            if (!enqueue_live_actions(*live, {&request, 1}).enqueued) {
-                LOG_F(INFO, "[inventory] Cannot change visibility for that item.");
-            }
-        } else {
-            preview_.pending_visibility = gameplay::EquipmentVisibility{preview_.inventory_actor, item, slot, hide};
-        }
+        open_item_menu(preview_, *target, event);
         return;
+    }
+    if (preview_.item_menu.item != ObjectHandle{}) {
+        for (auto* element = target; element; element = element->GetParentNode()) {
+            if (element->GetId() != "preview_item_popup") { continue; }
+            if (type == "click" && target->GetTagName() == "button") {
+                event.StopPropagation();
+                activate_item_action(preview_, *target);
+            }
+            return;
+        }
+        if (type == "mousedown") { dismiss_play_item_menu(preview_); }
     }
     if (type == "mouseover" || type == "mousemove" || type == "mouseout") {
         auto* tooltip = preview_.inventory_document->GetElementById("preview_inventory_tooltip");
@@ -656,15 +827,13 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
             control = control->GetParentNode();
         }
         const auto name = control ? control->GetAttribute<Rml::String>("title", "") : Rml::String{};
-        const bool visible = type != "mouseout" && !preview_.inventory_dragging && !name.empty();
+        const bool visible = type != "mouseout" && preview_.item_menu.item == ObjectHandle{} && !preview_.inventory_dragging && !name.empty();
         tooltip->SetClass("visible", visible);
         if (visible) {
             auto encoded = escaped(name);
-            if (control->IsClassSet("assigned")) {
-                const auto slot = element_index(*control, "data-slot");
-                if (slot && *slot < equipment_slots.size() && (gameplay::visual_equipment_slots & (1u << *slot))) {
-                    encoded += control->IsClassSet("concealed") ? "<br/>Hidden · Right-click to show" : "<br/>Right-click to hide";
-                }
+            if (control->IsClassSet("concealed")) { encoded += "<br/>Hidden"; }
+            if (control->IsClassSet("assigned") || control->IsClassSet("preview_inventory_item")) {
+                encoded += "<br/>Right-click for actions";
             }
             if (tooltip->GetInnerRML() != encoded) { tooltip->SetInnerRML(encoded); }
             const Rml::Vector2f dimensions{tooltip->GetContext()->GetDimensions()};

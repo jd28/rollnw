@@ -330,6 +330,17 @@ After F9 preview ends, use **Ctrl+J** to review inventory errors in **Output**.
 You can also select a carried item and click a slot, or click equipped gear
 to unequip it when no carried item is selected.
 
+In F9, Direct and Play, right-click a backpack item, equipped slot or loot
+item for actions. **Examine** shows the name, identification status and any
+public description. Identified items can also show a specific description,
+value in gold pieces and properties. **Escape** or a click outside dismisses
+the menu or examination. You can still move while reading.
+
+Choose **Equip** in the pack or **Unequip** on worn gear. Items that fit
+more than one slot list the eligible destinations. **Drop** places the
+item at your feet. To choose a spot, drag it onto the map. Loot offers
+**Take** alongside **Examine**.
+
 Click a page dot or use **< / >** to browse the pack. To move an item
 between pages, keep holding the mouse button and hover over the destination dot.
 When the page opens, move the outline to the cells you want and release.
@@ -381,10 +392,12 @@ or drag it to a free spot in your backpack. Drag it between cells to rearrange
 the pack. The outline shows the cells the item will occupy. Drag the dagger
 back to your right hand to draw it, or select it and click the hand slot.
 
-Right-click an equipped helmet, chest piece, cloak or either hand item to
-hide it on your character for everyone. A muted blue background marks a
+Right-click the helmet and choose **Examine** to read its unidentified
+description. Compare it with the identified dagger. Choose **Hide** or
+**Show** on the helmet, chest piece, cloak or either hand item to change
+the character's appearance for everyone. A muted blue background marks a
 hidden slot. The icon stays in place and the item keeps its effects.
-The choice follows the slot when you change gear. Right-click again to show it.
+The choice follows the slot when you change gear.
 
 Drag the dagger from your hand or backpack to a spot on the street.
 Your character walks over and bends down to place it there. **I** or

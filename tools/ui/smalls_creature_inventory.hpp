@@ -112,7 +112,7 @@ bool build_selected_inventory_rows(const server::InventoryPageSnapshot& pages,
 void build_object_inventory_rows(smalls::Runtime& runtime,
     ObjectHandle active_object,
     ItemIconTextureCache& icon_cache,
-    InventoryViewSnapshot& output);
+    InventoryViewSnapshot& output, bool game = false);
 
 void build_creature_inventory_rows(smalls::Runtime& runtime,
     ObjectHandle active_object,

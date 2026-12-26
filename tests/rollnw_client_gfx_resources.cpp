@@ -798,6 +798,29 @@ fn bind(c: Placeable) {
                     context->ProcessMouseMove(int(hand->GetAbsoluteLeft() + 12), int(hand->GetAbsoluteTop() + 15), 0);
                     context->ProcessMouseButtonDown(1, 0);
                     context->ProcessMouseButtonUp(1, 0);
+                    context->Update();
+                    auto* popup = preview.inventory_document->GetElementById("preview_item_popup");
+                    ASSERT_TRUE(popup->IsVisible());
+                    ASSERT_FALSE(preview.pending_visibility);
+                    if (hidden) {
+                        capture("tmp/preview-items-menu.png");
+                        preview.inventory_document->GetElementById("preview_item_examine")->Click();
+                        capture("tmp/preview-items-examine.png");
+                        EXPECT_TRUE(popup->IsClassSet("examining"));
+                        EXPECT_TRUE(dismiss_play_item_menu(preview));
+                        context->Update();
+                        context->ProcessMouseMove(int(hand->GetAbsoluteLeft() + 16), int(hand->GetAbsoluteTop() + 17), 0);
+                        context->ProcessMouseButtonDown(1, 0);
+                        context->ProcessMouseButtonUp(1, 0);
+                        context->Update();
+                    }
+                    auto* visibility = preview.inventory_document->GetElementById("preview_item_visibility");
+                    ASSERT_TRUE(popup->IsVisible());
+                    ASSERT_TRUE(visibility && visibility->IsVisible());
+                    EXPECT_EQ(visibility->GetInnerRML(), hidden ? "Hide" : "Show");
+                    context->ProcessMouseMove(int(visibility->GetAbsoluteLeft() + 12), int(visibility->GetAbsoluteTop() + 12), 0);
+                    context->ProcessMouseButtonDown(0, 0);
+                    context->ProcessMouseButtonUp(0, 0);
                     ASSERT_TRUE(preview.pending_visibility);
                     ASSERT_FALSE(preview.pending_item);
                     auto change = *preview.pending_visibility;

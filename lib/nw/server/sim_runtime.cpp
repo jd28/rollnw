@@ -1904,6 +1904,25 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
             continue;
         }
 
+        // Inventory reads must never interrupt an action. Resolve current
+        // membership at publication so an intervening transfer cannot leak data.
+        if (cmd.kind == SimCommandKind::inspect_item) {
+            if (cmd.target.type != ObjectType::item || cmd.target.id == object_invalid
+                || cmd.target.version == ObjectHandle::max_version || cmd.param0 < -2 || cmd.param0 >= 14
+                || cmd.param1 <= 0 || cmd.flags) {
+                results[i] = Status::invalid_input;
+                if (out_stats) { ++out_stats->rejected_invalid; }
+                push_peer_rejection(runtime, session_index, cmd, Status::invalid_input);
+                continue;
+            }
+            session.inspection = cmd;
+            session.inspection_dirty = true;
+            session.last_sequence = cmd.sequence;
+            results[i] = Status::ok;
+            if (out_stats) { ++out_stats->admitted; }
+            continue;
+        }
+
         // A page read cannot replace a queued action or interrupt an approach.
         if (cmd.kind == SimCommandKind::inventory_page) {
             const auto* actor = kernel::objects().get<Creature>(binding.actor);
@@ -3008,6 +3027,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             case SimCommandKind::respawn:
             case SimCommandKind::equipment_visibility:
             case SimCommandKind::inventory_page:
+            case SimCommandKind::inspect_item:
             case SimCommandKind::none:
                 break;
             }

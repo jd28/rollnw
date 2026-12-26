@@ -82,7 +82,7 @@ struct InventoryDisplayRow {
 bool copy_inventory_display_rows(smalls::Runtime& runtime,
     std::span<const ObjectHandle> expected_items,
     std::vector<InventoryDisplayRow>& output,
-    std::string& text)
+    std::string& text, bool game)
 {
     const auto item_type = runtime.object_subtype_for_tag(ObjectType::item);
     const auto array_type = runtime.type_id("array!(Item)", false);
@@ -101,7 +101,7 @@ bool copy_inventory_display_rows(smalls::Runtime& runtime,
     }
 
     const auto result = runtime.execute_script(
-        "nwn1.item", "get_inventory_editor_rows",
+        "nwn1.item", game ? "get_inventory_game_rows" : "get_inventory_editor_rows",
         {smalls::Value::make_heap(items_ptr, array_type)});
     if (!result.ok() || result.value.storage != smalls::ValueStorage::heap
         || result.value.data.hptr.value == 0) {
@@ -294,7 +294,7 @@ bool build_selected_inventory_rows(const server::InventoryPageSnapshot& pages,
 void build_object_inventory_rows(smalls::Runtime& runtime,
     ObjectHandle active_object,
     ItemIconTextureCache& icon_cache,
-    InventoryViewSnapshot& output)
+    InventoryViewSnapshot& output, bool game)
 {
     output = {};
     output.object = active_object;
@@ -364,7 +364,7 @@ void build_object_inventory_rows(smalls::Runtime& runtime,
 
     std::vector<InventoryDisplayRow> display_rows;
     if (!copy_inventory_display_rows(
-            runtime, editor_items, display_rows, output.text)) {
+            runtime, editor_items, display_rows, output.text, game)) {
         output.status = InventoryViewStatus::invalid_data;
         output.diagnostic = "Smalls inventory editor rows do not match the live item batch";
         return;

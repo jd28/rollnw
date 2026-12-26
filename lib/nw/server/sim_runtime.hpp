@@ -45,6 +45,9 @@ struct SimLootState {
 
 struct SimSessionInputState {
     SimLootState loot;
+    // One context menu per viewer. A newer right-click replaces a pending read.
+    SimCommand inspection{};
+    bool inspection_dirty = false;
     std::vector<ObjectHandle> visible_open_containers; // Last reliable area state, independent of private inventory.
     uint64_t last_sequence = 0;
     std::deque<SimCommand> pending_commands;

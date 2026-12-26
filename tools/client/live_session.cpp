@@ -122,6 +122,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::unequip_item:
     case SimCommandKind::move_inventory:
     case SimCommandKind::loot:
+    case SimCommandKind::inspect_item:
     case SimCommandKind::equipment_visibility:
     case SimCommandKind::inventory_page:
     case SimCommandKind::respawn:
@@ -265,6 +266,7 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.inventory.reset();
     session.loot.reset();
     session.loot_sequence = 0;
+    session.item_inspection = {};
     session.pending_equipment_visuals.clear();
     session.last_event_tick = 0;
     session.has_event_tick = false;
@@ -880,6 +882,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.inventory.reset();
                 session.loot.reset();
                 session.loot_sequence = 0;
+                session.item_inspection = {};
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.respawn = LiveRespawnState::ready;
@@ -982,6 +985,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.inventory.reset();
                 session.loot.reset();
                 session.loot_sequence = 0;
+                session.item_inspection = {};
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.respawn = LiveRespawnState::ready;
@@ -1044,6 +1048,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     session.inventory.reset();
                     session.loot.reset();
                     session.loot_sequence = 0;
+                    session.item_inspection = {};
                     session.pending_equipment_visuals.clear();
                     session.active_journal.reset();
                     session.controlled_actor = ev.target;
@@ -1167,6 +1172,11 @@ LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
                 || snapshot.area != session.area_handle
                 || (!grid.pages.empty() && (!container || grid.pages.size() != 1 || grid.pages[0].selection.owner != grid.scope))) {
                 ++stats.dropped_invalid;
+                continue;
+            }
+            if (snapshot.inspection.request) {
+                session.item_inspection = std::move(snapshot.inspection);
+                ++stats.applied;
                 continue;
             }
             if (grid.context.sequence <= session.loot_sequence) {

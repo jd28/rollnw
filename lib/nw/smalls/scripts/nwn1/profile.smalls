@@ -3,6 +3,7 @@ from nwn1.rules import { BodyBagEntry };
 import core.combat as CoreCombat;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
+import core.bit as Bits;
 import nwn1.ability as Ability;
 import nwn1.inspection as Inspection;
 import nwn1.object_list as ObjectLists;
@@ -733,6 +734,23 @@ fn equip_item(creature: Creature, item: Item, slot: int): bool {
 
 fn unequip_item(creature: Creature, slot: int): object {
     return Item.unequip_item(creature, CoreItem.EquipIndex(slot)) as object;
+}
+
+// The player grid exposes the fourteen wearable slots. Keep eligibility
+// identical to an actual equip request, including proficiency callbacks.
+fn item_action_slots(creature: Creature, item: Item): int {
+    var stats = get_propset!(ItemStats)(item);
+    var kind = CoreItem.BaseItemType(stats.base_item);
+    if (!BaseItems.exists(kind)) { return 0; }
+    var candidates = BaseItems.get_info(kind).equipable_slots;
+    var slots = 0;
+    for (var i = 0; i < 14; i += 1) {
+        var mask = Bits.shl(1, i);
+        if (Bits.and(candidates, mask) != 0 && Item.can_equip_item(creature, item, CoreItem.EquipIndex(i))) {
+            slots = Bits.or(slots, mask);
+        }
+    }
+    return slots;
 }
 
 fn can_equip_item_for_authoring(item: Item, slot: int): bool {

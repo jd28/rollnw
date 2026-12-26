@@ -81,6 +81,7 @@ enum class SimCommandKind : uint8_t {
     respawn = 22,                   // dead own avatar only, no target, location or parameters
     equipment_visibility = 23,      // target = equipped item, param0 = slot, param1 = hidden (0/1)
     loot = 24,                      // target = placeable or remains, flags = LootOperation, param0/1 = item low/high, param2 = packed cell or page
+    inspect_item = 25,              // target = item, param0 = -2 loot / -1 pack / equipment slot, param1 = positive menu request id
 };
 
 enum class LootOperation : uint8_t { close = 1,
@@ -174,7 +175,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::loot);
+        && raw <= static_cast<uint8_t>(SimCommandKind::inspect_item);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept

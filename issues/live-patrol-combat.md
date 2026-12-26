@@ -201,7 +201,7 @@ resurrection discard old hits.
   Reject foreign targets and pages outside its current grid. Coalesce page
   requests without interrupting gameplay. A page request, item action,
   dialogue gear change, control transfer or resync marks the session dirty.
-- Right-clicking equipped gear in F9, Direct or Play changes one bit of
+- Choosing **Hide** or **Show** in F9, Direct or Play changes one bit of
   the character's appearance. The NWN1 profile uses the mask only to build
   the worn models, including the head and body underneath a helmet or armor.
   RNSC command 23 carries the equipped item handle, slot in param0 and hidden

@@ -1571,6 +1571,17 @@ fn bind_chest(c: Placeable) {
     state.on_closed = T.resref("patrol:closed");
     state.on_inventory_disturbed = T.resref("patrol:changed");
 }
+fn describe_kit(item: Item, known: int) {
+    var info = get_propset!(P.ItemDescriptor)(item);
+    var stats = get_propset!(P.ItemStats)(item);
+    stats.identified = known;
+    if (known != 0) {
+        info.description_id = T.make_inline_text_ref("A scout's dagger, worn smooth where the thumb rests against the guard.", 0);
+    } else {
+        info.description = T.make_inline_text_ref("A battered iron helmet. Something is scratched into the rim.", 0);
+        info.description_id = T.make_inline_text_ref("The initials inside belong to the captain of the Watch.", 0);
+    }
+}
 fn bind_drop(c: Creature, item: Item, mode: int) {
     var stats = get_propset!(P.CreatureStats)(c);
     stats.lootable = mode;
@@ -1639,6 +1650,8 @@ fn bind_wolf(c: Creature) {
             ASSERT_TRUE(rt.execute_script("test.pack_setup", "bind_drop", {arg, item, smalls::Value::make_int(i == 0 ? 1 : 0)}).ok());
             ASSERT_TRUE(wolf->inventory().add_item(drop));
             if (i == 0) {
+                const ItemProperty property{.type = 16, .subtype = 3, .cost_table = 4, .cost_value = 2, .param_table = 255, .param_value = 255};
+                ASSERT_TRUE(objects.components().set_item_properties(drop->handle(), {&property, 1}));
                 auto* kept = objects.load<Item>("nw_wswss001");
                 ASSERT_NE(kept, nullptr);
                 item = smalls::Value::make_object(kept->handle());
@@ -1665,6 +1678,11 @@ fn bind_wolf(c: Creature) {
     auto* dagger = objects.load<Item>("nw_wswdg001");
     ASSERT_NE(dagger, nullptr);
     dagger->tag = kernel::strings().intern("WATCH_DAGGER");
+    for (const auto* gear : {helmet, dagger}) {
+        auto arg = smalls::Value::make_object(gear->handle());
+        arg.type_id = rt.object_subtype_for_tag(ObjectType::item);
+        ASSERT_TRUE(rt.execute_script("test.pack_setup", "describe_kit", {arg, smalls::Value::make_int(gear == dagger)}).ok());
+    }
     ASSERT_TRUE(scout->inventory().add_item(dagger));
     auto* blade = objects.load<Item>("nw_wswss001");
     ASSERT_NE(blade, nullptr);
@@ -2288,6 +2306,32 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         return model.slot == static_cast<int>(EquipIndex::righthand);
     }));
     ASSERT_NO_FATAL_FAILURE(check_gear(starter));
+    // Exercise a private inspection through command admission, RNIV and the
+    // same client that owns the open page. A card cannot replace either grid.
+    int request_id = 0;
+    auto inspect = [&](ObjectHandle target, int source_slot) {
+        const auto revision = client.inventory->grid.context.sequence;
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::inspect_item, target, source_slot, {}, ++request_id));
+        ASSERT_EQ(client.item_inspection.request, request_id);
+        EXPECT_EQ(client.item_inspection.details.selection.object, target);
+        EXPECT_EQ(client.inventory->grid.context.sequence, revision);
+    };
+    const auto& fields = client.item_inspection.details.rows;
+    ASSERT_NO_FATAL_FAILURE(inspect(helmet->handle(), 0));
+    ASSERT_EQ(fields.size(), 3u);
+    EXPECT_EQ(fields[1].value, "Unidentified");
+    EXPECT_EQ(fields[2].value, "A battered iron helmet. Something is scratched into the rim.");
+    ASSERT_NO_FATAL_FAILURE(inspect(starter, 4));
+    ASSERT_EQ(fields.size(), 4u);
+    EXPECT_EQ(fields[1].value, "Identified");
+    EXPECT_NE(fields[2].value.find("scout's dagger"), std::string::npos);
+    EXPECT_EQ(fields[3].label, "Value");
+    EXPECT_TRUE(fields[3].value.ends_with(" gp"));
+    EXPECT_EQ(client.item_inspection.equip_slots, 0u);
+    ASSERT_NO_FATAL_FAILURE(inspect(sword, -1));
+    EXPECT_TRUE(fields.empty());
+    ASSERT_NO_FATAL_FAILURE(inspect(starter, 0));
+    EXPECT_TRUE(fields.empty());
     const auto equip_version = player->equipment.equip_version;
     for (const bool hidden : {true, false}) {
         ASSERT_NO_FATAL_FAILURE(submit(Kind::equipment_visibility, starter, 4, {}, int(hidden)));
@@ -2371,6 +2415,13 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     };
     ASSERT_NO_FATAL_FAILURE(change_hand(Kind::unequip_item));
     ASSERT_TRUE(weapon.empty());
+    ASSERT_NO_FATAL_FAILURE(inspect(starter, -1));
+    EXPECT_NE(client.item_inspection.equip_slots & (1u << 4), 0u);
+    EXPECT_EQ(client.item_inspection.equip_slots & 1u, 0u);
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 1));
+    ASSERT_NO_FATAL_FAILURE(inspect(starter, -1));
+    EXPECT_TRUE(fields.empty());
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 0));
     ASSERT_NO_FATAL_FAILURE(check_gear(ObjectHandle{}));
     ASSERT_EQ(client.inventory->grid.pages.front().items.size(), 1u);
     EXPECT_EQ(client.inventory->grid.pages.front().items[0].item, starter);
@@ -2792,6 +2843,12 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         EXPECT_TRUE(std::ranges::all_of(page.equipment, [](auto h) { return h == ObjectHandle{}; }));
         ASSERT_EQ(page.items.size(), 1u);
         const auto drop = page.items.front().item;
+        ASSERT_NO_FATAL_FAILURE(inspect(drop, server::inspect_loot));
+        ASSERT_FALSE(fields.empty());
+        if (remains == body) {
+            EXPECT_EQ(fields.back().group, "Properties");
+            EXPECT_FALSE(fields.back().label.empty());
+        }
         const auto before_count = player->inventory().items.size();
         using Op = server::LootOperation;
         ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, int32_t(starter.to_ull()), {}, int32_t(starter.to_ull() >> 32), uint8_t(Op::store)));
@@ -2801,6 +2858,8 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
             ASSERT_EQ(items.size(), 2u);
             const auto kept = std::ranges::find_if(items, [&](const InventoryItem& row) { return row.item.as<ObjectHandle>() != drop; });
             ASSERT_NE(kept, items.end());
+            ASSERT_NO_FATAL_FAILURE(inspect(kept->item.as<ObjectHandle>(), server::inspect_loot));
+            EXPECT_TRUE(fields.empty());
             const auto key = kept->item.as<ObjectHandle>().to_ull();
             ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, remains, int32_t(key), {}, int32_t(key >> 32), uint8_t(Op::take)));
             ASSERT_EQ(items.size(), 2u);

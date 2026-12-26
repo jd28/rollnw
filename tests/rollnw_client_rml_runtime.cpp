@@ -231,17 +231,51 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
     ASSERT_NO_FATAL_FAILURE(drag(Kind::equip_item));
     ASSERT_NO_FATAL_FAILURE(receive(true, 0, 0));
-    // Right-click is cosmetic. Wait for the authoritative reply to tint the
-    // slot, while keeping the icon and its ordinary left-button drag intact.
-    for (const bool hide : {true, false}) {
-        auto* slot = doc->GetElementById("preview_equipment_slots")->GetChild(4);
+    session.area_handle = nw::ObjectHandle{nw::ObjectID{95}, nw::ObjectType::area, 2};
+    auto* popup = doc->GetElementById("preview_item_popup");
+    ASSERT_TRUE(popup);
+    const auto show_menu = [&](Rml::Element* origin, nw::ObjectHandle expected, int source_slot) {
+        ASSERT_TRUE(origin);
         const auto count = session.pending_commands.size();
-        context->ProcessMouseMove(int(slot->GetAbsoluteLeft() + 14), int(slot->GetAbsoluteTop() + 15), 0);
-        EXPECT_NE(doc->GetElementById("preview_inventory_tooltip")->GetInnerRML().find(hide ? "Right-click to hide" : "Right-click to show"), Rml::String::npos);
+        context->ProcessMouseMove(int(origin->GetAbsoluteLeft() + 12), int(origin->GetAbsoluteTop() + 12), 0);
         context->ProcessMouseButtonDown(1, 0);
         context->ProcessMouseButtonUp(1, 0);
-        sync_play_preview_inventory(panel);
         ASSERT_EQ(session.pending_commands.size(), count + 1);
+        const auto& request = session.pending_commands.back();
+        EXPECT_EQ(request.kind, Kind::inspect_item);
+        EXPECT_EQ(request.target, expected);
+        EXPECT_EQ(request.param0, source_slot);
+        EXPECT_GT(request.param1, 0);
+        nw::server::SimInventorySnapshot reply;
+        reply.viewer = hero;
+        reply.area = session.area_handle;
+        reply.grid.context.world = session.world;
+        reply.inspection.request = request.param1;
+        reply.inspection.equip_slots = source_slot == -1 ? 1u << 4 : 0;
+        reply.inspection.details = {{expected, "item_examine", 1, nw::LanguageID::english},
+            {{"Item", "Name", "Watch dagger"}, {"Item", "Description", "Steel <br/> & silver"}, {"Item", "Value", "4 gp"}}};
+        ASSERT_EQ(apply_live_inventory_snapshots(session, {&reply, 1}).applied, 1u);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        ASSERT_TRUE(popup->IsVisible());
+        EXPECT_FALSE(doc->IsModal());
+        EXPECT_TRUE(play_inventory_owns_pointer(panel, {popup->GetAbsoluteLeft() + 20, popup->GetAbsoluteTop() + 10}));
+    };
+    const auto click_action = [&](const char* selector) {
+        auto* action = doc->QuerySelector(selector);
+        ASSERT_TRUE(action && action->IsVisible()) << selector;
+        context->ProcessMouseMove(int(action->GetAbsoluteLeft() + 10), int(action->GetAbsoluteTop() + 10), 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseButtonUp(0, 0);
+        sync_play_preview_inventory(panel);
+        context->Update();
+    };
+    for (const bool hide : {true, false}) {
+        auto* slot = doc->GetElementById("preview_equipment_slots")->GetChild(4);
+        ASSERT_NO_FATAL_FAILURE(show_menu(slot, item, 4));
+        EXPECT_EQ(doc->GetElementById("preview_item_visibility")->GetInnerRML(), hide ? "Hide" : "Show");
+        ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_visibility"));
+        EXPECT_FALSE(popup->IsVisible());
         const auto& command = session.pending_commands.back();
         EXPECT_EQ(command.kind, Kind::equipment_visibility);
         EXPECT_EQ(command.param0, 4);
@@ -258,6 +292,31 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         EXPECT_EQ(doc->GetElementById("preview_equipment_slots")->GetChild(4)->IsClassSet("concealed"), hide);
         EXPECT_EQ(panel.inventory_rows.equipment[4].item, item);
     }
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->GetElementById("preview_equipment_slots")->GetChild(4), item, 4));
+    ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_unequip"));
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::unequip_item);
+    EXPECT_EQ(session.pending_commands.back().param0, 4);
+    ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
+    // A reply for an older page must not open or act on a new selection.
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1));
+    ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
+    EXPECT_FALSE(popup->IsVisible());
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1));
+    ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_examine"));
+    ASSERT_TRUE(popup->IsClassSet("examining"));
+    EXPECT_EQ(doc->GetElementById("preview_item_fields")->QuerySelector("br"), nullptr);
+    EXPECT_NE(doc->GetElementById("preview_item_fields")->GetInnerRML().find("4 gp"), std::string::npos);
+    EXPECT_TRUE(dismiss_play_item_menu(panel));
+    context->Update();
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1));
+    ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_drop"));
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::drop_item);
+    EXPECT_EQ(session.pending_commands.back().param0, -1);
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1));
+    ASSERT_NO_FATAL_FAILURE(click_action("[data-equip='4']"));
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::equip_item);
+    EXPECT_EQ(session.pending_commands.back().param0, 4);
+    ASSERT_NO_FATAL_FAILURE(receive(true, 0, 0));
     // Start at opposite corners of the tall hand slot. Even a single large
     // motion outside the window must carry the icon and keep the release.
     const Rml::Vector2f outside{210, 190};
@@ -327,6 +386,11 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     ASSERT_EQ(panel.loot_rows.status, InventoryViewStatus::ready) << panel.loot_rows.diagnostic;
     ASSERT_FALSE(doc->IsModal());
     using Op = nw::server::LootOperation;
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->GetElementById("preview_loot_items")->GetChild(0), spare, nw::server::inspect_loot));
+    EXPECT_EQ(doc->GetElementById("preview_item_drop"), nullptr);
+    ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_take"));
+    EXPECT_EQ(session.pending_commands.back().flags, uint8_t(Op::take));
+    EXPECT_EQ(session.pending_commands.back().target, chest);
     for (const auto op : {Op::take, Op::store}) {
         auto* origin = doc->GetElementById(op == Op::take ? "preview_loot_items" : "preview_inventory_items")->GetChild(0);
         auto* board = doc->GetElementById(op == Op::take ? "preview_inventory_board" : "preview_loot_board");

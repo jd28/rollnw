@@ -145,7 +145,7 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     EXPECT_EQ(decoded, pkt);
 
     // Player requests follow the DM commands in the wire format.
-    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::loot) + 1;
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::inspect_item) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
     bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);
