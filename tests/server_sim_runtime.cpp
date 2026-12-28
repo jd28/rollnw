@@ -1760,6 +1760,7 @@ fn main(self: object) {
 )";
     std::ofstream{package / "profile.smalls"} << R"(
 import core.combat as Combat;
+import core.actions as Action;
 import core.item as CItem;
 import core.types as Types;
 import sim_alt_test.propsets as Props;
@@ -1768,6 +1769,15 @@ from core.combat import { AbilityPolicy, AbilityBeginResult, AbilityImpactResult
 fn init(): bool { return true; }
 fn object_instantiated(_obj: object) {}
 fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value: int): bool { return true; }
+
+// A different profile can keep an attack through a targeted cast and
+// decline a potion, or use the old destination to decide about a move.
+fn should_resume_action(_actor: Creature, previous: int, target: object, point: vec3,
+                        incoming: int, next_target: object): bool {
+    if (incoming != Action.use_ability) { return false; }
+    if (previous == Action.move_to) { return point.x > 3.0; }
+    return previous == Action.attack && target == next_target;
+}
 
 fn creature_heartbeat_propset(): string {
     return "sim_alt_test.propsets.AltCreatureScripts";
@@ -1998,6 +2008,29 @@ fn main(self: object) {
     EXPECT_GE(read_counter(1), 1) << "Alt profile ability_count";
     EXPECT_GE(read_counter(2), 1) << "Alt profile equip_count";
     EXPECT_GE(read_counter(3), 1) << "Alt profile heartbeat_count";
+    auto* active = find_sim_area(rt.world, area_id);
+    ASSERT_NE(active, nullptr);
+    const auto& action = active->actions[indices[0]];
+    EXPECT_EQ(action.kind, nw::gameplay::ActionKind::attack);
+    EXPECT_EQ(action.target, target->handle());
+    EXPECT_EQ(action.phase, nw::gameplay::ActionPhase::attacking);
+
+    using namespace nw::gameplay;
+    const auto submit = [&](ActorActionRequest request) {
+        request.actor_index = indices[0];
+        ActorActionResult result;
+        ASSERT_TRUE(submit_actor_actions(active->actions, {&request, 1}, {&result, 1}));
+        ASSERT_EQ(result.status, ActionStatus::accepted);
+    };
+    submit({.kind = ActionKind::use_item, .target = blade->handle()});
+    EXPECT_EQ(action.previous.kind, ActionKind::cancel);
+    const ActorActionRequest cast{.kind = ActionKind::use_ability, .target = target->handle(), .ability_domain = 1, .ability_id = 42};
+    submit({.kind = ActionKind::move_to, .destination = {2, 2, 0}});
+    submit(cast);
+    EXPECT_EQ(action.previous.kind, ActionKind::cancel);
+    submit({.kind = ActionKind::move_to, .destination = {4, 2, 0}});
+    submit(cast);
+    EXPECT_EQ(action.previous.kind, ActionKind::move_to);
 }
 
 } // namespace

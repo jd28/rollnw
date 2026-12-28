@@ -137,6 +137,14 @@ rolls retain the policy's impact-to-impact cooldown. Windup is capped at
 that interval. Leaving reach, stopping or changing target invalidates the
 old scheduled callback. A blocked roll produces no damage or confirmed hit.
 
+When the profile elects to resume an attack, the interruption pauses
+scheduled contact and preserves the target, initiative and next allowed
+contact tick. In our NWN1 profile this applies to Use. Repeated Use commands
+retain one target. The first normal attack update after use rechecks reach
+and schedules a fresh windup with a new generation. Its contact cannot
+precede the old deadline. If the target died or left the area during the
+drink, the actor finishes the item action without starting a new attack.
+
 Each area keeps one 8-byte deadline per dense actor index until contact,
 cancellation or removal. It follows swap removal and resets on restore.
 The existing vitals pass compares these deadlines with the scheduler after

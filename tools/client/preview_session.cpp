@@ -1019,8 +1019,8 @@ PreviewTickStats tick_toolset_preview(
         const auto action_states = std::span{sim_area->actions.data(), 1};
         std::array<gameplay::ActorActionResult, 1> action_results;
         const bool interrupt = direct_input || (sample.flags & (preview_input_cancel | preview_input_click_door)) != 0;
-        const bool has_action = action.phase != gameplay::ActionPhase::idle
-            && action.phase != gameplay::ActionPhase::finished;
+        const bool has_action = action.previous.kind != gameplay::ActionKind::cancel
+            || (action.phase != gameplay::ActionPhase::idle && action.phase != gameplay::ActionPhase::finished);
         if ((interrupt && has_action) || (!interrupt && (sample.flags & (preview_input_click_target | preview_input_item_action)) != 0)) {
             gameplay::ActorActionRequest request{.actor_index = 0};
             if (!interrupt && (sample.flags & preview_input_item_action) != 0) {
@@ -1037,6 +1037,7 @@ PreviewTickStats tick_toolset_preview(
                 }
             } else if (!interrupt) {
                 request.kind = gameplay::ActionKind::move_to;
+                request.target = state.approaching;
                 request.destination = sample.click_target;
             }
             gameplay::submit_actor_actions(action_states, {&request, 1}, action_results);

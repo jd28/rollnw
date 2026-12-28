@@ -99,7 +99,17 @@ struct EquipmentActionTiming {
     uint32_t unequip_tick = 0;
 };
 
-// Version 5 in-process state. One row per actor, in stable owner-defined order.
+// One interrupted command per actor. Only ongoing attacks and point moves
+// can be reissued without replaying one-shot effects. Cancel means empty.
+struct InterruptedAction {
+    ObjectHandle target{};
+    glm::vec3 destination{0.0f};
+    float attack_range = 0.0f;
+    ActionKind kind = ActionKind::cancel;
+    bool in_guard = false;
+};
+
+// Version 7 in-process state. One row per actor, in stable owner-defined order.
 // The owner binds actor once, retains rows between ticks, and destroys them with
 // the world. All action progress is explicit data; no VM, callback or allocation
 // is retained. Object handles are existing kernel identities, not portable IDs:
@@ -107,6 +117,7 @@ struct EquipmentActionTiming {
 struct ActorActionState {
     ObjectHandle actor{};
     ObjectHandle target{};
+    InterruptedAction previous{};
     glm::vec3 destination{0.0f};
     int32_t slot = -1;
     InventorySlot inventory_cell;
@@ -133,7 +144,6 @@ struct ActorActionState {
     ActionKind kind = ActionKind::cancel;
     ActionPhase phase = ActionPhase::idle;
     ActionStatus status = ActionStatus::none;
-    bool drink_in_guard = false; // Preserve the stance, never the replaced attack or target.
 };
 
 // Resolve from the actor's current model and supermodels. Missing clips
@@ -185,7 +195,9 @@ struct ActorActionResult {
 
 // Ordered owner-thread requests index the action table. Valid requests replace
 // the actor's previous action; malformed indices/tags/targets/slots/coordinates
-// reject that request without changing its previous state. No world mutation.
+// reject that request without changing its previous state. An optional profile
+// hook can retain one interrupted attack or point move. Explicit movement,
+// attacks and cancellation always replace it.
 // Results parallel requests; mismatched sizes reject the entire batch unchanged.
 bool submit_actor_actions(std::span<ActorActionState> states,
     std::span<const ActorActionRequest> requests, std::span<ActorActionResult> results);
@@ -193,7 +205,9 @@ bool submit_actor_actions(std::span<ActorActionState> states,
 // Tick protocol: submit -> prepare -> existing movement update -> complete.
 // State, movement and result rows have identical actor indexing. Inputs/outputs
 // are borrowed only for the call. Missing/stale actors or targets finish with an
-// explicit failure and stop movement. Idle/finished rows produce empty outputs.
+// explicit failure and stop movement. A finished interruption resumes on the
+// next prepare, after its result and any recovery pose. Other finished and
+// idle rows produce empty outputs.
 // Pickup owns a move_to request, reissued only when its target moves; movement
 // state/path storage belongs to the movement system, never to a second mover.
 bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states,

@@ -1,0 +1,11 @@
+// Action kind IDs passed to should_resume_action. Match gameplay::ActionKind.
+const pickup = 0;
+const equip = 1;
+const unequip = 2;
+const drop = 3;
+const move_to = 4;
+const cancel = 5;
+const move_inventory = 6;
+const attack = 7;
+const use_ability = 8;
+const use_item = 9;

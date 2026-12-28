@@ -927,18 +927,24 @@ void refresh_area_actor_dimensions(AreaSimState& area, AreaNavigationState& nav)
     std::vector<ObjectHandle> targets;
     for (uint32_t i = 0; i < area.actions.size(); ++i) {
         const auto& action = area.actions[i];
-        if (action.kind != gameplay::ActionKind::attack || action.phase == gameplay::ActionPhase::finished) { continue; }
-        const auto target = area.actor_index_by_handle.find(action.target.to_ull());
+        const auto attack_target = action.kind == gameplay::ActionKind::attack ? action.target : action.previous.target;
+        if (attack_target == ObjectHandle{} || (action.kind == gameplay::ActionKind::attack && action.phase == gameplay::ActionPhase::finished)) { continue; }
+        const auto target = area.actor_index_by_handle.find(attack_target.to_ull());
         if (!changed[i] && (target == area.actor_index_by_handle.end() || !changed[target->second])) { continue; }
         indices.push_back(i);
         attackers.push_back(objects.get<Creature>(area.actor_handles[i]));
-        targets.push_back(action.target);
+        targets.push_back(attack_target);
     }
     if (indices.empty()) { return; }
     std::vector<float> ranges(indices.size());
     if (combat::resolve_attack_ranges(attackers, ranges, 2.5f, targets)) {
         for (size_t k = 0; k < indices.size(); ++k) {
-            area.actions[indices[k]].ability_range = ranges[k];
+            auto& action = area.actions[indices[k]];
+            if (action.kind == gameplay::ActionKind::attack) {
+                action.ability_range = ranges[k];
+            } else {
+                action.previous.attack_range = ranges[k];
+            }
         }
     }
 }

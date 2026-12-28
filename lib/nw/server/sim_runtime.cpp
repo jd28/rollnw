@@ -862,6 +862,7 @@ void face_conversation_speakers(SimRuntime& runtime, AreaSimState& area,
         const auto phase = area.actions[idx].phase;
         auto& pose = area.poses[idx];
         if ((phase != gameplay::ActionPhase::idle && phase != gameplay::ActionPhase::finished)
+            || area.actions[idx].previous.kind != gameplay::ActionKind::cancel
             || (pose.flags & (pose_flag_moving | pose_flag_dead))) { continue; }
         if (is_controlled(runtime.world, greeting.speaker)) { continue; }
         face_actor(area, idx, listener->second);
@@ -2732,6 +2733,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     per_area_actions[slot].push_back(gameplay::ActorActionRequest{
                         .actor_index = actor_idx,
                         .kind = gameplay::ActionKind::move_to,
+                        .target = cmd.target,
                         .destination = approach,
                     });
                 }
@@ -2802,6 +2804,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     per_area_actions[slot].push_back(gameplay::ActorActionRequest{
                         .actor_index = actor_idx,
                         .kind = gameplay::ActionKind::move_to,
+                        .target = cmd.target,
                         .destination = approach,
                     });
                 }
@@ -2837,7 +2840,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     }
                     talk = cmd;
                     if (!resuming || horizontal_dist_sq(action.destination, target->position) > 0.25f) {
-                        per_area_actions[slot].push_back({.actor_index = actor_idx, .kind = gameplay::ActionKind::move_to, .destination = target->position});
+                        per_area_actions[slot].push_back({.actor_index = actor_idx, .kind = gameplay::ActionKind::move_to, .target = cmd.target, .destination = target->position});
                     }
                     continue;
                 }
@@ -3104,6 +3107,10 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             // so a cleared route cannot be mistaken for arrival.
             for (const auto& direct : per_area_direct[slot]) {
                 auto& action = area.actions[direct.actor_index];
+                if (action.previous.kind != gameplay::ActionKind::cancel) {
+                    if (action.previous.kind == gameplay::ActionKind::attack) { runtime.world.combat_scheduler.remove(action.actor); }
+                    action.previous = {};
+                }
                 if ((action.kind == gameplay::ActionKind::drop && (action.phase == gameplay::ActionPhase::requested || action.phase == gameplay::ActionPhase::moving || action.phase == gameplay::ActionPhase::grabbing))
                     || (action.kind == gameplay::ActionKind::use_item && (action.phase == gameplay::ActionPhase::requested || action.phase == gameplay::ActionPhase::drinking))) {
                     if (gameplay::item_action_pose(action)) { mark_sim_actor_pose_dirty(area, direct.actor_index); }
@@ -3441,7 +3448,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         if (res.status == gameplay::ActionStatus::full_health) {
                             push_peer_event(runtime, s, {.source = act.actor, .kind = SimEventKind::item_used});
                         } else {
-                            push_peer_rejection(runtime, s, {.actor = act.actor, .target = act.target, .kind = SimCommandKind::use_item}, Status::rejected);
+                            push_peer_rejection(runtime, s, {.actor = act.actor, .target = res.item, .kind = SimCommandKind::use_item}, Status::rejected);
                         }
                     }
                 }
@@ -3643,7 +3650,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 uint64_t impact = 0;
                 if (action.phase == gameplay::ActionPhase::attacking && (!vitals || vitals->hp_current > 0)) {
                     const auto* row = runtime.world.combat_scheduler.find(actor_h);
-                    if (row && row->windup_ticks && row->target == action.target && row->next_attack_tick > event_tick
+                    if (row && !row->paused && row->windup_ticks && row->target == action.target && row->next_attack_tick > event_tick
                         && row->next_attack_tick - event_tick <= row->windup_ticks) {
                         impact = row->next_attack_tick;
                     }
@@ -3682,6 +3689,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     runtime.world.combat_scheduler.remove(actor_h);
                     clear_pending_door_interact(runtime.area_pending_doors[slot], actor_h);
                     clear_pending_placeable_interact(runtime.area_pending_placeables[slot], actor_h);
+                    area.actions[i].previous = {};
                     area.actions[i].kind = gameplay::ActionKind::cancel;
                     area.actions[i].phase = gameplay::ActionPhase::idle;
                     area.actions[i].status = gameplay::ActionStatus::cancelled;
@@ -3860,7 +3868,8 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 continue;
             }
             const auto phase = area->actions[index].phase;
-            if (phase != gameplay::ActionPhase::idle && phase != gameplay::ActionPhase::finished) { continue; }
+            if ((phase != gameplay::ActionPhase::idle && phase != gameplay::ActionPhase::finished)
+                || area->actions[index].previous.kind != gameplay::ActionKind::cancel) { continue; }
             const auto target = area->actor_index_by_handle.find(attack.target.to_ull());
             if (target == area->actor_index_by_handle.end()
                 || ((area->poses[index].flags | area->poses[target->second].flags) & pose_flag_dead)
@@ -3979,7 +3988,10 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
         }
 
         const glm::vec3 viewer_pos = area->poses[binding.actor_index].position;
-        const auto attack_target = active_attack_target(area->actions[binding.actor_index]);
+        const auto& viewer_action = area->actions[binding.actor_index];
+        const auto attack_target = viewer_action.previous.kind == gameplay::ActionKind::attack
+            ? viewer_action.previous.target
+            : active_attack_target(viewer_action);
         const bool baseline = force_all || session.needs_pose_baseline;
 
         auto& frame = out_frames[i];
@@ -4017,6 +4029,7 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
             read_actor_vitals(h, hp_cur, hp_max);
             const auto& action = area->actions[actor_idx];
             const bool attacking_viewer = active_attack_target(action) == binding.actor;
+            const bool returning_to_guard = action.phase == gameplay::ActionPhase::finished && action.previous.in_guard;
             frame.actors.push_back(SimPoseWireRow{
                 .actor = h,
                 .position = pose.position,
@@ -4025,8 +4038,8 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
                 .locomotion = pose.locomotion,
                 .pose_flags = static_cast<uint16_t>(pose.flags | (attacking_viewer ? sim_pose_flag_hostile : 0)
                     | (h == attack_target ? sim_pose_flag_attack_target : 0)),
-                .action_kind = static_cast<uint8_t>(area->actions[actor_idx].kind),
-                .action_phase = static_cast<uint8_t>(area->actions[actor_idx].phase),
+                .action_kind = static_cast<uint8_t>(returning_to_guard ? gameplay::ActionKind::attack : action.kind),
+                .action_phase = static_cast<uint8_t>(returning_to_guard ? gameplay::ActionPhase::attacking : action.phase),
                 .item_pose = gameplay::item_action_pose(action),
                 .hp_current = hp_cur,
                 .hp_max = hp_max,

@@ -1533,6 +1533,9 @@ fn bind_scout(c: Creature) {
     cd.on_spawn = T.resref("");
     cd.on_conversation = T.resref("");
     cd.on_heartbeat = T.resref("");
+    cd.on_attacked = T.resref("");
+    cd.on_damaged = T.resref("");
+    cd.on_death = T.resref("");
     // The source UTC uses a custom head. This project loads no HAKs.
     var appearance = get_propset!(Props.CreatureAppearance)(c);
     appearance.body_part_head = 1;
@@ -1778,7 +1781,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
     ASSERT_NE(live, nullptr);
     EXPECT_FLOAT_EQ(live->poses[live->actor_index_by_handle.at(hero.to_ull())].collision_radius, 0.5f);
     EXPECT_FLOAT_EQ(live->poses[live->actor_index_by_handle.at(area->creatures[1]->handle().to_ull())].collision_radius, 0.7f);
-    unsigned hits = 0, incoming = 0, kills = 0, pickups = 0;
+    unsigned swings = 0, hits = 0, incoming = 0, kills = 0, pickups = 0;
     LivePlayRuntime play;
     auto& client = play.session;
     client.world = sim.world.incarnation;
@@ -2009,8 +2012,13 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                     if (ev.source == hero) {
                         const auto& player_pose = live->poses[live->actor_index_by_handle.at(hero.to_ull())];
                         const auto& target_pose = live->poses[live->actor_index_by_handle.at(ev.target.to_ull())];
-                        // Dagger reach plus wolf hit distance, allowing the final approach step.
-                        EXPECT_NEAR(glm::distance(player_pose.position, target_pose.position), 1.8f, 0.1f);
+                        const auto distance = glm::distance(player_pose.position, target_pose.position);
+                        if (!dm && ev.target != scout) {
+                            // Dagger reach plus wolf hit distance, allowing the final approach step.
+                            EXPECT_NEAR(distance, 1.8f, 0.1f);
+                        } else {
+                            EXPECT_LE(distance, live->actions[live->actor_index_by_handle.at(hero.to_ull())].ability_range);
+                        }
                     }
                     if (graphics && !checked_outline && ev.target == hero) {
                         ASSERT_TRUE(is_live_hostile(client, ev.source));
@@ -2040,6 +2048,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                         checked_outline = true;
                     }
                     incoming += ev.target == hero;
+                    swings += ev.source == hero;
                     hits += ev.source == hero && ev.value0 > 0;
                     kills += ev.source == hero && ev.value2 != 0;
                 }
@@ -2333,29 +2342,50 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             ASSERT_TRUE(hurt.ok()) << hurt.error_message;
             const auto before_hp = hp->hp_current;
             if (graphics) { ASSERT_GT(action.drink_ticks, 1u); }
-            if (remaining == 2 && action.drink_ticks) {
-                ASSERT_NO_FATAL_FAILURE(use_potion());
-                ASSERT_EQ(action.phase, gameplay::ActionPhase::drinking);
-                ASSERT_NO_FATAL_FAILURE(submit(Kind::cancel_action, ObjectHandle{}));
-                ASSERT_NO_FATAL_FAILURE(check_stack(3));
-                EXPECT_EQ(hp->hp_current, before_hp);
-            }
             // Interrupt a real attack before impact. Later drinks come from rest.
-            const bool in_guard = remaining == 2 && action.drink_ticks;
+            // Direct starts by the wolves, outside safe reach of the scout.
+            const bool in_guard = remaining == 2;
+            const auto combat_target = dm ? area->creatures[2]->handle() : scout;
             if (in_guard) {
-                // Direct starts by the wolves. Crossing their reach to get to
-                // the scout can kill the untrained avatar before the test starts.
-                const auto target = dm ? area->creatures[2]->handle() : scout;
-                ASSERT_NO_FATAL_FAILURE(submit(Kind::attack_target, target));
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::attack_target, combat_target));
                 for (int i = 0; i < 360 && action.phase != gameplay::ActionPhase::attacking; ++i) {
                     ASSERT_NO_FATAL_FAILURE(step());
                 }
                 ASSERT_EQ(action.phase, gameplay::ActionPhase::attacking) << "HP " << hp->hp_current << "/" << hp->hp_max;
             }
+            if (in_guard && action.drink_ticks) {
+                ASSERT_NO_FATAL_FAILURE(use_potion());
+                ASSERT_EQ(action.phase, gameplay::ActionPhase::drinking);
+                if (dm) {
+                    ASSERT_NO_FATAL_FAILURE(submit(Kind::move_axis, ObjectHandle{}, -1, {0, 1, 0}));
+                    ASSERT_NO_FATAL_FAILURE(submit(Kind::move_axis, ObjectHandle{}));
+                } else {
+                    ASSERT_NO_FATAL_FAILURE(submit(Kind::cancel_action, ObjectHandle{}));
+                }
+                ASSERT_NO_FATAL_FAILURE(check_stack(3));
+                EXPECT_EQ(hp->hp_current, before_hp);
+                EXPECT_EQ(action.previous.target, ObjectHandle{});
+                EXPECT_FALSE(sim.world.combat_scheduler.find(hero));
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::attack_target, combat_target));
+                ASSERT_EQ(action.phase, gameplay::ActionPhase::attacking);
+            }
+            const bool walking = !dm && remaining == 1;
+            const glm::vec3 walk_target{13.3f, 13.4f, 0.2f};
+            if (walking) {
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::move_to, ObjectHandle{}, -1, walk_target));
+                ASSERT_EQ(action.phase, gameplay::ActionPhase::moving);
+            }
+            const auto before_swings = swings;
             const auto revision = client.inventory->grid.context.sequence;
             ASSERT_NO_FATAL_FAILURE(use_potion());
             bool saw_drink = false;
             for (int i = 0; i < 180 && action.phase == gameplay::ActionPhase::drinking; ++i) {
+                if (in_guard) {
+                    const auto* row = sim.world.combat_scheduler.find(hero);
+                    ASSERT_TRUE(row && row->paused);
+                    EXPECT_EQ(action.previous.target, combat_target);
+                    if (i >= 3) { EXPECT_EQ(client.attack_target, combat_target); }
+                }
                 EXPECT_TRUE(gameplay::is_drink_pose(gameplay::item_action_pose(action)));
                 const auto pose = std::ranges::find(scene.creature_animations, hero, &render::viewer::AreaCreatureAnimationInput::owner);
                 ASSERT_NE(pose, scene.creature_animations.end());
@@ -2375,7 +2405,12 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                 EXPECT_EQ(client.inventory->grid.context.sequence, revision);
                 ASSERT_NO_FATAL_FAILURE(step());
             }
+            EXPECT_EQ(swings, before_swings);
             ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
+            if (in_guard) {
+                ASSERT_EQ(action.previous.kind, gameplay::ActionKind::attack);
+                EXPECT_EQ(action.previous.target, combat_target);
+            }
             EXPECT_EQ(saw_drink, action.drink_ticks != 0);
             EXPECT_GT(client.inventory->grid.context.sequence, revision);
             ASSERT_NO_FATAL_FAILURE(check_stack(remaining));
@@ -2407,6 +2442,31 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                 EXPECT_EQ(installed.particles.back().system.live_particles_per_emitter.front(), 0u);
             }
             client.pending_heal = 0;
+            if (in_guard) {
+                ASSERT_NO_FATAL_FAILURE(step());
+                const auto* row = sim.world.combat_scheduler.find(hero);
+                ASSERT_TRUE(row && !row->paused);
+                EXPECT_EQ(row->target, combat_target);
+                const auto contact = row->next_attack_tick;
+                ASSERT_EQ(contact, kernel::events().current_tick() + 30);
+                while (kernel::events().current_tick() < contact) {
+                    ASSERT_EQ(swings, before_swings);
+                    ASSERT_NO_FATAL_FAILURE(step());
+                }
+                EXPECT_EQ(swings, before_swings + 1);
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::stop_attack, ObjectHandle{}));
+                EXPECT_FALSE(sim.world.combat_scheduler.find(hero));
+            } else if (walking) {
+                ASSERT_NO_FATAL_FAILURE(step());
+                ASSERT_EQ(action.kind, gameplay::ActionKind::move_to);
+                EXPECT_EQ(action.destination, walk_target);
+                for (int i = 0; i < 240 && action.phase == gameplay::ActionPhase::moving; ++i) {
+                    ASSERT_NO_FATAL_FAILURE(step());
+                }
+                EXPECT_EQ(action.status, gameplay::ActionStatus::applied);
+                EXPECT_LT(glm::distance(live->poses[hero_idx].position, walk_target), 0.5f);
+                ASSERT_NO_FATAL_FAILURE(check_stack(remaining));
+            }
         }
         ASSERT_NO_FATAL_FAILURE(submit(Kind::use_item, potion));
         EXPECT_EQ(action.status, gameplay::ActionStatus::rejected);

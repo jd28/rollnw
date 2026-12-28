@@ -39,6 +39,7 @@ struct AutoAttackRow {
     // on the actor's first resolved attack or explicit mark_combatants_acted().
     // Cleared when the combatant leaves combat.
     bool has_acted = false;
+    bool paused = false; // Suppress contact during item use but retain initiative and cooldown.
 };
 
 /// Flat record of one resolved & committed attack swing during a simulation tick.

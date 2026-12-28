@@ -403,7 +403,7 @@ void auto_attack_event_callback(const kernel::EventHandle& ev)
 
     auto* attacker = kernel::objects().get<Creature>(attacker_handle);
     auto* state = scheduler.find(attacker_handle);
-    if (!attacker || !state || !state->active || state->generation != event_generation) {
+    if (!attacker || !state || !state->active || state->paused || state->generation != event_generation) {
         return;
     }
 
@@ -1093,9 +1093,15 @@ bool start_auto_attacks(CombatSchedulerState& state,
         }
         row->generation = ++state.next_generation;
 
-        const uint64_t delay = windup ? uint64_t{windup} + 1 : req.initial_delay_ticks;
+        const auto now = kernel::events().current_tick();
+        uint64_t delay = windup ? uint64_t{windup} + 1 : req.initial_delay_ticks;
+        // Begin a fresh windup, never advancing a swing that was already scheduled.
+        if (row->paused && row->next_attack_tick > now) {
+            delay = std::max(delay, row->next_attack_tick - now);
+        }
+        row->paused = false;
         row->windup_ticks = row->policy_windup_ticks = windup;
-        row->next_attack_tick = kernel::events().current_tick() + delay;
+        row->next_attack_tick = now + delay;
         kernel::events().add_custom_value(attacker_handle, &auto_attack_event_callback,
             delay, row->generation, combat_event_priority(row));
         results[i] = true;

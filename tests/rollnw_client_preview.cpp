@@ -1676,13 +1676,29 @@ TEST_F(ClientPickupActions, PotionUseRechecksOwnershipAndHealthBeforeConsuming)
     EXPECT_EQ(finish_drink().status, ActionStatus::full_health);
     EXPECT_TRUE(actor->inventory().has_item(potion));
     ASSERT_TRUE(rt.execute_script("nwn1.hitpoints", "apply_damage", {who, smalls::Value::make_int(1)}).ok());
+    PreviewInputSample walk;
+    ASSERT_TRUE(set_preview_click_target(walk, item_position));
+    tick(walk);
+    const auto action = [&] { return toolset_preview_action_state(session); };
+    ASSERT_EQ(action().phase, ActionPhase::moving);
     ASSERT_FALSE(tick(use).action_result.changed);
+    ASSERT_EQ(action().previous.kind, ActionKind::move_to);
+    EXPECT_EQ(action().previous.destination, item_position);
     EXPECT_EQ(toolset_preview_item_world(session).revision, revision);
     EXPECT_EQ(finish_drink().healed, 1);
     EXPECT_EQ(hp->hp_current, before + 1);
     EXPECT_FALSE(objects.valid(handle));
     EXPECT_EQ(toolset_preview_item_world(session).revision, revision + 1);
     EXPECT_FALSE(tick().action_result.changed);
+    ASSERT_EQ(action().kind, ActionKind::move_to);
+    ASSERT_EQ(action().phase, ActionPhase::moving);
+    EXPECT_EQ(action().destination, item_position);
+    for (int i = 0; i < 240 && action().phase == ActionPhase::moving; ++i) {
+        tick();
+    }
+    EXPECT_EQ(action().status, ActionStatus::applied);
+    EXPECT_LT(glm::distance(spatial.position, item_position), 0.5f);
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision + 1);
 }
 
 TEST_F(ClientPickupActions, HandEquipmentCommitsAtMarkersAndCancellationPreservesOwnership)

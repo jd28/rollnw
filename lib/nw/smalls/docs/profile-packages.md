@@ -66,6 +66,41 @@ required module that resolves from more than one provider is a configuration
 error; search order must not silently choose a profile ABI or persistence
 schema.
 
+## Resuming interrupted actions
+
+An optional `<root>.profile` hook receives the active command and the incoming
+command when an actor interrupts an attack or a walk to a clicked point.
+For example, our NWN1 profile chooses to resume both after item use.
+
+~~~smalls
+import core.actions as Action;
+
+fn should_resume_action(actor: Creature, previous: int, target: object, destination: vec3,
+                        incoming: int, incoming_target: object): bool {
+    return incoming == Action.use_item && (previous == Action.attack || previous == Action.move_to);
+}
+~~~
+
+The previous target identifies the attack victim. For a point move the
+target is invalid and the destination is the original world position.
+The incoming target can identify the item or ability target. These handles
+describe requests and can be stale. Check validity before reading an object.
+Use the named action kinds in `core.actions`. The hook runs on the simulation
+thread when a request replaces the current action, before any effects apply.
+It should only decide whether to resume.
+
+A true result retains one command per actor. After the interruption and its
+recovery pose, the next prepare step validates the command and recomputes
+movement. A refusal such as full health also returns to the saved command.
+Repeated requests of the same kind reconsider the original command. Changing
+commands, steering, explicit cancellation, death, movement failure or a
+profile error discards it. Item transfers, casts and uses are never replayed.
+Object approaches belong to the interaction that requested them.
+
+An absent hook or false result keeps the ordinary replacement behavior.
+An invalid signature fails profile startup. An execution error is logged
+and discards the saved command. No callback or script value survives the call.
+
 ## Optional Terrain Authoring Policy
 
 `<root>.profile` may expose these hooks:

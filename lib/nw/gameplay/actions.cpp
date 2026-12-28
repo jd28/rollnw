@@ -78,6 +78,81 @@ void finish(ActorActionState& state, ActorActionResult& result, ActionStatus sta
     state.status = status;
     result.status = status;
     result.item = state.target;
+    // Keep the completed row intact until its owner has published the result.
+    // A failed or cancelled action cannot leave a suspended scheduler entry.
+    if (state.previous.kind != ActionKind::cancel && status != ActionStatus::applied
+        && status != ActionStatus::full_health && status != ActionStatus::rejected) {
+        if (state.previous.kind == ActionKind::attack) { stop_actor_auto_attack(state.actor); }
+        state.previous = {};
+    }
+}
+
+bool should_resume_action(ObjectHandle actor, const InterruptedAction& previous, const ActorActionRequest& incoming)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("should_resume_action");
+    if (profile.empty() || !kernel::objects().valid(actor) || creature_is_dead(actor)) { return false; }
+
+    using smalls::Value;
+    auto who = Value::make_object(actor);
+    who.type_id = rt.object_subtype_for_tag(actor.type);
+    const auto generation = kernel::services().generation();
+    const auto point = smalls::detail::make_value(&rt, previous.destination);
+    if (point.type_id != rt.vec3_type()) { return false; }
+    const auto decision = rt.execute_script(profile, "should_resume_action",
+        {who, Value::make_int(static_cast<int32_t>(previous.kind)), Value::make_object(previous.target),
+            point, Value::make_int(static_cast<int32_t>(incoming.kind)), Value::make_object(incoming.target)});
+    if (kernel::services().generation() != generation || !decision.ok() || decision.value.type_id != rt.bool_type()) {
+        LOG_F(WARNING, "should_resume_action failed, discarding interrupted action");
+        return false;
+    }
+    return decision.value.data.bval;
+}
+
+// Only repeated requests for the same interruption can carry the original
+// intent forward. A different command replaces it, without stacking actions.
+void interrupt_action(ActorActionState& state, const ActorActionRequest& incoming)
+{
+    const bool had_attack = state.kind == ActionKind::attack || state.previous.kind == ActionKind::attack;
+    InterruptedAction previous;
+    if (incoming.kind != ActionKind::cancel && incoming.kind != ActionKind::move_to && incoming.kind != ActionKind::attack) {
+        if (active(state) && (state.kind == ActionKind::attack || (state.kind == ActionKind::move_to && state.target == ObjectHandle{}))) {
+            previous = {state.target, state.destination, state.ability_range, state.kind, state.phase == ActionPhase::attacking};
+        } else if (incoming.kind == state.kind) {
+            previous = state.previous;
+        }
+        if (previous.kind != ActionKind::cancel && !should_resume_action(state.actor, previous, incoming)) {
+            previous = {};
+        }
+    }
+    if (previous.kind == ActionKind::attack) {
+        if (auto* row = combat::active_scheduler_state().find(state.actor)) { row->paused = true; }
+    } else if (had_attack && incoming.kind != ActionKind::attack) {
+        stop_actor_auto_attack(state.actor);
+    }
+    state.previous = previous;
+}
+
+void resume_action(ActorActionState& state)
+{
+    // Submit through normal admission so route, item and cast progress are
+    // reset exactly as they are for a fresh command. No script runs twice.
+    const auto& previous = state.previous;
+    if ((previous.kind == ActionKind::attack || previous.kind == ActionKind::move_to)
+        && !creature_is_dead(state.actor)) {
+        const ActorActionRequest request{
+            .actor_index = 0,
+            .kind = previous.kind,
+            .target = previous.target,
+            .destination = previous.destination,
+            .ability_range = previous.attack_range,
+        };
+        ActorActionResult result;
+        submit_actor_actions({&state, 1}, {&request, 1}, {&result, 1});
+        if (result.status == ActionStatus::accepted) { return; }
+    }
+    if (previous.kind == ActionKind::attack) { stop_actor_auto_attack(state.actor); }
+    state.previous = {};
 }
 
 bool valid_request(const ActorActionRequest& request)
@@ -250,7 +325,7 @@ uint16_t item_action_pose(const ActorActionState& action) noexcept
 {
     if (action.phase == ActionPhase::drinking) {
         if (action.elapsed_ticks > drink_pose_tick_mask) { return 0; }
-        return static_cast<uint16_t>(drink_pose_start | (action.drink_in_guard ? drink_pose_guard : 0) | action.elapsed_ticks);
+        return static_cast<uint16_t>(drink_pose_start | (action.previous.in_guard ? drink_pose_guard : 0) | action.elapsed_ticks);
     }
     auto clip = ItemMotion::pickup;
     uint32_t ticks = action.elapsed_ticks;
@@ -279,11 +354,7 @@ bool submit_actor_actions(std::span<ActorActionState> states,
         result.item = request.target;
         if (request.actor_index >= states.size() || !valid_request(request)) { continue; }
         auto& state = states[request.actor_index];
-        state.drink_in_guard = request.kind == ActionKind::use_item
-            && (state.phase == ActionPhase::attacking || (state.phase == ActionPhase::drinking && state.drink_in_guard));
-        if (state.kind == ActionKind::attack && request.kind != ActionKind::attack) {
-            stop_actor_auto_attack(state.actor);
-        }
+        interrupt_action(state, request);
         state.target = request.target;
         state.destination = request.destination;
         state.drop_at_point = request.drop_at_point;
@@ -317,6 +388,9 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
     const bool area_valid = area.type == ObjectType::area && kernel::objects().valid(area);
     for (size_t index = 0; index < states.size(); ++index) {
         auto& state = states[index];
+        if (state.phase == ActionPhase::finished && state.previous.kind != ActionKind::cancel) {
+            resume_action(state);
+        }
         const auto timing = equipment_timing(state);
         const bool invalid_draw = state.phase == ActionPhase::drawing
             && (timing.duration_ticks == 0 || state.elapsed_ticks > timing.duration_ticks
@@ -378,9 +452,13 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
             const float range = state.ability_range > 0.0f ? state.ability_range : default_melee_attack_range;
             const float dist = glm::distance(actor_sp->position, target_sp->position);
             if (dist > range) {
-                // A retarget or repeated click can reset the phase to requested
-                // while the previous swing is still scheduled.
-                if (state.phase != ActionPhase::moving) { stop_actor_auto_attack(state.actor); }
+                // A pending swing must not land during pursuit. A paused swing
+                // cannot land, so keep its cooldown while closing on the same target.
+                if (state.phase != ActionPhase::moving) {
+                    auto& scheduler = combat::active_scheduler_state();
+                    const auto* row = scheduler.find(state.actor);
+                    if (row && (!row->paused || row->target != state.target)) { scheduler.remove(state.actor); }
+                }
                 if (state.phase != ActionPhase::moving || target_sp->position != state.destination) {
                     state.destination = target_sp->position;
                     motion = {.destination = state.destination, .kind = ActionMovementKind::move_to};
@@ -566,7 +644,7 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             }
             auto& scheduler = combat::active_scheduler_state();
             const auto* existing = scheduler.find(state.actor);
-            if (!existing || !existing->active || existing->target != state.target) {
+            if (!existing || !existing->active || existing->paused || existing->target != state.target) {
                 const combat::AutoAttackStartRequest req{
                     .attacker = actor,
                     .target = target_obj,
@@ -575,6 +653,7 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 bool started = false;
                 combat::start_auto_attacks(scheduler, std::span{&req, 1}, std::span{&started, 1});
                 if (!started) {
+                    stop_actor_auto_attack(state.actor);
                     finish(state, result, ActionStatus::profile_failed);
                     continue;
                 }

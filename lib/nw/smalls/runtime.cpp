@@ -562,6 +562,12 @@ void Runtime::load_profile_gameplay_hooks()
     const TypeID sound_type_id = object_subtype_for_tag(ObjectType::sound);
     const TypeID area_type = object_subtype_for_tag(ObjectType::area);
 
+    const auto* resume = profile_hook_module_->get_function("should_resume_action");
+    const std::array resume_params{creature_type, int_type(), object_type(), vec3_type(), int_type(), object_type()};
+    if (resume && !function_has_signature(*this, resume, resume_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile should_resume_action hook");
+    }
+
     const auto* equip_hook = profile_hook_module_->get_function("equip_item");
     const std::array equip_params{creature_type, item_type, int_type()};
     if (equip_hook && !function_has_signature(*this, equip_hook, equip_params, bool_type())) {

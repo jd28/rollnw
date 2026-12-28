@@ -551,6 +551,15 @@ uint64_t compute_sim_world_hash(const SimWorld& sim)
             hash_u32(h, static_cast<uint32_t>(action.status));
             hash_u32(h, action.elapsed_ticks);
             hash_u64(h, action.target.to_ull());
+            hash_u32(h, static_cast<uint32_t>(action.previous.kind));
+            if (action.previous.kind != gameplay::ActionKind::cancel) {
+                hash_u64(h, action.previous.target.to_ull());
+                hash_f32(h, action.previous.destination.x);
+                hash_f32(h, action.previous.destination.y);
+                hash_f32(h, action.previous.destination.z);
+                hash_f32(h, action.previous.attack_range);
+                hash_u32(h, action.previous.in_guard ? 1u : 0u);
+            }
         }
     }
 
@@ -575,6 +584,7 @@ uint64_t compute_sim_world_hash(const SimWorld& sim)
         hash_u32(h, static_cast<uint32_t>(row.initiative));
         hash_u32(h, row.active ? 1u : 0u);
         hash_u32(h, row.has_acted ? 1u : 0u);
+        hash_u32(h, row.paused ? 1u : 0u);
     }
 
     return h;

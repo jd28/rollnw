@@ -159,7 +159,14 @@ serious and critical cure spells. Missing clips commit immediately.
 
 RNSP v4 uses 0x2000–0x3fff for drinking. Bit 12 keeps the combat guard
 when Use interrupts an attack. The low 12 bits give the sample time at
-60 Hz. The stance lasts through the drink without restarting the attack.
+60 Hz. During the drink the player keeps the selected target and cannot
+land a scheduled swing. Our NWN1 profile uses
+[should_resume_action](../lib/nw/smalls/docs/profile-packages.md#resuming-interrupted-actions)
+to continue an attack or a walk to a clicked point after item use, including
+a full-health refusal. An attack requires the same living target in the same
+area. A walk calculates a fresh route to the original point. Moving, stopping
+or choosing another action takes precedence. Approaches to doors, containers
+and conversations belong to those interactions and do not resume.
 RNSE kind 20 carries the actor and actual healing. A zero result goes
 only to the player who was already healthy. A successful use refreshes
 the selected page and removes the last dose. No item identity is sent

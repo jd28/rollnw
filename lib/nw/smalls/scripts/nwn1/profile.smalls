@@ -2,6 +2,7 @@ from nwn1.propsets import { SpellEntry, EncounterSpawn, CreatureDescriptor, Crea
 from nwn1.rules import { BodyBagEntry, ItemSpellEntry };
 import nwn1.constants as Const;
 import core.combat as CoreCombat;
+import core.actions as Action;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
 import core.bit as Bits;
@@ -762,6 +763,13 @@ fn cure_dice(spell: int): int {
     if (spell == 35) { return 3; } // Serious
     if (spell == 31) { return 4; } // Critical
     return 0;
+}
+
+// Our default for item use. The engine validates the saved target and
+// reissues the command only after the interrupting action has finished.
+fn should_resume_action(_actor: Creature, previous: int, _target: object, _destination: vec3,
+                        incoming: int, _incoming_target: object): bool {
+    return incoming == Action.use_item && (previous == Action.attack || previous == Action.move_to);
 }
 
 // -1 rejects, zero means already healthy, positive means ready (check) or
