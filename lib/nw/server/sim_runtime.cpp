@@ -569,7 +569,7 @@ void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
             if (binding.bound() && binding.area.slot < runtime.area_events.size()
                 && !runtime.area_events[binding.area.slot].empty()) {
                 for (const auto& ev : runtime.area_events[binding.area.slot]) {
-                    if (ev.source == binding.actor && (ev.kind == SimEventKind::item_transferred || ev.kind == SimEventKind::equipment_changed)) {
+                    if (ev.source == binding.actor && (ev.kind == SimEventKind::item_transferred || ev.kind == SimEventKind::item_used || ev.kind == SimEventKind::equipment_changed)) {
                         session.inventory_dirty = true;
                         session.equipment_visual_dirty |= ev.kind == SimEventKind::equipment_changed && ev.value2 != 0;
                     }
@@ -2556,6 +2556,14 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     .target = cmd.target,
                 });
                 break;
+            case SimCommandKind::use_item:
+                if (cmd.flags || cmd.target.type != ObjectType::item) {
+                    push_peer_rejection(runtime, s, cmd, Status::rejected);
+                    break;
+                }
+                per_area_actions[slot].push_back(gameplay::ActorActionRequest{
+                    .actor_index = actor_idx, .kind = gameplay::ActionKind::use_item, .target = cmd.target});
+                break;
             case SimCommandKind::drop_item: {
                 // A live drop must be representable before ownership changes.
                 // The shared action still checks ownership and walkability.
@@ -3082,9 +3090,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                     auto& state = area.actions[request.actor_index];
                     if (gameplay::item_action_pose(state)) { mark_sim_actor_pose_dirty(area, request.actor_index); }
                     if ((request.kind == gameplay::ActionKind::pickup || request.kind == gameplay::ActionKind::drop
-                            || request.kind == gameplay::ActionKind::equip
+                            || request.kind == gameplay::ActionKind::equip || request.kind == gameplay::ActionKind::use_item
                             || request.kind == gameplay::ActionKind::unequip)
-                        && !state.pickup_ticks && !state.hand_timings[0].duration_ticks && !state.hand_timings[1].duration_ticks) {
+                        && !state.pickup_ticks && !state.drink_ticks && !state.hand_timings[0].duration_ticks && !state.hand_timings[1].duration_ticks) {
                         gameplay::resolve_actor_animation_timings({&state, 1});
                     }
                 }
@@ -3096,8 +3104,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             // so a cleared route cannot be mistaken for arrival.
             for (const auto& direct : per_area_direct[slot]) {
                 auto& action = area.actions[direct.actor_index];
-                if (action.kind == gameplay::ActionKind::drop && (action.phase == gameplay::ActionPhase::requested || action.phase == gameplay::ActionPhase::moving || action.phase == gameplay::ActionPhase::grabbing)) {
-                    if (action.phase == gameplay::ActionPhase::grabbing) { mark_sim_actor_pose_dirty(area, direct.actor_index); }
+                if ((action.kind == gameplay::ActionKind::drop && (action.phase == gameplay::ActionPhase::requested || action.phase == gameplay::ActionPhase::moving || action.phase == gameplay::ActionPhase::grabbing))
+                    || (action.kind == gameplay::ActionKind::use_item && (action.phase == gameplay::ActionPhase::requested || action.phase == gameplay::ActionPhase::drinking))) {
+                    if (gameplay::item_action_pose(action)) { mark_sim_actor_pose_dirty(area, direct.actor_index); }
                     action.phase = gameplay::ActionPhase::finished;
                     action.status = gameplay::ActionStatus::cancelled;
                 }
@@ -3422,6 +3431,22 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 ++out_stats.actions_completed;
             }
 
+            if (act.kind == gameplay::ActionKind::use_item) {
+                if (res.healed > 0) {
+                    mark_sim_actor_pose_dirty(area, static_cast<uint32_t>(i));
+                    push_area_event(events, {.source = act.actor, .point = area.poses[i].position, .value0 = res.healed, .kind = SimEventKind::item_used});
+                } else if (res.status != gameplay::ActionStatus::accepted) {
+                    for (uint32_t s = 0; s < runtime.world.session_controls.size(); ++s) {
+                        if (runtime.world.session_controls[s].actor != act.actor) { continue; }
+                        if (res.status == gameplay::ActionStatus::full_health) {
+                            push_peer_event(runtime, s, {.source = act.actor, .kind = SimEventKind::item_used});
+                        } else {
+                            push_peer_rejection(runtime, s, {.actor = act.actor, .target = act.target, .kind = SimCommandKind::use_item}, Status::rejected);
+                        }
+                    }
+                }
+                continue;
+            }
             // Only the requesting player needs feedback on a rejected item action.
             if (!res.changed && (res.status == gameplay::ActionStatus::rejected || res.status == gameplay::ActionStatus::invalid_input || res.status == gameplay::ActionStatus::profile_failed || res.status == gameplay::ActionStatus::movement_failed)
                 && (act.kind == gameplay::ActionKind::equip || act.kind == gameplay::ActionKind::unequip

@@ -1621,6 +1621,70 @@ TEST_F(ClientPickupActions, LiveInputFramesDoNotRestartOrSlideTheGrab)
 
 #endif
 
+TEST_F(ClientPickupActions, PotionUseRechecksOwnershipAndHealthBeforeConsuming)
+{
+    using namespace nw;
+    using namespace nw::toolset;
+    using namespace nw::gameplay;
+    auto& objects = kernel::objects();
+    auto& rt = kernel::runtime();
+    auto* actor = objects.get<Creature>(session.actor());
+    auto* potion = objects.load<Item>("nw_it_mpotion001");
+    ASSERT_TRUE(actor && potion);
+    const auto handle = potion->handle();
+    ASSERT_NE(rt.load_module_from_source("test.preview_potion", R"(
+        import nwn1.propsets as P;
+        import nwn1.hitpoints as H;
+        fn setup(hero: Creature, item: Item) {
+            var stats = get_propset!(P.ItemStats)(item);
+            stats.identified = 1;
+            stats.stack_size = 1;
+            H.initialize_creature_health(hero);
+            H.apply_damage(hero, 1);
+        }
+    )"),
+        nullptr);
+    auto who = smalls::Value::make_object(session.actor());
+    who.type_id = rt.object_subtype_for_tag(session.actor().type);
+    auto what = smalls::Value::make_object(handle);
+    what.type_id = rt.object_subtype_for_tag(handle.type);
+    ASSERT_TRUE(rt.execute_script("test.preview_potion", "setup", {who, what}).ok());
+    const auto* hp = objects.components().find_vitals(session.actor());
+    ASSERT_TRUE(hp && hp->hp_current > 0);
+    const auto before = hp->hp_current;
+    ASSERT_TRUE(actor->inventory().add_item(potion));
+    PreviewInputSample use;
+    ASSERT_TRUE(set_preview_item_action(use, {handle, -1, PreviewItemAction::use_item}));
+    const auto duration = toolset_preview_action_state(session).drink_ticks;
+    ASSERT_GT(duration, 1u);
+    const auto revision = toolset_preview_item_world(session).revision;
+    const auto finish_drink = [&] {
+        PreviewItemResult result;
+        for (uint32_t i = 0; i < duration; ++i) {
+            result = tick().action_result;
+        }
+        return result;
+    };
+    ASSERT_FALSE(tick(use).action_result.changed);
+    EXPECT_EQ(toolset_preview_action_state(session).phase, ActionPhase::drinking);
+    ASSERT_TRUE(actor->inventory().remove_item(potion));
+    EXPECT_EQ(finish_drink().status, ActionStatus::rejected);
+    EXPECT_EQ(hp->hp_current, before);
+    ASSERT_TRUE(actor->inventory().add_item(potion));
+    ASSERT_FALSE(tick(use).action_result.changed);
+    ASSERT_TRUE(rt.execute_script("nwn1.hitpoints", "heal_damage", {who, smalls::Value::make_int(1)}).ok());
+    EXPECT_EQ(finish_drink().status, ActionStatus::full_health);
+    EXPECT_TRUE(actor->inventory().has_item(potion));
+    ASSERT_TRUE(rt.execute_script("nwn1.hitpoints", "apply_damage", {who, smalls::Value::make_int(1)}).ok());
+    ASSERT_FALSE(tick(use).action_result.changed);
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision);
+    EXPECT_EQ(finish_drink().healed, 1);
+    EXPECT_EQ(hp->hp_current, before + 1);
+    EXPECT_FALSE(objects.valid(handle));
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision + 1);
+    EXPECT_FALSE(tick().action_result.changed);
+}
+
 TEST_F(ClientPickupActions, HandEquipmentCommitsAtMarkersAndCancellationPreservesOwnership)
 {
     using namespace nw::toolset;

@@ -175,8 +175,26 @@ nw::render::AnimationClip build_nwn_clip(
 
     std::unordered_map<std::string, uint32_t> name_to_joint;
     name_to_joint.reserve(skeleton.joints.size());
-    for (uint32_t ji = 0; ji < static_cast<uint32_t>(skeleton.joints.size()); ++ji)
+    // An inherited clip can key nodes outside its declared animation root.
+    // Compile the subtree once on the destination rig, in parent-first order.
+    // No root means authored channels only. An unresolved root masks all joints.
+    const bool unrestricted = anim.anim_root.empty();
+    for (uint32_t ji = 0; ji < static_cast<uint32_t>(skeleton.joints.size()); ++ji) {
         name_to_joint[fold(skeleton.joints[ji].name)] = ji;
+        clip.tracks[ji].overlay_enabled = unrestricted;
+    }
+    if (!unrestricted) {
+        const auto root = name_to_joint.find(fold(anim.anim_root));
+        if (root != name_to_joint.end()) {
+            clip.tracks[root->second].overlay_enabled = true;
+            for (const auto joint : skeleton.eval_order) {
+                const auto parent = skeleton.joints[joint].parent;
+                if (parent >= 0 && clip.tracks[parent].overlay_enabled) {
+                    clip.tracks[joint].overlay_enabled = true;
+                }
+            }
+        }
+    }
 
     for (const auto& anim_node_ptr : anim.nodes) {
         if (!anim_node_ptr) continue;

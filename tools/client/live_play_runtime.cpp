@@ -450,11 +450,50 @@ render::viewer::AreaCreatureLocomotion resolve_live_creature_locomotion(
     }
 }
 
+void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position)
+{
+    using namespace render;
+    // One immutable recipe, no scene pointers retained. Transient model
+    // replacements can reorder the particle rows between uses.
+    static const auto recipe = [] {
+        auto data = std::make_shared<viewer::SceneParticleDefinition>();
+        auto& effect = data->import.effect;
+        effect.materials.push_back({.texture = "fxpa_flare", .blend = ParticleBlendMode::additive});
+        auto& pulse = effect.emitters.emplace_back();
+        pulse.emission = {.mode = ParticleEmissionMode::event_burst, .rate = 30};
+        pulse.region = {ParticleSpawnRegionType::rect, {88.0f, 88.0f}}; // Spawn extents are in centimetres.
+        pulse.initial.lifetime = {1.15f, 1.15f};
+        pulse.initial.speed = {1.2f, 1.85f};
+        pulse.initial.spread_radians = 0.24f;
+        pulse.initial.size_x = pulse.initial.size_y = {0.52f, 0.52f};
+        pulse.over_life.size_x.keys = pulse.over_life.size_y.keys = {{0, 0.52f}, {0.45f, 0.38f}, {1, 0.06f}};
+        pulse.initial.color = {0.24f, 1.0f, 0.52f, 1.0f};
+        pulse.over_life.alpha.keys = {{0, 0}, {0.15f, 1}, {0.65f, 0.85f}, {1, 0}};
+        pulse.max_particles = 30;
+        data->compiled = compile_particle_effect(effect);
+        return data;
+    }();
+    auto& rows = scene.particles;
+    const auto found = std::ranges::find(rows, recipe, &viewer::SceneParticleSystem::definition);
+    auto& row = found == rows.end() ? rows.emplace_back(recipe) : *found;
+    auto& emitter = row.system.emitters.front();
+    emitter.prev_world_pos = position + glm::vec3{0, 0, 0.25f};
+    emitter.world_transform[3] = glm::vec4{emitter.prev_world_pos, 1};
+    trigger_particle_emitter(row.system, 0);
+}
+
 void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept
 {
     using Action = render::viewer::AreaCreatureActionAnimation;
     constexpr std::array clips{Action::none, Action::pickup, Action::draw_right, Action::draw_left};
-    input.action = clips[pose >> 14];
+    input.combat_ready = false;
+    if (gameplay::is_drink_pose(pose)) {
+        input.action = Action::drink;
+        input.combat_ready = (pose & gameplay::drink_pose_guard) != 0;
+        pose &= gameplay::drink_pose_tick_mask;
+    } else {
+        input.action = clips[pose >> 14];
+    }
     input.action_time = static_cast<float>(pose & gameplay::item_pose_tick_mask) / gameplay::action_ticks_per_second;
 }
 
@@ -551,7 +590,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
                     animation.action = Action::fall;
                     animation.action_time = age;
                 }
-            } else if (locomotion == Loc::idle && pose.item_pose) {
+            } else if (pose.item_pose && (locomotion == Loc::idle || (locomotion != Loc::dead && gameplay::is_drink_pose(pose.item_pose)))) {
                 apply_item_animation(animation, pose.item_pose);
             } else if (locomotion == Loc::idle) {
                 animation.combat_ready = pose.action_kind == static_cast<uint8_t>(gameplay::ActionKind::attack)

@@ -417,7 +417,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
     const auto valid_input = [&inputs](size_t index) {
         if (inputs[index].owner.type != nw::ObjectType::creature
             || inputs[index].locomotion > AreaCreatureLocomotion::dead
-            || inputs[index].action > Action::fall
+            || inputs[index].action > Action::drink
             || !std::isfinite(inputs[index].action_time) || inputs[index].action_time < 0.0f) {
             return false;
         }
@@ -453,10 +453,11 @@ AreaCreatureAnimationStats update_area_creature_animations(
 
         const auto& model = scene.static_models[model_index];
         auto* instance = scene.static_model_instance(model_index);
-        // Hand attachments have no clips of their own. Both halves of a
-        // pickup use this action, and any replacement restores the weapon.
-        if (instance && scene.static_area_model_info[model_index].main_hand_item) {
-            instance->visible = input->action != Action::pickup;
+        // Hand attachments have no clips of their own. Drinking hides both
+        // hands' items, pickup only the main hand. The next action restores them.
+        const auto& info = scene.static_area_model_info[model_index];
+        if (instance && (info.main_hand_item || info.off_hand_item)) {
+            instance->visible = input->action != Action::drink && !(info.main_hand_item && input->action == Action::pickup);
             continue;
         }
         if (!model || !instance || !instance->scene_animation_enabled
@@ -508,6 +509,9 @@ AreaCreatureAnimationStats update_area_creature_animations(
                     if (selection.clip != UINT32_MAX) { action_time = model->animations[selection.clip].duration; }
                 }
                 break;
+            case Action::drink:
+                selection.clip = clip(Motion::drink);
+                break;
             case Action::pickup:
                 selection.clip = clip(Motion::pickup);
                 break;
@@ -520,8 +524,12 @@ AreaCreatureAnimationStats update_area_creature_animations(
             case Action::none:
                 break;
             }
-            if (selection.clip != UINT32_MAX && action != Action::draw_right && action != Action::draw_left
-                && !(action == Action::flinch && input->action_time >= model->animations[selection.clip].duration)) {
+            if (selection.clip == UINT32_MAX) {
+                ++stats.missing_clip_count;
+            } else if (action == Action::draw_right || action == Action::draw_left || action == Action::drink) {
+                instance->animation.overlay = {selection.clip,
+                    std::min(action_time, model->animations[selection.clip].duration)};
+            } else if (action != Action::flinch || action_time < model->animations[selection.clip].duration) {
                 if (!ensure_render_model_animation_backend(*instance, *model, model_index)) {
                     ++stats.missing_clip_count;
                     continue;
@@ -536,12 +544,6 @@ AreaCreatureAnimationStats update_area_creature_animations(
                 instance->animation.looping = false;
                 instance->animation.enabled = true;
                 continue;
-            }
-            if (selection.clip == UINT32_MAX) {
-                ++stats.missing_clip_count;
-            } else if (action == Action::draw_right || action == Action::draw_left) {
-                instance->animation.overlay = {selection.clip,
-                    std::min(input->action_time, model->animations[selection.clip].duration)};
             }
         }
         const bool overlay_changed = previous_overlay.clip != instance->animation.overlay.clip

@@ -139,7 +139,8 @@ bool valid_item_request(const PreviewItemRequest& request) noexcept
     if (request.item.type != ObjectType::item
         || (request.action == PreviewItemAction::drop && (request.slot < -1 || request.slot >= 18))
         || (request.drop_position && (request.action != PreviewItemAction::drop || !finite(*request.drop_position)))
-        || (request.action > PreviewItemAction::drop && request.action != PreviewItemAction::move_inventory)
+        || (request.action > PreviewItemAction::drop && request.action != PreviewItemAction::move_inventory && request.action != PreviewItemAction::use_item)
+        || (request.action == PreviewItemAction::use_item && request.slot != -1)
         || ((request.action == PreviewItemAction::equip || request.action == PreviewItemAction::unequip)
             && (request.slot < 0 || request.slot >= 18))) { return false; }
     const auto& cell = request.inventory_cell;
@@ -778,12 +779,14 @@ const char* preview_item_message(const PreviewItemResult& result) noexcept
         return "Could not reach the target";
     case PreviewItemStatus::applied:
         return "Done";
+    case PreviewItemStatus::full_health:
+        return "Already at full health. Potion kept.";
     case PreviewItemStatus::inactive:
         return "Play preview is no longer active";
     case PreviewItemStatus::invalid_input:
         return "Item selection is invalid or stale";
     case PreviewItemStatus::profile_failed:
-        return "Equipment changed, but a rule callback failed; see Output";
+        return "Item rule failed. See Output for details.";
     case PreviewItemStatus::rejected:
         return result.transfer_status != ItemTransferStatus::success
             ? item_transfer_message(result.transfer_status)

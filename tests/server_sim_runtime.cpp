@@ -121,6 +121,14 @@ TEST(SimProtocol, RoundTripsCommandsPoseFramesAndEvents)
     frame_view = wire_frame;
     ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
     EXPECT_EQ(decoded_frame, frame);
+    frame.actors[0].item_pose = nw::gameplay::drink_pose_start + 17;
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 4);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    wire_frame[4] = 3;
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
     frame.actors[0].item_pose = (1u << 14) | 17;
     ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
     EXPECT_EQ(wire_frame[4], 3);

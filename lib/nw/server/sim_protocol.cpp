@@ -367,14 +367,21 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
             return false;
         }
 
-        const bool item_poses = std::ranges::any_of(frame.actors, [](const auto& row) { return row.item_pose != 0; });
-        const bool scaled = item_poses || std::ranges::any_of(frame.actors, [](const auto& row) { return row.scale != glm::vec3{1.0f}; });
+        uint16_t item_version = 0;
+        for (const auto& row : frame.actors) {
+            if (gameplay::is_drink_pose(row.item_pose)) {
+                item_version = sim_pose_wire_version;
+                break;
+            }
+            if (row.item_pose) { item_version = 3; }
+        }
+        const bool scaled = item_version || std::ranges::any_of(frame.actors, [](const auto& row) { return row.scale != glm::vec3{1.0f}; });
         auto& wire = staged[i];
         wire.reserve(rnsp_header_bytes + frame.actors.size() * (rnsp_row_bytes + (scaled ? rnsp_scale_bytes : 0))
             + frame.removed.size() * sizeof(uint64_t));
         wire.append("RNSP", 4);
-        write_u16(wire, item_poses ? sim_pose_wire_version : scaled ? 2
-                                                                    : 1);
+        write_u16(wire, item_version ? item_version : scaled ? 2
+                                                             : 1);
         write_u8(wire, frame.flags);
         write_u8(wire, 0);
         write_u64(wire, frame.world);
@@ -398,7 +405,7 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
             write_u16(wire, row.pose_flags);
             write_u8(wire, row.action_kind);
             write_u8(wire, row.action_phase);
-            if (row.item_pose && !(row.item_pose >> 14)) {
+            if (row.item_pose && row.item_pose < gameplay::drink_pose_start) {
                 error = "invalid item animation cursor";
                 return false;
             }
@@ -483,7 +490,7 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
                 || !r.read_u8(row.action_kind)
                 || !r.read_u8(row.action_phase)
                 || !r.read_u16(row.item_pose)
-                || (row.item_pose && (version < 3 || !(row.item_pose >> 14)))
+                || (row.item_pose && (version < 3 || row.item_pose < gameplay::drink_pose_start || (version < 4 && gameplay::is_drink_pose(row.item_pose))))
                 || !r.read_i32(row.hp_current)
                 || !r.read_i32(row.hp_max)
                 || (version >= 2 && (!r.read_f32(row.scale.x) || !r.read_f32(row.scale.y) || !r.read_f32(row.scale.z) || !is_valid_scale(row.scale)))

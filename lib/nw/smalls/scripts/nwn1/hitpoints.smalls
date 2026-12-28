@@ -128,10 +128,11 @@ fn heal_damage(cre: Creature, amount: int): int {
     if (amount <= 0) { return 0; }
     var health = get_propset!(CreatureHealth)(cre);
     var before = health.hp_current;
-    var hp_max = get_max_hitpoints(cre);
-    var after = before + amount;
-    if (after > hp_max) { after = hp_max; }
-    health.hp_current = after;
+    // Respawn and DM overrides can set a maximum distinct from a fresh
+    // character build. Clamp to the same vitals published to the client.
+    if (before >= health.hp_max) { return 0; }
+    var restored = Math.min(amount, health.hp_max - before);
+    health.hp_current = before + restored;
     NativeCreature.set_vitals(cre, health.hp_current, health.hp_max);
-    return after - before;
+    return restored;
 }

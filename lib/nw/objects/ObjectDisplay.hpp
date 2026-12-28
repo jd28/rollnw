@@ -61,6 +61,7 @@ enum class CreatureMotion : uint8_t {
     flinch,
     fall,
     dead,
+    drink,
     count,
 };
 struct CreatureAnimationDisplay {

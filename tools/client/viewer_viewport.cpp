@@ -1259,6 +1259,10 @@ struct ClientViewerViewport::Impl {
         if (!session || transient_preview_objects.empty()) { return false; }
         session->set_open_area_containers({&items.open_container, items.open_container == nw::ObjectHandle{} ? 0u : 1u});
         if (!result.changed) { return true; }
+        if (result.healed > 0 && session->scene()) {
+            const auto* actor = nw::kernel::objects().components().find_spatial(transient_preview_objects.front());
+            if (actor) { nw::toolset::emit_potion_healing(*session->scene(), actor->position); }
+        }
         std::vector<nw::ObjectHandle> removed;
         std::vector<nw::ObjectHandle> added;
         if (result.equipment_changed) {

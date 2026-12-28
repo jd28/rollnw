@@ -1,0 +1,13 @@
+{
+  "source": { "kind": "twoda", "resource": "iprp_spells" },
+  "output": {
+    "config_path": "nwn1.data.iprp_spells",
+    "entry_type": "nwn1.rules.ItemSpellEntry",
+    "fields": [
+      { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "spell", "value": { "kind": "column", "column": "SpellIndex", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "caster_level", "value": { "kind": "column", "column": "CasterLvl", "type": "int", "on_missing": "default", "default": 0 } },
+      { "target": "potion", "value": { "kind": "column", "column": "PotionUse", "type": "int", "on_missing": "default", "default": 0 } }
+    ]
+  }
+}

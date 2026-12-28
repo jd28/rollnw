@@ -379,10 +379,13 @@ void display_item_menu(PlayPreviewState& preview, const server::ItemInspection& 
                     preview.hidden_slots & (1u << menu.source) ? "Show" : "Hide");
             }
         } else {
+            if (inspection.actions & server::item_action_use) {
+                actions += "<button id=\"preview_item_use\">Use</button>";
+            }
             for (size_t i = 0; i < equipment_slots.size(); ++i) {
-                if (!(inspection.equip_slots & (1u << i))) { continue; }
+                if (!(inspection.actions & (1u << i))) { continue; }
                 actions += fmt::format("<button data-equip=\"{}\">Equip{}</button>", i,
-                    std::has_single_bit(inspection.equip_slots) ? "" : fmt::format(" · {}", equipment_slots[i].name));
+                    std::has_single_bit(inspection.actions & server::item_equip_mask) ? "" : fmt::format(" · {}", equipment_slots[i].name));
             }
         }
         actions += "<button id=\"preview_item_drop\">Drop</button>";
@@ -477,6 +480,8 @@ void activate_item_action(PlayPreviewState& preview, Rml::Element& control)
         request_loot(preview, server::LootOperation::take, menu.item);
     } else if (id == "preview_item_unequip") {
         preview.pending_item = PreviewItemRequest{menu.item, menu.source, PreviewItemAction::unequip};
+    } else if (id == "preview_item_use" && menu.source == -1) {
+        preview.pending_item = PreviewItemRequest{menu.item, -1, PreviewItemAction::use_item};
     } else if (id == "preview_item_drop") {
         preview.pending_item = PreviewItemRequest{menu.item, menu.source, PreviewItemAction::drop};
     } else if (id == "preview_item_visibility" && menu.source >= 0) {

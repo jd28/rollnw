@@ -74,6 +74,7 @@ struct PlayPreviewState {
     bool picker_was_showing_areas = false;
     bool visuals_attached = false;
     bool locate_items = false;
+    int32_t pending_heal = 0;
     ObjectHandle hovered_item{};
     std::string hovered_item_name;
     Rml::ElementDocument* inventory_document = nullptr; // borrowed from Rml runtime

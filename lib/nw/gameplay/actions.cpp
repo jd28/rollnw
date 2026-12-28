@@ -38,7 +38,7 @@ bool active(const ActorActionState& state)
     return state.phase == ActionPhase::requested || state.phase == ActionPhase::moving
         || state.phase == ActionPhase::grabbing || state.phase == ActionPhase::recovering
         || state.phase == ActionPhase::drawing || state.phase == ActionPhase::casting
-        || state.phase == ActionPhase::attacking;
+        || state.phase == ActionPhase::attacking || state.phase == ActionPhase::drinking;
 }
 
 bool valid_combat_target_type(ObjectType type) noexcept
@@ -100,6 +100,8 @@ bool valid_request(const ActorActionRequest& request)
         return request.target.type == ObjectType::item && request.slot >= 0 && request.slot < 18;
     case ActionKind::drop:
         return request.target.type == ObjectType::item && request.slot >= -1 && request.slot < 18;
+    case ActionKind::use_item:
+        return request.target.type == ObjectType::item && request.slot == -1;
     case ActionKind::pickup:
     case ActionKind::move_inventory:
         return request.target.type == ObjectType::item;
@@ -170,6 +172,7 @@ void resolve_actor_animation_timings(std::span<ActorActionState> states)
     std::vector<size_t> indices;
     for (size_t index = 0; index < states.size(); ++index) {
         states[index].pickup_ticks = 0;
+        states[index].drink_ticks = 0;
         states[index].hand_timings = {};
         const auto actor = states[index].actor;
         const auto* visual = actor.type == ObjectType::creature && kernel::objects().valid(actor)
@@ -206,7 +209,7 @@ void resolve_actor_animation_timings(std::span<ActorActionState> states)
         if (!resource) { continue; }
         auto* mdl = kernel::models().load(*resource);
         if (!mdl) { continue; }
-        constexpr std::array actions{CreatureMotion::pickup, CreatureMotion::draw_right, CreatureMotion::draw_left};
+        constexpr std::array actions{CreatureMotion::pickup, CreatureMotion::draw_right, CreatureMotion::draw_left, CreatureMotion::drink};
         for (size_t animation = 0; animation < actions.size(); ++animation) {
             const model::Animation* clip = nullptr;
             for (const auto& name : motions[actions[animation]].clips) {
@@ -216,6 +219,11 @@ void resolve_actor_animation_timings(std::span<ActorActionState> states)
                 if (clip) { break; }
             }
             if (!clip || !std::isfinite(clip->length) || clip->length <= 0.0f) { continue; }
+            if (actions[animation] == CreatureMotion::drink) {
+                const auto duration = ticks(clip->length);
+                states[index].drink_ticks = duration <= drink_pose_tick_mask + 1u ? duration : 0;
+                continue;
+            }
             if (animation == 0) {
                 states[index].pickup_ticks = ticks(clip->length);
                 continue;
@@ -240,6 +248,10 @@ void resolve_actor_animation_timings(std::span<ActorActionState> states)
 
 uint16_t item_action_pose(const ActorActionState& action) noexcept
 {
+    if (action.phase == ActionPhase::drinking) {
+        if (action.elapsed_ticks > drink_pose_tick_mask) { return 0; }
+        return static_cast<uint16_t>(drink_pose_start | (action.drink_in_guard ? drink_pose_guard : 0) | action.elapsed_ticks);
+    }
     auto clip = ItemMotion::pickup;
     uint32_t ticks = action.elapsed_ticks;
     if (action.phase == ActionPhase::drawing && action.slot >= 4 && action.slot <= 5) {
@@ -267,6 +279,8 @@ bool submit_actor_actions(std::span<ActorActionState> states,
         result.item = request.target;
         if (request.actor_index >= states.size() || !valid_request(request)) { continue; }
         auto& state = states[request.actor_index];
+        state.drink_in_guard = request.kind == ActionKind::use_item
+            && (state.phase == ActionPhase::attacking || (state.phase == ActionPhase::drinking && state.drink_in_guard));
         if (state.kind == ActionKind::attack && request.kind != ActionKind::attack) {
             stop_actor_auto_attack(state.actor);
         }
@@ -308,7 +322,9 @@ bool prepare_actor_actions(ObjectHandle area, std::span<ActorActionState> states
             && (timing.duration_ticks == 0 || state.elapsed_ticks > timing.duration_ticks
                 || (state.status != ActionStatus::accepted && state.status != ActionStatus::applied
                     && state.status != ActionStatus::profile_failed));
-        if (state.phase > ActionPhase::attacking || state.kind > ActionKind::use_ability
+        if (state.phase > ActionPhase::drinking || state.kind > ActionKind::use_item
+            || (state.phase == ActionPhase::drinking && (state.kind != ActionKind::use_item || state.elapsed_ticks >= state.drink_ticks || state.drink_ticks > drink_pose_tick_mask + 1u))
+            || (state.kind == ActionKind::use_item && active(state) && state.phase != ActionPhase::requested && state.phase != ActionPhase::drinking)
             || timing.equip_tick > timing.duration_ticks || timing.unequip_tick > timing.duration_ticks
             || invalid_draw
             || ((state.phase == ActionPhase::grabbing || state.phase == ActionPhase::recovering)
@@ -480,6 +496,7 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             continue;
         }
         const auto timing = equipment_timing(state);
+        if (state.phase == ActionPhase::drinking && ++state.elapsed_ticks < state.drink_ticks) { continue; }
         const auto equipment_commit_tick = state.kind == ActionKind::unequip ? timing.unequip_tick : timing.equip_tick;
         if (state.phase == ActionPhase::drawing) {
             if (state.elapsed_ticks < timing.duration_ticks) { ++state.elapsed_ticks; }
@@ -690,6 +707,39 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
         if (!item) {
             finish(state, result, ActionStatus::rejected);
             result.transfer_status = ItemTransferStatus::invalid_ownership;
+            continue;
+        }
+        if (state.kind == ActionKind::use_item) {
+            if (!actor->inventory().has_item(item) || creature_is_dead(state.actor)) {
+                finish(state, result, ActionStatus::rejected);
+                continue;
+            }
+            const bool commit = state.phase == ActionPhase::drinking || !state.drink_ticks;
+            auto& rt = kernel::runtime();
+            const auto profile = rt.profile_module_for_hook("use_item");
+            if (profile.empty()) {
+                finish(state, result, ActionStatus::profile_failed);
+                continue;
+            }
+            auto who = smalls::Value::make_object(state.actor);
+            auto what = smalls::Value::make_object(state.target);
+            who.type_id = rt.object_subtype_for_tag(state.actor.type);
+            what.type_id = rt.object_subtype_for_tag(state.target.type);
+            const auto used = rt.execute_script(profile, "use_item", {who, what, smalls::Value::make_bool(commit)});
+            if (!used.ok() || used.value.type_id != rt.int_type() || kernel::services().generation() != generation) {
+                finish(state, result, ActionStatus::profile_failed);
+            } else if (used.value.data.ival <= 0) {
+                finish(state, result, used.value.data.ival == 0 ? ActionStatus::full_health : ActionStatus::rejected);
+            } else if (!commit) {
+                state.phase = ActionPhase::drinking;
+                state.elapsed_ticks = 0;
+            } else {
+                result.healed = used.value.data.ival;
+                result.changed = true;
+                // The profile detaches the final dose. Retire its identity only after the VM returns.
+                if (!actor->inventory().has_item(item)) { kernel::objects().destroy(state.target); }
+                finish(state, result, ActionStatus::applied);
+            }
             continue;
         }
         if (state.kind == ActionKind::equip || state.kind == ActionKind::unequip) {

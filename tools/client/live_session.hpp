@@ -209,6 +209,7 @@ struct LivePlaySession {
 
     // Bounded reliable event history + resync tracking.
     std::deque<LiveRecordedEvent> recent_events;
+    int32_t pending_heal = 0; // Controlled actor, consumed once by the next presentation frame.
     // Last three local outcomes, newest first.
     std::array<LiveRecordedEvent, 3> outcomes{};
     // A missing entry uses the area baseline. An empty optional hides a

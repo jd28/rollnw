@@ -40,7 +40,8 @@ enum class ActionKind : uint8_t { pickup,
     cancel,
     move_inventory,
     attack,
-    use_ability };
+    use_ability,
+    use_item };
 enum class ActionPhase : uint8_t { idle,
     requested,
     moving,
@@ -49,7 +50,8 @@ enum class ActionPhase : uint8_t { idle,
     finished,
     drawing,
     casting,
-    attacking };
+    attacking,
+    drinking };
 constexpr uint8_t action_ability_flag_has_point = 1u << 0;
 constexpr uint8_t action_ability_flag_hostile = 1u << 1;
 // Bits 2..7 are profile-defined ability option flags passed through unchanged.
@@ -64,6 +66,7 @@ enum class ActionStatus : uint8_t {
     inactive,
     profile_failed,
     movement_failed,
+    full_health,
 };
 enum class ActionMovementKind : uint8_t { none,
     move_to,
@@ -96,7 +99,7 @@ struct EquipmentActionTiming {
     uint32_t unequip_tick = 0;
 };
 
-// Version 4 in-process state. One row per actor, in stable owner-defined order.
+// Version 5 in-process state. One row per actor, in stable owner-defined order.
 // The owner binds actor once, retains rows between ticks, and destroys them with
 // the world. All action progress is explicit data; no VM, callback or allocation
 // is retained. Object handles are existing kernel identities, not portable IDs:
@@ -110,6 +113,7 @@ struct ActorActionState {
     // Owner-resolved clip duration, rounded up to 60 Hz ticks. Zero means the
     // actor has no pickup clip and uses immediate transfer. Retained on replace.
     uint32_t pickup_ticks = 0;
+    uint32_t drink_ticks = 0;
     // Owner-resolved right/left hand timing. Commit ticks must not exceed the
     // duration. Zero duration selects immediate equipment changes. Retained on replace.
     std::array<EquipmentActionTiming, 2> hand_timings;
@@ -129,6 +133,7 @@ struct ActorActionState {
     ActionKind kind = ActionKind::cancel;
     ActionPhase phase = ActionPhase::idle;
     ActionStatus status = ActionStatus::none;
+    bool drink_in_guard = false; // Preserve the stance, never the replaced attack or target.
 };
 
 // Resolve from the actor's current model and supermodels. Missing clips
@@ -143,7 +148,20 @@ enum class ItemMotion : uint16_t { none,
     draw_right,
     draw_left };
 constexpr uint16_t item_pose_tick_mask = 0x3fff;
+// RNSP v4 uses 0x2000..0x3fff for drinking. Bit 12 preserves the combat
+// stance and the low 12 bits are 60 Hz ticks. V3 clips retain all 14 timestamp bits.
+constexpr uint16_t drink_pose_start = 0x2000;
+constexpr uint16_t drink_pose_guard = 0x1000;
+constexpr uint16_t drink_pose_tick_mask = drink_pose_guard - 1;
+constexpr bool is_drink_pose(uint16_t pose) noexcept
+{
+    return pose >= drink_pose_start && pose <= item_pose_tick_mask;
+}
 constexpr float default_pickup_reach = 1.0f;
+constexpr uint16_t item_pose_clip(uint16_t pose) noexcept
+{
+    return pose & ~(is_drink_pose(pose) ? drink_pose_tick_mask : item_pose_tick_mask);
+}
 uint16_t item_action_pose(const ActorActionState& action) noexcept;
 
 struct ActionMovement {
@@ -156,6 +174,7 @@ struct ActorActionResult {
     ItemTransferStatus transfer_status = ItemTransferStatus::success;
     ObjectHandle item{};
     int32_t ability_status = 0;
+    int32_t healed = 0;
     uint32_t applied_effects = 0;
     uint32_t affected_count = 0;
     bool changed = false;

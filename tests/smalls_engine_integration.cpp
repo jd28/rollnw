@@ -2063,7 +2063,9 @@ TEST_F(SmallsEngineIntegration, Nwn1StandaloneItemVisualWritesVisualRows)
     const auto& row = visual->models[0];
     EXPECT_EQ(row.kind, nw::ObjectVisualModelKind::item_model);
     EXPECT_EQ(row.slot, static_cast<int32_t>(nw::EquipIndex::invalid));
-    EXPECT_EQ(row.model, nw::Resref{"it_glove_001"});
+    // Stock gloves have layer icons but no corresponding meshes. Both
+    // variants use the base item's ground bag and retain the authored colors.
+    EXPECT_EQ(row.model, nw::Resref{"it_bag"});
     EXPECT_EQ(row.part, static_cast<int32_t>(nw::ItemModelParts::model1));
     EXPECT_EQ(row.source_part, 0);
     EXPECT_EQ(row.model_part, 0);
@@ -2108,7 +2110,7 @@ TEST_F(SmallsEngineIntegration, Nwn1StandaloneItemVisualWritesVisualRows)
     visual = nw::kernel::objects().components().find_visual(item->handle());
     ASSERT_NE(visual, nullptr);
     ASSERT_EQ(visual->models.size(), 1);
-    EXPECT_EQ(visual->models[0].model, nw::Resref{"it_glove_002"});
+    EXPECT_EQ(visual->models[0].model, nw::Resref{"it_bag"});
 
     nw::kernel::objects().destroy(item->handle());
 }

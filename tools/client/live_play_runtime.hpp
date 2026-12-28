@@ -130,6 +130,9 @@ void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandl
     std::vector<LiveDamageNumber>& out);
 
 // Both preview and replicated actors sample the same item animation cursor.
+// A confirmed drink pulses one reusable world-space emitter per installed scene.
+void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position);
+
 void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept;
 
 [[nodiscard]] bool is_live_lootable_remains(const LivePlaySession& session, ObjectHandle target) noexcept;

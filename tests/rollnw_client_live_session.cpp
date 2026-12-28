@@ -1327,7 +1327,7 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     EXPECT_FALSE(observer.loot);
     EXPECT_EQ(session.open_containers, observer.open_containers);
     ASSERT_EQ(session.loot->grid.scope, chest);
-    ASSERT_EQ(session.loot->grid.pages.front().items.size(), 2u);
+    ASSERT_EQ(session.loot->grid.pages.front().items.size(), 3u);
     ASSERT_EQ(enqueue_live_actions(observer, {&open, 1}).enqueued, 1u);
     ASSERT_NO_FATAL_FAILURE(until([&] { return observer.loot && observer.inventory; }));
     EXPECT_EQ(session.loot->grid.pages, observer.loot->grid.pages);
@@ -1339,7 +1339,7 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     const auto take = transfer(Op::take, server::pack_sim_inventory_cell(0, 4, 2));
     ASSERT_NO_FATAL_FAILURE(send(take));
     ASSERT_NO_FATAL_FAILURE(until([&] {
-        return session.loot && session.loot->grid.pages.front().items.size() == 1
+        return session.loot && session.loot->grid.pages.front().items.size() == 2
             && session.inventory->grid.pages.front().items.size() == 1;
     }));
     const auto cell = session.inventory->grid.pages.front().items.front();
@@ -1373,7 +1373,7 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 0; }));
     const auto to_first = server::pack_loot_drag_cell(1, server::pack_sim_inventory_cell(0, 4, 5));
     ASSERT_NO_FATAL_FAILURE(send(transfer(Op::move, to_first)));
-    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 2
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 3
                                             && session.loot->grid.pages == observer.loot->grid.pages; }));
     const auto& items = observer.loot->grid.pages.front().items;
     const auto moved = std::ranges::find_if(items, [&](const auto& row) { return row.item == spare; });
@@ -1385,11 +1385,29 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     const auto to_second = server::pack_loot_drag_cell(0, server::pack_sim_inventory_cell(1, 4, 5));
     ASSERT_NO_FATAL_FAILURE(send(transfer(Op::move, to_second)));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 1
-                                            && observer.loot->grid.pages.front().items.size() == 1; }));
+                                            && observer.loot->grid.pages.front().items.size() == 2; }));
     EXPECT_EQ(session.inventory->grid.context.sequence, before_move);
     ASSERT_NO_FATAL_FAILURE(send(transfer(Op::take_all)));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && observer.loot->grid.pages.front().items.empty()
-                                            && session.loot->grid.pages.front().items.empty() && session.inventory->grid.pages.front().items.size() == 2; }));
+                                            && session.loot->grid.pages.front().items.empty() && session.inventory->grid.pages.front().items.size() == 3; }));
+    const auto& pack = session.inventory->summaries;
+    const auto stack = std::ranges::find_if(pack, [](const auto& entry) { return entry.rows.back().value == "3"; });
+    ASSERT_NE(stack, pack.end());
+    const auto potion = stack->selection.object;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inspect_item, .target = potion, .param0 = -1, .param1 = 2}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.item_inspection.request == 2; }));
+    EXPECT_EQ(session.item_inspection.actions, server::item_action_use);
+    const auto full_health = [&](const LivePlaySession& peer) {
+        return std::ranges::any_of(peer.recent_events, [&](const auto& row) {
+            return row.event.kind == server::SimEventKind::item_used && row.event.source == session.controlled_actor
+                && row.event.value0 == 0;
+        });
+    };
+    const auto before_use = session.inventory->grid.context.sequence;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::use_item, .target = potion}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return full_health(session); }));
+    EXPECT_FALSE(full_health(observer));
+    EXPECT_EQ(session.inventory->grid.context.sequence, before_use);
     // A second Take All on the now-empty chest must produce neither a
     // rejection nor a replacement backpack. Wait for the subsequent close.
     const auto backpack_sequence = session.inventory->grid.context.sequence;

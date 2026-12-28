@@ -39,6 +39,7 @@ These screens work today. The questions below are suggestions for the next
 | Journal | Objectives, progress and completion | Can you tell what to do next and whom to return to without reading internal quest tags? |
 | Conversation and history | Replies, locked choices, observers and previous lines | Can you distinguish listening from choosing a reply and return to the current turn after reviewing history? |
 | Item actions and Examine | Right-click a carried, equipped or loot item for available actions and profile-filtered details | Can you tell which hand will receive a weapon, which item is unidentified and how to return to inventory? |
+| Potion use | Right-click Use, drink animation, healing burst, sound and log | Can you tell when the dose is spent, what interrupted a drink and how many doses remain? |
 | Containers and remains | Shared grid, page controls, Take All and take-only NPC loot | Can you tell which bodies or bags hold loot, whether you can deposit items, and why the panel closed? |
 | Ground items | Tab and hover highlights, item names and pickup feedback | In a crowded scene, can you tell which item a click will collect and when it enters your pack? |
 

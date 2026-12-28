@@ -88,12 +88,12 @@ std::string capture_item_inspection(const SimRuntime& runtime, uint32_t index)
     view_wire::Writer w;
     w.budget.limit = sim_inventory_bytes_limit - 4;
     w.bytes = "RNIV";
-    w.u8(6);
+    w.u8(result.actions & item_action_use ? 7 : 6);
     w.u64(binding.actor.to_ull());
     w.u64(area->area_handle.to_ull());
     w.u64(runtime.world.incarnation);
     w.u32(uint32_t(cmd.param1));
-    w.u32(result.equip_slots);
+    w.u32(result.actions);
     view_wire::inspection(w, result.details);
     return std::move(w.bytes);
 }
@@ -301,15 +301,15 @@ bool inspect_inventory_item(ObjectHandle actor, ObjectHandle item, int32_t sourc
         return false;
     }
     if (source == -1) {
-        const auto profile = rt.profile_module_for_hook("item_action_slots");
+        const auto profile = rt.profile_module_for_hook("item_actions");
         if (profile.empty()) { return true; }
         auto who = smalls::Value::make_object(actor);
         auto what = smalls::Value::make_object(item);
         who.type_id = rt.object_subtype_for_tag(actor.type);
         what.type_id = rt.object_subtype_for_tag(item.type);
-        const auto result = rt.execute_script(profile, "item_action_slots", {who, what});
+        const auto result = rt.execute_script(profile, "item_actions", {who, what});
         if (result.ok() && result.value.type_id == rt.int_type() && result.value.data.ival >= 0) {
-            out.equip_slots = uint32_t(result.value.data.ival) & 0x3fff;
+            out.actions = uint32_t(result.value.data.ival) & (item_equip_mask | item_action_use);
         }
     }
     return true;
@@ -568,7 +568,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
             const auto version = r.u8();
-            require_with_context(version >= 1 && version <= 6, "Unsupported inventory version");
+            require_with_context(version >= 1 && version <= 7, "Unsupported inventory version");
             auto& out = next[i];
             if (version >= 4) {
                 out.viewer = ObjectHandle::from_ull(r.u64());
@@ -576,15 +576,15 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 require_with_context(out.viewer.type == ObjectType::creature && out.area.type == ObjectType::area
                         && view_wire::valid_handle(out.viewer) && view_wire::valid_handle(out.area),
                     "Invalid container binding");
-                if (version == 6) {
+                if (version >= 6) {
                     out.grid.context.world = r.u64();
                     const auto request = r.u32();
                     auto& inspection = out.inspection;
-                    inspection.equip_slots = r.u32();
+                    inspection.actions = r.u32();
                     view_wire::inspection(r, inspection.details);
                     const auto& selection = inspection.details.selection;
                     require_with_context(out.grid.context.world && request && request <= INT32_MAX
-                            && inspection.equip_slots <= 0x3fff && selection.object.type == ObjectType::item
+                            && inspection.actions <= (version == 6 ? item_equip_mask : item_equip_mask | item_action_use) && selection.object.type == ObjectType::item
                             && view_wire::valid_handle(selection.object) && selection.view == "item_examine"
                             && selection.client == 1 && selection.language == LanguageID::english
                             && validate_named_inspections({&inspection.details, 1}, error) && r.remaining() == 0,

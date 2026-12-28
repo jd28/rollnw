@@ -1588,7 +1588,7 @@ TEST(PreviewModelAnimation, MissingActionClipsPreserveTheirFallbackPolicy)
     scene.static_area_model_info[0] = {.kind = nw::ObjectType::creature, .object = owner};
     for (const auto action : {viewer::AreaCreatureActionAnimation::pickup,
              viewer::AreaCreatureActionAnimation::draw_right, viewer::AreaCreatureActionAnimation::draw_left,
-             viewer::AreaCreatureActionAnimation::swing, viewer::AreaCreatureActionAnimation::dodge,
+             viewer::AreaCreatureActionAnimation::drink, viewer::AreaCreatureActionAnimation::swing, viewer::AreaCreatureActionAnimation::dodge,
              viewer::AreaCreatureActionAnimation::flinch}) {
         const std::array inputs{viewer::AreaCreatureAnimationInput{.owner = owner,
             .locomotion = viewer::AreaCreatureLocomotion::walking_forward,
@@ -1600,20 +1600,25 @@ TEST(PreviewModelAnimation, MissingActionClipsPreserveTheirFallbackPolicy)
     }
 }
 
-TEST(PreviewModelAnimation, HandDrawsOverlayContinuingBaseAnimationInBothDirections)
+TEST(PreviewModelAnimation, ItemOverlaysKeepBaseAnimationTime)
 {
     namespace viewer = nw::render::viewer;
-    for (const bool left : {false, true}) {
+    using Action = viewer::AreaCreatureActionAnimation;
+    using Loc = viewer::AreaCreatureLocomotion;
+    for (const auto& [action, name] : {std::pair{Action::draw_right, "drwright"}, {Action::draw_left, "drwleft"}, {Action::drink, "drink"}}) {
         auto model = make_two_clip_render_model("equipment");
-        model->animations[0].name = left ? "drwleft" : "drwright";
+        model->animations[0].name = name;
         model->animations[0].duration = 0.666667f;
-        model->animations[1].name = "pause1";
+        model->animations[1].name = "walk";
         const nw::ObjectHandle owner{.id = nw::ObjectID{1}, .type = nw::ObjectType::creature, .version = 1};
         viewer::PreviewScene scene;
         scene.is_area = true;
         scene.add(std::move(model));
         scene.static_area_model_info[0] = {.kind = nw::ObjectType::creature, .object = owner};
-        std::array inputs{viewer::AreaCreatureAnimationInput{.owner = owner, .action_time = 0.3f, .action = left ? viewer::AreaCreatureActionAnimation::draw_left : viewer::AreaCreatureActionAnimation::draw_right}};
+        std::array inputs{viewer::AreaCreatureAnimationInput{.owner = owner, .locomotion = Loc::walking_forward, .action_time = 0.3f}};
+        ASSERT_EQ(viewer::update_area_creature_animations(scene, inputs).changed_model_count, 1u);
+        viewer::advance_render_model_animation_times(scene, 0.25f);
+        inputs[0].action = action;
         ASSERT_EQ(viewer::update_area_creature_animations(scene, inputs).changed_model_count, 1u);
         auto* instance = scene.static_model_instance(0);
         ASSERT_NE(instance, nullptr);
@@ -1621,7 +1626,8 @@ TEST(PreviewModelAnimation, HandDrawsOverlayContinuingBaseAnimationInBothDirecti
         EXPECT_EQ(instance->animation.overlay.clip, 0u);
         EXPECT_FLOAT_EQ(instance->animation.overlay.time, 0.3f);
         EXPECT_TRUE(instance->animation.looping);
-        viewer::advance_render_model_animation_times(scene, 5.0f);
+        EXPECT_FLOAT_EQ(instance->animation.time, 0.25f);
+        viewer::advance_render_model_animation_times(scene, 4.75f);
         EXPECT_FLOAT_EQ(instance->animation.time, 5.0f);
         EXPECT_FLOAT_EQ(instance->animation.overlay.time, 0.3f);
         inputs[0].action_time = 0.1f;
@@ -1639,7 +1645,47 @@ TEST(PreviewModelAnimation, HandDrawsOverlayContinuingBaseAnimationInBothDirecti
     }
 }
 
-TEST(PreviewModelAnimation, NwnHandDrawsPreserveUnkeyedBaseChannels)
+TEST(PreviewModelAnimation, AnimationRootMasksKeyedSiblingsOnlyDuringOverlay)
+{
+    using namespace nw::render;
+    // Storage order differs from hierarchy order, including a child before its parent.
+    RenderModel model;
+    auto& rig = model.skeletons.emplace_back();
+    rig.joints = {{.name = "Root"}, {.name = "Hand", .parent = 3},
+        {.name = "Leg", .parent = 0}, {.name = "Torso", .parent = 0}};
+    build_eval_order(rig);
+    nw::model::Animation source{"partial"};
+    source.anim_root = "tOrSo";
+    source.length = 1.0f;
+    auto& clip = model.animations.emplace_back(nwn::build_nwn_clip(source, rig, 0, 1.0f));
+    for (auto& track : clip.tracks) {
+        track.translations.push_back({0.0f, glm::vec3{1.0f}});
+    }
+    for (const auto kind : {AnimationBackendKind::custom, AnimationBackendKind::ozz}) {
+        auto backend = make_render_model_animation_backend(model, kind);
+        ASSERT_TRUE(backend);
+        Pose pose;
+        pose.local.resize(rig.joints.size());
+        ASSERT_TRUE(backend->sample(0, 0, pose, false, AnimationSampleMode::overlay));
+        EXPECT_EQ(pose.local[0].translation, glm::vec3{0.0f});
+        EXPECT_EQ(pose.local[1].translation, glm::vec3{1.0f});
+        EXPECT_EQ(pose.local[2].translation, glm::vec3{0.0f});
+        EXPECT_EQ(pose.local[3].translation, glm::vec3{1.0f});
+        ASSERT_TRUE(backend->sample(0, 0, pose, false));
+        for (const auto& joint : pose.local) {
+            EXPECT_EQ(joint.translation, glm::vec3{1.0f});
+        }
+    }
+    for (const auto root : {"", "missing"}) {
+        source.anim_root = root;
+        const auto imported = nwn::build_nwn_clip(source, rig, 0, 1.0f);
+        for (const auto& track : imported.tracks) {
+            EXPECT_EQ(track.overlay_enabled, source.anim_root.empty());
+        }
+    }
+}
+
+TEST(PreviewModelAnimation, NwnItemOverlaysPreserveUnkeyedBaseChannels)
 {
     using namespace nw::render;
     nw::model::Mdl mdl{std::filesystem::path{resolve_test_data_path("test_data/user/development/a_ba.mdl")}};
@@ -1647,7 +1693,7 @@ TEST(PreviewModelAnimation, NwnHandDrawsPreserveUnkeyedBaseChannels)
     std::vector<int32_t> source_nodes;
     RenderModel model;
     model.skeletons.push_back(nwn::build_nwn_skeleton(mdl, source_nodes));
-    for (const auto name : {"pause1", "walk", "drwright", "drwleft"}) {
+    for (const auto name : {"pause1", "walk", "drwright", "drwleft", "drink"}) {
         const auto* clip = mdl.model.find_animation(name);
         ASSERT_NE(clip, nullptr);
         model.animations.push_back(nwn::build_nwn_clip(*clip, model.skeletons[0], 0, 1.0f));
@@ -1658,15 +1704,15 @@ TEST(PreviewModelAnimation, NwnHandDrawsPreserveUnkeyedBaseChannels)
         instance.animation.backend = make_render_model_animation_backend(model, backend);
         ASSERT_TRUE(instance.animation.backend);
         for (uint32_t base = 0; base < 2; ++base) {
-            for (uint32_t overlay = 2; overlay < 4; ++overlay) {
+            for (uint32_t overlay = 2; overlay < model.animations.size(); ++overlay) {
                 for (const float time : {0.1f, 0.3f, 0.6f}) {
                     SCOPED_TRACE(::testing::Message() << base << '/' << overlay << '/' << time);
                     instance.animation.clip = base;
                     instance.animation.time = time + 0.17f;
                     instance.animation.overlay = {overlay, time};
-                    Pose base_pose, draw_pose;
+                    Pose base_pose, action_pose;
                     ASSERT_TRUE(instance.animation.backend->sample(base, instance.animation.time, base_pose));
-                    ASSERT_TRUE(instance.animation.backend->sample(overlay, time, draw_pose, false));
+                    ASSERT_TRUE(instance.animation.backend->sample(overlay, time, action_pose, false));
                     ASSERT_TRUE(sample_model_instance_animation(instance, model));
                     size_t unkeyed_joints = 0;
                     size_t keyed_rotations = 0;
@@ -1674,7 +1720,7 @@ TEST(PreviewModelAnimation, NwnHandDrawsPreserveUnkeyedBaseChannels)
                         const auto& track = model.animations[overlay].tracks[joint];
                         const auto& actual = instance.animation.pose.local[joint];
                         const auto& lower = base_pose.local[joint];
-                        const auto& upper = draw_pose.local[joint];
+                        const auto& upper = action_pose.local[joint];
                         EXPECT_EQ(actual.translation, track.translations.empty() ? lower.translation : upper.translation);
                         EXPECT_EQ(actual.rotation, track.rotations.empty() ? lower.rotation : upper.rotation);
                         EXPECT_EQ(actual.scale, track.scales.empty() ? lower.scale : upper.scale);

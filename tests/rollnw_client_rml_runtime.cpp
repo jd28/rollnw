@@ -234,7 +234,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     session.area_handle = nw::ObjectHandle{nw::ObjectID{95}, nw::ObjectType::area, 2};
     auto* popup = doc->GetElementById("preview_item_popup");
     ASSERT_TRUE(popup);
-    const auto show_menu = [&](Rml::Element* origin, nw::ObjectHandle expected, int source_slot) {
+    const auto show_menu = [&](Rml::Element* origin, nw::ObjectHandle expected, int source_slot, uint32_t actions = 1u << 4) {
         ASSERT_TRUE(origin);
         const auto count = session.pending_commands.size();
         context->ProcessMouseMove(int(origin->GetAbsoluteLeft() + 12), int(origin->GetAbsoluteTop() + 12), 0);
@@ -251,7 +251,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         reply.area = session.area_handle;
         reply.grid.context.world = session.world;
         reply.inspection.request = request.param1;
-        reply.inspection.equip_slots = source_slot == -1 ? 1u << 4 : 0;
+        reply.inspection.actions = source_slot == -1 ? actions : 0;
         reply.inspection.details = {{expected, "item_examine", 1, nw::LanguageID::english},
             {{"Item", "Name", "Watch dagger"}, {"Item", "Description", "Steel <br/> & silver"}, {"Item", "Value", "4 gp"}}};
         ASSERT_EQ(apply_live_inventory_snapshots(session, {&reply, 1}).applied, 1u);
@@ -297,8 +297,24 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     EXPECT_EQ(session.pending_commands.back().kind, Kind::unequip_item);
     EXPECT_EQ(session.pending_commands.back().param0, 4);
     ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
+    session.actor_index_by_handle[hero.to_ull()] = 0;
+    auto& self = session.actors.emplace_back();
+    self.actor = self.current.actor = hero;
+    self.current.hp_current = self.current.hp_max = 20;
+    ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1, nw::server::item_action_use));
+    EXPECT_FALSE(popup->QuerySelector("[data-equip]"));
+    auto* use = doc->GetElementById("preview_item_use");
+    // The profile offers Use even at full health. Only the action decides its effect.
+    ASSERT_TRUE(use && !use->HasAttribute("disabled"));
+    const auto queued = session.pending_commands.size();
+    ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_use"));
+    ASSERT_EQ(session.pending_commands.size(), queued + 1);
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::use_item);
+    EXPECT_EQ(session.pending_commands.back().target, item);
+    EXPECT_FALSE(popup->IsVisible());
     // A reply for an older page must not open or act on a new selection.
     ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1));
+    EXPECT_FALSE(popup->QuerySelector("#preview_item_use"));
     ASSERT_NO_FATAL_FAILURE(receive(false, 2, 4));
     EXPECT_FALSE(popup->IsVisible());
     ASSERT_NO_FATAL_FAILURE(show_menu(doc->QuerySelector(".preview_inventory_item"), item, -1));

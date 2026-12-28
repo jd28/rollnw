@@ -2379,6 +2379,13 @@ fn get_ground_rotation(item: Item): int {
     return BaseItems.get_info(base_item_type).rotate_on_ground;
 }
 
+// The part numbers may select icon layers with no matching meshes. Leave
+// authored rows intact, but only count indexed models toward the ground visual.
+fn _standalone_model(row: VisualModelRow, use_default_fallback: bool): bool {
+    return row.kind == Visual.visual_model_kind_item_model
+        && (!use_default_fallback || T.resource_exists(row.model, T.resource_type_mdl));
+}
+
 // Same model/default resolution as native standalone visuals, without applying
 // rows, refreshing icons or changing the live Item's visual component.
 fn standalone_visual_rows(items: array!(Item)): array!(array!(VisualModelRow)) {
@@ -2391,7 +2398,7 @@ fn standalone_visual_rows(items: array!(Item)): array!(array!(VisualModelRow)) {
         var rows: array!(VisualModelRow) = {};
         for (var j = 0; j < visual.attachment_count; j += 1) {
             var row = resolve_visual_row(item, j);
-            if (row.kind == Visual.visual_model_kind_item_model) { Array.push(rows, row); }
+            if (_standalone_model(row, true)) { Array.push(rows, row); }
         }
         if (Array.len(rows) == 0 && T.resref_to_string(visual.default_model) != "") {
             Array.push(rows, _model_visual_row(visual.default_model, item_model_part_model1,
@@ -2420,7 +2427,7 @@ fn update_standalone_visual(item: Item, use_default_fallback: bool): bool {
     var appended = 0;
     for (var i = 0; i < visual.attachment_count; i = i + 1) {
         var row = resolve_visual_row(item, i);
-        if (row.kind == Visual.visual_model_kind_item_model) {
+        if (_standalone_model(row, use_default_fallback)) {
             if (!_append_visual_row(item, item, row)) {
                 ok = false;
             } else {

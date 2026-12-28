@@ -137,6 +137,34 @@ Selecting an action uses the existing equipment, visibility, drop or loot
 command. The server checks the mutation again. Closing the menu changes
 neither inventory.
 
+## Healing potions
+
+The Watch supply chest contains three identified potions of Cure Light
+Wounds in one stack. Take them, right-click the stack in the backpack and
+choose Use. The character stops to drink, hiding both hand attachments
+until the clip ends. The drink overlays the current base animation, so
+the legs keep their pose. Movement or cancellation interrupts the drink.
+The menu offers Use whenever the profile advertises it. At full health
+the NWN1 profile keeps the dose and the player sees the reason in the
+log (Ctrl+J).
+Dropped potions use the base item's bottle mesh when the authored icon
+layers have no corresponding meshes.
+
+F9, Direct and Play submit the same action. RNIV v7 reserves bit 14 of
+the private action mask for Use. RNSC kind 26 carries only the item
+identity. The simulation checks membership, life, health and the profile
+effect at start and completion. The NWN1 profile reads the single-use
+Cast Spell property through iprp_spells and supports the light, moderate,
+serious and critical cure spells. Missing clips commit immediately.
+
+RNSP v4 uses 0x2000–0x3fff for drinking. Bit 12 keeps the combat guard
+when Use interrupts an attack. The low 12 bits give the sample time at
+60 Hz. The stance lasts through the drink without restarting the attack.
+RNSE kind 20 carries the actor and actual healing. A zero result goes
+only to the player who was already healthy. A successful use refreshes
+the selected page and removes the last dose. No item identity is sent
+to other players in this event.
+
 ## NPC remains
 
 Play and Direct use the same server simulation. The NWN profile reads

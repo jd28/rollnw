@@ -35,6 +35,7 @@ struct AreaRenderSourceInfo {
     uint8_t tile_orientation = 0;
     bool static_candidate = false;
     bool main_hand_occupied = false; // Set only on a rig with an attached main-hand model.
+    bool off_hand_item = false;
     bool main_hand_item = false;     // Every part attached from the reaching hand slot.
     // Transient replacement geometry is rendered but never owns a tile pick.
     // The suppressed authored tile remains the stable picking source.

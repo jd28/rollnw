@@ -183,6 +183,15 @@ type FeatEntry {
 };
 
 [[value_type]]
+type ItemSpellEntry {
+    [[index]]
+    id: int;
+    spell: int;
+    caster_level: int;
+    potion: int;
+};
+
+[[value_type]]
 type BodyBagEntry {
     [[index]]
     id: int;

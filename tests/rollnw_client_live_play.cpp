@@ -897,12 +897,16 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
             },
         },
     };
+    // A replicated drink can overlap the end of interpolated locomotion.
+    f0.actors[0].item_pose = gameplay::drink_pose_start + 30;
     (void)apply_live_pose_frames(session, std::span{&f0, 1}, 10.0);
 
     server::SimPoseFrame f1 = f0;
     f1.tick = 13;
     f1.flags = 0;
     f1.actors[0].position = {4.0f, 2.0f, 1.0f};
+    // A change of stance starts a new cursor. Do not interpolate across the flag.
+    f1.actors[0].item_pose |= gameplay::drink_pose_guard;
     f1.actors[0].scale.z = 2.0f;
     f1.actors[1].scale = {2.0f, 0.5f, 1.5f};
     f1.actors[0].yaw = 1.0f;
@@ -950,6 +954,9 @@ TEST(LivePlayClientTest, BuildLiveSceneFrameUpdatesProducesBatchSpatialAnimation
     ASSERT_EQ(updates.creature_animations.size(), 4u);
     EXPECT_EQ(updates.creature_animations[0].owner, hero);
     EXPECT_EQ(updates.creature_animations[0].locomotion, render::viewer::AreaCreatureLocomotion::walking_forward);
+    EXPECT_EQ(updates.creature_animations[0].action, render::viewer::AreaCreatureActionAnimation::drink);
+    EXPECT_TRUE(updates.creature_animations[0].combat_ready);
+    EXPECT_FLOAT_EQ(updates.creature_animations[0].action_time, 0.5f);
     EXPECT_EQ(updates.creature_animations[1].owner, runner);
     EXPECT_EQ(updates.creature_animations[1].locomotion, render::viewer::AreaCreatureLocomotion::running_forward);
     EXPECT_EQ(updates.creature_animations[2].owner, corpse);
@@ -1562,6 +1569,11 @@ void write_missing_patrol(const std::filesystem::path& project, bool dm)
     ASSERT_NE(rt.load_module_from_source("test.pack_setup", R"(
 import core.types as T;
 import nwn1.propsets as P;
+fn bind_potions(item: Item) {
+    var stats = get_propset!(P.ItemStats)(item);
+    stats.identified = 1;
+    stats.stack_size = 3;
+}
 fn bind_chest(c: Placeable) {
     var state = get_propset!(P.PlaceableState)(c);
     state.appearance = 7;
@@ -1629,6 +1641,12 @@ fn bind_wolf(c: Creature) {
         ASSERT_NE(spare, nullptr);
         ASSERT_TRUE(chest->inventory().add_item(spare));
     }
+    auto* potions = objects.load<Item>("nw_it_mpotion001");
+    ASSERT_NE(potions, nullptr);
+    auto potion_arg = smalls::Value::make_object(potions->handle());
+    potion_arg.type_id = rt.object_subtype_for_tag(ObjectType::item);
+    ASSERT_TRUE(rt.execute_script("test.pack_setup", "bind_potions", {potion_arg}).ok());
+    ASSERT_TRUE(chest->inventory().add_item(potions));
     block->placeables.push_back(chest);
     // The nearest follow-up is deliberately last in storage order.
     const std::array pack_positions{glm::vec3{13.2f, 9.0f, 0.2f},
@@ -1760,7 +1778,6 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
     ASSERT_NE(live, nullptr);
     EXPECT_FLOAT_EQ(live->poses[live->actor_index_by_handle.at(hero.to_ull())].collision_radius, 0.5f);
     EXPECT_FLOAT_EQ(live->poses[live->actor_index_by_handle.at(area->creatures[1]->handle().to_ull())].collision_radius, 0.7f);
-    uint64_t sequence = 0;
     unsigned hits = 0, incoming = 0, kills = 0, pickups = 0;
     LivePlayRuntime play;
     auto& client = play.session;
@@ -1832,17 +1849,17 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         if (!armed) { return; }
         // Interrupt a pickup before transfer. All parts of the existing
         // weapon must return on the first replacement pose.
-        for (const auto action : {Action::pickup, Action::none}) {
+        for (const auto action : {Action::pickup, Action::none, Action::drink, Action::none}) {
             const render::viewer::AreaCreatureAnimationInput input{.owner = hero, .action = action};
             ASSERT_EQ(viewer.update_area_creature_animations({&input, 1}).rejected_input_count, 0u);
             for (const auto i : parts) {
-                EXPECT_EQ(scene.static_model_instance(i)->visible, action != Action::pickup);
+                EXPECT_EQ(scene.static_model_instance(i)->visible, action == Action::none);
             }
         }
         // Exercise the same rig and its socket children through two complete guard changes.
         const auto sample = [&](bool alternate, Action action, std::string_view expected) {
             const render::viewer::AreaCreatureAnimationInput input{
-                .owner = hero, .action_time = action == Action::swing ? 0.5f : 0.0f, .action = action, .combat_ready = true, .alternate_guard = alternate};
+                .owner = hero, .action_time = action == Action::none ? 0.0f : 0.5f, .action = action, .combat_ready = true, .alternate_guard = alternate};
             (void)viewer.update_area_creature_animations({&input, 1});
             auto* cmd = gfx::begin_frame(gpu.context);
             ASSERT_NE(cmd, nullptr);
@@ -1853,11 +1870,19 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             const auto& state = scene.static_model_instance(rig)->animation;
             ASSERT_LT(state.clip, model.animations.size());
             EXPECT_EQ(model.animations[state.clip].name, expected);
-            EXPECT_EQ(state.looping, action == Action::none);
+            EXPECT_EQ(state.looping, action != Action::swing);
+            if (action == Action::drink) {
+                ASSERT_LT(state.overlay.clip, model.animations.size());
+                EXPECT_EQ(model.animations[state.overlay.clip].name, "drink");
+                EXPECT_FLOAT_EQ(state.overlay.time, 0.5f);
+            } else {
+                EXPECT_EQ(state.overlay.clip, UINT32_MAX);
+            }
             for (auto i : parts) {
-                EXPECT_TRUE(scene.static_model_instance(i)->visible);
+                EXPECT_EQ(scene.static_model_instance(i)->visible, action != Action::drink);
             }
         };
+        ASSERT_NO_FATAL_FAILURE(sample(false, Action::drink, "1hreadyr"));
         const auto rotation_error = [](const render::Pose& a, const render::Pose& b) {
             float error = 0;
             for (size_t j = 0; j < a.local.size(); ++j) {
@@ -2022,12 +2047,14 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             }
         }
     };
-    auto submit = [&](Kind kind, ObjectHandle target, int param = -1, glm::vec3 point = {}, int cell = -1, uint8_t flags = 0) {
-        server::SimCommand command{.sequence = ++sequence, .actor = hero, .target = target, .point = point, .param0 = param, .param1 = cell, .kind = kind, .flags = flags};
+    auto dispatch = [&](const server::SimCommand& command) {
         server::Status status{};
         ASSERT_TRUE(server::enqueue_sim_commands(sim, 0, {&command, 1}, {&status, 1}));
         ASSERT_EQ(status, server::Status::ok);
         ASSERT_NO_FATAL_FAILURE(step());
+    };
+    auto submit = [&](Kind kind, ObjectHandle target, int param = -1, glm::vec3 point = {}, int cell = -1, uint8_t flags = 0) {
+        dispatch({.sequence = client.next_command_sequence++, .actor = hero, .target = target, .point = point, .param0 = param, .param1 = cell, .kind = kind, .flags = flags});
     };
     const auto hero_idx = live->actor_index_by_handle.at(hero.to_ull());
     const auto check_pickup = [&](ObjectHandle pick) {
@@ -2197,7 +2224,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         const auto p = live->poses[hero_idx].position;
         ASSERT_TRUE(client.loot) << "Stopped at " << p.x << ", " << p.y << ", " << p.z;
         EXPECT_EQ(client.loot->grid.scope, supplies);
-        ASSERT_EQ(client.loot->grid.pages.front().items.size(), 2u);
+        ASSERT_EQ(client.loot->grid.pages.front().items.size(), 3u);
         ASSERT_EQ(client.open_containers.size(), 1u);
         EXPECT_EQ(client.open_containers.front(), supplies);
         ASSERT_NO_FATAL_FAILURE(check_lid(true));
@@ -2205,6 +2232,185 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         EXPECT_FALSE(client.loot);
         EXPECT_TRUE(client.open_containers.empty());
         ASSERT_NO_FATAL_FAILURE(check_lid(false));
+    };
+    const auto drink_potions = [&] {
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::interact_placeable, supplies));
+        for (int i = 0; i < 480 && !client.loot; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_TRUE(client.loot);
+        const auto& contents = client.loot->grid.pages.front().items;
+        ASSERT_EQ(contents.size(), 3u);
+        const auto potion = contents.back().item;
+        const auto& action = live->actions[hero_idx];
+        const auto* hp = objects.components().find_vitals(hero);
+        ASSERT_TRUE(hp);
+        ASSERT_EQ(hp->hp_current, hp->hp_max);
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::use_item, potion));
+        EXPECT_EQ(action.status, gameplay::ActionStatus::rejected);
+        const auto key = potion.to_ull();
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, supplies, int32_t(key), {}, int32_t(key >> 32), uint8_t(server::LootOperation::take)));
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, supplies, -1, {}, -1, uint8_t(server::LootOperation::close)));
+        const auto check_stack = [&](int count) {
+            ASSERT_TRUE(client.inventory);
+            const auto& summaries = client.inventory->summaries;
+            const auto it = std::ranges::find_if(summaries, [&](const auto& summary) { return summary.selection.object == potion; });
+            if (count) {
+                ASSERT_NE(it, summaries.end());
+                EXPECT_EQ(it->rows.back().value, std::to_string(count));
+            } else {
+                EXPECT_EQ(it, summaries.end());
+                EXPECT_FALSE(objects.valid(potion));
+            }
+        };
+        ASSERT_NO_FATAL_FAILURE(check_stack(3));
+        // The potion has three icon layers but only its base item supplies a
+        // ground mesh. Round-trip the actual Watch stack through the client.
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::drop_item, potion));
+        for (int i = 0; i < 180 && !client.item_transfers.contains(key); ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_TRUE(client.item_transfers.contains(key));
+        const auto& dropped = client.item_transfers.at(key);
+        ASSERT_TRUE(dropped);
+        ASSERT_EQ(dropped->visual.models.size(), 1u);
+        EXPECT_EQ(dropped->visual.models.front().model, "it_potion_000");
+        if (graphics) {
+            constexpr render::viewer::ViewerViewport viewport{0, 0, 256, 256};
+            auto& viewer = *session;
+            const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+            ASSERT_TRUE(sync_live_play_scene(play, viewer, now));
+            ASSERT_TRUE(play.installed_items.contains(key));
+            viewer.camera().set_orbit_view(dropped->position, 3.0f, 90.0f, 48.0f);
+            viewer.set_area_hover_outline(ObjectHandle{}, true);
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_TRUE(cmd);
+            viewer.tick(0);
+            viewer.render(cmd, viewport);
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, "tmp/gameplay/potion-locate.png"));
+            gfx::wait_idle(gpu.context);
+            const auto& records = *viewer.scene()->area_render_scene;
+            const auto bounds = render::viewer::collect_area_object_bounds(potion, records.bounds(),
+                records.flags(), records.kinds(), records.object_handles());
+            ASSERT_EQ(bounds.status, render::viewer::AreaObjectBoundsStatus::found);
+            const auto clip = viewer.camera().get_projection_matrix() * viewer.camera().get_view_matrix()
+                * glm::vec4{bounds.bounds.center(), 1.0f};
+            ASSERT_GT(clip.w, 0);
+            EXPECT_EQ(viewer.update_area_item_hover((glm::vec2{clip} / clip.w + 1.0f) * 128.0f, viewport), potion);
+        }
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::pickup_item, potion));
+        for (int i = 0; i < 240 && client.item_transfers.at(key); ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_FALSE(client.item_transfers.at(key));
+        ASSERT_NO_FATAL_FAILURE(check_stack(3));
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::inspect_item, potion, -1, {}, 501));
+        ASSERT_EQ(client.item_inspection.actions, server::item_action_use);
+        const auto use_potion = [&] {
+            PreviewInputSample input{};
+            ASSERT_TRUE(set_preview_item_action(input, {potion, -1, PreviewItemAction::use_item}));
+            ASSERT_EQ(enqueue_live_preview_inputs(client, {&input, 1}).enqueued, 1u);
+            server::SimCommandPacket packet;
+            ASSERT_EQ(drain_live_command_packets(client, {&packet, 1}), 1u);
+            ASSERT_EQ(packet.commands.size(), 1u);
+            ASSERT_NO_FATAL_FAILURE(dispatch(packet.commands.front()));
+        };
+        ASSERT_NO_FATAL_FAILURE(use_potion());
+        EXPECT_EQ(action.status, gameplay::ActionStatus::full_health);
+        ASSERT_NO_FATAL_FAILURE(check_stack(3));
+        EXPECT_EQ(client.pending_heal, 0);
+        const auto capture_potion = [&](const char* file) {
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_TRUE(cmd);
+            session->render(cmd, {0, 0, 256, 256});
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, file));
+            gfx::wait_idle(gpu.context);
+        };
+        for (int remaining = 2; remaining >= 0; --remaining) {
+            const auto amount = remaining == 1 ? std::min(12, hp->hp_max - 1) : 1;
+            const auto hurt = rt.execute_script("nwn1.hitpoints", "apply_damage",
+                {smalls::Value::make_object(hero), smalls::Value::make_int(amount)});
+            ASSERT_TRUE(hurt.ok()) << hurt.error_message;
+            const auto before_hp = hp->hp_current;
+            if (graphics) { ASSERT_GT(action.drink_ticks, 1u); }
+            if (remaining == 2 && action.drink_ticks) {
+                ASSERT_NO_FATAL_FAILURE(use_potion());
+                ASSERT_EQ(action.phase, gameplay::ActionPhase::drinking);
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::cancel_action, ObjectHandle{}));
+                ASSERT_NO_FATAL_FAILURE(check_stack(3));
+                EXPECT_EQ(hp->hp_current, before_hp);
+            }
+            // Interrupt a real attack before impact. Later drinks come from rest.
+            const bool in_guard = remaining == 2 && action.drink_ticks;
+            if (in_guard) {
+                // Direct starts by the wolves. Crossing their reach to get to
+                // the scout can kill the untrained avatar before the test starts.
+                const auto target = dm ? area->creatures[2]->handle() : scout;
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::attack_target, target));
+                for (int i = 0; i < 360 && action.phase != gameplay::ActionPhase::attacking; ++i) {
+                    ASSERT_NO_FATAL_FAILURE(step());
+                }
+                ASSERT_EQ(action.phase, gameplay::ActionPhase::attacking) << "HP " << hp->hp_current << "/" << hp->hp_max;
+            }
+            const auto revision = client.inventory->grid.context.sequence;
+            ASSERT_NO_FATAL_FAILURE(use_potion());
+            bool saw_drink = false;
+            for (int i = 0; i < 180 && action.phase == gameplay::ActionPhase::drinking; ++i) {
+                EXPECT_TRUE(gameplay::is_drink_pose(gameplay::item_action_pose(action)));
+                const auto pose = std::ranges::find(scene.creature_animations, hero, &render::viewer::AreaCreatureAnimationInput::owner);
+                ASSERT_NE(pose, scene.creature_animations.end());
+                if (pose->action == render::viewer::AreaCreatureActionAnimation::drink) {
+                    saw_drink = true;
+                    EXPECT_EQ(pose->combat_ready, in_guard);
+                    EXPECT_LT(pose->action_time, 1.5f);
+                }
+                if (graphics && remaining > 0 && action.elapsed_ticks == action.drink_ticks / 2) {
+                    const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+                    ASSERT_TRUE(sync_live_play_scene(play, *session, now));
+                    session->camera().set_orbit_view(live->poses[hero_idx].position + glm::vec3{0, 0, 0.8f}, 3.8f, 0.0f, 23.0f);
+                    session->tick(0);
+                    ASSERT_NO_FATAL_FAILURE(capture_potion(in_guard ? "tmp/gameplay/drink-guard.png" : "tmp/gameplay/drink-midpoint.png"));
+                }
+                EXPECT_EQ(hp->hp_current, before_hp);
+                EXPECT_EQ(client.inventory->grid.context.sequence, revision);
+                ASSERT_NO_FATAL_FAILURE(step());
+            }
+            ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
+            EXPECT_EQ(saw_drink, action.drink_ticks != 0);
+            EXPECT_GT(client.inventory->grid.context.sequence, revision);
+            ASSERT_NO_FATAL_FAILURE(check_stack(remaining));
+            const auto healed = hp->hp_current - before_hp;
+            EXPECT_EQ(client.pending_heal, healed);
+            if (amount == 1 && remaining == 2) { EXPECT_EQ(healed, 1); }
+            EXPECT_GE(healed, std::min(3, amount));
+            EXPECT_LE(healed, 10);
+            EXPECT_LE(hp->hp_current, hp->hp_max);
+            if (graphics) {
+                auto& viewer = *session;
+                const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+                ASSERT_TRUE(sync_live_play_scene(play, viewer, now));
+                auto& installed = *viewer.scene();
+                const auto pos = live->poses[hero_idx].position;
+                viewer.camera().set_orbit_view(pos + glm::vec3{0, 0, 0.8f}, 3.8f, 90.0f * float(remaining), 42.0f);
+                const auto count = installed.particles.size();
+                emit_potion_healing(installed, pos);
+                ASSERT_EQ(installed.particles.size(), count + (remaining == 2 ? 1 : 0));
+                for (int i = 0; i < 12; ++i) {
+                    viewer.tick(33);
+                }
+                ASSERT_EQ(installed.particles.back().system.live_particles_per_emitter.front(), 30u);
+                const auto file = "tmp/gameplay/drink" + std::to_string(remaining) + ".png";
+                ASSERT_NO_FATAL_FAILURE(capture_potion(file.c_str()));
+                for (int i = 0; i < 40; ++i) {
+                    viewer.tick(33);
+                }
+                EXPECT_EQ(installed.particles.back().system.live_particles_per_emitter.front(), 0u);
+            }
+            client.pending_heal = 0;
+        }
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::use_item, potion));
+        EXPECT_EQ(action.status, gameplay::ActionStatus::rejected);
+        EXPECT_EQ(client.pending_heal, 0);
     };
     if (dm) {
         // Direct controls the DM avatar and skips the player's quest and combat.
@@ -2225,6 +2431,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         }
         ASSERT_NO_FATAL_FAILURE(drop_sword(live->poses[hero_idx].position));
         ASSERT_NO_FATAL_FAILURE(visit_chest());
+        ASSERT_NO_FATAL_FAILURE(drink_potions());
         server::release_sim_session_on_disconnect(sim, 0);
         kernel::unload_module();
         return;
@@ -2327,7 +2534,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     EXPECT_NE(fields[2].value.find("scout's dagger"), std::string::npos);
     EXPECT_EQ(fields[3].label, "Value");
     EXPECT_TRUE(fields[3].value.ends_with(" gp"));
-    EXPECT_EQ(client.item_inspection.equip_slots, 0u);
+    EXPECT_EQ(client.item_inspection.actions, 0u);
     ASSERT_NO_FATAL_FAILURE(inspect(sword, -1));
     EXPECT_TRUE(fields.empty());
     ASSERT_NO_FATAL_FAILURE(inspect(starter, 0));
@@ -2416,8 +2623,8 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_NO_FATAL_FAILURE(change_hand(Kind::unequip_item));
     ASSERT_TRUE(weapon.empty());
     ASSERT_NO_FATAL_FAILURE(inspect(starter, -1));
-    EXPECT_NE(client.item_inspection.equip_slots & (1u << 4), 0u);
-    EXPECT_EQ(client.item_inspection.equip_slots & 1u, 0u);
+    EXPECT_NE(client.item_inspection.actions & (1u << 4), 0u);
+    EXPECT_EQ(client.item_inspection.actions & 1u, 0u);
     ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 1));
     ASSERT_NO_FATAL_FAILURE(inspect(starter, -1));
     EXPECT_TRUE(fields.empty());
@@ -2893,6 +3100,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     collect_live_interactive_pick_candidates(client, doors, indices, picks);
     EXPECT_EQ(std::ranges::count(picks, body), 0);
     EXPECT_EQ(std::ranges::count(picks, bag), 0);
+    ASSERT_NO_FATAL_FAILURE(drink_potions());
     server::release_sim_session_on_disconnect(sim, 0);
     session.reset();
     if (graphics) { device.shutdown(); }

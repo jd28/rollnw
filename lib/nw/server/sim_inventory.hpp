@@ -9,11 +9,14 @@
 namespace nw::server {
 struct SimRuntime;
 
-// RNIV v6 answers one right-click. An empty row list means the item is
-// no longer available. A zero request id identifies ordinary grid packets.
+// RNIV v6/v7 answers one right-click. Version 7 adds the profile's Use action.
+// An empty row list means the item is no longer available. A zero request id
+// identifies ordinary grid packets.
+inline constexpr uint32_t item_equip_mask = (1u << 14) - 1;
+inline constexpr uint32_t item_action_use = 1u << 14;
 struct ItemInspection {
     int32_t request = 0;
-    uint32_t equip_slots = 0;
+    uint32_t actions = 0; // Wearable slots in bits 0..13, Use in bit 14.
     NamedInspection details;
 };
 

@@ -1,5 +1,6 @@
-from nwn1.propsets import { SpellEntry, EncounterSpawn, CreatureDescriptor, CreatureStats, CreatureAppearance, ItemStats };
-from nwn1.rules import { BodyBagEntry };
+from nwn1.propsets import { SpellEntry, EncounterSpawn, CreatureDescriptor, CreatureStats, CreatureAppearance, CreatureHealth, ItemStats };
+from nwn1.rules import { BodyBagEntry, ItemSpellEntry };
+import nwn1.constants as Const;
 import core.combat as CoreCombat;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
@@ -736,9 +737,59 @@ fn unequip_item(creature: Creature, slot: int): object {
     return Item.unequip_item(creature, CoreItem.EquipIndex(slot)) as object;
 }
 
-// The player grid exposes the fourteen wearable slots. Keep eligibility
-// identical to an actual equip request, including proficiency callbacks.
-fn item_action_slots(creature: Creature, item: Item): int {
+// Only one single-use Cast Spell property is supported. The subtype indexes
+// iprp_spells, not spells. Reject ambiguous and unsupported effects.
+fn healing_potion(item: Item): ItemSpellEntry {
+    var none = ItemSpellEntry {};
+    var stats = get_propset!(ItemStats)(item);
+    if (stats.base_item != Const.base_item_potions as int && stats.base_item != Const.base_item_enchanted_potion as int) { return none; }
+    if (stats.identified == 0 || stats.stack_size <= 0) { return none; }
+    var properties = CoreItem.item_properties(item);
+    if (Array.len(properties) != 1) { return none; }
+    var ip = properties[0];
+    if (ip.prop_type != Const.ip_cast_spell as int || ip.cost_table != 3 || ip.cost_value != 1) { return none; }
+    var entries = load_config!(ItemSpellEntry)("nwn1.data.iprp_spells");
+    if (ip.subtype < 0 || ip.subtype >= Array.len(entries)) { return none; }
+    var entry = Array.get(entries, ip.subtype);
+    if (entry.id != ip.subtype || entry.potion != 1 || entry.caster_level < 1) { return none; }
+    if (cure_dice(entry.spell) == 0) { return none; }
+    return entry;
+}
+
+fn cure_dice(spell: int): int {
+    if (spell == 32) { return 1; } // Light
+    if (spell == 34) { return 2; } // Moderate
+    if (spell == 35) { return 3; } // Serious
+    if (spell == 31) { return 4; } // Critical
+    return 0;
+}
+
+// -1 rejects, zero means already healthy, positive means ready (check) or
+// actual HP restored (commit). Checks never roll dice or consume an item.
+fn use_item(creature: Creature, item: Item, commit: bool): int {
+    var entry = healing_potion(item);
+    var health = get_propset!(CreatureHealth)(creature);
+    if (entry.potion != 1 || health.hp_current <= 0 || !CoreItem.inventory_has_item(creature as object, item)) { return -1; }
+    if (health.hp_current >= health.hp_max) { return 0; }
+    if (!commit) { return 1; }
+
+    var dice = cure_dice(entry.spell);
+    var bonus = entry.caster_level;
+    if (bonus > dice * 5) { bonus = dice * 5; }
+    var healing = CoreCombat.roll_dice(dice, 8, bonus, 1);
+    if (healing <= 0) { return -1; }
+    var stats = get_propset!(ItemStats)(item);
+    if (stats.stack_size == 1) {
+        if (!CoreItem.inventory_remove_item(creature as object, item)) { return -1; }
+    } else {
+        stats.stack_size -= 1;
+    }
+    return Hitpoints.heal_damage(creature, healing);
+}
+
+// Bits 0..13 are wearable slots, bit 14 enables Use in the backpack.
+fn item_actions(creature: Creature, item: Item): int {
+    if (healing_potion(item).potion == 1) { return Bits.shl(1, 14); }
     var stats = get_propset!(ItemStats)(item);
     var kind = CoreItem.BaseItemType(stats.base_item);
     if (!BaseItems.exists(kind)) { return 0; }

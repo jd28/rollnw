@@ -17,7 +17,7 @@
 namespace nw::server {
 
 constexpr uint16_t sim_command_wire_version = 1;
-constexpr uint16_t sim_pose_wire_version = 3;
+constexpr uint16_t sim_pose_wire_version = 4;
 constexpr uint16_t sim_event_wire_version = 2;
 constexpr uint16_t sim_conversation_wire_version = 2;
 constexpr uint16_t sim_journal_wire_version = 2;
@@ -82,6 +82,7 @@ enum class SimCommandKind : uint8_t {
     equipment_visibility = 23,      // target = equipped item, param0 = slot, param1 = hidden (0/1)
     loot = 24,                      // target = placeable or remains, flags = LootOperation, param0/1 = item low/high, param2 = packed cell or page
     inspect_item = 25,              // target = item, param0 = -2 loot / -1 pack / equipment slot, param1 = positive menu request id
+    use_item = 26,                  // target = item in the actor's backpack
 };
 
 enum class LootOperation : uint8_t { close = 1,
@@ -128,7 +129,7 @@ struct SimPoseWireRow {
     uint16_t pose_flags = 0;
     uint8_t action_kind = 0;
     uint8_t action_phase = 0;
-    uint16_t item_pose = 0; // v3 item_action_pose, reserved zero in v1/v2.
+    uint16_t item_pose = 0; // v3/v4 item_action_pose, reserved zero in v1/v2.
     int32_t hp_current = 0;
     int32_t hp_max = 0;
 
@@ -170,12 +171,13 @@ enum class SimEventKind : uint8_t {
     control_changed = 17,         // source = previous_actor, target = new_controlled_actor, value0 = possessed (0/1)
     attack_windup = 18,           // source starts a swing at target, value0 = 1..255 ticks to impact. Zero cancels source's windup.
     container_state_changed = 19, // source = area, target = placeable, value0 = open (0/1), no contents
+    item_used = 20,               // source = drinker, value0 = HP restored, zero for private full-health response
 };
 
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::inspect_item);
+        && raw <= static_cast<uint8_t>(SimCommandKind::use_item);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept
@@ -188,7 +190,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_event_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
-        && raw <= static_cast<uint8_t>(SimEventKind::container_state_changed);
+        && raw <= static_cast<uint8_t>(SimEventKind::item_used);
 }
 
 struct SimEventRow {

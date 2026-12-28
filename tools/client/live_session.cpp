@@ -122,6 +122,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::unequip_item:
     case SimCommandKind::move_inventory:
     case SimCommandKind::loot:
+    case SimCommandKind::use_item:
     case SimCommandKind::inspect_item:
     case SimCommandKind::equipment_visibility:
     case SimCommandKind::inventory_page:
@@ -260,6 +261,7 @@ void reset_live_session(LivePlaySession& session) noexcept
 
     session.recent_events.clear();
     session.outcomes = {};
+    session.pending_heal = 0;
     session.respawn = LiveRespawnState::ready;
     session.attack_target = ObjectHandle{};
     session.item_transfers.clear();
@@ -741,6 +743,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
             session.pending_move_axis.reset();
             session.last_move_axis_nonzero = false;
             std::erase_if(session.pending_commands, [](const auto& cmd) { return !server::is_dm_command_kind(cmd.kind); });
+            session.pending_heal = 0;
             if (!dead) { session.outcomes = {}; }
         }
         session.paused = (frame.flags & server::sim_pose_frame_flag_paused) != 0;
@@ -859,6 +862,15 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.outcomes.front() = {batch.tick, batch.area, ev};
                 break;
             }
+            case server::SimEventKind::item_used:
+                if (ev.source == session.controlled_actor) {
+                    if (ev.value0 > 0) {
+                        session.pending_heal = ev.value0;
+                    } else if (ev.value0 == 0) {
+                        LOG_F(INFO, "[inventory] Already at full health. Potion kept.");
+                    }
+                }
+                break;
             case server::SimEventKind::command_rejected:
                 if (ev.source == session.controlled_actor) {
                     const auto kind = static_cast<server::SimCommandKind>(ev.value0);
@@ -870,6 +882,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                         LOG_F(INFO, "[inventory] Cannot change visibility for that item.");
                     } else if (kind == server::SimCommandKind::inventory_page) {
                         LOG_F(INFO, "[inventory] Inventory unavailable. Close and reopen to retry.");
+                    } else if (kind == server::SimCommandKind::use_item) {
+                        LOG_F(INFO, "[inventory] Cannot use that item.");
                     } else if (kind == server::SimCommandKind::drop_item) {
                         LOG_F(INFO, "[inventory] Cannot drop that item here.");
                     } else if (kind == server::SimCommandKind::equip_item || kind == server::SimCommandKind::unequip_item
@@ -885,6 +899,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.item_inspection = {};
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
+                session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
                 session.resync_in_progress = true;
@@ -988,6 +1003,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.item_inspection = {};
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
+                session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
                 session.area_handle = ev.target;
@@ -1041,6 +1057,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
             case server::SimEventKind::control_changed:
                 session.outcomes = {};
+                session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
                 if (ev.target != ObjectHandle{} && ev.target != session.controlled_actor) {
@@ -1309,7 +1326,7 @@ size_t sample_interpolated_live_poses(const LivePlaySession& session,
             .pose_flags = to_pose->pose_flags,
             .action_kind = to_pose->action_kind,
             .action_phase = to_pose->action_phase,
-            .item_pose = to_pose->item_pose && !same_sample && (from_pose->item_pose >> 14) == (to_pose->item_pose >> 14)
+            .item_pose = to_pose->item_pose && from_pose->item_pose && !same_sample && gameplay::item_pose_clip(from_pose->item_pose) == gameplay::item_pose_clip(to_pose->item_pose)
                 ? static_cast<uint16_t>(std::lround(glm::mix(float(from_pose->item_pose), float(to_pose->item_pose), t)))
                 : to_pose->item_pose,
             .hp_current = to_pose->hp_current,
@@ -1378,6 +1395,10 @@ LiveCommandBuildStats enqueue_live_preview_inputs(LivePlaySession& session,
             case gameplay::ActionKind::pickup:
                 item_cmd.kind = server::SimCommandKind::pickup_item;
                 valid_item = item_cmd.target != ObjectHandle{};
+                break;
+            case gameplay::ActionKind::use_item:
+                item_cmd.kind = server::SimCommandKind::use_item;
+                valid_item = item_cmd.target.type == ObjectType::item && sample.item_action.slot == -1;
                 break;
             case gameplay::ActionKind::drop:
                 item_cmd.kind = server::SimCommandKind::drop_item;

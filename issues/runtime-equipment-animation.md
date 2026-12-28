@@ -139,10 +139,13 @@ marker. The action retains its commit status until the pose finishes, so it
 never repeats the mutation or result. Replacement before commit leaves ownership
 unchanged; replacement afterward keeps the committed state. No general animation
 event dispatcher, separate stow/draw swap sequence, or action queue is added.
-The hand clips overlay only their authored channels on the continuing base pose;
-the supplied clips leave root, pelvis and legs unkeyed. The Ozz backend retains
-channel presence when compiling clips so bind-pose fill does not overwrite those
-base channels. Equipment visual replacement preserves the base playback clock.
+Hand draws and drinking use one masked overlay on the continuing base pose.
+At import each clip resolves its animation root on the destination rig. The
+mask includes that joint and its descendants. An empty root allows all
+authored channels. An unresolved root leaves the entire base pose intact.
+The custom sampler checks the per-track mask. Ozz combines it with authored
+channel presence during compilation. Full-pose playback keeps every key.
+Equipment visual replacement preserves the base playback clock.
 The stripped NWN dedicated distribution has model index entries without rig
 payloads. It therefore takes the no-clip fallback unless animation metadata is
 supplied with its content; this is not yet a portable server content package.

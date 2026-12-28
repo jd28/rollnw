@@ -142,6 +142,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
         const bool tick_ok
             = tick_stats.status == PreviewStatus::ok;
         if (tick_stats.action_result.status != PreviewItemStatus::none) {
+            if (tick_stats.action_result.healed > 0) { preview.pending_heal = tick_stats.action_result.healed; }
             const auto status = tick_stats.action_result.status;
             if (status != PreviewItemStatus::accepted && status != PreviewItemStatus::applied
                 && status != PreviewItemStatus::cancelled) {
