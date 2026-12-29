@@ -3,10 +3,10 @@
 **Version**: 0.9.0
 **Last Updated**: 2026-12-29
 
-Smalls gives us a way to define and test the scripting features needed to
-build an RPG. Writing a quest, for example, tells us which events a script
-needs to observe, what state it can read and which actions it can request.
-Those needs guide the design of the language and its interface to the engine.
+The design of Smalls starts with the tasks an RPG script needs to perform.
+A quest script, for example, might respond to a creature's death, update
+a shared objective and check one character's inventory. These tasks
+determine which events, data and actions the engine exposes to scripts.
 
 **This design is evolving.** Syntax, type rules, standard library functions
 and engine bindings may change between revisions. The contracts below

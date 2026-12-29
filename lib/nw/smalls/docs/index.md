@@ -1,12 +1,13 @@
 # Smalls
 
-Smalls is rollnw's scripting language for RPGs. We use it to explore
-which features game authors need. For example, the [patrol quest](../../../../tests/gameplay/patrol.smalls)
-shares the wolf count across players and checks each player's inventory
-separately when they report to the scout.
+Smalls is rollnw's scripting language for RPGs. Its design follows the
+needs of game authors. For example, the
+[patrol quest](../../../../tests/gameplay/patrol.smalls) tracks wolf kills
+for the whole group but checks each character's inventory separately
+when they report to the scout.
 
-**Syntax, language features and script APIs can change** as we learn
-from building encounters, combat rules and tools. Pin the rollnw revision
+**Syntax, language features and script APIs can change** as new encounters,
+combat rules and tools expose gaps in the language. Pin the rollnw revision
 your project uses. When upgrading, check your scripts and replay the
 affected encounters.
 

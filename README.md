@@ -1,33 +1,36 @@
 # rollnw
 
-We're building **rollnw**, a modern, open-source RPG engine and toolset
-inspired by *Neverwinter Nights* (NWN).
+**rollnw** is a modern, open-source RPG engine and toolset inspired by
+*Neverwinter Nights* (NWN). The project is written in C++ and is under
+active development.
 
-What we love about NWN is that players can become world builders and
-Dungeon Masters. You can spend an evening designing a villain's lair,
-then play the villain yourself when your friends decide to negotiate
-their way past the fight.
+NWN gave players the tools to build adventures, run sessions as Dungeon
+Masters, and host persistent worlds. The goal of rollnw is to extend that
+creative control to the design of the game itself.
 
 [Explore the client](tools/client/README.md) · [Watch collaborative editing](https://youtu.be/RPTEqQSBILA) · [Follow the roadmap](ROADMAP.md)
 
 ## An engine for original RPGs
 
-Our goal is to make the same tools useful for a turn-based science fiction
-game and a real-time fantasy adventure. Creators should be able to bring
-their own art, design the interface, and write the rules for everything
-from character creation to combat.
+The engine handles rendering, navigation, and networking. Game authors
+define rules in [Smalls](lib/nw/smalls/docs/index.md), rollnw's scripting
+language. This lets a project specify how characters advance, which actions
+they can take, and how the game resolves those actions.
 
-We want rollnw to support single-player stories, weekly campaigns with
-friends, and persistent worlds run by communities. In a world that spans
-several servers, players should be able to take the same character from
-one region to the next.
+The same editor and server could then support a turn-based science fiction
+RPG and a real-time fantasy game, each with its own rules, art, and
+interface.
 
-## What you can do today
+The project targets single-player adventures, cooperative campaigns, and
+community-run persistent worlds. One long-term goal is for players to
+travel between regions hosted on different servers without having to
+export or recreate their characters.
 
-We're starting with the NWN ruleset. You can import a module, edit an area with
-another builder, and press **F9** to walk through your changes. We use
-[Smalls](lib/nw/smalls/docs/index.md) to write game rules and explore
-what RPG authors need from a scripting language.
+## Current capabilities
+
+NWN is the first supported ruleset. The client can import an NWN module
+into an editable project. Multiple builders can work on the same area,
+and each can press **F9** to explore a private copy of the current edits.
 
 - [Try the editor](tools/client/docs/editing.md) or [play a module](tools/client/docs/gameplay.md)
 - [Host a local game](tools/server/README.md)
@@ -55,8 +58,8 @@ cmake --build --preset linux-renderer-dev --target rollnw-client mudl
 
 [Documentation](docs/README.md) · [Releases](docs/releases.md) · [Issues](issues/README.md)
 
-Smalls evolves as we build RPG features. Its syntax and APIs can change.
-Pin a revision for scripts and C++ builds.
+Smalls evolves with the scripting needs of RPG authors. Its syntax, script
+APIs, and the engine's C++ interfaces can change. Pin a revision for builds.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![ci](https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg)](https://github.com/jd28/rollnw/actions/workflows/ci.yml)
