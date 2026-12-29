@@ -34,6 +34,8 @@ checkpoint history. Related work that remains unresolved stays active.
 
 ## Renderer work
 
+- [Isolate invalid particle effects](renderer-particle-failure-isolation.md) — keep unrelated gear changes, loot bag spawning and corpse removal working when an effect fails validation.
+
 Start with [renderer status and next work](rendering-performance-overhaul.md)
 and [workload requirements](render-perf-workload-contract.md). The status page
 owns the current priority and unresolved backlog; it replaces the old collection
