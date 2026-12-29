@@ -27,7 +27,7 @@ std::optional<float> main_water_level(const PreviewScene& scene)
             const auto size = primitive.bounds.max - primitive.bounds.min;
             const float area = size.x * size.y;
             const float z = primitive.bounds.center().z + instances[i].root[3].z;
-            if (size.z <= 0.08f && std::isfinite(z) && std::isfinite(area) && area > 0) {
+            if (size.z <= kWaterLevelTolerance && std::isfinite(z) && std::isfinite(area) && area > 0) {
                 levels.emplace_back(z, area);
             }
         }
@@ -40,7 +40,7 @@ std::optional<float> main_water_level(const PreviewScene& scene)
         float area = 0;
         do {
             area += levels[i++].y;
-        } while (i < levels.size() && levels[i].x - z <= 0.08f);
+        } while (i < levels.size() && levels[i].x - z <= kWaterLevelTolerance);
         if (area > best) {
             level = z;
             best = area;
@@ -49,9 +49,46 @@ std::optional<float> main_water_level(const PreviewScene& scene)
     return level;
 }
 
-// Project solid faces into a single atlas so the distance field crosses
-// rotated tile boundaries. Empty cells and the water mesh itself stay wet.
-template <bool liquid = false>
+// Slice before XY projection discards vertical walls. A crossing has one
+// vertex on one side and two on the other, regardless of face winding.
+void rasterize_waterline(WaterShoreMap& map, glm::vec3 a, glm::vec3 b, glm::vec3 c)
+{
+    if ((a.z > kShoreHeight) == (b.z > kShoreHeight)) {
+        std::swap(a, c);
+    } else if ((a.z > kShoreHeight) == (c.z > kShoreHeight)) {
+        std::swap(a, b);
+    }
+    const auto intersect = [a](glm::vec3 v) {
+        return glm::mix(glm::vec2(a), glm::vec2(v), (kShoreHeight - a.z) / (v.z - a.z));
+    };
+    auto p = intersect(b), q = intersect(c);
+    // Step on the longer axis so a steep or edge-on face leaves no gaps.
+    const bool steep = std::abs(q.y - p.y) > std::abs(q.x - p.x);
+    if (steep) {
+        std::swap(p.x, p.y);
+        std::swap(q.x, q.y);
+    }
+    if (p.x > q.x) { std::swap(p, q); }
+    const float width = float(steep ? map.height : map.width);
+    const float height = float(steep ? map.width : map.height);
+    const int first = int(std::clamp(std::floor(p.x + 0.5f), 0.0f, width));
+    const int end = int(std::clamp(std::floor(q.x + 0.5f) + 1.0f, 0.0f, width));
+    const float slope = q.x > p.x ? (q.y - p.y) / (q.x - p.x) : 0.0f;
+    for (int x = first; x < end; ++x) {
+        const float y = p.y + (std::clamp(float(x), p.x, q.x) - p.x) * slope + 0.5f;
+        if (!(y >= 0 && y < height)) { continue; }
+        const auto index = steep ? x * map.width + uint32_t(y) : uint32_t(y) * map.width + x;
+        map.texels[index].r = 0;
+    }
+}
+
+enum class SurfacePass {
+    liquid,
+    selection,
+    shore,
+};
+
+template <SurfacePass pass>
 void rasterize_banks(WaterShoreMap& map, std::span<const AreaSurfaceTriangle> triangles,
     const glm::mat4& root, float texels_per_metre, float water_z)
 {
@@ -59,19 +96,26 @@ void rasterize_banks(WaterShoreMap& map, std::span<const AreaSurfaceTriangle> tr
         const auto p = root * glm::vec4(vertex, 1.0f);
         return glm::vec3{glm::vec2(p) * texels_per_metre - 0.5f, p.z - water_z};
     };
+    const auto finite = [](glm::vec3 p) {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+    };
     const glm::vec2 extent{map.width, map.height};
     for (const auto& triangle : triangles) {
         const auto a = project(triangle.v0), b = project(triangle.v1), c = project(triangle.v2);
+        if (!finite(a) || !finite(b) || !finite(c)) { continue; }
         const auto hi = glm::max(a, glm::max(b, c));
-        if constexpr (liquid) {
-            if (std::abs(a.z) > 0.08f || std::abs(b.z) > 0.08f || std::abs(c.z) > 0.08f) { continue; }
-        } else if (hi.z <= 0.05f) {
+        const auto lo = glm::min(a, glm::min(b, c));
+        if constexpr (pass == SurfacePass::liquid) {
+            if (lo.z < -kWaterLevelTolerance || hi.z > kWaterLevelTolerance) { continue; }
+        } else if (hi.z <= kShoreHeight) {
             continue;
+        }
+        if constexpr (pass == SurfacePass::shore) {
+            if (lo.z <= kShoreHeight) { rasterize_waterline(map, a, b, c); }
         }
         const auto ab = b - a, ac = c - a;
         const float det = ab.x * ac.y - ab.y * ac.x;
-        if (!std::isfinite(det) || std::abs(det) < 1.0e-6f) { continue; }
-        const auto lo = glm::min(a, glm::min(b, c));
+        if (!std::isfinite(det) || det < 1.0e-6f) { continue; }
         const glm::ivec2 first{glm::clamp(glm::ceil(glm::vec2(lo)), glm::vec2(0), extent)};
         const glm::ivec2 end{glm::clamp(glm::floor(glm::vec2(hi)) + 1.0f, glm::vec2(0), extent)};
         const glm::vec2 du = glm::vec2(ac.y, -ac.x) / det;
@@ -83,13 +127,16 @@ void rasterize_banks(WaterShoreMap& map, std::span<const AreaSurfaceTriangle> tr
                 if (u < -0.0001f || v < -0.0001f || u + v > 1.0001f) { continue; }
                 const float height = a.z + u * ab.z + v * ac.z;
                 auto& pixel = map.texels[static_cast<size_t>(y) * map.width + x];
-                if constexpr (liquid) {
+                if constexpr (pass == SurfacePass::liquid) {
                     pixel.b = 1;
                     continue;
                 }
-                if (!(height > 0.05f)) { continue; }
-                pixel.r = 0;
-                pixel.g = std::max(pixel.g, static_cast<uint8_t>(std::min(height, 16.0f) * (255.0f / 16.0f) + 0.5f));
+                if (!(height > kShoreHeight)) { continue; }
+                if constexpr (pass == SurfacePass::selection) {
+                    pixel.r = 0;
+                } else {
+                    pixel.g = std::max(pixel.g, static_cast<uint8_t>(std::min(height, 16.0f) * (255.0f / 16.0f) + 0.5f));
+                }
             }
         }
     }
@@ -113,11 +160,21 @@ WaterShoreMap build_water_shore_map(int tiles_x, int tiles_y, float water_z,
         if (instance.geometry_index >= ranges.size()) { continue; }
         const auto& range = ranges[instance.geometry_index];
         if (range.first_triangle > triangles.size() || range.triangle_count > triangles.size() - range.first_triangle
-            || range.fadeable_triangle_count >= range.triangle_count) { continue; }
-        rasterize_banks(map, triangles.subspan(range.first_triangle, range.triangle_count - range.fadeable_triangle_count),
-            instance.root, density, water_z);
+            || range.fadeable_triangle_count >= range.triangle_count
+            || range.liquid_triangle_count > range.triangle_count - range.fadeable_triangle_count) { continue; }
+        const auto solid = triangles.subspan(range.first_triangle, range.triangle_count - range.fadeable_triangle_count);
+        rasterize_banks<SurfacePass::liquid>(map, solid.first(range.liquid_triangle_count), instance.root, density, water_z);
+        rasterize_banks<SurfacePass::shore>(map, solid.subspan(range.liquid_triangle_count), instance.root, density, water_z);
     }
-    if (std::none_of(map.texels.begin(), map.texels.end(), [](const auto& pixel) { return pixel.r == 0; })) { return {}; }
+    // Over water, only actual intersections seed distance. Dry ground
+    // still counts as land and elevated surfaces keep their reflection.
+    bool has_bank = false;
+    for (auto& pixel : map.texels) {
+        if (!pixel.b && pixel.g) { pixel.r = 0; }
+        pixel.b = 0;
+        has_bank |= pixel.r == 0;
+    }
+    if (!has_bank) { return {}; }
 
     // Two chamfer passes in place. Red saturates at eight metres. Never
     // pull a neighbour from across a row boundary or the far side of the map.
@@ -168,8 +225,8 @@ std::vector<uint32_t> connected_liquid_tiles(int tiles_x, int tiles_y,
             || range.liquid_triangle_count > range.triangle_count - range.fadeable_triangle_count) { return {}; }
         const auto solid = triangles.subspan(range.first_triangle, range.triangle_count - range.fadeable_triangle_count);
         if (!range.liquid_triangle_count) { continue; }
-        rasterize_banks<true>(map, solid.first(range.liquid_triangle_count), instance.root, density, hit.z);
-        rasterize_banks(map, solid.subspan(range.liquid_triangle_count), instance.root, density, hit.z);
+        rasterize_banks<SurfacePass::liquid>(map, solid.first(range.liquid_triangle_count), instance.root, density, hit.z);
+        rasterize_banks<SurfacePass::selection>(map, solid.subspan(range.liquid_triangle_count), instance.root, density, hit.z);
     }
     std::vector<uint8_t> selected(size_t(tiles_x) * tiles_y);
     std::vector<uint32_t> queue;

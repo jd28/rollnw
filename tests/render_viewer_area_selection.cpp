@@ -410,6 +410,40 @@ TEST(RenderViewerAreaSelection, PointerSelectionRejectsMalformedBatchesAndCoordi
         EXPECT_EQ(hit.status, viewer::AreaObjectSelectionStatus::invalid_input);
 }
 
+TEST(RenderViewerAreaSelection, WaterlineKeepsHullUndersidesWithoutPickingThem)
+{
+    TestGfxRuntime gfx;
+    if (!gfx.initialize()) { GTEST_SKIP() << "headless graphics context unavailable"; }
+
+    auto tile = make_selection_model(gfx.context, {{{0, 0, 0}, {10, 0, 0}, {0, 10, 0}}},
+        {.min = {0, 0, 0}, .max = {10, 10, 0}});
+    auto hull = make_selection_model(gfx.context, {{{2, 0, -1}, {2, 5, -1}, {4, 0, 1}}},
+        {.min = {2, 0, -1}, .max = {4, 5, 1}});
+    ASSERT_TRUE(tile);
+    ASSERT_TRUE(hull);
+    tile->materials.front().alpha_mode = nw::render::MaterialMode::water;
+    tile->materials.push_back(hull->materials.front());
+    tile->primitives.push_back(hull->primitives.front());
+    tile->primitives.back().material = 1;
+    hull->primitives.clear();
+    tile->bounds = {.min = {0, 0, -1}, .max = {10, 10, 1}};
+
+    viewer::PreviewScene scene;
+    scene.add(std::move(tile));
+    scene.static_area_model_info.back().kind = nw::ObjectType::tile;
+    viewer::AreaRenderScene records;
+    records.rebuild(scene);
+    destroy_selection_model_buffers(scene);
+
+    const auto map = viewer::build_water_shore_map(1, 1, 0, records.surface_ranges(),
+        records.surface_triangles(), records.surface_instances());
+    ASSERT_EQ(map.width, 64u);
+    EXPECT_EQ(map.texels[6 * map.width + 19].r, 0);
+    const auto hit = records.trace_surface({.origin = {3.5f, 0.5f, 2}, .direction = {0, 0, -1}});
+    ASSERT_EQ(hit.status, viewer::AreaSurfaceHitStatus::hit);
+    EXPECT_FLOAT_EQ(hit.position.z, 0.0f);
+}
+
 TEST(RenderViewerAreaSelection, UpdatesSharedSurfaceInstanceRowsAtomically)
 {
     std::array<viewer::AreaSurfaceInstance, 3> instances;

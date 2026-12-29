@@ -6,6 +6,9 @@ namespace nw::render::viewer {
 
 struct PreviewScene;
 
+inline constexpr float kWaterLevelTolerance = 0.08f;
+inline constexpr float kShoreHeight = 0.05f;
+
 // Row zero starts at world y=0. RG store bank distance (0..8 m) and
 // relief above water (0..16 m). Empty for dry or unsupported geometry.
 struct WaterShoreMap {

@@ -303,6 +303,44 @@ TEST(RenderViewerLighting, WaterShoreCrossesRotatedTilesWithoutWrappingOrCountin
     EXPECT_TRUE(build_water_shore_map(2, 1, 3, ranges, triangles, instances).texels.empty());
 }
 
+TEST(RenderViewerLighting, WaterShoreFollowsPiersAndSlopingHullsUnderRaisedDecks)
+{
+    using namespace nw::render::viewer;
+    const std::array<AreaSurfaceTriangle, 8> triangles{{
+        {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}},
+        {{10, 0, 0}, {10, 10, 0}, {0, 10, 0}},
+        // A solid deck spanning the water, including a projecting bow.
+        {{0, 4, 3}, {10, 4, 3}, {0, 6, 3}},
+        {{10, 4, 3}, {10, 6, 3}, {0, 6, 3}},
+        // Vertical pier. The two faces share a diagonal across the waterline.
+        {{2, 0, -1}, {2, 10, -1}, {2, 0, 1}},
+        {{2, 10, -1}, {2, 10, 1}, {2, 0, 1}},
+        // Downward-facing hull starts 1 cm above the plane and flares out.
+        {{8, 0, 0.01f}, {8, 10, 0.01f}, {10, 0, 2}},
+        {{8, 10, 0.01f}, {10, 10, 2}, {10, 0, 2}},
+    }};
+    std::array ranges{AreaSurfaceRange{.triangle_count = 4, .liquid_triangle_count = 2}};
+    const std::array instances{AreaSurfaceInstance{.geometry_index = 0}};
+    EXPECT_TRUE(build_water_shore_map(1, 1, 0, ranges, triangles, instances).texels.empty());
+    EXPECT_TRUE(connected_liquid_tiles(1, 1, {5, 5, 0}, ranges, triangles, instances).empty());
+
+    ranges[0].triangle_count = triangles.size();
+    const auto map = build_water_shore_map(1, 1, 0, ranges, triangles, instances);
+    ASSERT_EQ(map.width, 64u);
+    ASSERT_EQ(map.height, 64u);
+    for (uint32_t y = 0; y < map.height; ++y) {
+        const auto* row = map.texels.data() + y * map.width;
+        EXPECT_EQ(row[12].r, 0) << y;
+        EXPECT_EQ(row[51].r, 0) << y;
+        EXPECT_NEAR(row[32].r * 8.0f / 255.0f, 3.0f, 0.20f) << y;
+        EXPECT_GT(row[62].r, 0) << y;
+    }
+    EXPECT_NEAR(map.texels[32 * map.width + 32].g * 16.0f / 255.0f, 3.0f, 0.04f);
+    EXPECT_EQ(connected_liquid_tiles(1, 1, {9, 2, 0}, ranges, triangles, instances), std::vector<uint32_t>{0});
+    ranges[0].liquid_triangle_count = 9;
+    EXPECT_TRUE(build_water_shore_map(1, 1, 0, ranges, triangles, instances).texels.empty());
+}
+
 TEST(RenderViewerLighting, WeatherPresetsCoverTheSpectrumAndRejectBadInputs)
 {
     using nw::render::viewer::parse_weather_preset;

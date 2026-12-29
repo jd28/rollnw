@@ -2,6 +2,7 @@
 
 #include "preview_model_draws.hpp"
 #include "preview_scene.hpp"
+#include "water_shore.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -174,10 +175,11 @@ void expand_bounds_with_point(
 }
 
 template <typename Vertex, typename Index>
-bool append_upward_surface_triangles(
+bool append_tile_surface_triangles(
     std::span<const Vertex> vertices,
     std::span<const Index> indices,
     const glm::mat4& world,
+    std::optional<glm::vec2> shore_heights,
     std::vector<AreaSurfaceTriangle>& triangles,
     nw::render::Bounds& bounds,
     bool& has_bounds)
@@ -197,11 +199,17 @@ bool append_upward_surface_triangles(
             .v2 = glm::vec3(world * glm::vec4(vertices[i2].position, 1.0f)),
         };
         glm::vec3 normal{0.0f};
-        if (!finite_vec3(triangle.v0)
-            || !finite_vec3(triangle.v1)
-            || !finite_vec3(triangle.v2)
-            || !upward_surface_normal(triangle, normal)) {
+        if (!finite_vec3(triangle.v0) || !finite_vec3(triangle.v1) || !finite_vec3(triangle.v2)) {
             continue;
+        }
+        // Picking still checks for an upward normal. Keep walls and hull
+        // undersides only where they can intersect this tile's waterline.
+        if (!upward_surface_normal(triangle, normal)) {
+            if (!shore_heights
+                || std::min({triangle.v0.z, triangle.v1.z, triangle.v2.z}) > shore_heights->y
+                || std::max({triangle.v0.z, triangle.v1.z, triangle.v2.z}) <= shore_heights->x) {
+                continue;
+            }
         }
         if (triangles.size() == std::numeric_limits<uint32_t>::max()) {
             return false;
@@ -235,7 +243,14 @@ bool append_tile_surface_range(
     size_t liquid_end = triangle_begin;
     constexpr uint8_t liquid_group = 255;
     for (const uint8_t group : {liquid_group, kTileFadeNone, kTileFadeFadeable, kTileFadeNeighbor}) {
-        if (group == kTileFadeNone) { liquid_end = triangles.size(); }
+        std::optional<glm::vec2> shore_heights;
+        if (group == kTileFadeNone) {
+            liquid_end = triangles.size();
+            if (liquid_end > triangle_begin) {
+                shore_heights = glm::vec2{bounds.min.z + kShoreHeight - kWaterLevelTolerance,
+                    bounds.max.z + kShoreHeight + kWaterLevelTolerance};
+            }
+        }
         if (group == kTileFadeFadeable) { solid_triangle_end = triangles.size(); }
         if (group == kTileFadeNeighbor) { neighbor_triangle_begin = triangles.size(); }
         for (const auto& primitive : model.primitives) {
@@ -276,18 +291,20 @@ bool append_tile_surface_range(
                     instance, root, primitive);
             bool appended = false;
             if (primitive.index_stride == sizeof(uint16_t)) {
-                appended = append_upward_surface_triangles(
+                appended = append_tile_surface_triangles(
                     std::span{vertices, primitive.vertex_count},
                     std::span{static_cast<const uint16_t*>(indices), primitive.index_count},
                     world,
+                    shore_heights,
                     triangles,
                     bounds,
                     has_bounds);
             } else if (primitive.index_stride == sizeof(uint32_t)) {
-                appended = append_upward_surface_triangles(
+                appended = append_tile_surface_triangles(
                     std::span{vertices, primitive.vertex_count},
                     std::span{static_cast<const uint32_t*>(indices), primitive.index_count},
                     world,
+                    shore_heights,
                     triangles,
                     bounds,
                     has_bounds);

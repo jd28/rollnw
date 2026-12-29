@@ -221,9 +221,14 @@ bank reflections. Values 2 and 3 add a finer third scale. Flowing lava
 uses two samples of the shared texture at quality 0 and four at higher
 settings. Crusted lava uses one and three respectively.
 
-An area load or committed tile change builds a single shore map from the
-cached upward solid tile triangles. It omits both cutaway groups. The
-viewer owns the texture for the life of those tile records. Each axis uses
+An area load or committed tile change builds a single shore map from
+cached tile triangles. Over a liquid surface, foam follows the lines where
+solid faces cross a plane 5 cm above the water. This includes vertical
+piers and sloping hulls. Raised decks and bowsprits can still reflect
+without creating foam underneath. Outside the liquid surface, raised
+ground counts as land. Both cutaway groups are omitted.
+
+The viewer owns the texture for the life of those tile records. Each axis uses
 64 samples per ten-metre tile, reduced uniformly to fit within 1024 × 1024.
 The origin is world XY zero. Red stores distance to land up to 8 m and
 green stores relief up to 16 m. Blue and alpha are unused. The field
