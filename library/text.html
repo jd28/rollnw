@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Text and localization - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="index.html">C++ library</a>
+<a href="kernel.html">Kernel and module loading</a>
+<a href="resources.html">Resources</a>
+<a href="formats.html">File formats</a>
+<a href="serialization.html">GFF and JSON</a>
+<a class="active" aria-current="page" href="text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="index.html">C++ library</a>
+<a href="kernel.html">Kernel and module loading</a>
+<a href="resources.html">Resources</a>
+<a href="formats.html">File formats</a>
+<a href="serialization.html">GFF and JSON</a>
+<a class="active" aria-current="page" href="text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/docs/text.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="text-and-localization">Text and localization</h1>
+<p>Use UTF-8 for ordinary strings in rollnw. Convert legacy NWN text at the
+file boundary with <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/i18n/conversion.hpp">the encoding helpers</a>.
+Keep native filesystem paths in <code>std::filesystem::path</code>.</p>
+<p>For missing glyphs or incorrectly shaped dialogue in the client, check
+<a href="../client/settings.html#multilingual-dialogue">fonts and multilingual support</a>.</p>
+<h2 id="legacy-text-encodings">Legacy text encodings</h2>
+<p><code>nw::Language::encoding</code> returns the encoding for a language or an empty
+view for an unknown ID. These are the <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/i18n/Language.cpp">library's mappings</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Language</th>
+<th>Encoding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>English, French, German, Italian, Spanish</td>
+<td>CP1252</td>
+</tr>
+<tr>
+<td>Polish</td>
+<td>CP1250</td>
+</tr>
+<tr>
+<td>Korean</td>
+<td>CP949</td>
+</tr>
+<tr>
+<td>Simplified Chinese</td>
+<td>CP936</td>
+</tr>
+<tr>
+<td>Traditional Chinese</td>
+<td>CP950</td>
+</tr>
+<tr>
+<td>Japanese</td>
+<td>CP932</td>
+</tr>
+</tbody>
+</table>
+<h2 id="localized-strings">Localized strings</h2>
+<p>A <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/i18n/LocString.hpp">LocString</a> can refer to a talk table entry or
+carry its own text. The <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/kernel/Strings.hpp">Strings service</a> resolves
+text against dialog and custom talk tables. It also interns repeated values.</p>
+<div class="codehilite"><pre><span></span><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;nw/kernel/Strings.hpp&gt;</span>
+
+<span class="k">auto</span><span class="w"> </span><span class="n">watch_tag</span><span class="p">()</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">nw</span><span class="o">::</span><span class="n">kernel</span><span class="o">::</span><span class="n">strings</span><span class="p">().</span><span class="n">intern</span><span class="p">(</span><span class="s">"WATCH_SCOUT"</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>Call this after <a href="kernel.html">kernel startup</a>. See the
+<a href="https://github.com/jd28/rollnw/blob/main/tests/kernel_strings.cpp">string tests</a> for lookup examples.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

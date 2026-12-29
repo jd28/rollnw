@@ -3,28 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Smalls - rollnw</title>
+  <title>First Smalls script - rollnw</title>
   <link rel="stylesheet" href="../_static/site.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="../index.html">rollnw</a>
-      <nav class="site-nav" aria-label="Documentation">
-<div class="site-nav-section">Overview</div>
-<a href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
 <div class="site-nav-section">Scripting</div>
-<a class="active" href="index.html">Smalls</a>
-<a href="spec.html">Smalls Language Spec</a>
-<a href="load-config.html">load_config</a>
-<a href="propset-architecture.html">Propset Architecture</a>
-<a href="../rules/index.html">Rules</a>
-<a href="../script/index.html">NWScript Parser</a>
-<div class="site-nav-section">Utility</div>
-<a href="../objects/index.html">Objects</a>
+<a class="active" aria-current="page" href="index.html">First Smalls script</a>
+<a href="vscode.html">Smalls in VS Code</a>
+<a href="language-server.html">Language server</a>
+<a href="protocol.html">Language server protocol</a>
+<a href="spec.html">Language reference</a>
+<a href="profiles.html">Profile packages</a>
+<a href="load-config.html">Configuration</a>
+<a href="propset-architecture.html">Object properties</a>
+<a href="conventions.html">Runtime conventions</a>
 <div class="site-nav-section">Rendering</div>
-<a href="../gfx/index.html">nw::gfx</a>
 <a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
 <a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
 <a href="../render/gltf.html">glTF Rendering</a>
 <a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
@@ -33,36 +50,126 @@
 <a href="../render/particle_system.html">Particle System</a>
 <a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
 <a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
-<div class="site-nav-section">Tools</div>
-<a href="../mudl/index.html">mudl</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
 <div class="site-nav-section">Client</div>
-<a href="../client/index.html">rollnw | client</a>
-<a href="../client/transactions.html">Transactions</a>
-<a href="../client/ui-runtime.html">Toolset UI Runtime</a>
-<a href="../client/rml-smalls.html">RmlUi And Smalls</a>
-      </nav>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a class="active" aria-current="page" href="index.html">First Smalls script</a>
+<a href="vscode.html">Smalls in VS Code</a>
+<a href="language-server.html">Language server</a>
+<a href="protocol.html">Language server protocol</a>
+<a href="spec.html">Language reference</a>
+<a href="profiles.html">Profile packages</a>
+<a href="load-config.html">Configuration</a>
+<a href="propset-architecture.html">Object properties</a>
+<a href="conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/docs/index.md">Source</a></div>
       <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
       <article class="content">
-<h1 id="smalls-docs">Smalls Docs</h1>
-<p>Smalls is the active rules/script authoring path in rollnw. Older docs may focus
-on NWScript parsing or C++ rule modifiers; those systems still exist, but Smalls
-is where new language, embedding, and authored RPG toolset/game rules work
-should be expected to land.</p>
-<p>Read the architecture documents in this order:</p>
-<ol>
-<li><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/docs/conventions.md"><code>conventions.md</code></a> — normative ownership, dependency, data
-   protocol, failure, and persistence rules.</li>
-<li><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/docs/profile-packages.md"><code>profile-packages.md</code></a> — selected profile root, module
-   conventions, package resolution, and bootstrap ordering.</li>
-<li><a href="propset-architecture.html"><code>propset-architecture.md</code></a> — detailed propset,
-   native component, ABI bridge, and object-domain storage rules.</li>
-<li><a href="load-config.html"><code>load-config.md</code></a> — typed shared rules/config batches and
-   their relationship to live propsets and native values.</li>
-<li><a href="spec.html"><code>spec.md</code></a> — SmallS language and virtual-machine design.</li>
-</ol>
+<h1 id="smalls">Smalls</h1>
+<p>Smalls is rollnw's scripting language for RPGs. Its design follows the
+needs of game authors. For example, the
+<a href="https://github.com/jd28/rollnw/blob/main/tests/gameplay/patrol.smalls">patrol quest</a> tracks wolf kills
+for the whole group but checks each character's inventory separately
+when they report to the scout.</p>
+<p><strong>Syntax, language features and script APIs can change</strong> as new encounters,
+combat rules and tools expose gaps in the language. Pin the rollnw revision
+your project uses. When upgrading, check your scripts and replay the
+affected encounters.</p>
+<h2 id="run-your-first-script">Run your first script</h2>
+<p>Create an <code>examples</code> folder in a source checkout. Save the following as
+<code>examples/hello.smalls</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">fn</span> <span class="n">main</span><span class="p">()</span> <span class="p">{</span>
+    <span class="n">print</span><span class="p">(</span><span class="s2">"Hello from Smalls"</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>From the repository root on Linux, build the command-line tool, check
+the script, then run it.</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--preset<span class="w"> </span>linux-dev
+cmake<span class="w"> </span>--build<span class="w"> </span>build<span class="w"> </span>--target<span class="w"> </span>smalls
+./build/tools/smalls/smalls<span class="w"> </span>check<span class="w"> </span>--scripts<span class="w"> </span>lib/nw/smalls/scripts<span class="w"> </span>-I<span class="w"> </span>examples<span class="w"> </span>hello
+./build/tools/smalls/smalls<span class="w"> </span>run<span class="w"> </span>--scripts<span class="w"> </span>lib/nw/smalls/scripts<span class="w"> </span>-I<span class="w"> </span>examples<span class="w"> </span>hello
+</code></pre></div>
+
+<p>Look for <code>Module 'hello' compiled successfully</code> and then <code>Hello from Smalls</code>.
+The final argument is the module name without <code>.smalls</code>. The <code>-I</code> option
+locates your file. If <code>print</code> is unknown, check the <code>--scripts</code> path to the
+standard library.</p>
+<h2 id="next-steps">Next steps</h2>
+<ul>
+<li><a href="vscode.html">Edit scripts in VS Code</a> or <a href="language-server.html">connect a language client</a>.</li>
+<li><a href="spec.html">Read the language specification</a> for syntax, types and functions.</li>
+<li><a href="profiles.html">Follow the profile loading order</a> to find the rules a game uses.</li>
+<li><a href="load-config.html#generated-snapshot-contract">Generate configuration from NWN data</a> with <code>smalls-datagen</code>.</li>
+<li><a href="load-config.html">Load shared configuration</a> or <a href="propset-architecture.html">work with live object properties</a>.</li>
+<li><a href="conventions.html">Review ownership and error handling</a> before changing the runtime.</li>
+</ul>
       </article>
     </main>
   </div>

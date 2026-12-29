@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Server development - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="index.html">Host a local session</a>
+<a class="active" aria-current="page" href="development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="index.html">Host a local session</a>
+<a class="active" aria-current="page" href="development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/server/DEVELOPMENT.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="server-development">Server development</h1>
+<p><a href="index.html">Choose a server mode</a> · <a href="#build-and-run">Connect an editor</a> · <a href="#configured-read-only-admission">Configure access</a> · <a href="#simulation-mode">Run a simulation</a> · <a href="#live-checkpoints">Save a live checkpoint</a></p>
+<h2 id="build-and-run">Build and run</h2>
+<p>To build just the server on Linux, run these commands in a checkout
+with CMake, Ninja and a C++20 compiler.</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>-S<span class="w"> </span>.<span class="w"> </span>-B<span class="w"> </span>build-server<span class="w"> </span>-G<span class="w"> </span>Ninja<span class="w"> </span>-DCMAKE_BUILD_TYPE<span class="o">=</span>Release<span class="w"> </span>-DROLLNW_BUILD_SERVER<span class="o">=</span>ON
+cmake<span class="w"> </span>--build<span class="w"> </span>build-server<span class="w"> </span>--target<span class="w"> </span>rollnw-server
+./build-server/tools/server/rollnw-server<span class="w"> </span>--help
+</code></pre></div>
+
+<p>The <a href="../build.html">desktop build</a> also builds the server. Examples
+below use a build directory named <code>build</code>. Substitute your actual directory.</p>
+<p>GameNetworkingSockets, Abseil and Protobuf are bundled and built statically
+by default. Set <code>ROLLNW_USE_SYSTEM_SERVER_DEPS=ON</code> to use system Protobuf.
+Use <code>--profile</code> to choose the <a href="../smalls/profiles.html">Smalls profile</a>.
+The default is <code>nwn1</code>.
+The headless server discovers packaged Smalls scripts beside its executable or
+accepts <code>--stdlib PATH</code>. NWN paths can be explicit with <code>--install</code> and <code>--user</code>.</p>
+<p>To prepare navigation without starting a host, run
+<code>rollnw-server --module ./example-project --build</code>. Live and preview
+sessions reuse completed areas and rebuild missing or changed data.</p>
+<h3 id="connect-editors-on-one-computer">Connect editors on one computer</h3>
+<p>For local testing, start the editor host with the project path.</p>
+<div class="codehilite"><pre><span></span><code>./build/tools/server/rollnw-server<span class="w"> </span>--module<span class="w"> </span>./example-project<span class="w"> </span>--bypass-authentication
+</code></pre></div>
+
+<p>In another terminal, start a client. Repeat for additional editors.</p>
+<div class="codehilite"><pre><span></span><code>./build/tools/client/rollnw-client<span class="w"> </span>--connect<span class="w"> </span><span class="m">127</span>.0.0.1:5121
+</code></pre></div>
+
+<p>Open Project, Recent Projects and <code>--module</code> own a child server. Endpoint opens
+attach to an existing server. Disconnect/close stops only an owned child.
+<code>workspace.connect</code> and <code>workspace.disconnect</code> are ordinary shell commands.
+Nothing selects or opens a document on connection.</p>
+<p>Without the explicit local authentication bypass, the server prints a temporary
+client token. A client connection file accepts <code>port</code> and <code>token</code> fields:</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span><span class="nt">"version"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"port"</span><span class="p">:</span><span class="mi">5121</span><span class="p">,</span><span class="nt">"token"</span><span class="p">:</span><span class="s2">"&lt;64 lowercase hexadecimal characters&gt;"</span><span class="p">}</span>
+</code></pre></div>
+
+<p>Pass that file to <code>--connect</code> or <code>workspace.connect</code>. Credentials are not saved
+in recents. This is loopback development access, not verified remote identity.
+<code>--identity</code> can print the existing keypair fingerprint; proof/trust is deferred.</p>
+<h2 id="startup-and-resource-protocol">Startup and resource protocol</h2>
+<p>The existing GNS greeting authenticates first. The first application response
+is the shared ordered HAK/custom-TLK declaration. Clients validate dependencies
+using existing resource and string loaders. Missing/invalid local dependencies
+stop startup visibly; they are never downloaded. Resource requests require the
+matching dependency acknowledgement.</p>
+<p>Browser protocol v1 uses bounded JSON messages over the existing transport:
+<code>browse_ready</code>, <code>browse_catalog_request</code>, <code>browse_catalog</code>,
+<code>browse_resources_request</code>, <code>browse_chunks</code>. Incarnation, catalog generation and
+request sequence are canonical decimal strings. Numeric IDs index the immutable
+catalog; requests never contain filesystem paths. Catalog pages contain at most
+24 rows; resource batches at most four IDs/offsets. A reply carries at most
+24 KiB of raw chunk data total, hex encoded within the 64 KiB transport limit.
+The client keeps one batch outstanding, pacing within 256 KiB transport queues.
+Resources are limited to 256 MiB each and catalogs to 100,000 rows. Invalid
+identity, offset, order, length, path or generation rejects. Server source files
+changed since catalog construction reject; restart creates a new incarnation.</p>
+<p>The client stages ordered chunks outside the resource mount and atomically
+publishes only complete files. It fetches runtime support assets before using
+resource-dependent services, then selected data. Areas and standalone blueprints
+use server projections; remaining document types use selected resource bytes.
+Gameplay scripts (<code>nss</code>, <code>ncs</code>, <code>ndb</code>), journals and character files are selected
+documents, not startup assets. UI/runtime Smalls packages remain support assets.
+The existing module resource slot preserves override/HAK precedence. No renderer
+or synchronous resource lookup waits on network I/O.</p>
+<h2 id="cache-and-presentation">Cache and presentation</h2>
+<p>Session directories use <code>$XDG_CACHE_HOME/rollnw/client</code> or
+<code>~/.cache/rollnw/client</code> on Linux, <code>%LOCALAPPDATA%/rollnw/client/cache</code> on Windows,
+and <code>~/Library/Caches/rollnw/client</code> on macOS. Resources, incomplete transfers and
+minimaps have separate directories. There is no cross-session reuse. Release UI,
+renderer and kernel consumers before removing a session directory.</p>
+<p>The browser is built from the complete in-memory server catalog, never a partial
+cache scan. Compact area tile records feed the existing local CPU compositor;
+visible thumbnails are requested first. Ordinary tabs, workbench sections,
+filters, selection and shell commands remain available. Authored command effects,
+arbitrary script commands and direct native commits reject in read-only mode.</p>
+<h2 id="verification">Verification</h2>
+<p><code>rollnw_browser_test</code> tests catalog/chunk validation, large transfers, atomic
+publication, cache failure/isolation and command effects. <code>rollnw_browser_probe</code>
+uses the actual client adapter in an independent process.
+<code>tests/server_browser_processes.py</code> starts a server and two probes, verifies
+source hashes, independent cache cleanup and attached-server survival. Only the
+server receives the project path. The consolidated plan records graphical,
+dependency, rendering and platform evidence; a handshake alone is not acceptance.</p>
+<p>The former equipment/world protocol and EntityId tables are retired. Ordinary
+inventory and gameplay equipment remain native engine functionality. Server view
+identity uses full ObjectHandles with explicit common scope grants.</p>
+<h2 id="configured-read-only-admission">Configured read-only admission</h2>
+<p>A module host may use <code>--config host.json</code> with version 3 and 1..8 distinct,
+nonzero tokens. Each token admits one concurrent reader of this module:</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span><span class="nt">"version"</span><span class="p">:</span><span class="mi">3</span><span class="p">,</span><span class="nt">"tokens"</span><span class="p">:[</span><span class="s2">"&lt;64 hexadecimal characters&gt;"</span><span class="p">]}</span>
+</code></pre></div>
+
+<p>Alternatively, version 3 selects broker admission:</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span><span class="nt">"version"</span><span class="p">:</span><span class="mi">3</span><span class="p">,</span><span class="nt">"broker"</span><span class="p">:{</span><span class="nt">"port"</span><span class="p">:</span><span class="mi">5120</span><span class="p">,</span><span class="nt">"token"</span><span class="p">:</span><span class="s2">"&lt;member credential&gt;"</span><span class="p">},</span><span class="nt">"session_capacity"</span><span class="p">:</span><span class="mi">8</span><span class="p">}</span>
+</code></pre></div>
+
+<p>Both modes use the same dependency-first read-only catalog/view startup and
+support <code>--port auto</code>. They do not instantiate a configured actor. Readiness for
+a brokered host waits for successful member registration. Old actor/session
+configurations reject; their permissions are never widened implicitly.</p>
+<p>Start a loopback broker with <code>--broker --config broker.json</code>. Broker config v2
+contains <code>players</code> and <code>instances</code> arrays of <code>{id, token}</code>, and <code>grants</code> containing
+only <code>{player, instance}</code> indices into those arrays. Membership permits session
+admission; it conveys no object identity or editing permission. Broker wire v3
+rejects old redeemed actor/permission fields. Tickets retain expiry, single-attempt
+redemption, incarnation binding and duplicate-player rejection. Disconnecting the
+broker revokes its connected sessions. This remains development admission, not
+verified remote access, character ownership or a gameplay simulation.</p>
+<h2 id="simulation-mode">Simulation mode</h2>
+<p>Pass <code>--mode live</code> (1..256 sessions) or <code>--mode preview</code> (1..8 sessions) with
+optional <code>--max-players N</code> (standalone) and <code>--seed UINT64</code> (deterministic
+<code>DiceRng</code>) to run the 60 Hz fixed-step gameplay runtime instead of workspace
+authoring. Gameplay traffic uses binary codecs <code>RNSC</code> (client commands), <code>RNSP</code>
+(20 Hz unreliable AOI spatial updates), and <code>RNSE</code> (reliable gameplay events)
+over the existing GNS transport. Contract and loopback coverage lives in
+<code>tests/server_simulation.cpp</code>, <code>tests/server_navigation.cpp</code>,
+<code>tests/server_sim_runtime.cpp</code>, <code>tests/server_sim_milestone3.cpp</code>, and
+<code>tests/server_sim_loopback.cpp</code>; see <a href="https://github.com/jd28/rollnw/blob/main/issues/closed/server-simulation-plan.md">server-simulation-plan.md</a>
+and <a href="https://github.com/jd28/rollnw/blob/main/issues/server-simulation-baselines.md">server-simulation-baselines.md</a>.</p>
+<h3 id="live-checkpoints">Live checkpoints</h3>
+<p>For a live game, add <code>--checkpoint-dir ./checkpoints</code> to periodically write
+<code>live_checkpoint.rnlc</code>. The default interval is 60 seconds. Set
+<code>--checkpoint-interval-sec</code> to a whole number from 1 to 86400 to change it.</p>
+<p>Restart the same module in live mode with
+<code>--resume-checkpoint ./checkpoints/live_checkpoint.rnlc</code> to load the file.
+Include <code>--checkpoint-dir</code> again to continue saving. These options apply
+to live games only. The editor has a separate workspace journal.</p>
+<h3 id="player-death-and-respawn">Player death and respawn</h3>
+<p>The simulation sends the module's <code>on_player_death</code> event on the transition
+to zero HP. Waiting requires no command. A living pose from the server ends
+the wait, including an in-place revival by a DM or script.</p>
+<p>The <strong>Respawn</strong> button sends <code>RNSC</code> v1 command 22 for the session's own dead
+avatar with all other fields at their defaults. The server runs the module's
+<code>on_spawnbtndn</code> script synchronously before moving the avatar. Both hooks
+receive the module and player in that order.</p>
+<p>A bare resource reference selects the Smalls module's default entry point
+when that module exists. An empty field or a bare reference with no Smalls
+module uses the active profile's <code>on_player_death</code> or <code>on_spawn_button_down</code>
+function. This also covers imported modules with legacy resource references.
+The default profile logs each event and allows the usual respawn. An explicit
+<code>module:function</code> binding takes precedence even if the function is missing.</p>
+<p>Return <code>true</code> to use the module entry point, a <code>vec3</code> to request a position
+in the entry area, or <code>false</code> to decline. A missing configured function,
+script error or failed placement rejects the request. The server checks the
+landing for a living creature before restoring full HP. The same character,
+equipment and journal remain in the running world.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

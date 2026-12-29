@@ -3,28 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rules - rollnw</title>
+  <title>Game rules - rollnw</title>
   <link rel="stylesheet" href="../_static/site.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="../index.html">rollnw</a>
-      <nav class="site-nav" aria-label="Documentation">
-<div class="site-nav-section">Overview</div>
-<a href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
 <div class="site-nav-section">Scripting</div>
-<a href="../smalls/index.html">Smalls</a>
-<a href="../smalls/spec.html">Smalls Language Spec</a>
-<a href="../smalls/load-config.html">load_config</a>
-<a href="../smalls/propset-architecture.html">Propset Architecture</a>
-<a class="active" href="index.html">Rules</a>
-<a href="../script/index.html">NWScript Parser</a>
-<div class="site-nav-section">Utility</div>
-<a href="../objects/index.html">Objects</a>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
 <div class="site-nav-section">Rendering</div>
-<a href="../gfx/index.html">nw::gfx</a>
 <a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
 <a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
 <a href="../render/gltf.html">glTF Rendering</a>
 <a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
@@ -33,44 +50,109 @@
 <a href="../render/particle_system.html">Particle System</a>
 <a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
 <a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
-<div class="site-nav-section">Tools</div>
-<a href="../mudl/index.html">mudl</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a class="active" aria-current="page" href="index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
 <div class="site-nav-section">Client</div>
-<a href="../client/index.html">rollnw | client</a>
-<a href="../client/transactions.html">Transactions</a>
-<a href="../client/ui-runtime.html">Toolset UI Runtime</a>
-<a href="../client/rml-smalls.html">RmlUi And Smalls</a>
-      </nav>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a class="active" aria-current="page" href="index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/docs/rules.md">Source</a></div>
-      <aside class="notice notice-transitional"><span class="notice-label">transitional</span><p>This describes the older C++ rules/modifier cross section. Active rules authoring work is moving toward Smalls.</p></aside>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
       <article class="content">
-<h1 id="rules">Rules</h1>
-<p>This page records the runtime rules ownership boundary. Gameplay rule authoring
-lives in the selected package's <a href="../smalls/index.html">SmallS</a> modules and
-<a href="../smalls/propset-architecture.html">propsets</a>; C++ retains engine storage,
-native catalogs, and the narrow protocols consumed by native code.</p>
-<h2 id="original-goals">Original Goals</h2>
-<ul>
-<li>Rules should be overridable, expandable, or removable through configuration
-  or programmatic registration.</li>
-<li>Rules should be queryable for a concrete situation, such as the modifiers
-  affecting one creature attacking one target with one weapon.</li>
-<li>Rule constants should avoid being permanently tied to 2da row numbers when a
-  ruleset-specific mapping is the real policy.</li>
-</ul>
+<h1 id="game-rules">Game rules</h1>
+<p>To change a rule, find the <a href="../smalls/profiles.html">active Smalls profile</a>.
+For example, the NWN1 <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/scripts/nwn1/requirement_matching.smalls">requirement matcher</a>
+checks whether a creature meets a condition such as a minimum level or
+a skill rank. The <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/scripts/nwn1/profile.smalls">profile</a>
+connects these checks to the engine.</p>
+<p>A <strong>qualifier</strong> is one check on an attribute. A <strong>requirement</strong> combines
+checks. For example, a strength range of 20 through 40 needs both a
+lower and an upper bound. See <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/scripts/nwn1/requirements.smalls">NWN1 requirements</a>
+for the comparison rules.</p>
+<p><a href="#useful-definitions">Definitions</a> · <a href="#imported-table-boundary">Imported tables</a> · <a href="#runtime-rules">Runtime rules</a></p>
 <h2 id="useful-definitions">Useful Definitions</h2>
 <p><strong>Attribute</strong>: A feature inherent to an object, such as creature ability scores.</p>
 <p><strong>Profile package</strong>: The selected ruleset package. Its files declare resource
-layout, and its SmallS modules own schema, interpretation, and behavior; it is
+layout, and its Smalls modules own schema, interpretation, and behavior; it is
 not a C++ profile object.</p>
 <p><strong>Type</strong>: A typed rule value, such as an armor class category. The rule system
 defines the type and invalid value; profiles define valid values.</p>
 <p><strong>Flag</strong>: A compact flag built from a rule type.</p>
 <h2 id="imported-table-boundary">Imported Table Boundary</h2>
 <p>A BioWare 2DA is a legacy source container, not an ownership unit. One table
-may contain native engine/resource facts and SmallS gameplay inputs. Ownership
+may contain native engine/resource facts and Smalls gameplay inputs. Ownership
 is assigned per consumed field from its actual readers and invariants; the name
 of the table or column does not decide the owner.</p>
 <p>The imported-data boundary is fixed:</p>
@@ -78,12 +160,12 @@ of the table or column does not decide the owner.</p>
 <li>The selected package's <code>resources.json</code> owns install-layout declarations.
   C++ validates paths, constructs resource containers, and stores raw facts
   consumed by the engine, renderer, native persistence machinery, or editor.</li>
-<li>SmallS exclusively owns gameplay legality, interpretation, formulas, and
-  composition. A source field read only by gameplay policy is a SmallS
+<li>Smalls exclusively owns gameplay legality, interpretation, formulas, and
+  composition. A source field read only by gameplay policy is a Smalls
   gameplay input.</li>
 <li>A field has exactly one semantic owner. If both runtimes need a raw fact,
   C++ owns it and exposes a narrow copied lookup or batch. A cold native tool
-  may call a narrow SmallS profile rule directly; hot native consumers receive
+  may call a narrow Smalls profile rule directly; hot native consumers receive
   an already resolved flat native row.</li>
 <li>Unused source fields are explicitly ignored. They do not enter either
   runtime speculatively.</li>
@@ -94,19 +176,19 @@ resolved source. The offline sink can emit one local, uncommitted review
 snapshot per valid source row; the runtime sink materializes the active batch
 directly. A mixed
 definition has an <code>info</code> group using a C++-registered native value type and a
-<code>rules</code> group using a profile SmallS value type. The source row index remains
+<code>rules</code> group using a profile Smalls value type. The source row index remains
 their stable parent key; sparse rows are not compacted.</p>
-<p>The mandatory NWN1 SmallS profile initializer is the import adapter: it loads
+<p>The mandatory NWN1 Smalls profile initializer is the import adapter: it loads
 combined definitions once, publishes complete <code>Info[]</code> batches to canonical
 contiguous C++ storage, and retains <code>Rules[]</code> for gameplay. Runtime C++ and
-SmallS do not maintain independent converter lists for the same source.</p>
+Smalls do not maintain independent converter lists for the same source.</p>
 <p>The accepted NWN1 field partitions begin with:</p>
 <table>
 <thead>
 <tr>
 <th>Source</th>
 <th>Native facts</th>
-<th>SmallS gameplay inputs</th>
+<th>Smalls gameplay inputs</th>
 </tr>
 </thead>
 <tbody>
@@ -139,20 +221,20 @@ is a structural failure and produces a typed empty config array so the rest of
 the profile and module can continue loading. Native publication validates and
 atomically replaces the resulting indexed <code>Info[]</code> array, including an empty
 array that marks only that domain unavailable. Native profile arrays
-and SmallS gameplay arrays live for the selected profile lifetime and use
+and Smalls gameplay arrays live for the selected profile lifetime and use
 explicit invalid-ID behavior at lookup boundaries.</p>
 <p>The nine NWN1 base movement rates are profile rules, not imported configuration.
 <code>nwn1.creature_speeds.get_base_moverate</code> contains the complete mapping and
 returns <code>0.0</code> outside its <code>0..8</code> input domain. During creature initialization
 and appearance changes, <code>nwn1.creature.update_movement_rate</code> resolves the
 creature and appearance policy once and pushes the resulting float into the
-native spatial row. Native preview reads that row without calling into SmallS.</p>
+native spatial row. Native preview reads that row without calling into Smalls.</p>
 <p>Creature body parts use the same ownership rule but a variable-length native
 resource protocol rather than a fixed NWN1 slot array. An assembly publishes
 only its supported part rows and each part's available model choices. Stable
 part and option IDs, anchors, labels, mirror relationships, and model
 associations are native facts. NWN1 naming and <code>0</code>/<code>255</code> sentinel conversion
-stay inside the NWN1 adapter. Profile SmallS owns persisted selection schema and
+stay inside the NWN1 adapter. Profile Smalls owns persisted selection schema and
 gameplay legality. A future model may expose fewer, different, or zero parts
 without padding to NWN1's shape or teaching generic code to infer model names.</p>
 <p>The implemented private data-spec contract is documented in
@@ -221,10 +303,10 @@ canonical config binding and provenance, and native indexed publication. A
 feat-requirement aggregate plus its contiguous storage and VM writer. The
 subsequent ownership review approved migration of all remaining production
 config paths. It did not make data specs the owner of native-only facts or of
-authored SmallS policy.</p>
+authored Smalls policy.</p>
 <h2 id="runtime-rules">Runtime Rules</h2>
 <p>Gameplay modifiers and master-feat associations live in the selected package's
-SmallS modules. C++ retains only the native catalogs and storage protocols
+Smalls modules. C++ retains only the native catalogs and storage protocols
 required by native consumers, plus the qualifier protocol that delegates its
 interpretation to the mandatory package matcher. <code>nwn1.constants</code> is the sole
 named NWN rules-value declaration; C++ constructs typed numeric IDs only at

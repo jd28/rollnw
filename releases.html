@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Releases - rollnw</title>
+  <link rel="stylesheet" href="_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="index.html">Project overview</a>
+<a href="build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="client/index.html">Client launcher</a>
+<a href="client/gameplay.html">Play a module</a>
+<a href="client/editing.html">Edit a module</a>
+<a href="client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="server/index.html">Host a local session</a>
+<a href="server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="mudl/index.html">Model viewer (mudl)</a>
+<a href="mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="smalls/index.html">First Smalls script</a>
+<a href="smalls/vscode.html">Smalls in VS Code</a>
+<a href="smalls/language-server.html">Language server</a>
+<a href="smalls/protocol.html">Language server protocol</a>
+<a href="smalls/spec.html">Language reference</a>
+<a href="smalls/profiles.html">Profile packages</a>
+<a href="smalls/load-config.html">Configuration</a>
+<a href="smalls/propset-architecture.html">Object properties</a>
+<a href="smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="render/index.html">nw::render</a>
+<a href="render/runtime.html">Rendering a frame</a>
+<a href="gfx/index.html">nw::gfx</a>
+<a href="render/weather.html">Area weather</a>
+<a href="render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="render/gltf.html">glTF Rendering</a>
+<a href="render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="render/particle_system.html">Particle System</a>
+<a href="render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="client/playtests.html">Client playtests</a>
+<a href="client/transactions.html">Document transactions</a>
+<a href="client/ui-runtime.html">Client UI runtime</a>
+<a href="client/ui-events.html">UI events and data</a>
+<a href="client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="benchmarks/index.html">Benchmarks</a>
+<a href="docs/index.html">Write and preview guides</a>
+<a class="active" aria-current="page" href="releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="library/index.html">C++ library</a>
+<a href="library/kernel.html">Kernel and module loading</a>
+<a href="library/resources.html">Resources</a>
+<a href="library/formats.html">File formats</a>
+<a href="library/serialization.html">GFF and JSON</a>
+<a href="library/text.html">Text and localization</a>
+<a href="objects/index.html">Runtime objects</a>
+<a href="rules/index.html">Game rules</a>
+<a href="script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="index.html">Project overview</a>
+<a href="build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="client/index.html">Client launcher</a>
+<a href="client/gameplay.html">Play a module</a>
+<a href="client/editing.html">Edit a module</a>
+<a href="client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="server/index.html">Host a local session</a>
+<a href="server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="mudl/index.html">Model viewer (mudl)</a>
+<a href="mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="smalls/index.html">First Smalls script</a>
+<a href="smalls/vscode.html">Smalls in VS Code</a>
+<a href="smalls/language-server.html">Language server</a>
+<a href="smalls/protocol.html">Language server protocol</a>
+<a href="smalls/spec.html">Language reference</a>
+<a href="smalls/profiles.html">Profile packages</a>
+<a href="smalls/load-config.html">Configuration</a>
+<a href="smalls/propset-architecture.html">Object properties</a>
+<a href="smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="render/index.html">nw::render</a>
+<a href="render/runtime.html">Rendering a frame</a>
+<a href="gfx/index.html">nw::gfx</a>
+<a href="render/weather.html">Area weather</a>
+<a href="render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="render/gltf.html">glTF Rendering</a>
+<a href="render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="render/particle_system.html">Particle System</a>
+<a href="render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="client/playtests.html">Client playtests</a>
+<a href="client/transactions.html">Document transactions</a>
+<a href="client/ui-runtime.html">Client UI runtime</a>
+<a href="client/ui-events.html">UI events and data</a>
+<a href="client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="benchmarks/index.html">Benchmarks</a>
+<a href="docs/index.html">Write and preview guides</a>
+<a class="active" aria-current="page" href="releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="library/index.html">C++ library</a>
+<a href="library/kernel.html">Kernel and module loading</a>
+<a href="library/resources.html">Resources</a>
+<a href="library/formats.html">File formats</a>
+<a href="library/serialization.html">GFF and JSON</a>
+<a href="library/text.html">Text and localization</a>
+<a href="objects/index.html">Runtime objects</a>
+<a href="rules/index.html">Game rules</a>
+<a href="script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/docs/releases.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="release-process">Release process</h1>
+<p>To check a packaged tool, run it with <code>--version</code> or <code>--build-info</code>.
+For release notes, choose a snapshot.</p>
+<ul>
+<li><a href="https://github.com/jd28/rollnw/blob/main/docs/releases/2026.12.08.md">2026.12.08</a></li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/docs/releases/2026.10.24.md">2026.10.24</a></li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/docs/releases/2026.09.28.md">2026.09.28</a></li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/docs/releases/2026.09.27.md">2026.09.27</a></li>
+</ul>
+<p><a href="#preparing-a-distribution">Prepare a distribution</a> · <a href="#vs-code-extension">VS Code extension</a> · <a href="#verification">Verify packages</a></p>
+<h2 id="versioning">Versioning</h2>
+<p>rollnw's library lives at HEAD. A Git revision identifies library source; a
+<code>YYYY.MM.DD[.N]</code> tag identifies a distribution snapshot; each executable's numeric
+<code>tools/*/VERSION.txt</code> identifies its next tool release. The existing CMake project
+number is legacy metadata, not another compatibility promise. Snapshots are not
+LTS branches: fixes land on <code>main</code>, and users update to a newer revision.</p>
+<p>Keep <code>main</code> buildable and test changes through the actual library consumers.
+Document public source/behavior changes and migrations in release notes. Do not
+promise cross-revision C++ ABI compatibility. Persisted project formats are a
+separate contract: incompatible format changes need explicit version/migration
+handling, not merely a tool version bump.</p>
+<h2 id="preparing-a-distribution">Preparing a distribution</h2>
+<p>Before preparing a release, build and run the <strong>complete test suite twice</strong>:
+once with <code>ROLLNW_BUILD_RENDERER=ON</code> and once with <code>ROLLNW_BUILD_RENDERER=OFF</code>,
+using separate build directories. Build all configured test dependencies and
+run CTest without a test-name or GoogleTest filter. The renderer-enabled run
+must have a working graphics environment and the required assets; skipped
+graphics tests do not satisfy this gate. Focused regressions and graphics smoke
+checks are useful during development but do not replace either full run.
+Record both configurations and their results, and resolve failures before
+declaring the release prepared. The final release commit must also pass CI
+before tagging or publication.</p>
+<p>Use a checkout with full history and all release tags. Set numeric tool versions
+first. Components are <code>0..65535</code>, without leading zeroes, to fit Windows version
+resources. A newly approved tool version must exceed its versions in ancestor
+release manifests. This conservative rule includes changes inherited from the
+library and bundled scripts. During <code>0.x</code>, call out incompatible changes in the
+release notes; a number alone is not sufficient migration guidance.
+Before post-release development, advance affected tools to their next planned
+numeric versions. The build supplies the development suffix; do not put it back
+in the VERSION.txt files. Keep the <code>.txt</code> extension: extensionless <code>VERSION</code>
+shadows the C++ <code>&lt;version&gt;</code> header on case-insensitive filesystems.</p>
+<p>For example, to approve just mudl and the client in a dated snapshot:</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>-DROLLNW_RELEASE_TAG<span class="o">=</span><span class="m">2026</span>.09.08<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s1">'-DROLLNW_RELEASE_TOOLS=mudl;rollnw-client'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-P<span class="w"> </span>scripts/ci/prepare_release.cmake
+</code></pre></div>
+
+<p>This writes <code>release.json</code>; it does not commit, tag, push, or publish. Review and
+commit the manifest, VERSION.txt changes, and release notes. Tag that exact commit.
+Do not move published tags or replace their assets. A correction uses a new date
+tag (or <code>.2</code>, <code>.3</code>, etc.) and new versions for newly approved tools.</p>
+<p>An explicitly empty <code>-DROLLNW_RELEASE_TOOLS=</code> prepares a snapshot with no stable
+tool approvals. Unselected tools remain visibly developmental, even when bundled
+in a dated distribution. List each tool explicitly. Approval is
+never inferred from a tool name, a directory change, or an optimized build.</p>
+<p>For a local reproduction of an approved tagged build, configure with:</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--preset<span class="w"> </span>ci-linux-tools-package<span class="w"> </span>-DROLLNW_RELEASE_TAG<span class="o">=</span><span class="m">2026</span>.09.08
+cmake<span class="w"> </span>--build<span class="w"> </span>--preset<span class="w"> </span>ci-linux-tools-package<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--target<span class="w"> </span>mudl<span class="w"> </span>rollnw-client<span class="w"> </span>rollnw-server<span class="w"> </span>smalls<span class="w"> </span>smalls-lsp<span class="w"> </span>smalls-datagen
+</code></pre></div>
+
+<p>When reusing that build directory for development, configure with
+<code>-DROLLNW_RELEASE_TAG=</code> to clear the cached release request.</p>
+<p>Stable identity requires all of the following: a clean Git checkout (including
+untracked files/submodule changes), full history, the exact tag at HEAD, a
+matching schema-1 manifest, matching tool versions, and no reused ancestor
+release version. Invalid input fails configuration/build. Fetch all tags before
+preparing or reproducing a release; a non-shallow clone can still be missing tags.</p>
+<p>The dated GitHub <strong>release-published</strong> event starts the existing package workflow.
+Package jobs depend on the test/sanitizer gates, and asset publication also waits
+for the renderer/client smoke job. They build the tagged revision,
+extract the packages, and run every included executable's <code>--version</code> and
+<code>--build-info</code> against its packaged build record before uploading. The final job
+archives those same verified install trees and attaches assets plus SHA256SUMS.
+Creating a Git tag alone does not publish these distribution assets. The release
+entry may be visible while its builds run; successful asset publication is gated.</p>
+<p>When <code>WINDOWS_SIGNING_ENABLED</code> is <code>true</code>, CI signs and timestamps Windows
+executables and DLLs with Azure Artifact Signing before creating the release ZIP.
+Signature verification must pass before assets are published.</p>
+<p>When <code>MACOS_SIGNING_ENABLED</code> is <code>true</code>, CI signs and timestamps the macOS arm64
+executables and bundled dylibs (<code>libSDL3</code>, <code>libslang*</code>) with Hardened Runtime
+using the Developer ID Application certificate in the <code>macos-signing</code> GitHub
+environment (<code>APPLE_DEVELOPER_ID_CERT_B64</code>, <code>APPLE_DEVELOPER_ID_CERT_PASSWORD</code>),
+re-runs package validation, and notarizes the package via <code>xcrun notarytool</code>
+(<code>APPLE_NOTARY_KEY_B64</code>, <code>APPLE_NOTARY_KEY_ID</code>, <code>APPLE_NOTARY_ISSUER_ID</code>).
+You can dry-run signing on <code>main</code> without publishing a release via the
+<code>sign_macos</code> <code>workflow_dispatch</code> input.</p>
+<h2 id="vs-code-extension">VS Code extension</h2>
+<p>The extension keeps its own <code>tools/vscode-smalls/package.json</code> version. Prepare
+its matching tag with exactly the LSP approval:</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>-DROLLNW_RELEASE_TAG<span class="o">=</span>vscode-smalls/0.0.2<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-DROLLNW_RELEASE_TOOLS<span class="o">=</span>smalls-lsp<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-P<span class="w"> </span>scripts/ci/prepare_release.cmake
+</code></pre></div>
+
+<p>Commit and tag as above. The existing extension workflow builds and verifies
+each native LSP binary, bundles its build record beside it, and checks the VSIX
+contains matching records for all platforms and the extension package version.
+This workflow produces a VSIX artifact; it does <strong>not</strong> publish to Marketplace.
+The other tools do not become releases as a side effect of an extension tag.</p>
+<h2 id="identity-data-contract">Identity data contract</h2>
+<p><code>cmake/BuildIdentity.cmake</code> transforms the six numeric VERSION.txt
+files, one checkout identity, the extension package version, and an optional
+release approval into build-owned headers, Windows resources, and
+<code>tool_versions/build-identity.json</code>. <code>release.json</code> contains exactly <code>schema</code>
+(number <code>1</code>), <code>tag</code> (string), and <code>tools</code> (object mapping approved tool names to
+exact numeric versions). The initial empty manifest approves nothing.</p>
+<p>The generated record has schema <code>1</code>, full <code>revision</code>, <code>source_state</code>
+(<code>clean</code>, <code>dirty</code>, or <code>unknown</code>), <code>release_tag</code>, <code>snapshot</code> (date tag or empty),
+<code>extension_version</code>, and a <code>tools</code> object. Each tool entry includes those source
+fields plus <code>tool</code>, <code>base_version</code>, <code>version</code>, and <code>channel</code> (<code>development</code> or
+<code>release</code>). <code>--build-info</code> emits that tool entry. The record covers all six
+identities. The package list determines which executables must be present.
+Linux x64, Windows x64 and macOS arm64 packages include all six tools.</p>
+<p>Examples of generated versions:</p>
+<ul>
+<li>Known development revision: <code>0.5.0-dev+g&lt;12-character-revision&gt;</code>.</li>
+<li>Locally changed source: the same version with <code>.dirty</code> appended.</li>
+<li>Source archive without Git: <code>0.5.0-dev+unknown</code>.</li>
+<li>Explicitly approved release: <code>0.5.0</code>, with revision retained in build info.</li>
+</ul>
+<p>Git-less source archives can build but cannot certify a release. A tag without
+<code>ROLLNW_RELEASE_TAG</code> still builds as development. The build refreshes identities
+once before dependent targets compile and preserves timestamps when bytes match.
+There are no runtime Git calls, date-clock stamping, library API additions, or
+implicit network fetches. Do not edit source while building a release. For bug
+reports, retain the packaged build record and checksums; <code>.dirty</code> is a warning,
+not a reproducible description of local edits.</p>
+<h2 id="verification">Verification</h2>
+<div class="codehilite"><pre><span></span><code>ctest<span class="w"> </span>--test-dir<span class="w"> </span>build<span class="w"> </span>--output-on-failure<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-R<span class="w"> </span><span class="s1">'^(build-identity|(rollnw-client|rollnw-server|mudl|smalls|smalls-lsp|smalls-datagen)-version)$'</span>
+cmake<span class="w"> </span>-DPACKAGE_ROOT<span class="o">=</span>/path/to/extracted/package<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s1">'-DTOOLS=mudl;rollnw-client;rollnw-server;smalls;smalls-lsp;smalls-datagen'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-P<span class="w"> </span>scripts/ci/validate_tool_packages.cmake
+</code></pre></div>
+
+<p>Fixture tests create isolated Git repositories and compile/install small probes
+to cover development, dirty, archive, release, incremental refresh, manifest and
+version errors, and independent extension releases. They do not create tags in
+the working repository or exercise external publication services.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

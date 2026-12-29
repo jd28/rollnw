@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Profile packages - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="index.html">First Smalls script</a>
+<a href="vscode.html">Smalls in VS Code</a>
+<a href="language-server.html">Language server</a>
+<a href="protocol.html">Language server protocol</a>
+<a href="spec.html">Language reference</a>
+<a class="active" aria-current="page" href="profiles.html">Profile packages</a>
+<a href="load-config.html">Configuration</a>
+<a href="propset-architecture.html">Object properties</a>
+<a href="conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="index.html">First Smalls script</a>
+<a href="vscode.html">Smalls in VS Code</a>
+<a href="language-server.html">Language server</a>
+<a href="protocol.html">Language server protocol</a>
+<a href="spec.html">Language reference</a>
+<a class="active" aria-current="page" href="profiles.html">Profile packages</a>
+<a href="load-config.html">Configuration</a>
+<a href="propset-architecture.html">Object properties</a>
+<a href="conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/docs/profile-packages.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="profile-packages-and-bootstrap">Profile Packages And Bootstrap</h1>
+<ul>
+<li><strong>Version</strong>: 0.1.0</li>
+<li><strong>Last Updated</strong>: 2026-09-02</li>
+<li><strong>Status</strong>: Normative architecture</li>
+</ul>
+<h2 id="purpose">Purpose</h2>
+<p>This document defines how one configured profile root selects a SmallS package,
+how conventional module names are derived, and what must be ready before object
+creation or deserialization. Ownership rules are defined in
+<a href="conventions.html"><code>conventions.md</code></a>.</p>
+<h2 id="inputs-and-outputs">Inputs And Outputs</h2>
+<p>Inputs:</p>
+<ul>
+<li>one logical profile root from <code>ConfigOptions::profile</code>;</li>
+<li>an ordered set of filesystem module search paths supplied before runtime
+  initialization;</li>
+<li>the shipped <code>core</code> package; and</li>
+<li>the selected profile package, including <code>resources.json</code> and sorted
+  <code>data_specs/*.json</code> declarations.</li>
+</ul>
+<p>Outputs:</p>
+<ul>
+<li>one resolved selected profile package;</li>
+<li>one validated resource-container batch expanded from <code>resources.json</code>;</li>
+<li>registered and validated profile propset schemas;</li>
+<li>validated mandatory profile hooks, initialized native/config domains, and
+  optional gameplay registrations; and</li>
+<li>a runtime ready to create or deserialize objects.</li>
+</ul>
+<p>The selected profile is a true singleton for one kernel service generation.
+Batch semantics apply inside its schema, config, and native data transforms, but
+there is no useful second profile to initialize in the same runtime.</p>
+<h2 id="root-versus-filesystem-path">Root Versus Filesystem Path</h2>
+<p>The configured root is a logical module prefix:</p>
+<div class="codehilite"><pre><span></span><code>profile = "nwn1"
+</code></pre></div>
+
+<p>It is not <code>stdlib/nwn1</code>, a source-checkout path, or an install directory. Module
+paths tell the runtime where to search. A package directory containing
+<code>package.json</code> establishes its directory name as the top-level namespace. If
+<code>&lt;package path&gt;</code> ends in <code>nwn1</code>, then:</p>
+<div class="codehilite"><pre><span></span><code>&lt;package path&gt;/package.json
+&lt;package path&gt;/propsets.smalls   -&gt; nwn1.propsets
+&lt;package path&gt;/baseitems.smalls  -&gt; nwn1.baseitems
+&lt;package path&gt;/data/classes/*    -&gt; nwn1.data.classes
+</code></pre></div>
+
+<p>The actual runtime currently registers package directories such as
+<code>stdlib/core</code> and <code>stdlib/nwn1</code> directly. Development tools may discover those
+directories from a workspace; installed tools receive them from packaging.</p>
+<p>A profile root must match <code>[a-z_][a-z0-9_]*</code>, which is the lowercase subset of
+one SmallS module-path identifier, and therefore cannot contain a dot or
+filesystem separator. An invalid root is rejected during configuration. A
+required module that resolves from more than one provider is a configuration
+error; search order must not silently choose a profile ABI or persistence
+schema.</p>
+<h2 id="resuming-interrupted-actions">Resuming interrupted actions</h2>
+<p>An optional <code>&lt;root&gt;.profile</code> hook receives the active command and the incoming
+command when an actor interrupts an attack or a walk to a clicked point.
+For example, our NWN1 profile chooses to resume both after item use.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">import</span> <span class="n">core</span><span class="p">.</span><span class="n">actions</span> <span class="k">as</span> <span class="nc">Action</span><span class="p">;</span>
+
+<span class="k">fn</span> <span class="n">should_resume_action</span><span class="p">(</span><span class="n">actor</span><span class="p">:</span> <span class="nc">Creature</span><span class="p">,</span> <span class="n">previous</span><span class="p">:</span> <span class="kt">int</span><span class="p">,</span> <span class="n">target</span><span class="p">:</span> <span class="kt">object</span><span class="p">,</span> <span class="n">destination</span><span class="p">:</span> <span class="n">vec3</span><span class="p">,</span>
+                        <span class="n">incoming</span><span class="p">:</span> <span class="kt">int</span><span class="p">,</span> <span class="n">incoming_target</span><span class="p">:</span> <span class="kt">object</span><span class="p">):</span> <span class="kt">bool</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="n">incoming</span> <span class="o">==</span> <span class="nc">Action</span><span class="p">.</span><span class="n">use_item</span> <span class="o">&amp;&amp;</span> <span class="p">(</span><span class="n">previous</span> <span class="o">==</span> <span class="nc">Action</span><span class="p">.</span><span class="n">attack</span> <span class="o">||</span> <span class="n">previous</span> <span class="o">==</span> <span class="nc">Action</span><span class="p">.</span><span class="n">move_to</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>The previous target identifies the attack victim. For a point move the
+target is invalid and the destination is the original world position.
+The incoming target can identify the item or ability target. These handles
+describe requests and can be stale. Check validity before reading an object.
+Use the named action kinds in <code>core.actions</code>. The hook runs on the simulation
+thread when a request replaces the current action, before any effects apply.
+It should only decide whether to resume.</p>
+<p>A true result retains one command per actor. After the interruption and its
+recovery pose, the next prepare step validates the command and recomputes
+movement. A refusal such as full health also returns to the saved command.
+Repeated requests of the same kind reconsider the original command. Changing
+commands, steering, explicit cancellation, death, movement failure or a
+profile error discards it. Item transfers, casts and uses are never replayed.
+Object approaches belong to the interaction that requested them.</p>
+<p>An absent hook or false result keeps the ordinary replacement behavior.
+An invalid signature fails profile startup. An execution error is logged
+and discards the saved command. No callback or script value survives the call.</p>
+<h2 id="optional-terrain-authoring-policy">Optional Terrain Authoring Policy</h2>
+<p><code>&lt;root&gt;.profile</code> may expose these hooks:</p>
+<div class="codehilite"><pre><span></span><code>tile_assignments(): array!(core.replication.TileAssignment)
+validate_tile_rows(owners: array!(object), cells: array!(int),
+                  before: array!(int), after: array!(int),
+                  removed: array!(object)): core.replication.Validation
+</code></pre></div>
+
+<p>Declarations are compiled at bootstrap; an absent declaration hook exposes no
+tile fields. Validation is called on a prepared batch. Missing validation policy
+reports nonempty batches unavailable, and an invalid hook signature fails bootstrap.</p>
+<p>Owners/cells have one entry per sorted unique Area/cell row. Before/after each
+contain eleven integers per row in the order id, height, orientation, animloop1,
+animloop2, animloop3, mainlight1, mainlight2, srclight1, srclight2, liquid. The runtime
+checks live source rows before calling the hook. These are native in-process
+storage columns, not public field IDs or a network representation. There are at
+most 16,384 rows and 16 distinct owners per call.</p>
+<p><code>removed</code> contains at most 128 sorted unique live objects whose removal the
+server coordinator has already prepared in the same owner-thread interval.
+Ordinary tile edits pass an empty array. This context is internal, not a peer
+request or authorization grant; profile policy decides how removals affect tile
+validation. Four-argument hooks remain supported for ordinary edits, but reject
+nonempty removal context before execution.</p>
+<p>Return <code>core.replication.Validation</code> with status <code>validation_accepted</code> (0),
+<code>validation_rejected</code> (1), <code>validation_conflict</code> (2), or
+<code>validation_unavailable</code> (3). Acceptance requires an empty diagnostic; other
+statuses require a nonempty UTF-8 diagnostic of at most 16 KiB without NUL.
+Unknown statuses, malformed results, missing hooks and execution failures are
+unavailable, not policy rejection. Native source changes are conflicts. Resource
+failures must report unavailable so they cannot become durable rejection receipts.
+The hook must
+not mutate authored state. It grants no peer permission and does not replace
+field-domain checks, native publication guards or durable commit coordination.
+The profile owns geometry and cross-field policy; core does not infer it from
+profile or schema names. This entry point does not itself enable terrain edits.</p>
+<p>The shipped NWN profile explicitly forwards through <code>nwn1.terrain</code> to the native
+<code>core.terrain_native</code> module, which reuses NWN geometry/occupied-door-hook
+validation. Registering that native module makes it available for explicit
+imports; it does not select it for other profiles. It exposes no mutation or
+door-removal operation.</p>
+<h2 id="conventional-module-roles">Conventional Module Roles</h2>
+<p>Consumers derive names by appending a fixed role to the selected root. Full
+module names are not repeated in normal configuration.</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Derived name</th>
+<th>Required when</th>
+<th>Consumer and failure point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Resource declaration</td>
+<td><code>&lt;package&gt;/resources.json</code></td>
+<td>Always</td>
+<td>Resource preflight; missing or invalid fails startup</td>
+</tr>
+<tr>
+<td>Propset schema</td>
+<td><code>&lt;root&gt;.propsets</code></td>
+<td>Always</td>
+<td>Runtime bootstrap; missing or invalid fails startup</td>
+</tr>
+<tr>
+<td>Profile hooks</td>
+<td><code>&lt;root&gt;.profile</code></td>
+<td>Game mode</td>
+<td>Runtime bootstrap; a missing hook or invalid signature fails startup</td>
+</tr>
+<tr>
+<td>Profile initialization</td>
+<td><code>&lt;root&gt;.init</code></td>
+<td>Normal game/runtime startup</td>
+<td>Runtime; tools may explicitly disable execution</td>
+</tr>
+<tr>
+<td>Combat policy</td>
+<td><code>&lt;root&gt;.combat</code></td>
+<td>Game mode</td>
+<td>Runtime bootstrap; missing exports or an invalid result layout fails startup</td>
+</tr>
+<tr>
+<td>Effect policy</td>
+<td><code>&lt;root&gt;.effects</code></td>
+<td>Effect subsystem enabled</td>
+<td>Effect subsystem initialization</td>
+</tr>
+<tr>
+<td>Config table</td>
+<td><code>&lt;root&gt;.data.&lt;table&gt;</code></td>
+<td>Owning domain requires the table</td>
+<td>Domain/profile initializer</td>
+</tr>
+<tr>
+<td>Domain policy</td>
+<td><code>&lt;root&gt;.&lt;domain&gt;</code></td>
+<td>Owning profile or subsystem requires it</td>
+<td>That consumer's initialization</td>
+</tr>
+</tbody>
+</table>
+<p><code>nwn1.baseitems</code> is therefore a required NWN1 domain module because the NWN1
+profile consumes base-item definitions. It is not a universal requirement for a
+profile whose data has no base-item concept.</p>
+<p>Explicit full-name overrides are test or tool seams. Their default is empty,
+meaning derive the conventional name from the root. An override does not change
+the selected profile or permit modules from multiple profile roots to be mixed
+in one runtime.</p>
+<h2 id="profile-package-layout">Profile Package Layout</h2>
+<p>The NWN1 target layout is:</p>
+<div class="codehilite"><pre><span></span><code>nwn1/
+    package.json
+    resources.json
+    propsets.smalls
+    profile.smalls
+    init.smalls
+    combat.smalls
+    effects.smalls
+    baseitems.smalls
+    classes.smalls
+    feats.smalls
+    item.smalls
+    creature.smalls
+    ... other domain policy modules ...
+    data_specs/
+        appearances.json
+        ... one source-domain declaration per file ...
+    data/
+        baseitems/
+            longsword.smalls
+            ...
+        classes/
+            fighter.smalls
+            ...
+</code></pre></div>
+
+<p>Conventions define roles, not a closed module inventory. A domain module exists
+when an observed consumer requires its data or policy.</p>
+<p>All persistent and transient propset declarations for the selected profile live
+in <code>propsets.smalls</code>. The current NWN1 schema has 16 production propsets and all
+are required for normal object import/export, so a per-domain schema-module list
+adds states without avoiding work. One module also gives durable propset names a
+single predictable prefix.</p>
+<p>Schema helper values that exist only to define profile state live in
+<code>&lt;root&gt;.propsets</code>. Fixed-layout copied C++ values remain declared in <code>core.*</code>
+and may be imported as propset fields when the propset field contract permits
+them. <code>core.*</code> never imports <code>&lt;root&gt;.propsets</code>.</p>
+<h2 id="client-information-declarations">Client information declarations</h2>
+<p>The optional <code>replication_views()</code> profile hook returns named views of existing
+propset fields. Declare a field once with <code>R.shared</code> when both clients need it;
+use <code>R.game</code> or <code>R.toolset</code> for one audience. No annotations are required.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">import</span> <span class="n">core</span><span class="p">.</span><span class="n">replication</span> <span class="k">as</span> <span class="nc">R</span><span class="p">;</span>
+<span class="k">from</span> <span class="n">core</span><span class="p">.</span><span class="n">replication</span> <span class="k">import</span> <span class="p">{</span> <span class="nc">View</span> <span class="p">};</span>
+
+<span class="k">fn</span> <span class="n">replication_views</span><span class="p">():</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="nc">R</span><span class="p">.</span><span class="nc">View</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">var</span> <span class="n">state</span> <span class="o">=</span> <span class="s2">"mygame.propsets.Status"</span><span class="p">;</span>
+    <span class="k">return</span> <span class="p">{</span><span class="nc">View</span> <span class="p">{</span><span class="n">name</span> <span class="o">=</span> <span class="s2">"status"</span><span class="p">,</span> <span class="n">fields</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="nc">R</span><span class="p">.</span><span class="n">field</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="s2">"current"</span><span class="p">,</span> <span class="nc">R</span><span class="p">.</span><span class="n">shared</span><span class="p">),</span>
+        <span class="nc">R</span><span class="p">.</span><span class="n">field</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="s2">"authored_base"</span><span class="p">,</span> <span class="nc">R</span><span class="p">.</span><span class="n">toolset</span><span class="p">),</span>
+        <span class="nc">R</span><span class="p">.</span><span class="n">field</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="s2">"history"</span><span class="p">,</span> <span class="nc">R</span><span class="p">.</span><span class="n">toolset</span><span class="p">,</span> <span class="mi">1024</span><span class="p">),</span>
+    <span class="p">}}};</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p><code>schema</code> and <code>field</code> refer to existing propset storage; this does not declare a
+second schema. <code>maximum</code> is the permitted total dynamic-array length, not the
+amount transferred. It defaults to 65,536, is ignored for scalar/fixed extents,
+and is checked without truncating source data. If an actual selected array
+exceeds its maximum, capture fails with schema/field context. Collections still
+use selected pages of at most 128 values. Scalar fields always select one value.</p>
+<p>The host reads this declaration batch and compiles its union through the existing
+propset export binder. It selects named-view indices, owners and one audience;
+shared rows apply to either audience. Each view's compiled rows use the canonical
+manifest field order. Client requests must still pass separate host scope and
+field policy; selecting <code>toolset</code> is not permission. A trusted host may grant exact
+owner/field rows or named-audience access within explicitly granted native scopes.
+The default audience mask is zero (exact grants only); nonzero masks are host
+policy, never accepted from a client request. Inventory descendants and referenced
+objects remain outside an Area's direct bindings. Binding IDs are local
+to the world/schema generation and must not be persisted across replacement.
+Changing view membership requires a new generation even when the union of exported
+field schemas is unchanged.</p>
+<p>Limits are 256 unique view names, 4,096 field rows across all views, identifiers
+of 1–256 UTF-8 bytes without NUL, and 1 MiB of declaration storage. Empty batches
+expose nothing; empty views, duplicates within a view, invalid client masks,
+missing fields, unsupported snapshot types and inconsistent maxima between views
+fail atomically. The current snapshot path accepts integer/newtype, float and
+boolean fields and their supported primitive arrays. Text, object references and
+nested records need their consumer contracts before they can be selected here.</p>
+<p>The hook is trusted owner-thread metadata code: it must not read or change live
+objects. It runs when the host explicitly requests declarations, with the existing
+bounded profile execution budget. Read/compile once per schema generation; the
+returned metadata owns its strings and survives VM/source teardown. Missing hooks
+return an empty batch, while an incorrectly typed hook fails profile startup.</p>
+<p>Hosts can register the batch with <code>register_view_information</code>. The existing
+manifest subscription carries canonical named membership in RNPS v2, or RNPS v3
+when any view advertises presentation audiences. Field-only manifests retain
+RNPS v1. Add <code>presentation_clients = R.shared</code> (or <code>R.game</code> / <code>R.toolset</code>) to a
+View initializer to advertise server-resolved presentation. Zero, the default,
+advertises no presentation even when its raw fields are shared. Advertising a
+presentation without <code>project_information</code> rejects host registration. View IDs are sorted positions plus one in
+that world/schema generation. The metadata shares the existing 256 KiB wire and
+1 MiB owned manifest limits; exceeding either fails rather than dropping rows.</p>
+<p>Receivers install the descriptor in <code>PropsetReplica</code> and pass its manifest to
+<code>select_propset_views</code>. The common helper expands owner/view/audience/page batches
+into existing field-page requests without a receiver Runtime or profile scripts.
+All audiences receive the same structural metadata, including schema names and
+audience masks; only selected, host-granted values are transferred. Metadata is
+not confidential or a read grant. Reusing a generation with changed names or
+membership is rejected, and closing/resetting the replica discards discovery
+along with values. Do not retain view IDs across manifest replacement.</p>
+<p>The browsing host reads and registers the selected profile's declarations after
+startup resources. Catalog discovery advertises information capability only when
+named views exist and authorizes the toolset audience for that authenticated
+endpoint. Discovery grants no native scope and opens no document. Module/Area
+opens grant their existing explicit scopes. A game host can grant the game
+audience through the same trusted API. Audience membership is compiled once into
+a bounded field-index table, without per-object permission-table expansion.</p>
+<p>BrowserViews exposes <code>open_browser_information</code>, a borrowed live manifest through
+<code>browser_information</code>, and <code>open_browser_propsets</code> for named selection batches.
+Both the manifest and the selected Area/Module must be installed/live before
+selection. <code>build_browser_propset_values</code> returns owned, fully validated selected
+values after receipt; installation still requires the explicit existing applied
+acknowledgment. Call the builder at publication, not each frame. Closing/resyncing
+either parent releases its selected values. Close before reopening either of the
+two singleton information slots. Connection close resets all discovery/values.</p>
+<p>Normal widget dispatch remains gated; these APIs do not automatically select data.
+Existing server-side display projections continue to supply rule-derived values;
+raw propset state alone does not establish their freshness. In particular, the
+NWN health declaration does not substitute cached <code>hp_max</code> for the hit-point rule
+calculation used by the existing character-sheet projection.</p>
+<p>For rule-dependent text, the optional server-side hook is:</p>
+<div class="codehilite"><pre><span></span><code><span class="k">fn</span> <span class="n">project_information</span><span class="p">(</span><span class="n">objects</span><span class="p">:</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="kt">object</span><span class="p">),</span> <span class="n">names</span><span class="p">:</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="kt">string</span><span class="p">),</span>
+    <span class="n">clients</span><span class="p">:</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="kt">int</span><span class="p">),</span> <span class="n">languages</span><span class="p">:</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="kt">int</span><span class="p">)):</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="n">core</span><span class="p">.</span><span class="n">inspection</span><span class="p">.</span><span class="nc">View</span><span class="p">)</span>
+</code></pre></div>
+
+<p>It returns one existing group/label/value row batch per selection. Names are the
+profile's explicit information-view keys; clients are exactly game (1) or toolset
+(2). The host must admit declaration membership, audience, native scope and source
+generation before calling <code>Runtime::profile_information</code>. The Runtime validates
+live handles, input syntax and owned output; this API itself grants no access.
+Profile code may refresh derived caches but must not modify authored state. A
+missing hook fails an actual request; a declared signature mismatch fails startup.</p>
+<p>Output owns its strings and survives object/VM teardown. Limits match inspections:
+16 selections, 128 displayed rows including group headings per selection, 16 KiB
+per string, and 1 MiB aggregate owned capacity. Invalid UTF-8/NUL, empty group or
+label, duplicate selections, invalid audiences and exceeded bounds reject the
+complete batch. Values may be empty and remain text; clients do not parse them
+back into rule inputs. Unsupported selections must fail explicitly, not return
+an empty view that appears to mean no assigned state.</p>
+<p>The NWN profile declares shared <code>creature_progression</code> arrays alongside health.
+Its named projections resolve class labels and current/maximum HP on the server;
+authored health rows are toolset-only. The existing Classes widget has an owned
+read-only adapter for these rows with disabled mutation controls and no edit slots.
+Named presentation delivery uses the existing inspection kind with explicit
+RNVI v8 interest and RNWV v2 snapshot versions. <code>open_browser_presentations</code>
+requires the installed manifest and live Area/Module parent, and sends the exact
+source sequence. <code>build_browser_presentations</code> copies complete correlated owned
+rows without a Runtime or local rule evaluation. Named selections reuse inspection
+slots, including replacement and cleanup; close/resync of either parent releases
+them. When one consumer needs both raw pages and text, build both at the same
+source sequence, publish together, and pass both request IDs to the existing
+atomic installation call. Receipt alone never acknowledges installation.</p>
+<p>The host grants derived text independently through <code>read_information_views</code> and
+<code>ViewReadGrant.presentation_clients</code>. This mask defaults to zero; raw field grants
+never imply permission to read derived rows. The catalog endpoint grants toolset
+presentations only, within scopes explicitly opened by that peer. Generation,
+manifest installation, scope, source sequence and declared audience are all
+checked before calling the profile hook. Revocation invalidates the subscription.
+Normal remote widget dispatch and retirement of the old Classes route remain
+gated on UI acceptance. No automatic subscription is introduced.</p>
+<h2 id="bootstrap-transform">Bootstrap Transform</h2>
+<p>The startup transform is ordered and fails before ordinary object work:</p>
+<div class="codehilite"><pre><span></span><code>configured module search paths + selected root
+    -&gt; resolve exactly one selected package directory
+    -&gt; validate resources.json and expand the enabled container batch
+    -&gt; initialize the resource search path
+    -&gt; register VM types, intrinsics, and native core ABI
+    -&gt; load and validate &lt;root&gt;.propsets
+    -&gt; register PropsetSchema[] and prime pools once
+    -&gt; register sorted data_specs/*.json independently
+    -&gt; load and validate mandatory &lt;root&gt;.profile hooks
+    -&gt; load and validate mandatory &lt;root&gt;.combat policy
+    -&gt; &lt;root&gt;.profile::init initializes every native/config domain
+    -&gt; execute &lt;root&gt;.init when enabled
+    -&gt; permit object creation and deserialization
+</code></pre></div>
+
+<p>Boundary contracts:</p>
+<ol>
+<li>Module paths are complete before the service start phase invokes runtime
+   initialization.</li>
+<li><code>resources.json</code> is validated completely before any declared container is
+   applied. Missing declared containers are optional and skipped.</li>
+<li>Native value layouts are registered before profile source using them is
+   resolved.</li>
+<li><code>&lt;root&gt;.propsets</code> is required and has no module-level dependency on profile
+   initialization or toolset code.</li>
+<li>Every propset declaration is validated as a batch before pools are used.</li>
+<li>Pools are primed once after the complete schema module is valid.</li>
+<li><code>&lt;root&gt;.profile</code> must provide <code>init</code>, <code>object_instantiated</code>, and
+   <code>match_qualifier</code> with their exact signatures. Compiled-function references
+   live only for the Runtime service generation.</li>
+<li>Each data-spec file is registered independently. A malformed file disables
+   only its domain; profile initialization attempts every remaining domain.</li>
+<li><code>&lt;root&gt;.combat</code> must provide
+   <code>resolve_attack(Creature, object)</code> and
+   <code>resolve_attack_cooldown_ticks(Creature, int) -&gt; int</code>. The first result is a
+   value struct containing the integer fields <code>attack_type</code>, <code>attack_result</code>,
+   <code>attack_roll</code>, <code>attack_bonus</code>, <code>armor_class</code>, <code>nth_attack</code>, <code>damage_total</code>,
+   <code>critical_multiplier</code>, <code>critical_threat</code>, <code>concealment</code>, and
+   <code>iteration_penalty</code>; the boolean fields <code>is_ranged</code> and
+   <code>target_is_creature</code>; and the array fields <code>effects_to_apply</code> and
+   <code>effects_to_remove</code>. The native scheduler caches the validated module,
+   functions, and field offsets for the service generation.</li>
+</ol>
+<h2 id="optional-server-preview-resources">Optional Server Preview Resources</h2>
+<p>The selected <code>&lt;root&gt;.profile</code> may export
+<code>preview_resources(array!(object)) -&gt; array!(core.preview.Resources)</code>.
+This selects child preview sources without loading them. Host integration must
+separately admit the parent, acquire the selected resource winners, own the
+temporary native graphs, and release them with the parent view. Selection does not grant
+client access, mutate authored state or instantiate native objects.</p>
+<p>The Runtime accepts at most 16 distinct live owners and returns aligned owned
+results. Each result contains <code>total</code>, <code>resources</code> and <code>diagnostic</code>. Preserve the
+first <code>min(total,16)</code> resource keys in order, including duplicates and empty names.
+An empty name retains an unavailable source row. A whole-selection failure can
+return zero total/resources and an explanation. Missing hook means no children;
+a present hook with the wrong signature fails bootstrap.</p>
+<p>Resource names must be valid UTF-8 without NUL and fit the existing 4096-byte
+resource-name bound. Diagnostics have the same text rules with a 16 KiB bound;
+the complete owned result is bounded to 1 MiB. Unknown/category resource formats,
+invalid counts, stale owners or script failures preserve prior output. Blueprint
+format support and aggregate native admission remain separate host checks.
+Resource names use the kernel interner; no VM storage or native object pointers
+escape selection. NWN selects Encounter's ordered Creature spawn references;
+other profiles supply their own policy through this same contract.</p>
+<h2 id="optional-client-startup-models">Optional Client Startup Models</h2>
+<p>The selected <code>&lt;root&gt;.profile</code> may export <code>startup_models() -&gt; array!(string)</code>.
+These are optional parsed-model preload hints for the client, declared once per
+service generation. Absence means an empty batch. Names and their order belong
+to the profile; the generic client/cache must not supply a profile-specific list.
+The NWN profile currently declares the five shared sound/store/spawn markers
+used by its viewer. This hook declares a stable list, not a resource-availability
+query; it must not mutate gameplay or object state.</p>
+<p>The Runtime returns owned lowercase names, coalescing duplicates in their first
+declaration order. It reuses the display producer bounds of 4096 rows, 16 MiB of
+string storage and the resource-name length limit. Empty/overlong names, invalid
+results or script errors reject the entire declaration without changing output.
+A present hook with the wrong signature rejects profile bootstrap.</p>
+<p>After dependencies and startup support resources are available, the client warms
+one declared root per frame using the existing synchronous model loader. Installed
+HAK/game winners are read locally; this consumer performs no downloads or GPU
+uploads. Resident sources survive ordinary <code>load</code>/<code>release</code> users until cache or
+service teardown. Resource publication restarts the warmup pass with current
+generation checks; it cannot return an old source when replacement bytes fail.
+Missing/malformed optional preloads warn once per attempted row/generation and
+do not block navigation or later rows. A malformed declaration warns once and
+waits for a new service generation. Required resource acquisition remains a
+separate startup/opening contract.</p>
+<p>Cost is one owned name vector/cursor in the client, one residency flag per cache
+entry, and resident parsed roots/supermodels. No renderer speedup or frame-time
+bound is implied by pacing one root per frame.</p>
+<p>The selected profile and configuration are singletons. The schema declarations,
+config entries, and native publications they produce are batches. Changing a
+combat-policy override requires a new service generation; requests reject a
+configuration that no longer matches the cached policy.</p>
+<h2 id="propset-schema-contract">Propset Schema Contract</h2>
+<p>Input:</p>
+<ul>
+<li>one resolved <code>&lt;root&gt;.propsets</code> module;</li>
+<li>its complete batch of <code>[[propset(ObjectType)]]</code> declarations; and</li>
+<li>native field types already registered under <code>core.*</code>.</li>
+</ul>
+<p>Output:</p>
+<ul>
+<li>one registered schema row per qualified propset type;</li>
+<li>object-type-to-propset indexes; and</li>
+<li>empty, ready propset pools owned by the runtime.</li>
+</ul>
+<p>Lifetime and identity:</p>
+<ul>
+<li>schema metadata and pools live for the runtime service generation;</li>
+<li>pool rows are keyed by propset type and <code>ObjectHandle</code>;</li>
+<li>the exact qualified type name is the durable serialization key; and</li>
+<li>transient propsets share the namespace but are omitted from durable output.</li>
+</ul>
+<p>Failure behavior:</p>
+<ul>
+<li>missing module, parse/type diagnostics, duplicate qualified names, unsupported
+  object targets, or invalid field layouts fail profile initialization;</li>
+<li>no <code>core.*</code> schema fallback is loaded; and</li>
+<li>no partially registered profile is allowed to create objects.</li>
+</ul>
+<h2 id="config-batch-contract">Config Batch Contract</h2>
+<p>Config paths are derived from the root but remain separate from module roles:</p>
+<div class="codehilite"><pre><span></span><code>&lt;root&gt;.data.&lt;table&gt;
+    -&gt; sorted direct entry resources
+    -&gt; validate typed rows and integer [[index]] values
+    -&gt; cached array!(EntryType)
+    -&gt; domain lookup/policy module
+</code></pre></div>
+
+<p>The runtime owns the cached array for the service generation. Rows are ordinary
+values; they may contain registered native values but are not propsets and do
+not contain propset instances. If config rows seed object state, a profile batch
+transform applies ordinary seed rows to destination object handles.</p>
+<p>Required tables load during profile initialization. A table that is validly
+empty must be declared as such by its consumer. Structural source failure
+publishes an empty domain and reports degraded initialization without
+discarding successful siblings. Sparse holes and out-of-range IDs are handled
+by the domain lookup API, not by unchecked array access.</p>
+<h2 id="tool-and-packaging-contract">Tool And Packaging Contract</h2>
+<p>A process that starts the selected profile runtime must have the selected
+profile package available before services start. This includes an LSP binary
+that constructs full kernel services rather than a language-only runtime.</p>
+<p>Packaging therefore copies complete package directories, including
+<code>package.json</code>, instead of selecting source files by current import reachability.
+The packaged package is the same data shape used by the game/runtime; packaging
+must not silently omit a required convention module.</p>
+<p>A language-only tool that does not initialize a game profile may load <code>core</code>
+without a profile package. That is a different entry point and must be explicit;
+failure to locate a selected profile is not downgraded merely because the
+process is called a tool. Such a process starts kernel services with
+<code>ServiceMode::language</code>, which constructs the string table, resource manager,
+and SmallS runtime, initializes only the runtime, and performs no profile
+schema, rules, resource, or object bootstrap.</p>
+<h2 id="failure-matrix">Failure Matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Failure</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Empty or invalid profile root</td>
+<td>Reject configuration</td>
+</tr>
+<tr>
+<td>Required package directory absent</td>
+<td>Fail startup</td>
+</tr>
+<tr>
+<td>Duplicate provider for required ABI/schema module</td>
+<td>Fail startup</td>
+</tr>
+<tr>
+<td><code>resources.json</code> absent, malformed, or unsafe</td>
+<td>Fail startup before applying containers</td>
+</tr>
+<tr>
+<td>Declared install/user container absent</td>
+<td>Skip the optional container</td>
+</tr>
+<tr>
+<td><code>&lt;root&gt;.propsets</code> absent or invalid</td>
+<td>Fail startup before object load</td>
+</tr>
+<tr>
+<td><code>&lt;root&gt;.profile</code> absent or missing a required hook</td>
+<td>Fail startup before rules/object work</td>
+</tr>
+<tr>
+<td><code>&lt;root&gt;.combat</code> absent or its required contract is invalid</td>
+<td>Fail startup before rules/object work</td>
+</tr>
+<tr>
+<td>Required subsystem policy absent</td>
+<td>Fail that subsystem's initialization</td>
+</tr>
+<tr>
+<td><code>&lt;root&gt;.init</code> disabled explicitly</td>
+<td>Skip only init execution; schemas remain required</td>
+</tr>
+<tr>
+<td>Required config table absent or invalid</td>
+<td>Publish an empty owning domain, report degraded initialization, and preserve siblings</td>
+</tr>
+<tr>
+<td>Optional tool data absent</td>
+<td>Empty projection plus bounded diagnostic</td>
+</tr>
+</tbody>
+</table>
+<h2 id="focused-follow-up-work">Focused Follow-up Work</h2>
+<p>The package/bootstrap ownership migration and the foundational
+<a href="https://github.com/jd28/rollnw/blob/main/issues/closed/rollnw-client-object-workbench-and-property-surfaces.md">object-workbench milestone</a>
+are complete. The workbench closure record links the active inventory, Encounter,
+and spell presentation follow-ups and preserves their verification history.</p>
+<h2 id="selected-object-records">Selected object records</h2>
+<p>The optional <code>information_records()</code> hook declares named projections with
+<code>core.replication.records(name, source, fields, parameters, clients)</code>. A source
+normally takes <code>(array!(object), array!(array!(int)))</code> and returns one array of
+ordinary typed records per selection. The host validates the entire selected
+batch (at most 16), groups selections by source, invokes each source once, and
+restores input order when copying the selected fields into owning record pages.
+An audience declaration describes available information; it does not grant access.</p>
+<p>Selected records support full ObjectHandle references in scalar and fixed-array
+fields, alongside the existing integer, float, boolean, string and ResRef fields.
+Object cells retain all ID/type/generation bits and may use the exact invalid
+sentinel (<code>core.object.invalid</code>) for absence; providers must assign it explicitly.
+Partial invalid handles and unknown core types reject the complete batch.
+These are identities within the enclosing server incarnation and
+sequence, not client-local objects or implicit read grants. Object columns require
+RNPS manifest v7; populated object buffers use RNWV selected-record payload v4.
+Scalar-only responses retain their existing bytes. Frozen rule catalogues and
+static data specs cannot contain runtime object references.</p>
+<p>A source that needs the containing object may opt into a third <code>array!(object)</code>
+parameter. This aligned batch contains host-admitted parents, or <code>core.object.invalid</code>
+for directly bound/top-level owners. For a nested inventory Item, the server
+retains its parent from the requesting peer's live, installed inventory page.
+The client cannot supply a parent ID. Closing that page, changing its source
+sequence, or losing its grant invalidates the dependent records. Existing
+two-argument sources allocate no parent array.</p>
+<p>A fourth <code>array!(object)</code> parameter optionally supplies the outermost admitted
+inventory owner, distinct from the Area scope. The server derives this handle
+through the same peer's installed page ancestry; it does not scan world
+inventories or accept client context IDs. This root equals the direct parent for
+a single-level inventory. Directly bound owners receive invalid parent and root
+handles. Three-argument providers keep direct-parent semantics and allocate no
+root array. A trusted local capture may omit root context while supplying a
+direct parent; a provider decides whether that limited context is sufficient.</p>
+<p>All nonempty parent handles must be live, exact handles distinct from their owner;
+invalid context rejects the whole batch before any source executes. Host callers
+must also supply an exact live non-self root or an invalid root. A nonempty root
+requires a parent and may equal it. Broken or cyclic admitted ancestry rejects
+before providers run, and ancestor invalidation retires dependent records.
+Host callers of <code>profile_record_sources</code> are responsible for admitting the
+relationship: the runtime validates handles, not world ownership. VM inputs/results are rooted only
+during capture; returned network records own their data and contain no VM borrows.
+Provider arity is server-local metadata and does not change the wire schema.</p>
+<p>A fifth <code>array!(core.preview.Context)</code> parameter optionally supplies aligned,
+host-admitted standalone preview selections. Each context carries <code>prepared</code>,
+<code>total</code>, ordered <code>objects</code>/<code>resources</code>/<code>diagnostics</code> arrays and a whole-selection
+<code>diagnostic</code>. An absent context has <code>prepared == false</code> and no values; a prepared
+empty selection has <code>prepared == true</code> and zero rows. A populated selection has
+the first <code>min(total, 16)</code> rows. Unavailable sources retain their Resource and
+diagnostic with an invalid ObjectHandle. Available rows carry distinct live,
+non-self handles. Contexts do not grant clients direct access to those children.</p>
+<p>The server supplies these contexts only for the retained standalone scope owner,
+with matching parent identity, sequence and resource generation. Inventory and
+placed objects cannot inherit them. The runtime validates the complete batch
+before invoking any provider: concrete resource formats, UTF-8 text without NUL,
+diagnostics up to 16 KiB and aggregate copied context data up to 1 MiB. Repeated
+selections count toward that budget separately. Context inputs are copied into
+rooted VM values; providers with fewer than five parameters allocate none of
+these preview arrays.</p>
+<p>NWN's toolset-only <code>preview_gallery_entries</code> record uses this context to expose
+source ordinals, totals, ResRefs, availability, diagnostics and child ObjectHandles.
+Empty or absent selections produce a header row with index <code>-1</code>.
+<code>preview_gallery_setups</code>, <code>preview_gallery_models</code> and <code>preview_gallery_lights</code>
+reuse the shared resolved visual providers for the retained children. Each flat
+row adds an <code>entry</code> index into the ordered entry table; only entries carry object
+identities. Missing children have diagnostics and no visual rows. All four views
+are toolset-only and use the same host-admitted preview contexts, record budgets
+and existing wire codecs. A single parent request can acquire the whole bounded
+gallery without child subscriptions or authored creature documents.</p>
+<p>Installed gallery bindings select the four consumer roles and their field names.
+The client checks complete correlation, entry indices and child identities, then
+copies the values into the existing object-preview inputs. Ordinary direct
+requests keep the five-owner bound; owned gallery batches and the shared paced
+asset helper support the existing 16-child prefix. Received gallery scene
+composition and normal application routing remain separate requirements.</p>
+<h2 id="shared-resolved-rule-catalogues">Shared resolved rule catalogues</h2>
+<p>The optional <code>rule_catalogues()</code> hook declares ordinary shared record projections.
+It uses existing record types rather than object propsets or a second schema:</p>
+<div class="codehilite"><pre><span></span><code><span class="k">import</span> <span class="n">core</span><span class="p">.</span><span class="n">replication</span> <span class="k">as</span> <span class="nc">R</span><span class="p">;</span>
+<span class="k">type</span> <span class="nc">Choice</span> <span class="p">{</span> <span class="n">key</span><span class="p">:</span> <span class="kt">int</span><span class="p">;</span> <span class="n">title</span><span class="p">:</span> <span class="kt">string</span><span class="p">;</span> <span class="n">weight</span><span class="p">:</span> <span class="kt">float</span><span class="p">;</span> <span class="p">};</span>
+
+<span class="k">fn</span> <span class="n">choices</span><span class="p">():</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="nc">Choice</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="p">{</span><span class="nc">Choice</span> <span class="p">{</span><span class="n">key</span> <span class="o">=</span> <span class="mi">42</span><span class="p">,</span> <span class="n">title</span> <span class="o">=</span> <span class="s2">"Steady"</span><span class="p">,</span> <span class="n">weight</span> <span class="o">=</span> <span class="mf">1.5</span><span class="p">}};</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="n">rule_catalogues</span><span class="p">():</span> <span class="n">array</span><span class="o">!</span><span class="p">(</span><span class="nc">R</span><span class="p">.</span><span class="nc">Catalogue</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="p">{</span><span class="nc">R</span><span class="p">.</span><span class="n">catalogue</span><span class="p">(</span><span class="s2">"choices"</span><span class="p">,</span> <span class="s2">"choices"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"key"</span><span class="p">,</span> <span class="s2">"title"</span><span class="p">},</span> <span class="nc">R</span><span class="p">.</span><span class="n">shared</span><span class="p">)};</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p><code>source</code> names a zero-argument provider in the selected <code>&lt;root&gt;.profile</code> module.
+Its return type must be an array of ordinary records. Providers can wrap domain
+APIs that read already resolved configuration. The first selected field is the
+unique signed integer/newtype record key; row position is not identity. Remaining
+fields use the existing record copier's static scalars and fixed arrays; runtime
+object references are rejected even when the catalogue is empty.
+Different projections may select different fields from the same source; the
+source runs once per declaration batch. <code>clients</code> defaults to shared and is
+information membership, not a permission grant. <code>language</code> defaults to -1
+(language-independent); localized projections declare their exact language ID.</p>
+<p>The host validates all declaration names, provider signatures and reflected field
+names before invoking any provider. Each provider and the declaration hook use
+the existing bounded profile execution budget. These are trusted startup/config
+functions, not client-selected arbitrary script entry points; they must not read
+or mutate authored objects. Missing hooks return an empty batch. Invalid metadata,
+missing fields, unsupported selected values, excessive counts or duplicate record
+keys fail the generation instead of exposing truncated data.</p>
+<p>The batch limits are 16 projections/providers, 64 selected fields per projection,
+65,536 source records, 1–256 byte UTF-8 identifiers without NUL and 1 MiB of owned
+declaration metadata. Returned arrays remain rooted only through capture; frozen
+server pages own their data independently of the Runtime. A new generation is
+required to change any published values or metadata. Server catalogue storage is
+bounded at 16 MiB; transfers and receiver caches have their separately documented
+limits in the server-owned client plan.</p>
+<p>The standalone host freezes these declarations after module/dependency resources
+are ready and before publishing startup readiness. <code>--profile ROOT</code> chooses its
+package; <code>nwn1</code> is the application default. The initial NWN projections contain
+shared feat/spell IDs and name references. Character-dependent eligibility, levels,
+known/usage state and edit validation remain server computations. Models and other
+asset bytes keep their existing resource paths. Catalogue requests use explicit
+host grants for one game/toolset audience and exact catalogue IDs. Manifest
+metadata grants no access to record values. Pages require that same peer's live,
+installed manifest and current generation; grant/generation/service changes
+invalidate them without native object pins. The standalone browsing endpoint
+grants toolset-eligible catalogues after authentication and dependency readiness.
+Normal client widget acquisition remains a separate integration gate.</p>
+<h2 id="verification">Verification</h2>
+<p>The profile-package migration is complete when tests prove:</p>
+<ul>
+<li>one configured root derives every default module role;</li>
+<li>module paths are registered before runtime service initialization;</li>
+<li>resource declarations are validated and applied in exact order before the
+  Runtime reads active game data;</li>
+<li>missing or duplicate required package providers fail startup;</li>
+<li><code>&lt;root&gt;.propsets</code> registers the complete schema batch and pools are primed
+  once before the first object;</li>
+<li>missing <code>match_qualifier</code> rejects game startup before requirement evaluation;</li>
+<li>missing or structurally invalid combat policy rejects game startup, and a
+  structurally valid package-specific result type drives native scheduling;</li>
+<li>disabling init does not disable schema registration;</li>
+<li>row-local domain config failures preserve valid indexed entries, while a
+  structural source failure publishes an empty domain without stopping
+  unrelated profile initialization;</li>
+<li>packaged game, client, and LSP distributions contain complete required
+  packages; and</li>
+<li>serialized propset names, GFF conversion policy, fixtures, and tests all use
+  <code>&lt;root&gt;.propsets.*</code> with no fallback names.</li>
+</ul>
+<h2 id="cost">Cost</h2>
+<p>Module-name derivation and schema validation occur at startup. No performance
+change is claimed. The migration cost is repository-wide because changing the
+propset module changes durable keys and because moving schemas out of <code>core.*</code>
+also requires moving scripted consumers to preserve the dependency direction.
+The existing issue records the observed change surface and verification work.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

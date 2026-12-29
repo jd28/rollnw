@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Runtime conventions - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="index.html">First Smalls script</a>
+<a href="vscode.html">Smalls in VS Code</a>
+<a href="language-server.html">Language server</a>
+<a href="protocol.html">Language server protocol</a>
+<a href="spec.html">Language reference</a>
+<a href="profiles.html">Profile packages</a>
+<a href="load-config.html">Configuration</a>
+<a href="propset-architecture.html">Object properties</a>
+<a class="active" aria-current="page" href="conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="index.html">First Smalls script</a>
+<a href="vscode.html">Smalls in VS Code</a>
+<a href="language-server.html">Language server</a>
+<a href="protocol.html">Language server protocol</a>
+<a href="spec.html">Language reference</a>
+<a href="profiles.html">Profile packages</a>
+<a href="load-config.html">Configuration</a>
+<a href="propset-architecture.html">Object properties</a>
+<a class="active" aria-current="page" href="conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/docs/conventions.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="rollnw-smalls-conventions">rollnw SmallS Conventions</h1>
+<ul>
+<li><strong>Version</strong>: 0.1.0</li>
+<li><strong>Last Updated</strong>: 2026-09-02</li>
+<li><strong>Status</strong>: Normative architecture</li>
+</ul>
+<h2 id="purpose">Purpose</h2>
+<p>This document is the entry point for deciding where SmallS and engine data,
+code, and presentation belong in rollnw. It defines the stable boundaries.
+Detailed storage and loading mechanics remain in
+<a href="propset-architecture.html"><code>propset-architecture.md</code></a>,
+<a href="load-config.html"><code>load-config.md</code></a>, and
+<a href="profiles.html"><code>profile-packages.md</code></a>.</p>
+<p>Existing code that violates these rules is migration work, not precedent.</p>
+<h2 id="real-platform-and-constraints">Real Platform And Constraints</h2>
+<p>The runtime has these fixed properties:</p>
+<ul>
+<li>One game profile is selected before kernel services start and remains selected
+  for the service generation.</li>
+<li>The selected package owns install-layout declarations in <code>resources.json</code>;
+  C++ validates those paths and owns the resulting resource containers.</li>
+<li>SmallS modules are addressed by qualified logical names and resolved through
+  configured package directories.</li>
+<li>Qualified propset names are durable serialization protocol identifiers.</li>
+<li>C++ owns engine object lifetime and native component invariants.</li>
+<li>Core SmallS owns the host ABI and reusable profile-neutral transforms.</li>
+<li>Profile SmallS owns game schema, interpretation, policy, and registrations
+  that give reusable transforms profile-specific meaning.</li>
+<li>The common rules path resolves a small known set of object handles and joins
+  their live state with shared indexed rules data.</li>
+</ul>
+<p>The architecture is designed around those facts. It does not provide per-module
+profile mixing, automatic profile guessing, or runtime package hot swapping.</p>
+<h2 id="dependency-layers">Dependency Layers</h2>
+<p>Use this fixed dependency direction:</p>
+<div class="codehilite"><pre><span></span><code>RML / RCSS
+    -&gt; toolset.&lt;profile&gt;.*
+    -&gt; &lt;profile&gt;.*
+    -&gt; core.*
+
+The arrow means "may depend on".
+</code></pre></div>
+
+<p>Dependencies do not point upward. In particular:</p>
+<ul>
+<li><code>core.*</code> imports only other <code>core.*</code> modules.</li>
+<li>profile code does not import toolset code.</li>
+<li>renderer code consumes resolved native rows and does not import profile or
+  toolset policy.</li>
+</ul>
+<p><code>core.*</code> is the shipped, non-shadowable shared package. It is batteries
+included: it may contain native declarations, ordinary SmallS implementations,
+and reusable registries or transforms. A consumer may ignore or replace those
+implementations at its own call or registration boundary; that does not require
+a second package layer. Core must not contain profile propsets, profile table
+interpretation, or imports from a profile.</p>
+<p>A profile is replaced by selecting a different profile root, not by shadowing
+individual modules inside the selected package. A toolset workflow is
+replaceable because it owns presentation and authoring policy rather than
+runtime data ownership.</p>
+<h2 id="classify-data-from-its-use">Classify Data From Its Use</h2>
+<p>Do not classify data from its name, source column, resource prefix, or an object
+model. Record the actual readers, writers, frequency, lifetime, and invariants,
+then apply these questions in order:</p>
+<ol>
+<li>Does a native subsystem consume the datum directly, or must a mutation
+   preserve engine ownership, spatial, renderer, inventory, or lifetime
+   invariants? Use a native component and typed native operations.</li>
+<li>Is it a reusable transform over core values and native operations whose
+   contract does not require profile schema or constants? Put the implementation
+   in <code>core.*</code>; consumers may choose whether to call or configure it.</li>
+<li>Is it one fixed-shape value copied between C++ and SmallS? Use a native value
+   declared in the relevant <code>core.*</code> module.</li>
+<li>Is it shared, stable rules data loaded once and queried many times? Use a
+   profile config batch indexed by a stable scalar key.</li>
+<li>Is it live per-object state whose schema and normal policy belong to the
+   selected game? Use a profile propset.</li>
+<li>Is it only an authoring projection, selection, filter, label, or workflow?
+   Use toolset SmallS.</li>
+<li>Is it only document structure or presentation? Use RML/RCSS.</li>
+</ol>
+<p>Each datum has one authoritative runtime owner. Conversion and serialization
+may inspect another owner's data, but they do not become additional owners.</p>
+<h2 id="data-forms">Data Forms</h2>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Layout and owner</th>
+<th>Lifetime</th>
+<th>Normal access</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native ABI value</td>
+<td>Fixed-layout copied value registered by C++</td>
+<td>Call or receiving container lifetime</td>
+<td>Typed <code>core.*</code> function/value</td>
+</tr>
+<tr>
+<td>Native component</td>
+<td>Engine-owned row keyed by <code>ObjectHandle</code></td>
+<td>Live object</td>
+<td>Invariant-preserving native operations</td>
+</tr>
+<tr>
+<td>Profile config batch</td>
+<td>Cached <code>array!(T)</code> indexed by an integer <code>[[index]]</code></td>
+<td>Selected runtime/profile</td>
+<td>Domain lookup module</td>
+</tr>
+<tr>
+<td>Profile propset</td>
+<td>Pool row keyed by <code>ObjectHandle</code> and propset type</td>
+<td>Live object</td>
+<td><code>get_propset!</code></td>
+</tr>
+<tr>
+<td>Toolset projection</td>
+<td>Copied authoring rows with stable scalar keys</td>
+<td>Active view/workspace</td>
+<td>RmlUi data-model binding</td>
+</tr>
+</tbody>
+</table>
+<p>The forms are not interchangeable annotations:</p>
+<ul>
+<li>There is no native propset category.</li>
+<li>A config row is not a detached propset.</li>
+<li>A native value inside a config row or propset remains a copied ABI value; it
+  does not transfer ownership of the containing schema to C++.</li>
+<li>Native component memory, propset pool memory, VM arena memory, and RmlUi
+  element pointers never cross a system boundary as borrowed storage.</li>
+</ul>
+<h2 id="package-and-module-names">Package And Module Names</h2>
+<p><code>ConfigOptions::profile</code> is the selected profile package root. For the current
+game it is <code>nwn1</code>. It is a logical namespace, not a filesystem path.</p>
+<p>The root establishes conventional names:</p>
+<div class="codehilite"><pre><span></span><code>&lt;package&gt;/resources.json install/user container declarations (not a SmallS module)
+&lt;root&gt;.propsets        all persistent and transient profile propset schemas
+&lt;root&gt;.profile         mandatory post-resource profile hooks
+&lt;root&gt;.init            normal profile initialization entry point
+&lt;root&gt;.combat          combat policy used by the combat subsystem
+&lt;root&gt;.effects         effect policy used by the effect subsystem
+&lt;root&gt;.data.&lt;table&gt;    authored config-entry directory
+&lt;root&gt;.&lt;domain&gt;        domain rules and data access
+</code></pre></div>
+
+<p>Domain modules are required by their consumers, not by a universal list. For
+example, <code>nwn1.baseitems</code> is required by the NWN1 profile; a profile without the
+NWN base-item concept is not required to invent that module.</p>
+<p>Every production propset for one profile is declared in the single required
+<code>&lt;root&gt;.propsets</code> module. Schema-local value types live with those propsets.
+Copied native field types remain declared under <code>core.*</code>.</p>
+<p>See <a href="profiles.html"><code>profile-packages.md</code></a> for resolution, bootstrap, and
+failure rules.</p>
+<p>The ownership boundary is fixed: selected-package files declare install
+layout, SmallS owns rules/config interpretation and profile behavior, and C++
+validates filesystem/resource inputs and stores native/resource data. A native
+catalog needed by the renderer or editor is published as one validated batch;
+it is not independently reconstructed from the same 2DA in C++.</p>
+<h2 id="cross-boundary-batch-contract">Cross-Boundary Batch Contract</h2>
+<p>Every system boundary uses an explicit value or homogeneous row batch:</p>
+<div class="codehilite"><pre><span></span><code>source-owned InputRow[count]
+    -&gt; validate complete input
+    -&gt; transform or copy rows
+    -&gt; commit complete OutputRow[count]
+    -&gt; receiver owns accepted output
+</code></pre></div>
+
+<p>Contract:</p>
+<ul>
+<li>Input layout is a typed value or contiguous homogeneous batch.</li>
+<li>The caller owns input storage for the call duration.</li>
+<li>The receiver copies accepted output and owns it for its documented lifetime.</li>
+<li>Stable scalar IDs or <code>ObjectHandle</code> values identify rows; array positions are
+  not durable identity unless the protocol explicitly defines them as IDs.</li>
+<li>Counts, handles, ranges, duplicate destinations, and stale preconditions are
+  validated before mutation.</li>
+<li>Invalid input rejects the complete operation unless the protocol explicitly
+  documents row dropping as an import policy.</li>
+<li>A singular operation is the same path with <code>count = 1</code>. The selected profile
+  and configuration are true singletons and are initialized once.</li>
+</ul>
+<p>No performance result is implied by this boundary. If a change claims a latency
+or throughput improvement, measure its representative input before and after.</p>
+<h2 id="configuration-and-live-state">Configuration And Live State</h2>
+<p><code>load_config!</code> produces shared rules data. Its common path is one load per
+<code>(normalized path, entry type)</code> followed by indexed reads from the cached array.
+Required domains are initialized during profile startup so malformed data is
+diagnosed before normal rules execution. Row-local failures leave indexed holes
+and do not remove valid entries from the domain. A structural source failure
+becomes an empty domain and does not prevent the remaining profile, module, or
+client from loading. Structural package and schema failures remain fatal.
+Optional tooling tables may load lazily only when their API makes the failure
+explicit.</p>
+<p>Propsets contain live object state. The engine creates or finds the row from an
+object handle; scripts do not construct free-standing propset values. If config
+data supplies defaults for object state, load an ordinary value batch and apply
+an explicit initialization transform into the destination objects' propsets.</p>
+<h2 id="native-components-and-side-effects">Native Components And Side Effects</h2>
+<p>Scripts access native component data only through typed <code>core.*</code> operations.
+Operations protect the owning subsystem's invariants. Examples include:</p>
+<ul>
+<li>position changes that update spatial state;</li>
+<li>inventory/equipment changes that preserve ownership and occupancy;</li>
+<li>visual row replacement that preserves renderer invalidation; and</li>
+<li>native property or ability-loadout batches with bounded layouts.</li>
+</ul>
+<p>Profile scripts decide meaning and policy, then send resolved copied rows or
+commands to the native owner. Runtime C++ does not read propset fields to make
+profile-policy decisions.</p>
+<p>Core may also supply the shared scripted transform around those operations. For
+example, <code>core.item.process_item_properties</code> consumes an item-property array,
+uses caller-populated property-row and effect-row registries, and applies the
+valid results. <code>nwn1.item</code> owns the NWN1 constructors and default registrations;
+a different consumer may register different mappings or not use the processor.</p>
+<p>Native functions use ordinary domain names such as <code>item_properties</code> and
+<code>apply_item_effect</code>. A leading <code>__</code> is reserved for compiler/runtime intrinsics
+and generated implementation details; it is not a blanket native-function
+prefix. Renaming a native declaration and its registration happens together,
+without a compatibility alias unless an observed external consumer requires
+one.</p>
+<h2 id="persistence-and-migration">Persistence And Migration</h2>
+<p>Qualified names are protocol identifiers, not implementation details:</p>
+<div class="codehilite"><pre><span></span><code>nwn1.propsets.ItemStats
+nwn1.propsets.CreatureStats
+components.item_visuals
+</code></pre></div>
+
+<p>Changing a profile root, propset module, propset type, native component section,
+or field representation is a persistence migration. Move the schema, GFF
+conversion policy, JSON import/export, fixtures, tests, and authored corpus in
+one domain slice.</p>
+<p>Migration policy:</p>
+<ul>
+<li>no aliases or forwarding propsets;</li>
+<li>no old-name fallback lookup;</li>
+<li>no profile guessing from serialized section names;</li>
+<li>no two authoritative representations; and</li>
+<li>reject ambiguous archives that provide old and new representations together.</li>
+</ul>
+<p>Reimport is the migration path for authored legacy data.</p>
+<h2 id="error-policy">Error Policy</h2>
+<table>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Invalid input behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Profile root or required package</td>
+<td>Fail configuration/startup</td>
+</tr>
+<tr>
+<td>Missing or invalid <code>resources.json</code></td>
+<td>Fail startup before applying containers</td>
+</tr>
+<tr>
+<td>Missing declared install/user container</td>
+<td>Skip that optional container</td>
+</tr>
+<tr>
+<td>Required module missing or has diagnostics</td>
+<td>Fail the owning subsystem's initialization</td>
+</tr>
+<tr>
+<td>Required <code>&lt;root&gt;.profile</code> hook absent or invalid</td>
+<td>Fail game bootstrap</td>
+</tr>
+<tr>
+<td>Invalid propset schema</td>
+<td>Fail profile initialization before object load</td>
+</tr>
+<tr>
+<td>Required config source or column is unavailable</td>
+<td>Publish an empty domain and continue profile startup</td>
+</tr>
+<tr>
+<td>Config row violates its declared value invariant</td>
+<td>Diagnose that row, leave its indexed slot empty, and preserve valid rows</td>
+</tr>
+<tr>
+<td>Sparse or out-of-range config ID</td>
+<td>Domain accessor returns its documented invalid value</td>
+</tr>
+<tr>
+<td>Invalid or stale object handle</td>
+<td>Reject the complete operation</td>
+</tr>
+<tr>
+<td>Invalid native mutation batch</td>
+<td>Reject without partial writes</td>
+</tr>
+<tr>
+<td>Obsolete durable section</td>
+<td>Reject and require reimport</td>
+</tr>
+<tr>
+<td>Optional tool projection unavailable</td>
+<td>Publish an empty view plus a bounded diagnostic</td>
+</tr>
+</tbody>
+</table>
+<p>Error behavior belongs at the boundary that understands the data. Do not add a
+<code>maybe</code> check to every downstream read when startup can reject invalid required
+state once.</p>
+<h2 id="conformance-checklist">Conformance Checklist</h2>
+<p>A change conforms when:</p>
+<ul>
+<li>every datum has one named owner and lifetime;</li>
+<li>imports follow <code>core -&gt; profile -&gt; toolset</code>;</li>
+<li>native declarations live under <code>core.*</code> and native state is reached through
+  invariant-preserving operations;</li>
+<li>profile propsets live in <code>&lt;root&gt;.propsets</code>;</li>
+<li>config data and live object state remain separate;</li>
+<li>cross-boundary values are copied and batch contracts reject partial mutation;</li>
+<li>required profile data is validated during initialization;</li>
+<li>durable qualified names and conversion tests change together; and</li>
+<li>no compatibility layer, extension point, or second representation was added
+  without observed data that requires it.</li>
+</ul>
+<h2 id="cost">Cost</h2>
+<p>The intended runtime shape is one fixed profile-package bootstrap, one propset
+schema load, one pool-prime pass, and cached config batches. This is a structural
+contract, not a measured performance claim. Keeping reusable implementations in
+<code>core.*</code> avoids another installed package and its search/import/packaging states.
+The primary cost is migration: profile-specific propsets and policy must move
+without creating upward imports, and durable data must be reimported when
+qualified names change.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

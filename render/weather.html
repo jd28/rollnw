@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Area weather - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="index.html">nw::render</a>
+<a href="runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a class="active" aria-current="page" href="weather.html">Area weather</a>
+<a href="visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="gltf.html">glTF Rendering</a>
+<a href="nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="nwn_model_findings.html">NWN Model Findings</a>
+<a href="nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="particle_system.html">Particle System</a>
+<a href="prepared_model_draws.html">Prepared Model Draws</a>
+<a href="forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="index.html">nw::render</a>
+<a href="runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a class="active" aria-current="page" href="weather.html">Area weather</a>
+<a href="visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="gltf.html">glTF Rendering</a>
+<a href="nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="nwn_model_findings.html">NWN Model Findings</a>
+<a href="nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="particle_system.html">Particle System</a>
+<a href="prepared_model_draws.html">Prepared Model Draws</a>
+<a href="forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/render/docs/weather.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="area-weather">Area weather</h1>
+<p>An area has one current sky. A native weather track describes how that sky
+changes. The viewer samples it at elapsed seconds, independently of the
+daylight cycle. Live clients use the continuous server tick divided by
+ticks per second. Preview sessions use their playback time. Reloading at
+the same server tick recovers the same weather without replaying a simulation.</p>
+<h2 id="try-it">Try it</h2>
+<p>Edit the saved settings under <strong>Properties → Weather</strong> in the
+<a href="../client/editing.html#area-weather">area editor</a>. To try a
+local override, search the command palette for <code>weather</code> or press Backtick
+in the editor or live play. Try one line at a time in an exterior area.</p>
+<div class="codehilite"><pre><span></span><code>area.weather.rain 0.15
+area.weather.rain 1
+area.weather.toggle
+area.weather.toggle
+area.weather.snow 0.2
+area.weather.snow 1
+area.weather.wind -0.3 0.4
+area.weather.wind 0 0
+area.weather.wind auto
+area.weather.clear
+area.weather.auto
+</code></pre></div>
+
+<p>Toggle once to clear the sky, then again to recover the previous strength
+or resume automatic weather. Rain and snow default to half strength when
+called without arguments. The compact form <code>area.weather snow:0.2</code> also works.</p>
+<p>To see the transitions in live play, <a href="../client/playtests.html#replaying-the-scout-conversation">run the scout encounter</a>.
+The 26-second loop includes mixed rain and snow and a wet clearing spell.</p>
+<p>The strength from 0 to 1 sets both precipitation and wind speed in these
+presets. For example, <code>area.weather.snow 0.2</code> gives a breeze at one fifth of full
+strength. The previews also set cloud cover, haze and surface wetness.
+Use <code>area.weather.wind</code> with two finite world-axis components in the unit disk.
+The vector (-0.3, 0.4) blows at half strength. Zero on both axes gives calm air.
+This override feeds the same wind input as the native track. It persists
+across changes to precipitation.
+<code>area.weather.wind auto</code> releases only wind. <code>area.weather.auto</code> clears both overrides.</p>
+<p>Clouds and cloud shadows move with the displayed wind. Setting both components
+to zero holds them in place. Reversing direction moves them back from their
+current position. Displacement follows the local animation clock, so clients
+can share a forecast and see different cloud positions after joining at
+different times. Changing the day/night phase leaves that displacement intact.</p>
+<p>Cloud cover dims sunlight and moonlight while the day/night cycle controls
+the fade of cascaded shadows at dawn and dusk. Heavy fog can still hide
+distant shadows. If nearby objects cast no shadows even under clear skies,
+check <strong>Sun Shadows</strong> and <strong>Moon Shadows</strong> under <strong>Properties → Weather</strong>.</p>
+<p>Only your viewport changes. The area clock keeps running, so <code>auto</code>
+returns to the current point in the forecast. In <code>mudl area</code>, open
+<strong>Weather</strong> and check <strong>Override area weather</strong> to vary individual channels.
+For repeatable headless captures, use the same presets in the environment.</p>
+<div class="codehilite"><pre><span></span><code><span class="nv">ROLLNW_VIEWER_WEATHER</span><span class="o">=</span>rain:0.7<span class="w"> </span>./build/tools/mudl/mudl<span class="w"> </span>area-benchmark<span class="w"> </span>pl_coastrd_002<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--module<span class="w"> </span>../the_awakening<span class="w"> </span>--camera<span class="w"> </span>custom<span class="w"> </span>--camera-position<span class="w"> </span><span class="m">12</span>,62,9<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--camera-target<span class="w"> </span><span class="m">27</span>,54,0<span class="w"> </span>--area-time<span class="w"> </span><span class="m">11</span><span class="w"> </span>--frames<span class="w"> </span><span class="m">5</span><span class="w"> </span>--warmup<span class="w"> </span><span class="m">3</span><span class="w"> </span>--step-ms<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--width<span class="w"> </span><span class="m">960</span><span class="w"> </span>--height<span class="w"> </span><span class="m">540</span><span class="w"> </span>--screenshot<span class="w"> </span>/tmp/coast.png
+</code></pre></div>
+
+<p>An explicit viewport override wins over the environment. Unset
+<code>ROLLNW_VIEWER_WEATHER</code> to use the module. Invalid command inputs leave
+the previous preview intact. Invalid environment values log a warning.</p>
+<h2 id="author-a-storm">Author a storm</h2>
+<p>Add <code>weather_track</code> at the top level of a native <code>.caf.json</code> file, beside
+the existing <code>weather</code> object. The example builds clouds before the first
+drops, moves from rain to sleet to windblown snow, and leaves the ground
+wet while the sky clears.</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"weather_track"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_x"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.12</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_x"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.35</span><span class="p">,</span><span class="w"> </span><span class="nt">"cloud_cover"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.75</span><span class="p">,</span><span class="w"> </span><span class="nt">"haze"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.12</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">25</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_x"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.7</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_y"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.3</span><span class="p">,</span><span class="w"> </span><span class="nt">"cloud_cover"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"haze"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.55</span><span class="p">,</span><span class="w"> </span><span class="nt">"rain"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"lightning"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.5</span><span class="p">,</span><span class="w"> </span><span class="nt">"wetness"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.95</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">15</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_x"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.6</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_y"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.3</span><span class="p">,</span><span class="w"> </span><span class="nt">"cloud_cover"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.85</span><span class="p">,</span><span class="w"> </span><span class="nt">"haze"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.4</span><span class="p">,</span><span class="w"> </span><span class="nt">"rain"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.35</span><span class="p">,</span><span class="w"> </span><span class="nt">"snow"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.35</span><span class="p">,</span><span class="w"> </span><span class="nt">"wetness"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_x"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.8</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_y"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.6</span><span class="p">,</span><span class="w"> </span><span class="nt">"cloud_cover"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"haze"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"snow"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"wetness"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.8</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">35</span><span class="p">,</span><span class="w"> </span><span class="nt">"wind_x"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.2</span><span class="p">,</span><span class="w"> </span><span class="nt">"cloud_cover"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.35</span><span class="p">,</span><span class="w"> </span><span class="nt">"wetness"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.75</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>Each key is a full state. Omitted channels default to zero. The required
+<code>seconds</code> sets the eased transition time <strong>from this key to the next</strong>.
+The last key transitions to the first. A single key holds indefinitely.
+Use two identical keys for a hold between transitions. An empty or absent
+track selects imported weather. Explicit tracks apply indoors too.</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>seconds</code></td>
+<td>0.1 through 86,400 real seconds per segment</td>
+</tr>
+<tr>
+<td><code>rain</code>, <code>snow</code></td>
+<td>Independent precipitation intensities, each 0 through 1</td>
+</tr>
+<tr>
+<td><code>wind_x</code>, <code>wind_y</code></td>
+<td>Horizontal motion in world axes, vector length at most 1</td>
+</tr>
+<tr>
+<td><code>cloud_cover</code></td>
+<td>0 through 1, affects sky, direct and ambient light, moving shade and water</td>
+</tr>
+<tr>
+<td><code>haze</code></td>
+<td>0 through 1, additional distance extinction even with authored area fog disabled</td>
+</tr>
+<tr>
+<td><code>lightning</code></td>
+<td>0 through 1 chance per 12 second interval of a brief light pulse</td>
+</tr>
+<tr>
+<td><code>wetness</code></td>
+<td>0 through 1 surface darkening and specular response on upward faces</td>
+</tr>
+</tbody>
+</table>
+<p>A track contains at most 64 keys. Invalid lengths, nonfinite values and
+out-of-range channels fail validation. Area views set RNWV v1 area flag
+<code>0x08</code> for a nonempty track. Directly after the legacy weather block,
+a little-endian u32 count precedes 36-byte rows of nine f32 values in the
+table's order. The owning snapshot and prepared scene each retain their
+own copy. No per-tick weather messages are needed. Legacy area packets
+keep their original bytes. Older clients reject the new flag.</p>
+<h2 id="imported-areas">Imported areas</h2>
+<p>Legacy rain and snow fields supply independent probabilities in percent.
+Each 120 second forecast samples occurrence and a separate strength.
+Clouds can build before precipitation, and wetness can trail it. Wind
+levels 0, 1 and 2 map to calm, half and full strength before storm winds.
+Lightning uses its own percentage. Legacy interior areas are sheltered.
+Outdoor underground areas with an explicit snow chance retain it.
+The forecast is deterministic for a given area size and time. Equal-size
+areas with the same settings share a forecast.</p>
+<h2 id="rendering-boundaries">Rendering boundaries</h2>
+<p>The outdoor sky fills pixels left at clear depth. Rain and snow each
+submit one instanced draw when active, with up to 24,576 depth-tested
+quads per kind. The CPU sends 112 bytes of draw constants per active
+kind. The shader repeats a 26 m volume with near and far fades around
+the camera. Two waves displace nearby drops and flakes together along
+and across the area wind. Calm air leaves only gravity and individual
+flake flutter. Streaks follow the direction of motion in world space.
+The server clock synchronizes weather strengths. Individual flakes,
+gusts and waves animate in local scene time.</p>
+<p>Wetness uses surface orientation as an exposure estimate. The depth test
+hides precipitation behind visible geometry. A roof in an exterior area
+does not block the generation of drops beneath it. Snow does not build up,
+and lightning currently affects lighting only.</p>
+<h2 id="water">Water</h2>
+<h3 id="liquid-materials">Liquid materials</h3>
+<p>The <a href="../client/editing.html#terrain-and-tiles">Tiles panel</a> styles
+the original mesh in place. Unedited tiles retain the source shader, including
+opaque procedural pools. A style is scoped to the placed tile instance. The
+shared model, collision and authored light slots stay unchanged. The water
+pass also draws styled pools in areas with no conventional water.</p>
+<p>Crusted lava exposes bright seams between cooling plates. Flowing lava
+stretches the wave texture along a fixed world direction and moves the
+fine streaks faster than the broad bends. The current stays continuous
+across rotated tiles. The shore field darkens the edges. It does not
+steer the flow around obstacles.</p>
+<p>Both lava styles emit light. With area lights enabled, the viewer also
+adds one diffuse light per lava tile with horizontal liquid geometry.
+At load or tile edit, XY bounds of liquid mesh pieces weight the centre
+in model space. Tile placement moves that centre into the world. Placing
+the light 1.4 m below it favors the sides of rocks and characters over
+the tops of paths. Narrow patches have less reach. The light is steady
+and unshadowed, so it can bleed through thin walls. It uses the existing
+Forward+ pass and takes no shadow slots.</p>
+<p>Custom tints use the same linear RGB on the surface and the light. During
+a picker drag, the viewer updates existing colors in place. Black keeps
+the row for subsequent previews and Forward+ skips it.
+Restoring the original material removes the derived light.</p>
+<p>Native CAF stores an optional unsigned <code>liquid</code> word per tile. Zero or
+absence inherits the source material. Bits 0–2 are 1 water, 2 glacial,
+3 silt, 4 blood, 5 slime, 6 crusted lava or 7 flowing lava. Bit 3 enables
+a 24-bit sRGB color in bits 4–27 (RRGGBB). The loader rejects invalid
+tags, high bits, a color without the tint flag or a nonzero word on a
+void tile. The native profile column is
+appended after <code>srclight2</code>. Each affected RNWV v1 payload adds a little-endian
+32-bit word after each tile row, signaled by bit 4 on area snapshots,
+bit 0 on tile deltas or bit 1 on membership updates. All-zero payloads
+retain the previous tile row layout. A full row with a missing word resets
+a previous override. Use a matching server and client for the new field.</p>
+<h3 id="waves-and-shoreline">Waves and shoreline</h3>
+<p>Water keeps the authored mesh. Wave slopes use world coordinates so
+adjacent tiles can have different orientations and triangle counts.
+Wind moves the shorter waves using the same accumulated displacement as
+clouds. A gust changes their speed without resetting their phase. Rain
+adds rings. Snow affects highlight width without spawning rain impacts.</p>
+<p>Whitecaps form on the forward slope of high swells as wind increases.
+At a hull or bank represented in the shore map, the wash spreads and
+recedes with wave height. Water, glacial water and silt share this foam.
+Blood and slime keep their own surface films.</p>
+<p>Above 0.44 wind strength at quality 1 or higher, short waves break up
+the foam left by a passing swell. The shader estimates where the long
+waves broke or reached the bank 0.25 seconds earlier using their current
+phases. It keeps the stronger of fresh and fading foam at each pixel.
+This approximation uses no frame history and skips the trail when the
+wave texture is unavailable.</p>
+<p>Water samples the directional shadow map at the height of the swell.
+Away from sun glints, the wave slope shifts that sample to approximate
+refraction. Shadows lose contrast in open water but still shade glints
+and foam at full strength. A shadow on the water does not darken the
+reflected sky or banks.</p>
+<p>The renderer shares one 128 × 128 linear RGBA8 texture with eight mip
+levels. RG store signed slopes, B stores height and A stores crest detail,
+all biased by 0.5. The analytic swell remains available if upload fails.
+At default quality, water samples two wave scales. Nearby foam takes one
+additional filtered sample from that same texture. Its fine strands fade
+out as the pixel footprint grows from 2 to 10 cm. Setting
+<code>ROLLNW_VIEWER_WATER_QUALITY=0</code> uses one scale and skips rain rings and
+bank reflections. Values 2 and 3 add a finer third scale. Flowing lava
+uses two samples of the shared texture at quality 0 and four at higher
+settings. Crusted lava uses one and three respectively.</p>
+<p>An area load or committed tile change builds a single shore map from the
+cached upward solid tile triangles. It omits both cutaway groups. The
+viewer owns the texture for the life of those tile records. Each axis uses
+64 samples per ten-metre tile, reduced uniformly to fit within 1024 × 1024.
+The origin is world XY zero. Red stores distance to land up to 8 m and
+green stores relief up to 16 m. Blue and alpha are unused. The field
+shapes sheltered ripples, shallow color, foam and a three-sample estimate
+of reflected terrain. Moving objects and their colors are absent from it.
+The water pass reads no scene color or depth and adds no render target.</p>
+<p>The reference plane comes from horizontal water meshes weighted by their
+XY bounding area. Relief starts 5 cm above that plane. Water more than
+10 cm from the reference uses open-water shading, as do scenes without
+usable bank geometry. The material stays opaque where a tile has no bed.
+See the <a href="https://github.com/jd28/rollnw/blob/main/issues/water-quality.md">comparison procedure</a> for
+camera positions and remaining hardware checks.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Host a local session - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a class="active" aria-current="page" href="index.html">Host a local session</a>
+<a href="development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a class="active" aria-current="page" href="index.html">Host a local session</a>
+<a href="development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/server/README.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="rollnw-server">rollnw | server</h1>
+<p>For a local game or a single editor, <a href="../client/index.html">open the project in the client</a>.
+The client starts and stops its own server. Run <code>rollnw-server</code> separately
+to connect several clients or keep a session running after one leaves.</p>
+<h2 id="start-a-local-game">Start a local game</h2>
+<p>Use an <a href="../client/editing.html#command-line-import">imported project</a>
+and a matching client and server build. The standalone host listens on
+<code>127.0.0.1</code>. This example skips credentials for local testing.</p>
+<div class="codehilite"><pre><span></span><code>rollnw-server<span class="w"> </span>--module<span class="w"> </span>./example-project<span class="w"> </span>--mode<span class="w"> </span>live<span class="w"> </span>--bypass-authentication
+</code></pre></div>
+
+<p>Leave that terminal open. In the client choose <strong>Play → Join Server</strong>,
+enter <code>127.0.0.1:5121</code> and click <strong>Connect</strong>.</p>
+<h2 id="choose-a-mode">Choose a mode</h2>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Use it for</th>
+<th>Session limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>edit</code> (default)</td>
+<td>Edit the same project with separate selections and undo histories</td>
+<td>8 editors</td>
+</tr>
+<tr>
+<td><code>preview</code></td>
+<td>Test gameplay in a separate simulation</td>
+<td>8 players</td>
+</tr>
+<tr>
+<td><code>live</code></td>
+<td>Run a game with optional <a href="development.html#live-checkpoints">checkpoints</a></td>
+<td>256 players</td>
+</tr>
+</tbody>
+</table>
+<p>These are configuration limits. Actual capacity depends on your workload.</p>
+<h2 id="more-tasks">More tasks</h2>
+<ul>
+<li><a href="development.html#build-and-run">Build a standalone server, prepare navigation or connect editors</a></li>
+<li><a href="development.html#configured-read-only-admission">Configure access</a></li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/issues/server-editor-coverage.md">Check supported edits</a></li>
+<li><a href="https://youtu.be/RPTEqQSBILA">Watch the collaborative editing demo</a></li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/issues/rollnw-server-live-world-architecture.md">Read the server roadmap</a></li>
+</ul>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

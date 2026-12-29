@@ -3,28 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Transactions - rollnw</title>
+  <title>Document transactions - rollnw</title>
   <link rel="stylesheet" href="../_static/site.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="../index.html">rollnw</a>
-      <nav class="site-nav" aria-label="Documentation">
-<div class="site-nav-section">Overview</div>
-<a href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
 <div class="site-nav-section">Scripting</div>
-<a href="../smalls/index.html">Smalls</a>
-<a href="../smalls/spec.html">Smalls Language Spec</a>
-<a href="../smalls/load-config.html">load_config</a>
-<a href="../smalls/propset-architecture.html">Propset Architecture</a>
-<a href="../rules/index.html">Rules</a>
-<a href="../script/index.html">NWScript Parser</a>
-<div class="site-nav-section">Utility</div>
-<a href="../objects/index.html">Objects</a>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
 <div class="site-nav-section">Rendering</div>
-<a href="../gfx/index.html">nw::gfx</a>
 <a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
 <a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
 <a href="../render/gltf.html">glTF Rendering</a>
 <a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
@@ -33,27 +50,93 @@
 <a href="../render/particle_system.html">Particle System</a>
 <a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
 <a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
-<div class="site-nav-section">Tools</div>
-<a href="../mudl/index.html">mudl</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a class="active" aria-current="page" href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
 <div class="site-nav-section">Client</div>
-<a href="index.html">rollnw | client</a>
-<a class="active" href="transactions.html">Transactions</a>
-<a href="ui-runtime.html">Toolset UI Runtime</a>
-<a href="rml-smalls.html">RmlUi And Smalls</a>
-      </nav>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a class="active" aria-current="page" href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/client/docs/transactions.md">Source</a></div>
       <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
       <article class="content">
-<h1 id="rollnw-client-transactions">rollnw | client Transactions</h1>
-<p>rollnw client's current transaction boundary is the composition of <code>CommandBus</code>, a
-validated mutation batch, <code>CommandUndoAction</code>, and <code>WorkspaceState</code>. There is no
-general <code>ToolsetTransaction</code> type and no serializable server transaction
-protocol.</p>
-<p>The implemented path is intentionally narrow: one active workspace tab, scalar
-or managed-data patches against a live object, and Creature/Placeable membership
-batches against a live area.</p>
+<h1 id="client-document-transactions">Client document transactions</h1>
+<p>Start with <a href="editing.html">the editing guide</a> to save or undo an edit.
+For changes to the client, follow an edit from <a href="#command-to-commit">command to commit</a>
+and check <a href="#undo-and-redo">undo and redo</a> and <a href="#dirty-state-and-save">save behavior</a>.</p>
+<p>This reference describes local document commands. See the <a href="../server/development.html">workspace server</a>
+for shared editing, persistence and access.</p>
 <h2 id="data-contract">Data Contract</h2>
 <p><code>ObjectEditBatch</code> owns a contiguous vector of <code>ObjectEditPatch</code> rows:</p>
 <div class="codehilite"><pre><span></span><code>ObjectEditBatch {
@@ -289,22 +372,14 @@ script-defined workspace commands enter the same per-tab undo admission path as
 native commands.</p>
 <p>The token is process-local script data. Its meaning and lifetime are owned by
 the registering script module; it is not a durable or remote transaction ID.</p>
-<h2 id="current-limits">Current Limits</h2>
-<ul>
-<li>Supported patch payloads are integer propset fields and Creature feat
-  assignment. Strings, floats, localized strings, arrays, and compound managed
-  operations need an observed editor workflow before extending the protocol.</li>
-<li>Saving supports blueprint JSON and native CAF JSON, not binary <code>ARE</code>/<code>GIT</code>/<code>GIC</code>
-  or binary blueprints. Unsupported dirty tabs are reported, not silently skipped.</li>
-<li><code>ObjectHandle</code>, Smalls <code>TypeID</code>, in-process callbacks, and C++ undo closures
-  are not stable cross-process identities or serialization formats.</li>
-</ul>
-<h2 id="future-remote-boundary">Future Remote Boundary</h2>
-<p>A future server may reuse command names and the validate-then-apply semantics,
-but it needs a different explicit protocol: stable document/object identity,
-schema identity independent of process-local <code>TypeID</code>, typed payload encoding,
-base revision, accepted patch batch, and rejection diagnostics. None of that is
-implemented or implied by the current C++ structures.</p>
+<h2 id="local-and-shared-edits">Local and shared edits</h2>
+<p>The batch above describes one local edit path. Server-backed workspaces
+also support other changes, including text and terrain. See
+<a href="https://github.com/jd28/rollnw/blob/main/issues/server-editor-coverage.md">workspace coverage</a> for the
+operations available over the network.</p>
+<p>The editor saves native JSON and CAF files. An unsupported dirty tab
+stays open and reports the error. Process-local handles, Smalls type IDs,
+callbacks and undo closures stay in the client.</p>
       </article>
     </main>
   </div>

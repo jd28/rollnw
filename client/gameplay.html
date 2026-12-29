@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Play a module - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a class="active" aria-current="page" href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a class="active" aria-current="page" href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/client/docs/gameplay.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="play-a-module">Play a module</h1>
+<p>In the <a href="index.html">client launcher</a>, choose <strong>Play → Local</strong>. Select an
+installed module or use <strong>Browse Project...</strong> for a project folder.
+Click <strong>Play</strong>. The client starts a local server and prepares navigation.
+For a legacy <code>.mod</code> file, <a href="editing.html#make-your-first-edit">import it in Build</a> first.</p>
+<p>Click the ground to walk. Click an object to approach it and interact.
+Use <strong>Ctrl+Shift+Q</strong> to return to the launcher.</p>
+<h2 id="controls-at-a-glance">Controls at a glance</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Default controls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Walk forward or back</td>
+<td>W or S, or the left stick</td>
+</tr>
+<tr>
+<td>Turn left or right</td>
+<td>A or D</td>
+</tr>
+<tr>
+<td>Step sideways</td>
+<td>Q or E</td>
+</tr>
+<tr>
+<td>Look around</td>
+<td>Arrow keys, right mouse drag or the right stick</td>
+</tr>
+<tr>
+<td>Pan and recenter</td>
+<td>Shift + arrow keys to pan, Home to recenter</td>
+</tr>
+<tr>
+<td>Zoom</td>
+<td>Mouse wheel, controller triggers or shoulder buttons</td>
+</tr>
+<tr>
+<td><a href="#inventory-and-loot">Find items and containers</a></td>
+<td>Hold Tab</td>
+</tr>
+<tr>
+<td>Open or close your backpack</td>
+<td>I</td>
+</tr>
+<tr>
+<td><a href="#item-quickbar">Activate a shortcut</a></td>
+<td>F1 through F12</td>
+</tr>
+<tr>
+<td><a href="#conversations-and-journal">Review dialogue and objectives</a></td>
+<td>H for history, J for the journal</td>
+</tr>
+<tr>
+<td>Check an error</td>
+<td>Ctrl+J for Output</td>
+</tr>
+<tr>
+<td>Find a command</td>
+<td>Ctrl+Shift+P</td>
+</tr>
+</tbody>
+</table>
+<p>Movement, the camera and item controls also work in <a href="editing.html#play-preview">F9 preview</a>.
+Use Play or Direct for combat, dialogue and quests. <a href="settings.html">Adjust the interface size
+and shortcut keys</a>.</p>
+<h2 id="join-a-game">Join a game</h2>
+<p>Choose <strong>Play → Join Server</strong>. For the <a href="../server/index.html">standalone server</a>
+on this computer, enter <code>127.0.0.1:5121</code> and click <strong>Connect</strong>. Use the
+port the server reports if it differs. Joining skips
+local navigation preparation.</p>
+<h2 id="inventory-and-loot">Inventory and loot</h2>
+<p><strong>Find an item.</strong> Hold <strong>Tab</strong> for light blue outlines. Point at an item
+to read its name. Unidentified items show their base type. Click to walk
+over and pick it up. Steering away or choosing another destination cancels
+an unfinished pickup.</p>
+<p><strong>Open a container.</strong> Click a chest or lootable remains. Click an item
+to take it, drag it to specific cells, or choose <strong>Take All</strong>. This checks
+every page and leaves anything that won't fit. Walking away closes the
+container. You can keep moving with your backpack open.</p>
+<p><strong>Move between pages.</strong> Click an arrow or dot to browse. While dragging,
+pause over a page dot to switch pages, then release on the outlined cells.
+Crossing an arrow during a drag leaves the page alone. <strong>Escape</strong> cancels
+the drag and keeps the inventory open.</p>
+<p><strong>Split or merge a stack.</strong> Right-click a stack and choose <strong>Split Stack</strong>.
+Choose a quantity, click <strong>Place</strong>, then click a free cell or compatible
+stack. You can change pages before placing. To merge directly, drag one
+stack onto another. Excess items stay in the original stack.</p>
+<h3 id="equip-use-or-drop-an-item">Equip, use or drop an item</h3>
+<p>Right-click an item for available actions. <strong>Examine</strong> shows what your
+character knows. Use <strong>Escape</strong> to dismiss the menu or description.</p>
+<ul>
+<li><strong>Equip</strong> lets you choose a compatible slot. You can also select an item
+  and click the slot, or drag it there. Click worn gear with nothing
+  selected to stow it, or choose <strong>Unequip</strong>.</li>
+<li><strong>Hide</strong> and <strong>Show</strong> change how everyone sees the gear in that slot.
+  The item keeps its effects. A hidden slot has a muted background and
+  offers <strong>Show</strong> even after you replace the item.</li>
+<li><strong>Use</strong> drinks a healing potion. With the NWN1 profile, a full-health
+  character keeps the dose. Check <strong>Output</strong> for the reason. After use,
+  your character can resume an attack or a walk to a clicked destination.</li>
+<li><strong>Drop</strong> puts the item at your feet. To choose another spot, drag carried
+  or equipped gear onto the map. You walk there before placing it. A
+  cancelled walk or unreachable spot leaves the item in place. Dropping
+  moves a whole stack.</li>
+</ul>
+<h2 id="item-quickbar">Item quickbar</h2>
+<ol>
+<li>Drag an item from your backpack or an equipment slot onto the bar.
+   Take loot into your pack first. Hold <strong>Shift</strong> or <strong>Ctrl</strong> to assign
+   a shortcut on either extra row.</li>
+<li>Click the slot or press <strong>F1</strong> through <strong>F12</strong> with the same modifier
+   to use, equip or stow that item. Right-click to clear the shortcut.</li>
+<li>To toggle auto-hide, press <strong>Ctrl+Shift+P</strong> and run <strong>Toggle Quickbar
+   Auto-Hide</strong> (<code>quickbar.auto_hide</code>). This preference survives a restart.</li>
+</ol>
+<p>Move the pointer where the bar usually sits, hold a row modifier or drag
+an item to reveal a hidden bar. The keys still work while it's hidden.</p>
+<p>A shortcut follows the item between pages and equipment slots and shows
+its stack count. Losing the item or using the last dose clears the slot.
+Switching characters or leaving the session clears all bindings.</p>
+<h2 id="combat-and-recovery">Combat and recovery</h2>
+<p>Point at a hostile creature to see the attack cursor. Click once to approach
+and attack. When the target dies, you move on to the nearest living hostile
+in range. Click the ground to break off. <strong>Ctrl-click</strong> or <strong>Shift-click</strong>
+forces an attack on a neutral creature.</p>
+<p>Check your health, the target's health and recent results in the lower left.
+A miss and a hit that dealt no damage have different messages. Hold <strong>Tab</strong>
+after a fight to find lootable bodies and bags. Their contents and how long
+they remain depend on the module and profile.</p>
+<p>If you fall, <strong>Wait for Resurrection</strong> keeps the world running. You can
+still choose <strong>Respawn</strong>. The module determines where you return.</p>
+<h2 id="conversations-and-journal">Conversations and journal</h2>
+<p>Click a speaker to approach. Choose a reply with the mouse or press its
+number (<strong>1</strong> through <strong>9</strong>). Locked replies keep their numbers. Scroll
+to read longer speeches and lists of choices.</p>
+<ul>
+<li><strong>H</strong> or <strong>History</strong> opens the last 48 spoken lines from this session,
+  including your confirmed replies. Press <strong>H</strong> or <strong>Escape</strong> to return
+  without selecting a reply. Changing characters clears the history.</li>
+<li><strong>J</strong> opens the journal with personal, party and world objectives.</li>
+<li>To listen to a shared conversation, click the nearby speaker. Only the
+  player leading the exchange chooses replies. <strong>Escape</strong> stops listening.</li>
+</ul>
+<h2 id="dm-controls">DM controls</h2>
+<p>Choose <strong>Direct</strong> to start a local session, or <strong>Direct → Join Server</strong>
+and <strong>Connect as DM</strong> to request the role on a running server.</p>
+<ul>
+<li><strong>Ctrl+B</strong> toggles the area list.</li>
+<li><strong>Space</strong> pauses or resumes the session outside conversations.</li>
+<li><strong>Ctrl+Shift+P</strong> opens the command palette. Choose <strong>DM: Jump to Point</strong>
+  (<code>dm.jump</code>), then click the ground. Right-click or press <strong>Escape</strong> to cancel.</li>
+</ul>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

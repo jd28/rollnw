@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Display and shortcuts - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a class="active" aria-current="page" href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a class="active" aria-current="page" href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/client/docs/settings.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="display-and-shortcuts">Display and shortcuts</h1>
+<p><a href="index.html">Client overview</a> · <a href="gameplay.html#controls-at-a-glance">Play controls</a> · <a href="editing.html#workspace">Editor shortcuts</a></p>
+<h2 id="change-the-interface-size">Change the interface size</h2>
+<p>The client follows your display scale. To set a different size, set
+<code>ROLLNW_TOOLSET_UI_SCALE</code> before launch. For example, use <code>1.5</code> for 150%
+of the base size. The client accepts values from <code>0.5</code> to <code>4.0</code> and falls
+back to the display scale for invalid values. Remove the override to follow
+the display again.</p>
+<p>On Linux or macOS, try it for one launch.</p>
+<div class="codehilite"><pre><span></span><code><span class="nv">ROLLNW_TOOLSET_UI_SCALE</span><span class="o">=</span><span class="m">1</span>.5<span class="w"> </span>rollnw-client
+</code></pre></div>
+
+<p>In Windows PowerShell, set it for the current terminal session.</p>
+<div class="codehilite"><pre><span></span><code><span class="nv">$env:ROLLNW_TOOLSET_UI_SCALE</span> <span class="p">=</span> <span class="s2">"1.5"</span>
+<span class="n">rollnw-client</span>
+</code></pre></div>
+
+<h2 id="change-the-quickbar">Change the quickbar</h2>
+<p>To keep the bar visible, <a href="gameplay.html#item-quickbar">turn off auto-hide</a>.
+For other changes, create <code>quickbar.json</code> beside <code>preferences.json</code> and
+restart the client. On Linux the usual location is
+<code>~/.local/share/rollnw/client/quickbar.json</code>. You only need to include
+settings you want to change.</p>
+<p>This example puts six keys on the left with an extra Shift row.</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"keys"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"1"</span><span class="p">,</span><span class="w"> </span><span class="s2">"2"</span><span class="p">,</span><span class="w"> </span><span class="s2">"3"</span><span class="p">,</span><span class="w"> </span><span class="s2">"4"</span><span class="p">,</span><span class="w"> </span><span class="s2">"5"</span><span class="p">,</span><span class="w"> </span><span class="s2">"6"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"None"</span><span class="p">,</span><span class="w"> </span><span class="s2">"Shift"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"edge"</span><span class="p">:</span><span class="w"> </span><span class="s2">"left"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"auto_hide"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>Number keys select replies during conversations. Choose keys that leave
+other movement and menu shortcuts available.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Accepted values</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enabled</code></td>
+<td><code>true</code> or <code>false</code> for both the bar and its shortcuts</td>
+</tr>
+<tr>
+<td><code>keys</code></td>
+<td>1–12 different SDL key names. Defaults to F1 through F12.</td>
+</tr>
+<tr>
+<td><code>rows</code></td>
+<td>Start with <code>None</code>. Add up to two distinct modifiers from <code>Shift</code>, <code>Ctrl</code> and <code>Alt</code>.</td>
+</tr>
+<tr>
+<td><code>edge</code></td>
+<td><code>bottom</code> (default), <code>top</code>, <code>left</code> or <code>right</code></td>
+</tr>
+<tr>
+<td><code>auto_hide</code></td>
+<td><code>false</code> (default) or <code>true</code></td>
+</tr>
+<tr>
+<td><code>reveal_dp</code></td>
+<td>Extra margin around the bar, 1–96 density-independent pixels. Defaults to 8.</td>
+</tr>
+<tr>
+<td><code>hide_ms</code></td>
+<td>Delay before hiding, 0–10000 milliseconds. Defaults to 450.</td>
+</tr>
+</tbody>
+</table>
+<p>In an active editor preview, <code>preview_modifier</code> (default <code>Alt</code>) combines
+with <code>preview_debug_key</code> (<code>F8</code>) or <code>preview_exit_key</code> (<code>F9</code>). These take
+priority over the bar. Use distinct keys and a modifier from the row list.</p>
+<p>An invalid layout leaves the previous settings in effect and logs an error.
+Compare your file with the <a href="https://github.com/jd28/rollnw/blob/main/tools/client/ui/quickbar.json">shipped defaults</a>. Mods
+can also change the <a href="https://github.com/jd28/rollnw/blob/main/tools/client/ui/preview_inventory.rml">bar layout and style</a>.
+The <a href="https://github.com/jd28/rollnw/blob/main/issues/live-loot.md#item-shortcuts">item shortcut rules</a> explain
+how a profile picks an action.</p>
+<h2 id="multilingual-dialogue">Multilingual dialogue</h2>
+<p>If text is missing, check that you have fonts for the module's languages.
+Noto Sans CJK and Noto Sans Arabic are two examples. Builds with PangoCairo
+shape dialogue and objective names using system fonts. Arabic reply numbers
+appear on the right. Interface labels such as <strong>Leave</strong> remain in English.</p>
+<p>For a source build, install pkg-config and the development files for
+PangoCairo 1.46 or newer before configuring CMake. Other builds use the
+bundled RmlUi fonts with limited script support.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

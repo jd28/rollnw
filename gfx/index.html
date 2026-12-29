@@ -7,24 +7,41 @@
   <link rel="stylesheet" href="../_static/site.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="../index.html">rollnw</a>
-      <nav class="site-nav" aria-label="Documentation">
-<div class="site-nav-section">Overview</div>
-<a href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
 <div class="site-nav-section">Scripting</div>
-<a href="../smalls/index.html">Smalls</a>
-<a href="../smalls/spec.html">Smalls Language Spec</a>
-<a href="../smalls/load-config.html">load_config</a>
-<a href="../smalls/propset-architecture.html">Propset Architecture</a>
-<a href="../rules/index.html">Rules</a>
-<a href="../script/index.html">NWScript Parser</a>
-<div class="site-nav-section">Utility</div>
-<a href="../objects/index.html">Objects</a>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
 <div class="site-nav-section">Rendering</div>
-<a class="active" href="index.html">nw::gfx</a>
 <a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a class="active" aria-current="page" href="index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
 <a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
 <a href="../render/gltf.html">glTF Rendering</a>
 <a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
@@ -33,75 +50,110 @@
 <a href="../render/particle_system.html">Particle System</a>
 <a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
 <a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
-<div class="site-nav-section">Tools</div>
-<a href="../mudl/index.html">mudl</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
 <div class="site-nav-section">Client</div>
-<a href="../client/index.html">rollnw | client</a>
-<a href="../client/transactions.html">Transactions</a>
-<a href="../client/ui-runtime.html">Toolset UI Runtime</a>
-<a href="../client/rml-smalls.html">RmlUi And Smalls</a>
-      </nav>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a class="active" aria-current="page" href="index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/gfx/README.md">Source</a></div>
       <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
       <article class="content">
 <h1 id="nwgfx">nw::gfx</h1>
-<p><code>nw::gfx</code> is a thin, multi-backend low-level graphics abstraction supporting
-Vulkan (Linux and Windows) and native Metal 3 (macOS Apple Silicon).</p>
-<p>It is not a game engine, scene graph, material system, or editor framework.</p>
-<h2 id="project-status">Project Status</h2>
-<p><code>nw::gfx</code> is the active low-level graphics foundation for rollnw renderer work and future authored-toolset/game viewports. Higher-level validation lives in <code>lib/nw/render</code>, <code>tools/mudl</code>, and <code>tools/client</code>; older project docs may still describe rollnw as if graphics were out of scope. Read those older statements as historical context, not current direction.</p>
+<p>This library manages GPU devices, buffers, textures and command submission.
+For a device problem, start with the backend for your platform. For a
+missing model or material, <a href="../mudl/index.html">inspect the asset in mudl</a>
+and follow the <a href="../render/index.html">renderer</a> first.</p>
 <h2 id="backends">Backends</h2>
 <ul>
-<li><strong>Vulkan</strong> (<code>backends/vulkan/</code>): selected on Linux and Windows; uses descriptor buffers, SPIR-V 1.6 compiled via Slang, and <code>native_vulkan.hpp</code> escape hatches.</li>
-<li><strong>Metal</strong> (<code>backends/metal/</code>): selected on Apple platforms (<code>APPLE</code>); uses Metal 3, Tier-2 bindless argument buffers, MSL compiled from the same HLSL sources via Slang, and <code>native_metal.hpp</code> escape hatches.</li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/gfx/backends/vulkan/vulkan_context.cpp">Vulkan</a> on Linux and Windows uses descriptor buffers
+  and SPIR-V 1.6 compiled with Slang.</li>
+<li><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/gfx/backends/metal/metal_context.mm">Metal</a> on Apple Silicon uses Metal 3, Tier 2 argument
+  buffers and Metal Shading Language compiled from the same HLSL sources.</li>
 </ul>
-<h2 id="what-it-is-for">What It Is For</h2>
+<p>Both backends handle shader and pipeline resources, swapchains, offscreen
+targets and command recording. Use <code>native_vulkan.hpp</code> or <code>native_metal.hpp</code>
+when a caller needs a native backend handle.</p>
+<h2 id="review-checklist">Review checklist</h2>
 <ul>
-<li>Creating devices and swapchains (Vulkan swapchain / <code>CAMetalLayer</code>, plus headless offscreen targets)</li>
-<li>Managing GPU resources such as buffers, textures, render targets, shaders, and pipelines</li>
-<li>Recording and submitting command lists</li>
-<li>Exposing low-level rendering primitives with explicit ownership and lifetimes</li>
-<li>Providing backend escape hatches (<code>native_vulkan.hpp</code>, <code>native_metal.hpp</code>) when higher layers need direct API access</li>
+<li>Who owns each resource, and when can it be released?</li>
+<li>Do resize, present, resource transitions and shutdown pass validation?</li>
+<li>Can draws share indexed textures and use per-frame uniform allocations?</li>
+<li>Are backend choices explicit in the pipeline settings?</li>
+<li>Can the renderer handle material and scene decisions above this layer?</li>
 </ul>
-<h2 id="what-it-is-not-for">What It Is Not For</h2>
-<ul>
-<li>Scene graphs, entity systems, gameplay logic, or runtime policy</li>
-<li>Asset pipeline decisions, editor state, or tool-specific UI behavior</li>
-<li>Material databases or content authoring abstractions</li>
-<li>Hiding lifetimes behind implicit global behavior</li>
-<li>Turning backend helpers into a framework with engine-level policy</li>
-</ul>
-<h2 id="design-principles">Design Principles</h2>
-<ul>
-<li>Thin layer first. Keep APIs close to the underlying GPU model.</li>
-<li>Explicit ownership. Resources, command submission, and synchronization should stay easy to reason about.</li>
-<li>Low ceremony. Prefer small descriptors and direct calls over large abstraction stacks.</li>
-<li>Validation-clean behavior. Favor correctness around resize, present/acquire, resource transitions, and shutdown.</li>
-<li>Escape hatches matter. Callers should still be able to reach raw backend handles when they need to.</li>
-<li>Bindless-first direction. Prefer resource models that scale to many textures and draw calls without per-draw descriptor churn.</li>
-</ul>
-<h2 id="bindless-direction">Bindless Direction</h2>
-<p><code>nw::gfx</code> is moving toward a bindless-first resource model.</p>
-<p>Current direction:</p>
-<ul>
-<li>descriptor-buffer-backed Vulkan backend (Linux/Windows) and Tier-2 argument-buffer Metal 3 backend (macOS)</li>
-<li>bindless sampled texture indexing</li>
-<li>per-frame uniform suballocation for per-draw constants</li>
-<li>pipeline flags that opt into resource models instead of hard-coding one path</li>
-</ul>
-<p>This does not mean every resource class is fully bindless yet, but it does mean new work should avoid doubling down on one-resource-per-draw designs when a scalable bindless path is the better fit.</p>
-<h2 id="review-checklist">Review Checklist</h2>
-<ul>
-<li>Does this strengthen <code>nw::gfx</code> as the long-term foundation for the renderer without pulling higher-level game policy into it?</li>
-<li>Does this avoid encoding product, editor, or gameplay policy?</li>
-<li>Does this keep ownership and lifetime explicit?</li>
-<li>Does this preserve debuggability and low overhead?</li>
-<li>Does this move the API toward scalable resource binding instead of away from it?</li>
-<li>Can callers still reach raw backend handles when required?</li>
-</ul>
-<p>If a change fails these checks, it likely belongs outside <code>lib/nw/gfx</code>.</p>
       </article>
     </main>
   </div>

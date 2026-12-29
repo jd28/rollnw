@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GFF and JSON - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="index.html">C++ library</a>
+<a href="kernel.html">Kernel and module loading</a>
+<a href="resources.html">Resources</a>
+<a href="formats.html">File formats</a>
+<a class="active" aria-current="page" href="serialization.html">GFF and JSON</a>
+<a href="text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="index.html">C++ library</a>
+<a href="kernel.html">Kernel and module loading</a>
+<a href="resources.html">Resources</a>
+<a href="formats.html">File formats</a>
+<a class="active" aria-current="page" href="serialization.html">GFF and JSON</a>
+<a href="text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/docs/serialization.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="read-and-write-game-data">Read and write game data</h1>
+<p>Choose <a href="#native-json">native JSON</a> for a rollnw project. Use GFF for
+structured NWN files such as a creature blueprint (<code>.utc</code>) or the objects
+placed in an area (<code>.git</code>). For lookup by name, see <a href="resources.html">resources</a>.</p>
+<h2 id="gff-fields">GFF fields</h2>
+<p>A GFF struct contains fields with labels up to 16 bytes. Field types include
+signed and unsigned integers, floats, doubles, strings, resource references,
+localized strings and byte arrays. A field can also hold a struct or a list
+of structs. Choose an explicit C++ integer width when building fields.</p>
+<div class="codehilite"><pre><span></span><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;nw/serialization/GffBuilder.hpp&gt;</span>
+
+<span class="kt">bool</span><span class="w"> </span><span class="nf">write_sample</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">filesystem</span><span class="o">::</span><span class="n">path</span><span class="o">&amp;</span><span class="w"> </span><span class="n">path</span><span class="p">)</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="n">nw</span><span class="o">::</span><span class="n">GffBuilder</span><span class="w"> </span><span class="n">builder</span><span class="p">{</span><span class="s">"GFF"</span><span class="p">};</span>
+<span class="w">    </span><span class="n">builder</span><span class="p">.</span><span class="n">top</span><span class="p">.</span><span class="n">add_field</span><span class="p">(</span><span class="s">"DATA"</span><span class="p">,</span><span class="w"> </span><span class="kt">uint32_t</span><span class="p">{</span><span class="mi">9</span><span class="p">});</span>
+<span class="w">    </span><span class="k">auto</span><span class="o">&amp;</span><span class="w"> </span><span class="n">rows</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">builder</span><span class="p">.</span><span class="n">top</span><span class="p">.</span><span class="n">add_list</span><span class="p">(</span><span class="s">"LIST"</span><span class="p">);</span>
+<span class="w">    </span><span class="n">rows</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="mi">1</span><span class="p">).</span><span class="n">add_field</span><span class="p">(</span><span class="s">"Rank"</span><span class="p">,</span><span class="w"> </span><span class="kt">uint8_t</span><span class="p">{</span><span class="mi">3</span><span class="p">});</span>
+<span class="w">    </span><span class="n">builder</span><span class="p">.</span><span class="n">top</span><span class="p">.</span><span class="n">add_struct</span><span class="p">(</span><span class="s">"STRUCT"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">).</span><span class="n">add_field</span><span class="p">(</span><span class="s">"Value"</span><span class="p">,</span><span class="w"> </span><span class="kt">int32_t</span><span class="p">{</span><span class="mi">12</span><span class="p">});</span>
+<span class="w">    </span><span class="n">builder</span><span class="p">.</span><span class="n">build</span><span class="p">();</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">builder</span><span class="p">.</span><span class="n">write_to</span><span class="p">(</span><span class="n">path</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>Finish all fields before calling <code>build()</code>. Check the result of <code>write_to</code>.
+To read a file, create a <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/serialization/Gff.hpp">Gff</a>, check <code>valid()</code>
+and inspect <code>toplevel()</code>. See the <a href="https://github.com/jd28/rollnw/blob/main/tests/serial_gff.cpp">round-trip tests</a>.</p>
+<h2 id="serialization-profiles">Serialization profiles</h2>
+<p>The <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/serialization/Serialization.hpp">serialization profile</a> distinguishes
+a reusable blueprint from an instance placed in an area. The enum also
+includes <code>savegame</code>. For a running server, use
+<a href="../server/development.html#live-checkpoints">live checkpoints</a>.</p>
+<h2 id="native-json">Native JSON</h2>
+<p><a href="../client/editing.html#command-line-import">Importing a module</a>
+writes native resources and combines area data into CAF files. See a
+<a href="https://github.com/jd28/rollnw/blob/main/tests/test_data/renderer/equipped_bow/pause_test_arch.utc.json">creature blueprint</a>
+and an <a href="https://github.com/jd28/rollnw/blob/main/tests/test_data/renderer/equipped_bow/pause_test_bow.uti.json">item blueprint</a>
+for complete examples.</p>
+<p>The <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/serialization/gff_conversion.hpp">GFF-to-JSON converter</a> preserves
+GFF fields and types for inspection. The native project files follow the
+object's own schema.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

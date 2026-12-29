@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edit a module - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a class="active" aria-current="page" href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a class="active" aria-current="page" href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/client/docs/editing.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="edit-a-module">Edit a module</h1>
+<p>Choose <strong>Build</strong> in the <a href="index.html">client launcher</a>. For a project you
+already imported, use <strong>Open Project...</strong> or <strong>Recent Projects</strong>.</p>
+<h2 id="make-your-first-edit">Make your first edit</h2>
+<ol>
+<li>Choose <strong>Import Module...</strong> and select a <code>.mod</code> file. Choose a parent
+   folder and click <strong>Import</strong>. The client creates a project named after
+   the module. It leaves the original file alone and refuses to overwrite
+   an existing folder.</li>
+<li>Open an area from the project browser. Select an object in the
+   viewport or the placed-object list. The <strong>Details</strong> panel shows its
+   editable properties.</li>
+<li>Change a numeric property. Press <strong>Enter</strong> or leave the field to apply
+   the edit. <strong>Escape</strong> cancels typing. <strong>Ctrl+Z</strong> undoes an applied edit.</li>
+<li>Try the area in <a href="#play-preview">F9 preview</a>. Back in the editor,
+   press <strong>Ctrl+S</strong> to save the document.</li>
+</ol>
+<p>Import prepares navigation for all five NWN1 creature sizes. Wait for it
+to finish before quitting. If it fails, check <code>import.log</code> in the project
+folder. You can also <a href="#command-line-import">import from a terminal</a>.</p>
+<h2 id="workspace">Workspace</h2>
+<p>An area opens in the pinned Area tab. Opening another area reuses that
+tab and prompts you about unsaved changes. Other resources open in
+separate tabs, each with its own undo history.</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Shortcut</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Search the command palette</td>
+<td>Ctrl+Shift+P</td>
+</tr>
+<tr>
+<td>Save the active document</td>
+<td>Ctrl+S</td>
+</tr>
+<tr>
+<td>Save all modified open documents</td>
+<td>Ctrl+Shift+S</td>
+</tr>
+<tr>
+<td>Close the active closable tab</td>
+<td>Ctrl+W</td>
+</tr>
+<tr>
+<td>Undo or redo</td>
+<td>Ctrl+Z or Ctrl+Y</td>
+</tr>
+<tr>
+<td>Show the project or areas sidebar</td>
+<td>Ctrl+B</td>
+</tr>
+<tr>
+<td>Toggle properties or the tile palette</td>
+<td>Ctrl+Shift+E</td>
+</tr>
+<tr>
+<td>Show Output, including errors</td>
+<td>Ctrl+J</td>
+</tr>
+<tr>
+<td>Open or close the terminal</td>
+<td>Backtick</td>
+</tr>
+</tbody>
+</table>
+<p>The tree hides Git metadata and respects nested <code>.gitignore</code> files and
+<code>!</code> exceptions. Matching is case-sensitive and works without Git.</p>
+<h3 id="save-and-close">Save and close</h3>
+<p>The toolset saves areas as combined CAF files and blueprints as JSON.
+<strong>Save All</strong> only covers modified open documents. A failed save leaves
+the affected document open and marked as modified. Other saves continue.</p>
+<p>When you close a modified document, choose <strong>Save</strong>, <strong>Discard</strong> or <strong>Cancel</strong>.
+Save or discard pending changes before switching projects. For a shared
+workspace, see <a href="../server/development.html#build-and-run">connecting to the server</a>.</p>
+<h2 id="play-preview">Play preview</h2>
+<p>Press <strong>F9</strong> in an open area after pending edits finish. The first time,
+choose a Creature blueprint from the tree. The project remembers your
+choice. Click walkable ground to spawn, or press <strong>F9</strong> or <strong>Escape</strong> to
+cancel placement.</p>
+<p>The editor prepares navigation for a private copy of the area, including
+unsaved edits. Try <a href="gameplay.html">movement, inventory and shortcuts</a>.
+<strong>Alt+F8</strong> toggles navigation debugging. <strong>Alt+F9</strong> returns to the editor
+and restores its camera, selection and items. With inventory closed,
+<strong>Escape</strong> also ends preview.</p>
+<p>Switching areas, a server revision change or a disconnect ends preview.
+Use <a href="gameplay.html">Play</a> for combat, conversations and gameplay scripts.</p>
+<h2 id="editing-areas">Editing areas</h2>
+<p>Choose <strong>Area</strong> in the project browser's <strong>+</strong> menu or search for <strong>New
+Area...</strong> in the command palette. Enter the resource name (ResRef),
+directory, display name, tileset and dimensions. Each dimension can be
+2–32 tiles. <strong>Delete Area...</strong> permanently removes the active native area.
+You cannot undo this command.</p>
+<h3 id="place-objects">Place objects</h3>
+<p>Drag a Creature, Placeable or Item blueprint from the tree into the
+viewport. Creatures need walkable ground. You can place items and
+placeables at a chosen height inside the area. Doors snap to compatible
+unoccupied hooks.</p>
+<p>You can move, duplicate or delete placed objects, including stores,
+triggers, waypoints, encounters and sounds. Undo and redo apply to
+the area. Opening a different area or using <strong>Reload</strong> restarts the scene.</p>
+<ul>
+<li><strong>Encounter spawn points.</strong> Select the encounter and Shift-click walkable
+  ground. Select a numbered marker to move it. <strong>Ctrl + mouse wheel</strong>
+  rotates it in 15-degree steps. <strong>Delete</strong> removes it and renumbers the
+  remaining points in saved order. Only the selected encounter shows markers.</li>
+<li><strong>Sound radius.</strong> Select a sound and turn the wheel to change its maximum
+  radius.</li>
+<li><strong>Numeric fields.</strong> Use <strong>+</strong> or <strong>−</strong> for individual steps. For whole
+  numbers, type or use the up and down keys, then press <strong>Enter</strong>.</li>
+</ul>
+<h3 id="terrain-and-tiles">Terrain and tiles</h3>
+<p>Open <strong>Tiles</strong> to paint terrain, features, groups, elevation or crossers.
+The preview shows the proposed placement. Crossers go on tile edges.
+Replacing or erasing a group affects its entire footprint and attached
+doors. Undo restores them together. Check <strong>Output</strong> if placement fails.</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Input</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Paint or raise with Raise/Lower</td>
+<td>Left click or drag</td>
+</tr>
+<tr>
+<td>Select a tile or its whole group</td>
+<td>Shift + left click</td>
+</tr>
+<tr>
+<td>Cycle compatible variations</td>
+<td>Shift + right click</td>
+</tr>
+<tr>
+<td>Orbit or lower with Raise/Lower</td>
+<td>Right drag</td>
+</tr>
+<tr>
+<td>Pan or zoom</td>
+<td>Middle drag or mouse wheel</td>
+</tr>
+<tr>
+<td>Move the camera</td>
+<td>W, A, S, D</td>
+</tr>
+<tr>
+<td>Move down or up</td>
+<td>Q or E</td>
+</tr>
+<tr>
+<td>Orbit and tilt</td>
+<td>Arrow keys</td>
+</tr>
+<tr>
+<td>Rotate a feature or group preview</td>
+<td>R</td>
+</tr>
+<tr>
+<td>Cancel an action or clear the selection</td>
+<td>Escape</td>
+</tr>
+</tbody>
+</table>
+<h3 id="change-a-pool">Change a pool</h3>
+<p>Choose <strong>Tiles → Liquids</strong> and click an exposed pool. The outline marks
+connected tiles. Select water, glacial water, silt, blood, slime, crusted
+lava or flowing lava. Both lava styles light nearby objects when area
+lights are enabled.</p>
+<p><strong>Custom color</strong> previews a tint on the liquid and its glow. Choose
+<strong>Apply</strong> or <strong>Cancel</strong>. Select the same preset to clear the tint or
+<strong>Restore original</strong> to return to the tileset surface.</p>
+<p>This changes existing surfaces only. Shape, height and walkability stay
+the same. Pools on the same tile share a material. Native CAF files retain
+the override. Exporting to the stock NWN ARE format loses it.</p>
+<h2 id="area-weather">Area weather</h2>
+<p>Use <strong>Properties → Weather</strong> to set rain, snow and lightning chances,
+wind, lighting, shadows and fog. In an imported exterior, a <strong>Snow Chance</strong>
+of 45 means a 45% chance of snow each time the engine generates weather.
+It chooses intensity separately. <strong>Wind Power</strong> sets the base wind to
+None, Weak or Strong. Storms can increase it. An explicit
+<a href="../render/weather.html">native weather track</a> takes priority.</p>
+<h3 id="local-weather-commands">Local weather commands</h3>
+<p>To try conditions without changing the area, search the editor command
+palette for weather, or open the terminal with <strong>Backtick</strong> in the editor
+or live play. Run one command at a time.</p>
+<table>
+<thead>
+<tr>
+<th>Effect</th>
+<th>Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Light rain</td>
+<td><code>area.weather.rain 0.15</code></td>
+</tr>
+<tr>
+<td>Blizzard</td>
+<td><code>area.weather.snow 1</code></td>
+</tr>
+<tr>
+<td>Half-strength wind toward negative X and positive Y</td>
+<td><code>area.weather.wind -0.3 0.4</code></td>
+</tr>
+<tr>
+<td>Still air</td>
+<td><code>area.weather.wind 0 0</code></td>
+</tr>
+<tr>
+<td>Release only the wind override</td>
+<td><code>area.weather.wind auto</code></td>
+</tr>
+<tr>
+<td>Clear skies</td>
+<td><code>area.weather.clear</code></td>
+</tr>
+<tr>
+<td>Switch between clear and previous conditions</td>
+<td><code>area.weather.toggle</code></td>
+</tr>
+<tr>
+<td>Return to the area's weather</td>
+<td><code>area.weather.auto</code></td>
+</tr>
+</tbody>
+</table>
+<p>Rain and snow accept 0 to 1 and default to 0.5.</p>
+<h3 id="lighting-colors">Lighting colors</h3>
+<p>Click a swatch under <strong>Lighting</strong>. Use the hue strip and color square,
+enter RGB values from 0 to 255 or enter six hex digits such as <code>#687E91</code>.
+<strong>Original</strong> restores the starting color. <strong>Apply</strong> records one edit.
+<strong>Cancel</strong>, <strong>Escape</strong> or a click outside discards the preview. A stored
+<code>#000000</code> selects the viewer's fallback color.</p>
+<p>Cycling exteriors use the module's clock settings. The editor runs its
+own clock while the area tab is active. Live play follows the server.
+At two real minutes per game hour, a day takes 48 minutes.</p>
+<ul>
+<li><code>area.set_time 13.5</code> pauses at 1:30 pm. Both 0 and 24 mean midnight.</li>
+<li><code>area.toggle_time</code> resumes the clock at the module rate.</li>
+<li><strong>Sun Shadows</strong> and <strong>Moon Shadows</strong> control moving shadows independently.
+  <strong>Toggle Area Fog</strong> shows the area's fog.</li>
+</ul>
+<h2 id="blueprints-and-object-editing">Blueprints and object editing</h2>
+<p>Use the project browser's <strong>+</strong> menu to create a Creature, Door, Encounter,
+Item, Placeable, Sound, Store, Trigger or Waypoint blueprint. Set a unique
+ResRef for its type, a directory and a display name. Creatures also need
+a race and class. Items need a base type.</p>
+<h3 id="edit-a-creature-or-collection">Edit a creature or collection</h3>
+<ul>
+<li>In <strong>Classes</strong>, <strong>Add Class</strong> picks an unassigned class at level 1.
+  Change it in the dropdown or adjust the level from 1 to 60. Removing
+  or replacing a class clears its spells and slots. Undo restores them.
+  Changing levels here does not award feats, skills or hit points.</li>
+<li>In encounter <strong>Spawns</strong>, add or remove creatures and toggle <strong>Single</strong>
+  per row. The creature blueprint supplies the read-only challenge rating.
+  The numbers in the area identify spawn positions.</li>
+<li>In <strong>Sounds</strong>, add or remove entries or drag to reorder them.</li>
+</ul>
+<h3 id="edit-an-inventory">Edit an inventory</h3>
+<p>Drag carried gear onto an equipment slot to equip or replace it. Drag it
+back into the grid to unequip. A displaced item returns to the vacated
+cells if it fits, then tries the first free space. If there is no room,
+both items stay put. <strong>Escape</strong> cancels a drag.</p>
+<p>Select a carried item and click <strong>−</strong> to remove it from a creature,
+container, placeable or store. Unequip worn items first. Undo restores
+the contents, position and order, including store category and stock settings.</p>
+<p>For a placed instance, select the item and click the <strong>pencil</strong> or use
+the pencil on an occupied equipment slot. The <strong>left arrow</strong> returns
+to the owner, even inside nested containers. Changes belong to the area
+and save in its CAF file. This action is available only for placed instances.</p>
+<h3 id="preview-equipment">Preview equipment</h3>
+<p>The Item editor shows an inventory icon and a 3D preview. Drag to rotate
+and scroll to zoom. Armor uses a mannequin with <strong>Male</strong> and <strong>Female</strong>
+controls. It starts with a copy of the selected humanoid's appearance
+or a human by default. Preview controls leave the creature unchanged.</p>
+<ul>
+<li>The <strong>Models</strong> palette sets the six global colors. A part's palette
+  overrides those colors. Choose <strong>Inherit</strong> to use the global colors.</li>
+<li><strong>×</strong> resets a part to variation 1 or a robe to <strong>None</strong>. The <strong>Models</strong>
+  reset handles every part in one undoable edit and preserves colors.</li>
+<li>Set a part to <strong>None</strong> to leave it unset. Mirroring a body part uses
+  the variation number with the destination side's mesh.</li>
+</ul>
+<h3 id="copy-or-update-a-blueprint">Copy or update a blueprint</h3>
+<p><strong>Save as New Blueprint</strong> leaves the original alone. Close the new tab
+before undoing creation. Conflicting file changes prevent undo or redo.</p>
+<p><strong>Update Blueprint References</strong> replaces matching instances in the
+<strong>Current Area</strong> or <strong>Whole Module</strong> while keeping their positions.
+<strong>This clears the open area's undo history.</strong> Save the updated open area
+yourself. <strong>Restore Original Files</strong> only restores unopened documents.</p>
+<h2 id="command-line-import">Command-line import</h2>
+<div class="codehilite"><pre><span></span><code>rollnw-client<span class="w"> </span>import<span class="w"> </span><span class="s2">"/path/to/example.mod"</span><span class="w"> </span>./example-project
+rollnw-client<span class="w"> </span>--module<span class="w"> </span>./example-project
+</code></pre></div>
+
+<p>The first command converts supported resources to native JSON, copies
+assets and keeps unsupported legacy resources as source material. The
+second opens the project for editing. Omit the destination to use the
+module name under the current working directory.</p>
+<p><strong>Command-line import can update an existing folder.</strong> It preserves other
+manifest settings and leaves unrelated or stale files in place. Use a new
+directory for a clean import. Partial output remains available after a failure.</p>
+<h2 id="screenshots">Screenshots</h2>
+<p><a href="https://github.com/jd28/rollnw/blob/main/tools/client/screenshots/module_view_2026_08_12.png"><img alt="Project browser with area maps and module details" src="../assets/tools/client/screenshots/module_view_2026_08_12.png"></a></p>
+<p><a href="https://github.com/jd28/rollnw/blob/main/tools/client/screenshots/area_view_2026_08_12.png"><img alt="Area viewport and placed-object list" src="../assets/tools/client/screenshots/area_view_2026_08_12.png"></a></p>
+<p><a href="https://github.com/jd28/rollnw/blob/main/tools/client/screenshots/creature_view_2026_08_12.png"><img alt="Creature blueprint and workbench" src="../assets/tools/client/screenshots/creature_view_2026_08_12.png"></a></p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

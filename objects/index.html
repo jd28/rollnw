@@ -3,28 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Objects - rollnw</title>
+  <title>Runtime objects - rollnw</title>
   <link rel="stylesheet" href="../_static/site.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="../index.html">rollnw</a>
-      <nav class="site-nav" aria-label="Documentation">
-<div class="site-nav-section">Overview</div>
-<a href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
 <div class="site-nav-section">Scripting</div>
-<a href="../smalls/index.html">Smalls</a>
-<a href="../smalls/spec.html">Smalls Language Spec</a>
-<a href="../smalls/load-config.html">load_config</a>
-<a href="../smalls/propset-architecture.html">Propset Architecture</a>
-<a href="../rules/index.html">Rules</a>
-<a href="../script/index.html">NWScript Parser</a>
-<div class="site-nav-section">Utility</div>
-<a class="active" href="index.html">Objects</a>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
 <div class="site-nav-section">Rendering</div>
-<a href="../gfx/index.html">nw::gfx</a>
 <a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
 <a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
 <a href="../render/gltf.html">glTF Rendering</a>
 <a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
@@ -33,46 +50,115 @@
 <a href="../render/particle_system.html">Particle System</a>
 <a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
 <a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
-<div class="site-nav-section">Tools</div>
-<a href="../mudl/index.html">mudl</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a class="active" aria-current="page" href="index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
 <div class="site-nav-section">Client</div>
-<a href="../client/index.html">rollnw | client</a>
-<a href="../client/transactions.html">Transactions</a>
-<a href="../client/ui-runtime.html">Toolset UI Runtime</a>
-<a href="../client/rml-smalls.html">RmlUi And Smalls</a>
-      </nav>
+<a href="../client/index.html">Client launcher</a>
+<a href="../client/gameplay.html">Play a module</a>
+<a href="../client/editing.html">Edit a module</a>
+<a href="../client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="../client/playtests.html">Client playtests</a>
+<a href="../client/transactions.html">Document transactions</a>
+<a href="../client/ui-runtime.html">Client UI runtime</a>
+<a href="../client/ui-events.html">UI events and data</a>
+<a href="../client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a class="active" aria-current="page" href="index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/lib/nw/docs/objects.md">Source</a></div>
-      <aside class="notice notice-legacy"><span class="notice-label">legacy</span><p>Object handles and loading remain useful runtime context. New game-data direction is Smalls propsets.</p></aside>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
       <article class="content">
-<h1 id="objects">Objects</h1>
-<p>This page preserves the still-useful runtime object context from the older
-Sphinx docs. It is not the future game-data model. New authored game data should
-move through <a href="../smalls/propset-architecture.html">Smalls propsets</a>, with
-engine systems owning only the native arrays they need for their hot paths.</p>
-<h2 id="runtime-handles">Runtime Handles</h2>
-<p><code>ObjectID</code> is an index into the object storage, not a one-to-one permanent
-identity for a game object.</p>
-<p><code>ObjectHandle</code> identifies a specific live object slot. It combines the object
-id, object type, and a 16-bit version. A handle is valid only when all of those
-fields still match the object array.</p>
-<p><code>ObjectBase</code> is the shared base for loaded runtime objects.</p>
-<h2 id="kernel-service">Kernel Service</h2>
-<p>Objects loaded through the kernel object service belong to that service and must
-be destroyed through it.</p>
-<div class="codehilite"><pre><span></span><code><span class="k">auto</span><span class="w"> </span><span class="n">obj</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">nw</span><span class="o">::</span><span class="n">kernel</span><span class="o">::</span><span class="n">objects</span><span class="p">().</span><span class="n">load</span><span class="o">&lt;</span><span class="n">nw</span><span class="o">::</span><span class="n">Creature</span><span class="o">&gt;</span><span class="p">(</span><span class="n">fs</span><span class="o">::</span><span class="n">path</span><span class="p">(</span><span class="s">"a/path/to/nw_chicken.utc"</span><span class="p">));</span>
-<span class="n">nw</span><span class="o">::</span><span class="n">kernel</span><span class="o">::</span><span class="n">objects</span><span class="p">().</span><span class="n">destroy</span><span class="p">(</span><span class="n">obj</span><span class="o">-&gt;</span><span class="n">handle</span><span class="p">());</span>
+<h1 id="runtime-objects">Runtime objects</h1>
+<p>Use the <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/objects/ObjectManager.hpp">object manager</a> to load, find
+and destroy objects. To read bytes without creating an object, use
+<a href="../library/resources.html">resource lookup</a>.</p>
+<h2 id="load-a-creature">Load a creature</h2>
+<p>After <a href="../library/kernel.html">starting game services</a>, pass the path to a creature
+blueprint. Handle a failed load before accessing the creature.</p>
+<div class="codehilite"><pre><span></span><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;nw/objects/ObjectManager.hpp&gt;</span>
+
+<span class="kt">void</span><span class="w"> </span><span class="nf">inspect_creature</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">filesystem</span><span class="o">::</span><span class="n">path</span><span class="o">&amp;</span><span class="w"> </span><span class="n">path</span><span class="p">)</span>
+<span class="p">{</span>
+<span class="w">    </span><span class="k">auto</span><span class="o">&amp;</span><span class="w"> </span><span class="n">objects</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">nw</span><span class="o">::</span><span class="n">kernel</span><span class="o">::</span><span class="n">objects</span><span class="p">();</span>
+<span class="w">    </span><span class="k">auto</span><span class="o">*</span><span class="w"> </span><span class="n">creature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">objects</span><span class="p">.</span><span class="n">load_file</span><span class="o">&lt;</span><span class="n">nw</span><span class="o">::</span><span class="n">Creature</span><span class="o">&gt;</span><span class="p">(</span><span class="n">path</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">creature</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">return</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">    </span><span class="c1">// Read the creature here.</span>
+<span class="w">    </span><span class="n">objects</span><span class="p">.</span><span class="n">destroy</span><span class="p">(</span><span class="n">creature</span><span class="o">-&gt;</span><span class="n">handle</span><span class="p">());</span>
+<span class="p">}</span>
 </code></pre></div>
 
-<p>After destroy, direct access to the object pointer is invalid and any stored
-handle no longer resolves to that object version.</p>
-<h2 id="current-boundary">Current Boundary</h2>
-<p>The compatibility object layer still loads NWN blueprints and area instances
-from GFF or JSON through resman or the filesystem. That is useful for toolset
-loading, renderer previews, and migration. Rules and game-data ownership should
-not grow around these object classes when a Smalls propset or native subsystem
-array is the simpler explicit data owner.</p>
+<p>The service owns the object. Stop using the pointer after destruction
+or a service restart. See <a href="https://github.com/jd28/rollnw/blob/main/tests/kernel_objects.cpp">object manager tests</a>.</p>
+<h2 id="runtime-handles">Runtime handles</h2>
+<p>An <code>ObjectID</code> indexes a slot that can be reused. An
+<a href="https://github.com/jd28/rollnw/blob/main/lib/nw/objects/ObjectHandle.hpp">ObjectHandle</a> combines that ID with an
+8-bit type and a 24-bit version. A stored handle only resolves while
+all three match the current slot. Keep long-lived game data in
+<a href="../smalls/propset-architecture.html">profile properties</a>.</p>
       </article>
     </main>
   </div>

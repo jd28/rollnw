@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Client playtests - rollnw</title>
+  <link rel="stylesheet" href="../_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="../index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a class="active" aria-current="page" href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="../index.html">Project overview</a>
+<a href="../build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="index.html">Client launcher</a>
+<a href="gameplay.html">Play a module</a>
+<a href="editing.html">Edit a module</a>
+<a href="settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="../server/index.html">Host a local session</a>
+<a href="../server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="../mudl/index.html">Model viewer (mudl)</a>
+<a href="../mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="../smalls/index.html">First Smalls script</a>
+<a href="../smalls/vscode.html">Smalls in VS Code</a>
+<a href="../smalls/language-server.html">Language server</a>
+<a href="../smalls/protocol.html">Language server protocol</a>
+<a href="../smalls/spec.html">Language reference</a>
+<a href="../smalls/profiles.html">Profile packages</a>
+<a href="../smalls/load-config.html">Configuration</a>
+<a href="../smalls/propset-architecture.html">Object properties</a>
+<a href="../smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="../render/index.html">nw::render</a>
+<a href="../render/runtime.html">Rendering a frame</a>
+<a href="../gfx/index.html">nw::gfx</a>
+<a href="../render/weather.html">Area weather</a>
+<a href="../render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="../render/gltf.html">glTF Rendering</a>
+<a href="../render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="../render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="../render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="../render/particle_system.html">Particle System</a>
+<a href="../render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="../render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a class="active" aria-current="page" href="playtests.html">Client playtests</a>
+<a href="transactions.html">Document transactions</a>
+<a href="ui-runtime.html">Client UI runtime</a>
+<a href="ui-events.html">UI events and data</a>
+<a href="rml-smalls.html">RmlUi and Smalls</a>
+<a href="../benchmarks/index.html">Benchmarks</a>
+<a href="../docs/index.html">Write and preview guides</a>
+<a href="../releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="../library/index.html">C++ library</a>
+<a href="../library/kernel.html">Kernel and module loading</a>
+<a href="../library/resources.html">Resources</a>
+<a href="../library/formats.html">File formats</a>
+<a href="../library/serialization.html">GFF and JSON</a>
+<a href="../library/text.html">Text and localization</a>
+<a href="../objects/index.html">Runtime objects</a>
+<a href="../rules/index.html">Game rules</a>
+<a href="../script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/tools/client/docs/playtests.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="client-playtests-from-source">Client playtests from source</h1>
+<p>These projects are generated by tests. They aren't included with the
+installed client. For your own module, see <a href="gameplay.html">Play a module</a>.</p>
+<p>The examples below use the Linux renderer preset, a full NWN:EE install
+and a source checkout. Run the commands from the repository root. If your
+build directory has a different name, replace <code>build-renderer</code> throughout.</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev
+cmake<span class="w"> </span>--build<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev<span class="w"> </span>--target<span class="w"> </span>rollnw_test
+</code></pre></div>
+
+<p>The test target also builds the client and server. Each test writes under
+<code>tests/tmp/gameplay</code> in the build directory. Reruns can overwrite these
+files. Copy the project elsewhere before making changes you want to keep.</p>
+<h2 id="playing-the-missing-patrol">Playing The Missing Patrol</h2>
+<p>Generate the quest and start a fresh server in preview mode.</p>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build-renderer/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span>GameplayNarrative.MissingPatrol<span class="o">)</span>
+./build-renderer/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build-renderer/tests/tmp/gameplay/missing_patrol<span class="w"> </span>--play-mode<span class="w"> </span>preview
+</code></pre></div>
+
+<ol>
+<li>Hold <strong>Tab</strong> to find the Watch supply chest near the scout. Take the
+   healing potions. The spare short sword in the chest won't complete
+   the quest.</li>
+<li>Click the scout and choose <strong>I'll go</strong>. Open your inventory with <strong>I</strong>.
+   Check the equipped dagger and helmet. Try <a href="gameplay.html#inventory-and-loot">hiding the helmet, dropping
+   the dagger or splitting the potions</a>.
+   Re-equip the dagger before the fight.</li>
+<li>Follow the street south. Click a wolf to attack. Check that the next
+   nearby hostile becomes your target after a kill. If you fall, <strong>Respawn</strong>
+   returns you near the scout with full health, gear and quest progress.</li>
+<li>Defeat all three wolves. The northern wolf leaves a lootable body with
+   a dagger. After five seconds the southern wolf leaves a pouch with a
+   short sword and the third wolf disappears. An emptied pouch vanishes
+   immediately. An emptied body lasts five seconds.</li>
+<li>Find the patrol sword <strong>on the street beyond the last wolf</strong>. Click it
+   and wait for <strong>Item recovered</strong>. Check <strong>J</strong> for the objectives. Carry
+   or equip the sword, report to the scout and talk again for the epilogue.</li>
+</ol>
+<p>For the DM pickup test, generate the separate project that starts near
+the sword and supply chest.</p>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build-renderer/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span>GameplayNarrative.MissingPatrolDirectPickup<span class="o">)</span>
+./build-renderer/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build-renderer/tests/tmp/gameplay/direct_pickup<span class="w"> </span>--dm
+</code></pre></div>
+
+<p>See the <a href="https://github.com/jd28/rollnw/blob/main/tests/gameplay/patrol.smalls">quest script</a>,
+<a href="https://github.com/jd28/rollnw/blob/main/issues/live-patrol-combat.md">combat notes</a> and
+<a href="https://github.com/jd28/rollnw/blob/main/issues/live-loot.md">container rules</a>.</p>
+<h2 id="replaying-the-scout-conversation">Replaying the scout conversation</h2>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build-renderer/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span>GameplayNarrative.ScoutAtTheGate<span class="o">)</span>
+./build-renderer/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build-renderer/tests/tmp/gameplay/scout_gate<span class="w"> </span>--play-mode<span class="w"> </span>preview
+</code></pre></div>
+
+<p>Talk to the scout. Read the first reply's lock reason and press <strong>2</strong>
+for <strong>Teach me</strong>. Finish, walk away and click the scout again. Give the
+signal. Check <strong>H</strong> for confirmed lines and <strong>J</strong> for personal, party
+and world objectives. See the <a href="https://github.com/jd28/rollnw/blob/main/issues/narrative-plot-and-dialogue-architecture.md#existing-dialog-authoring">dialogue authoring notes</a>.</p>
+<p>The <a href="../render/weather.html#try-it">26-second weather loop</a>
+peaks in rain at 9 seconds, mixes in snow by 13 seconds and peaks in snow
+at 17 seconds. To hold a blizzard while speaking, open the terminal with
+<strong>Backtick</strong> and enter <code>area.weather.snow 1</code>. Use <code>area.weather.auto</code> to
+resume the forecast.</p>
+<h2 id="replaying-camera-regressions">Replaying camera regressions</h2>
+<p>Generate two city blocks. Close the first client before opening the second.</p>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build-renderer/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span><span class="s1">'GameplayCameraTest.*'</span><span class="o">)</span>
+./build-renderer/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build-renderer/tests/tmp/gameplay/camera_street<span class="w"> </span>--play-mode<span class="w"> </span>preview
+./build-renderer/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build-renderer/tests/tmp/gameplay/camera_gate<span class="w"> </span>--play-mode<span class="w"> </span>preview
+</code></pre></div>
+
+<p>On the street, turn a full circle above the buildings. At the gate, try a
+low orbit near a wall and press <strong>Home</strong> to recenter. Compare the
+<a href="https://github.com/jd28/rollnw/blob/main/issues/camera-collision-and-physics-hulls.md#how-much-should-the-camera-move-near-a-building">camera design notes</a>.</p>
+<p>To add a scene, pass an area and spawn position to <code>write_gameplay_module</code>
+in <a href="https://github.com/jd28/rollnw/blob/main/tests/gameplay_module.hpp">the test helpers</a> and give the
+project a unique directory.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

@@ -3,28 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rollnw - rollnw</title>
+  <title>Project overview - rollnw</title>
   <link rel="stylesheet" href="_static/site.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="index.html">rollnw</a>
-      <nav class="site-nav" aria-label="Documentation">
-<div class="site-nav-section">Overview</div>
-<a class="active" href="index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a class="active" aria-current="page" href="index.html">Project overview</a>
+<a href="build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="client/index.html">Client launcher</a>
+<a href="client/gameplay.html">Play a module</a>
+<a href="client/editing.html">Edit a module</a>
+<a href="client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="server/index.html">Host a local session</a>
+<a href="server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="mudl/index.html">Model viewer (mudl)</a>
+<a href="mudl/reference.html">mudl commands</a>
 <div class="site-nav-section">Scripting</div>
-<a href="smalls/index.html">Smalls</a>
-<a href="smalls/spec.html">Smalls Language Spec</a>
-<a href="smalls/load-config.html">load_config</a>
-<a href="smalls/propset-architecture.html">Propset Architecture</a>
-<a href="rules/index.html">Rules</a>
-<a href="script/index.html">NWScript Parser</a>
-<div class="site-nav-section">Utility</div>
-<a href="objects/index.html">Objects</a>
+<a href="smalls/index.html">First Smalls script</a>
+<a href="smalls/vscode.html">Smalls in VS Code</a>
+<a href="smalls/language-server.html">Language server</a>
+<a href="smalls/protocol.html">Language server protocol</a>
+<a href="smalls/spec.html">Language reference</a>
+<a href="smalls/profiles.html">Profile packages</a>
+<a href="smalls/load-config.html">Configuration</a>
+<a href="smalls/propset-architecture.html">Object properties</a>
+<a href="smalls/conventions.html">Runtime conventions</a>
 <div class="site-nav-section">Rendering</div>
-<a href="gfx/index.html">nw::gfx</a>
 <a href="render/index.html">nw::render</a>
+<a href="render/runtime.html">Rendering a frame</a>
+<a href="gfx/index.html">nw::gfx</a>
+<a href="render/weather.html">Area weather</a>
 <a href="render/visual_asset_protocol.html">Visual Asset Protocol</a>
 <a href="render/gltf.html">glTF Rendering</a>
 <a href="render/nwn_model_conversion.html">NWN Model Conversion</a>
@@ -33,115 +50,144 @@
 <a href="render/particle_system.html">Particle System</a>
 <a href="render/prepared_model_draws.html">Prepared Model Draws</a>
 <a href="render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
-<div class="site-nav-section">Tools</div>
-<a href="mudl/index.html">mudl</a>
+<div class="site-nav-section">Development</div>
+<a href="client/playtests.html">Client playtests</a>
+<a href="client/transactions.html">Document transactions</a>
+<a href="client/ui-runtime.html">Client UI runtime</a>
+<a href="client/ui-events.html">UI events and data</a>
+<a href="client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="benchmarks/index.html">Benchmarks</a>
+<a href="docs/index.html">Write and preview guides</a>
+<a href="releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="library/index.html">C++ library</a>
+<a href="library/kernel.html">Kernel and module loading</a>
+<a href="library/resources.html">Resources</a>
+<a href="library/formats.html">File formats</a>
+<a href="library/serialization.html">GFF and JSON</a>
+<a href="library/text.html">Text and localization</a>
+<a href="objects/index.html">Runtime objects</a>
+<a href="rules/index.html">Game rules</a>
+<a href="script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a class="active" aria-current="page" href="index.html">Project overview</a>
+<a href="build.html">Build and test</a>
 <div class="site-nav-section">Client</div>
-<a href="client/index.html">rollnw | client</a>
-<a href="client/transactions.html">Transactions</a>
-<a href="client/ui-runtime.html">Toolset UI Runtime</a>
-<a href="client/rml-smalls.html">RmlUi And Smalls</a>
-      </nav>
+<a href="client/index.html">Client launcher</a>
+<a href="client/gameplay.html">Play a module</a>
+<a href="client/editing.html">Edit a module</a>
+<a href="client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="server/index.html">Host a local session</a>
+<a href="server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="mudl/index.html">Model viewer (mudl)</a>
+<a href="mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="smalls/index.html">First Smalls script</a>
+<a href="smalls/vscode.html">Smalls in VS Code</a>
+<a href="smalls/language-server.html">Language server</a>
+<a href="smalls/protocol.html">Language server protocol</a>
+<a href="smalls/spec.html">Language reference</a>
+<a href="smalls/profiles.html">Profile packages</a>
+<a href="smalls/load-config.html">Configuration</a>
+<a href="smalls/propset-architecture.html">Object properties</a>
+<a href="smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="render/index.html">nw::render</a>
+<a href="render/runtime.html">Rendering a frame</a>
+<a href="gfx/index.html">nw::gfx</a>
+<a href="render/weather.html">Area weather</a>
+<a href="render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="render/gltf.html">glTF Rendering</a>
+<a href="render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="render/particle_system.html">Particle System</a>
+<a href="render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="client/playtests.html">Client playtests</a>
+<a href="client/transactions.html">Document transactions</a>
+<a href="client/ui-runtime.html">Client UI runtime</a>
+<a href="client/ui-events.html">UI events and data</a>
+<a href="client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="benchmarks/index.html">Benchmarks</a>
+<a href="docs/index.html">Write and preview guides</a>
+<a href="releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="library/index.html">C++ library</a>
+<a href="library/kernel.html">Kernel and module loading</a>
+<a href="library/resources.html">Resources</a>
+<a href="library/formats.html">File formats</a>
+<a href="library/serialization.html">GFF and JSON</a>
+<a href="library/text.html">Text and localization</a>
+<a href="objects/index.html">Runtime objects</a>
+<a href="rules/index.html">Game rules</a>
+<a href="script/index.html">NWScript parser</a></nav>
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/README.md">Source</a></div>
-      <aside class="notice notice-transitional"><span class="notice-label">transitional</span><p>rollnw is in active transition. Older docs and APIs may show a narrower NWN-library view of the project.</p></aside>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
       <article class="content">
-<p><a href="https://github.com/jd28/rollnw/blob/main/LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg"></a>
-<a href="https://github.com/jd28/rollnw/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg"></a>
-<a href="https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml"><img alt="CodeQL" src="https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml/badge.svg"></a>
-<a href="https://codecov.io/gh/jd28/rollnw"><img alt="codecov" src="https://codecov.io/gh/jd28/rollnw/branch/main/graph/badge.svg?token=79PNROEEUU"></a></p>
 <h1 id="rollnw">rollnw</h1>
-<p>rollnw is a C++ framework for RPG tools and runtimes, inspired by Neverwinter
-Nights and growing toward a modern authored game and toolset.</p>
-<p>The project is in <em>active development</em>. Pin a Git revision and rebuild consumers
-when updating; APIs and the C++ ABI can change. See the <a href="https://github.com/jd28/rollnw/blob/main/docs/releases.md">release guide</a>
-for snapshot and tool versioning.</p>
-<h2 id="nw"><a href="https://jd28.github.io/rollnw/">nw</a></h2>
-<p>The shared C++ library for content formats, resource management, game objects,
-and rules. Its <a href="render/index.html">renderer</a> brings NWN and glTF
-assets into a common runtime with PBR materials, skinned animation, particles,
-lighting, and shadows. These libraries underpin the tools below and can be used
-in other applications.</p>
-<h2 id="smalls"><a href="smalls/index.html">smalls</a></h2>
-<p>A statically typed, embeddable scripting language for game rules and tooling.
-Modules, generics, arrays, and maps support reusable scripts that connect to
-the library through native functions. The
-<a href="https://github.com/jd28/rollnw/blob/main/tools/vscode-smalls/README.md">VS Code extension</a> provides syntax highlighting
-and language-server support for writing and navigating Smalls code.</p>
-<h2 id="client"><a href="client/index.html">client</a></h2>
-<p>The module viewer and authoring workbench, installed as <code>rollnw-client</code>.
-Import a module into an editable project, explore its areas and resources,
-and edit objects and terrain with previews, undo, and save. Focused editors
-cover creature appearance and progression, item properties, inventory, and
-other supported object data.</p>
-<p><strong>Watch the demos:</strong> <a href="https://youtu.be/1zftndVT2Is">Overview</a> · <a href="https://youtu.be/PvT9pjiYuU0">Area Editing</a> · <a href="https://youtu.be/EhH9qhWr8ok">Item Interactions</a></p>
-<h2 id="server"><a href="https://github.com/jd28/rollnw/blob/main/tools/server/README.md">server</a></h2>
-<p>The authoritative workspace and game server, installed as <code>rollnw-server</code>.
-Today it powers collaborative multi-client module editing (up to eight editors
-over GameNetworkingSockets) with server-owned browsing, propset/property and
-terrain editing, inventory and collection authoring, durable SQLite journaling
-with crash recovery, per-client undo/redo, and atomic native JSON checkpoints.
-Opening a local project in <code>rollnw-client</code> starts and owns a local server
-automatically, or you can run <code>rollnw-server</code> standalone for shared remote
-editing. Headless 60 Hz gameplay simulation (<code>--mode live</code> and <code>--mode preview</code>,
-up to 256 players, module bootstrap and session actor binding, deterministic
-PRNG and server-authoritative combat/ability policy, spatial queries and Detour
-navigation, Lane A/B wire replication with bounded keyframe refresh and resync
-recovery, and gas-bounded Smalls scripts, triggers, and repeating effects) is
-implemented in <code>rollnw-server</code>; full client gameplay integration is in active
-development.</p>
-<p><strong>Watch the demo:</strong> <a href="https://youtu.be/RPTEqQSBILA">Collaborative Editing</a></p>
-<h2 id="mudl"><a href="mudl/index.html">mudl</a></h2>
-<p>A model and effects viewer for NWN and glTF assets. Inspect model hierarchies,
-play animations and effects, and check materials through the shared renderer.
-Its command-line tools also produce repeatable screenshots, turntable sequences,
-and fixed-step rendering benchmarks, including offscreen runs.</p>
+<p><strong>rollnw</strong> is a modern, open-source RPG engine and toolset inspired by
+<em>Neverwinter Nights</em> (NWN). The goal is to give anyone the tools to turn
+a story they’ve imagined into a world others can explore and shape.</p>
+<p>NWN let players build adventures, run sessions as Dungeon Masters, and
+host persistent worlds. rollnw aims to extend that creative control to
+the design of the game itself.</p>
+<p><a href="client/index.html">Explore the client</a> · <a href="https://youtu.be/RPTEqQSBILA">Watch collaborative editing</a> · <a href="https://github.com/jd28/rollnw/blob/main/ROADMAP.md">Follow the roadmap</a></p>
+<h2 id="an-engine-for-original-rpgs">An engine for original RPGs</h2>
+<p>The C++ engine handles rendering, navigation, and networking. Game authors
+define rules in <a href="smalls/index.html">Smalls</a>, rollnw's scripting
+language. This lets a project specify how characters advance, which actions
+they can take, and how the game resolves those actions.</p>
+<p>The same editor and server could then support a turn-based science fiction
+RPG and a real-time fantasy game, each with its own rules, art, and
+interface.</p>
+<p>The project targets single-player adventures, cooperative campaigns, and
+community-run persistent worlds. One long-term goal is for players to
+travel between regions hosted on different servers without having to
+export or recreate their characters.</p>
+<h2 id="current-capabilities">Current capabilities</h2>
+<p>NWN is the first supported ruleset. The client can import an NWN module
+into an editable project. Multiple builders can work on the same area,
+and each can press <strong>F9</strong> to explore a private copy of the current edits.</p>
+<ul>
+<li><a href="client/editing.html">Try the editor</a> or <a href="client/gameplay.html">play a module</a></li>
+<li><a href="server/index.html">Host a local game</a></li>
+<li><a href="mudl/index.html">View models with mudl</a></li>
+<li><a href="smalls/index.html#run-your-first-script">Run your first script</a> or <a href="smalls/vscode.html">set up VS Code</a></li>
+<li><a href="library/index.html">Explore the library</a> and <a href="render/index.html">renderer</a></li>
+</ul>
 <h2 id="build">Build</h2>
-<p>Requires CMake 3.21+ and a C++20 compiler. Renderer tools (<code>rollnw-client</code> and <code>mudl</code>)
-run on Linux and Windows via Vulkan, and on macOS (Apple Silicon) via native Metal.</p>
-<p>Linux binary packages built from current source, including the VS Code language
-server, target Ubuntu 24.04 or a compatible runtime. GCC CI uses Ubuntu's GCC 14
-packages without a toolchain PPA. The 2026.10.24 release retains its Ubuntu 22.04
-build baseline.</p>
-<p>For a Linux renderer build with Ninja:</p>
+<p><a href="build.html">Windows, Linux and macOS instructions</a> · <a href="build.html#game-data">Game data</a></p>
+<p>On Linux with CMake 3.21+, Ninja and C++20, run from the checkout root.</p>
 <div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev
 cmake<span class="w"> </span>--build<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev<span class="w"> </span>--target<span class="w"> </span>rollnw-client<span class="w"> </span>mudl
 ./build-renderer/tools/client/rollnw-client
 </code></pre></div>
 
-<p>Use <code>windows-renderer-dev</code> for Windows and <code>macos-renderer-dev</code> for macOS Apple Silicon
-(which outputs to <code>build-renderer-macos/tools/client/rollnw-client</code>). Library development
-presets are <code>linux-dev</code>, <code>macos-dev</code>, and <code>windows-dev</code>; see
-<a href="https://github.com/jd28/rollnw/blob/main/CMakePresets.json">CMakePresets.json</a> for the available configurations.</p>
-<p>To work with NWN content, install NWN:EE and any required hak files. If discovery
-fails, set <code>NWN_ROOT</code> to the game installation and <code>NWN_HOME</code> to its user directory.
-In the toolset, choose <strong>Import Module...</strong> on Home. See the
-<a href="client/index.html#getting-started">toolset guide</a> for the workflow.</p>
 <h3 id="running-the-tests">Running the tests</h3>
-<p><strong>The test suite requires an NWN installation.</strong> This repository ships no game
-assets, so the tests read game data from an install rather than from a copy
-checked in here. The suite refuses to start without one.</p>
-<p>Dedicated-server data is enough for everything except renderer work, and
-<code>scripts/ci/ensure_nwn.sh</code> fetches it (this is what CI uses):</p>
-<div class="codehilite"><pre><span></span><code>./scripts/ci/ensure_nwn.sh<span class="w">        </span><span class="c1"># downloads to ./nwn</span>
-<span class="nv">NWN_ROOT</span><span class="o">=</span>./nwn<span class="w"> </span>./build/tests/rollnw_test
-</code></pre></div>
-
-<p><code>NWN_ROOT</code> can point at any installation containing <code>data/nwn_base.key</code> —
-dedicated server, GOG, Steam or Beamdog client. Note that the dedicated-server
-data indexes models, textures and PLT layers but ships <strong>zero bytes</strong> for them,
-so tests needing those assets skip unless <code>NWN_ROOT</code> is a full game install.</p>
-<h2 id="more">More</h2>
-<p><a href="https://jd28.github.io/rollnw/">Documentation</a> ·
-<a href="https://github.com/jd28/rollnw/blob/main/ROADMAP.md">Roadmap</a> ·
-<a href="https://github.com/jd28/rollnw/blob/main/tests">Tests</a> ·
-<a href="https://github.com/jd28/rollnw/blob/main/issues/README.md">Local issues</a></p>
+<p><a href="build.html#running-the-tests">Test instructions</a> · <a href="benchmarks/index.html">Benchmarks</a></p>
+<h2 id="development">Development</h2>
+<p><a href="docs/index.html">Documentation</a> · <a href="releases.html">Releases</a> · <a href="https://github.com/jd28/rollnw/blob/main/issues/README.md">Issues</a></p>
+<p>rollnw is under active development. Smalls evolves with the scripting needs
+of RPG authors. Its syntax, script APIs, and the engine's C++ interfaces can
+change. Pin a revision for builds.</p>
+<p><a href="https://github.com/jd28/rollnw/blob/main/LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg"></a>
+<a href="https://github.com/jd28/rollnw/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg"></a>
+<a href="https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml"><img alt="CodeQL" src="https://github.com/jd28/rollnw/actions/workflows/codeql-analysis.yml/badge.svg"></a>
+<a href="https://codecov.io/gh/jd28/rollnw"><img alt="codecov" src="https://codecov.io/gh/jd28/rollnw/branch/main/graph/badge.svg?token=79PNROEEUU"></a></p>
+<h2 id="license-and-credits">License and credits</h2>
 <p>Copyright (c) 2011–2026 jmd (joshua.m.dean@gmail.com). Licensed under the
 <a href="https://github.com/jd28/rollnw/blob/main/LICENSE">GNU General Public License v3.0 or later</a> (<code>GPL-3.0-or-later</code>).
 Modules, assets, and Smalls scripts authored with rollnw are not covered by
 this license and remain yours under whatever license you choose. Thanks to
-BioWare, Beamdog, and the open-source projects that make rollnw possible;
-dependencies retain their own licenses.</p>
+BioWare, Beamdog, and the open-source projects that make rollnw possible.
+Dependencies retain their own licenses.</p>
 <p>rollnw is an independent, unofficial project. It is <strong>not affiliated with,
 authorized by, sponsored by, or endorsed by BioWare, Beamdog, Electronic Arts,
 or Wizards of the Coast.</strong> Neverwinter Nights, Dungeons &amp; Dragons, and related

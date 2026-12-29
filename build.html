@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Build and test - rollnw</title>
+  <link rel="stylesheet" href="_static/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="site-shell">
+    <aside class="site-sidebar">
+      <a class="site-title" href="index.html">rollnw</a>
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
+<nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="index.html">Project overview</a>
+<a class="active" aria-current="page" href="build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="client/index.html">Client launcher</a>
+<a href="client/gameplay.html">Play a module</a>
+<a href="client/editing.html">Edit a module</a>
+<a href="client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="server/index.html">Host a local session</a>
+<a href="server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="mudl/index.html">Model viewer (mudl)</a>
+<a href="mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="smalls/index.html">First Smalls script</a>
+<a href="smalls/vscode.html">Smalls in VS Code</a>
+<a href="smalls/language-server.html">Language server</a>
+<a href="smalls/protocol.html">Language server protocol</a>
+<a href="smalls/spec.html">Language reference</a>
+<a href="smalls/profiles.html">Profile packages</a>
+<a href="smalls/load-config.html">Configuration</a>
+<a href="smalls/propset-architecture.html">Object properties</a>
+<a href="smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="render/index.html">nw::render</a>
+<a href="render/runtime.html">Rendering a frame</a>
+<a href="gfx/index.html">nw::gfx</a>
+<a href="render/weather.html">Area weather</a>
+<a href="render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="render/gltf.html">glTF Rendering</a>
+<a href="render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="render/particle_system.html">Particle System</a>
+<a href="render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="client/playtests.html">Client playtests</a>
+<a href="client/transactions.html">Document transactions</a>
+<a href="client/ui-runtime.html">Client UI runtime</a>
+<a href="client/ui-events.html">UI events and data</a>
+<a href="client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="benchmarks/index.html">Benchmarks</a>
+<a href="docs/index.html">Write and preview guides</a>
+<a href="releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="library/index.html">C++ library</a>
+<a href="library/kernel.html">Kernel and module loading</a>
+<a href="library/resources.html">Resources</a>
+<a href="library/formats.html">File formats</a>
+<a href="library/serialization.html">GFF and JSON</a>
+<a href="library/text.html">Text and localization</a>
+<a href="objects/index.html">Runtime objects</a>
+<a href="rules/index.html">Game rules</a>
+<a href="script/index.html">NWScript parser</a></nav>
+      </details>
+      <nav class="site-nav" aria-label="Documentation"><div class="site-nav-section">Start here</div>
+<a href="index.html">Project overview</a>
+<a class="active" aria-current="page" href="build.html">Build and test</a>
+<div class="site-nav-section">Client</div>
+<a href="client/index.html">Client launcher</a>
+<a href="client/gameplay.html">Play a module</a>
+<a href="client/editing.html">Edit a module</a>
+<a href="client/settings.html">Display and shortcuts</a>
+<div class="site-nav-section">Server</div>
+<a href="server/index.html">Host a local session</a>
+<a href="server/development.html">Server development</a>
+<div class="site-nav-section">Tools</div>
+<a href="mudl/index.html">Model viewer (mudl)</a>
+<a href="mudl/reference.html">mudl commands</a>
+<div class="site-nav-section">Scripting</div>
+<a href="smalls/index.html">First Smalls script</a>
+<a href="smalls/vscode.html">Smalls in VS Code</a>
+<a href="smalls/language-server.html">Language server</a>
+<a href="smalls/protocol.html">Language server protocol</a>
+<a href="smalls/spec.html">Language reference</a>
+<a href="smalls/profiles.html">Profile packages</a>
+<a href="smalls/load-config.html">Configuration</a>
+<a href="smalls/propset-architecture.html">Object properties</a>
+<a href="smalls/conventions.html">Runtime conventions</a>
+<div class="site-nav-section">Rendering</div>
+<a href="render/index.html">nw::render</a>
+<a href="render/runtime.html">Rendering a frame</a>
+<a href="gfx/index.html">nw::gfx</a>
+<a href="render/weather.html">Area weather</a>
+<a href="render/visual_asset_protocol.html">Visual Asset Protocol</a>
+<a href="render/gltf.html">glTF Rendering</a>
+<a href="render/nwn_model_conversion.html">NWN Model Conversion</a>
+<a href="render/nwn_model_findings.html">NWN Model Findings</a>
+<a href="render/nwn_emitter_map.html">NWN Emitter Map</a>
+<a href="render/particle_system.html">Particle System</a>
+<a href="render/prepared_model_draws.html">Prepared Model Draws</a>
+<a href="render/forward_plus_gpu_driven_roadmap.html">Forward+ GPU-Driven Roadmap</a>
+<div class="site-nav-section">Development</div>
+<a href="client/playtests.html">Client playtests</a>
+<a href="client/transactions.html">Document transactions</a>
+<a href="client/ui-runtime.html">Client UI runtime</a>
+<a href="client/ui-events.html">UI events and data</a>
+<a href="client/rml-smalls.html">RmlUi and Smalls</a>
+<a href="benchmarks/index.html">Benchmarks</a>
+<a href="docs/index.html">Write and preview guides</a>
+<a href="releases.html">Releases</a>
+<div class="site-nav-section">Library reference</div>
+<a href="library/index.html">C++ library</a>
+<a href="library/kernel.html">Kernel and module loading</a>
+<a href="library/resources.html">Resources</a>
+<a href="library/formats.html">File formats</a>
+<a href="library/serialization.html">GFF and JSON</a>
+<a href="library/text.html">Text and localization</a>
+<a href="objects/index.html">Runtime objects</a>
+<a href="rules/index.html">Game rules</a>
+<a href="script/index.html">NWScript parser</a></nav>
+    </aside>
+    <main class="page" id="main-content" tabindex="-1">
+      <div class="page-meta"><a href="https://github.com/jd28/rollnw/blob/main/docs/build.md">Source</a></div>
+      <aside class="notice notice-current"><span class="notice-label">current</span><p>Status: current.</p></aside>
+      <article class="content">
+<h1 id="build-and-test-rollnw">Build and test rollnw</h1>
+<p>For the desktop client, build the renderer preset for your system. The
+client target includes the local server. The <code>mudl</code> target adds the model
+viewer. For a <a href="server/development.html#build-and-run">server without graphics</a>
+or the <a href="smalls/index.html">Smalls interpreter</a>, use their
+smaller builds.</p>
+<p>Start in the repository root with CMake 3.21 or newer and a C++20 compiler.
+Linux and macOS use Ninja. Windows uses Visual Studio 2022.</p>
+<h2 id="linux">Linux</h2>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev
+cmake<span class="w"> </span>--build<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev<span class="w"> </span>--target<span class="w"> </span>rollnw-client<span class="w"> </span>mudl
+./build-renderer/tools/client/rollnw-client
+</code></pre></div>
+
+<h2 id="windows">Windows</h2>
+<p>In a Visual Studio developer shell, run the following commands.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">cmake</span> <span class="p">-</span><span class="n">-preset</span> <span class="n">windows-renderer-dev</span>
+<span class="n">cmake</span> <span class="p">-</span><span class="n">-build</span> <span class="p">-</span><span class="n">-preset</span> <span class="n">windows-renderer-dev</span> <span class="p">-</span><span class="n">-config</span> <span class="n">Release</span> <span class="p">-</span><span class="n">-target</span> <span class="n">rollnw-client</span> <span class="n">mudl</span>
+<span class="p">./</span><span class="n">build-renderer-windows</span><span class="p">/</span><span class="n">tools</span><span class="p">/</span><span class="n">client</span><span class="p">/</span><span class="n">Release</span><span class="p">/</span><span class="n">rollnw-client</span><span class="p">.</span><span class="n">exe</span>
+</code></pre></div>
+
+<h2 id="macos-on-apple-silicon">macOS on Apple Silicon</h2>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--preset<span class="w"> </span>macos-renderer-dev
+cmake<span class="w"> </span>--build<span class="w"> </span>--preset<span class="w"> </span>macos-renderer-dev<span class="w"> </span>--target<span class="w"> </span>rollnw-client<span class="w"> </span>mudl
+./build-renderer-macos/tools/client/rollnw-client
+</code></pre></div>
+
+<p>Linux and Windows use Vulkan. macOS uses Metal. For other configurations,
+see <a href="https://github.com/jd28/rollnw/blob/main/CMakePresets.json">CMake presets</a>.</p>
+<h2 id="game-data">Game data</h2>
+<p>To open NWN modules, install Neverwinter Nights: Enhanced Edition and
+the module's required hak files. If automatic discovery fails, set these
+environment variables before launching the <a href="client/index.html">client</a>
+or <a href="mudl/index.html">model viewer</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Directory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NWN_ROOT</code></td>
+<td>Game installation containing <code>data/nwn_base.key</code></td>
+</tr>
+<tr>
+<td><code>NWN_HOME</code></td>
+<td>NWN user directory containing your modules and hak files</td>
+</tr>
+</tbody>
+</table>
+<p>Use the NWN user folder itself as <code>NWN_HOME</code>. On Windows, automatic
+discovery checks the GOG installation path and the current Documents
+location, including OneDrive redirection. Restart the application after
+changing these variables.</p>
+<p>Keep packaged tools with their accompanying assets. Use <code>--version</code> or
+<code>--build-info</code> on the client and server to check which builds you have.</p>
+<h2 id="running-the-tests">Running the tests</h2>
+<p>The test suite requires NWN data. With the Linux renderer preset configured
+above, build all targets, then run CTest.</p>
+<div class="codehilite"><pre><span></span><code>cmake<span class="w"> </span>--build<span class="w"> </span>--preset<span class="w"> </span>linux-renderer-dev
+ctest<span class="w"> </span>--test-dir<span class="w"> </span>build-renderer<span class="w"> </span>--output-on-failure
+</code></pre></div>
+
+<p>For headless testing on Linux, the CI script downloads dedicated server
+data into <code>./nwn</code>. Set <code>NWN_ROOT</code> to an absolute path because tests run
+from their own working directories.</p>
+<div class="codehilite"><pre><span></span><code>./scripts/ci/ensure_nwn.sh
+cmake<span class="w"> </span>--preset<span class="w"> </span>linux-dev
+cmake<span class="w"> </span>--build<span class="w"> </span>build
+<span class="nv">NWN_ROOT</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/nwn"</span><span class="w"> </span>ctest<span class="w"> </span>--test-dir<span class="w"> </span>build<span class="w"> </span>--output-on-failure
+</code></pre></div>
+
+<p>Dedicated server data has no model, texture or PLT contents. Tests requiring
+those assets skip. Use a full game installation for rendering and
+<a href="client/playtests.html">playable test projects</a>.</p>
+      </article>
+    </main>
+  </div>
+</body>
+</html>
