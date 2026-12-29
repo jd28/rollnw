@@ -873,9 +873,11 @@ void validate_prepared_model_rows(const PreviewScene& scene)
             "Prepared visual attachment handles are invalid");
     }
     for (const auto& row : scene.particles) {
-        require_with_context(row.owner_model_index < scene.static_models.size()
-                && scene.static_model_instance_handles[row.owner_model_index] == row.owner_instance_handle
-                && row.definition && row.system.effect == &row.definition->compiled.effect,
+        const bool valid_owner = row.owner_model_index == kInvalidModelInstanceIndex
+            ? scene.is_area && row.owner_instance_handle == ModelInstanceHandle{}
+            : row.owner_model_index < scene.static_models.size()
+                && scene.static_model_instance_handles[row.owner_model_index] == row.owner_instance_handle;
+        require_with_context(valid_owner && row.definition && row.system.effect == &row.definition->compiled.effect,
             "Prepared visual particle owner or definition is invalid");
     }
     for (const auto& row : scene.local_lights) {
@@ -932,7 +934,10 @@ void move_prepared_model_rows(PreviewScene& target, PreviewScene& source,
     append_render_model_attachment_bindings(target, source, indices);
     size_t write = 0;
     for (size_t read = 0; read < source.particles.size(); ++read) {
-        const auto next = indices[source.particles[read].owner_model_index];
+        // World-space effects have no model index to remap. Keep them with
+        // the other particle systems that stay in the source scene.
+        const auto index = source.particles[read].owner_model_index;
+        const auto next = index == kInvalidModelInstanceIndex ? kInvalidModelInstanceIndex : indices[index];
         if (next != kInvalidModelInstanceIndex) {
             auto& moved = target.particles.emplace_back(std::move(source.particles[read]));
             moved.owner_model_index = next;

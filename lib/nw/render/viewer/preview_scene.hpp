@@ -157,9 +157,9 @@ struct SceneParticleSystem {
     SceneParticleSystem(const SceneParticleSystem&) = delete;
     SceneParticleSystem& operator=(const SceneParticleSystem&) = delete;
 
-    // Common handle/index supplies owner visibility, root transform, and dense
-    // attachment-point rows. The owner is always a RenderModel scene row.
-    uint32_t owner_model_index = std::numeric_limits<uint32_t>::max();
+    // Model effects follow their owner's transform and visibility. World-space
+    // bursts keep both defaults and stay in the area across model exchanges.
+    uint32_t owner_model_index = nw::render::kInvalidModelInstanceIndex;
     nw::render::ModelInstanceHandle owner_instance_handle;
     // Retained independently of the scene/cache so animation leases and vector
     // moves preserve system.effect. Moved-from rows are only assigned/destroyed.

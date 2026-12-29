@@ -2242,6 +2242,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         EXPECT_TRUE(client.open_containers.empty());
         ASSERT_NO_FATAL_FAILURE(check_lid(false));
     };
+    std::shared_ptr<const render::viewer::SceneParticleDefinition> healing_effect;
     const auto drink_potions = [&] {
         ASSERT_NO_FATAL_FAILURE(submit(Kind::interact_placeable, supplies));
         for (int i = 0; i < 480 && !client.loot; ++i) {
@@ -2429,17 +2430,19 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                 viewer.camera().set_orbit_view(pos + glm::vec3{0, 0, 0.8f}, 3.8f, 90.0f * float(remaining), 42.0f);
                 const auto count = installed.particles.size();
                 emit_potion_healing(installed, pos);
-                ASSERT_EQ(installed.particles.size(), count + (remaining == 2 ? 1 : 0));
+                ASSERT_EQ(installed.particles.size(), count);
+                const auto burst = std::ranges::find(installed.particles, healing_effect, &render::viewer::SceneParticleSystem::definition);
+                ASSERT_NE(burst, installed.particles.end());
                 for (int i = 0; i < 12; ++i) {
                     viewer.tick(33);
                 }
-                ASSERT_EQ(installed.particles.back().system.live_particles_per_emitter.front(), 30u);
+                ASSERT_EQ(burst->system.live_particles_per_emitter.front(), 30u);
                 const auto file = "tmp/gameplay/drink" + std::to_string(remaining) + ".png";
                 ASSERT_NO_FATAL_FAILURE(capture_potion(file.c_str()));
                 for (int i = 0; i < 40; ++i) {
                     viewer.tick(33);
                 }
-                EXPECT_EQ(installed.particles.back().system.live_particles_per_emitter.front(), 0u);
+                EXPECT_EQ(burst->system.live_particles_per_emitter.front(), 0u);
             }
             client.pending_heal = 0;
             if (in_guard) {
@@ -2599,6 +2602,17 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     EXPECT_TRUE(fields.empty());
     ASSERT_NO_FATAL_FAILURE(inspect(starter, 0));
     EXPECT_TRUE(fields.empty());
+    // The healing burst can still be running during a gear change. Its
+    // emitter remains in the area after it expires, including through deaths.
+    if (graphics) {
+        auto& installed = *session->scene();
+        const auto count = installed.particles.size();
+        emit_potion_healing(installed, live->poses[hero_idx].position);
+        ASSERT_EQ(installed.particles.size(), count + 1);
+        healing_effect = installed.particles.back().definition;
+        session->tick(33);
+        ASSERT_EQ(installed.particles.back().system.live_particles_per_emitter.front(), 30u);
+    }
     const auto equip_version = player->equipment.equip_version;
     for (const bool hidden : {true, false}) {
         ASSERT_NO_FATAL_FAILURE(submit(Kind::equipment_visibility, starter, 4, {}, int(hidden)));
@@ -2612,6 +2626,17 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         }),
             !hidden);
         ASSERT_NO_FATAL_FAILURE(check_gear(hidden ? ObjectHandle{} : starter));
+        if (graphics) {
+            const auto& rows = session->scene()->particles;
+            const auto burst = std::ranges::find(rows, healing_effect, &render::viewer::SceneParticleSystem::definition);
+            ASSERT_NE(burst, rows.end());
+            EXPECT_EQ(burst->system.live_particles_per_emitter.front(), 30u);
+        }
+    }
+    if (graphics) {
+        for (int i = 0; i < 40; ++i) {
+            session->tick(33);
+        }
     }
     EXPECT_FALSE(is_live_hostile(client, scout));
     EXPECT_STREQ(resolve_live_hover_cursor_name(client, ObjectHandle{}, scout, false), "game_talk");
@@ -3160,6 +3185,19 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     collect_live_interactive_pick_candidates(client, doors, indices, picks);
     EXPECT_EQ(std::ranges::count(picks, body), 0);
     EXPECT_EQ(std::ranges::count(picks, bag), 0);
+    if (graphics) {
+        const auto now = double(sim.world.clock.current_tick) / double(sim.world.clock.ticks_per_second);
+        ASSERT_TRUE(sync_live_play_scene(play, *session, now));
+        EXPECT_FALSE(play.installed_bags.contains(bag.to_ull()));
+        const auto& installed = *session->scene();
+        for (const auto removed : {body, bag, empty}) {
+            EXPECT_FALSE(play.scene_actors.contains(removed.to_ull()));
+            EXPECT_EQ(std::ranges::count(installed.static_area_model_info, removed, &render::viewer::AreaRenderSourceInfo::object), 0);
+        }
+        const auto burst = std::ranges::find(installed.particles, healing_effect, &render::viewer::SceneParticleSystem::definition);
+        ASSERT_NE(burst, installed.particles.end());
+        EXPECT_EQ(burst->system.live_particles_per_emitter.front(), 0u);
+    }
     ASSERT_NO_FATAL_FAILURE(drink_potions());
     server::release_sim_session_on_disconnect(sim, 0);
     session.reset();
