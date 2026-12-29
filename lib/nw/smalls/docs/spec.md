@@ -1,13 +1,21 @@
 # Smalls Language Design Document
 
 **Version**: 0.9.0
-**Last Updated**: 2026-02-09
+**Last Updated**: 2026-12-29
 
-This document mixes language contracts and current implementation notes. It is a work-in-progress.
+Smalls gives us a way to define and test the scripting features needed to
+build an RPG. Writing a quest, for example, tells us which events a script
+needs to observe, what state it can read and which actions it can request.
+Those needs guide the design of the language and its interface to the engine.
+
+**This design is evolving.** Syntax, type rules, standard library functions
+and engine bindings may change between revisions. The contracts below
+describe behavior within a revision. When updating a project, use the
+[Smalls tools](index.md) and examples from the revision you are targeting.
 
 ## I. Vision & Philosophy
 
-Smalls is a statically-typed language for implementing RPG rulesets, combining a modern type system with zero-overhead C++ interop.
+Smalls uses static types to connect authored game rules to the C++ runtime.
 
 ### Goals & Philosophies
 

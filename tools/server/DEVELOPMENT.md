@@ -1,25 +1,44 @@
-# Server browsing development
+# Server development
 
-The [current plan index](../../issues/server-client-plan.md) links the milestone
-gates, [authoring audit ledger](../../issues/server-editor-coverage.md), topic
-requirements and [historical evidence](../../issues/server-client-evidence/README.md). The equipment editor session, replica,
-presence and SQLite overlay prototype has been removed. Existing prototype
-databases are untouched and are not opened by the browser.
+[Choose a server mode](README.md) · [Connect an editor](#build-and-run) · [Configure access](#configured-read-only-admission) · [Run a simulation](#simulation-mode) · [Save a live checkpoint](#live-checkpoints)
 
 ## Build and run
 
-The normal desktop build includes `rollnw-server`; building `rollnw-client` also
-builds its required sibling server. A headless-only build uses
-`ROLLNW_BUILD_SERVER=ON`. GNS, Abseil, and Protobuf are vendored and built
-statically by default with no first-party OpenSSL dependency (pass
-`-DROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to use system Protobuf instead).
+To build just the server on Linux, run these commands in a checkout
+with CMake, Ninja and a C++20 compiler.
+
+```sh
+cmake -S . -B build-server -G Ninja -DCMAKE_BUILD_TYPE=Release -DROLLNW_BUILD_SERVER=ON
+cmake --build build-server --target rollnw-server
+./build-server/tools/server/rollnw-server --help
+```
+
+The [desktop build](../../docs/build.md) also builds the server. Examples
+below use a build directory named `build`. Substitute your actual directory.
+
+GameNetworkingSockets, Abseil and Protobuf are bundled and built statically
+by default. Set `ROLLNW_USE_SYSTEM_SERVER_DEPS=ON` to use system Protobuf.
+Use `--profile` to choose the [Smalls profile](../../lib/nw/smalls/docs/profile-packages.md).
+The default is `nwn1`.
 The headless server discovers packaged Smalls scripts beside its executable or
 accepts `--stdlib PATH`. NWN paths can be explicit with `--install` and `--user`.
 
+To prepare navigation without starting a host, run
+`rollnw-server --module ./example-project --build`. Live and preview
+sessions reuse completed areas and rebuild missing or changed data.
+
+### Connect editors on one computer
+
+For local testing, start the editor host with the project path.
+
 ```sh
-./build/tools/server/rollnw-server --module /path/to/project --bypass-authentication
+./build/tools/server/rollnw-server --module ./example-project --bypass-authentication
+```
+
+In another terminal, start a client. Repeat for additional editors.
+
+```sh
 ./build/tools/client/rollnw-client --connect 127.0.0.1:5121
-./build/tools/client/rollnw-client --module /path/to/project
 ```
 
 Open Project, Recent Projects and `--module` own a child server. Endpoint opens
@@ -136,6 +155,17 @@ over the existing GNS transport. Contract and loopback coverage lives in
 `tests/server_sim_runtime.cpp`, `tests/server_sim_milestone3.cpp`, and
 `tests/server_sim_loopback.cpp`; see [server-simulation-plan.md](../../issues/closed/server-simulation-plan.md)
 and [server-simulation-baselines.md](../../issues/server-simulation-baselines.md).
+
+### Live checkpoints
+
+For a live game, add `--checkpoint-dir ./checkpoints` to periodically write
+`live_checkpoint.rnlc`. The default interval is 60 seconds. Set
+`--checkpoint-interval-sec` to a whole number from 1 to 86400 to change it.
+
+Restart the same module in live mode with
+`--resume-checkpoint ./checkpoints/live_checkpoint.rnlc` to load the file.
+Include `--checkpoint-dir` again to continue saving. These options apply
+to live games only. The editor has a separate workspace journal.
 
 ### Player death and respawn
 

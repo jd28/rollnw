@@ -4,6 +4,10 @@ These records preserve completed work and its verification history. They were
 archived for the refactor on 2026-09-17 after the user accepted manual testing.
 Later completed work records its own date and verification limits.
 
+## Archived 2026-12-28
+
+- [Markdown documentation migration](readme-style-docs-migration.md) maps the retired library guides to their replacements.
+
 ## Archived 2026-12-18
 
 - [Missing PERSPACE policy](nav-missing-perspace-policy.md) records the stock table audit and the shared NWN1 clearance rule for custom appearances.

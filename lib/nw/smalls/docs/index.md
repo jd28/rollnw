@@ -1,18 +1,46 @@
-# Smalls Docs
+# Smalls
 
-Smalls is the active rules/script authoring path in rollnw. Older docs may focus
-on NWScript parsing or C++ rule modifiers; those systems still exist, but Smalls
-is where new language, embedding, and authored RPG toolset/game rules work
-should be expected to land.
+Smalls is rollnw's scripting language for RPGs. We use it to explore
+which features game authors need. For example, the [patrol quest](../../../../tests/gameplay/patrol.smalls)
+shares the wolf count across players and checks each player's inventory
+separately when they report to the scout.
 
-Read the architecture documents in this order:
+**Syntax, language features and script APIs can change** as we learn
+from building encounters, combat rules and tools. Pin the rollnw revision
+your project uses. When upgrading, check your scripts and replay the
+affected encounters.
 
-1. [`conventions.md`](conventions.md) — normative ownership, dependency, data
-   protocol, failure, and persistence rules.
-2. [`profile-packages.md`](profile-packages.md) — selected profile root, module
-   conventions, package resolution, and bootstrap ordering.
-3. [`propset-architecture.md`](propset-architecture.md) — detailed propset,
-   native component, ABI bridge, and object-domain storage rules.
-4. [`load-config.md`](load-config.md) — typed shared rules/config batches and
-   their relationship to live propsets and native values.
-5. [`spec.md`](spec.md) — SmallS language and virtual-machine design.
+## Run your first script
+
+Create an `examples` folder in a source checkout. Save the following as
+`examples/hello.smalls`.
+
+```smalls
+fn main() {
+    print("Hello from Smalls");
+}
+```
+
+From the repository root on Linux, build the command-line tool, check
+the script, then run it.
+
+```sh
+cmake --preset linux-dev
+cmake --build build --target smalls
+./build/tools/smalls/smalls check --scripts lib/nw/smalls/scripts -I examples hello
+./build/tools/smalls/smalls run --scripts lib/nw/smalls/scripts -I examples hello
+```
+
+Look for `Module 'hello' compiled successfully` and then `Hello from Smalls`.
+The final argument is the module name without `.smalls`. The `-I` option
+locates your file. If `print` is unknown, check the `--scripts` path to the
+standard library.
+
+## Next steps
+
+- [Edit scripts in VS Code](../../../../tools/vscode-smalls/README.md) or [connect a language client](../../../../tools/smalls-lsp/README.md).
+- [Read the language specification](spec.md) for syntax, types and functions.
+- [Follow the profile loading order](profile-packages.md) to find the rules a game uses.
+- [Generate configuration from NWN data](load-config.md#generated-snapshot-contract) with `smalls-datagen`.
+- [Load shared configuration](load-config.md) or [work with live object properties](propset-architecture.md).
+- [Review ownership and error handling](conventions.md) before changing the runtime.

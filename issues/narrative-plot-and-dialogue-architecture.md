@@ -105,4 +105,4 @@ The distribution still needs a font coverage and PangoCairo packaging decision f
 
 ### Evidence and open questions
 
-`GameplayNarrative.ScoutAtTheGate` writes a [replayable project](../tools/client/README.md#replaying-the-scout-conversation). The gameplay, loopback, codec, HUD and checkpoint suites exercise the same contracts. Later work needs to settle party membership across reconnects, profile-driven check resolution and how the native editor represents choice annotations.
+`GameplayNarrative.ScoutAtTheGate` writes a [replayable project](../tools/client/docs/playtests.md#replaying-the-scout-conversation). The gameplay, loopback, codec, HUD and checkpoint suites exercise the same contracts. Later work needs to settle party membership across reconnects, profile-driven check resolution and how the native editor represents choice annotations.

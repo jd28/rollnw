@@ -1,6 +1,14 @@
 # Benchmarks
 
-This directory contains the Google Benchmark suite for rollnw and its profile-based CI gating setup.
+To see which benchmarks run for a pull request, print the filter from
+the repository root.
+
+```sh
+python3 benchmarks/benchmark_profile.py --profile bench-pr --format filter
+```
+
+This prints a Google Benchmark filter. Use the [profile definitions](benchmark_profiles.json)
+to check which workloads it includes, then [compare two runs](#compare-baseline-vs-contender).
 
 ## Domains
 
@@ -16,12 +24,6 @@ Benchmark metadata and profile membership are defined in `benchmarks/benchmark_p
 
 - `bench-pr`: fast hard-gate profile on pinned CI machine.
 - `bench-nightly`: broader coverage with more advisory checks.
-
-Use the helper to emit a benchmark filter:
-
-```bash
-python3 benchmarks/benchmark_profile.py --profile bench-pr --format filter
-```
 
 ## Compare baseline vs contender
 

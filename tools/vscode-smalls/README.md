@@ -1,58 +1,37 @@
-# Smalls VSCode Extension
+# Smalls in VS Code
 
-Smalls language support: syntax highlighting plus the `smalls-lsp` language
-server. See `tools/smalls-lsp/README.md` for what the server provides.
+1. Open the command palette and choose **Extensions: Install from VSIX...**.
+   Select your Smalls package. To create one, [build it locally](#run-locally).
+2. Open a project folder and a `.smalls` file. Try [a short script](../../lib/nw/smalls/docs/index.md).
+3. Hover over a function to see its signature or press **F12** to jump
+   to its definition. [All language features](../smalls-lsp/protocol.md#capabilities)
 
 ## Language server binary
 
-The extension looks for a server in this order:
-
-1. `smalls.lsp.path`, when it is set explicitly
-2. a platform binary bundled in `bin/`:
-   - Linux x64: `bin/smalls-lsp-linux-x64`
-   - macOS Apple Silicon (arm64): `bin/smalls-lsp-darwin-arm64`
-   - Windows x64: `bin/smalls-lsp-win32-x64.exe`
-3. `bin/smalls-lsp`, produced by the local `vscode-smalls-vsix` CMake target
-4. `smalls-lsp` on `PATH`
-
-A VSIX is a zip and the executable bit does not reliably survive packaging, so
-a bundled binary is marked executable at activation.
-
-`smalls.lsp.path` and `smalls.modulePaths` are `machine-overridable` and are
-listed as restricted configurations. Both cause code to be loaded from paths a
-repository could otherwise choose, so neither is honored from workspace
-settings in an untrusted workspace.
+The extension checks `smalls.lsp.path` first, then the bundled platform
+binary, a local `bin/smalls-lsp` and finally `PATH`. Run **Smalls: Restart
+Language Server** after replacing the binary.
 
 ## Module search paths
 
-`smalls.modulePaths` entries may be absolute or relative. Relative entries
-resolve against each workspace folder, and `${workspaceFolder}` is substituted.
-Every workspace folder is used, so multi-root workspaces resolve modules from
-all of them.
+If imports fail, set `smalls.modulePaths` to your package directories.
+Relative paths resolve against each workspace folder. Absolute paths and
+`${workspaceFolder}` also work. The extension checks configured paths,
+workspace folders, the checkout's `lib/nw/smalls/scripts` and the bundled
+standard library, in that order.
 
-The stdlib bundled in the VSIX is added last, which is what lets a published
-extension resolve `core.` imports outside this repository. When the workspace
-is a rollnw checkout, `lib/nw/smalls/scripts` is picked up from the source tree
-as well.
-
-Changing these settings re-resolves modules without a window reload. Changing
-`smalls.lsp.path` restarts the server. **Smalls: Restart Language Server**
-restarts it on demand.
+Changes apply automatically. Untrusted workspaces cannot override the
+server executable or module paths. See [the extension source](src/extension.ts)
+for discovery details.
 
 ## Run locally
 
-1. Open this repo in VSCode.
-2. Open `tools/vscode-smalls/` in the Explorer.
-3. Press `F5` to launch an Extension Development Host.
-4. In the new window, open any `.smalls` file (see `lib/nw/smalls/scripts/`).
+With Node.js and npm installed, run these commands in a Linux checkout.
 
-Build a VSIX with the `vscode-smalls-vsix` CMake target, which builds
-`smalls-lsp`, copies it and the stdlib into the extension, and packages it.
+```sh
+cmake --preset linux-dev
+cmake --build build --target vscode-smalls-vsix
+```
 
-## Files
-
-- `package.json` - extension manifest
-- `src/extension.ts` - server discovery, module paths, client lifecycle
-- `language-configuration.json` - comment/bracket rules
-- `syntaxes/smalls.tmLanguage.json` - TextMate grammar
-- `snippets/smalls.json` - snippets
+The VSIX appears in `tools/vscode-smalls`. Open that folder in VS Code
+and press **F5** to launch an Extension Development Host.

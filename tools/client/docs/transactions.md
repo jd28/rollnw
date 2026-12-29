@@ -1,13 +1,11 @@
-# rollnw | client Transactions
+# Client document transactions
 
-rollnw client's current transaction boundary is the composition of `CommandBus`, a
-validated mutation batch, `CommandUndoAction`, and `WorkspaceState`. There is no
-general `ToolsetTransaction` type and no serializable server transaction
-protocol.
+Start with [the editing guide](editing.md) to save or undo an edit.
+For changes to the client, follow an edit from [command to commit](#command-to-commit)
+and check [undo and redo](#undo-and-redo) and [save behavior](#dirty-state-and-save).
 
-The implemented path is intentionally narrow: one active workspace tab, scalar
-or managed-data patches against a live object, and Creature/Placeable membership
-batches against a live area.
+This reference describes local document commands. See the [workspace server](../../server/DEVELOPMENT.md)
+for shared editing, persistence and access.
 
 ## Data Contract
 
@@ -258,20 +256,13 @@ native commands.
 The token is process-local script data. Its meaning and lifetime are owned by
 the registering script module; it is not a durable or remote transaction ID.
 
-## Current Limits
+## Local and shared edits
 
-- Supported patch payloads are integer propset fields and Creature feat
-  assignment. Strings, floats, localized strings, arrays, and compound managed
-  operations need an observed editor workflow before extending the protocol.
-- Saving supports blueprint JSON and native CAF JSON, not binary `ARE`/`GIT`/`GIC`
-  or binary blueprints. Unsupported dirty tabs are reported, not silently skipped.
-- `ObjectHandle`, Smalls `TypeID`, in-process callbacks, and C++ undo closures
-  are not stable cross-process identities or serialization formats.
+The batch above describes one local edit path. Server-backed workspaces
+also support other changes, including text and terrain. See
+[workspace coverage](../../../issues/server-editor-coverage.md) for the
+operations available over the network.
 
-## Future Remote Boundary
-
-A future server may reuse command names and the validate-then-apply semantics,
-but it needs a different explicit protocol: stable document/object identity,
-schema identity independent of process-local `TypeID`, typed payload encoding,
-base revision, accepted patch batch, and rejection diagnostics. None of that is
-implemented or implied by the current C++ structures.
+The editor saves native JSON and CAF files. An unsupported dirty tab
+stays open and reports the error. Process-local handles, Smalls type IDs,
+callbacks and undo closures stay in the client.
