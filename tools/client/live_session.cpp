@@ -125,6 +125,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::use_item:
     case SimCommandKind::inspect_item:
     case SimCommandKind::bind_quickslot:
+    case SimCommandKind::stack_item:
     case SimCommandKind::equipment_visibility:
     case SimCommandKind::inventory_page:
     case SimCommandKind::respawn:
@@ -883,6 +884,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     const auto kind = static_cast<server::SimCommandKind>(ev.value0);
                     if (kind == server::SimCommandKind::respawn && live_controlled_actor_dead(session)) {
                         session.respawn = LiveRespawnState::rejected;
+                    } else if (kind == server::SimCommandKind::stack_item) {
+                        LOG_F(INFO, "[inventory] Cannot stack those items. Check the quantity and destination.");
                     } else if (kind == server::SimCommandKind::loot) {
                         LOG_F(INFO, "[inventory] Cannot transfer that item. Check the space and try again.");
                     } else if (kind == server::SimCommandKind::equipment_visibility) {
@@ -1540,6 +1543,7 @@ LiveCommandBuildStats enqueue_live_actions(LivePlaySession& session,
             .param2 = action.param2,
             .kind = action.kind,
             .flags = action.flags,
+            .stack = action.stack,
         };
         if (cmd.kind == server::SimCommandKind::move_to
             || (cmd.kind == server::SimCommandKind::dm_jump_area

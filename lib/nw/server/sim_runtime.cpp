@@ -2764,8 +2764,9 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                 }
                 break;
             }
+            case SimCommandKind::stack_item:
             case SimCommandKind::loot: {
-                if (cmd.flags == uint8_t(LootOperation::open_remains)) {
+                if (cmd.kind == SimCommandKind::loot && cmd.flags == uint8_t(LootOperation::open_remains)) {
                     const auto target = area->actor_index_by_handle.find(cmd.target.to_ull());
                     if (cmd.target.type != ObjectType::creature || target == area->actor_index_by_handle.end()
                         || !lootable_remains(area->poses[target->second].flags)) {
@@ -2780,8 +2781,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
                         continue;
                     }
                     const auto op = static_cast<LootOperation>(cmd.flags);
-                    session.inventory_dirty |= session.loot.dirty
-                        && (op == LootOperation::take || op == LootOperation::store || op == LootOperation::take_all);
+                    session.inventory_dirty |= op == LootOperation::pack || (session.loot.dirty && (op == LootOperation::take || op == LootOperation::store || op == LootOperation::take_all));
                     break;
                 }
                 [[fallthrough]];

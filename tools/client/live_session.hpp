@@ -144,6 +144,7 @@ struct LiveActionRequest {
     int32_t param1 = -1;
     int32_t param2 = -1;
     uint8_t flags = 0;
+    server::StackTransfer stack{};
 };
 
 struct LiveIngestStats {

@@ -130,6 +130,17 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
             .param1 = 1,
             .kind = SimCommandKind::equipment_visibility,
         },
+        SimCommand{
+            .sequence = 8,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .target = nw::ObjectHandle::from_ull(0x303),
+            .param0 = 7,
+            .param1 = 6,
+            .param2 = pack_loot_drag_cell(3, pack_sim_inventory_cell(1, 4, 5)),
+            .kind = SimCommandKind::stack_item,
+            .flags = uint8_t(LootOperation::take),
+            .stack = {nw::ObjectHandle{nw::ObjectID{0x7fc00001}, nw::ObjectType::item, 9}, 65535, 1},
+        },
     };
     EXPECT_FALSE(is_dm_command_kind(SimCommandKind::inventory_page));
     EXPECT_FALSE(is_dm_command_kind(SimCommandKind::respawn));
@@ -145,7 +156,7 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     EXPECT_EQ(decoded, pkt);
 
     // Player requests follow the DM commands in the wire format.
-    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::bind_quickslot) + 1;
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::stack_item) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
     bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);

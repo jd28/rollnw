@@ -396,6 +396,10 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     const nw::ObjectHandle chest{nw::ObjectID{93}, nw::ObjectType::placeable, 2};
     const nw::ObjectHandle spare{nw::ObjectID{94}, nw::ObjectType::item, 2};
     session.area_handle = nw::ObjectHandle{nw::ObjectID{95}, nw::ObjectType::area, 2};
+    auto stackable = *session.inventory;
+    stackable.stack_limits = {10};
+    stackable.icons.context.sequence = ++stackable.grid.context.sequence;
+    ASSERT_EQ(apply_live_inventory_snapshots(session, {&stackable, 1}).applied, 1u);
     auto loot = *session.inventory;
     loot.viewer = hero;
     loot.area = session.area_handle;
@@ -403,6 +407,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     loot.grid.pages.front().items.front().item = spare;
     loot.icons.icons.items.front().item = spare;
     loot.summaries.front().selection.object = spare;
+    loot.summaries.front().rows.back().value = "3";
     auto close = loot;
     ASSERT_EQ(apply_live_inventory_snapshots(session, {&loot, 1}).applied, 1u);
     sync_play_preview_inventory(panel);
@@ -415,6 +420,86 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_take"));
     EXPECT_EQ(session.pending_commands.back().flags, uint8_t(Op::take));
     EXPECT_EQ(session.pending_commands.back().target, chest);
+    const auto split_menu = [&] {
+        ASSERT_NO_FATAL_FAILURE(show_menu(doc->GetElementById("preview_loot_items")->GetChild(0), spare, nw::server::inspect_loot));
+        ASSERT_NO_FATAL_FAILURE(click_action("#preview_item_split"));
+        ASSERT_EQ(panel.item_menu.quantity, 1);
+    };
+    ASSERT_NO_FATAL_FAILURE(split_menu());
+    const auto before_cancel_split = session.pending_commands.size();
+    auto* slider = doc->GetElementById("stack_quantity");
+    ASSERT_TRUE(slider && slider->GetClientWidth() > 10);
+    context->ProcessMouseMove(int(slider->GetAbsoluteLeft() + slider->GetClientWidth() - 3),
+        int(slider->GetAbsoluteTop() + slider->GetClientHeight() / 2), 0);
+    context->ProcessMouseButtonDown(0, 0);
+    context->ProcessMouseButtonUp(0, 0);
+    context->Update();
+    EXPECT_EQ(panel.item_menu.quantity, 2);
+    ASSERT_NO_FATAL_FAILURE(click_action("#stack_cancel"));
+    EXPECT_FALSE(panel.item_menu.quantity);
+    EXPECT_EQ(session.pending_commands.size(), before_cancel_split);
+    ASSERT_NO_FATAL_FAILURE(split_menu());
+    ASSERT_NO_FATAL_FAILURE(click_action("#stack_move"));
+    ASSERT_TRUE(panel.inventory_dragging);
+    ASSERT_EQ(panel.inventory_dragging->quantity, 1);
+    release_play_inventory_on_map(panel, outside, glm::vec3{1, 2, 0});
+    EXPECT_FALSE(panel.pending_item);
+    // A split cannot occupy its own source cells. Keep holding it for retry.
+    ASSERT_NO_FATAL_FAILURE(click_action(".loot_item"));
+    ASSERT_TRUE(panel.inventory_dragging);
+    EXPECT_TRUE(doc->GetElementById("preview_loot_board")->IsClassSet("inventory_drop_invalid"));
+    ASSERT_TRUE(cancel_play_inventory_drag(panel));
+    EXPECT_FALSE(panel.inventory_dragging);
+    EXPECT_EQ(session.pending_commands.size(), before_cancel_split + 1);
+    sync_play_preview_inventory(panel);
+    context->Update();
+    ASSERT_NO_FATAL_FAILURE(split_menu());
+    const auto before_split = session.pending_commands.size();
+    ASSERT_NO_FATAL_FAILURE(click_action("#stack_more"));
+    ASSERT_EQ(panel.item_menu.quantity, 2);
+    ASSERT_NO_FATAL_FAILURE(click_action("#stack_move"));
+    ASSERT_TRUE(panel.inventory_dragging);
+    EXPECT_EQ(panel.inventory_dragging->quantity, 2);
+    EXPECT_EQ(session.pending_commands.size(), before_split);
+    {
+        auto* board = doc->GetElementById("preview_inventory_board");
+        ASSERT_TRUE(board);
+        const int tx = int(board->GetAbsoluteLeft() + board->GetClientLeft() + 96) + 8;
+        const int ty = int(board->GetAbsoluteTop() + board->GetClientTop() + 32) + 8;
+        context->ProcessMouseMove(tx, ty, 0);
+        context->Update();
+        EXPECT_TRUE(board->IsClassSet("inventory_drop_target"));
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseButtonUp(0, 0);
+        sync_play_preview_inventory(panel);
+        context->Update();
+        EXPECT_FALSE(panel.inventory_dragging);
+    }
+    ASSERT_EQ(session.pending_commands.size(), before_split + 1);
+    const auto split = session.pending_commands.back();
+    EXPECT_EQ(split.kind, Kind::stack_item);
+    EXPECT_EQ(split.flags, uint8_t(Op::take));
+    EXPECT_EQ(split.target, chest);
+    EXPECT_EQ(split.stack, (nw::server::StackTransfer{nw::ObjectHandle{}, 3, 2}));
+    EXPECT_EQ(split.param2, nw::server::pack_loot_drag_cell(0, nw::server::pack_sim_inventory_cell(0, 2, 3)));
+    // A normal drag onto a compatible single item fills the target stack.
+    {
+        auto* origin = doc->GetElementById("preview_loot_items")->GetChild(0);
+        auto* held = doc->GetElementById("preview_inventory_items")->GetChild(0);
+        ASSERT_TRUE(origin && held);
+        const int x = int(origin->GetAbsoluteLeft()) + 8;
+        const int y = int(origin->GetAbsoluteTop()) + 8;
+        context->ProcessMouseMove(x, y, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(x + 4, y + 4, 0);
+        context->ProcessMouseMove(int(held->GetAbsoluteLeft()) + 8, int(held->GetAbsoluteTop()) + 8, 0);
+        context->Update();
+        context->ProcessMouseButtonUp(0, 0);
+        sync_play_preview_inventory(panel);
+        context->Update();
+    }
+    ASSERT_EQ(session.pending_commands.size(), before_split + 2);
+    EXPECT_EQ(session.pending_commands.back().stack, (nw::server::StackTransfer{item, 3, 0}));
     for (const auto op : {Op::take, Op::store}) {
         auto* origin = doc->GetElementById(op == Op::take ? "preview_loot_items" : "preview_inventory_items")->GetChild(0);
         auto* board = doc->GetElementById(op == Op::take ? "preview_inventory_board" : "preview_loot_board");
@@ -467,6 +552,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
 
         const nw::ObjectHandle other{nw::ObjectID{98}, nw::ObjectType::item, 2};
         auto destination = *session.loot;
+        destination.stack_limits.clear();
         destination.icons.context.sequence = ++destination.grid.context.sequence;
         auto& chest_page = destination.grid.pages.front();
         chest_page.selection.page = 1;
@@ -669,6 +755,7 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     const auto before_move = session.pending_commands.size();
     const nw::ObjectHandle blocker{nw::ObjectID{93}, nw::ObjectType::item, 1};
     auto destination = *session.inventory;
+    destination.stack_limits.clear();
     destination.icons.context.sequence = ++destination.grid.context.sequence;
     auto& second = destination.grid.pages.front();
     second.selection.page = 1;

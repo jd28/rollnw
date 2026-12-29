@@ -343,6 +343,13 @@ more than one slot list the eligible destinations. **Drop** places the
 item at your feet. To choose a spot, drag it onto the map. Loot offers
 **Take** alongside **Examine**.
 
+Right-click a stack in the backpack or loot panel and choose **Split Stack**.
+Pick a quantity, choose **Place**, then click a free cell or a compatible
+stack. You can click a page dot before placing. **Escape** cancels without
+moving anything. To merge as many as will fit, drag one stack onto another.
+Any excess stays in the original stack. **Take All** and drops onto the map
+still move whole stacks.
+
 Click a page dot or arrow to browse the pack or chest. You can drag across
 either arrow on the way to the quickbar without changing pages.
 To move an item between pages, drag it over the destination dot.

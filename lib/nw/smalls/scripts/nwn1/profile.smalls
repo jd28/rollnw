@@ -614,6 +614,28 @@ fn placeable_scripts_propset(): string {
     return "nwn1.propsets.PlaceableState";
 }
 
+fn item_stack_propset(): string {
+    return "nwn1.propsets.ItemStats";
+}
+
+fn item_stack_limit(item: Item): int {
+    var stats = get_propset!(ItemStats)(item);
+    var kind = CoreItem.BaseItemType(stats.base_item);
+    if (stats.plot != 0 || !BaseItems.exists(kind)) { return 1; }
+    var info = BaseItems.get_info(kind);
+    if (info.is_container) { return 1; }
+    return info.stack_size;
+}
+
+fn item_stack_limits(items: array!(Item)): array!(int) {
+    var result: array!(int) = {};
+    Array.reserve(result, Array.len(items));
+    for (var i = 0; i < Array.len(items); i += 1) {
+        Array.push(result, item_stack_limit(items[i]));
+    }
+    return result;
+}
+
 fn door_hook_type(door: Door): int {
     return Doors.toolset_hook_type(door);
 }

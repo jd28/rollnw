@@ -205,6 +205,40 @@ countdown durations aren't part of the checkpoint format. On load, fully
 decayed bodies stay hidden. Other dead actors use the restored grids,
 and pending decay timers start over.
 
+## Splitting and merging
+
+Right-click **Split Stack** in either grid, choose 1 through count minus
+one, then **Place** and click a destination. The client holds the source
+handle, page, count and chosen quantity until placement. Escape cancels
+locally. A normal drag onto a matching stack fills it up to its limit.
+Take All, map drops and ordinary moves to empty cells keep the entire stack.
+
+F9 and live publication call the profile's `item_stack_limits` once per
+grid rebuild, in grid item order without equipment. The NWN1 profile reads
+the base item limit and excludes containers and plot items. Nonpositive,
+missing or oversized limits disable stacking. RNIV uses the high bit of
+the grid version when at least one item can stack. In that case the grid
+is followed by one little-endian u16 per grid item, with 1 for singles
+that cannot stack. The three existing display strings are unchanged.
+
+RNSC kind 28 keeps the 52-byte command row. The point bytes hold a u64
+destination item handle (empty for a free cell), u16 expected source count,
+and u16 quantity (zero for fill). The source handle occupies params 0 and 1.
+Param 2 includes source page plus one in its high byte and the exact
+destination page, bottom row and column below it. Flags select pack (0),
+take (2), store (3) or move within loot (6). Target the actor for pack,
+otherwise the open loot owner. Remains only allow taking.
+
+The simulation checks membership, access, counts, limits and placement.
+An explicit quantity must fit in full. The profile names the propset
+containing the integer `stack_size`. A split serializes one instance and
+loads one new item. A merge compares two serialized instances excluding
+location and count, so identification, charges, properties and locals
+must match. These temporary records exist only during a transfer. The
+owner thread stages membership changes before publishing counts. A split
+keeps the original handle, a merge keeps the destination handle and only
+an exhausted source is destroyed. The ordinary shortcut rules still apply.
+
 ## Item shortcuts
 
 One controlled character has up to 36 item references for the session.

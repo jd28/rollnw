@@ -741,7 +741,7 @@ PreviewSessionStartResult start_toolset_preview(
 
 bool ToolsetPreviewSession::queue_loot(const server::SimCommand& command)
 {
-    if (!active() || (command.kind != server::SimCommandKind::loot && command.kind != server::SimCommandKind::interact_placeable)) { return false; }
+    if (!active() || (command.kind != server::SimCommandKind::loot && command.kind != server::SimCommandKind::stack_item && command.kind != server::SimCommandKind::interact_placeable)) { return false; }
     const auto page = static_cast<uint8_t>(server::LootOperation::page);
     if (impl_->pending_loot && command.flags != static_cast<uint8_t>(server::LootOperation::close)
         && !(impl_->pending_loot->flags == page && command.flags == page)) { return false; }
@@ -1008,6 +1008,11 @@ PreviewTickStats tick_toolset_preview(
                 }
             } else if (!server::apply_loot_commands(state.loot, state.actor, state.item_area, sim_area->poses[0].position, {&cmd, 1}, events)) {
                 stats.action_result.status = gameplay::ActionStatus::rejected;
+                if (cmd.kind == server::SimCommandKind::stack_item) {
+                    LOG_F(INFO, "[inventory] Cannot stack those items. Check the quantity and destination.");
+                }
+            } else if (cmd.kind == server::SimCommandKind::stack_item && cmd.flags == uint8_t(server::LootOperation::pack)) {
+                ++state.item_revision;
             } else if (cmd.flags == static_cast<uint8_t>(server::LootOperation::page)) {
                 // The local view exposes the selected page directly. Reading
                 // another page leaves the backpack and the item revision intact.

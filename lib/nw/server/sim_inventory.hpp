@@ -41,6 +41,9 @@ using QuickItems = std::array<QuickItem, quickbar_capacity>;
 // expired handles produce empty rows. No inventory mutation or use occurs.
 void project_quick_items(ObjectHandle actor, const std::array<ObjectHandle, quickbar_capacity>& items, QuickItems& out);
 
+// In grid order, excluding equipment. Empty means no stackable items.
+std::vector<uint16_t> project_stack_limits(std::span<const ObjectHandle> items);
+
 // RNIV v1/v2/v3, reliable and private to the controlled actor. One selected grid,
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
@@ -55,6 +58,7 @@ struct SimInventorySnapshot {
     ItemIconViewSnapshot icons;
     std::vector<NamedInspection> summaries;
     ObjectVisualSnapshot appearance;
+    std::vector<uint16_t> stack_limits; // RNIV grid flag 0x80, u16 per grid item.
     // v2 follows the page with two bytes per occupied slot, in slot order.
     // A v1 packet has no equipment dimensions and still supports clicks.
     struct Footprint {

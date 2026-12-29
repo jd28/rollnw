@@ -63,6 +63,7 @@ struct InventoryRow {
     InventoryTextSlice icon_source;
     int32_t stack_size = 0;
     bool infinite = false;
+    uint16_t stack_limit = 1;
 };
 
 enum class InventoryViewStatus : uint8_t {

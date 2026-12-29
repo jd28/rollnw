@@ -2252,12 +2252,36 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         const auto& contents = client.loot->grid.pages.front().items;
         ASSERT_EQ(contents.size(), 3u);
         const auto potion = contents.back().item;
+        ASSERT_EQ(client.loot->stack_limits.size(), contents.size());
+        ASSERT_EQ(client.loot->stack_limits.back(), 10);
         const auto& action = live->actions[hero_idx];
         const auto* hp = objects.components().find_vitals(hero);
         ASSERT_TRUE(hp);
         ASSERT_EQ(hp->hp_current, hp->hp_max);
         ASSERT_NO_FATAL_FAILURE(submit(Kind::use_item, potion));
         EXPECT_EQ(action.status, gameplay::ActionStatus::rejected);
+        // Take just two doses, then put them back onto the original stack.
+        // The source count changes even though the chest grid keeps its cells.
+        const auto original_cell = server::pack_sim_inventory_cell(0, contents.back().row, contents.back().column);
+        const auto transfer = [&](server::LootOperation op, ObjectHandle stack_item, int cell, server::StackTransfer stack) {
+            const auto id = stack_item.to_ull();
+            dispatch({.sequence = client.next_command_sequence++, .actor = hero, .target = op == server::LootOperation::pack ? hero : supplies, .param0 = int32_t(id), .param1 = int32_t(id >> 32), .param2 = server::pack_loot_drag_cell(0, cell), .kind = Kind::stack_item, .flags = uint8_t(op), .stack = stack});
+        };
+        auto& pack = objects.get<Creature>(hero)->inventory();
+        const auto free = pack.find_slot(1, 1);
+        ASSERT_EQ(free.page, 0);
+        const auto pack_cell = server::pack_sim_inventory_cell(0, free.row, free.col);
+        ASSERT_NO_FATAL_FAILURE(transfer(server::LootOperation::take, potion, pack_cell, {nw::ObjectHandle{}, 3, 2}));
+        ASSERT_TRUE(client.loot && client.inventory);
+        ASSERT_EQ(client.loot->summaries.back().rows.back().value, "1");
+        const auto part = inventory_item_ptr(pack.items.back())->handle();
+        ASSERT_NE(part, potion);
+        ASSERT_EQ(client.inventory->summaries.back().selection.object, part);
+        EXPECT_EQ(client.inventory->summaries.back().rows.back().value, "2");
+        ASSERT_NO_FATAL_FAILURE(transfer(server::LootOperation::store, part, original_cell, {potion, 2, 0}));
+        EXPECT_FALSE(objects.valid(part));
+        ASSERT_TRUE(client.loot);
+        EXPECT_EQ(client.loot->summaries.back().rows.back().value, "3");
         const auto key = potion.to_ull();
         ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, supplies, int32_t(key), {}, int32_t(key >> 32), uint8_t(server::LootOperation::take)));
         ASSERT_NO_FATAL_FAILURE(submit(Kind::loot, supplies, -1, {}, -1, uint8_t(server::LootOperation::close)));
@@ -2321,6 +2345,21 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         ASSERT_EQ(client.inventory->quick_items[35].item, potion);
         EXPECT_EQ(client.inventory->quick_items[35].actions, server::item_action_use);
         EXPECT_EQ(client.inventory->quick_items[35].stack, 3);
+        const auto& cells = client.inventory->grid.pages.front().items;
+        const auto bound_item = std::ranges::find(cells, potion, &server::WorkspaceInventoryCell::item);
+        ASSERT_NE(bound_item, cells.end());
+        const auto bound_cell = server::pack_sim_inventory_cell(0, bound_item->row, bound_item->column);
+        const auto empty = pack.find_slot(1, 1);
+        ASSERT_EQ(empty.page, 0);
+        const auto split_cell = server::pack_sim_inventory_cell(0, empty.row, empty.col);
+        ASSERT_NO_FATAL_FAILURE(transfer(server::LootOperation::pack, potion, split_cell, {ObjectHandle{}, 3, 1}));
+        ASSERT_EQ(client.inventory->quick_items[35].item, potion);
+        ASSERT_EQ(client.inventory->quick_items[35].stack, 2);
+        const auto single = inventory_item_ptr(pack.items.back())->handle();
+        ASSERT_NE(single, potion);
+        ASSERT_NO_FATAL_FAILURE(transfer(server::LootOperation::pack, single, bound_cell, {potion, 1, 0}));
+        EXPECT_FALSE(objects.valid(single));
+        ASSERT_EQ(client.inventory->quick_items[35].stack, 3);
         const auto use_potion = [&] {
             PreviewInputSample input{};
             ASSERT_TRUE(set_preview_item_action(input, {potion, -1, PreviewItemAction::use_item}));

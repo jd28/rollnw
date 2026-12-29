@@ -43,6 +43,10 @@ struct PlayInventoryDrag {
     int32_t requested_page = -1;
     int32_t requested_loot_page = -1;
     int32_t loot_source_page = -1;
+    int32_t source_page = 0;
+    uint16_t stack_size = 0;
+    uint16_t quantity = 0; // Nonzero while placing a split stack.
+    std::string resref;
     std::string icon_source; // Keep the borrowed drag icon resident across page replacements.
     bool from_loot() const noexcept { return loot_source_page >= 0; }
 };
@@ -55,6 +59,8 @@ struct PlayItemMenu {
     int32_t source = -1;
     int32_t request = 0;
     float x = 0, y = 0;
+    uint16_t stack_size = 0;
+    uint16_t quantity = 0;
 };
 
 // Window-owned shortcuts reference exact item generations. Names and icon

@@ -253,9 +253,15 @@ bool encode_sim_commands(std::span<const SimCommandPacket> input,
             write_u64(wire, cmd.sequence);
             write_u64(wire, cmd.actor.to_ull());
             write_u64(wire, cmd.target.to_ull());
-            write_f32(wire, cmd.point.x);
-            write_f32(wire, cmd.point.y);
-            write_f32(wire, cmd.point.z);
+            if (cmd.kind == SimCommandKind::stack_item) {
+                write_u64(wire, cmd.stack.destination.to_ull());
+                write_u16(wire, cmd.stack.expected);
+                write_u16(wire, cmd.stack.quantity);
+            } else {
+                write_f32(wire, cmd.point.x);
+                write_f32(wire, cmd.point.y);
+                write_f32(wire, cmd.point.z);
+            }
             write_i32(wire, cmd.param0);
             write_i32(wire, cmd.param1);
             write_i32(wire, cmd.param2);
@@ -313,15 +319,16 @@ bool decode_sim_commands(std::span<const std::string_view> input,
             auto& cmd = pkt.commands[c];
             uint64_t actor_bits = 0;
             uint64_t target_bits = 0;
+            uint32_t x = 0, y = 0, z = 0;
             uint8_t kind = 0;
             uint8_t cflags = 0;
             uint16_t reserved = 0;
             if (!r.read_u64(cmd.sequence)
                 || !r.read_u64(actor_bits)
                 || !r.read_u64(target_bits)
-                || !r.read_f32(cmd.point.x)
-                || !r.read_f32(cmd.point.y)
-                || !r.read_f32(cmd.point.z)
+                || !r.read_u32(x)
+                || !r.read_u32(y)
+                || !r.read_u32(z)
                 || !r.read_i32(cmd.param0)
                 || !r.read_i32(cmd.param1)
                 || !r.read_i32(cmd.param2)
@@ -329,14 +336,22 @@ bool decode_sim_commands(std::span<const std::string_view> input,
                 || !r.read_u8(cflags)
                 || !r.read_u16(reserved)
                 || reserved != 0
-                || !valid_command_kind(kind)
-                || !finite_vec3(cmd.point)) {
+                || !valid_command_kind(kind)) {
                 error = "malformed RNSC command row";
                 return false;
             }
             cmd.actor = ObjectHandle::from_ull(actor_bits);
             cmd.target = ObjectHandle::from_ull(target_bits);
             cmd.kind = static_cast<SimCommandKind>(kind);
+            if (cmd.kind == SimCommandKind::stack_item) {
+                cmd.stack = {ObjectHandle::from_ull(x | (uint64_t(y) << 32)), uint16_t(z), uint16_t(z >> 16)};
+            } else {
+                cmd.point = {std::bit_cast<float>(x), std::bit_cast<float>(y), std::bit_cast<float>(z)};
+                if (!finite_vec3(cmd.point)) {
+                    error = "malformed RNSC command row";
+                    return false;
+                }
+            }
             cmd.flags = cflags;
             cmd.session_index = UINT32_MAX;
             cmd.area_slot = UINT32_MAX;

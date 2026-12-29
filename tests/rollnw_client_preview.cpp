@@ -1251,6 +1251,79 @@ fn count(): int { return calls; }
     EXPECT_TRUE(chest->inventory().has_item(original));
 }
 
+TEST(ClientPreview, ItemStacksSplitMergeAndRejectStaleOrIncompatibleTransfers)
+{
+    using namespace nw::toolset;
+    namespace server = nw::server;
+    auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_TRUE(module && module->get_area(0));
+    auto& objects = nw::kernel::objects();
+    auto& rt = nw::kernel::runtime();
+    const auto original = objects.object_count();
+    ToolsetPreviewSession session;
+    const auto start = start_toolset_preview(session, {.area = module->get_area(0)->handle(), .actor = nw::Resource{nw::Resref{"pl_agent_001"}, nw::ResourceType::utc}, .spawn_position = module->entry_position});
+    ASSERT_TRUE(start.ok()) << start.diagnostic;
+    auto& bag = objects.get<nw::Creature>(start.actor)->inventory();
+    auto* bottle = objects.load<nw::Item>("nw_it_mpotion001");
+    ASSERT_TRUE(bottle && bag.add_item(bottle));
+    const auto item = bottle->handle();
+    const auto type = rt.type_id("nwn1.propsets.ItemStats");
+    const auto* def = rt.get_struct_def(type);
+    ASSERT_NE(def, nullptr);
+    const auto set = [&](nw::ObjectHandle h, const char* field, int value) {
+        return rt.write_struct_value_field(rt.find_propset_ref(type, h), def, def->field_index(field), nw::smalls::Value::make_int(value));
+    };
+    const auto count = [&](nw::ObjectHandle h) {
+        nlohmann::json data;
+        if (!nw::object_to_component_propset_json(objects.get<nw::Item>(h), data, &rt)) { return -1; }
+        return data.at("nwn1.propsets.ItemStats").at("stack_size").get<int>();
+    };
+    ASSERT_TRUE(set(item, "stack_size", 3));
+    const auto pos = bag.xy_to_slot(bag.items.back().pos_x, bag.items.back().pos_y);
+    const auto cell = server::pack_sim_inventory_cell(pos.page, pos.row, pos.col);
+    const auto move = [&](nw::ObjectHandle source, int origin, int destination, server::StackTransfer stack) {
+        const auto key = source.to_ull();
+        EXPECT_TRUE(session.queue_loot({.target = start.actor, .param0 = int32_t(key), .param1 = int32_t(key >> 32), .param2 = server::pack_loot_drag_cell(origin, destination), .kind = server::SimCommandKind::stack_item, .flags = uint8_t(server::LootOperation::pack), .stack = stack}));
+        PreviewInputSample sample;
+        nw::ObjectSpatialState spatial;
+        PreviewActorLocomotion locomotion;
+        return tick_toolset_preview(session, {&sample, 1}, {&spatial, 1}, {&locomotion, 1}).action_result.status;
+    };
+    const auto rejected = nw::gameplay::ActionStatus::rejected;
+    const auto before = objects.object_count();
+    const auto dest = server::pack_sim_inventory_cell(1, 3, 4);
+    const auto version = bag.version;
+    EXPECT_EQ(move(item, pos.page, cell, {nw::ObjectHandle{}, 3, 1}), rejected);
+    EXPECT_EQ(move(item, pos.page, dest, {nw::ObjectHandle{}, 2, 1}), rejected);
+    EXPECT_EQ(move(item, pos.page, dest, {nw::ObjectHandle{}, 3, 3}), rejected);
+    EXPECT_EQ(move(item, pos.page, dest, {nw::ObjectHandle{}, 3, 0}), rejected);
+    EXPECT_EQ(bag.version, version);
+    EXPECT_EQ(objects.object_count(), before);
+    ASSERT_NE(move(item, pos.page, dest, {nw::ObjectHandle{}, 3, 2}), rejected);
+    ASSERT_EQ(objects.object_count(), before + 1);
+    const auto other = nw::inventory_item_ptr(bag.items.back())->handle();
+    EXPECT_EQ(count(item), 1);
+    EXPECT_EQ(count(other), 2);
+    EXPECT_EQ(move(other, 1, dest, {item, 2, 0}), rejected);
+    ASSERT_TRUE(set(other, "charges", 5));
+    EXPECT_EQ(move(other, 1, cell, {item, 2, 0}), rejected);
+    ASSERT_TRUE(set(other, "charges", 0));
+    ASSERT_TRUE(set(item, "stack_size", 9));
+    EXPECT_EQ(move(other, 1, cell, {item, 2, 2}), rejected);
+    EXPECT_EQ(count(other), 2);
+    ASSERT_NE(move(other, 1, cell, {item, 2, 0}), rejected);
+    EXPECT_EQ(count(item), 10);
+    EXPECT_EQ(count(other), 1);
+    EXPECT_EQ(move(other, 1, cell, {item, 1, 0}), rejected);
+    ASSERT_TRUE(set(item, "stack_size", 1));
+    ASSERT_NE(move(other, 1, cell, {item, 1, 0}), rejected);
+    EXPECT_EQ(count(item), 2);
+    EXPECT_FALSE(objects.valid(other));
+    EXPECT_EQ(objects.object_count(), before);
+    stop_toolset_preview(session);
+    EXPECT_EQ(objects.object_count(), original);
+}
+
 TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
 {
     using namespace nw::toolset;

@@ -10,18 +10,25 @@
 #include "../objects/ObjectDisplay.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../objects/Placeable.hpp"
+#include "../serialization/component_propset_json.hpp"
+#include "../smalls/Array.hpp"
+#include "../smalls/propset_snapshot.hpp"
 #include "../smalls/runtime.hpp"
+#include "../util/scope_exit.hpp"
 #include "sim_runtime.hpp"
 #include "view_protocol_internal.hpp"
 #include "workspace_views.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <tuple>
 
 namespace nw::server {
 namespace {
+
+constexpr uint8_t inventory_stack_limits_flag = 0x80;
 
 bool drops_on_death(ObjectHandle item)
 {
@@ -106,26 +113,142 @@ void post_loot_event(gameplay::GameEventQueue& events, const SimLootState& loot,
     gameplay::enqueue_game_events(events, {&ev, 1});
 }
 
+// Compare the actual instances, including properties, identification and locals.
+// Grid placement and a previous ground location are not part of the item.
+bool stack_record(ObjectHandle handle, const std::string& schema, nlohmann::json& record)
+{
+    auto& objects = kernel::objects();
+    const auto* item = objects.get<Item>(handle);
+    if (!item || objects.components().find_inventory(*item)
+        || !object_to_component_propset_json(item, record, &kernel::runtime())) { return false; }
+    return record.contains("components") && record.contains(schema)
+        && record[schema].contains("stack_size") && record[schema]["stack_size"].is_number_integer();
+}
+
+// One ordered command within apply_loot_commands. Only splits allocate an item.
+// Stage grid changes before applying the count batch. No scripts run between
+// the final membership check and publication on the simulation thread.
+bool transfer_stack(const SimCommand& cmd, Inventory& source, Inventory& dest,
+    ObjectHandle from, ObjectHandle to, ObjectHandle item, InventorySlot cell, int source_page)
+{
+    const auto& stack = cmd.stack;
+    const auto onto = stack.destination;
+    const bool split = onto == ObjectHandle{};
+    const bool remains = from.type == ObjectType::creature && from != cmd.actor;
+    if (item.type != ObjectType::item || onto == item || !stack.expected || stack.quantity > stack.expected
+        || (split && (!stack.quantity || stack.quantity == stack.expected))
+        || (!split && onto.type != ObjectType::item)) { return false; }
+
+    const auto member = [](const Inventory& grid, ObjectHandle h, int page, const InventorySlot* exact) {
+        for (const auto& row : grid.items) {
+            if (row.infinite || !row.item.is<ObjectHandle>() || row.item.as<ObjectHandle>() != h) { continue; }
+            const auto slot = grid.xy_to_slot(row.pos_x, row.pos_y);
+            return slot.page == page && (!exact || (slot.row == exact->row && slot.col == exact->col));
+        }
+        return false;
+    };
+    if (!member(source, item, source_page, nullptr) || (remains && !drops_on_death(item))
+        || (!split && !member(dest, onto, cell.page, &cell))) { return false; }
+
+    auto& rt = kernel::runtime();
+    auto& objects = kernel::objects();
+    const auto profile = rt.profile_module_for_hook("item_stack_propset");
+    if (profile.empty() || !objects.valid(item)) { return false; }
+    const auto result = rt.execute_script(profile, "item_stack_propset", {});
+    if (!result.ok() || result.value.type_id != rt.string_type() || result.value.storage != smalls::ValueStorage::heap) { return false; }
+    const std::string schema{rt.get_string_view(result.value.data.hptr)};
+    const auto type = rt.type_id(schema, false);
+    const auto* def = rt.get_struct_def(type);
+    if (!def) { return false; }
+    const smalls::PropsetFieldRequest field{type, def->field_index("stack_size")};
+    smalls::PropsetFieldBindings bindings;
+    std::string error;
+    if (!rt.describe_propset_fields({&field, 1}, bindings, error)) { return false; }
+    const std::array items{item, onto};
+    const size_t count = split ? 1 : 2;
+    const auto limits = project_stack_limits(std::span{items}.first(count));
+    if (limits.empty() || (!split && limits[0] != limits[1])) { return false; }
+    const int capacity = limits[0];
+    if (stack.expected > capacity) { return false; }
+
+    const std::array rows{smalls::PropsetFieldSelection{item}, smalls::PropsetFieldSelection{onto}};
+    smalls::PropsetSnapshot before;
+    if (!rt.capture_propset_fields(bindings, std::span{rows}.first(count), before, error)
+        || before.integers.size() != count || before.integers[0] != stack.expected) { return false; }
+    const int held = split ? 0 : before.integers[1];
+    if (!split && (held < 1 || held >= capacity)) { return false; }
+    const int amount = stack.quantity ? stack.quantity : std::min<int>(capacity - held, stack.expected);
+    if (amount > capacity - held) { return false; }
+    const bool consumed = amount == stack.expected;
+    auto after = before;
+    if (!consumed) { after.integers[0] -= amount; }
+    if (!split) { after.integers[1] += amount; }
+
+    nlohmann::json record;
+    if (!stack_record(item, schema, record)) { return false; }
+    ObjectHandle created{};
+    const auto cleanup = create_scope_exit([&] {
+        if (created != ObjectHandle{}) { objects.destroy(created); }
+    });
+    if (split) {
+        record.at(schema).at("stack_size") = amount;
+        auto* clone = objects.load_instance<Item>(record);
+        if (!clone) { return false; }
+        created = clone->handle();
+    } else {
+        nlohmann::json other;
+        if (!stack_record(onto, schema, other)) { return false; }
+        record.at("components").erase("location");
+        other.at("components").erase("location");
+        record.at(schema).erase("stack_size");
+        other.at(schema).erase("stack_size");
+        if (record != other) { return false; }
+    }
+
+    PreparedContainerMemberships prepared;
+    if (split || consumed) {
+        const auto [x, y] = dest.slot_to_xy(cell);
+        const ContainerMembershipChange change = split
+            ? ContainerMembershipChange{.owner = to, .item = created, .x = x, .y = y, .attach = true}
+            : ContainerMembershipChange{.owner = from, .item = item};
+        std::vector<ContainerMembershipChange> resolved;
+        if (!prepare_container_memberships({&change, 1}, kernel::services().generation(), prepared, resolved, error)
+            || !prepared.can_publish()) { return false; }
+    }
+    if (!rt.apply_propset_fields(bindings, before, after, error)) { return false; }
+    if (split || consumed) { prepared.publish_unchecked(); }
+    created = ObjectHandle{};
+    // Publication versions the grid whose membership changed. Count-only
+    // edits must also wake other viewers, even when the cells stayed put.
+    if (!consumed && (!split || from != to)) { ++source.version; }
+    if (!split && from != to) { ++dest.version; }
+    if (consumed) { objects.destroy(item); }
+    return true;
+}
+
 bool move_loot(const SimLootState& loot, const SimCommand& cmd, Inventory& pack, Inventory& chest)
 {
     const auto op = static_cast<LootOperation>(cmd.flags);
     const bool store = op == LootOperation::store;
     const bool move = op == LootOperation::move;
     const bool all = op == LootOperation::take_all;
-    auto& source = store ? pack : chest;
+    const bool stack = cmd.kind == SimCommandKind::stack_item;
+    const bool from_pack = store || op == LootOperation::pack;
+    auto& source = from_pack ? pack : chest;
     auto& dest = store || move ? chest : pack;
-    const auto from = store ? loot.actor : loot.chest;
-    const auto to = store ? loot.chest : loot.actor;
+    const auto from = from_pack ? cmd.actor : cmd.target;
+    const auto to = store || move ? cmd.target : cmd.actor;
     const auto item = ObjectHandle::from_ull(uint32_t(cmd.param0) | (uint64_t(uint32_t(cmd.param1)) << 32));
     if (!all && item.type != ObjectType::item) { return false; }
-    if (move && cmd.param2 == -1) { return false; }
+    if ((move || stack) && cmd.param2 == -1) { return false; }
     InventorySlot cell{};
     int source_page = loot.page;
     if (!all && cmd.param2 != -1) {
         const auto packed = cmd.param2 & 0xffffff;
         const auto origin = uint32_t(cmd.param2) >> 24;
+        if (stack && !origin) { return false; }
         if (origin) {
-            if (store || int(origin) > chest.pages()) { return false; }
+            if ((store && !stack) || int(origin) > source.pages()) { return false; }
             source_page = int(origin) - 1;
         }
         unpack_sim_inventory_cell(packed, cell.page, cell.row, cell.col);
@@ -133,6 +256,8 @@ bool move_loot(const SimLootState& loot, const SimCommand& cmd, Inventory& pack,
             || pack_sim_inventory_cell(cell.page, cell.row, cell.col) != packed
             || ((store || move) && cell.page != loot.page)) { return false; }
     }
+
+    if (stack) { return transfer_stack(cmd, source, dest, from, to, item, cell, source_page); }
 
     // Only Take All needs scratch occupancy to skip items that do not fit.
     // Single transfers use the placement validator's own first-fit search.
@@ -239,7 +364,12 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
                                                        : 1;
         w.u8(version);
     }
+    const auto limits = project_stack_limits(std::span{items}.last(page.items.size()));
+    if (!limits.empty()) { w.bytes[4] = char(uint8_t(w.bytes[4]) | inventory_stack_limits_flag); }
     view_wire::write(w, grid);
+    for (auto limit : limits) {
+        w.integer(limit, 2);
+    }
     if (hidden || shortcuts) { w.u32(hidden); }
     if (shortcuts) {
         QuickItems rows;
@@ -306,6 +436,40 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     return std::move(w.bytes);
 }
 } // namespace
+
+std::vector<uint16_t> project_stack_limits(std::span<const ObjectHandle> items)
+{
+    if (items.empty()) { return {}; }
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("item_stack_limits");
+    if (profile.empty()) { return {}; }
+    const auto type = rt.object_subtype_for_tag(ObjectType::item);
+    const auto array_type = rt.type_id("array!(Item)", false);
+    if (array_type == smalls::invalid_type_id) { return {}; }
+    const auto ptr = rt.create_array_typed(type, items.size());
+    auto* args = rt.get_array_typed(ptr);
+    if (!args) { return {}; }
+    for (auto item : items) {
+        if (item.type != ObjectType::item || !kernel::objects().valid(item)) { return {}; }
+        auto value = smalls::Value::make_object(item);
+        value.type_id = type;
+        args->append_value(value, rt);
+    }
+    const auto result = rt.execute_script(profile, "item_stack_limits", {smalls::Value::make_heap(ptr, array_type)});
+    if (!result.ok() || result.value.storage != smalls::ValueStorage::heap
+        || result.value.type_id != rt.type_id("array!(int)", false)) { return {}; }
+    const auto* rows = rt.get_array_typed(result.value.data.hptr);
+    if (!rows || rows->size() != items.size()) { return {}; }
+    std::vector<uint16_t> limits;
+    for (size_t i = 0; i < items.size(); ++i) {
+        smalls::Value limit;
+        if (!rows->get_value(i, limit, rt) || limit.type_id != rt.int_type()) { return {}; }
+        if (limit.data.ival <= 1 || limit.data.ival > UINT16_MAX) { continue; }
+        if (limits.empty()) { limits.resize(items.size(), 1); }
+        limits[i] = static_cast<uint16_t>(limit.data.ival);
+    }
+    return limits;
+}
 
 void project_quick_items(ObjectHandle actor, const std::array<ObjectHandle, quickbar_capacity>& items, QuickItems& out)
 {
@@ -464,8 +628,17 @@ bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle ar
     auto* creature = kernel::objects().get<Creature>(actor);
     if (!creature || commands.empty()) { return false; }
     for (const auto& cmd : commands) {
+        const auto op = static_cast<LootOperation>(cmd.flags);
+        const bool stack = cmd.kind == SimCommandKind::stack_item;
+        if (cmd.actor != actor) { return false; }
+        if (stack && op == LootOperation::pack) {
+            auto& pack = creature->inventory();
+            if (cmd.target != actor || !move_loot(loot, cmd, pack, pack)) { return false; }
+            continue;
+        }
         const bool remains = cmd.target.type == ObjectType::creature;
-        if (cmd.actor != actor || cmd.target == actor || (!remains && cmd.target.type != ObjectType::placeable)) { return false; }
+        if (cmd.target == actor || (!remains && cmd.target.type != ObjectType::placeable)) { return false; }
+        if (stack && op != LootOperation::take && op != LootOperation::store && op != LootOperation::move) { return false; }
         if ((!remains && cmd.kind == SimCommandKind::interact_placeable)
             || (remains && cmd.kind == SimCommandKind::loot && cmd.flags == uint8_t(LootOperation::open_remains))) {
             if (!can_loot(cmd.target, area, position, simulation)) { return false; }
@@ -477,8 +650,7 @@ bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle ar
             loot.dirty = true;
             continue;
         }
-        if (cmd.kind != SimCommandKind::loot || loot.chest != cmd.target || loot.actor != actor) { return false; }
-        const auto op = static_cast<LootOperation>(cmd.flags);
+        if ((!stack && cmd.kind != SimCommandKind::loot) || loot.chest != cmd.target || loot.actor != actor) { return false; }
         if (op == LootOperation::close) {
             close_loot(loot, events);
             continue;
@@ -620,8 +792,10 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
             require_with_context(wires[i].starts_with("RNIV") && wires[i].size() <= sim_inventory_bytes_limit,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
-            const auto version = r.u8();
-            require_with_context(version >= 1 && version <= 8, "Unsupported inventory version");
+            const auto header = r.u8();
+            const bool limits = header & inventory_stack_limits_flag;
+            const auto version = header & ~inventory_stack_limits_flag;
+            require_with_context(version >= 1 && version <= 8 && !(limits && (version == 6 || version == 7)), "Unsupported inventory version");
             auto& out = next[i];
             if (version >= 4 && version <= 7) {
                 out.viewer = ObjectHandle::from_ull(r.u64());
@@ -648,7 +822,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 if (!r.boolean()) {
                     out.grid.context.world = r.u64();
                     out.grid.context.sequence = r.u64();
-                    require_with_context(out.grid.context.world && out.grid.context.sequence && r.remaining() == 0, "Invalid container close");
+                    require_with_context(!limits && out.grid.context.world && out.grid.context.sequence && r.remaining() == 0, "Invalid container close");
                     continue;
                 }
             }
@@ -658,6 +832,14 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                     && (version != 5 || grid.scope != out.viewer)
                     && grid.pages[0].selection.owner == grid.scope,
                 "Unexpected inventory owner");
+            if (limits) {
+                out.stack_limits.resize(grid.pages.front().items.size());
+                for (auto& limit : out.stack_limits) {
+                    limit = static_cast<uint16_t>(r.integer(2));
+                    require_with_context(limit > 0, "Invalid stack limit");
+                }
+                require_with_context(std::ranges::any_of(out.stack_limits, [](auto n) { return n > 1; }), "Empty stack limits");
+            }
             if (version == 3 || version == 8) {
                 out.hidden_slots = r.u32();
                 require_with_context(!(out.hidden_slots & ~gameplay::visual_equipment_slots), "Unsupported hidden equipment slots");

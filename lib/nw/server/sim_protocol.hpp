@@ -86,15 +86,27 @@ enum class SimCommandKind : uint8_t {
     inspect_item = 25,              // target = item, param0 = -2 loot / -1 pack / equipment slot, param1 = positive menu request id
     use_item = 26,                  // target = item in the actor's backpack
     bind_quickslot = 27,            // target = owned item or empty to clear, param0 = position, param1 = request id
+    stack_item = 28,                // As loot, with a stack payload replacing the point. Target the actor for a pack split/merge.
 };
 
-enum class LootOperation : uint8_t { close = 1,
+enum class LootOperation : uint8_t { pack = 0,
+    close = 1,
     take,
     store,
     take_all,
     page,
     move,
     open_remains };
+
+// RNSC kind 28 only. An empty destination requires a free rectangle.
+// Zero quantity fills an existing stack up to its cap. Positive amounts
+// must fit exactly. A stale source count rejects the entire operation.
+struct StackTransfer {
+    ObjectHandle destination{};
+    uint16_t expected = 0;
+    uint16_t quantity = 0;
+    bool operator==(const StackTransfer&) const = default;
+};
 
 struct SimCommand {
     uint64_t sequence = 0;
@@ -108,6 +120,7 @@ struct SimCommand {
     int32_t param2 = -1;
     SimCommandKind kind = SimCommandKind::none;
     uint8_t flags = 0;
+    StackTransfer stack{};
 
     bool operator==(const SimCommand&) const = default;
 };
@@ -180,7 +193,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::bind_quickslot);
+        && raw <= static_cast<uint8_t>(SimCommandKind::stack_item);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept
