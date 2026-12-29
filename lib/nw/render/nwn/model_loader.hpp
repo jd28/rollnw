@@ -29,6 +29,7 @@ struct NwnMaterialClassificationInput {
     bool txi_decal = false;
     bool txi_has_alphamean = false;
     float txi_alphamean = 0.5f;
+    bool animated_surface = false;
 };
 
 struct ModelLoaderResourceCacheStats {

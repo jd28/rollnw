@@ -1360,6 +1360,28 @@ TEST(RenderModelLoader, NwnModelAssetImportCountsWaterNamePolicy)
     EXPECT_EQ(result.asset->materials[0].alpha_mode, nw::render::MaterialMode::water);
 }
 
+TEST(RenderModelLoader, WaterBitmapHintNeedsSurfaceEvidenceOnCanalMasonry)
+{
+    using namespace nw::render;
+    nw::model::TrimeshNode node{"mesh"};
+    nwn::NwnMaterialClassificationInput input{
+        .node = &node,
+        .bitmap_name = "canal_watr_stone",
+        .model_class = nw::model::ModelClass::tile,
+    };
+    EXPECT_EQ(nwn::classify_nwn_material(input), MaterialMode::opaque);
+    input.is_planar_quad = true;
+    EXPECT_EQ(nwn::classify_nwn_material(input), MaterialMode::opaque);
+    input.animated_surface = true;
+    EXPECT_EQ(nwn::classify_nwn_material(input), MaterialMode::water);
+    input.animated_surface = false;
+    input.alpha_profile = nwn::NwnMaterialAlphaProfile::graded;
+    EXPECT_EQ(nwn::classify_nwn_material(input), MaterialMode::water);
+    input.alpha_profile = nwn::NwnMaterialAlphaProfile::opaque;
+    node.transparencyhint = 1;
+    EXPECT_EQ(nwn::classify_nwn_material(input), MaterialMode::water);
+}
+
 TEST(RenderModelLoader, WaterKeepsAuthoredTileTopology)
 {
     nw::model::Mdl mdl{"test_data/user/development/test_water_name_policy.mdl"};

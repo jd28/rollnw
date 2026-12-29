@@ -573,14 +573,18 @@ bool contains_water_token(std::string_view value)
         || lowered.find("watr") != std::string::npos;
 }
 
-bool looks_like_water_material(const nwm::TrimeshNode* node, std::string_view bitmap_name,
-    nwm::ModelClass model_class)
+bool looks_like_water_material(const NwnMaterialClassificationInput& input)
 {
-    if (!water_material_model_class(model_class)) {
+    if (!water_material_model_class(input.model_class)) {
         return false;
     }
 
-    if (contains_water_token(bitmap_name)) {
+    // Canal beds and pier masonry can share the water naming convention.
+    // Only trust a bitmap hint with animation or evidence of transparency.
+    const auto* node = input.node;
+    const bool surface = input.animated_surface || input.alpha_profile == NwnMaterialAlphaProfile::graded
+        || (node && node->transparencyhint > 0);
+    if (surface && contains_water_token(input.bitmap_name)) {
         return true;
     }
     if (!node) {
@@ -1246,7 +1250,7 @@ void inset_transparent_subrect_uvs(const NwnMeshImportData& mesh, std::vector<TV
 
 MaterialMode classify_nwn_material_impl(const NwnMaterialClassificationInput& input)
 {
-    if (looks_like_water_material(input.node, input.bitmap_name, input.model_class)) {
+    if (looks_like_water_material(input)) {
         return MaterialMode::water;
     }
 
@@ -1447,7 +1451,27 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
         && span.z <= 0.2f
         && span.z <= horizontal_span * 0.1f;
 
-    const bool water_material = looks_like_water_material(node, mesh.bitmap_name, model_class);
+    const auto txi = load_txi_material_info(mesh.bitmap_name);
+    // Default environment-mapped tiles use texture alpha as a reflection
+    // mask. Keep the opaque profile even with alphamean or a sorting hint.
+    const bool reflection_mask = model_class == nwm::ModelClass::tile
+        && txi.environment_mapped && !txi.decal
+        && (txi.blending.empty() || txi.blending == "default");
+    const auto texture = reflection_mask ? TextureAnalysis{} : analyze_texture(mesh.bitmap_name);
+    mesh.material_mode = classify_nwn_material({
+        .node = node,
+        .bitmap_name = mesh.bitmap_name,
+        .model_class = model_class,
+        .alpha_profile = texture.alpha_profile,
+        .is_planar_quad = is_planar_tile_quad,
+        .has_txi = txi.has_txi,
+        .txi_blending = txi.blending,
+        .txi_decal = txi.decal,
+        .txi_has_alphamean = txi.has_alphamean,
+        .txi_alphamean = txi.alphamean,
+        .animated_surface = txi.procedural_surface || txi.uv_distortion.x > 0.0f,
+    });
+    const bool water_material = mesh.material_mode == MaterialMode::water;
     const auto* dangly_node = dynamic_cast<const nwm::DanglymeshNode*>(node);
     const bool foliage_dangly = dangly_node
         && dangly_deform_policy_for(dangly_node) == DanglyDeformPolicy::foliage_sway;
@@ -1460,21 +1484,13 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
             ++stats->foliage_name_heuristic_count;
         }
     }
-    auto txi = load_txi_material_info(mesh.bitmap_name);
     // Legacy procedural tile pools can be opaque (including molten rock).
     // Preserve the source artwork until the author explicitly styles a pool.
     mesh.procedural_liquid = is_planar_tile_quad && txi.procedural_surface;
     if (!water_material) {
         mesh.uv_distortion = txi.uv_distortion;
     }
-    // Default environment-mapped tiles use texture alpha as a reflection
-    // mask. Keep the opaque profile even with alphamean or a sorting hint.
-    const bool reflection_mask = model_class == nwm::ModelClass::tile
-        && txi.environment_mapped && !txi.decal
-        && (txi.blending.empty() || txi.blending == "default");
-    TextureAnalysis texture{};
     if (!water_material && !reflection_mask) {
-        texture = analyze_texture(mesh.bitmap_name);
         if (txi.has_alphamean && std::isfinite(txi.alphamean)
             && txi.alphamean > 0.0f && txi.alphamean < 1.0f) {
             mesh.alpha_cutout_threshold = txi.alphamean;
@@ -1487,22 +1503,6 @@ void initialize_mesh_material(NwnMeshImportData& mesh, const nwm::TrimeshNode* n
             mesh.color_key = glm::vec3(0.0f);
             mesh.color_key_threshold = 0.18f;
         }
-    }
-    if (water_material) {
-        mesh.material_mode = MaterialMode::water;
-    } else {
-        mesh.material_mode = classify_nwn_material_impl(NwnMaterialClassificationInput{
-            .node = node,
-            .bitmap_name = mesh.bitmap_name,
-            .model_class = model_class,
-            .alpha_profile = texture.alpha_profile,
-            .is_planar_quad = is_planar_tile_quad,
-            .has_txi = txi.has_txi,
-            .txi_blending = txi.blending,
-            .txi_decal = txi.decal,
-            .txi_has_alphamean = txi.has_alphamean,
-            .txi_alphamean = txi.alphamean,
-        });
     }
     if (!water_material && mesh.opacity < 0.999f) {
         mesh.material_mode = MaterialMode::transparent;
