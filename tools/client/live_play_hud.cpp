@@ -1,7 +1,6 @@
 #include "live_play_hud.hpp"
 
 #include <fmt/format.h>
-#include <nw/gameplay/conversation.hpp>
 #include <nw/objects/ObjectDisplay.hpp>
 #include <nw/server/sim_world.hpp>
 
@@ -73,9 +72,7 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
     assign(hud.defeated, defeated);
     assign(hud.respawn, session.respawn);
     if (defeated) { assign(hud.journal_open, false); }
-    const bool conv_active = !defeated && session.active_conversation.has_value()
-        && session.active_conversation->status
-            == static_cast<uint8_t>(gameplay::ConversationStatus::active);
+    const bool conv_active = !defeated && live_conversation_active(session);
     assign(hud.conversation_visible, conv_active);
     if (conv_active) {
         const auto& conv = *session.active_conversation;

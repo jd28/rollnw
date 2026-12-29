@@ -2316,6 +2316,11 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         ASSERT_NO_FATAL_FAILURE(check_stack(3));
         ASSERT_NO_FATAL_FAILURE(submit(Kind::inspect_item, potion, -1, {}, 501));
         ASSERT_EQ(client.item_inspection.actions, server::item_action_use);
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::bind_quickslot, potion, 35, {}, 20));
+        ASSERT_EQ(client.inventory->quickbar_request, 20);
+        ASSERT_EQ(client.inventory->quick_items[35].item, potion);
+        EXPECT_EQ(client.inventory->quick_items[35].actions, server::item_action_use);
+        EXPECT_EQ(client.inventory->quick_items[35].stack, 3);
         const auto use_potion = [&] {
             PreviewInputSample input{};
             ASSERT_TRUE(set_preview_item_action(input, {potion, -1, PreviewItemAction::use_item}));
@@ -2415,6 +2420,8 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             EXPECT_EQ(saw_drink, action.drink_ticks != 0);
             EXPECT_GT(client.inventory->grid.context.sequence, revision);
             ASSERT_NO_FATAL_FAILURE(check_stack(remaining));
+            EXPECT_EQ(client.inventory->quick_items[35].stack, remaining);
+            EXPECT_EQ(client.inventory->quick_items[35].item, remaining ? potion : ObjectHandle{});
             const auto healed = hp->hp_current - before_hp;
             EXPECT_EQ(client.pending_heal, healed);
             if (amount == 1 && remaining == 2) { EXPECT_EQ(healed, 1); }
@@ -2659,6 +2666,10 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     ASSERT_TRUE(layout);
     EXPECT_EQ(client.inventory->equipment_sizes[4].width, layout->inventory_width);
     EXPECT_EQ(client.inventory->equipment_sizes[4].height, layout->inventory_height);
+    ASSERT_NO_FATAL_FAILURE(submit(Kind::bind_quickslot, starter, 0, {}, 1));
+    ASSERT_EQ(client.inventory->quick_items[0].item, starter);
+    EXPECT_EQ(client.inventory->quick_items[0].actions, server::item_action_stow);
+    EXPECT_EQ(client.inventory->quick_items[0].worn_slot, 4);
     const auto change_hand = [&](Kind kind) {
         const bool equip = kind == Kind::equip_item;
         ASSERT_NO_FATAL_FAILURE(submit(kind, starter, 4));
@@ -2711,6 +2722,9 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
     EXPECT_NE(client.item_inspection.actions & (1u << 4), 0u);
     EXPECT_EQ(client.item_inspection.actions & 1u, 0u);
     ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 1));
+    ASSERT_EQ(client.inventory->quick_items[0].item, starter);
+    EXPECT_EQ(client.inventory->quick_items[0].actions, 1u << 4);
+    EXPECT_EQ(client.inventory->quick_items[0].worn_slot, -1);
     ASSERT_NO_FATAL_FAILURE(inspect(starter, -1));
     EXPECT_TRUE(fields.empty());
     ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 0));

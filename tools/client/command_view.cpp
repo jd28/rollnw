@@ -9,6 +9,7 @@
 #include <RmlUi/Core/StringUtilities.h>
 
 #include <SDL3/SDL.h>
+#include <nw/server/sim_protocol.hpp>
 
 #include <absl/container/flat_hash_set.h>
 
@@ -492,9 +493,9 @@ void refresh_command_palette_query(Rml::ElementDocument* document,
     }
 }
 
-std::vector<CommandSpec> list_live_dm_commands(std::string_view query)
+std::vector<CommandSpec> list_live_commands(std::string_view query, server::SimSessionRole role)
 {
-    static const std::array<CommandSpec, 2> k_commands{{
+    static const std::array<CommandSpec, 2> dm_commands{{
         CommandSpec{
             .id = "dm.jump",
             .title = "DM: Jump to Point",
@@ -516,7 +517,7 @@ std::vector<CommandSpec> list_live_dm_commands(std::string_view query)
     }};
 
     std::vector<CommandSpec> matches;
-    for (const auto& cmd : k_commands) {
+    const auto append_match = [&](const CommandSpec& cmd) {
         bool matched = contains_case_insensitive(cmd.id, query)
             || contains_case_insensitive(cmd.title, query)
             || contains_case_insensitive(cmd.description, query);
@@ -531,28 +532,34 @@ std::vector<CommandSpec> list_live_dm_commands(std::string_view query)
         if (matched) {
             matches.push_back(cmd);
         }
+    };
+    if (role == server::SimSessionRole::dm) {
+        for (const auto& cmd : dm_commands) {
+            append_match(cmd);
+        }
     }
+    append_match(quickbar_auto_hide_command());
     return matches;
 }
 
-void refresh_live_dm_command_palette(Rml::ElementDocument* doc, CommandViewState& state)
+void refresh_live_command_palette(Rml::ElementDocument* doc, CommandViewState& state, server::SimSessionRole role)
 {
     if (!doc) {
         return;
     }
 
     const std::string query = get_input_value(doc, "command_input");
-    state.commands = list_live_dm_commands(query);
+    state.commands = list_live_commands(query, role);
     render_command_palette_entries(doc, state);
 }
 
-void refresh_live_dm_command_palette_query(Rml::ElementDocument* document,
-    CommandViewState& state, bool visible)
+void refresh_live_command_palette_query(Rml::ElementDocument* document,
+    CommandViewState& state, server::SimSessionRole role, bool visible)
 {
     const std::string query = get_input_value(document, "command_input");
     if (visible && query != state.last_command_query) {
         state.last_command_query = query;
-        refresh_live_dm_command_palette(document, state);
+        refresh_live_command_palette(document, state, role);
     }
 }
 

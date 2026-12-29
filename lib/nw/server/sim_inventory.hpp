@@ -1,6 +1,7 @@
 #pragma once
 
 #include "protocol.hpp"
+#include "sim_protocol.hpp"
 #include "view_protocol.hpp"
 
 #include <absl/container/flat_hash_map.h>
@@ -14,6 +15,7 @@ struct SimRuntime;
 // identifies ordinary grid packets.
 inline constexpr uint32_t item_equip_mask = (1u << 14) - 1;
 inline constexpr uint32_t item_action_use = 1u << 14;
+inline constexpr uint32_t item_action_stow = 1u << 15;
 struct ItemInspection {
     int32_t request = 0;
     uint32_t actions = 0; // Wearable slots in bits 0..13, Use in bit 14.
@@ -24,6 +26,21 @@ struct ItemInspection {
 inline constexpr int32_t inspect_loot = -2;
 bool inspect_inventory_item(ObjectHandle actor, ObjectHandle item, int32_t source, ItemInspection& out);
 
+// RNIV v8 only adds private rows after a shortcut request. The actor's
+// equipment array determines whether to equip or unequip a bound item.
+struct QuickItem {
+    ObjectHandle item{};
+    uint32_t actions = 0;
+    int32_t stack = 0;
+    int32_t worn_slot = -1;
+    bool operator==(const QuickItem&) const = default;
+};
+using QuickItems = std::array<QuickItem, quickbar_capacity>;
+
+// Recheck membership across the whole pack and its worn slots. Empty or
+// expired handles produce empty rows. No inventory mutation or use occurs.
+void project_quick_items(ObjectHandle actor, const std::array<ObjectHandle, quickbar_capacity>& items, QuickItems& out);
+
 // RNIV v1/v2/v3, reliable and private to the controlled actor. One selected grid,
 // its equipped items and game-facing display data, plus a replacement actor
 // visual on equipment changes. All storage is owned through the next update.
@@ -32,6 +49,8 @@ struct SimInventorySnapshot {
     // Empty page lists close the view. Neither version carries equipment.
     ObjectHandle viewer{}, area{};
     ItemInspection inspection;
+    int32_t quickbar_request = 0;
+    QuickItems quick_items{};
     InventoryPageSnapshot grid;
     ItemIconViewSnapshot icons;
     std::vector<NamedInspection> summaries;

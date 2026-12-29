@@ -5,6 +5,7 @@
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/ElementUtilities.h>
 #include <RmlUi/Core/Elements/ElementFormControl.h>
+#include <SDL3/SDL.h>
 #include <fmt/format.h>
 
 #include <algorithm>
@@ -156,6 +157,15 @@ void sync_play_preview_viewport_overlay(Rml::ElementDocument* fps_doc,
               .enabled;
     const bool placement_failed = preview.placement_pending()
         && !preview.placement_diagnostic.empty();
+    const auto& keys = preview.quickbar.settings;
+    const auto shortcut = [&](uint32_t key, const char* fallback) {
+        if (!key) { return std::string{fallback}; }
+        const char* prefix = keys.preview_modifier == SDL_KMOD_ALT ? "Alt+"
+            : keys.preview_modifier == SDL_KMOD_CTRL               ? "Ctrl+"
+            : keys.preview_modifier == SDL_KMOD_SHIFT              ? "Shift+"
+                                                                   : "";
+        return Rml::StringUtilities::EncodeRml(fmt::format("{}{}", prefix, SDL_GetKeyName(key)));
+    };
     overlay->SetInnerRML(
         preview.pending_spawn_ray
             ? "<div class=\"play_preview_viewport_title\">Preparing area navigation…</div>"
@@ -175,11 +185,11 @@ void sync_play_preview_viewport_overlay(Rml::ElementDocument* fps_doc,
                       Rml::StringUtilities::EncodeRml(preview.placement_diagnostic))
                 : "<div class=\"play_preview_viewport_title\">Area Preview</div>"
                   "<div class=\"play_preview_viewport_help\">Click a walkable point to enter | F9 or Escape to cancel</div>"
-            : navigation_debug
-            ? "<div class=\"play_preview_viewport_title\">Area Preview</div>"
-              "<div class=\"play_preview_viewport_help\">Nav: walkable green | blockers red | route cyan | F8 hide | F9/Escape return</div>"
-            : "<div class=\"play_preview_viewport_title\">Area Preview</div>"
-              "<div class=\"play_preview_viewport_help\">I inventory | F9 or Escape to return | F8 navigation debug</div>");
+            : fmt::format("<div class=\"play_preview_viewport_title\">Area Preview</div>"
+                          "<div class=\"play_preview_viewport_help\">{} | {}/Escape return | {} {}</div>",
+                  navigation_debug ? "Nav: walkable green | blockers red | route cyan" : "I inventory",
+                  shortcut(keys.preview_exit_key, "Alt+F9"), shortcut(keys.preview_debug_key, "Alt+F8"),
+                  navigation_debug ? "hide" : "navigation debug"));
     overlay->SetProperty("display", "block");
     overlay->SetProperty("width", placement_failed || preview.selecting_actor ? "500dp" : "320dp");
     overlay->SetProperty("height", placement_failed || preview.selecting_actor ? "66dp" : "50dp");

@@ -1242,6 +1242,12 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_NO_FATAL_FAILURE(until([&] { return observer.item_inspection.request == 1; }));
     EXPECT_TRUE(observer.item_inspection.details.rows.empty());
     EXPECT_FALSE(observer.inventory);
+    const LiveActionRequest bind{.kind = Kind::bind_quickslot, .target = item, .param0 = 11, .param1 = 1};
+    ASSERT_NO_FATAL_FAILURE(send(bind));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->quickbar_request == 1; }));
+    EXPECT_EQ(session.inventory->quick_items[11].item, item);
+    EXPECT_EQ(session.inventory->quick_items[11].worn_slot, 4);
+    EXPECT_FALSE(observer.inventory);
     for (bool hide : {false, true, false}) {
         ASSERT_NO_FATAL_FAILURE(set_hidden(hide));
         ASSERT_NO_FATAL_FAILURE(observe_hand(!hide));
@@ -1293,6 +1299,8 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
         ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = page}));
         ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->grid.pages.front().selection.page == page; }));
         EXPECT_TRUE(session.inventory->grid.pages.front().items.empty());
+        EXPECT_EQ(session.inventory->quick_items[11].item, item);
+        EXPECT_EQ(session.inventory->quick_items[11].actions, 1u << 4);
         ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {page, 2, 4}}));
     }
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
@@ -1313,7 +1321,9 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
         return self && glm::distance(self->current.position, start) < 0.25f;
     }));
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::drop, {}, ground}));
+    EXPECT_EQ(session.inventory->quick_items[11].item, ObjectHandle{});
     ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::pickup}));
+    EXPECT_EQ(session.inventory->quick_items[11].item, ObjectHandle{});
     ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
     ObjectHandle chest{};
     for (const auto& obj : session.area_view->view.objects) {
@@ -1331,6 +1341,10 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_EQ(enqueue_live_actions(observer, {&open, 1}).enqueued, 1u);
     ASSERT_NO_FATAL_FAILURE(until([&] { return observer.loot && observer.inventory; }));
     EXPECT_EQ(session.loot->grid.pages, observer.loot->grid.pages);
+    // Knowing the other actor's item handle grants no shortcut or stack data.
+    ASSERT_EQ(enqueue_live_actions(observer, {&bind, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return observer.inventory->quickbar_request == 1; }));
+    EXPECT_EQ(observer.inventory->quick_items[11], server::QuickItem{});
     const auto spare = session.loot->grid.pages.front().items.front().item;
     using Op = server::LootOperation;
     auto transfer = [&](Op op, int cell = -1) {

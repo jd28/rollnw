@@ -1,0 +1,379 @@
+#include "client_preferences.hpp"
+#include "live_session.hpp"
+#include "play_preview_inventory.hpp"
+
+#include <RmlUi/Core.h>
+#include <SDL3/SDL.h>
+#include <fmt/format.h>
+#include <nlohmann/json.hpp>
+#include <nw/log.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <fstream>
+
+namespace nw::toolset {
+namespace {
+
+uint16_t held_modifiers(uint16_t mods)
+{
+    return (mods & SDL_KMOD_SHIFT ? SDL_KMOD_SHIFT : 0)
+        | (mods & SDL_KMOD_CTRL ? SDL_KMOD_CTRL : 0)
+        | (mods & SDL_KMOD_ALT ? SDL_KMOD_ALT : 0)
+        | (mods & SDL_KMOD_GUI ? SDL_KMOD_GUI : 0);
+}
+
+uint16_t read_modifier(const std::string& name)
+{
+    if (name == "None") { return 0; }
+    if (name == "Shift") { return SDL_KMOD_SHIFT; }
+    if (name == "Ctrl") { return SDL_KMOD_CTRL; }
+    if (name == "Alt") { return SDL_KMOD_ALT; }
+    throw std::runtime_error("unknown modifier");
+}
+
+QuickbarSettings read_layout(QuickbarSettings next, const nlohmann::json& input)
+{
+    if (!input.is_object()) { throw std::runtime_error("expected a JSON object"); }
+    if (input.contains("keys")) {
+        next.labels = input.at("keys").get<std::vector<std::string>>();
+        if (next.labels.empty() || next.labels.size() > server::quickbar_columns) { throw std::runtime_error("expected 1 to 12 keys"); }
+        next.keys.clear();
+        for (const auto& label : next.labels) {
+            const auto key = SDL_GetKeyFromName(label.c_str());
+            if (!key || label.size() > 18 || std::ranges::find(next.keys, key) != next.keys.end()) { throw std::runtime_error("invalid or duplicate key"); }
+            next.keys.push_back(key);
+        }
+    }
+    if (input.contains("rows")) {
+        next.row_labels = input.at("rows").get<std::vector<std::string>>();
+        if (next.row_labels.empty() || next.row_labels.size() > 3 || next.row_labels.front() != "None") {
+            throw std::runtime_error("expected 1 to 3 rows starting with None");
+        }
+        next.modifiers.clear();
+        for (const auto& row : next.row_labels) {
+            const auto mod = read_modifier(row);
+            if (std::ranges::find(next.modifiers, mod) != next.modifiers.end()) { throw std::runtime_error("duplicate modifier"); }
+            next.modifiers.push_back(mod);
+        }
+    }
+    if (input.contains("preview_modifier")) { next.preview_modifier = read_modifier(input.at("preview_modifier")); }
+    if (input.contains("preview_debug_key")) { next.preview_debug_key = SDL_GetKeyFromName(input.at("preview_debug_key").get<std::string>().c_str()); }
+    if (input.contains("preview_exit_key")) { next.preview_exit_key = SDL_GetKeyFromName(input.at("preview_exit_key").get<std::string>().c_str()); }
+    if (!next.preview_debug_key || !next.preview_exit_key || next.preview_debug_key == next.preview_exit_key) {
+        throw std::runtime_error("invalid preview keys");
+    }
+    next.enabled = input.value("enabled", next.enabled);
+    next.auto_hide = input.value("auto_hide", next.auto_hide);
+    next.edge = input.value("edge", next.edge);
+    next.reveal_dp = input.value("reveal_dp", next.reveal_dp);
+    next.hide_ms = input.value("hide_ms", next.hide_ms);
+    if ((next.edge != "bottom" && next.edge != "top" && next.edge != "left" && next.edge != "right")
+        || next.reveal_dp < 1 || next.reveal_dp > 96 || next.hide_ms < 0 || next.hide_ms > 10000) {
+        throw std::runtime_error("invalid edge or reveal timing");
+    }
+    return next;
+}
+
+void bind_item(PlayPreviewState& preview, size_t index, QuickbarBinding binding)
+{
+    auto& bar = preview.quickbar;
+    if (bar.live) {
+        if (bar.live->paused || bar.live->controlled_actor != bar.actor) { return; }
+        const int32_t request = bar.request == INT32_MAX ? 1 : bar.request + 1;
+        const LiveActionRequest change{.kind = server::SimCommandKind::bind_quickslot, .target = binding.item, .param0 = static_cast<int32_t>(index), .param1 = request};
+        if (!enqueue_live_actions(*bar.live, {&change, 1}).enqueued) {
+            LOG_F(INFO, "[quickbar] Could not change that shortcut.");
+            return;
+        }
+        bar.request = request;
+    }
+    bar.bindings[index] = std::move(binding);
+    bar.items[index] = {};
+    bar.revision = UINT64_MAX;
+    bar.dirty = true;
+}
+
+void update_items(PlayPreviewState& preview)
+{
+    auto& bar = preview.quickbar;
+    if (bar.live) {
+        const auto& update = bar.live->inventory;
+        if (!update || update->grid.scope != bar.actor || update->quickbar_request != bar.request
+            || update->grid.context.sequence == bar.revision) { return; }
+        const bool pending = bar.revision == UINT64_MAX;
+        bar.revision = update->grid.context.sequence;
+        if (!pending && bar.items == update->quick_items) { return; }
+        bar.items = update->quick_items;
+    } else {
+        const auto revision = toolset_preview_item_world(preview.session).revision;
+        if (revision == bar.revision) { return; }
+        bar.revision = revision;
+        std::array<ObjectHandle, server::quickbar_capacity> items;
+        for (size_t i = 0; i < items.size(); ++i) {
+            items[i] = bar.bindings[i].item;
+        }
+        server::project_quick_items(bar.actor, items, bar.items);
+    }
+    for (size_t i = 0; i < bar.items.size(); ++i) {
+        auto& binding = bar.bindings[i];
+        if (binding.item == bar.items[i].item) { continue; }
+        if (binding.item != ObjectHandle{}) { LOG_F(INFO, "[quickbar] {} is unavailable. Shortcut cleared.", binding.name); }
+        binding = {};
+        bar.items[i] = {};
+    }
+    bar.dirty = true;
+}
+
+void activate_item(PlayPreviewState& preview, size_t index)
+{
+    auto& bar = preview.quickbar;
+    if (bar.blocked || preview.inventory_dragging || preview.pending_item || preview.item_menu.item != ObjectHandle{}) { return; }
+    if (bar.live && (bar.live->controlled_actor != bar.actor || bar.live->phase != LiveSessionPhase::ready || bar.live->paused || live_controlled_actor_dead(*bar.live) || live_conversation_active(*bar.live))) { return; }
+    if (!bar.live && (!preview.session.active() || preview.session.actor() != bar.actor)) { return; }
+    update_items(preview);
+    const auto& entry = bar.items[index];
+    if (!entry.actions || entry.item != bar.bindings[index].item) { return; }
+    PreviewItemRequest request{entry.item, -1, PreviewItemAction::use_item};
+    if (entry.actions == server::item_action_stow) {
+        request.action = PreviewItemAction::unequip;
+        request.slot = entry.worn_slot;
+    } else if (entry.actions & server::item_equip_mask) {
+        request.action = PreviewItemAction::equip;
+        request.slot = std::countr_zero(entry.actions);
+    }
+    if (bar.live) {
+        PreviewInputSample sample;
+        if (!set_preview_item_action(sample, request) || !enqueue_live_preview_inputs(*bar.live, {&sample, 1}).enqueued) {
+            LOG_F(INFO, "[quickbar] Could not queue that action.");
+            return;
+        }
+    } else {
+        preview.pending_item = request;
+    }
+    bar.reveal_until = SDL_GetTicks() + bar.settings.hide_ms;
+}
+
+void render_row(PlayPreviewState& preview)
+{
+    auto& bar = preview.quickbar;
+    const auto& settings = bar.settings;
+    const auto escape = [](const std::string& value) { return Rml::StringUtilities::EncodeRml(value); };
+    auto* doc = preview.inventory_document;
+    auto* root = doc->GetElementById("play_quickbar");
+    std::string markup;
+    if (bar.row) {
+        markup += fmt::format("<span class=\"quickbar_modifier\">{}</span>", escape(settings.row_labels[bar.row]));
+    }
+    for (size_t column = 0; column < settings.keys.size(); ++column) {
+        const auto i = bar.row * server::quickbar_columns + column;
+        const auto& binding = bar.bindings[i];
+        const auto& slot = bar.items[i];
+        const auto action = slot.actions == server::item_action_stow ? "Unequip"
+            : slot.actions == server::item_action_use                ? "Use"
+            : slot.actions                                           ? "Equip"
+                                                                     : "Pending";
+        const bool bound = binding.item != ObjectHandle{};
+        const auto title = bound ? fmt::format("{} · {} · Right-click to clear", binding.name, action) : "Drag a carried item here";
+        markup += fmt::format("<button class=\"quickslot{}{}\" data-quickslot=\"{}\" title=\"{}\">",
+            bound ? " bound" : "", slot.actions == server::item_action_stow ? " worn" : "", i, escape(title));
+        if (!binding.icon.empty()) {
+            const float scale = 32.0f / float(std::max({1, binding.width, binding.height}));
+            markup += fmt::format("<img style=\"width:{}dp;height:{}dp\" src=\"{}\"/>",
+                scale * float(binding.width), scale * float(binding.height), escape(binding.icon));
+        } else if (bound) {
+            markup += "<span class=\"quickslot_fallback\">" + escape(binding.name) + "</span>";
+        }
+        markup += "<span class=\"quickslot_key\">" + escape(settings.labels[column]) + "</span>";
+        if (slot.stack > 1) { markup += fmt::format("<span class=\"quickslot_count\">{}</span>", slot.stack); }
+        markup += "</button>";
+    }
+    root->SetInnerRML(markup);
+    bar.dirty = false;
+}
+
+} // namespace
+
+void load_quickbar_settings(QuickbarSettings& settings, const std::filesystem::path& defaults,
+    const std::filesystem::path& overrides)
+{
+    settings = {};
+    for (int i = 0; i < 12; ++i) {
+        settings.keys.push_back(SDLK_F1 + i);
+        settings.labels.push_back(fmt::format("F{}", i + 1));
+    }
+    settings.preview_modifier = SDL_KMOD_ALT;
+    settings.preview_debug_key = SDLK_F8;
+    settings.preview_exit_key = SDLK_F9;
+    settings.modifiers = {0, SDL_KMOD_SHIFT, SDL_KMOD_CTRL};
+    settings.row_labels = {"None", "Shift", "Ctrl"};
+    for (const auto& path : {defaults, overrides}) {
+        std::ifstream file{path};
+        if (!file) { continue; }
+        try {
+            settings = read_layout(settings, nlohmann::json::parse(file));
+        } catch (const std::exception& ex) {
+            LOG_F(WARNING, "[quickbar] Ignoring {}: {}", path.string(), ex.what());
+        }
+    }
+}
+
+bool toggle_quickbar_auto_hide(PlayQuickbar& bar, const std::filesystem::path& overrides)
+{
+    if (overrides.empty()) { return false; }
+    const bool enabled = !bar.settings.auto_hide;
+    auto values = nlohmann::json::object();
+    try {
+        if (std::filesystem::exists(overrides)) {
+            std::ifstream file{overrides};
+            values = nlohmann::json::parse(file);
+            // Refuse to overwrite an invalid layout that startup would ignore.
+            (void)read_layout(bar.settings, values);
+        }
+        values["auto_hide"] = enabled;
+        if (!write_client_preferences(overrides, values)) { return false; }
+    } catch (const std::exception& ex) {
+        LOG_F(WARNING, "[quickbar] Cannot update {}: {}", overrides.string(), ex.what());
+        return false;
+    }
+    bar.settings.auto_hide = enabled;
+    bar.reveal_until = 0;
+    return true;
+}
+
+bool quickbar_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point)
+{
+    if (!preview.quickbar.visible || !preview.inventory_document) { return false; }
+    auto* root = preview.inventory_document->GetElementById("play_quickbar");
+    return root && (root->IsPseudoClassSet("active") || root->IsPointWithinElement(point));
+}
+
+void reset_play_quickbar(PlayPreviewState& preview)
+{
+    auto layout = std::move(preview.quickbar.settings);
+    preview.quickbar = {};
+    preview.quickbar.settings = std::move(layout);
+    if (auto* doc = preview.inventory_document) {
+        if (auto* edge = doc->GetElementById("quickbar_edge")) { edge->SetClass("visible", false); }
+        if (auto* root = doc->GetElementById("play_quickbar")) { root->SetInnerRML(""); }
+        if (!preview.inventory_visible) { doc->Hide(); }
+    }
+}
+
+void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::Vector2f mouse,
+    uint16_t modifiers, uint64_t now_ms, bool blocked)
+{
+    auto* doc = preview.inventory_document;
+    if (!doc) { return; }
+    auto& bar = preview.quickbar;
+    const auto actor = live ? live->controlled_actor : preview.session.actor();
+    if (bar.actor != actor || bar.live != live) {
+        reset_play_quickbar(preview);
+        auto* edge = doc->GetElementById("quickbar_edge");
+        if (!edge || !doc->GetElementById("play_quickbar")) {
+            LOG_F(WARNING, "[quickbar] Missing quickbar elements in preview_inventory.rml. Disabling shortcuts.");
+            bar.settings.enabled = false;
+        } else if (bar.settings.enabled) {
+            doc->SetClass("quickbar_" + bar.settings.edge, true);
+            edge->SetClass(bar.settings.edge, true);
+        }
+        bar.actor = actor;
+        bar.live = live;
+    }
+    const auto& settings = bar.settings;
+    bar.blocked = blocked || !settings.enabled || settings.keys.empty() || actor == ObjectHandle{}
+        || (live && (live->phase != LiveSessionPhase::ready || live_controlled_actor_dead(*live) || live_conversation_active(*live)));
+    if (!bar.blocked) {
+        update_items(preview);
+        const auto held = std::ranges::find(settings.modifiers, held_modifiers(modifiers));
+        const size_t row = held == settings.modifiers.end() ? 0 : size_t(held - settings.modifiers.begin());
+        if (bar.row != row) {
+            bar.row = row;
+            bar.dirty = true;
+        }
+    }
+    bool visible = !bar.blocked;
+    if (visible && bar.dirty) { render_row(preview); }
+    if (visible && settings.auto_hide) {
+        const auto dimensions = doc->GetContext()->GetDimensions();
+        const glm::ivec2 pixels{dimensions.x, dimensions.y};
+        const float scale = doc->GetContext()->GetDensityIndependentPixelRatio();
+        // A hidden F9 overlay skips the palette update. Lay out its actual
+        // slots once on entry and again if the viewport or UI scale changes.
+        if (pixels != bar.layout_pixels || scale != bar.layout_scale) {
+            doc->UpdateDocument();
+            bar.layout_pixels = pixels;
+            bar.layout_scale = scale;
+        }
+        auto* root = doc->GetElementById("play_quickbar");
+        const auto bounds = Rml::Rectanglef::FromPositionSize(root->GetAbsoluteOffset(Rml::BoxArea::Border),
+            root->GetBox().GetSize(Rml::BoxArea::Border));
+        const bool hovering = mouse.x >= 0 && mouse.y >= 0 && mouse.x < float(pixels.x) && mouse.y < float(pixels.y)
+            && bounds.Extend(float(settings.reveal_dp) * scale).Contains(mouse);
+        const bool reveal = hovering || preview.inventory_dragging || bar.row != 0 || root->IsPseudoClassSet("active");
+        if (reveal) { bar.reveal_until = now_ms + settings.hide_ms; }
+        visible = reveal || now_ms < bar.reveal_until;
+    }
+    if (bar.visible != visible || (visible && !doc->IsVisible())) {
+        bar.visible = visible;
+        doc->GetElementById("quickbar_edge")->SetClass("visible", visible);
+        if (visible && !doc->IsVisible()) {
+            doc->GetElementById("preview_inventory")->SetClass("closed", !preview.inventory_visible);
+            doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+        }
+        if (!visible && !preview.inventory_visible && doc->IsVisible()) { doc->Hide(); }
+    }
+}
+
+bool preview_shortcut_modifier(const QuickbarSettings& settings, uint16_t modifiers)
+{
+    return held_modifiers(modifiers) == settings.preview_modifier;
+}
+
+bool play_quickbar_key(PlayPreviewState& preview, uint32_t key, uint16_t modifiers)
+{
+    auto& bar = preview.quickbar;
+    const auto& settings = bar.settings;
+    if (bar.blocked || !settings.enabled || bar.actor == ObjectHandle{}) { return false; }
+    const auto column = std::ranges::find(settings.keys, key);
+    const auto row = std::ranges::find(settings.modifiers, held_modifiers(modifiers));
+    if (row == settings.modifiers.end() || column == settings.keys.end()) { return false; }
+    activate_item(preview, (row - settings.modifiers.begin()) * server::quickbar_columns + (column - settings.keys.begin()));
+    return true;
+}
+
+bool handle_quickbar_event(PlayPreviewState& preview, Rml::Event& event)
+{
+    auto* element = event.GetTargetElement();
+    if (!element || !preview.quickbar.visible) { return false; }
+    auto& bar = preview.quickbar;
+    const auto& type = event.GetType();
+    if (!element->IsClassSet("quickslot")) { return false; }
+    const auto index = element->GetAttribute<int>("data-quickslot", -1);
+    if (index < 0 || size_t(index) >= bar.items.size()) { return true; }
+    if (type == "mouseup" && event.GetParameter<int>("button", -1) == 1 && !preview.inventory_dragging) {
+        if (bar.bindings[index].item != ObjectHandle{}) { bind_item(preview, index, {}); }
+    } else if (type == "click") {
+        activate_item(preview, index);
+    } else if (type == "dragover" || type == "dragmove" || type == "dragout" || type == "dragdrop") {
+        const auto& drag = preview.inventory_dragging;
+        const bool accept = drag && !drag->from_loot() && drag->requested_page < 0 && !preview.pending_item
+            && preview.inventory_actor == bar.actor && preview.live_inventory == bar.live;
+        element->SetClass("inventory_drop_target", accept && (type == "dragover" || type == "dragmove"));
+        if (type != "dragdrop" || !accept) { return true; }
+        const auto& rows = preview.inventory_rows;
+        const auto assign = [&](const auto& row) {
+            bind_item(preview, index, {row.item, std::string{rows.text_view(row.name)}, drag->icon_source, row.width, row.height});
+        };
+        if (drag->slot >= 0 && size_t(drag->slot) < rows.equipment.size() && rows.equipment[drag->slot].item == drag->item) {
+            assign(rows.equipment[drag->slot]);
+        } else if (const auto row = std::ranges::find(rows.inventory, drag->item, &InventoryRow::item); row != rows.inventory.end()) {
+            assign(*row);
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+} // namespace nw::toolset

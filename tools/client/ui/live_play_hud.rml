@@ -57,6 +57,8 @@
       pointer-events: none; font-size: 14dp; line-height: 20dp;
     }
     #live_hud_combat.visible { display: block; }
+    .quickbar_bottom #live_hud_combat { bottom: 68dp; }
+    .quickbar_left #live_hud_combat { left: 68dp; }
     #live_hud_combat div { display: block; }
     #live_hud_combat .health_header { display: flex; justify-content: space-between; color: #f1e2c9; font-weight: bold; }
     .health_track { background: #3a3330; height: 5dp; margin: 3dp 0 8dp; }

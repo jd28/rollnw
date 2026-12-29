@@ -328,6 +328,9 @@ auto retain_other_grid(PlayPreviewState& preview, const InventoryViewSnapshot& g
 {
     auto& icons = *preview.inventory_icons;
     const auto count = icons.retained_sources.size();
+    for (const auto& binding : preview.quickbar.bindings) {
+        if (!binding.icon.empty()) { icons.retained_sources.push_back(binding.icon); }
+    }
     if (preview.inventory_dragging && !preview.inventory_dragging->icon_source.empty()) {
         icons.retained_sources.push_back(preview.inventory_dragging->icon_source);
     }
@@ -583,6 +586,7 @@ bool dismiss_play_item_menu(PlayPreviewState& preview)
 
 bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point)
 {
+    if (quickbar_owns_pointer(preview, point)) { return true; }
     if (!preview.inventory_visible || !preview.inventory_document) { return false; }
     auto* panel = preview.inventory_document->GetElementById("preview_inventory");
     if (preview.item_menu.item != ObjectHandle{}) {
@@ -602,7 +606,7 @@ void release_play_inventory_on_map(PlayPreviewState& preview, Rml::Vector2f poin
         || preview.pending_item || !current_inventory(preview)) { return; }
     auto* panel = preview.inventory_document->GetElementById("preview_inventory");
     auto* loot = preview.inventory_document->GetElementById("preview_loot");
-    if (!panel || panel->IsPointWithinElement(point) || preview.inventory_dragging->from_loot()
+    if (!panel || quickbar_owns_pointer(preview, point) || panel->IsPointWithinElement(point) || preview.inventory_dragging->from_loot()
         || (loot && loot->IsVisible() && loot->IsPointWithinElement(point))) { return; }
 
     const auto& drag = *preview.inventory_dragging;
@@ -676,6 +680,9 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
     if (world.loot_chest != ObjectHandle{} && preview.loot_chest != world.loot_chest) {
         preview.inventory_visible = preview.inventory_dirty = true;
     }
+    auto* inventory = doc->GetElementById("preview_inventory");
+    const bool closing = !inventory->IsClassSet("closed");
+    inventory->SetClass("closed", !preview.inventory_visible || !available);
     if (!preview.inventory_visible || !available) {
         dismiss_play_item_menu(preview);
         if (available && !preview.inventory_visible && preview.loot_chest != ObjectHandle{} && doc->IsVisible()) {
@@ -694,9 +701,9 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
             preview.inventory_selection = ObjectHandle{};
         }
         preview.inventory_visible = false;
-        doc->GetElementById("preview_inventory_tooltip")->SetClass("visible", false);
+        if (closing) { doc->GetElementById("preview_inventory_tooltip")->SetClass("visible", false); }
         cancel_play_inventory_drag(preview);
-        if (doc->IsVisible()) { doc->Hide(); }
+        if (!preview.quickbar.visible && doc->IsVisible()) { doc->Hide(); }
         return;
     }
     sync_loot(preview, world);
@@ -803,12 +810,16 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
 
 void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
 {
-    if (!preview_.inventory_visible || (!preview_.live_inventory && !preview_.session.active())) { return; }
+    if (!preview_.quickbar.visible && (!preview_.inventory_visible || (!preview_.live_inventory && !preview_.session.active()))) { return; }
     auto* target = event.GetTargetElement();
     if (!target || target->GetOwnerDocument() != preview_.inventory_document) { return; }
     // The SDK handle owns window movement, including its default drag action.
     if (target->GetId() == "preview_inventory_move" || target->GetId() == "preview_loot_move") { return; }
     const auto& type = event.GetType();
+    if ((type != "dragdrop" || current_inventory(preview_)) && handle_quickbar_event(preview_, event)) {
+        event.StopPropagation();
+        return;
+    }
     if (type == "mouseup" && event.GetParameter<int>("button", -1) == 1) {
         event.StopPropagation();
         open_item_menu(preview_, *target, event);
@@ -828,7 +839,8 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
     if (type == "mouseover" || type == "mousemove" || type == "mouseout") {
         auto* tooltip = preview_.inventory_document->GetElementById("preview_inventory_tooltip");
         auto* control = target;
-        while (control && !control->IsClassSet("preview_inventory_item") && !control->IsClassSet("preview_equipment_slot")) {
+        while (control && !control->IsClassSet("preview_inventory_item") && !control->IsClassSet("preview_equipment_slot")
+            && !control->IsClassSet("quickslot")) {
             control = control->GetParentNode();
         }
         const auto name = control ? control->GetAttribute<Rml::String>("title", "") : Rml::String{};
@@ -924,7 +936,9 @@ void PlayPreviewInventoryListener::ProcessEvent(Rml::Event& event)
         auto* destination = drop_target(target);
         if (!preview_.inventory_dragging || !source || !destination || source->GetOwnerDocument() != preview_.inventory_document) { return; }
         if (destination->IsClassSet("preview_inventory_page")) {
-            if (type == "dragover") { select_inventory_page(preview_, *destination); }
+            if (type == "dragover" && destination->IsClassSet("preview_inventory_page_mark")) {
+                select_inventory_page(preview_, *destination);
+            }
             return;
         }
         const auto& drag = *preview_.inventory_dragging;

@@ -23,6 +23,8 @@ constexpr uint16_t sim_conversation_wire_version = 2;
 constexpr uint16_t sim_journal_wire_version = 2;
 
 constexpr size_t sim_command_batch_limit = 16;
+constexpr size_t quickbar_columns = 12;
+constexpr size_t quickbar_capacity = 3 * quickbar_columns;
 constexpr size_t sim_pose_frame_actor_limit = 256;
 constexpr size_t sim_pose_frame_removed_limit = 256;
 constexpr size_t sim_event_batch_limit = 64;
@@ -83,6 +85,7 @@ enum class SimCommandKind : uint8_t {
     loot = 24,                      // target = placeable or remains, flags = LootOperation, param0/1 = item low/high, param2 = packed cell or page
     inspect_item = 25,              // target = item, param0 = -2 loot / -1 pack / equipment slot, param1 = positive menu request id
     use_item = 26,                  // target = item in the actor's backpack
+    bind_quickslot = 27,            // target = owned item or empty to clear, param0 = position, param1 = request id
 };
 
 enum class LootOperation : uint8_t { close = 1,
@@ -177,7 +180,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimCommandKind::move_axis)
-        && raw <= static_cast<uint8_t>(SimCommandKind::use_item);
+        && raw <= static_cast<uint8_t>(SimCommandKind::bind_quickslot);
 }
 
 [[nodiscard]] constexpr bool is_dm_command_kind(SimCommandKind kind) noexcept

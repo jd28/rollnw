@@ -37,6 +37,19 @@
 
 namespace nw::toolset::client_application_detail {
 namespace {
+void update_quickbar(ClientApplicationSurfaces& surfaces, ClientApplicationState& state, LivePlaySession* live)
+{
+    Rml::Vector2f point{-1, -1};
+    if (state.play_preview.quickbar.settings.auto_hide && SDL_GetMouseFocus() == surfaces.window) {
+        float x, y;
+        SDL_GetMouseState(&x, &y);
+        point = to_context_point(surfaces.window, x, y);
+    }
+    const bool blocked = state.shell.command_palette_visible || state.command_view.command_form
+        || (live && (!state.live_play.scene_installed || state.live_play.hud.defeated || state.live_play.hud.journal_open || !state.live_play.hud.history.empty()));
+    sync_play_quickbar(state.play_preview, live, point, SDL_GetModState(), SDL_GetTicks(), blocked);
+}
+
 // Owned by the frame loop so the stream closes before SDL_Quit. Headless
 // sessions and installations without the sound files can still use potions.
 using PotionAudio = std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)>;
@@ -571,6 +584,7 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
         }
     }
     nw::toolset::sync_play_preview_inventory(state.play_preview);
+    if (state.play_preview.session.active()) { update_quickbar(surfaces, state, nullptr); }
     if (state.play_preview.session.active() && viewer_viewport) {
         std::optional<glm::vec2> hover_pixel;
         if (SDL_GetMouseFocus() == surfaces.window && SDL_GetKeyboardFocus() == surfaces.window
@@ -908,6 +922,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             } else if (state.play_preview.live_inventory) {
                 nw::toolset::sync_play_preview_inventory(state.play_preview);
             }
+            update_quickbar(surfaces, state, &state.live_play.session);
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
                 state.live_play.hud.diagnostic = state.live_play.diagnostic;
                 ++state.live_play.hud.revision;
@@ -1002,13 +1017,12 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 live_rect.x, surfaces.frame_height - static_cast<int>(live_rect.height),
                 state.live_play.damage_numbers);
             if (state.shell.command_palette_visible
-                && (state.live_play.session.role != nw::server::SimSessionRole::dm
-                    || state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready)) {
-                toggle_live_dm_command_palette(surfaces.context, palette_context, surfaces.doc,
+                && state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready) {
+                toggle_live_command_palette(surfaces.context, palette_context, surfaces.doc,
                     surfaces.palette_doc, state, false);
             } else {
-                nw::toolset::refresh_live_dm_command_palette_query(
-                    surfaces.palette_doc, state.command_view, state.shell.command_palette_visible);
+                nw::toolset::refresh_live_command_palette_query(
+                    surfaces.palette_doc, state.command_view, state.live_play.session.role, state.shell.command_palette_visible);
             }
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
@@ -1104,7 +1118,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
         Uint64 palette_end_counter = overlay_end_counter;
         if (state.shell.command_palette_visible || state.command_view.command_form
-            || state.play_preview.inventory_visible
+            || state.play_preview.inventory_visible || state.play_preview.quickbar.visible
             || project_load_overlay_active(state)
             || state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending()) {
             const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};

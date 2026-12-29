@@ -22,6 +22,19 @@ private:
     PlayPreviewState& preview_;
 };
 
+// Layout comes from the UI package, then the user's optional overrides.
+// Rows are held modifiers, column order defines the visible key labels.
+void load_quickbar_settings(QuickbarSettings& settings, const std::filesystem::path& defaults,
+    const std::filesystem::path& overrides);
+[[nodiscard]] bool toggle_quickbar_auto_hide(PlayQuickbar& bar, const std::filesystem::path& overrides);
+void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::Vector2f mouse,
+    uint16_t modifiers, uint64_t now_ms, bool blocked);
+void reset_play_quickbar(PlayPreviewState& preview);
+bool preview_shortcut_modifier(const QuickbarSettings& settings, uint16_t modifiers);
+bool play_quickbar_key(PlayPreviewState& preview, uint32_t key, uint16_t modifiers);
+bool quickbar_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point);
+bool handle_quickbar_event(PlayPreviewState& preview, Rml::Event& event);
+
 bool dismiss_play_item_menu(PlayPreviewState& preview);
 bool cancel_play_inventory_drag(PlayPreviewState& preview);
 bool play_inventory_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point);

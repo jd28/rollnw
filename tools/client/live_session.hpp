@@ -267,6 +267,7 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
 bool apply_live_dm_areas_chunk_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
 
 [[nodiscard]] bool live_controlled_actor_dead(const LivePlaySession& session) noexcept;
+[[nodiscard]] bool live_conversation_active(const LivePlaySession& session) noexcept;
 
 // Dense read helpers (return nullptr if not present).
 [[nodiscard]] const LiveActorState* find_live_actor(const LivePlaySession& session, ObjectHandle actor) noexcept;

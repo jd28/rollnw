@@ -85,7 +85,7 @@ void toggle_command_palette(Rml::Context* context,
     ClientApplicationState& state,
     bool visible);
 
-void toggle_live_dm_command_palette(Rml::Context* context,
+void toggle_live_command_palette(Rml::Context* context,
     Rml::Context* palette_context,
     Rml::ElementDocument* doc,
     Rml::ElementDocument* palette_doc,
@@ -93,7 +93,7 @@ void toggle_live_dm_command_palette(Rml::Context* context,
     bool visible);
 
 // Returns true when the command armed the DM jump targeting cursor ("cross").
-bool execute_live_dm_palette_command(Rml::Context* context,
+bool execute_live_palette_command(Rml::Context* context,
     Rml::Context* palette_context,
     Rml::ElementDocument* doc,
     Rml::ElementDocument* palette_doc,

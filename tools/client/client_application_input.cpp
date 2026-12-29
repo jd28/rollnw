@@ -401,6 +401,7 @@ static void release_inventory_drag(ClientApplicationSurfaces& surfaces, ClientRe
 {
     const auto input = client_input_ownership(state);
     if (!input.world_available || input.world_input_blocked || input.command_modal
+        || quickbar_owns_pointer(state.play_preview, point)
         || point_within_element(state.play_preview.inventory_document, "preview_inventory", point)
         || point_within_element(state.play_preview.inventory_document, "preview_loot", point)) { return; }
 
@@ -522,7 +523,7 @@ void poll_client_input(ClientApplicationSurfaces& surfaces, ClientRenderer& rend
             }
         }
 
-        if (state.play_preview.inventory_visible && !state.shell.command_palette_visible && !state.command_view.command_form) {
+        if ((state.play_preview.inventory_visible || state.play_preview.quickbar.visible) && !state.shell.command_palette_visible && !state.command_view.command_form) {
             // A gesture stays with the surface where it started, even if the
             // pointer crosses the panel while steering, orbiting or dragging.
             const auto& preview = state.play_preview;

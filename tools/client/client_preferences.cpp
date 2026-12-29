@@ -87,7 +87,9 @@ void write_dock_preferences(nlohmann::json& prefs, const nw::toolset::DockLayout
     }
 }
 
-bool write_preferences(const std::filesystem::path& path, const nlohmann::json& prefs)
+} // namespace
+
+bool write_client_preferences(const std::filesystem::path& path, const nlohmann::json& prefs)
 {
     std::error_code ec;
     if (const auto parent = path.parent_path(); !parent.empty()) {
@@ -118,8 +120,6 @@ bool write_preferences(const std::filesystem::path& path, const nlohmann::json& 
     }
     return true;
 }
-
-} // namespace
 
 std::filesystem::path client_preferences_path()
 {
@@ -188,7 +188,7 @@ bool save_ui_preferences(const std::filesystem::path& path,
     prefs.erase("bottom_dock_height_px");
     prefs.erase("terminal_height_px");
 
-    return write_preferences(path, prefs);
+    return write_client_preferences(path, prefs);
 }
 
 bool save_toolset_language_preference(const std::filesystem::path& path,
@@ -207,7 +207,7 @@ bool save_toolset_language_preference(const std::filesystem::path& path,
     auto& ui = prefs["ui"];
     if (!ui.is_object()) { ui = nlohmann::json::object(); }
     ui["toolset_language"] = std::string{Language::to_string(language)};
-    return write_preferences(path, prefs);
+    return write_client_preferences(path, prefs);
 }
 
 void remember_recent_project(const std::filesystem::path& preferences_path, const DockLayout& docks,

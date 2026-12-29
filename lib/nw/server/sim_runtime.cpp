@@ -539,6 +539,10 @@ void flush_sim_tick_events_to_sessions(SimRuntime& runtime)
             for (const auto& ev : runtime.peer_events[s]) {
                 if (ev.kind == SimEventKind::control_changed || ev.kind == SimEventKind::area_changed) {
                     if (ev.kind == SimEventKind::area_changed) { session.visible_open_containers.clear(); }
+                    if (ev.kind == SimEventKind::control_changed) {
+                        session.quick_items = {};
+                        session.quickbar_request = 0;
+                    }
                     session.inventory_page = 0;
                     session.inventory_dirty = session.equipment_visual_dirty = true;
                 }
@@ -1924,6 +1928,25 @@ bool enqueue_sim_commands(SimRuntime& runtime, uint32_t session_index,
             continue;
         }
 
+        // A shortcut subscribes to an owned item's display. Like inspection,
+        // membership is checked at publication and confers no permission to use it.
+        if (cmd.kind == SimCommandKind::bind_quickslot) {
+            if (cmd.param0 < 0 || size_t(cmd.param0) >= quickbar_capacity || cmd.param1 <= 0 || cmd.flags
+                || (cmd.target != ObjectHandle{} && (cmd.target.type != ObjectType::item || cmd.target.id == object_invalid || cmd.target.version == ObjectHandle::max_version))) {
+                results[i] = Status::invalid_input;
+                if (out_stats) { ++out_stats->rejected_invalid; }
+                push_peer_rejection(runtime, session_index, cmd, Status::invalid_input);
+                continue;
+            }
+            session.quick_items[cmd.param0] = cmd.target;
+            session.quickbar_request = cmd.param1;
+            session.inventory_dirty = true;
+            session.last_sequence = cmd.sequence;
+            results[i] = Status::ok;
+            if (out_stats) { ++out_stats->admitted; }
+            continue;
+        }
+
         // A page read cannot replace a queued action or interrupt an approach.
         if (cmd.kind == SimCommandKind::inventory_page) {
             const auto* actor = kernel::objects().get<Creature>(binding.actor);
@@ -2017,6 +2040,8 @@ void reset_sim_session_state(SimRuntime& runtime, uint32_t session_index) noexce
     session.loot = {};
     session.visible_open_containers.clear();
     session.inventory_page = 0;
+    session.quick_items = {};
+    session.quickbar_request = 0;
     session.inventory_dirty = session.equipment_visual_dirty = false;
     session.journal_snapshot_dirty = false;
     session.journal_snapshot_baseline = true;
@@ -3039,6 +3064,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             case SimCommandKind::equipment_visibility:
             case SimCommandKind::inventory_page:
             case SimCommandKind::inspect_item:
+            case SimCommandKind::bind_quickslot:
             case SimCommandKind::none:
                 break;
             }

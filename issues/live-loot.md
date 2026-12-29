@@ -204,3 +204,30 @@ Live checkpoints save poses and vitals. Inventory changes and remaining
 countdown durations aren't part of the checkpoint format. On load, fully
 decayed bodies stay hidden. Other dead actors use the restored grids,
 and pending decay timers start over.
+
+## Item shortcuts
+
+One controlled character has up to 36 item references for the session.
+The client owns the local labels and icons. Each binding refers to a specific
+item handle, independent of the pack page or equipment slot. The server
+receives command 27 with the zero-based position in `param0`, a positive
+request number in `param1`, and the item handle or an empty target to clear.
+This changes the private inventory subscription without interrupting an action.
+Control changes and disconnects clear the references.
+
+F9 and live inventory publication both project the 36 positions on an
+inventory revision or binding change. Each occupied position checks up to
+14 equipment slots and pack membership before calling the profile's
+`quickbar_item(creature, item, worn)`. The worn index is −1 for the pack.
+The result is a 32-bit integer. Its high 16 bits carry the stack count
+(1–65535). Set exactly one low bit, 0–13 for the preferred equipment slot,
+14 for use or 15 for stowing worn gear. A zero count, invalid action, missing
+item or lost ownership clears the shortcut. Activation goes through the
+regular action checks and animation timing.
+
+After the first binding request, RNIV v8 includes the v3 hidden-slot mask
+and then a u32 request number and a u8 count before the equipment footprints.
+Only occupied slots follow. Each adds a u8 position, u64 handle and u32
+profile result, at most 468 bytes for 36 entries. Each update replaces all
+positions. The client waits for its latest binding request before applying
+the list. Container views and other clients receive no shortcut data.

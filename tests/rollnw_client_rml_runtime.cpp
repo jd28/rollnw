@@ -5,8 +5,15 @@
 #include "pc_input.hpp"
 #include "play_preview_inventory.hpp"
 #include "shell_view.hpp"
+#include "toolset_backend.hpp"
 
+#include <nw/gameplay/conversation.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/objects/Area.hpp>
+#include <nw/objects/Creature.hpp>
+#include <nw/objects/Item.hpp>
+#include <nw/objects/Module.hpp>
+#include <nw/objects/ObjectManager.hpp>
 #include <nw/server/sim_world.hpp>
 #include <nw/util/scope_exit.hpp>
 
@@ -18,6 +25,7 @@
 #include <RmlUi/Core/SystemInterface.h>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <filesystem>
@@ -445,6 +453,11 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
         ASSERT_TRUE(origin && dot);
         context->ProcessMouseMove(int(origin->GetAbsoluteLeft()) + 8, int(origin->GetAbsoluteTop()) + 8, 0);
         context->ProcessMouseButtonDown(0, 0);
+        auto* previous = doc->GetElementById("preview_loot_previous");
+        ASSERT_TRUE(previous);
+        context->ProcessMouseMove(int(previous->GetAbsoluteLeft()) + 12, int(previous->GetAbsoluteTop()) + 12, 0);
+        context->Update();
+        EXPECT_EQ(session.pending_commands.size(), count);
         context->ProcessMouseMove(int(dot->GetAbsoluteLeft()) + 12, int(dot->GetAbsoluteTop()) + 12, 0);
         context->Update();
         ASSERT_TRUE(panel.inventory_dragging);
@@ -702,12 +715,318 @@ TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
     EXPECT_FALSE(panel.pending_item);
     EXPECT_TRUE(doc->IsVisible());
     EXPECT_EQ(session.pending_commands.size(), before_move + 1);
+
+    // Drag the server-only item onto a shortcut. Even a walkable hit below
+    // the bar must never turn the gesture into a world drop.
+    auto& bar = panel.quickbar;
+    const auto defaults = source / "tools/client/ui/quickbar.json";
+    load_quickbar_settings(bar.settings, defaults, {});
+    ASSERT_EQ(bar.settings.keys.size(), 12u);
+    ASSERT_EQ(bar.settings.modifiers.size(), 3u);
+    EXPECT_EQ(bar.settings.preview_debug_key, SDLK_F8);
+    EXPECT_EQ(bar.settings.preview_exit_key, SDLK_F9);
+    EXPECT_TRUE(preview_shortcut_modifier(bar.settings, SDL_KMOD_LALT));
+    EXPECT_FALSE(preview_shortcut_modifier(bar.settings, 0));
+    const auto sync_bar = [&](uint64_t time, uint16_t mods = 0, Rml::Vector2f point = {100, 100}) {
+        sync_play_quickbar(panel, &session, point, mods, time, false);
+        context->Update();
+    };
+    sync_bar(1);
+    auto* first = doc->QuerySelector(".quickslot");
+    ASSERT_TRUE(first && first->IsVisible());
+    EXPECT_EQ(doc->QuerySelector(".quickbar_modifier"), nullptr);
+    const Rml::Vector2f hot{first->GetAbsoluteLeft() + 18, first->GetAbsoluteTop() + 19};
+    EXPECT_GT(hot.y, 600);
+    auto* pack = doc->GetElementById("preview_inventory");
+    EXPECT_LT(pack->GetAbsoluteTop() + pack->GetOffsetHeight(), first->GetAbsoluteTop());
+    EXPECT_TRUE(quickbar_owns_pointer(panel, hot));
+    // Bind the same item to F1, Shift+F2 and Ctrl+F3 before the server
+    // replies. Switching rows during a drag must keep the source intact.
+    nw::ObjectHandle bound{};
+    const std::array<uint16_t, 3> modifiers{0, SDL_KMOD_LSHIFT, SDL_KMOD_RCTRL};
+    for (size_t row = 0; row < modifiers.size(); ++row) {
+        occupied = doc->QuerySelector(".preview_inventory_item");
+        ASSERT_NE(occupied, nullptr);
+        context->ProcessMouseMove(int(occupied->GetAbsoluteLeft()) + 8, int(occupied->GetAbsoluteTop()) + 8, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(int(outside.x), int(outside.y), 0);
+        sync_bar(2, modifiers[row]);
+        ASSERT_TRUE(panel.inventory_dragging);
+        if (row == 0) { bound = panel.inventory_dragging->item; }
+        // Crossing either arrow en route to the quickbar must leave the drag on its source page.
+        const auto before_bind = session.pending_commands.size();
+        auto* arrow = doc->GetElementById(row == 1 ? "preview_inventory_next" : "preview_inventory_previous");
+        ASSERT_TRUE(arrow);
+        context->ProcessMouseMove(int(arrow->GetAbsoluteLeft()) + 12, int(arrow->GetAbsoluteTop()) + 12, 0);
+        context->Update();
+        ASSERT_TRUE(panel.inventory_dragging);
+        EXPECT_EQ(panel.inventory_dragging->requested_page, -1);
+        EXPECT_EQ(session.pending_commands.size(), before_bind);
+        Rml::ElementList slots;
+        doc->QuerySelectorAll(slots, "#play_quickbar button");
+        ASSERT_EQ(slots.size(), 12u);
+        auto* strip = doc->GetElementById("play_quickbar");
+        const float left = slots.front()->GetAbsoluteLeft() - strip->GetAbsoluteLeft();
+        const float right = strip->GetAbsoluteLeft() + strip->GetOffsetWidth() - slots.back()->GetAbsoluteLeft() - slots.back()->GetOffsetWidth();
+        EXPECT_NEAR(left, right, 1);
+        EXPECT_NEAR(slots.front()->GetAbsoluteLeft() + 18, hot.x, 1);
+        if (row) {
+            auto* label = doc->QuerySelector(".quickbar_modifier");
+            ASSERT_TRUE(label && label->IsVisible());
+            EXPECT_EQ(label->GetInnerRML(), bar.settings.row_labels[row]);
+            EXPECT_LE(label->GetAbsoluteTop() + label->GetOffsetHeight(), strip->GetAbsoluteTop() + 1);
+        }
+        const Rml::Vector2f point{slots[row]->GetAbsoluteLeft() + 18, slots[row]->GetAbsoluteTop() + 19};
+        context->ProcessMouseMove(int(point.x), int(point.y), 0);
+        context->Update();
+        const auto index = row * nw::server::quickbar_columns + row;
+        release_play_inventory_on_map(panel, point, ground);
+        context->ProcessMouseButtonUp(0, 0);
+        EXPECT_FALSE(panel.pending_item || panel.inventory_dragging);
+        ASSERT_EQ(session.pending_commands.size(), before_bind + 1);
+        ASSERT_EQ(session.pending_commands.back().kind, Kind::bind_quickslot);
+        EXPECT_EQ(session.pending_commands.back().target, bound);
+        EXPECT_EQ(session.pending_commands.back().param0, int(index));
+        sync_bar(2, modifiers[row]);
+        EXPECT_EQ(bar.bindings[index].item, bound);
+        EXPECT_TRUE(play_quickbar_key(panel, bar.settings.keys[row], modifiers[row]));
+        EXPECT_EQ(session.pending_commands.size(), before_bind + 1);
+        session.inventory->quick_items[index] = {bound, nw::server::item_action_use, 3};
+    }
+    session.inventory->quickbar_request = bar.request;
+    session.inventory->icons.context.sequence = ++session.inventory->grid.context.sequence;
+    sync_play_preview_inventory(panel);
+    sync_bar(3);
+    ASSERT_TRUE(doc->QuerySelector(".quickslot_count"));
+    EXPECT_EQ(doc->QuerySelector(".quickslot_count")->GetInnerRML(), "3");
+    doc->GetElementById("preview_inventory_previous")->Click();
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);
+    EXPECT_EQ(session.pending_commands.back().param0, 0);
     doc->GetElementById("preview_inventory_next")->Click();
     EXPECT_EQ(session.pending_commands.back().kind, Kind::inventory_page);
     EXPECT_EQ(session.pending_commands.back().param0, 2);
     doc->GetElementById("preview_inventory_close")->Click();
-    EXPECT_FALSE(doc->IsVisible());
+    EXPECT_TRUE(doc->IsVisible());
     EXPECT_EQ(panel.live_inventory, nullptr);
+    context->Update();
+    EXPECT_FALSE(doc->GetElementById("preview_inventory")->IsVisible());
+    EXPECT_TRUE(play_inventory_owns_pointer(panel, hot));
+
+    // A finished dialogue stays in the session. Attacking afterward must
+    // leave the bar available for the first potion in combat.
+    using Status = nw::gameplay::ConversationStatus;
+    session.active_conversation.emplace().status = uint8_t(Status::active);
+    sync_bar(4);
+    EXPECT_FALSE(bar.visible);
+    EXPECT_FALSE(play_quickbar_key(panel, SDLK_F1, 0));
+    session.active_conversation->status = uint8_t(Status::ended);
+    const LiveActionRequest attack{.kind = Kind::attack_target, .target = {nw::ObjectID{98}, nw::ObjectType::creature, 1}};
+    ASSERT_EQ(enqueue_live_actions(session, {&attack, 1}).enqueued, 1u);
+    sync_bar(4);
+    ASSERT_TRUE(bar.visible && doc->IsVisible());
+    for (size_t row = 0; row < modifiers.size(); ++row) {
+        const auto before_use = session.pending_commands.size();
+        EXPECT_TRUE(play_quickbar_key(panel, bar.settings.keys[row], modifiers[row]));
+        ASSERT_EQ(session.pending_commands.size(), before_use + 1);
+        EXPECT_EQ(session.pending_commands.back().kind, Kind::use_item);
+        EXPECT_EQ(session.pending_commands.back().target, bound);
+    }
+    const auto after_use = session.pending_commands.size();
+    EXPECT_TRUE(play_quickbar_key(panel, SDLK_F1, SDL_KMOD_LSHIFT));
+    EXPECT_FALSE(play_quickbar_key(panel, SDLK_F9, SDL_KMOD_RALT));
+    EXPECT_EQ(session.pending_commands.size(), after_use);
+    sync_bar(4, SDL_KMOD_RCTRL);
+    ASSERT_TRUE(doc->QuerySelector("[data-quickslot='35']"));
+    sync_bar(5, SDL_KMOD_LSHIFT);
+    ASSERT_TRUE(doc->QuerySelector("[data-quickslot='12']"));
+    EXPECT_NEAR(doc->QuerySelector("[data-quickslot='12']")->GetAbsoluteLeft() + 18, hot.x, 1);
+    session.inventory->quick_items[0] = {bound, 1u << 4, 1};
+    ++session.inventory->grid.context.sequence;
+    sync_bar(6);
+    context->ProcessMouseMove(int(hot.x), int(hot.y), 0);
+    context->ProcessMouseButtonDown(0, 0);
+    context->ProcessMouseButtonUp(0, 0);
+    ASSERT_EQ(session.pending_commands.back().kind, Kind::equip_item);
+    EXPECT_EQ(session.pending_commands.back().param0, 4);
+    session.inventory->quick_items[0] = {bound, nw::server::item_action_stow, 1, 4};
+    ++session.inventory->grid.context.sequence;
+    sync_bar(7);
+    EXPECT_TRUE(play_quickbar_key(panel, SDLK_F1, 0));
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::unequip_item);
+    EXPECT_EQ(session.pending_commands.back().param0, 4);
+    context->ProcessMouseMove(int(hot.x), int(hot.y), 0);
+    context->ProcessMouseButtonDown(1, 0);
+    context->ProcessMouseButtonUp(1, 0);
+    EXPECT_EQ(session.pending_commands.back().kind, Kind::bind_quickslot);
+    EXPECT_EQ(session.pending_commands.back().target, nw::ObjectHandle{});
+    EXPECT_EQ(bar.bindings[0].item, nw::ObjectHandle{});
+    ToolsetBackend backend;
+    backend.bind_quickbar(bar, directory / "quickbar.json");
+    ASSERT_TRUE(backend.execute_command("quickbar.auto_hide", {}, {.source = CommandSource::palette}).ok());
+    EXPECT_EQ(bar.bindings[13].item, bound);
+    const auto later = 8u;
+    sync_bar(later);
+    EXPECT_FALSE(doc->IsVisible());
+    EXPECT_FALSE(quickbar_owns_pointer(panel, hot));
+    sync_bar(later + 1, 0, {10, 659}); // Same edge, well outside the bar.
+    EXPECT_FALSE(doc->IsVisible());
+    sync_bar(later + 2, 0, hot);
+    ASSERT_TRUE(doc->IsVisible());
+    auto* strip = doc->GetElementById("play_quickbar");
+    const auto top = strip->GetAbsoluteTop();
+    sync_bar(later + 1000, 0, {hot.x, top - 4});
+    EXPECT_TRUE(doc->IsVisible()); // Within the 8dp margin.
+    sync_bar(later + 1100, 0, {hot.x, top - 16});
+    EXPECT_TRUE(doc->IsVisible()); // During the hide delay.
+    sync_bar(later + 2000, 0, {hot.x, top - 16});
+    EXPECT_FALSE(doc->IsVisible());
+    // No visible palette pass between resizing and hovering the new bounds.
+    context->SetDimensions({3841, 2028});
+    context->SetDensityIndependentPixelRatio(1.85f);
+    sync_play_quickbar(panel, &session, hot, 0, later + 2001, false);
+    EXPECT_FALSE(bar.visible);
+    sync_bar(later + 2002, 0, {1920, 1970});
+    EXPECT_TRUE(bar.visible);
+    sync_bar(later + 3000);
+    ASSERT_FALSE(bar.visible);
+    ASSERT_TRUE(backend.live_console_execute("quickbar.auto_hide").ok());
+    sync_bar(later + 3001);
+    EXPECT_TRUE(bar.visible);
+    EXPECT_EQ(bar.bindings[13].item, bound);
+    session.controlled_actor = nw::ObjectHandle{};
+    sync_bar(later + 3002);
+    EXPECT_EQ(bar.request, 0);
+    EXPECT_FALSE(play_quickbar_key(panel, SDLK_F1, 0));
+}
+
+TEST_F(ClientRmlRuntime, LiveInventoryQuickbarInDetachedPreview)
+{
+    using namespace nw::toolset;
+    auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_TRUE(module && module->get_area(0));
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    ASSERT_TRUE(runtime.create_overlay_contexts({960, 660}));
+    auto* context = runtime.contexts().palette;
+    PlayPreviewState panel;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/preview_inventory"}, nw::ResourceType::rml});
+    ASSERT_TRUE(doc);
+    panel.inventory_document = doc;
+    const auto start = start_toolset_preview(panel.session, {.area = module->get_area(0)->handle(), .actor = nw::Resource{nw::Resref{"pl_agent_001"}, nw::ResourceType::utc}, .spawn_position = module->entry_position});
+    ASSERT_TRUE(start.ok()) << start.diagnostic;
+    auto& objects = nw::kernel::objects();
+    auto* hero = objects.get<nw::Creature>(start.actor);
+    auto* belt = objects.load<nw::Item>("x2_it_mbelt001");
+    ASSERT_TRUE(hero && belt && hero->inventory().add_item(belt));
+    auto& bar = panel.quickbar;
+    load_quickbar_settings(bar.settings, source / "tools/client/ui/quickbar.json", {});
+    ToolsetBackend backend;
+    backend.bind_quickbar(bar, directory / "quickbar.json");
+    ASSERT_TRUE(backend.execute_command("quickbar.auto_hide", {}, {.play_preview_active = true}).ok());
+    bar.settings.edge = "left";
+    sync_play_quickbar(panel, nullptr, {100, 100}, 0, 1, false);
+    EXPECT_FALSE(doc->IsVisible());
+    // The vertical layout must reveal on the first hover, including when
+    // there has never been a visible frame from which to save a rectangle.
+    sync_play_quickbar(panel, nullptr, {30, 330}, 0, 2, false);
+    EXPECT_TRUE(doc->IsVisible());
+    context->Update();
+    auto* first = doc->QuerySelector(".quickslot");
+    ASSERT_TRUE(first);
+    const auto first_top = first->GetAbsoluteTop();
+    panel.inventory_actor = start.actor;
+    bar.bindings[20].item = belt->handle();
+    bar.revision = UINT64_MAX;
+    // Shift+F9 uses the ninth slot of the second row, leaving the pack closed.
+    for (const auto action : {PreviewItemAction::equip, PreviewItemAction::unequip}) {
+        sync_play_preview_inventory(panel);
+        sync_play_quickbar(panel, nullptr, {100, 100}, SDL_KMOD_RSHIFT, 2, false);
+        context->Update();
+        ASSERT_TRUE(doc->IsVisible());
+        EXPECT_FALSE(doc->GetElementById("preview_inventory")->IsVisible());
+        auto* slot = doc->QuerySelector("[data-quickslot='20']");
+        ASSERT_TRUE(slot && slot->IsVisible());
+        EXPECT_LT(slot->GetAbsoluteLeft(), 60);
+        auto* label = doc->QuerySelector(".quickbar_modifier");
+        ASSERT_TRUE(label && label->IsVisible());
+        EXPECT_GE(label->GetAbsoluteLeft(), slot->GetAbsoluteLeft() + slot->GetOffsetWidth());
+        EXPECT_NEAR(doc->QuerySelector(".quickslot")->GetAbsoluteTop(), first_top, 1);
+        EXPECT_TRUE(play_quickbar_key(panel, SDLK_F9, SDL_KMOD_RSHIFT));
+        ASSERT_TRUE(panel.pending_item);
+        EXPECT_EQ(panel.pending_item->action, action);
+        EXPECT_EQ(panel.pending_item->slot, static_cast<int>(nw::EquipIndex::belt));
+        PreviewInputSample sample;
+        ASSERT_TRUE(set_preview_item_action(sample, *panel.pending_item));
+        panel.pending_item.reset();
+        const auto result = tick_toolset_preview(panel.session, {&sample, 1}, panel.spatial_rows, panel.locomotion_rows);
+        ASSERT_TRUE(result.action_result.changed);
+    }
+    EXPECT_TRUE(hero->inventory().has_item(belt));
+    reset_play_quickbar(panel);
+    EXPECT_FALSE(doc->IsVisible());
+    EXPECT_EQ(bar.bindings[20].item, nw::ObjectHandle{});
+    stop_toolset_preview(panel.session);
+}
+
+TEST_F(ClientRmlRuntime, LiveInventoryQuickbarOverrides)
+{
+    using namespace nw::toolset;
+    QuickbarSettings layout;
+    const auto defaults = source / "tools/client/ui/quickbar.json";
+    const auto override_file = directory / "quickbar.json";
+    std::ofstream{override_file} << R"({"keys":["1","2"],"rows":["None","Alt"],"preview_modifier":"Ctrl","preview_exit_key":"F11","edge":"left","auto_hide":true,"hide_ms":10})";
+    load_quickbar_settings(layout, defaults, override_file);
+    EXPECT_EQ(layout.keys, (std::vector<uint32_t>{SDLK_1, SDLK_2}));
+    EXPECT_EQ(layout.modifiers, (std::vector<uint16_t>{0, SDL_KMOD_ALT}));
+    EXPECT_TRUE(layout.auto_hide);
+    EXPECT_EQ(layout.edge, "left");
+    EXPECT_EQ(layout.hide_ms, 10);
+    EXPECT_TRUE(preview_shortcut_modifier(layout, SDL_KMOD_RCTRL));
+    EXPECT_EQ(layout.preview_exit_key, SDLK_F11);
+    std::ofstream{override_file} << R"({"enabled":false,"keys":["F1","F1"]})";
+    load_quickbar_settings(layout, defaults, override_file);
+    EXPECT_TRUE(layout.enabled);
+    EXPECT_EQ(layout.keys.size(), 12u);
+}
+
+TEST_F(ClientRmlRuntime, QuickbarAutoHideCommandPreservesOverridesAndRejectsInvalidChanges)
+{
+    using namespace nw::toolset;
+    const auto defaults = source / "tools/client/ui/quickbar.json";
+    const auto path = directory / "quickbar.json";
+    PlayQuickbar bar;
+    load_quickbar_settings(bar.settings, defaults, path);
+    ToolsetBackend backend;
+    backend.bind_quickbar(bar, path);
+    const auto commands = backend.list_commands("quickbar.auto_hide");
+    ASSERT_EQ(commands.size(), 1u);
+    ASSERT_FALSE(bar.settings.auto_hide);
+    ASSERT_TRUE(backend.execute_command(commands.front().id, {}, {.source = CommandSource::palette}).ok());
+    EXPECT_TRUE(bar.settings.auto_hide);
+    EXPECT_EQ(nlohmann::json::parse(std::ifstream{path}), nlohmann::json::parse(R"({"auto_hide":true})"));
+    QuickbarSettings reloaded;
+    load_quickbar_settings(reloaded, defaults, path);
+    EXPECT_TRUE(reloaded.auto_hide);
+    std::ofstream{path} << R"({"auto_hide":true,"keys":["1","2"],"mod_data":{"color":"blue"}})";
+    ASSERT_TRUE(backend.live_console_execute("quickbar.auto_hide").ok());
+    EXPECT_FALSE(bar.settings.auto_hide);
+    load_quickbar_settings(reloaded, defaults, path);
+    EXPECT_FALSE(reloaded.auto_hide);
+    EXPECT_EQ(reloaded.keys, (std::vector<uint32_t>{SDLK_1, SDLK_2}));
+    EXPECT_EQ(nlohmann::json::parse(std::ifstream{path})["mod_data"]["color"], "blue");
+    EXPECT_EQ(backend.live_console_execute("quickbar.auto_hide true").status, CommandStatus::rejected);
+    EXPECT_FALSE(bar.settings.auto_hide);
+    for (auto invalid : {"{", "[]", R"({"auto_hide":"yes"})", R"({"keys":["F1","F1"]})"}) {
+        std::ofstream{path} << invalid;
+        EXPECT_EQ(backend.console_execute("quickbar.auto_hide", {}).status, CommandStatus::failed);
+        EXPECT_FALSE(bar.settings.auto_hide);
+        std::string original;
+        std::getline(std::ifstream{path}, original);
+        EXPECT_EQ(original, invalid);
+    }
+    // A regular file cannot contain the override file.
+    EXPECT_FALSE(toggle_quickbar_auto_hide(bar, path / "quickbar.json"));
+    EXPECT_FALSE(bar.settings.auto_hide);
 }
 
 TEST_F(ClientRmlRuntime, DeathOffersWaitAndRespawnUntilTheServerRevivesThePlayer)

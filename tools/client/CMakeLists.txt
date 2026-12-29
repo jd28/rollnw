@@ -181,6 +181,7 @@ add_executable(rollnw-client
     play_preview_view.cpp
     play_preview_runtime.cpp
     play_preview_inventory.cpp
+    play_quickbar.cpp
     project_import.cpp
     project_resource_drag.cpp
     gameplay_input.cpp

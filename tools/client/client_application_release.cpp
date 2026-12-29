@@ -79,7 +79,7 @@ ClientEventFlow process_client_pointer_up(SDL_Event& event, ClientInputDispatchS
                     if (command_id == "live.launcher") {
                         enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::direct);
                     } else {
-                        const bool armed = execute_live_dm_palette_command(
+                        const bool armed = execute_live_palette_command(
                             context, palette_context, doc, palette_doc, state, command_id);
                         system_interface.SetMouseCursor(armed ? "cross" : "arrow");
                     }

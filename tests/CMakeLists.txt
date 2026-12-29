@@ -604,6 +604,7 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/live_play_hud_view.cpp
         ../tools/client/play_preview_view.cpp
         ../tools/client/play_preview_inventory.cpp
+        ../tools/client/play_quickbar.cpp
         ../tools/client/play_preview_runtime.cpp
         ../tools/client/runtime_input_renderer.cpp
         ../tools/client/client_metrics.cpp

@@ -69,6 +69,37 @@
     #preview_item_details .item_group { margin-top: 12dp; padding-top: 9dp; border-top: 1dp #a38c5e7a; color: #efca85; }
     #preview_item_details #preview_item_done { margin-top: 14dp; background: #393526; text-align: center; color: #f3dcac; }
     #preview_item_details #preview_item_done:hover { background: #615036; }
+    #preview_inventory.closed { display: none; }
+    .quickbar_right #preview_inventory { margin-right: 68dp; }
+    .quickbar_top #preview_inventory, .quickbar_top #preview_loot { margin-top: 60dp; max-height: 84%; }
+    .quickbar_bottom #preview_inventory, .quickbar_bottom #preview_loot { margin-bottom: 60dp; max-height: 84%; }
+    #quickbar_edge { display: flex; visibility: hidden; position: absolute; align-items: center; justify-content: center; pointer-events: none; z-index: 4; }
+    #quickbar_edge.visible { visibility: visible; }
+    #quickbar_edge.bottom, #quickbar_edge.top { left: 0; right: 0; height: 60dp; }
+    #quickbar_edge.bottom { bottom: 0; }
+    #quickbar_edge.top { top: 0; }
+    #quickbar_edge.left, #quickbar_edge.right { top: 0; bottom: 0; width: 60dp; }
+    #quickbar_edge.left { left: 0; }
+    #quickbar_edge.right { right: 0; }
+    #quickbar_edge.left #play_quickbar, #quickbar_edge.right #play_quickbar { flex-direction: column; }
+    #play_quickbar { position: relative; display: flex; align-items: center; justify-content: center; max-width: 98%; max-height: 98%; padding: 3dp; background: #101310ef; border: 1dp #957952; pointer-events: auto; }
+    #play_quickbar, #play_quickbar * { box-sizing: border-box; }
+    #play_quickbar button { padding: 0; margin: 2dp; color: #e2c186; cursor: pointer; }
+    #play_quickbar .quickslot { position: relative; display: flex; justify-content: center; align-items: center; width: 42dp; height: 42dp; overflow: hidden; background: #0c0d0ce6; border: 1dp #574b39; }
+    #play_quickbar .bound { background: #272622; border-color: #9c845f; }
+    #play_quickbar .worn { background: #223743; border-color: #8cc8ed; }
+    #play_quickbar .quickslot:hover, #play_quickbar .inventory_drop_target { border-color: #acf0ff; background: #384d55; }
+    #play_quickbar .quickslot:active { background: #526773; }
+    #play_quickbar img, #play_quickbar span { pointer-events: none; }
+    .quickslot_key, .quickslot_count { position: absolute; padding: 0 2dp; font-size: 10dp; line-height: 12dp; background: #0a0b0cc9; }
+    .quickslot_key { top: 0; left: 0; }
+    .quickslot_count { right: 0; bottom: 0; font-size: 12dp; color: #ffffff; }
+    .quickslot_fallback { font-size: 10dp; word-break: break-word; }
+    .quickbar_modifier { position: absolute; font-size: 11dp; color: #edd097; background: #101310ef; border: 1dp #957952; width: 40dp; height: 20dp; line-height: 18dp; text-align: center; }
+    #quickbar_edge.bottom .quickbar_modifier { left: 5dp; bottom: 100%; }
+    #quickbar_edge.top .quickbar_modifier { left: 5dp; top: 100%; }
+    #quickbar_edge.left .quickbar_modifier { top: 5dp; left: 100%; }
+    #quickbar_edge.right .quickbar_modifier { top: 5dp; right: 100%; }
   </style>
 </head>
 <body>
@@ -91,6 +122,7 @@
         <div id="preview_inventory_grid"></div>
       </div>
     </div>
+    <div id="quickbar_edge"><div id="play_quickbar"></div></div>
     <div id="preview_item_popup">
       <div id="preview_item_title" class="item_heading"></div>
       <div id="preview_item_actions"></div>

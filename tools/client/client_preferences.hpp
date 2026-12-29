@@ -3,6 +3,7 @@
 #include "dock_layout.hpp"
 #include "project.hpp"
 
+#include <nlohmann/json_fwd.hpp>
 #include <nw/i18n/Language.hpp>
 
 #include <filesystem>
@@ -15,6 +16,7 @@ namespace nw::toolset {
 // survives I/O. Invalid fields keep the baseline ignore/clamp policy. Missing
 // files leave defaults; errors are logged and save reports failure.
 [[nodiscard]] std::filesystem::path client_preferences_path();
+[[nodiscard]] bool write_client_preferences(const std::filesystem::path& path, const nlohmann::json& prefs);
 void load_ui_preferences(const std::filesystem::path& path,
     DockLayout& docks, std::vector<RecentProjectEntry>& recent_projects,
     LanguageID* toolset_language = nullptr);

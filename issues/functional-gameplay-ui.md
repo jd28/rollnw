@@ -36,6 +36,7 @@ These screens work today. The questions below are suggestions for the next
 | --- | --- | --- |
 | Combat HUD | Player and target HP, recent results and floating damage | Can you tell which wolf you are fighting after a kill and notice low health without reading the combat log? |
 | [Inventory and equipment](../tools/client/ui/preview_inventory.rml) | Backpack, equipment slots, drag and drop, movement with the panel open | Can you see where the dagger fits, why a move failed and that dragging it onto the map places it there after an approach? |
+| [Item quickbar](../tools/client/README.md#item-quickbar) | Assign carried gear and potions, use three shortcut rows, reveal the bar by hovering over its usual position | Can you find the hidden bar after talking to the scout and use a potion while fighting a wolf? |
 | Journal | Objectives, progress and completion | Can you tell what to do next and whom to return to without reading internal quest tags? |
 | Conversation and history | Replies, locked choices, observers and previous lines | Can you distinguish listening from choosing a reply and return to the current turn after reviewing history? |
 | Item actions and Examine | Right-click a carried, equipped or loot item for available actions and profile-filtered details | Can you tell which hand will receive a weapon, which item is unidentified and how to return to inventory? |

@@ -124,6 +124,7 @@ bool valid_discrete_action_kind(server::SimCommandKind kind) noexcept
     case SimCommandKind::loot:
     case SimCommandKind::use_item:
     case SimCommandKind::inspect_item:
+    case SimCommandKind::bind_quickslot:
     case SimCommandKind::equipment_visibility:
     case SimCommandKind::inventory_page:
     case SimCommandKind::respawn:
@@ -588,6 +589,12 @@ const LiveDoorState* find_live_door(const LivePlaySession& session, uint32_t doo
         return nullptr;
     }
     return &session.doors[it->second];
+}
+
+bool live_conversation_active(const LivePlaySession& session) noexcept
+{
+    // The last snapshot stays available for history and late reply handling.
+    return session.active_conversation && session.active_conversation->status == uint8_t(gameplay::ConversationStatus::active);
 }
 
 bool live_controlled_actor_dead(const LivePlaySession& session) noexcept

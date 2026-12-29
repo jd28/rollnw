@@ -16,6 +16,7 @@
 #include "workspace_views.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <optional>
 #include <tuple>
 
@@ -191,7 +192,7 @@ bool move_loot(const SimLootState& loot, const SimCommand& cmd, Inventory& pack,
 std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool container = false)
 {
     auto& objects = kernel::objects();
-    const auto& session = runtime.sessions[index];
+    auto& session = runtime.sessions[index];
     const auto& binding = runtime.world.session_controls[index];
     const auto actor = container ? session.loot.chest : binding.actor;
     const ViewContext context{runtime.world.incarnation, uint64_t(index) + 1, session.inventory_sequence};
@@ -231,10 +232,29 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     }
     const bool equipped = items.size() > page.items.size();
     const auto hidden = container ? 0 : gameplay::hidden_equipment_slots(actor);
-    if (!container) w.u8(hidden ? 3 : equipped ? 2
-                                               : 1);
+    const bool shortcuts = !container && session.quickbar_request > 0;
+    if (!container) {
+        const uint8_t version = shortcuts ? 8 : hidden ? 3
+            : equipped                                 ? 2
+                                                       : 1;
+        w.u8(version);
+    }
     view_wire::write(w, grid);
-    if (hidden) { w.u32(hidden); }
+    if (hidden || shortcuts) { w.u32(hidden); }
+    if (shortcuts) {
+        QuickItems rows;
+        project_quick_items(actor, session.quick_items, rows);
+        w.u32(session.quickbar_request);
+        w.u8(static_cast<uint8_t>(std::ranges::count_if(rows, [](const auto& row) { return row.actions != 0; })));
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            session.quick_items[i] = row.item;
+            if (!row.actions) { continue; }
+            w.u8(static_cast<uint8_t>(i));
+            w.u64(row.item.to_ull());
+            w.u32((uint32_t(row.stack) << 16) | row.actions);
+        }
+    }
     for (auto item : page.equipment) {
         if (item == ObjectHandle{}) { continue; }
         const auto* layout = objects.components().find_item_layout(item);
@@ -286,6 +306,39 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     return std::move(w.bytes);
 }
 } // namespace
+
+void project_quick_items(ObjectHandle actor, const std::array<ObjectHandle, quickbar_capacity>& items, QuickItems& out)
+{
+    out = {};
+    auto& objects = kernel::objects();
+    auto* owner = objects.get<Creature>(actor);
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("quickbar_item");
+    if (!owner || profile.empty()) { return; }
+    auto who = smalls::Value::make_object(actor);
+    who.type_id = rt.object_subtype_for_tag(actor.type);
+    for (size_t index = 0; index < items.size(); ++index) {
+        const auto item = items[index];
+        if (item.type != ObjectType::item || !objects.valid(item)) { continue; }
+        int32_t worn = -1;
+        for (int slot = 0; slot < 14; ++slot) {
+            const auto* gear = get_equipped_item(owner, static_cast<EquipIndex>(slot));
+            if (gear && gear->handle() == item) {
+                worn = slot;
+                break;
+            }
+        }
+        if (worn < 0 && !owner->inventory().has_item(objects.get<Item>(item))) { continue; }
+        auto what = smalls::Value::make_object(item);
+        what.type_id = rt.object_subtype_for_tag(item.type);
+        const auto result = rt.execute_script(profile, "quickbar_item", {who, what, smalls::Value::make_int(worn)});
+        if (!result.ok() || result.value.type_id != rt.int_type()) { continue; }
+        const auto packed = static_cast<uint32_t>(result.value.data.ival);
+        const auto actions = packed & 0xffffu;
+        if (!std::has_single_bit(actions) || !(packed >> 16) || (actions == item_action_stow) != (worn >= 0)) { continue; }
+        out[index] = {item, actions, static_cast<int32_t>(packed >> 16), worn};
+    }
+}
 
 bool inspect_inventory_item(ObjectHandle actor, ObjectHandle item, int32_t source, ItemInspection& out)
 {
@@ -568,9 +621,9 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 "Invalid inventory packet");
             view_wire::Reader r{wires[i], 4};
             const auto version = r.u8();
-            require_with_context(version >= 1 && version <= 7, "Unsupported inventory version");
+            require_with_context(version >= 1 && version <= 8, "Unsupported inventory version");
             auto& out = next[i];
-            if (version >= 4) {
+            if (version >= 4 && version <= 7) {
                 out.viewer = ObjectHandle::from_ull(r.u64());
                 out.area = ObjectHandle::from_ull(r.u64());
                 require_with_context(out.viewer.type == ObjectType::creature && out.area.type == ObjectType::area
@@ -605,15 +658,36 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                     && (version != 5 || grid.scope != out.viewer)
                     && grid.pages[0].selection.owner == grid.scope,
                 "Unexpected inventory owner");
-            if (version == 3) {
+            if (version == 3 || version == 8) {
                 out.hidden_slots = r.u32();
                 require_with_context(!(out.hidden_slots & ~gameplay::visual_equipment_slots), "Unsupported hidden equipment slots");
+            }
+            if (version == 8) {
+                const auto request = r.u32();
+                const auto count = r.u8();
+                require_with_context(request > 0 && request <= INT32_MAX && count <= quickbar_capacity, "Invalid quickbar header");
+                out.quickbar_request = static_cast<int32_t>(request);
+                for (unsigned row = 0; row < count; ++row) {
+                    const auto index = r.u8();
+                    const auto item = ObjectHandle::from_ull(r.u64());
+                    const auto packed = r.u32();
+                    const auto actions = packed & 0xffffu;
+                    require_with_context(index < quickbar_capacity && !out.quick_items[index].actions
+                            && item.type == ObjectType::item && view_wire::valid_handle(item)
+                            && std::has_single_bit(actions) && (packed >> 16) > 0,
+                        "Invalid quickbar item");
+                    const auto& equipment = grid.pages.front().equipment;
+                    const auto slot = std::ranges::find(equipment, item);
+                    require_with_context((actions == item_action_stow) == (slot != equipment.end()), "Inconsistent quickbar equipment");
+                    out.quick_items[index] = {item, actions, static_cast<int32_t>(packed >> 16),
+                        slot == equipment.end() ? -1 : static_cast<int32_t>(slot - equipment.begin())};
+                }
             }
             const auto& page = grid.pages[0];
             std::vector<ObjectHandle> members;
             for (size_t slot = 0; slot < page.equipment.size(); ++slot) {
                 if (page.equipment[slot] == ObjectHandle{}) { continue; }
-                require_with_context(version < 4, "Unexpected container equipment");
+                require_with_context(version < 4 || version == 8, "Unexpected container equipment");
                 members.push_back(page.equipment[slot]);
                 if (version >= 2) {
                     auto& size = out.equipment_sizes[slot];
@@ -644,7 +718,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                 }
             }
             if (r.boolean()) {
-                require_with_context(version < 4, "Unexpected container appearance");
+                require_with_context(version < 4 || version == 8, "Unexpected container appearance");
                 view_wire::read(r, out.appearance);
                 const auto& visual = out.appearance;
                 require_with_context(visual.context == grid.context && visual.scope == grid.scope

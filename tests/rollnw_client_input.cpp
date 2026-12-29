@@ -1366,19 +1366,25 @@ TEST_F(ClientInput, HiddenDocumentAndDmDockBodyRouteViewportToWorldAndJoystickTo
     context->Update();
 }
 
-TEST_F(ClientInput, LiveDmCommandPaletteListsAndRendersDmJumpAndBlocksWorldInputWhenOpen)
+TEST_F(ClientInput, LiveCommandPaletteFiltersByRoleAndBlocksWorldInputWhenOpen)
 {
-    const auto all = list_live_dm_commands("");
-    ASSERT_EQ(all.size(), 2u);
+    using Role = nw::server::SimSessionRole;
+    const auto all = list_live_commands("", Role::dm);
+    ASSERT_EQ(all.size(), 3u);
     EXPECT_EQ(all[0].id, "dm.jump");
     EXPECT_EQ(all[1].id, "live.launcher");
-    EXPECT_EQ(list_live_dm_commands("DM.JUMP").size(), 1u);
-    EXPECT_EQ(list_live_dm_commands("dm_jump").size(), 1u);
-    EXPECT_EQ(list_live_dm_commands("jump").size(), 1u);
-    EXPECT_EQ(list_live_dm_commands("teleport").size(), 1u);
-    EXPECT_EQ(list_live_dm_commands("launcher").size(), 1u);
-    EXPECT_TRUE(list_live_dm_commands("toolset.open").empty());
-    EXPECT_TRUE(list_live_dm_commands("workspace.save").empty());
+    EXPECT_EQ(all[2].id, "quickbar.auto_hide");
+    for (auto query : {"DM.JUMP", "dm_jump", "jump", "teleport", "launcher"}) {
+        EXPECT_EQ(list_live_commands(query, Role::dm).size(), 1u);
+        EXPECT_TRUE(list_live_commands(query, Role::player).empty());
+    }
+    for (auto role : {Role::dm, Role::player}) {
+        EXPECT_TRUE(list_live_commands("toolset.open", role).empty());
+        EXPECT_TRUE(list_live_commands("workspace.save", role).empty());
+        const auto matches = list_live_commands("quickbar.auto_hide", role);
+        ASSERT_EQ(matches.size(), 1u);
+        EXPECT_EQ(matches.front().id, "quickbar.auto_hide");
+    }
 
     Rml::ElementDocument* palette_doc = load_command_palette_document(*context);
     ASSERT_NE(palette_doc, nullptr);
@@ -1387,42 +1393,49 @@ TEST_F(ClientInput, LiveDmCommandPaletteListsAndRendersDmJumpAndBlocksWorldInput
 
     palette_doc->Show();
     set_command_palette_visibility(command_view, context, context, document, palette_doc, viewport_focused, true);
-    refresh_live_dm_command_palette(palette_doc, command_view);
+    refresh_live_command_palette(palette_doc, command_view, Role::dm);
     context->Update();
 
-    ASSERT_EQ(command_view.commands.size(), 2u);
+    ASSERT_EQ(command_view.commands.size(), 3u);
     EXPECT_EQ(command_view.commands[0].id, "dm.jump");
     EXPECT_EQ(command_view.commands[1].id, "live.launcher");
     auto* list_items = palette_doc->GetElementById("command_list_items");
     ASSERT_NE(list_items, nullptr);
     EXPECT_NE(list_items->GetInnerRML().find("data-key=\"dm.jump\""), std::string::npos);
     EXPECT_NE(list_items->GetInnerRML().find("data-key=\"live.launcher\""), std::string::npos);
+    refresh_live_command_palette(palette_doc, command_view, Role::player);
+    context->Update();
+    ASSERT_EQ(command_view.commands.size(), 1u);
+    EXPECT_NE(list_items->GetInnerRML().find("data-key=\"quickbar.auto_hide\""), std::string::npos);
+    EXPECT_EQ(list_items->GetInnerRML().find("data-key=\"dm.jump\""), std::string::npos);
 
-    // While live DM palette is visible, held gameplay/preview input is blocked.
-    const ClientInputOwnership dm_ownership{
-        .map = client_input_map(ClientControlRole::dm, false),
-        .world_available = true,
+    // While the live palette is visible, held gameplay/preview input is blocked.
+    const auto held = [&](ClientControlRole role) {
+        return capture_client_held_input_facts(context, context, palette_doc, nullptr,
+            {.map = client_input_map(role, false), .world_available = true});
     };
-    const std::array open_facts{capture_client_held_input_facts(
-        context, context, palette_doc, nullptr, dm_ownership)};
-    std::array<ClientInputRoute, 1> routes{};
+    const std::array open_facts{held(ClientControlRole::dm), held(ClientControlRole::player)};
+    std::array<ClientInputRoute, 2> routes{};
     ASSERT_TRUE(resolve_client_input_routes(open_facts, routes));
-    EXPECT_FALSE(routes[0].sources.keyboard);
-    EXPECT_FALSE(routes[0].sources.controller);
-    EXPECT_FALSE(routes[0].sources.pointer);
-    EXPECT_FALSE(routes[0].sources.touch);
+    for (const auto& route : routes) {
+        EXPECT_FALSE(route.sources.keyboard);
+        EXPECT_FALSE(route.sources.controller);
+        EXPECT_FALSE(route.sources.pointer);
+        EXPECT_FALSE(route.sources.touch);
+    }
 
     // Closing the palette restores full gameplay input eligibility.
     set_command_palette_visibility(command_view, context, context, document, palette_doc, viewport_focused, false);
     palette_doc->Hide();
     context->Update();
-    const std::array closed_facts{capture_client_held_input_facts(
-        context, context, palette_doc, nullptr, dm_ownership)};
+    const std::array closed_facts{held(ClientControlRole::dm), held(ClientControlRole::player)};
     ASSERT_TRUE(resolve_client_input_routes(closed_facts, routes));
-    EXPECT_TRUE(routes[0].sources.keyboard);
-    EXPECT_TRUE(routes[0].sources.controller);
-    EXPECT_TRUE(routes[0].sources.pointer);
-    EXPECT_TRUE(routes[0].sources.touch);
+    for (const auto& route : routes) {
+        EXPECT_TRUE(route.sources.keyboard);
+        EXPECT_TRUE(route.sources.controller);
+        EXPECT_TRUE(route.sources.pointer);
+        EXPECT_TRUE(route.sources.touch);
+    }
 
     palette_doc->Close();
     context->Update();

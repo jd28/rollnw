@@ -37,6 +37,7 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.inventory_selection = ObjectHandle{};
     preview.inventory_rows = {};
     preview.inventory_page = 0;
+    reset_play_quickbar(preview);
     sync_play_preview_inventory(preview);
     preview.visuals_attached = false;
     nw::toolset::stop_toolset_preview(preview.session);

@@ -173,7 +173,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                     nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
             } else {
-                toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+                toggle_live_command_palette(context, palette_context, doc, palette_doc, state, false);
                 system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
             }
             dispatch.native_handled = true;

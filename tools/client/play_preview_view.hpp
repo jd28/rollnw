@@ -5,6 +5,8 @@
 #include "smalls_creature_inventory.hpp"
 #include "viewport_rect.hpp"
 
+#include <nw/server/sim_inventory.hpp>
+
 #include <array>
 #include <filesystem>
 #include <optional>
@@ -55,7 +57,50 @@ struct PlayItemMenu {
     float x = 0, y = 0;
 };
 
+// Window-owned shortcuts reference exact item generations. Names and icon
+// sources outlive the inventory page from which the user dragged them.
+struct QuickbarSettings {
+    std::vector<uint32_t> keys;
+    std::vector<std::string> labels;
+    std::vector<uint16_t> modifiers;
+    std::vector<std::string> row_labels;
+    uint32_t preview_debug_key = 0;
+    uint32_t preview_exit_key = 0;
+    uint16_t preview_modifier = 0;
+    std::string edge = "bottom";
+    int reveal_dp = 8;
+    int hide_ms = 450;
+    bool auto_hide = false;
+    bool enabled = true;
+};
+
+struct QuickbarBinding {
+    ObjectHandle item{};
+    std::string name;
+    std::string icon;
+    int width = 1;
+    int height = 1;
+};
+
+struct PlayQuickbar {
+    QuickbarSettings settings;
+    LivePlaySession* live = nullptr; // Borrowed for the current live session only.
+    ObjectHandle actor{};
+    std::array<QuickbarBinding, server::quickbar_capacity> bindings;
+    server::QuickItems items{};
+    uint64_t revision = UINT64_MAX;
+    uint64_t reveal_until = 0;
+    glm::ivec2 layout_pixels{};
+    float layout_scale = 0;
+    int32_t request = 0;
+    size_t row = 0;
+    bool dirty = true;
+    bool visible = false;
+    bool blocked = false;
+};
+
 struct PlayPreviewState {
+    PlayQuickbar quickbar;
     nw::toolset::ToolsetPreviewSession session;
     nw::toolset::PreviewFixedStepState fixed_step;
     std::array<nw::toolset::PreviewInputSample, 6> tick_inputs{};

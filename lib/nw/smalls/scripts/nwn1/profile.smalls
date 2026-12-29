@@ -812,6 +812,23 @@ fn item_actions(creature: Creature, item: Item): int {
     return slots;
 }
 
+// Select the preferred action at projection time. Slots follow the normal
+// equipment order, with the main hand before the off hand.
+fn quickbar_item(creature: Creature, item: Item, worn: int): int {
+    var action = Action.quick_stow;
+    if (worn < 0) {
+        var allowed = item_actions(creature, item);
+        if (allowed == 0) { return 0; }
+        action = Bits.and(allowed, -allowed);
+        if (Bits.and(allowed, Action.quick_use) != 0) { action = Action.quick_use; }
+    }
+    var stats = get_propset!(ItemStats)(item);
+    var count = stats.stack_size;
+    if (count < 1) { count = 1; }
+    if (count > 65535) { count = 65535; }
+    return Bits.or(Bits.shl(count, 16), action);
+}
+
 fn can_equip_item_for_authoring(item: Item, slot: int): bool {
     return Item.can_equip_item_for_authoring(item, CoreItem.EquipIndex(slot));
 }

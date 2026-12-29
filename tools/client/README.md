@@ -67,7 +67,9 @@ Smalls access.
 | Ctrl+J | Toggle Output. |
 | Ctrl+Shift+E | Toggle properties / tile palette beside the viewport or module browser (hidden by default for modules). |
 | Backtick | Toggle the terminal. |
-| F9 | Enter or leave play preview. |
+| F9 | Start preview or cancel placement. |
+| Alt+F8 / Alt+F9 | Toggle navigation debug / leave active preview. |
+| F1–F12 | Activate a quickbar slot. Hold Shift or Ctrl for the other two rows. |
 
 Saving supports native CAF areas and JSON blueprints. Closing modified documents
 or quitting offers Save, Discard, or Cancel. Failed saves keep the affected
@@ -341,8 +343,9 @@ more than one slot list the eligible destinations. **Drop** places the
 item at your feet. To choose a spot, drag it onto the map. Loot offers
 **Take** alongside **Examine**.
 
-Click a page dot or use **< / >** to browse the pack. To move an item
-between pages, keep holding the mouse button and hover over the destination dot.
+Click a page dot or arrow to browse the pack or chest. You can drag across
+either arrow on the way to the quickbar without changing pages.
+To move an item between pages, drag it over the destination dot.
 When the page opens, move the outline to the cells you want and release.
 Press **Escape** during a drag to cancel it and keep inventory open.
 
@@ -352,7 +355,7 @@ stays equipped until then, even with a full backpack. Steer away or click
 another destination to cancel the walk. If the spot is unreachable, the item
 stays where it was. Inventory is available only during play mode.
 
-**I** or **Escape** closes inventory. **F9**, or **Escape** with inventory closed,
+**I** or **Escape** closes inventory. **Alt+F9**, or **Escape** with inventory closed,
 ends preview and restores the authored items, editor selection, and camera.
 Preview items retain their identity through transfers, then are discarded on
 exit. Hand equipment overlays the rig's authored draw channels on the continuing
@@ -362,6 +365,65 @@ Movement or another action
 can interrupt it, preserving the equipment state already committed. Other slots
 and creatures without draw clips change immediately. Combat,
 encounters, general gameplay scripts, and gameplay persistence are not included.
+
+### Item quickbar
+
+In F9, Direct and Play, drag a potion or gear from the backpack or an
+equipped slot onto the bar. The item stays in place. Hold **Shift** or
+**Ctrl** while dragging to bind a different row. **Escape** cancels a drag.
+Click a slot or press its key (**F1** through **F12**) to use, equip or
+unequip the item. Right-click to clear the shortcut.
+
+A shortcut follows one item across backpack pages and equipment slots.
+The count tracks its stack. Consuming the last dose, dropping the item or
+giving it away clears the slot. Changing characters or ending the session
+clears the bar. Take an item from a container before assigning it.
+
+Press **Ctrl+Shift+P** and run **Toggle Quickbar Auto-Hide**
+(`quickbar.auto_hide`) in F9, Direct or Play. The command also works in
+the terminal. It takes effect immediately and saves only the `auto_hide`
+setting in your personal `quickbar.json`. Run it again to keep the bar visible.
+
+With auto-hide enabled, move the pointer over the area where the bar
+normally sits to reveal it. Holding a row modifier or dragging an item
+also reveals it. Hotkeys work while hidden.
+
+#### Changing the quickbar
+
+Mods can ship [quickbar.json](ui/quickbar.json) with the client UI. To
+override individual settings, put `quickbar.json` beside the client's
+`preferences.json` and restart the client. On Linux this is normally
+`~/.local/share/rollnw/client/quickbar.json`. For example, this layout
+places six keys on the left edge with one extra row.
+
+```json
+{
+  "keys": ["1", "2", "3", "4", "5", "6"],
+  "rows": ["None", "Shift"],
+  "edge": "left",
+  "auto_hide": true,
+  "reveal_dp": 8,
+  "hide_ms": 450
+}
+```
+
+- `enabled` turns the bar and its item shortcuts on or off.
+- `keys` takes 1–12 distinct SDL key names. `rows` starts with `None` and
+  accepts up to two distinct additional modifiers from `Shift`, `Ctrl` and
+  `Alt`. Hold one modifier at a time. Avoid keys used by movement and menus.
+- `preview_modifier` (default `Alt`), `preview_debug_key` (`F8`) and
+  `preview_exit_key` (`F9`) take priority during active editor preview.
+  The modifier uses the same names as the rows.
+- `edge` accepts `bottom`, `top`, `left` or `right`. Set `auto_hide` to
+  `true` to hide the bar when idle. `reveal_dp` adds a margin around its
+  full footprint (1–96 density-independent pixels, default 8).
+  `hide_ms` sets the delay before hiding (0–10000 ms, default 450).
+  The client logs an invalid layout and keeps the previous settings.
+- Edit [preview_inventory.rml](ui/preview_inventory.rml) to style the bar,
+  slots, labels and worn state. The profile's
+  [quickbar_item](../../lib/nw/smalls/scripts/nwn1/profile.smalls) chooses
+  the action. See the [shortcut protocol](../../issues/live-loot.md#item-shortcuts)
+  for the script return value and ownership rules.
 
 ### Playing The Missing Patrol
 
