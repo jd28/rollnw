@@ -138,7 +138,15 @@ Smalls access.</p>
 </tr>
 <tr>
 <td>F9</td>
-<td>Enter or leave play preview.</td>
+<td>Start preview or cancel placement.</td>
+</tr>
+<tr>
+<td>Alt+F8 / Alt+F9</td>
+<td>Toggle navigation debug / leave active preview.</td>
+</tr>
+<tr>
+<td>F1–F12</td>
+<td>Activate a quickbar slot. Hold Shift or Ctrl for the other two rows.</td>
 </tr>
 </tbody>
 </table>
@@ -409,30 +417,58 @@ Pulling back gradually steepens the view. Hold <strong>Shift + arrow keys</stron
 around the followed character and press <strong>Home</strong> to center the view again.
 Home clears any leftover camera offset and stops at a solid wall if the
 return path is blocked. These camera controls also work in live play.
-Hover over a visible ground item to highlight it. The highlight follows camera
-movement and clears when the pointer leaves the item or an overlay captures input.
+In F9, Direct and Play, hold <strong>Tab</strong> to outline selectable ground items in
+light blue. Hover over an item to highlight it and see its name. Unidentified
+items show their base type. Moving the pointer away or opening an overlay
+clears the name. You can hover or click up to 18 pixels from the item's
+visible shape. Direct hits on other objects take priority.
 Click the item to approach and pick it up. Keyboard/controller movement or a new
 world click interrupts that action. When the actor has a pickup clip, it stops
 within one world unit, faces the item and
-plays the grab before transferring it. The return pose plays afterward. Movement
-or another command cancels an unfinished grab; cancelling after transfer keeps
+plays the grab before transferring it. The return pose plays afterward.
+The main-hand weapon stays equipped and is hidden during both poses. Movement
+or another command cancels an unfinished grab. Cancelling after transfer keeps
 the item. Actors without a pickup clip use an immediate transfer.
 Left-click an area surface to request a path there. Press <strong>I</strong>, or open the
 command palette with <strong>Ctrl+Shift+P</strong> and run <strong>object.inventory.open</strong>, to open
-inventory. Opening it stops the actor. Drag the panel's top edge to move it.
+inventory. You can keep moving or click outside the panel to walk.
+Drag the panel's top edge to move it.
 The panel shows equipment slots and a
 paged item grid using the items' actual icons and footprints. Drag a carried item
 onto an equipment slot to equip it, or drag equipped gear into the pack to
 unequip it, or move carried items within the pack. A translucent item follows the
 pointer and a footprint outline marks the exact destination cells. Occupied or
 out-of-bounds drops leave the item unchanged. Hover over an item to see its name.
-Dropping elsewhere cancels the drag. You can also select
-a carried item and click a slot, or click equipped gear to unequip it when no
-carried item is selected. Select a carried item and press <strong>Delete</strong> to drop it
-at the actor's current walkable position. Use <strong>&lt; / &gt;</strong> to cycle pack pages.
-Failed requests leave ownership unchanged; equipment follows the current gameplay
-rules. The inventory command is available only during play mode.</p>
-<p><strong>I</strong> or <strong>Escape</strong> closes inventory. <strong>F9</strong>, or <strong>Escape</strong> with inventory closed,
+The game pointer stays active over both panels and while dragging onto the map.
+After F9 preview ends, use <strong>Ctrl+J</strong> to review inventory errors in <strong>Output</strong>.
+You can also select a carried item and click a slot, or click equipped gear
+to unequip it when no carried item is selected.</p>
+<p>In F9, Direct and Play, right-click a backpack item, equipped slot or loot
+item for actions. <strong>Examine</strong> shows the name, identification status and any
+public description. Identified items can also show a specific description,
+value in gold pieces and properties. <strong>Escape</strong> or a click outside dismisses
+the menu or examination. You can still move while reading.</p>
+<p>Choose <strong>Equip</strong> in the pack or <strong>Unequip</strong> on worn gear. Items that fit
+more than one slot list the eligible destinations. <strong>Drop</strong> places the
+item at your feet. To choose a spot, drag it onto the map. Loot offers
+<strong>Take</strong> alongside <strong>Examine</strong>.</p>
+<p>Right-click a stack in the backpack or loot panel and choose <strong>Split Stack</strong>.
+Pick a quantity, choose <strong>Place</strong>, then click a free cell or a compatible
+stack. You can click a page dot before placing. <strong>Escape</strong> cancels without
+moving anything. To merge as many as will fit, drag one stack onto another.
+Any excess stays in the original stack. <strong>Take All</strong> and drops onto the map
+still move whole stacks.</p>
+<p>Click a page dot or arrow to browse the pack or chest. You can drag across
+either arrow on the way to the quickbar without changing pages.
+To move an item between pages, drag it over the destination dot.
+When the page opens, move the outline to the cells you want and release.
+Press <strong>Escape</strong> during a drag to cancel it and keep inventory open.</p>
+<p>Drag an item from your backpack or an equipment slot onto the map. Your
+character walks within reach and bends down to set it there. Equipped gear
+stays equipped until then, even with a full backpack. Steer away or click
+another destination to cancel the walk. If the spot is unreachable, the item
+stays where it was. Inventory is available only during play mode.</p>
+<p><strong>I</strong> or <strong>Escape</strong> closes inventory. <strong>Alt+F9</strong>, or <strong>Escape</strong> with inventory closed,
 ends preview and restores the authored items, editor selection, and camera.
 Preview items retain their identity through transfers, then are discarded on
 exit. Hand equipment overlays the rig's authored draw channels on the continuing
@@ -442,6 +478,168 @@ Movement or another action
 can interrupt it, preserving the equipment state already committed. Other slots
 and creatures without draw clips change immediately. Combat,
 encounters, general gameplay scripts, and gameplay persistence are not included.</p>
+<h3 id="item-quickbar">Item quickbar</h3>
+<p>In F9, Direct and Play, drag a potion or gear from the backpack or an
+equipped slot onto the bar. The item stays in place. Hold <strong>Shift</strong> or
+<strong>Ctrl</strong> while dragging to bind a different row. <strong>Escape</strong> cancels a drag.
+Click a slot or press its key (<strong>F1</strong> through <strong>F12</strong>) to use, equip or
+unequip the item. Right-click to clear the shortcut.</p>
+<p>A shortcut follows one item across backpack pages and equipment slots.
+The count tracks its stack. Consuming the last dose, dropping the item or
+giving it away clears the slot. Changing characters or ending the session
+clears the bar. Take an item from a container before assigning it.</p>
+<p>Press <strong>Ctrl+Shift+P</strong> and run <strong>Toggle Quickbar Auto-Hide</strong>
+(<code>quickbar.auto_hide</code>) in F9, Direct or Play. The command also works in
+the terminal. It takes effect immediately and saves only the <code>auto_hide</code>
+setting in your personal <code>quickbar.json</code>. Run it again to keep the bar visible.</p>
+<p>With auto-hide enabled, move the pointer over the area where the bar
+normally sits to reveal it. Holding a row modifier or dragging an item
+also reveals it. Hotkeys work while hidden.</p>
+<h4 id="changing-the-quickbar">Changing the quickbar</h4>
+<p>Mods can ship <a href="https://github.com/jd28/rollnw/blob/main/tools/client/ui/quickbar.json">quickbar.json</a> with the client UI. To
+override individual settings, put <code>quickbar.json</code> beside the client's
+<code>preferences.json</code> and restart the client. On Linux this is normally
+<code>~/.local/share/rollnw/client/quickbar.json</code>. For example, this layout
+places six keys on the left edge with one extra row.</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"keys"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"1"</span><span class="p">,</span><span class="w"> </span><span class="s2">"2"</span><span class="p">,</span><span class="w"> </span><span class="s2">"3"</span><span class="p">,</span><span class="w"> </span><span class="s2">"4"</span><span class="p">,</span><span class="w"> </span><span class="s2">"5"</span><span class="p">,</span><span class="w"> </span><span class="s2">"6"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"None"</span><span class="p">,</span><span class="w"> </span><span class="s2">"Shift"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"edge"</span><span class="p">:</span><span class="w"> </span><span class="s2">"left"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"auto_hide"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"reveal_dp"</span><span class="p">:</span><span class="w"> </span><span class="mi">8</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"hide_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">450</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<ul>
+<li><code>enabled</code> turns the bar and its item shortcuts on or off.</li>
+<li><code>keys</code> takes 1–12 distinct SDL key names. <code>rows</code> starts with <code>None</code> and
+  accepts up to two distinct additional modifiers from <code>Shift</code>, <code>Ctrl</code> and
+  <code>Alt</code>. Hold one modifier at a time. Avoid keys used by movement and menus.</li>
+<li><code>preview_modifier</code> (default <code>Alt</code>), <code>preview_debug_key</code> (<code>F8</code>) and
+  <code>preview_exit_key</code> (<code>F9</code>) take priority during active editor preview.
+  The modifier uses the same names as the rows.</li>
+<li><code>edge</code> accepts <code>bottom</code>, <code>top</code>, <code>left</code> or <code>right</code>. Set <code>auto_hide</code> to
+  <code>true</code> to hide the bar when idle. <code>reveal_dp</code> adds a margin around its
+  full footprint (1–96 density-independent pixels, default 8).
+  <code>hide_ms</code> sets the delay before hiding (0–10000 ms, default 450).
+  The client logs an invalid layout and keeps the previous settings.</li>
+<li>Edit <a href="https://github.com/jd28/rollnw/blob/main/tools/client/ui/preview_inventory.rml">preview_inventory.rml</a> to style the bar,
+  slots, labels and worn state. The profile's
+  <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/scripts/nwn1/profile.smalls">quickbar_item</a> chooses
+  the action. See the <a href="https://github.com/jd28/rollnw/blob/main/issues/live-loot.md#item-shortcuts">shortcut protocol</a>
+  for the script return value and ownership rules.</li>
+</ul>
+<h3 id="playing-the-missing-patrol">Playing The Missing Patrol</h3>
+<p>Build the client, server and tests with renderer support. From the repository
+root, generate the small single-player project and launch a fresh live preview.
+Use a full NWN installation for the models and animations.</p>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span>GameplayNarrative.MissingPatrol<span class="o">)</span>
+./build/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build/tests/tmp/gameplay/missing_patrol<span class="w"> </span>--play-mode<span class="w"> </span>preview
+</code></pre></div>
+
+<p>Hold <strong>Tab</strong> to find the supply chest beside the scout. Click it to walk
+over and open it. The chest and backpack can stay open while you move.
+Click an item to take it, or drag between the grids to choose exact cells.
+To rearrange the chest, drag an item over a chest page dot and release it
+on the cells you want. This works even with a full backpack. <strong>Escape</strong>
+cancels the drag.
+<strong>Take All</strong> tries every page and leaves anything that does not fit.
+An empty chest stays open without a message. Check <strong>Output</strong> (<strong>Ctrl+J</strong>)
+for inventory and container errors.
+Walking away closes just the chest. The spare short sword is separate from
+the patrol sword you need for the quest.</p>
+<p>Click the scout ahead of you. Choose <strong>I'll go</strong> to receive a dagger in your
+right hand. Press <strong>I</strong> to see your gear. Click an equipped item to stow it,
+or drag it to a free spot in your backpack. Drag it between cells to rearrange
+the pack. The outline shows the cells the item will occupy. Drag the dagger
+back to your right hand to draw it, or select it and click the hand slot.</p>
+<p>Right-click the helmet and choose <strong>Examine</strong> to read its unidentified
+description. Compare it with the identified dagger. Choose <strong>Hide</strong> or
+<strong>Show</strong> on the helmet, chest piece, cloak or either hand item to change
+the character's appearance for everyone. A muted blue background marks a
+hidden slot. The icon stays in place and the item keeps its effects.
+The choice follows the slot when you change gear.</p>
+<p>Drag the dagger from your hand or backpack to a spot on the street.
+Your character walks over and bends down to place it there. <strong>I</strong> or
+<strong>Escape</strong> closes the window. You can walk and steer with inventory open.
+Hold <strong>Tab</strong> to locate the dagger, hover to see its name, then click to
+recover it. Equip it again before fighting.</p>
+<p>Turn around and follow the street south. A storm rolls in on the module clock.
+Hover a living wolf for a red outline and the attack cursor. Click once to
+approach and keep fighting. When your target dies, you automatically approach
+and attack the nearest living hostile in the area of interest. Combat stops
+when none remain. A melee swing takes half a second to land.
+Click the ground during the windup to break off before contact. Damage numbers
+rise above the target when the blow lands. Living creatures block movement.
+You can walk over defeated wolves.
+<strong>Ctrl-click</strong> or <strong>Shift-click</strong> forces an attack on a neutral creature.
+The lower left shows health, target HP and the last three results. A miss and a hit
+that dealt zero damage have different messages.</p>
+<p>Clear the three wolves. Hold <strong>Tab</strong> to outline loot in light blue. The
+northern wolf leaves a lootable body with a dagger. The southern wolf
+leaves a pouch with a short sword after five seconds. The third wolf
+disappears after five seconds. Click <strong>Remains</strong> to approach and open
+the loot panel. Click an item, drag it into your pack, or use <strong>Take All</strong>.
+An empty pouch vanishes immediately. The emptied body lasts five seconds.</p>
+<p>Look south along the street, just beyond the last wolf. Hover over the
+sword to see its name and click it to approach. The sword enters your pack
+when the grab finishes. Wait for <strong>Item recovered</strong>.
+Press <strong>J</strong> to check your objectives. You can equip the sword or leave it in
+your pack. Click the scout to walk back and show the sword. After the report,
+talk again for the epilogue.</p>
+<p>If you fall, choose <strong>Respawn</strong> to return near the scout at full health.
+You keep your gear and quest progress. <strong>Wait for Resurrection</strong> leaves the
+world running and keeps <strong>Respawn</strong> available. If a DM or script restores
+your health, the prompt clears and you can move again. This adventure uses
+the live preview server. F9 applies the same <a href="https://github.com/jd28/rollnw/blob/main/issues/live-loot.md">container rules</a>
+to a copy of the authored area contents. Direct starts near the patrol
+sword and has a supply chest nearby for testing.</p>
+<p>The <a href="https://github.com/jd28/rollnw/blob/main/tests/gameplay/patrol.smalls">encounter script</a> owns the quest,
+target selection and completion checks. The <a href="https://github.com/jd28/rollnw/blob/main/issues/live-patrol-combat.md">combat notes</a>
+cover server authority, presentation and remaining timing limits.</p>
+<h3 id="replaying-the-scout-conversation">Replaying the scout conversation</h3>
+<p>Run these commands from the repository root after building the client, server and tests.</p>
+<div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span><span class="s1">'GameplayNarrative.ScoutAtTheGate'</span><span class="o">)</span>
+./build/tools/client/rollnw-client<span class="w"> </span>--play<span class="w"> </span>build/tests/tmp/gameplay/scout_gate<span class="w"> </span>--play-mode<span class="w"> </span>preview
+</code></pre></div>
+
+<p>The three-by-three block runs a 26-second weather loop. Watch the sky cloud
+over and the street darken. Rain peaks at 9 seconds and mixes with snow by 13 seconds.
+Snow peaks at 17 seconds. The sky clears while the paving is still wet.
+To hold a blizzard during a conversation, press Backtick, enter
+<code>area.weather snow:1</code> and press Backtick again. The conversation stays open.
+Use <code>area.weather auto</code> to rejoin the <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/render/docs/weather.md#try-it">area forecast</a>.</p>
+<p>Click the scout ahead of you. The first reply shows why it is locked. Click
+<strong>Teach me</strong> or press <strong>2</strong>. Finish the exchange, click the ground to walk
+away, then click the scout again. Your character walks back and faces the
+scout before the greeting starts. An idle scout turns to meet your gaze.
+Clicking elsewhere on the ground cancels the approach. Give the signal and
+press <strong>J</strong> to see which objectives belong to you, your party and the world.</p>
+<p>Keys <strong>1</strong> through <strong>9</strong> select the corresponding numbered replies. Locked
+choices keep their numbers. Scroll for longer speeches or lists of replies.</p>
+<p>Press <strong>H</strong> during or after a conversation, or click <strong>History</strong> while
+speaking. The log opens at the latest line. Scroll up to read earlier lines.
+<strong>H</strong> or <strong>Escape</strong> returns you to play without selecting a reply or leaving
+the conversation. The log holds its place while you read. Reopen it to see
+anything said in the meantime.</p>
+<p>Your client keeps the last 48 spoken lines from this session, including
+replies confirmed by the server and final words from the speaker. Switching
+characters or leaving the session clears the log.</p>
+<p>In a shared session, click a nearby NPC who is already speaking to another
+player to listen. <strong>Escape</strong> stops listening. Only the controller can choose
+replies or end the conversation for everyone. See the
+<a href="https://github.com/jd28/rollnw/blob/main/issues/narrative-plot-and-dialogue-architecture.md#existing-dialog-authoring">N1 authoring notes</a>
+for reply labels, lock reasons, private conversations and journal scripts.</p>
+<h3 id="multilingual-dialogue">Multilingual dialogue</h3>
+<p>For Chinese, Arabic and other scripts, install PangoCairo 1.46 or newer with
+its development files and pkg-config before configuring the client. The
+machine running the game also needs fonts covering the scripts in the
+module, such as Noto Sans CJK and Noto Sans Arabic. The client shapes UTF-8
+dialogue and objective names using those fonts. Arabic replies put their
+numbers on the right. Builds without PangoCairo use the bundled RmlUi fonts
+and lack this shaping and fallback. The server supplies the authored text
+to all participants. Interface labels such as <strong>Leave</strong> are still in English.</p>
 <h3 id="replaying-camera-regressions">Replaying camera regressions</h3>
 <p>With the client and tests built, run the following from the repository root.
 The tests generate two playable 3×3 city blocks using the stock NWN tileset.
@@ -478,8 +676,9 @@ an installation.</p>
 <h2 id="current-limits">Current limits</h2>
 <ul>
 <li>Editing does not yet cover every object field or NWToolset workflow.</li>
-<li>Moving inventory Items into the world and picking up ground Items are not
-  supported. Area drops create new instances from blueprints.</li>
+<li>In the editor, area drops create new instances from blueprints. Live play
+  supports ground pickup and the same <strong>I</strong> inventory grid as F9. The server
+  owns the live inventory and validates equipment changes.</li>
 <li>Save All saves open modified native documents. It is not autosave or a
   project-wide export, and binary resources are not overwritten with JSON.</li>
 </ul>
