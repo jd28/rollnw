@@ -321,7 +321,7 @@ std::string_view browser_authoring_notice(const BrowserAuthoring& state) noexcep
         break;
     }
     if (!state.diagnostic.empty()) { return state.diagnostic; }
-    if (state.record_edit || state.array_edit || state.integer_edit || state.string_edit || state.spatial_edit || state.variable_edit || state.placement_edit || state.tile_edit) { return "Preparing edit..."; }
+    if (browser_edits_pending(state)) { return "Preparing edit..."; }
     if (state.outcome) {
         switch (state.outcome->outcome.status) {
         case server::WorkspaceOutcomeStatus::committed:
@@ -388,6 +388,13 @@ bool browser_authoring_waiting(const BrowserAuthoring& state) noexcept
     return state.pending_lifecycle.has_value()
         || (state.phase != BrowserAuthoringPhase::disabled && state.phase != BrowserAuthoringPhase::ready
             && state.phase != BrowserAuthoringPhase::failed && state.phase != BrowserAuthoringPhase::disconnected);
+}
+
+bool browser_edits_pending(const BrowserAuthoring& state) noexcept
+{
+    return state.pending || state.tile_edit || state.member_edit || state.placement_edit
+        || state.spatial_edit || state.integer_edit || state.string_edit
+        || state.variable_edit || state.array_edit || state.record_edit;
 }
 
 bool queue_browser_lifecycle(BrowserAuthoring& state, WorkspaceLifecycleRequest request,
@@ -513,7 +520,7 @@ bool submit_browser_intent(BrowserAuthoring& state, WorkspaceIntent intent, uint
 
 bool submit_browser_history(BrowserAuthoring& state, bool redo, uint64_t now, std::string& error)
 {
-    if (state.record_edit || state.array_edit || state.integer_edit || state.string_edit || state.spatial_edit || state.variable_edit || state.placement_edit || state.tile_edit) {
+    if (browser_edits_pending(state)) {
         error = "Wait for the current edit before undo or redo";
         return false;
     }

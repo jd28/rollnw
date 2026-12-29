@@ -469,6 +469,28 @@ TEST_F(BrowserAuthoringTest, BooleanGesturesUseTheCapturedBooleanColumn)
     }
 }
 
+TEST_F(BrowserAuthoringTest, PlayPreviewLookupWaitsForFieldReadWithoutTreatingItAsASave)
+{
+    ASSERT_NO_FATAL_FAILURE(open());
+    const auto reply = request_capture();
+    ASSERT_EQ(state.phase, BrowserAuthoringPhase::capturing);
+    EXPECT_FALSE(browser_edits_pending(state));
+    WorkspaceLifecycleRequest lookup{.kind = WorkspaceLifecycleKind::get_preview_test_actor};
+    ASSERT_TRUE(queue_browser_lifecycle(state, lookup, state.world, state.generation, 1, 11, error)) << error;
+    ASSERT_TRUE(state.queued_lifecycle);
+    EXPECT_FALSE(state.pending_lifecycle);
+
+    ASSERT_TRUE(captured(reply)) << error;
+    ASSERT_TRUE(state.capture);
+    ASSERT_TRUE(state.captured);
+    EXPECT_FALSE(browser_edits_pending(state));
+    ASSERT_TRUE(advance_browser_lifecycle(state, 1, 13, error)) << error;
+    ASSERT_TRUE(state.pending_lifecycle);
+    EXPECT_EQ(state.pending_lifecycle->kind, WorkspaceLifecycleKind::get_preview_test_actor);
+    EXPECT_EQ(state.captured->request, reply.request);
+    EXPECT_EQ(state.next_sequence, 1);
+}
+
 TEST_F(BrowserAuthoringTest, ExplicitSetupCaptureSubmitConfirmAndAcknowledge)
 {
     EXPECT_EQ(state.phase, BrowserAuthoringPhase::disabled);
@@ -477,6 +499,7 @@ TEST_F(BrowserAuthoringTest, ExplicitSetupCaptureSubmitConfirmAndAcknowledge)
     ASSERT_NO_FATAL_FAILURE(submit());
     EXPECT_FALSE(state.captured);
     EXPECT_EQ(state.phase, BrowserAuthoringPhase::submitting);
+    EXPECT_TRUE(browser_edits_pending(state));
     EXPECT_EQ(browser_authoring_notice(state), "Saving edit on server...");
     const WorkspaceOutcomeReply committed{state.pending_key, {WorkspaceOutcomeStatus::committed, 1}};
     ASSERT_TRUE(receive(committed)) << error;
@@ -493,6 +516,11 @@ TEST_F(BrowserAuthoringTest, ExplicitSetupCaptureSubmitConfirmAndAcknowledge)
     EXPECT_EQ(ack.applied.sequence, 1);
     ASSERT_TRUE(receive(ack)) << error;
     EXPECT_FALSE(state.acknowledgment);
+    ASSERT_TRUE(state.capture);
+    EXPECT_FALSE(browser_edits_pending(state));
+    WorkspaceLifecycleRequest lookup{.kind = WorkspaceLifecycleKind::get_preview_test_actor};
+    ASSERT_TRUE(queue_browser_lifecycle(state, lookup, state.world, state.generation, 2, 14, error)) << error;
+    ASSERT_TRUE(state.pending_lifecycle);
 }
 
 TEST_F(BrowserAuthoringTest, SessionNoticeDistinguishesRejectionAndUnconfirmedDisconnect)
@@ -502,10 +530,13 @@ TEST_F(BrowserAuthoringTest, SessionNoticeDistinguishesRejectionAndUnconfirmedDi
     ASSERT_NO_FATAL_FAILURE(submit());
     suspend_browser_authoring(state);
     EXPECT_EQ(browser_authoring_notice(state), "Disconnected — edit confirmation pending");
+    EXPECT_TRUE(browser_edits_pending(state));
     ASSERT_NO_FATAL_FAILURE(resume());
     EXPECT_EQ(browser_authoring_notice(state), "Checking edit outcome with server...");
+    EXPECT_TRUE(browser_edits_pending(state));
     WorkspaceOutcomeReply rejected{state.pending_key, {WorkspaceOutcomeStatus::rejected, 0}};
     ASSERT_TRUE(receive(rejected)) << error;
+    EXPECT_FALSE(browser_edits_pending(state));
     EXPECT_EQ(browser_authoring_notice(state), "Last edit rejected by server");
     state.diagnostic = "Field changed by another editor <details>";
     EXPECT_EQ(browser_authoring_notice(state), state.diagnostic);
@@ -1450,7 +1481,7 @@ TEST_F(BrowserAuthoringTest, VariableRenameDraftKeepsRemovalAndInsertionAtomic)
 
 TEST_F(BrowserAuthoringTest, QueuedDraftsCannotBeOvertakenByUndoOrRedo)
 {
-    for (int kind = 0; kind < 6; ++kind) {
+    for (int kind = 0; kind < 9; ++kind) {
         for (bool redo : {false, true}) {
             state = {};
             ASSERT_NO_FATAL_FAILURE(open());
@@ -1462,6 +1493,10 @@ TEST_F(BrowserAuthoringTest, QueuedDraftsCannotBeOvertakenByUndoOrRedo)
             if (kind == 3) { state.variable_edit.emplace(); }
             if (kind == 4) { state.placement_edit.emplace(); }
             if (kind == 5) { state.tile_edit.emplace(); }
+            if (kind == 6) { state.member_edit.emplace(); }
+            if (kind == 7) { state.array_edit.emplace(); }
+            if (kind == 8) { state.record_edit.emplace(); }
+            EXPECT_TRUE(browser_edits_pending(state));
             EXPECT_FALSE(submit_browser_history(state, redo, 11, error));
             EXPECT_FALSE(state.pending);
             EXPECT_TRUE(state.outgoing.empty());

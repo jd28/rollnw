@@ -190,6 +190,9 @@ bool submit_browser_text_editor(BrowserAuthoring& state, BrowserTextEditor& edit
 bool begin_browser_authoring(BrowserAuthoring& state, uint64_t world, uint64_t generation, uint64_t now, std::string& error);
 void suspend_browser_authoring(BrowserAuthoring& state) noexcept;
 bool browser_authoring_waiting(const BrowserAuthoring& state) noexcept;
+// Only unsent edits and writes awaiting an outcome block play preview.
+// Capture queries and replies can outlive the gesture or be read-only.
+bool browser_edits_pending(const BrowserAuthoring& state) noexcept;
 // Workbench record gestures belong to the selected external object's root
 // details publication. This checks selection identity, never server permission.
 bool current_browser_record_edits(const BrowserRecordEdit& edit, ObjectHandle owner, uint64_t publication);

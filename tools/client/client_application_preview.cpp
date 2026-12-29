@@ -19,14 +19,6 @@
 
 namespace nw::toolset::client_application_detail {
 namespace {
-bool edits_pending(const BrowserAuthoring& state)
-{
-    return state.pending || state.capture || state.captured
-        || state.tile_edit || state.member_edit || state.placement_edit
-        || state.spatial_edit || state.integer_edit || state.string_edit
-        || state.variable_edit || state.array_edit || state.record_edit;
-}
-
 void preview_warning(Rml::ElementDocument* doc, ClientApplicationState& state, std::string_view message)
 {
     append_output(state, "warn", message);
@@ -126,7 +118,7 @@ bool prepare_play_preview(ClientRenderer& renderer,
             return false;
         }
         auto* authoring = state.backend.server_authoring();
-        if (authoring && edits_pending(*authoring)) {
+        if (authoring && browser_edits_pending(*authoring)) {
             warn("Wait for the server to save your edit, then press F9 again.");
             return false;
         }
