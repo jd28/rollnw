@@ -26,17 +26,6 @@ namespace {
 
 using namespace std::string_view_literals;
 
-constexpr std::array<std::string_view, 8> kPreferredRenderModelHoldAnimations{{
-    "cpause1",
-    "pause1",
-    "closed",
-    "opened1",
-    "open",
-    "default",
-    "on",
-    "impact",
-}};
-
 uint32_t find_render_model_animation_clip(const nw::render::RenderModel& model, std::string_view clip_name) noexcept
 {
     if (clip_name.empty()) {
@@ -51,15 +40,13 @@ uint32_t find_render_model_animation_clip(const nw::render::RenderModel& model, 
     return std::numeric_limits<uint32_t>::max();
 }
 
-uint32_t find_first_render_model_animation_clip(
-    const nw::render::RenderModel& model,
-    std::span<const std::string_view> clip_names) noexcept
+uint32_t find_creature_clip(const nw::render::RenderModel& model, std::span<const std::string> clips)
 {
-    for (const auto clip_name : clip_names) {
-        const uint32_t clip = find_render_model_animation_clip(model, clip_name);
-        if (clip != std::numeric_limits<uint32_t>::max()) return clip;
+    for (const auto& name : clips) {
+        const auto clip = find_render_model_animation_clip(model, name);
+        if (clip != UINT32_MAX) { return clip; }
     }
-    return std::numeric_limits<uint32_t>::max();
+    return UINT32_MAX;
 }
 
 struct LocomotionClipSelection {
@@ -80,6 +67,11 @@ bool ensure_render_model_animation_backend(
 DoorClipSelection door_clip_selection(
     const AreaDoorAnimationInput& input) noexcept
 {
+    if (input.owner.type == nw::ObjectType::placeable) {
+        return input.state == AreaDoorAnimationState::closed
+            ? DoorClipSelection{"open2close"sv, "close"sv}
+            : DoorClipSelection{"close2open"sv, "open"sv};
+    }
     switch (input.state) {
     case AreaDoorAnimationState::closed:
         return {
@@ -98,8 +90,10 @@ bool valid_door_animation_input(
     std::span<const AreaDoorAnimationInput> inputs,
     size_t index) noexcept
 {
-    if (inputs[index].owner.type != nw::ObjectType::door
-        || inputs[index].side > 1) {
+    const auto& input = inputs[index];
+    if (input.owner.type == nw::ObjectType::placeable) {
+        if (input.side || (input.state != AreaDoorAnimationState::closed && input.state != AreaDoorAnimationState::open1)) { return false; }
+    } else if (input.owner.type != nw::ObjectType::door || input.side > 1) {
         return false;
     }
     for (size_t previous = 0; previous < index; ++previous) {
@@ -142,21 +136,6 @@ bool select_door_clip(nw::render::ModelInstance& instance,
     instance.animation.looping = looping;
     instance.animation.enabled = true;
     return true;
-}
-
-LocomotionClipSelection select_left_turn_clip(const nw::render::RenderModel& model) noexcept
-{
-    constexpr std::array left_names{"cturnl"sv, "ccturnl"sv};
-    if (const uint32_t clip = find_first_render_model_animation_clip(model, left_names);
-        clip != std::numeric_limits<uint32_t>::max()) {
-        return {.clip = clip};
-    }
-
-    constexpr std::array right_names{"cturnr"sv, "ccturnr"sv};
-    return {
-        .clip = find_first_render_model_animation_clip(model, right_names),
-        .playback_rate = -1.0f,
-    };
 }
 
 bool ensure_render_model_animation_backend(
@@ -407,8 +386,10 @@ bool prime_scene_hold_animation(PreviewScene& scene)
         loaded_render_model_animation = set_render_model_animation_clip_by_name(scene, animation, 0.0f);
     } else {
         rebuild_render_model_animation_instances(scene, 0, 0.0f);
-        loaded_render_model_animation = set_default_render_model_animation_clip(
-            scene, kPreferredRenderModelHoldAnimations, 0.0f);
+        const auto& idle = creature_animations()[CreatureMotion::idle].clips;
+        std::vector<std::string_view> holds(idle.begin(), idle.end());
+        holds.insert(holds.end(), {"closed", "opened1", "open", "default", "on", "impact"});
+        loaded_render_model_animation = set_default_render_model_animation_clip(scene, holds, 0.0f);
     }
     if (loaded_render_model_animation) {
         advance_render_model_animation_times(scene, 0.033f);
@@ -429,10 +410,14 @@ AreaCreatureAnimationStats update_area_creature_animations(
         return stats;
     }
 
+    const auto& motions = creature_animations();
+    using Motion = CreatureMotion;
+    using Action = AreaCreatureActionAnimation;
+    using Loc = AreaCreatureLocomotion;
     const auto valid_input = [&inputs](size_t index) {
         if (inputs[index].owner.type != nw::ObjectType::creature
             || inputs[index].locomotion > AreaCreatureLocomotion::dead
-            || inputs[index].action > AreaCreatureActionAnimation::draw_left
+            || inputs[index].action > Action::drink
             || !std::isfinite(inputs[index].action_time) || inputs[index].action_time < 0.0f) {
             return false;
         }
@@ -468,6 +453,13 @@ AreaCreatureAnimationStats update_area_creature_animations(
 
         const auto& model = scene.static_models[model_index];
         auto* instance = scene.static_model_instance(model_index);
+        // Hand attachments have no clips of their own. Drinking hides both
+        // hands' items, pickup only the main hand. The next action restores them.
+        const auto& info = scene.static_area_model_info[model_index];
+        if (instance && (info.main_hand_item || info.off_hand_item)) {
+            instance->visible = input->action != Action::drink && !(info.main_hand_item && input->action == Action::pickup);
+            continue;
+        }
         if (!model || !instance || !instance->scene_animation_enabled
             || model->animations.empty() || model->skeletons.empty()) {
             ++stats.missing_clip_count;
@@ -477,16 +469,72 @@ AreaCreatureAnimationStats update_area_creature_animations(
         const auto previous_overlay = instance->animation.overlay;
         instance->animation.overlay = {};
         LocomotionClipSelection selection;
-        if (input->action != AreaCreatureActionAnimation::none) {
-            constexpr std::array names{"", "getlow", "drwright", "drwleft"};
-            selection.clip = find_render_model_animation_clip(*model, names[static_cast<size_t>(input->action)]);
-            if (selection.clip != std::numeric_limits<uint32_t>::max()
-                && input->action == AreaCreatureActionAnimation::pickup) {
+        const auto clip = [&](Motion motion) { return find_creature_clip(*model, motions[motion].clips); };
+        const auto guard_clip = [&](Motion motion) {
+            if (input->alternate_guard) {
+                const auto index = find_creature_clip(*model, motions[motion].alternate_clips);
+                if (index != UINT32_MAX) { return index; }
+            }
+            return clip(motion);
+        };
+        const auto hand_clip = [&](Motion armed, Motion unarmed) {
+            if (scene.static_area_model_info[model_index].main_hand_occupied) {
+                const auto index = guard_clip(armed);
+                if (index != UINT32_MAX) { return index; }
+            }
+            return guard_clip(unarmed);
+        };
+        const auto action = input->locomotion == Loc::dead ? Action::fall : input->action;
+        float action_time = input->action_time;
+        if (action != Action::none) {
+            switch (action) {
+            case Action::swing:
+                selection.clip = hand_clip(Motion::armed_swing, Motion::swing);
+                break;
+            case Action::dodge:
+                selection.clip = clip(Motion::dodge);
+                break;
+            case Action::flinch:
+                selection.clip = clip(Motion::flinch);
+                break;
+            case Action::fall:
+                if (input->action == Action::fall) { selection.clip = clip(Motion::fall); }
+                if (selection.clip == UINT32_MAX) {
+                    selection.clip = clip(Motion::dead);
+                    action_time = 0;
+                }
+                if (selection.clip == UINT32_MAX && input->action != Action::fall) {
+                    // A rig without a separate hold can rest on its last fall frame.
+                    selection.clip = clip(Motion::fall);
+                    if (selection.clip != UINT32_MAX) { action_time = model->animations[selection.clip].duration; }
+                }
+                break;
+            case Action::drink:
+                selection.clip = clip(Motion::drink);
+                break;
+            case Action::pickup:
+                selection.clip = clip(Motion::pickup);
+                break;
+            case Action::draw_right:
+                selection.clip = clip(Motion::draw_right);
+                break;
+            case Action::draw_left:
+                selection.clip = clip(Motion::draw_left);
+                break;
+            case Action::none:
+                break;
+            }
+            if (selection.clip == UINT32_MAX) {
+                ++stats.missing_clip_count;
+            } else if (action == Action::draw_right || action == Action::draw_left || action == Action::drink) {
+                instance->animation.overlay = {selection.clip,
+                    std::min(action_time, model->animations[selection.clip].duration)};
+            } else if (action != Action::flinch || action_time < model->animations[selection.clip].duration) {
                 if (!ensure_render_model_animation_backend(*instance, *model, model_index)) {
                     ++stats.missing_clip_count;
                     continue;
                 }
-                const float time = std::min(input->action_time, model->animations[selection.clip].duration);
+                const float time = std::min(action_time, model->animations[selection.clip].duration);
                 stats.changed_model_count += previous_overlay.clip != UINT32_MAX || !instance->animation.enabled
                     || instance->animation.clip != selection.clip || instance->animation.time != time
                     || instance->animation.playback_rate != 0.0f || instance->animation.looping;
@@ -497,63 +545,45 @@ AreaCreatureAnimationStats update_area_creature_animations(
                 instance->animation.enabled = true;
                 continue;
             }
-            if (selection.clip != UINT32_MAX) {
-                instance->animation.overlay = {selection.clip,
-                    std::min(input->action_time, model->animations[selection.clip].duration)};
-            } else {
-                ++stats.missing_clip_count;
-            }
         }
         const bool overlay_changed = previous_overlay.clip != instance->animation.overlay.clip
             || (previous_overlay.clip != UINT32_MAX && previous_overlay.time != instance->animation.overlay.time);
         selection = {};
-        bool looping = true;
-        switch (input->action == AreaCreatureActionAnimation::pickup ? AreaCreatureLocomotion::idle : input->locomotion) {
-        case AreaCreatureLocomotion::walking_forward: {
-            constexpr std::array names{"walk"sv, "cwalkf"sv, "ccwalkf"sv, "cwalk"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
+        switch (action == Action::pickup ? Loc::idle : input->locomotion) {
+        case Loc::walking_forward:
+            selection.clip = clip(Motion::walk);
             break;
-        }
-        case AreaCreatureLocomotion::running_forward: {
-            constexpr std::array names{"crun"sv, "run"sv, "walk"sv, "cwalkf"sv, "ccwalkf"sv, "cwalk"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
+        case Loc::running_forward:
+            selection.clip = clip(Motion::run);
             break;
-        }
-        case AreaCreatureLocomotion::walking_backward: {
-            constexpr std::array names{"cwalkb"sv, "ccwalkb"sv, "walk"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
+        case Loc::walking_backward:
+            selection.clip = clip(Motion::back);
             break;
-        }
-        case AreaCreatureLocomotion::strafing_left: {
-            constexpr std::array names{"cwalkl"sv, "ccwalkl"sv, "walk"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
+        case Loc::strafing_left:
+            selection.clip = clip(Motion::strafe_left);
             break;
-        }
-        case AreaCreatureLocomotion::strafing_right: {
-            constexpr std::array names{"cwalkr"sv, "ccwalkr"sv, "walk"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
+        case Loc::strafing_right:
+            selection.clip = clip(Motion::strafe_right);
             break;
-        }
-        case AreaCreatureLocomotion::turning_left: {
-            selection = select_left_turn_clip(*model);
+        case Loc::turning_left:
+            selection.clip = clip(Motion::turn_left);
+            if (selection.clip == UINT32_MAX) {
+                selection.clip = clip(Motion::turn_right);
+                selection.playback_rate = -1.0f;
+            }
             break;
-        }
-        case AreaCreatureLocomotion::turning_right: {
-            constexpr std::array names{"cturnr"sv, "ccturnr"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
+        case Loc::turning_right:
+            selection.clip = clip(Motion::turn_right);
             break;
-        }
-        case AreaCreatureLocomotion::dead: {
-            constexpr std::array names{"deadf"sv, "deadb"sv, "cdeadf"sv, "cdeadb"sv, "cpause1"sv, "pause1"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
-            looping = false;
+        case Loc::dead:
+            // No death clips. Stop the last pose instead of replaying a living action.
+            stats.changed_model_count += overlay_changed || instance->animation.playback_rate != 0.0f;
+            instance->animation.playback_rate = 0.0f;
+            continue;
+        case Loc::idle:
+            if (input->combat_ready) { selection.clip = hand_clip(Motion::armed_ready, Motion::ready); }
+            if (selection.clip == UINT32_MAX) { selection.clip = clip(Motion::idle); }
             break;
-        }
-        case AreaCreatureLocomotion::idle: {
-            constexpr std::array names{"cpause1"sv, "pause1"sv};
-            selection.clip = find_first_render_model_animation_clip(*model, names);
-            break;
-        }
         }
         if (selection.clip == std::numeric_limits<uint32_t>::max()) {
             ++stats.missing_clip_count;
@@ -567,7 +597,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
         const bool same_direction = (instance->animation.playback_rate < 0.0f) == (selection.playback_rate < 0.0f);
         if (instance->animation.enabled
             && instance->animation.clip == selection.clip
-            && instance->animation.looping == looping
+            && instance->animation.looping
             && same_direction) {
             if (instance->animation.playback_rate != selection.playback_rate) {
                 instance->animation.playback_rate = selection.playback_rate;
@@ -586,7 +616,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
             ? model->animations[selection.clip].duration
             : 0.0f;
         instance->animation.playback_rate = selection.playback_rate;
-        instance->animation.looping = looping;
+        instance->animation.looping = true;
         instance->animation.enabled = true;
         ++stats.changed_model_count;
     }
@@ -617,7 +647,7 @@ AreaDoorAnimationStats update_area_door_animations(
     for (size_t model_index = 0; model_index < scene.static_models.size(); ++model_index) {
         if (model_index >= scene.static_area_model_info.size()) continue;
         const auto& info = scene.static_area_model_info[model_index];
-        if (info.kind != nw::ObjectType::door) continue;
+        if (info.kind != nw::ObjectType::door && info.kind != nw::ObjectType::placeable) continue;
 
         const auto* input = find_door_animation_input(inputs, info.object);
         if (!input) continue;
@@ -643,8 +673,20 @@ AreaDoorAnimationStats update_area_door_animations(
             = find_render_model_animation_clip(*model, names.hold);
 
         if (input->phase == AreaDoorAnimationPhase::transition) {
+            float start = 0.0f;
+            const auto& previous = instance->animation;
+            if (info.kind == ObjectType::placeable && previous.enabled && previous.playback_rate > 0.0f
+                && previous.clip < model->animations.size() && transition_clip < model->animations.size()) {
+                // Reversing a moving lid starts at the complementary fraction
+                // of its opposite clip. The two durations need not be equal.
+                const auto& old = model->animations[previous.clip];
+                const auto opposite = input->state == AreaDoorAnimationState::closed ? "close2open"sv : "open2close"sv;
+                if (old.name == opposite && old.duration > 0.f && previous.time < old.duration) {
+                    start = (1.f - std::clamp(previous.time / old.duration, 0.f, 1.f)) * model->animations[transition_clip].duration;
+                }
+            }
             if (select_door_clip(*instance, *model, model_index,
-                    transition_clip, 0.0f, 1.0f, false)) {
+                    transition_clip, start, 1.0f, false)) {
                 changed_particle_models.push_back(
                     static_cast<uint32_t>(model_index));
                 ++stats.changed_model_count;
@@ -667,6 +709,7 @@ AreaDoorAnimationStats update_area_door_animations(
             const float duration = model->animations[transition_clip].duration;
             if (std::isfinite(duration) && duration > 0.0f
                 && instance->animation.time < duration) {
+                ++stats.playing_transition_count;
                 continue;
             }
             if (hold_clip == std::numeric_limits<uint32_t>::max()) {
@@ -722,7 +765,7 @@ AreaDoorAnimationStats begin_area_door_animation_lease(
     for (size_t model_index = 0; model_index < scene.static_models.size(); ++model_index) {
         if (model_index >= scene.static_area_model_info.size()) continue;
         const auto& info = scene.static_area_model_info[model_index];
-        if (info.kind != nw::ObjectType::door
+        if ((info.kind != nw::ObjectType::door && info.kind != nw::ObjectType::placeable)
             || !find_door_animation_input(inputs, info.object)) {
             continue;
         }

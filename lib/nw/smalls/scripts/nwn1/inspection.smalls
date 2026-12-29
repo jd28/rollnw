@@ -684,6 +684,8 @@ fn _append_item_details(rows: array!(ObjectDetailsRow), obj: Item, language: int
         "nwn1.propsets.ItemStats", "identified", stats.identified);
     _append_boolean_details_row(rows, "Basic", "Cursed",
         "nwn1.propsets.ItemStats", "cursed", stats.cursed);
+    _append_boolean_details_row(rows, "Basic", "Drop on NPC death",
+        "nwn1.propsets.ItemStats", "droppable", stats.droppable);
     _append_boolean_details_row(rows, "Basic", "Stolen",
         "nwn1.propsets.ItemStats", "stolen", stats.stolen);
     _append_locstring_details_row(rows, "Description", "Description",

@@ -361,7 +361,7 @@ TEST_F(SimLoopback, TwoPeersMovePickupEquipDoorAttackAndCastAbilities)
 {
     auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
     ASSERT_NE(mod, nullptr);
-    start_host();
+    ASSERT_NO_FATAL_FAILURE(start_host());
 
     // Load test Smalls ability handlers (single-target + AoE using AreaSpatialIndex via execute_ability_use).
     auto& smalls_rt = nw::kernel::runtime();
@@ -565,6 +565,32 @@ fn register_test_abilities(): bool {
     EXPECT_TRUE(live_area->items.empty());
     EXPECT_TRUE(p0->inventory().has_item(sword));
 
+    // Both peers need the ground appearance, even if only the owner sees
+    // the inventory update. Use the real reliable connection and decoder.
+    send_sim_command(0, SimCommand{
+                            .actor = p0->handle(),
+                            .target = sword->handle(),
+                            .kind = SimCommandKind::drop_item,
+                        });
+    const auto received_drop = [&](const ReceivedPackets& peer) {
+        return std::ranges::any_of(peer.events, [&](const auto& batch) {
+            const auto& dropped = batch.dropped_items;
+            return dropped.objects.size() == 1 && dropped.objects[0].object == sword->handle()
+                && !dropped.models.empty() && batch.drop_names.size() == 1 && !batch.drop_names.front().empty();
+        });
+    };
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return received_drop(rx[0]) && received_drop(rx[1]); }));
+    ASSERT_EQ(live_area->items.size(), 1u);
+    EXPECT_EQ(live_area->items.front(), sword);
+    EXPECT_FALSE(p0->inventory().has_item(sword));
+    send_sim_command(0, SimCommand{
+                            .actor = p0->handle(),
+                            .target = sword->handle(),
+                            .kind = SimCommandKind::pickup_item,
+                        });
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return p0->inventory().has_item(sword); }));
+    EXPECT_TRUE(live_area->items.empty());
+
     send_sim_command(0, SimCommand{
                             .actor = p0->handle(),
                             .target = sword->handle(),
@@ -621,6 +647,8 @@ fn register_test_abilities(): bool {
     EXPECT_TRUE(has_event(rx[1], SimEventKind::equipment_changed));
     EXPECT_TRUE(has_event(rx[0], SimEventKind::door_state_changed));
     EXPECT_TRUE(has_event(rx[1], SimEventKind::door_state_changed));
+    EXPECT_TRUE(has_event(rx[0], SimEventKind::attack_windup));
+    EXPECT_TRUE(has_event(rx[1], SimEventKind::attack_windup));
     EXPECT_TRUE(has_event(rx[0], SimEventKind::attack_resolved));
     EXPECT_TRUE(has_event(rx[1], SimEventKind::attack_resolved));
 
@@ -701,7 +729,7 @@ fn register_test_abilities(): bool {
 
 TEST_F(SimLoopback, SlowConsumerDropsLaneAAndMarksLaneBResyncWithoutStallingHealthyPeer)
 {
-    start_host();
+    ASSERT_NO_FATAL_FAILURE(start_host());
     const SimAreaRegistration area_reg{.area_handle = make_handle(2, nw::ObjectType::area)};
     AreaInstanceId area_id{};
     Status area_status{};
@@ -828,7 +856,7 @@ TEST_F(SimLoopback, ModuleBootstrapJoinBindCommandAdmissionAndDisconnectCleanup)
 {
     auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
     ASSERT_NE(mod, nullptr);
-    start_host();
+    ASSERT_NO_FATAL_FAILURE(start_host());
 
     std::string diagnostic;
     SimModuleBootstrapStats bootstrap{};
@@ -892,7 +920,7 @@ TEST_F(SimLoopback, ModuleBootstrapJoinBindCommandAdmissionAndDisconnectCleanup)
 
 TEST_F(SimLoopback, LaneBCongestionResyncRecoversAndConvergesAfterDrain)
 {
-    start_host();
+    ASSERT_NO_FATAL_FAILURE(start_host());
     const SimAreaRegistration area_reg{.area_handle = make_handle(2, nw::ObjectType::area)};
     AreaInstanceId area_id{};
     Status area_status{};
@@ -1031,7 +1059,7 @@ TEST_F(SimLoopback, LaneBCongestionResyncRecoversAndConvergesAfterDrain)
 
 TEST_F(SimLoopback, EventBurstOver64AndOverflowResyncRecoverOverGNS)
 {
-    start_host();
+    ASSERT_NO_FATAL_FAILURE(start_host());
     auto* live_area = nw::kernel::objects().make<nw::Area>();
     auto* hero = nw::kernel::objects().make<nw::Creature>();
     auto* inv_item = nw::kernel::objects().make<nw::Item>();
@@ -1154,7 +1182,7 @@ TEST_F(SimLoopback, EventBurstOver64AndOverflowResyncRecoverOverGNS)
 
 TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
 {
-    // 1. RNCV v1 batch round-trip (controller + observer roles).
+    // RNCV sends v2 for annotated choices and v1 for plain turns.
     std::array<SimConversationSnapshot, 2> conv_in{};
     conv_in[0].world = 0x123456789ABCDEF0ULL;
     conv_in[0].tick = 420;
@@ -1175,6 +1203,9 @@ TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
         SimConversationReplyRow{.reply_index = 1, .text = "Not right now.", .speaker_tag = "pc"},
     };
 
+    conv_in[0].replies[1].tag = "Scout";
+    conv_in[0].replies[1].check = "Insight 12";
+    conv_in[0].replies[1].locked_reason = "No map";
     conv_in[1].world = conv_in[0].world;
     conv_in[1].tick = 421;
     conv_in[1].conversation_id = 77;
@@ -1193,6 +1224,24 @@ TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
     ASSERT_TRUE(decode_sim_conversation_snapshots(conv_views, conv_out, err)) << err;
     EXPECT_EQ(conv_out[0], conv_in[0]);
     EXPECT_EQ(conv_out[1], conv_in[1]);
+
+    EXPECT_EQ(conv_wires[0][4], 2);
+    EXPECT_EQ(conv_wires[1][4], 1);
+    // A confirmed selection also reaches the controller, including on the
+    // terminal turn. The reserved field must remain zero on v1.
+    auto confirmed = conv_in[1];
+    confirmed.role = static_cast<uint8_t>(SimConversationRole::controller);
+    confirmed.selected_reply = sim_conversation_reply_limit - 1;
+    std::string confirmed_wire;
+    ASSERT_TRUE(encode_sim_conversation_snapshots({&confirmed, 1}, {&confirmed_wire, 1}, err));
+    std::string_view confirmed_view = confirmed_wire;
+    SimConversationSnapshot received;
+    ASSERT_TRUE(decode_sim_conversation_snapshots({&confirmed_view, 1}, {&received, 1}, err));
+    EXPECT_EQ(received, confirmed);
+    confirmed_wire[4] = 1;
+    EXPECT_FALSE(decode_sim_conversation_snapshots({&confirmed_view, 1}, {&received, 1}, err));
+    confirmed.selected_reply = sim_conversation_reply_limit;
+    EXPECT_FALSE(encode_sim_conversation_snapshots({&confirmed, 1}, {&confirmed_wire, 1}, err));
 
     // Malformed RNCV rejections preserve output atomically.
     SimConversationSnapshot sentinel = conv_out[0];
@@ -1226,7 +1275,11 @@ TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
     EXPECT_FALSE(encode_sim_conversation_snapshots({&too_many_replies, 1}, {&untouched, 1}, err));
     EXPECT_EQ(untouched, "keep");
 
-    // 2. RNJV v1 batch round-trip (empty baseline + populated entries).
+    oversized = conv_in[0];
+    oversized.replies[0].check.assign(sim_conversation_tag_limit + 1, 'x');
+    EXPECT_FALSE(encode_sim_conversation_snapshots({&oversized, 1}, {&untouched, 1}, err));
+    EXPECT_EQ(untouched, "keep");
+    // Mixed RNJV versions, empty baseline and legacy stages alongside objectives.
     std::array<SimJournalSnapshot, 2> j_in{};
     j_in[0].world = 999;
     j_in[0].tick = 10;
@@ -1242,6 +1295,8 @@ TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
         SimJournalEntryRow{.quest_tag = "q_rescue", .entry_id = 20, .xp_awarded = 250, .completed = true},
     };
 
+    j_in[1].entries.push_back({.quest_tag = "q_rescue",
+        .objective = {.name = "Beacons", .scope = nw::gameplay::JournalScope::party, .party = 2, .progress = 2, .target = 3, .optional = true}});
     std::array<std::string, 2> j_wires;
     ASSERT_TRUE(encode_sim_journal_snapshots(j_in, j_wires, err)) << err;
     std::array<std::string_view, 2> j_views{j_wires[0], j_wires[1]};
@@ -1250,6 +1305,8 @@ TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
     EXPECT_EQ(j_out[0], j_in[0]);
     EXPECT_EQ(j_out[1], j_in[1]);
 
+    EXPECT_EQ(j_wires[0][4], 1);
+    EXPECT_EQ(j_wires[1][4], 2);
     // Malformed RNJV rejections preserve output atomically.
     SimJournalSnapshot j_sentinel = j_out[1];
     SimJournalSnapshot j_target = j_sentinel;
@@ -1259,6 +1316,14 @@ TEST(SimProtocolCodecs, ConversationAndJournalRoundTripAndRejectMalformed)
     EXPECT_FALSE(decode_sim_journal_snapshots({&bad_view, 1}, {&j_target, 1}, err));
     EXPECT_EQ(j_target, j_sentinel);
 
+    bad_wire = j_wires[1];
+    bad_wire.resize(bad_wire.size() - 1);
+    bad_view = bad_wire;
+    EXPECT_FALSE(decode_sim_journal_snapshots({&bad_view, 1}, {&j_target, 1}, err));
+    EXPECT_EQ(j_target, j_sentinel);
+    auto invalid_progress = j_in[1];
+    invalid_progress.entries.back().objective.progress = 4;
+    EXPECT_FALSE(encode_sim_journal_snapshots({&invalid_progress, 1}, {&untouched, 1}, err));
     SimJournalSnapshot empty_tag = j_in[1];
     empty_tag.entries[0].quest_tag.clear();
     EXPECT_FALSE(encode_sim_journal_snapshots({&empty_tag, 1}, {&untouched, 1}, err));
@@ -1275,12 +1340,12 @@ TEST_F(SimLoopback, ConversationAndJournalSnapshotsDeliveredOverLoopback)
 {
     auto* mod = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
     ASSERT_NE(mod, nullptr);
-    start_host();
+    ASSERT_NO_FATAL_FAILURE(start_host());
 
     std::string diag;
     SimModuleBootstrapStats bstats{};
     ASSERT_TRUE(populate_sim_runtime_from_module(sim_rt, *mod, diag, &bstats)) << diag;
-    const auto* entry_area = find_sim_area(sim_rt.world, sim_rt.entry_area);
+    auto* entry_area = find_sim_area(sim_rt.world, sim_rt.entry_area);
     ASSERT_NE(entry_area, nullptr);
 
     // Spawn an NPC speaker in the entry area and assign a dialog blueprint.
@@ -1325,6 +1390,7 @@ TEST_F(SimLoopback, ConversationAndJournalSnapshotsDeliveredOverLoopback)
 
     auto* reply0 = entry0->add_string("I found the scout already!", nw::LanguageID::english);
     reply0->node->speaker = "pc";
+    reply0->set_condition_param("rollnw.tag", "Scout");
     auto* reply1 = entry0->add_string("I need more time.", nw::LanguageID::english);
     reply1->node->speaker = "pc";
 
@@ -1412,6 +1478,38 @@ fn set_conv(c: Creature, dlg: string): bool {
     EXPECT_FALSE(rx[0].journals.back().entries[0].completed);
     EXPECT_EQ(rx[0].journals.back().entries[0].xp_awarded, 0u);
 
+    ASSERT_EQ(start_snap.replies[0].tag, "Scout");
+    const auto ready_guest = connect_peer_ready(1);
+    ASSERT_TRUE(ready_guest.contains("actor"));
+    const auto guest = nw::ObjectHandle::from_ull(std::stoull(ready_guest["actor"].get_ref<const std::string&>()));
+    // A later listener must not turn the speaker away from the controller.
+    const auto speaker_idx = entry_area->actor_index_by_handle.at(npc->handle().to_ull());
+    entry_area->poses[speaker_idx].yaw = 0.75f;
+    const SimCommand listen{.actor = guest, .target = npc->handle(), .kind = SimCommandKind::start_conversation};
+    send_sim_command(1, listen);
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return !rx[1].conversations.empty() && !rx[1].journals.empty(); }));
+    EXPECT_EQ(rx[1].conversations.back().conversation_id, first_conv_id);
+    EXPECT_EQ(rx[1].conversations.back().role, static_cast<uint8_t>(SimConversationRole::observer));
+    EXPECT_EQ(rx[1].conversations.back().replies, rx[0].conversations.front().replies);
+    EXPECT_TRUE(rx[1].journals.back().entries.empty());
+    EXPECT_FLOAT_EQ(entry_area->poses[speaker_idx].yaw, 0.75f);
+
+    // The observer cannot advance the quest or abort the controller. Leaving is independent.
+    rx[1] = {};
+    send_sim_command(1, {.actor = guest, .param0 = 0, .kind = SimCommandKind::select_conversation_reply});
+    send_sim_command(1, {.actor = guest, .kind = SimCommandKind::abort_conversation});
+    send_sim_command(1, {.actor = guest, .param0 = 1, .kind = SimCommandKind::abort_conversation});
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return !rx[1].conversations.empty(); }));
+    EXPECT_EQ(rx[1].conversations.back().status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::aborted));
+    ASSERT_EQ(sim_rt.conversations.active.size(), 1u);
+    EXPECT_TRUE(sim_rt.conversations.active.front().observers.empty());
+    EXPECT_TRUE(rx[1].journals.empty());
+
+    rx[1] = {};
+    send_sim_command(1, listen);
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return !rx[1].conversations.empty(); }));
+    EXPECT_EQ(rx[1].conversations.back().conversation_id, first_conv_id);
+    rx[1] = {};
     // Select reply 0 -> advances to terminal entry1 (ended) + completes quest with 250 XP.
     rx[0] = {};
     send_sim_command(0, SimCommand{
@@ -1421,13 +1519,18 @@ fn set_conv(c: Creature, dlg: string): bool {
                             .kind = SimCommandKind::select_conversation_reply,
                         });
     ASSERT_TRUE(step_and_publish_until(
-        rx, [&] { return !rx[0].conversations.empty() && !rx[0].journals.empty(); }, false));
-
+        rx, [&] { return !rx[0].conversations.empty() && !rx[0].journals.empty() && !rx[1].conversations.empty(); }));
+    EXPECT_EQ(rx[1].conversations.back().conversation_id, first_conv_id);
+    EXPECT_EQ(rx[1].conversations.back().role, static_cast<uint8_t>(SimConversationRole::observer));
+    EXPECT_EQ(rx[1].conversations.back().status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::ended));
+    EXPECT_EQ(rx[1].conversations.back().selected_reply, 0u);
+    EXPECT_TRUE(rx[1].journals.empty());
     ASSERT_FALSE(rx[0].conversations.empty());
     const auto& end_snap = rx[0].conversations.back();
     EXPECT_EQ(end_snap.conversation_id, first_conv_id);
     EXPECT_EQ(end_snap.listener, player);
     EXPECT_EQ(end_snap.speaker, npc->handle());
+    EXPECT_EQ(end_snap.selected_reply, 0u);
     EXPECT_EQ(end_snap.status, static_cast<uint8_t>(nw::gameplay::ConversationStatus::ended));
     EXPECT_EQ(end_snap.entry_text, "Splendid work! Take this reward.");
     EXPECT_TRUE(end_snap.replies.empty());
@@ -1438,6 +1541,19 @@ fn set_conv(c: Creature, dlg: string): bool {
     EXPECT_EQ(rx[0].journals.back().entries[0].entry_id, 20u);
     EXPECT_TRUE(rx[0].journals.back().entries[0].completed);
     EXPECT_EQ(rx[0].journals.back().entries[0].xp_awarded, 250u);
+
+    // Only explicitly shared progress reaches both players.
+    const nw::gameplay::JournalObjectiveUpdate shared{player, "q_rescue", {.name = "Report back", .scope = nw::gameplay::JournalScope::party, .party = 1, .target = 1}};
+    nw::gameplay::JournalStatus update{};
+    ASSERT_TRUE(nw::gameplay::update_journal_objectives(sim_rt.journal, {&shared, 1},
+        sim_rt.world.clock.current_tick, {&update, 1}));
+    ASSERT_EQ(update, nw::gameplay::JournalStatus::ok);
+    rx = {};
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return !rx[0].journals.empty() && !rx[1].journals.empty(); }));
+    EXPECT_EQ(rx[0].journals.back().entries.size(), 2u);
+    ASSERT_EQ(rx[1].journals.back().entries.size(), 1u);
+    EXPECT_EQ(rx[1].journals.back().entries.front().objective, shared.objective);
+    EXPECT_EQ(rx[1].journals.back().entries.front().xp_awarded, 0u);
 
     // Start again and abort -> delivers terminal aborted RNCV snapshot.
     rx[0] = {};

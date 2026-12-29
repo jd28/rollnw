@@ -5,6 +5,7 @@
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/item_transfers.hpp>
 #include <nw/resources/assets.hpp>
+#include <nw/server/sim_protocol.hpp>
 
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
@@ -12,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -25,6 +27,7 @@ struct PreviewItemRequest {
     int32_t slot = -1;
     PreviewItemAction action = PreviewItemAction::pickup;
     InventorySlot inventory_cell;
+    std::optional<glm::vec3> drop_position;
 };
 
 enum class PreviewStatus : uint8_t {
@@ -59,6 +62,7 @@ struct PreviewInputSample {
     PreviewItemRequest item_action;
     glm::vec2 pan_axis{0.0f}; // screen right, forward
     bool recenter_camera = false;
+    bool locate_items = false;
 };
 
 /// Pointer actions are singular SDL events. Each setter replaces any pending
@@ -220,6 +224,10 @@ struct PreviewItemWorldView {
     std::span<const ObjectHandle> authored;
     std::span<const ObjectHandle> ground;
     uint64_t revision = 0;
+    std::span<const ObjectHandle> containers; // Authored handles for selection only.
+    ObjectHandle loot_chest{};                // Detached inventory owner.
+    uint8_t loot_page = 0;
+    ObjectHandle open_container{}; // Authored visual for the detached open grid.
 };
 
 /// Headless owner of one preview actor and its navigation state. The pimpl is
@@ -235,6 +243,7 @@ public:
 
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] ObjectHandle actor() const noexcept;
+    bool queue_loot(const server::SimCommand& command);
     [[nodiscard]] const PreviewCameraState& camera() const noexcept;
 
 private:

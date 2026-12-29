@@ -366,7 +366,7 @@ nw::gfx::StorageSpan ParticleRenderer::upload_instances(
 
 void ParticleRenderer::render(nw::gfx::CommandList* cmd, const ParticleSystemInstance& system,
     std::span<const ParticleMaterialDef> source_materials, const RenderContext& ctx,
-    ParticleResourceProvider& resources, const Frustum& frustum)
+    ParticleResourceProvider& resources, const Frustum& frustum, TileCutaway cutaway)
 {
     if (!cmd || (!transparent_pipeline_.valid() && !cutout_pipeline_.valid())) {
         return;
@@ -390,7 +390,8 @@ void ParticleRenderer::render(nw::gfx::CommandList* cmd, const ParticleSystemIns
         if (packet.material >= effect->materials.size() || packet.mode == ParticleRenderMode::mesh) {
             continue;
         }
-        if (!particle_billboards_visible(system, packet, frustum)) {
+        const float fade = cutaway.amount(packet.tile_fade);
+        if (fade >= kFullyFadedSkipThreshold || !particle_billboards_visible(system, packet, frustum)) {
             continue;
         }
 
@@ -739,6 +740,7 @@ void ParticleRenderer::render(nw::gfx::CommandList* cmd, const ParticleSystemIns
                           : 1.0f)
                 : 1.0f,
             .alpha_intensity = 1.0f,
+            .fade_amount = fade,
             .fog_color = glm::vec4(ctx.fog.color, 0.0f),
             .fog_range = glm::vec2(ctx.fog.start_distance, ctx.fog.end_distance),
             .fog_amount = ctx.fog.amount,

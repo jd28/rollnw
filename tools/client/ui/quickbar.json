@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "keys": ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"],
+  "rows": ["None", "Shift", "Ctrl"],
+  "preview_modifier": "Alt",
+  "preview_debug_key": "F8",
+  "preview_exit_key": "F9",
+  "auto_hide": false,
+  "edge": "bottom",
+  "reveal_dp": 8,
+  "hide_ms": 450
+}

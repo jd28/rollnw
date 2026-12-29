@@ -13,6 +13,10 @@
 
 union SDL_Event;
 
+namespace nw::server {
+enum class SimSessionRole : uint8_t;
+}
+
 namespace Rml {
 class Context;
 class Element;
@@ -59,12 +63,12 @@ void refresh_command_palette(Rml::ElementDocument* document,
 void refresh_command_palette_query(Rml::ElementDocument* document,
     CommandViewState& state, const ToolsetBackend& backend, bool visible);
 
-// Live DM command palette list and renderer — isolated from toolset editor commands.
-[[nodiscard]] std::vector<CommandSpec> list_live_dm_commands(std::string_view query);
-void refresh_live_dm_command_palette(Rml::ElementDocument* document,
-    CommandViewState& state);
-void refresh_live_dm_command_palette_query(Rml::ElementDocument* document,
-    CommandViewState& state, bool visible);
+// Live sessions expose local settings and role-specific actions only.
+[[nodiscard]] std::vector<CommandSpec> list_live_commands(std::string_view query, server::SimSessionRole role);
+void refresh_live_command_palette(Rml::ElementDocument* document,
+    CommandViewState& state, server::SimSessionRole role);
+void refresh_live_command_palette_query(Rml::ElementDocument* document,
+    CommandViewState& state, server::SimSessionRole role, bool visible);
 
 enum class CommandOverlayActionKind : uint8_t {
     none,

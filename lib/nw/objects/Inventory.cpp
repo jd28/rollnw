@@ -147,7 +147,7 @@ bool Inventory::add_item(nw::Item* item)
     ii.pos_x = x;
     ii.pos_y = y;
     items.push_back(ii);
-
+    ++version;
     return true;
 }
 
@@ -291,6 +291,7 @@ bool Inventory::remove_item(nw::Item* item)
     clear_item(slot.page, slot.row, slot.col,
         layout->inventory_width, layout->inventory_height);
     items.erase(it);
+    ++version;
     return true;
 }
 

@@ -28,6 +28,7 @@ enum class RenderPassSelection {
     water,
     transparent,
     silhouette,
+    outline,
     all,
 };
 
@@ -537,7 +538,7 @@ struct ParticleDrawConstants {
     float alpha_cutout_threshold = 0.5f;
     float additive_intensity = 1.0f;
     float alpha_intensity = 1.0f;
-    float _pad0 = 0.0f;
+    float fade_amount = 0.0f;
     glm::vec4 fog_color{0.0f};
     glm::vec2 fog_range{0.0f};
     float fog_amount = 0.0f;

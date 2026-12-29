@@ -1,6 +1,7 @@
 #include "scene_particles.hpp"
 
 #include "area_render_scene.hpp"
+#include "camera_occlusion.hpp"
 #include "preview_scene.hpp"
 
 #include <nw/render/frustum.hpp>
@@ -138,6 +139,7 @@ void render_scene_mesh_particles(
     const SceneParticleSystem& scene_particles,
     const nw::render::ParticleRenderPacket& packet,
     const nw::render::ParticleMaterialDef& source_material,
+    float fade,
     ParticleRenderStats& stats)
 {
     add_saturating(stats.mesh_packet_count, 1u);
@@ -186,7 +188,7 @@ void render_scene_mesh_particles(
             batch.cmd,
             *chunk_model,
             batch.roots,
-            batch.ctx);
+            batch.ctx, RenderPassSelection::all, fade);
         add_saturating(stats.mesh_submitted_particle_count, static_cast<uint32_t>(batch.roots.size()));
     }
 }
@@ -236,6 +238,7 @@ ParticleRenderStats render_scene_particles(
         }
         ++stats.submitted_system_count;
 
+        const auto cutaway = tile_cutaway_at(filter.model_fade_amounts, scene_particles.owner_model_index);
         const auto packets = scene_particles.system.render_packets.span();
         for (const auto& packet : packets) {
             if (packet.material >= effect->materials.size()) {
@@ -248,17 +251,13 @@ ParticleRenderStats render_scene_particles(
                 continue;
             }
 
-            const auto& source_material = packet.material < scene_particles.definition->import.effect.materials.size()
-                ? scene_particles.definition->import.effect.materials[packet.material]
-                : nw::render::ParticleMaterialDef{};
-            if (packet.mode == nw::render::ParticleRenderMode::mesh) {
-                render_scene_mesh_particles(
-                    mesh_batch,
-                    scene_particles,
-                    packet,
-                    source_material,
-                    stats);
-            }
+            if (packet.mode != nw::render::ParticleRenderMode::mesh) { continue; }
+            const float fade = cutaway.amount(packet.tile_fade);
+            if (fade >= kFullyFadedSkipThreshold) { continue; }
+            const auto& materials = scene_particles.definition->import.effect.materials;
+            const nw::render::ParticleMaterialDef missing{};
+            const auto& source_material = packet.material < materials.size() ? materials[packet.material] : missing;
+            render_scene_mesh_particles(mesh_batch, scene_particles, packet, source_material, fade, stats);
         }
 
         service.particle_renderer().render(
@@ -267,7 +266,7 @@ ParticleRenderStats render_scene_particles(
             scene_particles.definition->import.effect.materials,
             ctx,
             resources,
-            frustum);
+            frustum, cutaway);
     }
     service.particle_renderer().render_precipitation(cmd, ctx);
     return stats;

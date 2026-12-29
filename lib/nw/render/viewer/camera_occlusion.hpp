@@ -61,20 +61,7 @@ struct CameraOcclusionQueryResult {
     bool valid = false;
 };
 
-// Direct hits dissolve authored 1 and 4 meshes. Adjacency dissolves only 4.
-// Both channels are finite opacity reductions in [0, 1].
-struct TileCutaway {
-    float direct = 0.0f;
-    float neighbor = 0.0f;
-
-    [[nodiscard]] bool active(float threshold) const noexcept { return direct > threshold || neighbor > threshold; }
-
-    [[nodiscard]] float amount(uint8_t tile_fade) const noexcept
-    {
-        if (tile_fade == kTileFadeNeighbor) { return std::max(direct, neighbor); }
-        return tile_fade == kTileFadeFadeable ? direct : 0.0f;
-    }
-};
+using nw::render::TileCutaway;
 
 [[nodiscard]] inline TileCutaway tile_cutaway_at(std::span<const TileCutaway> fades, size_t model) noexcept
 {

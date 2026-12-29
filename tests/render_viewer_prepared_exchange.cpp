@@ -107,6 +107,36 @@ TEST(PreparedVisualExchange, MembershipChangesRetainTilesSurvivorsAndSelection)
     EXPECT_EQ(kernel::objects().object_count(), native_count);
 }
 
+TEST(PreparedVisualExchange, AreaParticlesSurviveVisualAndMembershipChanges)
+{
+    auto original = area();
+    const auto recipe = std::make_shared<SceneParticleDefinition>();
+    auto& attached = original->particles.emplace_back(recipe);
+    attached.owner_model_index = 1;
+    attached.owner_instance_handle = original->static_model_instance_handles[1];
+    original->particles.emplace_back(recipe).animation_time = 0.25f;
+
+    // Replacing the actor transfers its emitter, leaving the world burst
+    // in the area even when particle rows compact around it.
+    std::array visuals{detached(owner(40001), 1, 30)};
+    auto result = exchange_prepared_area_visuals(*original, visuals);
+    ASSERT_TRUE(result.ok()) << result.diagnostic;
+    ASSERT_EQ(visuals.front()->particles.size(), 1u);
+    EXPECT_TRUE(visuals.front()->particles.front().owner_instance_handle.valid());
+    ASSERT_EQ(original->particles.size(), 1u);
+    const std::array removed{owner(40002)};
+    std::array inserted{detached(owner(40004), 2, 40)};
+    result = update_prepared_area_memberships(*original, removed, inserted);
+    ASSERT_TRUE(result.ok()) << result.diagnostic;
+    ASSERT_EQ(original->particles.size(), 1u);
+    const auto& burst = original->particles.front();
+    EXPECT_EQ(burst.owner_model_index, kInvalidModelInstanceIndex);
+    EXPECT_EQ(burst.owner_instance_handle, ModelInstanceHandle{});
+    EXPECT_EQ(burst.definition, recipe);
+    EXPECT_EQ(burst.system.effect, &recipe->compiled.effect);
+    EXPECT_EQ(burst.animation_time, 0.25f);
+}
+
 TEST(PreparedVisualExchange, InvalidMembershipBatchesPreserveBothSides)
 {
     auto original = area();
@@ -205,7 +235,7 @@ TEST(PreparedVisualExchange, SubsetAndGeometrylessMembersPreserveUnselectedRows)
 
 TEST(PreparedVisualExchange, InvalidOwnershipColumnsAndClosuresPreserveBothSides)
 {
-    for (int invalid = 0; invalid < 14; ++invalid) {
+    for (int invalid = 0; invalid < 18; ++invalid) {
         SCOPED_TRACE(invalid);
         auto original = area();
         std::array visuals{detached(owner(40001), 1, 30)};
@@ -251,6 +281,18 @@ TEST(PreparedVisualExchange, InvalidOwnershipColumnsAndClosuresPreserveBothSides
             break;
         case 13:
             visuals[0]->debug_shape_selection_points.push_back({0, 0, 0});
+            break;
+        case 14:
+            original->particles.emplace_back(std::make_shared<SceneParticleDefinition>()).owner_instance_handle = original->static_model_instance_handles[0];
+            break;
+        case 15:
+            original->particles.emplace_back(std::make_shared<SceneParticleDefinition>()).owner_model_index = 0;
+            break;
+        case 16:
+            original->particles.emplace_back(std::make_shared<SceneParticleDefinition>()).system.effect = nullptr;
+            break;
+        case 17:
+            visuals[0]->particles.emplace_back(std::make_shared<SceneParticleDefinition>());
             break;
         }
         const auto before = original->static_models;

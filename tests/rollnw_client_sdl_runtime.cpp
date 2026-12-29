@@ -1,4 +1,5 @@
 #include "client_runtime.hpp"
+#include "client_system_interface.hpp"
 #include "loading_view.hpp"
 
 #include <nw/kernel/Kernel.hpp>
@@ -13,6 +14,47 @@
 #include <cstdlib>
 #include <optional>
 #include <string>
+
+TEST(ClientSdlCursor, FrameChoosesOneCursorAcrossInventoryAndWorld)
+{
+    if (SDL_WasInit(0)) { GTEST_SKIP() << "The process already owns SDL subsystems"; }
+    const auto quit = create_scope_exit([] { SDL_Quit(); });
+    if (!SDL_Init(SDL_INIT_VIDEO) || !SDL_GetDefaultCursor()) { GTEST_SKIP() << "Requires a video driver with cursors"; }
+    nw::toolset::ClientSystemInterface system;
+    system.set_ui_dir(nw::toolset::resolve_client_ui_dir());
+    system.SetMouseCursor("arrow");
+    system.apply_mouse_cursor();
+    auto* arrow = SDL_GetCursor();
+    ASSERT_NE(arrow, nullptr);
+    EXPECT_EQ(arrow, SDL_GetDefaultCursor());
+    system.apply_mouse_cursor("game_walk");
+    auto* walk = SDL_GetCursor();
+    ASSERT_NE(walk, arrow);
+
+    // Enter the panel, hover a button, move the panel, then leave it.
+    system.SetMouseCursor("pointer");
+    EXPECT_EQ(SDL_GetCursor(), walk);
+    system.apply_mouse_cursor("game_default");
+    auto* inventory = SDL_GetCursor();
+    EXPECT_NE(inventory, arrow);
+    EXPECT_NE(inventory, walk);
+    for (const auto* request : {"pointer", "move", "", "arrow"}) {
+        system.SetMouseCursor(request);
+        EXPECT_EQ(SDL_GetCursor(), inventory);
+        system.apply_mouse_cursor("game_default");
+        EXPECT_EQ(SDL_GetCursor(), inventory);
+    }
+    system.apply_mouse_cursor("game_walk");
+    EXPECT_EQ(SDL_GetCursor(), walk);
+    system.apply_mouse_cursor("game_hold_15");
+    EXPECT_NE(SDL_GetCursor(), arrow);
+    system.apply_mouse_cursor();
+    EXPECT_EQ(SDL_GetCursor(), arrow);
+    system.apply_mouse_cursor("game_walk");
+    system.SetMouseCursor("");
+    system.apply_mouse_cursor();
+    EXPECT_EQ(SDL_GetCursor(), arrow);
+}
 
 class ClientSdlRuntime : public ::testing::Test {
 protected:

@@ -13,6 +13,7 @@
 #include "dependency_protocol.hpp"
 #include "network_gns.hpp"
 #include "protocol_json.hpp"
+#include "sim_inventory.hpp"
 #include "transport_scopes.hpp"
 
 #include <nlohmann/json.hpp>
@@ -2263,7 +2264,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
     }
 
-    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1 over UnreliableNoNagle.
+    // Phase 2 (Lane A 20 Hz replaceable): AOI-filtered RNSP v1/v2/v3 over UnreliableNoNagle.
     // Congested peers drop the stale pose frame without stalling or closing any peer.
     {
         std::vector<SimPoseFrame> frames(session_indices.size());
@@ -2303,7 +2304,7 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
     }
 
-    // Phase 3 (Lane B reliable): multi-chunk RNSE v1 event batches over ReliableNoNagle.
+    // Phase 3 (Lane B reliable): multi-chunk RNSE v1/v2 event batches over ReliableNoNagle.
     // Drains all queued events per peer across <=64-row chunks so bursts never truncate
     // silently; queue overflow or socket congestion marks resync_required explicitly.
     {
@@ -2382,6 +2383,48 @@ bool publish_sim_views(Transport& transport, SimRuntime& runtime,
         }
 
         if (!snapshot_sessions.empty()) {
+            const auto send_inventory_wire = [&](uint32_t index, const std::string& wire) {
+                const auto slot = slot_for_session[index];
+                if (slot == UINT32_MAX || peer_failed[slot]) { return false; }
+                const auto& peer = transport.connections[conn_indices[slot]];
+                if (!detail::connection_has_reliable_capacity(*transport.sockets, peer.handle, transport.sim_lane_b_pending_limit)
+                    || transport.sockets->SendMessageToConnection(peer.handle, wire.data(),
+                           static_cast<uint32_t>(wire.size()), k_nSteamNetworkingSend_ReliableNoNagle, nullptr)
+                        != k_EResultOK) {
+                    return false;
+                }
+                out_stats.lane_b_bytes_sent += wire.size();
+                return true;
+            };
+
+            std::vector<uint32_t> inventory_sessions;
+            std::vector<std::string> inventories;
+            collect_sim_inventory_updates(runtime, snapshot_sessions, inventory_sessions, inventories);
+            for (size_t k = 0; k < inventories.size(); ++k) {
+                const auto index = inventory_sessions[k];
+                if (!send_inventory_wire(index, inventories[k])) {
+                    auto& session = runtime.sessions[index];
+                    if (inventories[k][4] == 6) {
+                        session.inspection_dirty = true;
+                    } else if (inventories[k][4] >= 4) {
+                        session.loot.dirty = true;
+                    } else {
+                        session.inventory_dirty = session.equipment_visual_dirty = true;
+                    }
+                }
+            }
+
+            absl::flat_hash_map<uint64_t, SimEquipmentVisual> equipment;
+            collect_sim_equipment_visuals(runtime, snapshot_sessions, equipment);
+            for (const auto& [actor, visual] : equipment) {
+                for (const auto viewer : visual.recipients) {
+                    if (!send_inventory_wire(viewer, visual.wire)) {
+                        // Retry only the missing model from current authority.
+                        runtime.sessions[viewer].pending_equipment_visuals.insert(actor);
+                    }
+                }
+            }
+
             std::vector<uint32_t> conv_sessions;
             std::vector<SimConversationSnapshot> conv_snapshots;
             if (collect_sim_conversation_snapshots(runtime, snapshot_sessions, conv_sessions, conv_snapshots)

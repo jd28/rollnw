@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model_instance_handle.hpp"
+#include "tile_fade.hpp"
 
 #include <nw/gfx/gfx.hpp>
 #include <nw/render/animation_backend.hpp>
@@ -297,16 +298,6 @@ struct Node {
 };
 
 inline constexpr uint32_t kInvalidModelNodeIndex = std::numeric_limits<uint32_t>::max();
-
-inline constexpr uint8_t kTileFadeNone = 0u;
-inline constexpr uint8_t kTileFadeFadeable = 1u;
-inline constexpr uint8_t kTileFadeBase = 2u;
-inline constexpr uint8_t kTileFadeNeighbor = 4u;
-
-[[nodiscard]] inline constexpr bool tile_fade_is_fadeable(uint8_t tile_fade) noexcept
-{
-    return tile_fade == kTileFadeFadeable || tile_fade == kTileFadeNeighbor;
-}
 
 struct ModelSocket {
     // Stable node index in the source/runtime asset. The bridge uses NWN

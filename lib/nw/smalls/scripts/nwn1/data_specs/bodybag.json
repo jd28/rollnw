@@ -1,0 +1,11 @@
+{
+  "source": { "kind": "twoda", "resource": "bodybag" },
+  "output": {
+    "config_path": "nwn1.data.bodybag",
+    "entry_type": "nwn1.rules.BodyBagEntry",
+    "fields": [
+      { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "appearance", "value": { "kind": "column", "column": "Appearance", "type": "int", "on_missing": "default", "default": -1 } }
+    ]
+  }
+}

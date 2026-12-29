@@ -30,12 +30,64 @@
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/render/viewer/session.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/workspace_views.hpp>
 #include <nw/util/profile.hpp>
 #include <thread>
 #include <utility>
 
 namespace nw::toolset::client_application_detail {
 namespace {
+void update_quickbar(ClientApplicationSurfaces& surfaces, ClientApplicationState& state, LivePlaySession* live)
+{
+    Rml::Vector2f point{-1, -1};
+    if (state.play_preview.quickbar.settings.auto_hide && SDL_GetMouseFocus() == surfaces.window) {
+        float x, y;
+        SDL_GetMouseState(&x, &y);
+        point = to_context_point(surfaces.window, x, y);
+    }
+    const bool blocked = state.shell.command_palette_visible || state.command_view.command_form
+        || (live && (!state.live_play.scene_installed || state.live_play.hud.defeated || state.live_play.hud.journal_open || !state.live_play.hud.history.empty()));
+    sync_play_quickbar(state.play_preview, live, point, SDL_GetModState(), SDL_GetTicks(), blocked);
+}
+
+// Owned by the frame loop so the stream closes before SDL_Quit. Headless
+// sessions and installations without the sound files can still use potions.
+using PotionAudio = std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)>;
+
+void play_potion_feedback(PotionAudio& audio, int32_t& pending_heal)
+{
+    if (pending_heal <= 0) { return; }
+    const auto healed = std::exchange(pending_heal, 0);
+    LOG_F(INFO, "[inventory] Drank a healing potion and recovered {} HP.", healed);
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        LOG_F(WARNING, "Potion audio unavailable: {}", SDL_GetError());
+        return;
+    }
+    if (audio) { SDL_ClearAudioStream(audio.get()); }
+    for (const auto* cue : {"gui_potiondrink", "sim_heal01"}) {
+        const auto sound = kernel::resman().demand({Resref{cue}, ResourceType::wav});
+        if (sound.bytes.size() == 0 || sound.bytes.size() > 4 * 1024 * 1024) { continue; }
+        SDL_AudioSpec spec{};
+        uint8_t* pcm = nullptr;
+        uint32_t size = 0;
+        if (!SDL_LoadWAV_IO(SDL_IOFromConstMem(sound.bytes.data(), sound.bytes.size()), true, &spec, &pcm, &size)) {
+            LOG_F(WARNING, "Cannot decode {}: {}", cue, SDL_GetError());
+            continue;
+        }
+        const std::unique_ptr<uint8_t, decltype(&SDL_free)> samples{pcm, SDL_free};
+        if (!audio) { audio.reset(SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr)); }
+        if (!audio || !SDL_SetAudioStreamFormat(audio.get(), &spec, nullptr) || size > INT_MAX
+            || !SDL_PutAudioStreamData(audio.get(), samples.get(), static_cast<int>(size))) {
+            LOG_F(WARNING, "Cannot queue {}: {}", cue, SDL_GetError());
+            break;
+        }
+    }
+    if (audio) {
+        SDL_FlushAudioStream(audio.get());
+        SDL_ResumeAudioStreamDevice(audio.get());
+    }
+}
+
 float seconds_between_performance_counters(Uint64 start, Uint64 end)
 {
     if (end <= start) {
@@ -82,7 +134,8 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
         }
     }
 
-    if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
+    state.live_play.locate_items = false;
+    if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready && !state.live_play.hud.defeated) {
         const std::array facts{nw::toolset::capture_client_held_input_facts(
             surfaces.context, surfaces.palette_context, surfaces.palette_doc,
             state.command_view.command_overlay_document, client_input_ownership(state))};
@@ -95,6 +148,7 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
         if (nw::toolset::acquire_gameplay_frame_sample(
                 state.runtime_input, frame_seconds, eligibility, frame_sample)
             == nw::toolset::PreviewStatus::ok) {
+            state.live_play.locate_items = frame_sample.locate_items;
             bool hold_steer_active = false;
             glm::vec2 hold_world_axis{0.0f};
             const bool manual_move_active = std::abs(frame_sample.move_axis.x) > 1e-4f
@@ -146,27 +200,19 @@ void pump_live_play_frame(ClientApplicationSurfaces& surfaces, ClientRenderer& r
 #endif
 }
 
-void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
-    ClientApplicationState& state, const ClientViewportRect& live_rect)
+glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer,
+    ClientApplicationState& state, const ClientViewportRect& live_rect, const char*& play_cursor)
 {
-    auto& system_interface = *surfaces.system_interface;
     auto& live = state.live_play;
-    auto clear_viewport_cursor = [&]() {
-        live.hovered_overlay_target = nw::ObjectHandle{};
-        if (live.viewport_cursor_active) {
-            live.viewport_cursor_active = false;
-            system_interface.SetMouseCursor(live.dm_jump_targeting ? "cross" : "arrow");
-        }
-    };
-
+    live.hovered_overlay_target = nw::ObjectHandle{};
     if (!surfaces.window
         || SDL_GetMouseFocus() != surfaces.window
         || state.shell.command_palette_visible
+        || live.hud.defeated
         || state.viewer_viewport_pointer_owner != nw::toolset::ClientPointerOwner::none
         || live.session.phase != nw::toolset::LiveSessionPhase::ready
         || !live.scene_installed) {
-        clear_viewport_cursor();
-        return;
+        return {};
     }
 
     float mx = 0.0f;
@@ -174,32 +220,30 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
     (void)SDL_GetMouseState(&mx, &my);
     const auto point = nw::toolset::to_context_point(surfaces.window, mx, my);
 
+    if (!live.lmb_hold_steering) {
+        play_cursor = play_inventory_cursor(state.play_preview, point);
+        if (play_cursor) { return {}; }
+    }
     const bool over_ui = !point_within_viewport(live_rect, point)
         || (state.shell.bottom_dock_visible() && point_within_element(surfaces.doc, "bottom_dock", point))
         || (live_dm_left_dock_visible(state) && point_within_element(surfaces.doc, "panel", point))
         || nw::toolset::live_play_hud_contains_point(state.live_play_hud, point);
     if (over_ui && !live.lmb_hold_steering) {
-        clear_viewport_cursor();
-        return;
+        return {};
     }
 
     if (live.dm_jump_targeting) {
-        live.hovered_overlay_target = nw::ObjectHandle{};
-        live.viewport_cursor_active = true;
-        system_interface.SetMouseCursor("cross");
-        return;
+        play_cursor = "cross";
+        return {};
     }
 
     if (live.lmb_hold_steering) {
-        live.hovered_overlay_target = nw::ObjectHandle{};
         const glm::vec2 center{
             static_cast<float>(live_rect.x) + static_cast<float>(live_rect.width) * 0.5f,
             static_cast<float>(live_rect.y) + static_cast<float>(live_rect.height) * 0.5f,
         };
-        live.viewport_cursor_active = true;
-        system_interface.SetMouseCursor(
-            nw::toolset::select_live_hold_cursor_name(center, glm::vec2{point.x, point.y}));
-        return;
+        play_cursor = nw::toolset::select_live_hold_cursor_name(center, glm::vec2{point.x, point.y});
+        return {};
     }
 
     nw::toolset::collect_live_interactive_pick_candidates(
@@ -209,8 +253,7 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
     nw::ObjectHandle hovered_door{};
     nw::ObjectHandle hovered_obj{};
     if (!live.interactive_handles_scratch.empty()) {
-        const auto picked = renderer.pick_live_area_object(
-            point.x, point.y, live_rect, live.interactive_handles_scratch);
+        auto picked = renderer.pick_live_area_object(point.x, point.y, live_rect, live.interactive_handles_scratch);
         if (picked.type == nw::ObjectType::door) {
             hovered_door = picked;
         } else {
@@ -232,13 +275,16 @@ void update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, ClientRe
     const nw::ObjectHandle hovered_trigger = ground_hit.has_value()
         ? nw::toolset::find_live_hovered_trigger(live.trigger_overlay_anchors, *ground_hit)
         : nw::ObjectHandle{};
-    const bool hostile_modifier = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+    const auto mods = SDL_GetModState();
+    const bool hostile_modifier = live.session.role == nw::server::SimSessionRole::dm
+        ? (mods & SDL_KMOD_SHIFT) != 0
+        : (mods & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) != 0;
 
     live.hovered_overlay_target = (hovered_door != nw::ObjectHandle{}) ? hovered_door
                                                                        : (object_claims_cursor ? hovered_obj : hovered_trigger);
-    live.viewport_cursor_active = true;
-    system_interface.SetMouseCursor(nw::toolset::resolve_live_hover_cursor_name(
-        live.session, hovered_door, hovered_obj, ground_hit.has_value(), hostile_modifier, hovered_trigger));
+    play_cursor = nw::toolset::resolve_live_hover_cursor_name(
+        live.session, hovered_door, hovered_obj, ground_hit.has_value(), hostile_modifier, hovered_trigger);
+    return {point.x, point.y};
 }
 
 void poll_server_workspace_updates(ClientApplicationSurfaces& surfaces, ClientApplicationState& state)
@@ -503,7 +549,7 @@ void render_client_layout(ClientApplicationSurfaces& surfaces, ClientRenderer& r
     }
 }
 
-std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state, float raw_frame_delta_seconds, int32_t frame_delta_ms)
+std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state, float raw_frame_delta_seconds, int32_t frame_delta_ms, const char*& play_cursor)
 {
     const ScopedClientEditPhase trace{ClientEditPhase::viewport};
     auto* context = surfaces.context;
@@ -538,6 +584,7 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
         }
     }
     nw::toolset::sync_play_preview_inventory(state.play_preview);
+    if (state.play_preview.session.active()) { update_quickbar(surfaces, state, nullptr); }
     if (state.play_preview.session.active() && viewer_viewport) {
         std::optional<glm::vec2> hover_pixel;
         if (SDL_GetMouseFocus() == surfaces.window && SDL_GetKeyboardFocus() == surfaces.window
@@ -550,16 +597,29 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
             const auto point = nw::toolset::to_context_point(surfaces.window, pointer.motion.x, pointer.motion.y);
             const auto route = client_world_pointer_route(pointer, surfaces.window,
                 context, palette_context, palette_doc, state, viewer_viewport->kind);
-            if (route.sources.pointer && point_within_viewport(viewer_viewport->rect, point)
+            play_cursor = play_inventory_cursor(state.play_preview, point);
+            if (!play_cursor && route.sources.pointer && point_within_viewport(viewer_viewport->rect, point)
                 && !viewport_mouse_hit_blocked(doc, context->GetElementAtPoint(point), point, state)) {
                 hover_pixel = glm::vec2{point.x, point.y};
             }
         }
-        const auto hovered = renderer.update_viewer_area_item_hover(hover_pixel, viewer_viewport->rect);
-        if (hover_pixel) {
-            system_interface.SetMouseCursor(hovered.type == nw::ObjectType::item ? "pointer"
-                                                                                 : nw::toolset::play_preview_pointer_cursor(renderer, state.play_preview, *hover_pixel, viewer_viewport->rect));
+        auto& preview = state.play_preview;
+        const auto hovered = renderer.update_viewer_area_item_hover(hover_pixel, viewer_viewport->rect, preview.locate_items);
+        if (hovered != preview.hovered_item) {
+            preview.hovered_item = hovered;
+            preview.hovered_item_name.clear();
+            if (hovered.type == nw::ObjectType::placeable) { preview.hovered_item_name = "Container"; }
+            if (hovered.type == nw::ObjectType::item
+                && !server::capture_game_item_names({&hovered, 1}, {&preview.hovered_item_name, 1})) {
+                preview.hovered_item_name = "Item";
+            }
         }
+        sync_item_tooltip(surfaces.fps_doc, viewer_viewport->rect, hover_pixel.value_or(glm::vec2{}), preview.hovered_item_name);
+        if (hover_pixel) {
+            play_cursor = nw::toolset::play_preview_pointer_cursor(renderer, preview, *hover_pixel, viewer_viewport->rect);
+        }
+    } else {
+        sync_item_tooltip(surfaces.fps_doc, {}, {}, {});
     }
     if (const auto* tab = state.workspace.active_tab(); tab && tab->kind == nw::toolset::WorkspaceTabKind::area) {
         state.shell.advance_viewer_area_time(raw_frame_delta_seconds);
@@ -729,6 +789,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
     auto* palette_context = surfaces.palette_context;
     auto* fps_context = surfaces.fps_context;
     auto* fps_doc = surfaces.fps_doc;
+    PotionAudio potion_audio{nullptr, SDL_DestroyAudioStream};
     const bool frame_pacing_enabled = nw::toolset::client_frame_pacing_enabled();
     ClientEditTrace edit_trace{SDL_getenv("ROLLNW_CLIENT_EDIT_TRACE")};
     if (!edit_trace.valid()) {
@@ -781,6 +842,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             if (!edit_trace.end_frame(object_mutation_state().epoch, false, surfaces.frame_width, surfaces.frame_height)) { return 1; }
             continue;
         }
+        const char* play_cursor = nullptr;
         if (state.mode == ClientMode::launcher) {
             if (const auto import_result = state.loading.project_import.poll()) {
                 if (import_result->ok) {
@@ -813,6 +875,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             {
                 const ScopedClientEditPhase trace{ClientEditPhase::present};
+                surfaces.system_interface->apply_mouse_cursor(play_cursor);
                 renderer.end_frame();
             }
             update_client_gpu_metrics(state.metrics, renderer.last_gpu_frame_stats());
@@ -838,9 +901,28 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             const double now_seconds = monotonic_steady_seconds();
             const ClientViewportRect live_rect = live_play_viewport_rect(surfaces, state);
             pump_live_play_frame(surfaces, renderer, state, live_rect, raw_frame_delta_seconds, now_seconds);
+            const bool was_defeated = state.live_play.hud.defeated;
             (void)nw::toolset::sync_live_play_hud_state(
                 state.live_play.session, state.live_play.hud, state.live_play.selected_target,
                 state.live_play.local_server_connecting ? std::string_view{state.live_local_server.navigation_status()} : std::string_view{});
+            if (!was_defeated && state.live_play.hud.defeated) {
+                if (state.play_preview.live_inventory) {
+                    nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
+                }
+                state.live_play.lmb_ground_held = state.live_play.lmb_hold_steering = false;
+                state.live_play.dm_jump_targeting = false;
+                state.live_play.selected_target = nw::ObjectHandle{};
+                if (state.viewer_viewport_pointer_owner == nw::toolset::ClientPointerOwner::pc) {
+                    state.viewer_viewport_pointer_owner = nw::toolset::ClientPointerOwner::none;
+                    (void)SDL_CaptureMouse(false);
+                }
+                nw::toolset::reset_runtime_pending_input(state.runtime_input);
+            } else if (!state.play_preview.live_inventory && state.live_play.session.loot) {
+                nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
+            } else if (state.play_preview.live_inventory) {
+                nw::toolset::sync_play_preview_inventory(state.play_preview);
+            }
+            update_quickbar(surfaces, state, &state.live_play.session);
             if (!state.live_play.diagnostic.empty() && state.live_play.hud.diagnostic.empty()) {
                 state.live_play.hud.diagnostic = state.live_play.diagnostic;
                 ++state.live_play.hud.revision;
@@ -864,9 +946,6 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             }
             const bool dm_dock_open = live_dm_left_dock_visible(state);
             const bool bottom_dock_open = state.shell.bottom_dock_visible();
-            const int left_dock_offset_dp = dm_dock_open
-                ? state.shell.docks.pane(nw::toolset::DockRegion::left).size_px
-                : 0;
 
             const Uint64 begin_frame_start_counter = SDL_GetPerformanceCounter();
             renderer.begin_frame();
@@ -880,14 +959,48 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             const Uint64 ui_end_counter = SDL_GetPerformanceCounter();
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerViewport};
+                auto& live = state.live_play;
+                live.damage_numbers.clear();
+                std::string_view item_name;
+                glm::vec2 pointer{};
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
                     const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
                     if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
+                        if (live.session.pending_heal > 0) {
+                            const auto* actor = find_live_actor(live.session, live.session.controlled_actor);
+                            if (actor && viewer->scene()) { emit_potion_healing(*viewer->scene(), actor->current.position); }
+                            play_potion_feedback(potion_audio, live.session.pending_heal);
+                        }
                         viewer->set_weather_override(state.shell.viewer_area_weather, state.shell.viewer_area_wind);
-                        (void)renderer.draw_live_area_viewport(
-                            state.live_play.installed_scene_generation, live_rect, frame_delta_ms);
+                        pointer = update_live_play_hover_cursor(surfaces, renderer, state, live_rect, play_cursor);
+                        const auto hovered = live.hovered_overlay_target;
+                        const bool item = hovered.type == nw::ObjectType::item;
+                        if (!item) { viewer->clear_area_item_hover(); }
+                        const bool container = viewer->area_container(hovered);
+                        const bool locate = live.locate_items;
+                        viewer->set_area_hover_outline(item || container || nw::toolset::is_live_hostile(live.session, hovered)
+                                ? hovered
+                                : nw::ObjectHandle{},
+                            locate);
+                        if (renderer.draw_live_area_viewport(live.installed_scene_generation, live_rect, frame_delta_ms)) {
+                            if (container) { item_name = hovered.type == nw::ObjectType::creature ? "Remains" : "Container"; }
+                            if (item && live.session.area_view) {
+                                const auto& transfers = live.session.item_transfers;
+                                const auto entry = transfers.find(hovered.to_ull());
+                                if (entry != transfers.end() && entry->second && !entry->second->name.empty()) {
+                                    item_name = entry->second->name;
+                                } else {
+                                    const auto& names = live.session.area_view->view.item_names;
+                                    const auto index = size_t(std::ranges::find(live.ground_items, hovered) - live.ground_items.begin());
+                                    item_name = index < names.size() ? std::string_view{names[index]} : "Item";
+                                }
+                            }
+                            nw::toolset::project_live_damage_numbers(live.frame_updates, live.session.controlled_actor, *viewer,
+                                {live_rect.x, live_rect.y, live_rect.width, live_rect.height}, live.damage_numbers);
+                        }
                     }
                 }
+                sync_item_tooltip(fps_doc, live_rect, pointer, item_name);
             }
             const Uint64 view_end_counter = SDL_GetPerformanceCounter();
             update_viewer_internal_metrics(state.metrics, renderer.last_viewer_frame_stats());
@@ -900,27 +1013,27 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 fps_context->Render();
             }
             const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
-            nw::toolset::sync_live_play_hud_document(
-                state.live_play_hud, state.live_play.hud, true, left_dock_offset_dp);
+            nw::toolset::sync_live_play_hud_document(state.live_play_hud, state.live_play.hud, true,
+                live_rect.x, surfaces.frame_height - static_cast<int>(live_rect.height),
+                state.live_play.damage_numbers);
             if (state.shell.command_palette_visible
-                && (state.live_play.session.role != nw::server::SimSessionRole::dm
-                    || state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready)) {
-                toggle_live_dm_command_palette(surfaces.context, palette_context, surfaces.doc,
+                && state.live_play.session.phase != nw::toolset::LiveSessionPhase::ready) {
+                toggle_live_command_palette(surfaces.context, palette_context, surfaces.doc,
                     surfaces.palette_doc, state, false);
             } else {
-                nw::toolset::refresh_live_dm_command_palette_query(
-                    surfaces.palette_doc, state.command_view, state.shell.command_palette_visible);
+                nw::toolset::refresh_live_command_palette_query(
+                    surfaces.palette_doc, state.command_view, state.live_play.session.role, state.shell.command_palette_visible);
             }
             {
                 const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
                 palette_context->Update();
                 palette_context->Render();
             }
-            update_live_play_hover_cursor(surfaces, renderer, state, live_rect);
             const Uint64 palette_end_counter = SDL_GetPerformanceCounter();
             const Uint64 present_start_counter = palette_end_counter;
             {
                 const ScopedClientEditPhase trace{ClientEditPhase::present};
+                surfaces.system_interface->apply_mouse_cursor(play_cursor);
                 renderer.end_frame();
             }
             update_client_gpu_metrics(state.metrics, renderer.last_gpu_frame_stats());
@@ -987,7 +1100,8 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         const Uint64 draw_start_counter = SDL_GetPerformanceCounter();
         render_client_layout(surfaces, renderer, state);
         const Uint64 ui_end_counter = SDL_GetPerformanceCounter();
-        const auto viewer_viewport = render_client_workspace(surfaces, renderer, state, raw_frame_delta_seconds, frame_delta_ms);
+        const auto viewer_viewport = render_client_workspace(surfaces, renderer, state, raw_frame_delta_seconds, frame_delta_ms, play_cursor);
+        play_potion_feedback(potion_audio, state.play_preview.pending_heal);
         const Uint64 view_end_counter = SDL_GetPerformanceCounter();
         update_viewer_internal_metrics(state.metrics, renderer.last_viewer_frame_stats());
         const Uint64 overlay_start_counter = view_end_counter;
@@ -1004,7 +1118,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         const Uint64 overlay_end_counter = SDL_GetPerformanceCounter();
         Uint64 palette_end_counter = overlay_end_counter;
         if (state.shell.command_palette_visible || state.command_view.command_form
-            || state.play_preview.inventory_visible
+            || state.play_preview.inventory_visible || state.play_preview.quickbar.visible
             || project_load_overlay_active(state)
             || state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending()) {
             const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};
@@ -1018,6 +1132,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         const Uint64 present_start_counter = palette_end_counter;
         {
             const ScopedClientEditPhase trace{ClientEditPhase::present};
+            surfaces.system_interface->apply_mouse_cursor(play_cursor);
             renderer.end_frame();
         }
         update_client_gpu_metrics(state.metrics, renderer.last_gpu_frame_stats());

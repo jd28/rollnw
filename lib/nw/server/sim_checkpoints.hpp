@@ -91,6 +91,8 @@ struct LiveCheckpointJournalRow {
     uint64_t updated_tick = 0;
     bool completed = false;
 
+    gameplay::JournalObjective objective;
+
     bool operator==(const LiveCheckpointJournalRow&) const = default;
 };
 
@@ -117,7 +119,7 @@ struct LiveCheckpointSnapshot {
     bool operator==(const LiveCheckpointSnapshot&) const = default;
 };
 
-// Batch RNLC binary codec with XXH3-64 payload integrity check and explicit
+// Batch RNLC v1/v2/v3 binary codec with XXH3-64 payload integrity check and explicit
 // count/size/range bounds. Both transforms are atomic: on any failure, `outputs`
 // is left completely untouched and `error` describes the rejection.
 // Singular callers pass span{&item, 1}.

@@ -35,6 +35,16 @@ void register_core_journal(Runtime& rt)
                 return false;
             }
             return hooks.is_completed(hooks.userdata, actor, runtime.get_string_view(tag.ptr)); })
+        .function("set_objective", +[](nw::ObjectHandle actor, ScriptString quest, ScriptString name, int32_t scope, int32_t progress, int32_t target, int32_t outcome, bool optional) -> bool {
+            auto& runtime = nw::kernel::runtime();
+            const auto& hooks = runtime.journal_script_hooks();
+            return hooks.set_objective && hooks.set_objective(hooks.userdata, actor, runtime.get_string_view(quest.ptr),
+                runtime.get_string_view(name.ptr), scope, progress, target, outcome, optional); })
+        .function("objective_progress", +[](nw::ObjectHandle actor, ScriptString quest, ScriptString name, int32_t scope) -> int32_t {
+            auto& runtime = nw::kernel::runtime();
+            const auto& hooks = runtime.journal_script_hooks();
+            return hooks.objective_progress ? hooks.objective_progress(hooks.userdata, actor,
+                runtime.get_string_view(quest.ptr), runtime.get_string_view(name.ptr), scope) : -1; })
         .finalize();
 }
 

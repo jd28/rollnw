@@ -33,6 +33,11 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
     auto& system_interface = *surfaces.system_interface;
     const int frame_width = surfaces.frame_width;
     const int frame_height = surfaces.frame_height;
+    if (!event.key.repeat && event.key.key == SDLK_ESCAPE && state.play_preview.inventory_visible
+        && (dismiss_play_item_menu(state.play_preview) || cancel_play_inventory_drag(state.play_preview))) {
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     if (state.mode == ClientMode::launcher) {
         if (state.launcher.import_modal.open) {
             if (!event.key.repeat && event.key.key == SDLK_ESCAPE && !state.launcher.import_modal.importing) {
@@ -121,9 +126,8 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         std::array<nw::toolset::EditorShortcutAction, 1> shortcut_actions{};
         (void)nw::toolset::resolve_editor_shortcut_actions(shortcut_inputs, shortcut_actions);
         if (shortcut_actions.front() == nw::toolset::EditorShortcutAction::palette_toggle
-            && state.live_play.session.role == nw::server::SimSessionRole::dm
             && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
-            toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state,
+            toggle_live_command_palette(context, palette_context, doc, palette_doc, state,
                 !state.shell.command_palette_visible);
             system_interface.SetMouseCursor("arrow");
             dispatch.native_handled = true;
@@ -131,17 +135,17 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         }
         if (state.shell.command_palette_visible) {
             if (event.key.key == SDLK_ESCAPE) {
-                toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+                toggle_live_command_palette(context, palette_context, doc, palette_doc, state, false);
                 system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
             } else if ((event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)
                 && focused_element_has_id(palette_context, "command_input")) {
-                nw::toolset::refresh_live_dm_command_palette(palette_doc, state.command_view);
+                nw::toolset::refresh_live_command_palette(palette_doc, state.command_view, state.live_play.session.role);
                 if (!state.command_view.commands.empty()) {
                     const std::string cmd_id = state.command_view.commands.front().id;
                     if (cmd_id == "live.launcher") {
                         enter_launcher_mode(surfaces, renderer, state, nw::toolset::LauncherPane::direct);
                     } else {
-                        const bool armed = execute_live_dm_palette_command(
+                        const bool armed = execute_live_palette_command(
                             context, palette_context, doc, palette_doc, state, cmd_id);
                         system_interface.SetMouseCursor(armed ? "cross" : "arrow");
                     }
@@ -193,7 +197,8 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                     append_terminal(state, "info",
                         state.live_play.session.role == nw::server::SimSessionRole::dm
                             ? "Live DM commands: dm.jump, launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+B areas, Ctrl+J output, ` console, Ctrl+Shift+Q launcher)"
-                            : "Live commands: launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+J output, ` console, Ctrl+Shift+Q launcher)");
+                            : "Live commands: launcher (disconnect/menu), clear, help (Shortcuts: Ctrl+Shift+P palette, Ctrl+J output, ` console, Ctrl+Shift+Q launcher)");
+                    append_terminal(state, "info", "quickbar.auto_hide toggles quickbar auto-hide");
                     append_terminal(state, "info", "Local preview: area.weather.rain [0..1] | area.weather.snow [0..1] | area.weather.clear | area.weather.toggle | area.weather.auto");
                 } else if (line == "launcher" || line == "menu" || line == "disconnect" || line == "live.launcher") {
                     set_input_value(doc, "terminal_input", "");
@@ -204,7 +209,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                     dispatch.native_handled = true;
                     return ClientEventFlow::finish;
                 } else if (line == "dm.jump" || line == "dm_jump") {
-                    if (execute_live_dm_palette_command(context, palette_context, doc, palette_doc, state, "dm.jump")) {
+                    if (execute_live_palette_command(context, palette_context, doc, palette_doc, state, "dm.jump")) {
                         clear_rml_focus(context);
                         system_interface.SetMouseCursor("cross");
                         append_terminal(state, "info", "Click any ground point to jump (right-click or Esc to cancel)");
@@ -231,7 +236,30 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         }
         if (!event.key.repeat) {
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
-            if (event.key.key == SDLK_SPACE && no_cmd_mod && !text_focused
+            if ((event.key.key == SDLK_I && no_cmd_mod && !text_focused && !state.live_play.hud.defeated)
+                || (state.play_preview.live_inventory && event.key.key == SDLK_ESCAPE)) {
+                state.live_play.dm_jump_targeting = false;
+                nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if (!text_focused && !state.live_play.hud.conversation_visible && !state.command_view.command_form
+                && event.key.key != SDLK_ESCAPE && play_quickbar_key(state.play_preview, event.key.key, event.key.mod)) {
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
+            if ((event.key.key == SDLK_H && no_cmd_mod && !text_focused)
+                || (event.key.key == SDLK_ESCAPE && !state.live_play.hud.history.empty())) {
+                (void)nw::toolset::toggle_live_play_hud_history(state.live_play.session, state.live_play.hud);
+            } else if (event.key.key >= SDLK_1 && event.key.key <= SDLK_9 && no_cmd_mod && !text_focused
+                && state.live_play.hud.conversation_visible && state.live_play.hud.can_select_reply) {
+                const auto& hud = state.live_play.hud;
+                const size_t row = event.key.key - SDLK_1;
+                if (row < hud.replies.size()) {
+                    (void)nw::toolset::select_live_play_hud_reply(
+                        state.live_play.session, hud, hud.replies[row].reply_index);
+                }
+            } else if (event.key.key == SDLK_SPACE && no_cmd_mod && !text_focused
                 && !state.live_play.hud.conversation_visible
                 && state.live_play.session.role == nw::server::SimSessionRole::dm
                 && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
@@ -243,7 +271,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
                     state.live_play.dm_jump_targeting = false;
                     system_interface.SetMouseCursor("arrow");
                 } else if (state.live_play.hud.conversation_visible) {
-                    (void)nw::toolset::abort_live_play_hud_conversation(
+                    (void)nw::toolset::leave_live_play_hud_conversation(
                         state.live_play.session, state.live_play.hud);
                 } else if (state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready) {
                     const std::array cancel_action{nw::toolset::LiveActionRequest{
@@ -271,7 +299,7 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             cancel_area_tile_stroke(renderer, state);
             cancel_inventory_workbench_drag(doc, state.workbench.inventory_view);
             if (state.play_preview.inventory_visible) {
-                toggle_play_preview_inventory(state.play_preview, state.runtime_input);
+                toggle_play_preview_inventory(state.play_preview);
             }
             if (state.play_preview.session.active()) {
                 reset_play_preview_input(state.play_preview, state.runtime_input);
@@ -306,21 +334,25 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
 
         if (state.play_preview.session.active() || state.play_preview.browser
             || state.play_preview.placement_pending()) {
-            if (!event.key.repeat && state.play_preview.session.active()
+            const auto& layout = state.play_preview.quickbar.settings;
+            const bool active = state.play_preview.session.active();
+            const bool preview_mod = preview_shortcut_modifier(layout, event.key.mod);
+            if (!event.key.repeat && active
                 && ((event.key.key == SDLK_I && (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0)
                     || (event.key.key == SDLK_ESCAPE && state.play_preview.inventory_visible))) {
                 if (state.play_preview.inventory_visible) {
-                    toggle_play_preview_inventory(state.play_preview, state.runtime_input);
+                    toggle_play_preview_inventory(state.play_preview);
                 } else {
                     (void)dispatch_command_flow(state, "object.inventory.open", {}, nw::toolset::CommandSource::shortcut);
                 }
             } else if (!event.key.repeat
-                && (event.key.key == SDLK_F9 || event.key.key == SDLK_ESCAPE)) {
+                && (event.key.key == SDLK_ESCAPE || (active ? preview_mod && event.key.key == layout.preview_exit_key : event.key.key == SDLK_F9))) {
                 stop_play_preview(renderer, system_interface, doc, state);
-            } else if (!event.key.repeat
-                && event.key.key == SDLK_F8
-                && state.play_preview.session.active()) {
+            } else if (!event.key.repeat && active && preview_mod && event.key.key == layout.preview_debug_key) {
                 nw::toolset::toggle_play_preview_navigation_debug(renderer, state.play_preview, state.shell);
+            } else if (!event.key.repeat && active && !state.command_view.command_form
+                && !focused_text_input(context) && !focused_text_input(palette_context)) {
+                (void)play_quickbar_key(state.play_preview, event.key.key, event.key.mod);
             }
             dispatch.native_handled = true;
             return ClientEventFlow::finish;

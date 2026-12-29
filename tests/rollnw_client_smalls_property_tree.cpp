@@ -141,7 +141,8 @@ TEST_F(ClientSmallsPropertyTree, BuildsPersistentPropsetsFromLiveObject)
     ASSERT_NE(appearance, nullptr);
     EXPECT_TRUE(nw::toolset::has_property_flag(
         appearance->flags, nw::toolset::PropertyNodeFlags::expanded));
-    EXPECT_EQ(appearance->direct_child_count, 30);
+    EXPECT_EQ(appearance->direct_child_count, 31);
+    EXPECT_NE(find_row(snapshot, "int", "hidden_equipment_slots"), nullptr);
 
     const auto visible = nw::toolset::slice_visible_property_rows(snapshot, 4, 7);
     EXPECT_EQ(visible.size(), 7);
@@ -575,7 +576,7 @@ TEST_F(ClientSmallsPropertyTree, PreparesExplicitBooleanDetailsForEverySupported
     verify_object(make_creature(), 6, "Creature");
     verify_object(nw::kernel::objects().make<nw::Door>(), 10, "Door");
     verify_object(nw::kernel::objects().make<nw::Encounter>(), 3, "Encounter");
-    verify_object(make_item(), 4, "Item");
+    verify_object(make_item(), 5, "Item"); // Includes Drop on NPC death.
     verify_object(nw::kernel::objects().make<nw::Placeable>(), 13, "Placeable");
     verify_object(nw::kernel::objects().make<nw::Sound>(), 4, "Sound");
     verify_object(nw::kernel::objects().make<nw::Store>(), 1, "Store");

@@ -238,6 +238,7 @@ TEST(ViewProtocol, MembershipApplicationCompactsVisualRangesAndKeepsTileStorage)
     item.object = handle(ObjectType::item, 4);
     item.models = item.lights = {0, 1};
     prior.view.objects.push_back(item);
+    prior.view.item_names = {"Old item"};
     prior.view.models.emplace_back().model = "old";
     prior.view.lights.emplace_back().light_color = 1;
     for (uint32_t i = 0; i < 2; ++i) {
@@ -286,6 +287,7 @@ TEST(ViewProtocol, MembershipApplicationCompactsVisualRangesAndKeepsTileStorage)
     EXPECT_EQ(prior.view.tiles.size(), 1u);
     EXPECT_EQ(prior.context, delta.context);
     EXPECT_EQ(prior.view.objects, prepared.objects);
+    EXPECT_EQ(prior.view.item_names, (std::vector<std::string>{"Item"}));
     EXPECT_EQ(prior.view.toolset, prepared.toolset);
     std::string encoded;
     EXPECT_TRUE(encode_area_views({&prior, 1}, {&encoded, 1}, error)) << error;

@@ -240,32 +240,6 @@ bool occluding_material(const RenderModel& model, const Primitive& primitive) no
         && !(material.alpha_mode == MaterialMode::transparent && material.albedo.a < kMinTransparentOccluderAlpha);
 }
 
-// Squared distance to the closest face or edge. All three points are relative
-// to the eye in world metres, including for rotated or scaled tile instances.
-float eye_triangle_distance_sq(glm::vec3 a, glm::vec3 b, glm::vec3 c) noexcept
-{
-    const auto ab = b - a;
-    const auto bc = c - b;
-    const auto ca = a - c;
-    const auto normal = glm::cross(ab, c - a);
-    const float area_sq = glm::dot(normal, normal);
-    if (area_sq > 1.0e-12f
-        && glm::dot(glm::cross(ab, normal), a) >= 0.0f
-        && glm::dot(glm::cross(bc, normal), b) >= 0.0f
-        && glm::dot(glm::cross(ca, normal), c) >= 0.0f) {
-        const float height = glm::dot(a, normal);
-        return height * height / area_sq;
-    }
-
-    const auto edge_sq = [](glm::vec3 point, glm::vec3 edge) {
-        const float length_sq = glm::dot(edge, edge);
-        const float t = length_sq > 0.0f ? std::clamp(-glm::dot(point, edge) / length_sq, 0.0f, 1.0f) : 0.0f;
-        const auto closest = point + edge * t;
-        return glm::dot(closest, closest);
-    };
-    return std::min({edge_sq(a, ab), edge_sq(b, bc), edge_sq(c, ca)});
-}
-
 template <typename Index>
 float eye_mesh_distance_sq(const nw::render::Vertex* vertices, uint32_t vertex_count,
     const Index* indices, uint32_t index_count, const glm::mat4& from_mesh,
@@ -278,7 +252,7 @@ float eye_mesh_distance_sq(const nw::render::Vertex* vertices, uint32_t vertex_c
         const glm::vec3 q{from_mesh * glm::vec4{vertices[b].position, 1.0f}};
         const glm::vec3 r{from_mesh * glm::vec4{vertices[c].position, 1.0f}};
         if (std::max({p.z, q.z, r.z}) <= floor_z) { continue; }
-        best_sq = std::min(best_sq, eye_triangle_distance_sq(p, q, r));
+        best_sq = std::min(best_sq, tile_triangle_distance_sq(p, q, r));
     }
     return best_sq;
 }

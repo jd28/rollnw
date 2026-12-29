@@ -485,15 +485,16 @@ std::optional<glm::vec3> ClientRenderer::viewer_area_surface_point(
 }
 
 nw::ObjectHandle ClientRenderer::update_viewer_area_item_hover(
-    std::optional<glm::vec2> pixel, ClientViewportRect viewport)
+    std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
     if (backend_ == Backend::nwgfx) {
-        return nwgfx_.update_viewer_area_item_hover(pixel, viewport);
+        return nwgfx_.update_viewer_area_item_hover(pixel, viewport, locate_items);
     }
 #endif
     (void)pixel;
     (void)viewport;
+    (void)locate_items;
     return nw::ObjectHandle{};
 }
 

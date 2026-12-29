@@ -396,6 +396,7 @@ PropsetGffPolicyRegistry make_nwn1_propset_policy_registry()
             scalar("identified", "Identified", ST::uint8),
             scalar("plot", "Plot", ST::uint8),
             scalar("stolen", "Stolen", ST::uint8),
+            scalar("droppable", "Dropable", ST::uint8),
         };
         reg.register_policy(std::move(p));
     }

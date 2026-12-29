@@ -3,6 +3,7 @@
 #include "../formats/Journal.hpp"
 #include "../objects/ObjectHandle.hpp"
 #include "../smalls/runtime.hpp"
+#include "journal_types.hpp"
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
@@ -45,6 +46,12 @@ struct JournalUpdateResult {
     bool newly_completed = false;
 };
 
+struct JournalObjectiveUpdate {
+    ObjectHandle actor{};
+    std::string_view quest_tag;
+    JournalObjective objective;
+};
+
 struct JournalRemoveRequest {
     ObjectHandle actor{};
     std::string_view quest_tag;
@@ -65,6 +72,7 @@ struct JournalEntryView {
     uint32_t category_index = UINT32_MAX;
     bool present = false;
     bool completed = false;
+    JournalObjective objective;
 };
 
 struct ActorJournalRow {
@@ -75,6 +83,7 @@ struct ActorJournalRow {
     uint32_t xp_awarded = 0;
     uint64_t updated_tick = 0;
     bool completed = false;
+    JournalObjective objective;
 };
 
 // Flat authoritative journal catalog + per-actor quest state table.
@@ -85,6 +94,15 @@ struct JournalState {
     absl::flat_hash_map<std::string, uint32_t> category_by_tag;
     std::vector<ActorJournalRow> rows;
     absl::flat_hash_set<uint64_t> dirty_actors;
+    bool shared_dirty = false;
+    // Hosts without a roster use party 1. Explicit party 0 means ungrouped.
+    absl::flat_hash_map<uint64_t, uint64_t> parties;
+
+    uint64_t party_for(ObjectHandle actor) const
+    {
+        const auto found = parties.find(actor.to_ull());
+        return found == parties.end() ? 1 : found->second;
+    }
 
     void clear() noexcept
     {
@@ -93,6 +111,8 @@ struct JournalState {
         category_by_tag.clear();
         rows.clear();
         dirty_actors.clear();
+        shared_dirty = false;
+        parties.clear();
     }
 };
 
@@ -107,6 +127,11 @@ bool update_journal_entries(JournalState& state,
     std::span<const JournalUpdateRequest> requests,
     uint64_t current_tick,
     std::span<JournalUpdateResult> out_results);
+
+// Absolute progress, keyed by scope, owner, quest and objective. Terminal
+// rows are final. Invalid updates do not affect adjacent requests.
+bool update_journal_objectives(JournalState& state, std::span<const JournalObjectiveUpdate> requests,
+    uint64_t tick, std::span<JournalStatus> results);
 
 // Batch transform: removes quest progress rows matching (actor, quest_tag).
 bool remove_journal_entries(JournalState& state,

@@ -46,6 +46,9 @@ struct ObjectTransformEdit;
 struct StoreItemPlacement;
 struct AppearanceViewState;
 struct BrowserAuthoring;
+struct PlayQuickbar;
+
+[[nodiscard]] const CommandSpec& quickbar_auto_hide_command();
 
 struct RecentModuleEntry {
     std::string name;
@@ -76,6 +79,8 @@ struct ServerWorkspaceUpdates {
 class ToolsetBackend {
 public:
     void bind(RmlSmallsBridge* bridge, ShellController* shell, WorkspaceState* workspace) noexcept;
+    // The client owns the same bar across preview, live sessions and actor changes.
+    void bind_quickbar(PlayQuickbar& bar, std::filesystem::path overrides);
     void bind_server_variables(CommandBus::Handler handler) { server_variables_ = std::move(handler); }
     void bind_server_class_commands(CommandBus::Handler handler) { server_class_commands_ = std::move(handler); }
     void bind_server_spells(CommandBus::Handler handler) { server_spells_ = std::move(handler); }

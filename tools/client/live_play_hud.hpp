@@ -10,21 +10,16 @@
 
 namespace nw::toolset {
 
-struct LivePlayHudReplyRow {
-    uint32_t reply_index = 0;
-    std::string text;
-    std::string speaker_tag;
+using LivePlayHudReplyRow = server::SimConversationReplyRow;
+using LivePlayHudJournalRow = server::SimJournalEntryRow;
 
-    bool operator==(const LivePlayHudReplyRow&) const = default;
-};
-
-struct LivePlayHudJournalRow {
-    std::string quest_tag;
-    uint32_t entry_id = 0;
-    uint32_t xp_awarded = 0;
-    bool completed = false;
-
-    bool operator==(const LivePlayHudJournalRow&) const = default;
+// Projected per frame, independently of the persistent HUD revision.
+struct LiveDamageNumber {
+    glm::vec2 pixel{}; // Relative to the live viewport, origin at top left.
+    float progress = 0.0f;
+    int32_t amount = 0;
+    bool incoming = false;
+    bool critical = false;
 };
 
 struct LivePlayHudAreaRow {
@@ -46,6 +41,13 @@ struct LivePlayHudState {
     int32_t hp_current = 0;
     int32_t hp_max = 0;
     bool has_vitals = false;
+    bool defeated = false;
+    bool show_respawn = false;
+    LiveRespawnState respawn = LiveRespawnState::ready;
+    std::array<server::SimEventRow, 3> outcomes{};
+    ObjectHandle controlled_actor{};
+    int32_t opponent_hp = 0;
+    int32_t opponent_max = 0;
     size_t actor_count = 0;
     LiveSessionPhase session_phase = LiveSessionPhase::disconnected;
     bool loading = false;
@@ -57,11 +59,17 @@ struct LivePlayHudState {
     // Conversation panel
     bool conversation_visible = false;
     uint64_t conversation_id = 0;
+    uint64_t conversation_revision = 0;
     std::string speaker_tag;
     std::string conversation_role_badge;
     bool can_select_reply = false;
     std::string entry_text;
+    std::string observed_reply;
     std::vector<LivePlayHudReplyRow> replies;
+
+    // A frozen copy while reading. New lines never move the page under the reader.
+    std::vector<LiveDialogueLine> history;
+    ObjectHandle history_actor{};
 
     // Journal panel (toggleable via J or HUD button)
     bool journal_open = false;
@@ -91,10 +99,10 @@ bool sync_live_play_hud_state(const LivePlaySession& session, LivePlayHudState& 
 bool select_live_play_hud_reply(LivePlaySession& session, const LivePlayHudState& hud,
     uint32_t reply_index);
 
-// Queues SimCommandKind::abort_conversation for the active conversation.
-// Explicitly rejects when conversation is not visible, role is observer, or
-// session is unbound.
-bool abort_live_play_hud_conversation(LivePlaySession& session, const LivePlayHudState& hud);
+// Controllers abort. Observers detach only themselves, without running scripts.
+bool leave_live_play_hud_conversation(LivePlaySession& session, const LivePlayHudState& hud);
+
+bool toggle_live_play_hud_history(const LivePlaySession& session, LivePlayHudState& hud);
 
 // Toggles the live-play journal drawer visibility and bumps hud.revision.
 // Returns the updated journal_open state.

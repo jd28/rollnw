@@ -183,8 +183,25 @@ type FeatEntry {
 };
 
 [[value_type]]
+type ItemSpellEntry {
+    [[index]]
+    id: int;
+    spell: int;
+    caster_level: int;
+    potion: int;
+};
+
+[[value_type]]
+type BodyBagEntry {
+    [[index]]
+    id: int;
+    appearance: int;
+};
+
+[[value_type]]
 type AppearanceRules {
     size: int;
+    body_bag: int;
     hit_distance: float;
     preferred_attack_distance: float;
     movement_rate: int;

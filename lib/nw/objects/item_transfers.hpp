@@ -2,7 +2,10 @@
 
 #include "ObjectHandle.hpp"
 
+#include <glm/vec3.hpp>
+
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace nw {
@@ -15,6 +18,8 @@ enum class ItemTransferDirection : uint8_t { pickup,
 struct ItemTransfer {
     ObjectHandle item{};
     ItemTransferDirection direction = ItemTransferDirection::pickup;
+    std::optional<glm::vec3> drop_position; // Map release. Empty for pickup or quick drop.
+    int32_t slot = -1;                      // Drop source: -1 backpack, 0..17 exact equipped slot. Pickups require -1.
 };
 
 enum class ItemTransferStatus : uint8_t {
@@ -36,11 +41,12 @@ struct ItemTransferResult {
 // Synchronous kernel-owner batch, at most 1024 distinct live Items. The trusted
 // simulation supplies its area/navigation world and finite positive pickup reach.
 // Actor must belong to that area. Pickups require a strict ground position and a
-// complete route within reach without closed-door traversals. Drops use the
-// actor's admitted position and accept inventory Items only (unequip first).
+// complete route within reach without closed-door traversals. Map drops require
+// the same checks at the requested point. Quick drops try up to 0.8 m ahead
+// and fall back to the actor's admitted position. Equipped drops bypass the pack.
 // Process rows in input order in scratch, then publish membership/occupancy/spatial
 // changes. Rejection leaves all objects unchanged; empty input is a no-op.
-// Inputs are borrowed for the call; ownership passes between Area and Inventory.
+// Inputs are borrowed for the call; ownership passes between the area and the actor.
 // Implemented in nw-nav; core nw does not depend on navigation.
 ItemTransferResult transfer_area_items(ObjectHandle area, ObjectHandle actor,
     const nav::NavWorldState& navigation, float pickup_reach,

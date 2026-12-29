@@ -112,6 +112,8 @@ struct JointTrack {
     InterpolationMode translation_mode = InterpolationMode::linear;
     InterpolationMode rotation_mode = InterpolationMode::linear;
     InterpolationMode scale_mode = InterpolationMode::linear;
+    // Clip-local joint mask. Full-pose sampling always retains the original keys.
+    bool overlay_enabled = true;
 };
 
 struct AnimationClip {
@@ -136,7 +138,8 @@ enum class AnimationSampleMode : uint8_t { replace,
     overlay };
 
 // One non-looping overlay over the base pose. UINT32_MAX disables it. Clip and
-// time are instance-owned; authored channels replace only their base channels.
+// time are instance-owned. Only authored channels inside the clip's joint
+// mask replace the corresponding base channels.
 struct AnimationOverlay {
     uint32_t clip = UINT32_MAX;
     float time = 0.0f;
@@ -190,6 +193,7 @@ inline bool sample_clip(const Skeleton& skeleton, const AnimationClip& clip, flo
     for (size_t i = 0; i < joint_count; ++i) {
         const auto& joint = skeleton.joints[i];
         const auto& track = clip.tracks[i];
+        if (mode == AnimationSampleMode::overlay && !track.overlay_enabled) { continue; }
         Transform local = mode == AnimationSampleMode::overlay ? out_pose.local[i] : joint.bind_local;
         if (!track.translations.empty()) {
             local.translation = detail::sample_keys(track.translations, sample_time, track.translation_mode);

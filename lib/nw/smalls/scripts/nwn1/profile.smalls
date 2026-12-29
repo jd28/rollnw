@@ -1,7 +1,11 @@
-from nwn1.propsets import { SpellEntry, EncounterSpawn };
+from nwn1.propsets import { SpellEntry, EncounterSpawn, CreatureDescriptor, CreatureStats, CreatureAppearance, CreatureHealth, ItemStats };
+from nwn1.rules import { BodyBagEntry, ItemSpellEntry };
+import nwn1.constants as Const;
 import core.combat as CoreCombat;
+import core.actions as Action;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
+import core.bit as Bits;
 import nwn1.ability as Ability;
 import nwn1.inspection as Inspection;
 import nwn1.object_list as ObjectLists;
@@ -426,6 +430,10 @@ fn project_creature_names(objects: array!(object), last: array!(bool)): array!(T
     return Display.creature_names(objects, last);
 }
 
+fn project_creature_animations(): array!(DisplayRows.CreatureAnimation) {
+    return Display.creature_animations();
+}
+
 // Shared toolset markers observed in the NWN viewer. These are optional preload
 // hints; missing models retain the renderer's normal warning/fallback behavior.
 fn startup_models(): array!(string) {
@@ -593,12 +601,39 @@ fn trigger_scripts_propset(): string {
     return "nwn1.propsets.TriggerState";
 }
 
+// Opt in to the same cross-faction hostility rule as spatial_combat.is_enemy.
+fn enemy_faction_propset(): string {
+    return "nwn1.propsets.CreatureHealth";
+}
+
 fn door_state_propset(): string {
     return "nwn1.propsets.DoorState";
 }
 
 fn placeable_scripts_propset(): string {
     return "nwn1.propsets.PlaceableState";
+}
+
+fn item_stack_propset(): string {
+    return "nwn1.propsets.ItemStats";
+}
+
+fn item_stack_limit(item: Item): int {
+    var stats = get_propset!(ItemStats)(item);
+    var kind = CoreItem.BaseItemType(stats.base_item);
+    if (stats.plot != 0 || !BaseItems.exists(kind)) { return 1; }
+    var info = BaseItems.get_info(kind);
+    if (info.is_container) { return 1; }
+    return info.stack_size;
+}
+
+fn item_stack_limits(items: array!(Item)): array!(int) {
+    var result: array!(int) = {};
+    Array.reserve(result, Array.len(items));
+    for (var i = 0; i < Array.len(items); i += 1) {
+        Array.push(result, item_stack_limit(items[i]));
+    }
+    return result;
 }
 
 fn door_hook_type(door: Door): int {
@@ -656,12 +691,164 @@ fn prepare_items(objects: array!(object)): bool {
     return true;
 }
 
+// NPC death policy. A negative delay excludes the creature from decay.
+fn corpse_decay_ms(creature: Creature): int {
+    var stats = get_propset!(CreatureStats)(creature);
+    if (stats.pc != 0) { return -1; }
+    var descriptor = get_propset!(CreatureDescriptor)(creature);
+    return descriptor.decay_time;
+}
+
+// -1 keeps the corpse until emptied. Other values select a treasure model.
+fn corpse_treasure_model(creature: Creature): int {
+    var stats = get_propset!(CreatureStats)(creature);
+    if (stats.lootable != 0) { return -1; }
+    if (stats.bodybag > 0) { return stats.bodybag; }
+    var appearance = get_propset!(CreatureAppearance)(creature);
+    var row = Appearances.get_rules(appearance.appearance).body_bag;
+    if (row < 0 || row > 255) { return 0; }
+    return row;
+}
+
+fn item_drops_on_death(item: Item): bool {
+    var stats = get_propset!(ItemStats)(item);
+    return stats.droppable != 0;
+}
+
+fn treasure_model_resource(row: int): string {
+    var appearance = 13;
+    if (row > 0) {
+        var bags = load_config!(BodyBagEntry)("nwn1.data.bodybag");
+        if (row < Array.len(bags)) {
+            var entry = Array.get(bags, row);
+            if (entry.id == row && entry.appearance >= 0) { appearance = entry.appearance; }
+        }
+    }
+    var resolved = Placeables.resolve_placeable_model_by_appearance(appearance);
+    if (!resolved.valid) { resolved = Placeables.resolve_placeable_model_by_appearance(13); }
+    return T.resref_to_string(resolved.model);
+}
+
+// Module scripts take precedence. These defaults only report the event and
+// leave placement and health restoration to the simulation.
+fn on_player_death(module: object, player: object) {
+    println("[profile] OnPlayerDeath");
+}
+
+fn on_spawn_button_down(module: object, player: object): bool {
+    println("[profile] OnSpawnButtonDown");
+    return true;
+}
+
+fn set_creature_vitals(creature: Creature, current: int, maximum: int): bool {
+    return Hitpoints.set_creature_vitals(creature, current, maximum);
+}
+
+fn hidden_equipment_slots(creature: Creature): int {
+    return Item.hidden_equipment_slots(creature);
+}
+
+fn set_equipment_hidden(creature: Creature, slot: int, hidden: bool): bool {
+    return CreatureRules.set_equipment_hidden(creature, CoreItem.EquipIndex(slot), hidden);
+}
+
 fn equip_item(creature: Creature, item: Item, slot: int): bool {
     return Item.equip_item(creature, item, CoreItem.EquipIndex(slot));
 }
 
 fn unequip_item(creature: Creature, slot: int): object {
     return Item.unequip_item(creature, CoreItem.EquipIndex(slot)) as object;
+}
+
+// Only one single-use Cast Spell property is supported. The subtype indexes
+// iprp_spells, not spells. Reject ambiguous and unsupported effects.
+fn healing_potion(item: Item): ItemSpellEntry {
+    var none = ItemSpellEntry {};
+    var stats = get_propset!(ItemStats)(item);
+    if (stats.base_item != Const.base_item_potions as int && stats.base_item != Const.base_item_enchanted_potion as int) { return none; }
+    if (stats.identified == 0 || stats.stack_size <= 0) { return none; }
+    var properties = CoreItem.item_properties(item);
+    if (Array.len(properties) != 1) { return none; }
+    var ip = properties[0];
+    if (ip.prop_type != Const.ip_cast_spell as int || ip.cost_table != 3 || ip.cost_value != 1) { return none; }
+    var entries = load_config!(ItemSpellEntry)("nwn1.data.iprp_spells");
+    if (ip.subtype < 0 || ip.subtype >= Array.len(entries)) { return none; }
+    var entry = Array.get(entries, ip.subtype);
+    if (entry.id != ip.subtype || entry.potion != 1 || entry.caster_level < 1) { return none; }
+    if (cure_dice(entry.spell) == 0) { return none; }
+    return entry;
+}
+
+fn cure_dice(spell: int): int {
+    if (spell == 32) { return 1; } // Light
+    if (spell == 34) { return 2; } // Moderate
+    if (spell == 35) { return 3; } // Serious
+    if (spell == 31) { return 4; } // Critical
+    return 0;
+}
+
+// Our default for item use. The engine validates the saved target and
+// reissues the command only after the interrupting action has finished.
+fn should_resume_action(_actor: Creature, previous: int, _target: object, _destination: vec3,
+                        incoming: int, _incoming_target: object): bool {
+    return incoming == Action.use_item && (previous == Action.attack || previous == Action.move_to);
+}
+
+// -1 rejects, zero means already healthy, positive means ready (check) or
+// actual HP restored (commit). Checks never roll dice or consume an item.
+fn use_item(creature: Creature, item: Item, commit: bool): int {
+    var entry = healing_potion(item);
+    var health = get_propset!(CreatureHealth)(creature);
+    if (entry.potion != 1 || health.hp_current <= 0 || !CoreItem.inventory_has_item(creature as object, item)) { return -1; }
+    if (health.hp_current >= health.hp_max) { return 0; }
+    if (!commit) { return 1; }
+
+    var dice = cure_dice(entry.spell);
+    var bonus = entry.caster_level;
+    if (bonus > dice * 5) { bonus = dice * 5; }
+    var healing = CoreCombat.roll_dice(dice, 8, bonus, 1);
+    if (healing <= 0) { return -1; }
+    var stats = get_propset!(ItemStats)(item);
+    if (stats.stack_size == 1) {
+        if (!CoreItem.inventory_remove_item(creature as object, item)) { return -1; }
+    } else {
+        stats.stack_size -= 1;
+    }
+    return Hitpoints.heal_damage(creature, healing);
+}
+
+// Bits 0..13 are wearable slots, bit 14 enables Use in the backpack.
+fn item_actions(creature: Creature, item: Item): int {
+    if (healing_potion(item).potion == 1) { return Bits.shl(1, 14); }
+    var stats = get_propset!(ItemStats)(item);
+    var kind = CoreItem.BaseItemType(stats.base_item);
+    if (!BaseItems.exists(kind)) { return 0; }
+    var candidates = BaseItems.get_info(kind).equipable_slots;
+    var slots = 0;
+    for (var i = 0; i < 14; i += 1) {
+        var mask = Bits.shl(1, i);
+        if (Bits.and(candidates, mask) != 0 && Item.can_equip_item(creature, item, CoreItem.EquipIndex(i))) {
+            slots = Bits.or(slots, mask);
+        }
+    }
+    return slots;
+}
+
+// Select the preferred action at projection time. Slots follow the normal
+// equipment order, with the main hand before the off hand.
+fn quickbar_item(creature: Creature, item: Item, worn: int): int {
+    var action = Action.quick_stow;
+    if (worn < 0) {
+        var allowed = item_actions(creature, item);
+        if (allowed == 0) { return 0; }
+        action = Bits.and(allowed, -allowed);
+        if (Bits.and(allowed, Action.quick_use) != 0) { action = Action.quick_use; }
+    }
+    var stats = get_propset!(ItemStats)(item);
+    var count = stats.stack_size;
+    if (count < 1) { count = 1; }
+    if (count > 65535) { count = 65535; }
+    return Bits.or(Bits.shl(count, 16), action);
 }
 
 fn can_equip_item_for_authoring(item: Item, slot: int): bool {

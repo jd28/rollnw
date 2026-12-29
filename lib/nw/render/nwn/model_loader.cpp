@@ -2113,6 +2113,63 @@ void append_nwn_model_asset_particle_system(
     asset.particle_systems.push_back(std::move(particles));
 }
 
+// Most tile emitters are parented to a dummy, even at the top of a chimney.
+// Resolve their support from the bind pose while the triangles are CPU resident.
+// Include solid surfaces so a ground effect can stay visible under a cut roof.
+uint8_t nearest_tile_fade(std::span<const ModelAssetPrimitive> primitives, glm::vec3 position)
+{
+    if (!finite_vec3(position)) { return kTileFadeNone; }
+    float best = std::numeric_limits<float>::infinity();
+    uint8_t group = kTileFadeNone;
+    for (const auto& prim : primitives) {
+        if (prim.vertices.empty()) { continue; }
+        const auto delta = position - glm::clamp(position, prim.bounds.min, prim.bounds.max);
+        if (glm::dot(delta, delta) >= best) { continue; }
+        auto transform = prim.transform;
+        transform[3] -= glm::vec4{position, 0.0f};
+        const auto relative = [&](uint32_t index) {
+            return glm::vec3{transform * glm::vec4{prim.vertices[index].position, 1.0f}};
+        };
+        for (size_t i = 0; i + 2 < prim.indices.size(); i += 3) {
+            const auto a = prim.indices[i], b = prim.indices[i + 1], c = prim.indices[i + 2];
+            if (std::max({a, b, c}) >= prim.vertices.size()) { continue; }
+            const auto distance = tile_triangle_distance_sq(relative(a), relative(b), relative(c));
+            if (distance < best) {
+                best = distance;
+                group = prim.tile_fade;
+            }
+        }
+    }
+    return group;
+}
+
+void resolve_tile_emitter_fades(const nwm::Model& model, const ModelAsset& asset,
+    std::span<ParticleEmitterDef> emitters)
+{
+    if (!std::ranges::any_of(asset.primitives, [](const auto& p) { return tile_fade_is_fadeable(p.tile_fade); })) { return; }
+    for (auto& emitter : emitters) {
+        const auto& attachment = emitter.attachment;
+        const auto node = attachment.emitter_attachment_point;
+        if (node >= model.nodes.size() || !model.nodes[node] || model.nodes[node]->type != nwm::NodeType::emitter) { continue; }
+        const auto& source = static_cast<const nwm::EmitterNode&>(*model.nodes[node]);
+        uint32_t group = source.tilefade;
+        if (group == 0) {
+            const auto* parent = source.parent;
+            while (parent && !(parent->type & nwm::NodeFlags::mesh)) {
+                parent = parent->parent;
+            }
+            if (parent) {
+                group = static_cast<const nwm::TrimeshNode*>(parent)->tilefade;
+            } else if (attachment.has_default_position) {
+                group = nearest_tile_fade(asset.primitives, attachment.default_position);
+            }
+        }
+        if (group == kTileFadeFadeable || group == kTileFadeNeighbor) {
+            emitter.render.tile_fade = static_cast<uint8_t>(group);
+        }
+    }
+}
+
 void append_nwn_model_asset_particles(const nwm::Mdl& mdl, nw::render::ModelAsset& asset, NwnModelAssetImportStats& stats)
 {
     auto base_import = nwm::import_particle_effect(mdl, {}, false);
@@ -2122,6 +2179,7 @@ void append_nwn_model_asset_particles(const nwm::Mdl& mdl, nw::render::ModelAsse
         return;
     }
 
+    resolve_tile_emitter_fades(mdl.model, asset, base_import.effect.emitters);
     append_nwn_model_asset_particle_system(std::move(base_import), {}, 0.0f, asset, stats);
 
     std::vector<std::string> imported_animation_names;
@@ -2145,6 +2203,12 @@ void append_nwn_model_asset_particles(const nwm::Mdl& mdl, nw::render::ModelAsse
             continue;
         }
 
+        // Each clip imports the same source nodes in model order.
+        const auto& base = asset.particle_systems.front().effect.emitters;
+        auto& emitters = animation_import.effect.emitters;
+        for (size_t i = 0; i < std::min(base.size(), emitters.size()); ++i) {
+            emitters[i].render.tile_fade = base[i].render.tile_fade;
+        }
         append_nwn_model_asset_particle_system(
             std::move(animation_import),
             animation_name,
@@ -3015,8 +3079,8 @@ NwnModelAssetImportResult import_nwn_model_asset(const nwm::Mdl& mdl)
     append_nwn_model_asset_sockets(mdl.model, *asset);
     append_nwn_model_asset_animations(mdl, *asset);
     append_nwn_model_asset_lights(mdl.model, *asset, result.stats);
-    append_nwn_model_asset_particles(mdl, *asset, result.stats);
     append_nwn_model_asset_meshes(mdl.model, *asset, result.stats);
+    append_nwn_model_asset_particles(mdl, *asset, result.stats);
     enable_nwn_coplanar_backface_culling(*asset);
     merge_nwn_model_asset_bounds(*asset);
     asset->shadow = nw::render::summarize_model_asset_shadows(*asset);

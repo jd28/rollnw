@@ -40,6 +40,8 @@ struct EquipmentRow {
     uint32_t icon_visible_y = 0;
     uint32_t icon_visible_width = 0;
     uint32_t icon_visible_height = 0;
+    uint8_t width = 0;
+    uint8_t height = 0;
     int32_t stack_size = 0;
 
     [[nodiscard]] bool assigned() const noexcept
@@ -61,6 +63,7 @@ struct InventoryRow {
     InventoryTextSlice icon_source;
     int32_t stack_size = 0;
     bool infinite = false;
+    uint16_t stack_limit = 1;
 };
 
 enum class InventoryViewStatus : uint8_t {
@@ -110,7 +113,7 @@ bool build_selected_inventory_rows(const server::InventoryPageSnapshot& pages,
 void build_object_inventory_rows(smalls::Runtime& runtime,
     ObjectHandle active_object,
     ItemIconTextureCache& icon_cache,
-    InventoryViewSnapshot& output);
+    InventoryViewSnapshot& output, bool game = false);
 
 void build_creature_inventory_rows(smalls::Runtime& runtime,
     ObjectHandle active_object,

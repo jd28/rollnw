@@ -11,6 +11,13 @@
 #include <filesystem>
 #include <fstream>
 
+namespace nw::toolset {
+
+// Shared by the in-process replay and the separate local server test.
+void write_missing_patrol(const std::filesystem::path& project, bool dm);
+
+} // namespace nw::toolset
+
 namespace nw::test {
 
 // Leave the single-area project in the test output directory so a failed

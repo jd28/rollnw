@@ -10,7 +10,7 @@ import core.string as String;
 import core.types as T;
 import core.visual as Visual;
 import core.effects as effects;
-from nwn1.propsets import { CreatureCombat };
+from nwn1.propsets import { CreatureAppearance, CreatureCombat };
 from core.visual import { VisualModelRow };
 import nwn1.appearances as Appearances;
 import nwn1.baseitems as BaseItems;
@@ -1476,6 +1476,14 @@ fn _item_editor_general_row(
     };
 }
 
+fn game_item_name(item: Item, authored: string): string {
+    var stats = get_propset!(ItemStats)(item);
+    if (stats.identified != 0) { return authored; }
+    var kind = base.BaseItemType(stats.base_item);
+    if (!BaseItems.exists(kind)) { return "Item"; }
+    return _localized_item_editor_name(BaseItems.get_info(kind).name, "Item");
+}
+
 fn baseitem_display_names(types: array!(int)): array!(string) {
     var result: array!(string) = {};
     Array.reserve(result, Array.len(types));
@@ -1576,6 +1584,16 @@ fn get_inventory_display_rows(items: array!(Item), language: int): array!(ItemEd
 // Keep the one-argument native UI call contract as well as script callers.
 fn get_inventory_editor_rows(items: array!(Item)): array!(ItemEditorInventoryRow) {
     return get_inventory_display_rows(items, -1);
+}
+
+fn get_inventory_game_rows(items: array!(Item)): array!(ItemEditorInventoryRow) {
+    var rows = get_inventory_display_rows(items, 0);
+    for (var i = 0; i < Array.len(rows); i += 1) {
+        var row = rows[i];
+        row.name = game_item_name(row.item, row.name);
+        rows[i] = row;
+    }
+    return rows;
 }
 
 fn _item_property_option_label(prop_type: int, field: int, value: int): string {
@@ -2361,6 +2379,13 @@ fn get_ground_rotation(item: Item): int {
     return BaseItems.get_info(base_item_type).rotate_on_ground;
 }
 
+// The part numbers may select icon layers with no matching meshes. Leave
+// authored rows intact, but only count indexed models toward the ground visual.
+fn _standalone_model(row: VisualModelRow, use_default_fallback: bool): bool {
+    return row.kind == Visual.visual_model_kind_item_model
+        && (!use_default_fallback || T.resource_exists(row.model, T.resource_type_mdl));
+}
+
 // Same model/default resolution as native standalone visuals, without applying
 // rows, refreshing icons or changing the live Item's visual component.
 fn standalone_visual_rows(items: array!(Item)): array!(array!(VisualModelRow)) {
@@ -2373,7 +2398,7 @@ fn standalone_visual_rows(items: array!(Item)): array!(array!(VisualModelRow)) {
         var rows: array!(VisualModelRow) = {};
         for (var j = 0; j < visual.attachment_count; j += 1) {
             var row = resolve_visual_row(item, j);
-            if (row.kind == Visual.visual_model_kind_item_model) { Array.push(rows, row); }
+            if (_standalone_model(row, true)) { Array.push(rows, row); }
         }
         if (Array.len(rows) == 0 && T.resref_to_string(visual.default_model) != "") {
             Array.push(rows, _model_visual_row(visual.default_model, item_model_part_model1,
@@ -2402,7 +2427,7 @@ fn update_standalone_visual(item: Item, use_default_fallback: bool): bool {
     var appended = 0;
     for (var i = 0; i < visual.attachment_count; i = i + 1) {
         var row = resolve_visual_row(item, i);
-        if (row.kind == Visual.visual_model_kind_item_model) {
+        if (_standalone_model(row, use_default_fallback)) {
             if (!_append_visual_row(item, item, row)) {
                 ok = false;
             } else {
@@ -2424,6 +2449,19 @@ fn update_standalone_visual(item: Item, use_default_fallback: bool): bool {
     return ok;
 }
 
+fn hidden_equipment_slots(creature: Creature): int {
+    return get_propset!(CreatureAppearance)(creature).hidden_equipment_slots;
+}
+
+fn equipment_hidden(creature: Creature, slot: base.EquipIndex): bool {
+    return bit.and(hidden_equipment_slots(creature), bit.shl(1, slot as int)) != 0;
+}
+
+fn visible_equipped_item(creature: Creature, slot: base.EquipIndex): Item {
+    if (equipment_hidden(creature, slot)) { return O.invalid as Item; }
+    return base.get_equipped_item(creature, slot);
+}
+
 fn update_visual_for_slot(creature: Creature, item: Item, slot: base.EquipIndex): bool {
     // The creature body pass owns chest rows. Clearing them here can erase the
     // armor just rebuilt by the creature callback, depending on callback order.
@@ -2434,7 +2472,7 @@ fn update_visual_for_slot(creature: Creature, item: Item, slot: base.EquipIndex)
         return false;
     }
 
-    if (item == O.invalid) {
+    if (item == O.invalid || equipment_hidden(creature, slot)) {
         return true;
     }
 

@@ -111,7 +111,40 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
             .param0 = -1,
             .kind = SimCommandKind::dm_set_vitals,
         },
+        SimCommand{
+            .sequence = 5,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .param0 = 1,
+            .kind = SimCommandKind::inventory_page,
+        },
+        SimCommand{
+            .sequence = 6,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .kind = SimCommandKind::respawn,
+        },
+        SimCommand{
+            .sequence = 7,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .target = nw::ObjectHandle::from_ull(0x102),
+            .param0 = 4,
+            .param1 = 1,
+            .kind = SimCommandKind::equipment_visibility,
+        },
+        SimCommand{
+            .sequence = 8,
+            .actor = nw::ObjectHandle::from_ull(0x101),
+            .target = nw::ObjectHandle::from_ull(0x303),
+            .param0 = 7,
+            .param1 = 6,
+            .param2 = pack_loot_drag_cell(3, pack_sim_inventory_cell(1, 4, 5)),
+            .kind = SimCommandKind::stack_item,
+            .flags = uint8_t(LootOperation::take),
+            .stack = {nw::ObjectHandle{nw::ObjectID{0x7fc00001}, nw::ObjectType::item, 9}, 65535, 1},
+        },
     };
+    EXPECT_FALSE(is_dm_command_kind(SimCommandKind::inventory_page));
+    EXPECT_FALSE(is_dm_command_kind(SimCommandKind::respawn));
+    EXPECT_FALSE(is_dm_command_kind(SimCommandKind::equipment_visibility));
 
     std::string wire;
     std::string error;
@@ -122,17 +155,18 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     ASSERT_TRUE(decode_sim_commands({&wire_view, 1}, {&decoded, 1}, error)) << error;
     EXPECT_EQ(decoded, pkt);
 
-    // Reject out-of-range command kind (21).
+    // Player requests follow the DM commands in the wire format.
+    constexpr auto invalid_kind = static_cast<uint8_t>(SimCommandKind::stack_item) + 1;
     SimCommandPacket bad_cmd = pkt;
     bad_cmd.commands.resize(1);
-    bad_cmd.commands[0].kind = static_cast<SimCommandKind>(21);
+    bad_cmd.commands[0].kind = static_cast<SimCommandKind>(invalid_kind);
     std::string bad_wire;
     EXPECT_FALSE(encode_sim_commands({&bad_cmd, 1}, {&bad_wire, 1}, error));
 
-    // Mutated wire byte for command kind = 21 rejects on decode.
+    // Reject the same out-of-range kind on decode.
     std::string mutated_cmd_wire = wire;
     // Header is 20 bytes; row 0 kind is at offset 20 + 48 = 68.
-    mutated_cmd_wire[68] = static_cast<char>(21);
+    mutated_cmd_wire[68] = static_cast<char>(invalid_kind);
     const std::string_view mutated_cmd_view{mutated_cmd_wire};
     EXPECT_FALSE(decode_sim_commands({&mutated_cmd_view, 1}, {&decoded, 1}, error));
 
@@ -168,11 +202,15 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     ASSERT_TRUE(decode_sim_event_batches({&ev_view, 1}, {&ev_decoded, 1}, error)) << error;
     EXPECT_EQ(ev_decoded, batch);
 
-    // Reject out-of-range event kind (18).
+    // Reject the first event kind beyond the supported range in both directions.
+    constexpr auto invalid_event = static_cast<uint8_t>(SimEventKind::item_used) + 1;
     SimEventBatch bad_ev = batch;
     bad_ev.events.resize(1);
-    bad_ev.events[0].kind = static_cast<SimEventKind>(18);
+    bad_ev.events[0].kind = static_cast<SimEventKind>(invalid_event);
     EXPECT_FALSE(encode_sim_event_batches({&bad_ev, 1}, {&bad_wire, 1}, error));
+    ev_wire[ev_wire.size() - 4] = static_cast<char>(invalid_event); // Last row ends with kind, status and u16 flags.
+    EXPECT_FALSE(decode_sim_event_batches({&ev_view, 1}, {&ev_decoded, 1}, error));
+    EXPECT_EQ(ev_decoded, batch);
 
     // Hello JSON role parsing: accepts optional "player" / "dm" and rejects unknown/invalid roles.
     const std::string token_hex(64, 'a');
@@ -535,6 +573,51 @@ fn get_a1_enter(): int { return a1_enter; }
         EXPECT_NEAR(pose.position.x, 10.0f, 0.5f);
         EXPECT_NEAR(pose.position.y, 10.0f, 0.5f);
     }
+
+    // A failed landing must leave the avatar dead in the source area.
+    const auto actor = dm_actor->handle();
+    smalls_rt.profile_object_instantiated(actor);
+    ASSERT_TRUE(components.set_vitals(actor, 9, 9));
+    rt.entry_area = area_ids[1];
+    rt.entry_position = {100, 100, 0};
+    const SimCommand kill{.sequence = 5, .actor = actor, .target = actor, .param0 = 0, .kind = SimCommandKind::dm_set_vitals};
+    Status result{};
+    SimTickStats stats{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&kill, 1}, {&result, 1}));
+    ASSERT_EQ(result, Status::ok);
+    ASSERT_TRUE(step_sim_world(rt, stats));
+    ASSERT_EQ(components.find_vitals(actor)->hp_current, 0);
+    const SimCommand blocked{.sequence = 6, .actor = actor, .kind = SimCommandKind::respawn};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&blocked, 1}, {&result, 1}));
+    ASSERT_EQ(result, Status::ok);
+    ASSERT_TRUE(step_sim_world(rt, stats));
+    EXPECT_EQ(components.find_vitals(actor)->hp_current, 0);
+    EXPECT_EQ(rt.world.session_controls[0].area, area_ids[0]);
+
+    // Only one valid request can commit. Ignore client placement, stale
+    // movement and a second button press in the same batch.
+    rt.entry_position = {3, 3, 0};
+    const std::array attempts{
+        SimCommand{.sequence = 7, .actor = npc->handle(), .kind = SimCommandKind::respawn},
+        SimCommand{.sequence = 8, .actor = actor, .point = {9, 9, 0}, .kind = SimCommandKind::respawn},
+        SimCommand{.sequence = 9, .actor = actor, .point = {11, 11, 0}, .kind = SimCommandKind::move_to},
+        SimCommand{.sequence = 10, .actor = actor, .kind = SimCommandKind::respawn},
+        SimCommand{.sequence = 11, .actor = actor, .kind = SimCommandKind::respawn}};
+    std::array<Status, attempts.size()> results{};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, attempts, results));
+    EXPECT_EQ(results[0], Status::forbidden);
+    ASSERT_TRUE(step_sim_world(rt, stats));
+    EXPECT_EQ(stats.admission.rejected_invalid, 3u);
+    EXPECT_EQ(stats.admission.admitted, 1u);
+    const auto& binding = rt.world.session_controls[0];
+    ASSERT_EQ(binding.area, rt.entry_area);
+    EXPECT_EQ(binding.actor, actor);
+    EXPECT_EQ(rt.sessions[0].own_avatar_area, rt.entry_area);
+    EXPECT_EQ(components.find_vitals(actor)->hp_current, 9);
+    const auto& pose = find_sim_area(rt.world, binding.area)->poses[binding.actor_index];
+    EXPECT_FALSE(pose.flags & pose_flag_dead);
+    EXPECT_NEAR(pose.position.x, 3.0f, 0.1f);
+    EXPECT_NEAR(pose.position.y, 3.0f, 0.1f);
 }
 
 TEST(SimDmRuntime, PauseAndUnpauseWorkWhileClockIsPaused)
@@ -1218,7 +1301,7 @@ protected:
 
 TEST_F(SimDmLoopback, DmRoleRejectedInEditWorkspaceMode)
 {
-    start_host(RunMode::edit_workspace);
+    ASSERT_NO_FATAL_FAILURE(start_host(RunMode::edit_workspace));
     connect_raw(0);
     send_json(0, {{"version", protocol_version}, {"kind", "hello"}, {"token", std::string(64, '1')}, {"role", "dm"}});
     const Json reply = receive_json(0);
@@ -1229,7 +1312,7 @@ TEST_F(SimDmLoopback, DmRoleRejectedInEditWorkspaceMode)
 
 TEST_F(SimDmLoopback, DmHandshakeListsAreasAndJumpDeliversAreaChangedAndBaseline)
 {
-    start_host(RunMode::live_game);
+    ASSERT_NO_FATAL_FAILURE(start_host(RunMode::live_game));
     auto& objects = nw::kernel::objects();
     auto* area0 = objects.make<nw::Area>();
     auto* area1 = objects.make<nw::Area>();
@@ -1347,7 +1430,7 @@ TEST_F(SimDmLoopback, DmHandshakeListsAreasAndJumpDeliversAreaChangedAndBaseline
 TEST_F(SimDmLoopback, LargeWorld650AreasStreamsChunkedDmCatalogUnderWireLimit)
 {
     constexpr uint32_t k_area_count = 650;
-    start_host(RunMode::live_game, k_area_count);
+    ASSERT_NO_FATAL_FAILURE(start_host(RunMode::live_game, k_area_count));
     auto& objects = nw::kernel::objects();
 
     std::vector<nw::Area*> areas;

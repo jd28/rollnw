@@ -103,7 +103,10 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                 }
                 break;
             case nw::ObjectType::creature:
-                if (is_dm) {
+                if (nw::toolset::is_live_lootable_remains(live.session, picked)) {
+                    click.kind = nw::toolset::LiveWorldClickKind::remains;
+                    click.target = picked;
+                } else if (is_dm) {
                     live.selected_target = picked;
                     if (hostile_modifier && picked != live.session.controlled_actor) {
                         click.kind = nw::toolset::LiveWorldClickKind::creature;
@@ -115,7 +118,7 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
                 } else {
                     click.kind = nw::toolset::LiveWorldClickKind::creature;
                     click.target = picked;
-                    click.hostile_modifier = hostile_modifier;
+                    click.hostile_modifier = nw::toolset::live_click_attacks(live.session, picked, hostile_modifier);
                 }
                 break;
             default:
@@ -170,7 +173,7 @@ ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatc
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                     nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
             } else {
-                toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+                toggle_live_command_palette(context, palette_context, doc, palette_doc, state, false);
                 system_interface.SetMouseCursor(state.live_play.dm_jump_targeting ? "cross" : "arrow");
             }
             dispatch.native_handled = true;
@@ -628,18 +631,6 @@ ClientEventFlow process_client_pointer_motion(SDL_Event& event, ClientInputDispa
             if (nw::toolset::live_play_hud_contains_point(state.live_play_hud, point)) {
                 (void)nw::toolset::forward_client_input(dispatch, nw::toolset::ClientRmlRecipient::command,
                     nw::toolset::ClientRmlForwardPhase::after_native, palette_context, window, event);
-            } else {
-                const auto world_route = client_world_pointer_route(event, window, context, palette_context,
-                    palette_doc, state, WorkspaceViewerViewportKind::area);
-                glm::vec2 last_point{state.viewer_viewport_last_point.x, state.viewer_viewport_last_point.y};
-                const auto action = nw::toolset::handle_gameplay_pointer_motion(
-                    state.runtime_input, state.viewer_viewport_pointer_owner, world_route,
-                    {point.x, point.y}, last_point);
-                if (state.live_play.dm_jump_targeting && !state.shell.command_palette_visible) {
-                    system_interface.SetMouseCursor("cross");
-                } else {
-                    system_interface.SetMouseCursor(action.cursor ? action.cursor : "arrow");
-                }
             }
         }
         dispatch.native_handled = true;

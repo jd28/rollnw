@@ -183,6 +183,23 @@ bool apply_area_membership_deltas(std::span<const AreaMembershipDelta> input,
         } else {
             view.interaction_flags.clear();
         }
+        // The staged order is survivors followed by insertions. Compact
+        // existing names in the same order and never reuse a removed name.
+        if (!view.item_names.empty()) {
+            size_t read = 0, kept = 0;
+            for (const auto& row : view.objects) {
+                if (row.object.type != ObjectType::item) { continue; }
+                if (!std::ranges::binary_search(input[i].removed, row.object.to_ull(), {}, &ObjectHandle::to_ull)) {
+                    if (read != kept) { view.item_names[kept] = std::move(view.item_names[read]); }
+                    ++kept;
+                }
+                ++read;
+            }
+            view.item_names.resize(kept);
+            for (const auto& row : input[i].inserted.objects) {
+                if (row.object.type == ObjectType::item) { view.item_names.emplace_back("Item"); }
+            }
+        }
         view.objects.swap(staged[i].objects);
         view.models.swap(staged[i].models);
         view.lights.swap(staged[i].lights);

@@ -270,9 +270,18 @@ nw::gfx::CullMode model_silhouette_cull_mode(
     return reverse ? nw::gfx::CullMode::front : nw::gfx::CullMode::back;
 }
 
+ModelPipelinePass model_color_pass(RenderPassSelection pass) noexcept
+{
+    if (pass == RenderPassSelection::outline) { return ModelPipelinePass::outline; }
+    if (pass == RenderPassSelection::silhouette) { return ModelPipelinePass::silhouette; }
+    return ModelPipelinePass::color;
+}
+
 bool render_model_material_visible_in_pass(MaterialMode mode, RenderPassSelection pass) noexcept
 {
     switch (pass) {
+    case RenderPassSelection::outline:
+        return mode != MaterialMode::water;
     case RenderPassSelection::opaque_cutout:
     case RenderPassSelection::silhouette:
         return mode == MaterialMode::opaque || mode == MaterialMode::cutout;
@@ -438,8 +447,10 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         return false;
     }
 
-    const ModelDrawConstants draw{
+    ModelDrawConstants draw{
         world, normal_matrix, make_render_model_surface_constants(material, ctx, surface_fade_amount)};
+    // The outline pass only reads cutout inputs and the solid edge color.
+    if (pipeline_pass == ModelPipelinePass::outline) { draw.surface.emissive = render_ctx.outline_color; }
 
     auto draw_uniforms = nw::gfx::allocate_uniform_span(render_ctx.gfx, sizeof(ModelDrawConstants));
     if (!scene_uniforms.data || !draw_uniforms.data) {
@@ -460,7 +471,8 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         forward_plus_bindings.cluster_light_indices,
         forward_plus_bindings.lights,
         draw_uniforms);
-    nw::gfx::cmd_draw_indexed(cmd, prim.index_count);
+    // Outline instance IDs address the eight pixel offsets in model_outline.inc.hlsl.
+    nw::gfx::cmd_draw_indexed(cmd, prim.index_count, pipeline_pass == ModelPipelinePass::outline ? 8u : 1u);
     return true;
 }
 
@@ -614,6 +626,7 @@ void add_prepared_render_model_surface_submission_stats(
     case RenderPassSelection::transparent:
         add_saturating(stats.transparent_submitted_run_count, 1u);
         break;
+    case RenderPassSelection::outline:
     case RenderPassSelection::silhouette:
         break;
     case RenderPassSelection::all:
@@ -672,7 +685,7 @@ bool upload_render_model_views(const ModelRenderContext& render_ctx,
 ModelRenderContext prepare_render_model_view(
     const ModelRenderContext& render_ctx, const SceneConstants& view)
 {
-    ModelRenderContext result{render_ctx.gfx, render_ctx.gpu};
+    ModelRenderContext result = render_ctx;
     if (!upload_render_model_views(render_ctx, {&view, 1}, {&result.view_uniforms, 1})) {
         return {render_ctx.gfx, render_ctx.gpu};
     }
@@ -692,7 +705,7 @@ ModelRenderContext prepare_render_model_view(
 
 void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx::CommandList* cmd,
     const RenderModel& model, std::span<const glm::mat4> model_roots,
-    const RenderContext& ctx, RenderPassSelection pass)
+    const RenderContext& ctx, RenderPassSelection pass, float surface_fade_amount)
 {
     if (!render_ctx.gfx || !render_ctx.gpu || !cmd || model.primitives.empty() || model_roots.empty()) {
         return;
@@ -711,9 +724,7 @@ void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx
     const nw::gfx::StorageSpan dummy_storage{render_ctx.gpu->dummy_storage_buffer()};
     const auto forward_plus_bindings = make_forward_plus_storage_bindings(ctx.forward_plus, dummy_storage);
     const auto view_cull_mode = model_view_cull_mode(ctx);
-    const auto pipeline_pass = pass == RenderPassSelection::silhouette
-        ? ModelPipelinePass::silhouette
-        : ModelPipelinePass::color;
+    const auto pipeline_pass = model_color_pass(pass);
 
     for (const auto& model_root : model_roots) {
         for (const auto& prim : model.primitives) {
@@ -732,7 +743,7 @@ void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx
             const glm::mat4 normal_matrix = make_normal_matrix(world);
             render_render_model_primitive(render_ctx, cmd, model, prim, material, ctx, scene_uniforms,
                 dummy_storage, forward_plus_bindings, world, normal_matrix, primitive_skin_matrices,
-                model_transform_winding(world), view_cull_mode, pipeline_pass);
+                model_transform_winding(world), view_cull_mode, pipeline_pass, surface_fade_amount);
         }
     }
 }
@@ -864,9 +875,7 @@ void render_prepared_render_model_surfaces(const ModelRenderContext& render_ctx,
     const nw::gfx::StorageSpan dummy_storage{render_ctx.gpu->dummy_storage_buffer()};
     const auto forward_plus_bindings = make_forward_plus_storage_bindings(ctx.forward_plus, dummy_storage);
     const auto view_cull_mode = model_view_cull_mode(ctx);
-    const auto pipeline_pass = pass == RenderPassSelection::silhouette
-        ? ModelPipelinePass::silhouette
-        : ModelPipelinePass::color;
+    const auto pipeline_pass = model_color_pass(pass);
 
     uint32_t submitted_surface_count = 0;
     for (const uint32_t surface_index : packets.surface_indices) {
@@ -929,6 +938,7 @@ void render_prepared_render_model_surface_instances(
         || prototype.source_draw_index
             >= model.primitives.size()
         || prototype.skinned
+        || pass == RenderPassSelection::outline
         || pass == RenderPassSelection::silhouette
         || is_translucent_material(prototype.material_mode)
         || !render_model_material_visible_in_pass(
@@ -1048,6 +1058,7 @@ void render_prepared_render_model_surface_instances(
         || prototype.source_draw_index
             >= model.primitives.size()
         || prototype.skinned
+        || pass == RenderPassSelection::outline
         || pass == RenderPassSelection::silhouette
         || is_translucent_material(prototype.material_mode)
         || !render_model_material_visible_in_pass(

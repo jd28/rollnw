@@ -22,6 +22,7 @@
 #include "runtime_input.hpp"
 #include "script_commands.hpp"
 #include "shell_controller.hpp"
+#include "shell_view.hpp"
 #include "smalls_rmlui.hpp"
 #include "smalls_ui_v1.hpp"
 #include "toolset_backend.hpp"
@@ -6833,17 +6834,14 @@ TEST(ClientPlayInventory, SlotsPagesAndPendingActionsKeepSimulationAuthoritative
     ASSERT_NE(preview.inventory_document, nullptr);
     ItemIconTextureCache icons;
     preview.inventory_icons = &icons;
-    RuntimeInputState input;
-    ASSERT_TRUE(open_play_preview_inventory(preview, input));
-    EXPECT_EQ(input.pending.flags, preview_input_cancel);
+    ASSERT_TRUE(open_play_preview_inventory(preview));
+    EXPECT_FALSE(preview.inventory_document->IsModal());
     ASSERT_EQ(preview.inventory_rows.status, InventoryViewStatus::ready) << preview.inventory_rows.diagnostic;
     const auto* first_board = preview.inventory_document->GetElementById("preview_inventory_board");
     ASSERT_NE(first_board, nullptr);
     sync_play_preview_inventory(preview);
     EXPECT_EQ(preview.inventory_document->GetElementById("preview_inventory_board"), first_board);
-    input.pending.flags = preview_input_none;
-    ASSERT_TRUE(open_play_preview_inventory(preview, input));
-    EXPECT_EQ(input.pending.flags, preview_input_none);
+    ASSERT_TRUE(open_play_preview_inventory(preview));
     EXPECT_EQ(preview.inventory_document->GetElementById("preview_inventory_board"), first_board);
     PlayPreviewInventoryListener listener{preview};
     for (const auto* event : play_inventory_events) {
@@ -6884,12 +6882,17 @@ TEST(ClientPlayInventory, SlotsPagesAndPendingActionsKeepSimulationAuthoritative
     cell->DispatchEvent("dragstart", drag_parameters);
     invalid_slot->DispatchEvent("dragover", drag_parameters);
     EXPECT_FALSE(invalid_slot->IsClassSet("inventory_drop_target"));
+    LoguruOutputCapture capture;
     invalid_slot->DispatchEvent("dragdrop", drag_parameters);
     EXPECT_FALSE(preview.pending_item);
     cell->DispatchEvent("dragend", drag_parameters);
     EXPECT_FALSE(preview.inventory_dragging);
     EXPECT_FALSE(cell->IsClassSet("inventory_drag_source"));
-    EXPECT_FALSE(preview.item_message.empty());
+    EXPECT_EQ(std::ranges::count_if(capture.drain(), [](const auto& line) {
+        return line.message.find("Cannot move this item") != std::string::npos;
+    }),
+        1);
+    EXPECT_EQ(preview.inventory_document->GetElementById("preview_inventory_message"), nullptr);
     // Leaving a valid target clears its outline; ending without a drop cancels.
     auto* belt_slot = preview.inventory_document->QuerySelector(".preview_equipment_slot[data-slot='10']");
     ASSERT_NE(belt_slot, nullptr);
@@ -6900,7 +6903,6 @@ TEST(ClientPlayInventory, SlotsPagesAndPendingActionsKeepSimulationAuthoritative
     EXPECT_FALSE(belt_slot->IsClassSet("inventory_drop_target"));
     cell->DispatchEvent("dragend", drag_parameters);
     EXPECT_FALSE(preview.pending_item);
-    preview.item_message.clear();
     cell->DispatchEvent("click", {});
     sync_play_preview_inventory(preview);
     EXPECT_EQ(preview.inventory_selection, item);
@@ -6941,7 +6943,7 @@ TEST(ClientPlayInventory, SlotsPagesAndPendingActionsKeepSimulationAuthoritative
     slot->DispatchEvent("click", {});
     ASSERT_TRUE(preview.pending_item);
     EXPECT_EQ(preview.pending_item->action, PreviewItemAction::unequip);
-    toggle_play_preview_inventory(preview, input);
+    toggle_play_preview_inventory(preview);
     EXPECT_FALSE(preview.inventory_visible);
     EXPECT_FALSE(preview.inventory_document->IsVisible());
 }

@@ -68,7 +68,8 @@ bool update_item_standalone_visual(nw::Item* item, const char* module_name)
         import nwn1.item as I;
 
         fn main(item: Item): bool {
-            return I.update_standalone_visual(item, true);
+            // Exercise the authored part colors even for synthetic, unindexed meshes.
+            return I.update_standalone_visual(item, false);
         }
     )";
 

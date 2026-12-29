@@ -52,7 +52,8 @@ static_assert(sizeof(ModelDrawConstants) == 288);
 // The caller owns the transform span for the duration of this call.
 void render_render_model_instances(const ModelRenderContext& render_ctx, nw::gfx::CommandList* cmd,
     const RenderModel& model, std::span<const glm::mat4> model_roots,
-    const RenderContext& ctx, RenderPassSelection pass = RenderPassSelection::all);
+    const RenderContext& ctx, RenderPassSelection pass = RenderPassSelection::all,
+    float surface_fade_amount = 0.0f);
 void collect_prepared_render_model_surface_packets(
     PreparedRenderModelSurfacePacketList& out,
     const RenderModel& model,

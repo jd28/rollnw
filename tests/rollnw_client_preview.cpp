@@ -20,9 +20,11 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/Placeable.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/serialization/component_propset_json.hpp>
 #include <nw/server/navigation_bake.hpp>
+#include <nw/smalls/runtime.hpp>
 #include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
 
@@ -1112,6 +1114,216 @@ TEST(ClientPreview, RepeatsLifecycleWithoutGrowingLiveState)
     }
 }
 
+TEST(ClientPreview, LootTransfersUseDetachedGridsAndFireHooks)
+{
+    using namespace nw::toolset;
+    namespace server = nw::server;
+    auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_NE(module, nullptr);
+    auto& rt = nw::kernel::runtime();
+    auto& objects = nw::kernel::objects();
+    auto* area = module->get_area(0);
+    ASSERT_NE(area, nullptr);
+    auto* chest = objects.make<nw::Placeable>();
+    ASSERT_NE(chest, nullptr);
+    ASSERT_NE(rt.load_module_from_source("test.loot", R"(
+import core.types as T;
+import nwn1.propsets as P;
+var calls: int = 0;
+fn bind(c: Placeable) {
+    var ps = get_propset!(P.PlaceableState)(c);
+    ps.has_inventory = 1;
+    ps.appearance = 7;
+    ps.on_open = T.resref("test.loot:open");
+    ps.on_inventory_disturbed = T.resref("test.loot:move");
+    ps.on_closed = T.resref("test.loot:shut");
+}
+fn open(c: object, p: object) { calls = calls * 10 + 1; }
+fn move(c: object, p: object) { calls = calls * 10 + 2; }
+fn shut(c: object, p: object) { calls = calls * 10 + 3; }
+fn count(): int { return calls; }
+)"),
+        nullptr);
+    auto arg = nw::smalls::Value::make_object(chest->handle());
+    arg.type_id = rt.object_subtype_for_tag(nw::ObjectType::placeable);
+    ASSERT_TRUE(rt.execute_script("test.loot", "bind", {arg}).ok());
+    ASSERT_TRUE(chest->instantiate());
+    auto* original = objects.load<nw::Item>("nw_wswdg001");
+    ASSERT_NE(original, nullptr);
+    ASSERT_TRUE(chest->inventory().add_item(original));
+    area->placeables.push_back(chest);
+    ASSERT_TRUE(objects.components().set_area(chest->handle(), area->handle().id));
+    ASSERT_TRUE(objects.components().set_position(chest->handle(), module->entry_position + glm::vec3{1, 0, 0}));
+    const auto count = objects.object_count();
+    ToolsetPreviewSession session;
+    const auto started = start_toolset_preview(session, {.area = area->handle(), .actor = nw::Resource{nw::Resref{"pl_agent_001"}, nw::ResourceType::utc}, .spawn_position = module->entry_position});
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+    const auto run = [&](server::SimCommand cmd) {
+        EXPECT_TRUE(session.queue_loot(cmd));
+        PreviewInputSample sample;
+        nw::ObjectSpatialState spatial;
+        PreviewActorLocomotion locomotion;
+        return tick_toolset_preview(session, {&sample, 1}, {&spatial, 1}, {&locomotion, 1}).action_result.status;
+    };
+    run({.target = chest->handle(), .kind = server::SimCommandKind::interact_placeable});
+    const auto detached = toolset_preview_item_world(session).loot_chest;
+    ASSERT_NE(detached, chest->handle());
+    auto* copy = objects.get<nw::Placeable>(detached);
+    ASSERT_NE(copy, nullptr);
+    ASSERT_EQ(copy->inventory().items.size(), 1u);
+    auto* spare = nw::inventory_item_ptr(copy->inventory().items.front());
+    ASSERT_NE(spare, nullptr);
+    ASSERT_NE(spare, original);
+    auto* actor = objects.get<nw::Creature>(started.actor);
+    ASSERT_NE(actor, nullptr);
+    using Op = server::LootOperation;
+    const auto transfer = [&](Op op, int cell = -1) {
+        const auto key = spare->handle().to_ull();
+        return run({.target = detached, .param0 = int32_t(key), .param1 = int32_t(key >> 32), .param2 = cell, .kind = server::SimCommandKind::loot, .flags = uint8_t(op)});
+    };
+    EXPECT_EQ(transfer(Op::take, server::pack_sim_inventory_cell(0, 250, 2)), nw::gameplay::ActionStatus::rejected);
+    EXPECT_TRUE(copy->inventory().has_item(spare));
+    ASSERT_GT(copy->inventory().pages(), 1);
+    transfer(Op::page, 1);
+    // The drag can also end in the backpack after browsing chest pages.
+    transfer(Op::take, server::pack_loot_drag_cell(0, server::pack_sim_inventory_cell(0, 4, 5)));
+    EXPECT_TRUE(actor->inventory().has_item(spare));
+    transfer(Op::page, 0);
+    EXPECT_TRUE(copy->inventory().items.empty());
+    const auto revision = toolset_preview_item_world(session).revision;
+    EXPECT_EQ(transfer(Op::take_all), nw::gameplay::ActionStatus::none);
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision);
+    EXPECT_EQ(toolset_preview_item_world(session).loot_chest, detached);
+    transfer(Op::store, server::pack_sim_inventory_cell(0, 4, 5));
+    EXPECT_TRUE(copy->inventory().has_item(spare));
+    EXPECT_FALSE(actor->inventory().has_item(spare));
+
+    // Limit the destination to one free cell. The short sword stays in the
+    // chest, including when Take All is repeated against a full backpack.
+    auto* sword = objects.load<nw::Item>("nw_wswss001");
+    ASSERT_TRUE(sword);
+    ASSERT_TRUE(copy->inventory().add_item(sword));
+    auto& bag = actor->inventory();
+    const auto free = bag.find_slot(1, 1);
+    ASSERT_GE(free.page, 0);
+    for (auto& page : bag.inventory_bitset) {
+        page.set();
+    }
+    // With no backpack space available, move the dagger between chest pages.
+    auto& contents = copy->inventory();
+    const auto before_page = toolset_preview_item_world(session).revision;
+    transfer(Op::page, 1);
+    EXPECT_EQ(toolset_preview_item_world(session).loot_page, 1);
+    EXPECT_EQ(toolset_preview_item_world(session).revision, before_page);
+    const auto across = server::pack_loot_drag_cell(0, server::pack_sim_inventory_cell(1, 3, 2));
+    EXPECT_NE(transfer(Op::move, across), nw::gameplay::ActionStatus::rejected);
+    ASSERT_EQ(contents.items.size(), 2u);
+    const auto& first = contents.items.front();
+    const auto slot = contents.xy_to_slot(first.pos_x, first.pos_y);
+    EXPECT_EQ(slot.page, 1);
+    EXPECT_EQ(slot.row, 3);
+    EXPECT_EQ(slot.col, 2);
+    EXPECT_EQ(transfer(Op::move, across), nw::gameplay::ActionStatus::rejected);
+    transfer(Op::page, 0);
+    const auto& second = contents.items.back();
+    const auto occupied = contents.xy_to_slot(second.pos_x, second.pos_y);
+    const auto blocked = server::pack_loot_drag_cell(1, server::pack_sim_inventory_cell(0, occupied.row, occupied.col));
+    EXPECT_EQ(transfer(Op::move, blocked), nw::gameplay::ActionStatus::rejected);
+    EXPECT_EQ(contents.xy_to_slot(first.pos_x, first.pos_y).page, 1);
+    const auto back = server::pack_loot_drag_cell(1, server::pack_sim_inventory_cell(0, 4, 5));
+    EXPECT_NE(transfer(Op::move, back), nw::gameplay::ActionStatus::rejected);
+    EXPECT_EQ(transfer(Op::take, server::pack_sim_inventory_cell(0, 3, 2)), nw::gameplay::ActionStatus::rejected);
+    EXPECT_TRUE(copy->inventory().has_item(spare));
+    ASSERT_TRUE(bag.clear_item(free.page, free.row, free.col, 1, 1));
+    transfer(Op::take_all);
+    EXPECT_TRUE(bag.has_item(spare));
+    EXPECT_TRUE(copy->inventory().has_item(sword));
+    EXPECT_EQ(transfer(Op::take_all), nw::gameplay::ActionStatus::rejected);
+    EXPECT_TRUE(copy->inventory().has_item(sword));
+    transfer(Op::close);
+    EXPECT_EQ(toolset_preview_item_world(session).loot_chest, nw::ObjectHandle{});
+    const auto calls = rt.execute_script("test.loot", "count", {});
+    ASSERT_TRUE(calls.ok());
+    EXPECT_EQ(calls.value.data.ival, 1222223);
+    stop_toolset_preview(session);
+    EXPECT_FALSE(objects.valid(detached));
+    EXPECT_EQ(objects.object_count(), count);
+    EXPECT_TRUE(chest->inventory().has_item(original));
+}
+
+TEST(ClientPreview, ItemStacksSplitMergeAndRejectStaleOrIncompatibleTransfers)
+{
+    using namespace nw::toolset;
+    namespace server = nw::server;
+    auto* module = nw::kernel::load_module("test_data/user/modules/DockerDemo.mod");
+    ASSERT_TRUE(module && module->get_area(0));
+    auto& objects = nw::kernel::objects();
+    auto& rt = nw::kernel::runtime();
+    const auto original = objects.object_count();
+    ToolsetPreviewSession session;
+    const auto start = start_toolset_preview(session, {.area = module->get_area(0)->handle(), .actor = nw::Resource{nw::Resref{"pl_agent_001"}, nw::ResourceType::utc}, .spawn_position = module->entry_position});
+    ASSERT_TRUE(start.ok()) << start.diagnostic;
+    auto& bag = objects.get<nw::Creature>(start.actor)->inventory();
+    auto* bottle = objects.load<nw::Item>("nw_it_mpotion001");
+    ASSERT_TRUE(bottle && bag.add_item(bottle));
+    const auto item = bottle->handle();
+    const auto type = rt.type_id("nwn1.propsets.ItemStats");
+    const auto* def = rt.get_struct_def(type);
+    ASSERT_NE(def, nullptr);
+    const auto set = [&](nw::ObjectHandle h, const char* field, int value) {
+        return rt.write_struct_value_field(rt.find_propset_ref(type, h), def, def->field_index(field), nw::smalls::Value::make_int(value));
+    };
+    const auto count = [&](nw::ObjectHandle h) {
+        nlohmann::json data;
+        if (!nw::object_to_component_propset_json(objects.get<nw::Item>(h), data, &rt)) { return -1; }
+        return data.at("nwn1.propsets.ItemStats").at("stack_size").get<int>();
+    };
+    ASSERT_TRUE(set(item, "stack_size", 3));
+    const auto pos = bag.xy_to_slot(bag.items.back().pos_x, bag.items.back().pos_y);
+    const auto cell = server::pack_sim_inventory_cell(pos.page, pos.row, pos.col);
+    const auto move = [&](nw::ObjectHandle source, int origin, int destination, server::StackTransfer stack) {
+        const auto key = source.to_ull();
+        EXPECT_TRUE(session.queue_loot({.target = start.actor, .param0 = int32_t(key), .param1 = int32_t(key >> 32), .param2 = server::pack_loot_drag_cell(origin, destination), .kind = server::SimCommandKind::stack_item, .flags = uint8_t(server::LootOperation::pack), .stack = stack}));
+        PreviewInputSample sample;
+        nw::ObjectSpatialState spatial;
+        PreviewActorLocomotion locomotion;
+        return tick_toolset_preview(session, {&sample, 1}, {&spatial, 1}, {&locomotion, 1}).action_result.status;
+    };
+    const auto rejected = nw::gameplay::ActionStatus::rejected;
+    const auto before = objects.object_count();
+    const auto dest = server::pack_sim_inventory_cell(1, 3, 4);
+    const auto version = bag.version;
+    EXPECT_EQ(move(item, pos.page, cell, {nw::ObjectHandle{}, 3, 1}), rejected);
+    EXPECT_EQ(move(item, pos.page, dest, {nw::ObjectHandle{}, 2, 1}), rejected);
+    EXPECT_EQ(move(item, pos.page, dest, {nw::ObjectHandle{}, 3, 3}), rejected);
+    EXPECT_EQ(move(item, pos.page, dest, {nw::ObjectHandle{}, 3, 0}), rejected);
+    EXPECT_EQ(bag.version, version);
+    EXPECT_EQ(objects.object_count(), before);
+    ASSERT_NE(move(item, pos.page, dest, {nw::ObjectHandle{}, 3, 2}), rejected);
+    ASSERT_EQ(objects.object_count(), before + 1);
+    const auto other = nw::inventory_item_ptr(bag.items.back())->handle();
+    EXPECT_EQ(count(item), 1);
+    EXPECT_EQ(count(other), 2);
+    EXPECT_EQ(move(other, 1, dest, {item, 2, 0}), rejected);
+    ASSERT_TRUE(set(other, "charges", 5));
+    EXPECT_EQ(move(other, 1, cell, {item, 2, 0}), rejected);
+    ASSERT_TRUE(set(other, "charges", 0));
+    ASSERT_TRUE(set(item, "stack_size", 9));
+    EXPECT_EQ(move(other, 1, cell, {item, 2, 2}), rejected);
+    EXPECT_EQ(count(other), 2);
+    ASSERT_NE(move(other, 1, cell, {item, 2, 0}), rejected);
+    EXPECT_EQ(count(item), 10);
+    EXPECT_EQ(count(other), 1);
+    EXPECT_EQ(move(other, 1, cell, {item, 1, 0}), rejected);
+    ASSERT_TRUE(set(item, "stack_size", 1));
+    ASSERT_NE(move(other, 1, cell, {item, 1, 0}), rejected);
+    EXPECT_EQ(count(item), 2);
+    EXPECT_FALSE(objects.valid(other));
+    EXPECT_EQ(objects.object_count(), before);
+    stop_toolset_preview(session);
+    EXPECT_EQ(objects.object_count(), original);
+}
+
 TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
 {
     using namespace nw::toolset;
@@ -1153,9 +1365,9 @@ TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
         ASSERT_NE(actor, nullptr);
         auto* clone = nw::kernel::objects().get<nw::Item>(item);
         ASSERT_NE(clone, nullptr);
-        const auto apply = [&](PreviewItemAction action, int32_t slot = -1) {
+        const auto apply = [&](PreviewItemAction action, int32_t slot = -1, std::optional<glm::vec3> point = std::nullopt) {
             PreviewInputSample sample;
-            EXPECT_TRUE(set_preview_item_action(sample, {item, slot, action}));
+            EXPECT_TRUE(set_preview_item_action(sample, {item, slot, action, {}, point}));
             std::array<nw::ObjectSpatialState, 1> spatial;
             std::array<PreviewActorLocomotion, 1> locomotion;
             auto result = tick_toolset_preview(session, {&sample, 1}, spatial, locomotion).action_result;
@@ -1185,10 +1397,22 @@ TEST(ClientPreview, ItemLoopPreservesIdentityAndAuthoredStateAcrossRestarts)
         EXPECT_EQ(actor->effects().size(), effects_before);
         ASSERT_TRUE(apply(PreviewItemAction::drop).ok());
         EXPECT_EQ(components.find_spatial(item)->area, runtime_area.id);
-        EXPECT_EQ(components.find_spatial(item)->position, components.find_spatial(started.actor)->position);
+        EXPECT_NEAR(glm::distance(components.find_spatial(item)->position, components.find_spatial(started.actor)->position), 0.8f, 1.0e-4f);
         ASSERT_TRUE(apply(PreviewItemAction::pickup).ok());
         if (repeat == 1) { ASSERT_TRUE(apply(PreviewItemAction::equip, static_cast<int32_t>(nw::EquipIndex::belt)).ok()); }
-        if (repeat == 2) { ASSERT_TRUE(apply(PreviewItemAction::drop).ok()); }
+        if (repeat == 2) {
+            const auto point = module->entry_position + glm::vec3{1, 0, 0};
+            const auto slot = static_cast<int32_t>(nw::EquipIndex::belt);
+            ASSERT_TRUE(apply(PreviewItemAction::equip, slot).ok());
+            ASSERT_GT(actor->effects().size(), effects_before);
+            const auto dropped = apply(PreviewItemAction::drop, slot, point);
+            ASSERT_TRUE(dropped.ok()) << preview_item_message(dropped);
+            EXPECT_TRUE(dropped.equipment_changed);
+            EXPECT_EQ(actor->effects().size(), effects_before);
+            EXPECT_EQ(nw::get_equipped_item(actor, nw::EquipIndex::belt), nullptr);
+            EXPECT_EQ(components.find_spatial(item)->position, point);
+            EXPECT_FALSE(actor->inventory().has_item(clone));
+        }
         stop_toolset_preview(session);
         EXPECT_FALSE(nw::kernel::objects().valid(item));
         EXPECT_FALSE(nw::kernel::objects().valid(runtime_area));
@@ -1469,6 +1693,86 @@ TEST_F(ClientPickupActions, LiveInputFramesDoNotRestartOrSlideTheGrab)
 }
 
 #endif
+
+TEST_F(ClientPickupActions, PotionUseRechecksOwnershipAndHealthBeforeConsuming)
+{
+    using namespace nw;
+    using namespace nw::toolset;
+    using namespace nw::gameplay;
+    auto& objects = kernel::objects();
+    auto& rt = kernel::runtime();
+    auto* actor = objects.get<Creature>(session.actor());
+    auto* potion = objects.load<Item>("nw_it_mpotion001");
+    ASSERT_TRUE(actor && potion);
+    const auto handle = potion->handle();
+    ASSERT_NE(rt.load_module_from_source("test.preview_potion", R"(
+        import nwn1.propsets as P;
+        import nwn1.hitpoints as H;
+        fn setup(hero: Creature, item: Item) {
+            var stats = get_propset!(P.ItemStats)(item);
+            stats.identified = 1;
+            stats.stack_size = 1;
+            H.initialize_creature_health(hero);
+            H.apply_damage(hero, 1);
+        }
+    )"),
+        nullptr);
+    auto who = smalls::Value::make_object(session.actor());
+    who.type_id = rt.object_subtype_for_tag(session.actor().type);
+    auto what = smalls::Value::make_object(handle);
+    what.type_id = rt.object_subtype_for_tag(handle.type);
+    ASSERT_TRUE(rt.execute_script("test.preview_potion", "setup", {who, what}).ok());
+    const auto* hp = objects.components().find_vitals(session.actor());
+    ASSERT_TRUE(hp && hp->hp_current > 0);
+    const auto before = hp->hp_current;
+    ASSERT_TRUE(actor->inventory().add_item(potion));
+    PreviewInputSample use;
+    ASSERT_TRUE(set_preview_item_action(use, {handle, -1, PreviewItemAction::use_item}));
+    const auto duration = toolset_preview_action_state(session).drink_ticks;
+    ASSERT_GT(duration, 1u);
+    const auto revision = toolset_preview_item_world(session).revision;
+    const auto finish_drink = [&] {
+        PreviewItemResult result;
+        for (uint32_t i = 0; i < duration; ++i) {
+            result = tick().action_result;
+        }
+        return result;
+    };
+    ASSERT_FALSE(tick(use).action_result.changed);
+    EXPECT_EQ(toolset_preview_action_state(session).phase, ActionPhase::drinking);
+    ASSERT_TRUE(actor->inventory().remove_item(potion));
+    EXPECT_EQ(finish_drink().status, ActionStatus::rejected);
+    EXPECT_EQ(hp->hp_current, before);
+    ASSERT_TRUE(actor->inventory().add_item(potion));
+    ASSERT_FALSE(tick(use).action_result.changed);
+    ASSERT_TRUE(rt.execute_script("nwn1.hitpoints", "heal_damage", {who, smalls::Value::make_int(1)}).ok());
+    EXPECT_EQ(finish_drink().status, ActionStatus::full_health);
+    EXPECT_TRUE(actor->inventory().has_item(potion));
+    ASSERT_TRUE(rt.execute_script("nwn1.hitpoints", "apply_damage", {who, smalls::Value::make_int(1)}).ok());
+    PreviewInputSample walk;
+    ASSERT_TRUE(set_preview_click_target(walk, item_position));
+    tick(walk);
+    const auto action = [&] { return toolset_preview_action_state(session); };
+    ASSERT_EQ(action().phase, ActionPhase::moving);
+    ASSERT_FALSE(tick(use).action_result.changed);
+    ASSERT_EQ(action().previous.kind, ActionKind::move_to);
+    EXPECT_EQ(action().previous.destination, item_position);
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision);
+    EXPECT_EQ(finish_drink().healed, 1);
+    EXPECT_EQ(hp->hp_current, before + 1);
+    EXPECT_FALSE(objects.valid(handle));
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision + 1);
+    EXPECT_FALSE(tick().action_result.changed);
+    ASSERT_EQ(action().kind, ActionKind::move_to);
+    ASSERT_EQ(action().phase, ActionPhase::moving);
+    EXPECT_EQ(action().destination, item_position);
+    for (int i = 0; i < 240 && action().phase == ActionPhase::moving; ++i) {
+        tick();
+    }
+    EXPECT_EQ(action().status, ActionStatus::applied);
+    EXPECT_LT(glm::distance(spatial.position, item_position), 0.5f);
+    EXPECT_EQ(toolset_preview_item_world(session).revision, revision + 1);
+}
 
 TEST_F(ClientPickupActions, HandEquipmentCommitsAtMarkersAndCancellationPreservesOwnership)
 {

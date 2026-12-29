@@ -15,6 +15,7 @@
 #include <nw/render/viewer/camera_occlusion.hpp>
 #include <nw/render/viewer/preview_model_draws.hpp>
 #include <nw/render/viewer/preview_scene.hpp>
+#include <nw/render/viewer/scene_particles.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/util/platform.hpp>
 #include <nw/util/scope_exit.hpp>
@@ -191,6 +192,41 @@ TEST(RenderViewerCameraOcclusion, PreservesNwnMdlTilefadeMetadata)
     EXPECT_TRUE(saw_zero);
     EXPECT_TRUE(saw_nonzero);
 
+    // The splashes are next to solid geometry, even though the tile also
+    // contains both direct and neighbor cutaway groups.
+    ASSERT_FALSE(forest_tile->particle_systems.empty());
+    ASSERT_EQ(forest_tile->particle_systems.front().effect.emitters.size(), 2u);
+    for (const auto& system : forest_tile->particle_systems) {
+        for (const auto& emitter : system.effect.emitters) {
+            EXPECT_EQ(emitter.render.tile_fade, kTileFadeNone);
+        }
+    }
+
+    // The chimney's emitter is parented to the model root. Its nearest
+    // rendered surface is 12 cm away and belongs to the direct cutaway.
+    const auto building = load_asset("tcm02_f05_06.mdl");
+    ASSERT_TRUE(building);
+    ASSERT_FALSE(building->particle_systems.empty());
+    for (const auto& system : building->particle_systems) {
+        ASSERT_EQ(system.effect.emitters.size(), 1u);
+        EXPECT_EQ(system.effect.emitters.front().render.tile_fade, kTileFadeFadeable);
+    }
+
+    // An explicit emitter group takes precedence over the nearest triangle.
+    nw::model::Mdl tagged{data_dir / "ttf02_j09_02.mdl"};
+    ASSERT_TRUE(tagged.valid());
+    for (const auto& node : tagged.model.nodes) {
+        if (node->type == nw::model::NodeType::emitter) {
+            static_cast<nw::model::EmitterNode&>(*node).tilefade = kTileFadeNeighbor;
+        }
+    }
+    const auto neighbor = nwn::import_nwn_model_asset(tagged).asset;
+    ASSERT_TRUE(neighbor);
+    ASSERT_FALSE(neighbor->particle_systems.empty());
+    for (const auto& emitter : neighbor->particle_systems.front().effect.emitters) {
+        EXPECT_EQ(emitter.render.tile_fade, kTileFadeNeighbor);
+    }
+
     const auto palm = load_asset("plc_palm02.mdl");
     ASSERT_NE(palm, nullptr);
     ASSERT_FALSE(palm->primitives.empty());
@@ -304,6 +340,73 @@ TEST(RenderViewerCameraOcclusion, SightlineQueryDetectsSolidTilesAndPlaceablesAn
     EXPECT_FALSE(evaluate_area_camera_occlusion_queries(queries, area_scene, scene, bad_results));
 }
 
+void check_particle_cutaways(nw::gfx::Context* ctx, RenderService& service, const std::filesystem::path& temp_dir)
+{
+    // Two instances share a definition. Each has identical billboard materials
+    // at a roof and at ground level. Only the first roof should disappear.
+    auto model = std::make_shared<RenderModel>();
+    auto& effect = model->particle_systems.emplace_back().effect;
+    effect.materials.emplace_back();
+    for (const auto flag : {kTileFadeFadeable, kTileFadeNone}) {
+        auto& emitter = effect.emitters.emplace_back();
+        emitter.render.tile_fade = flag;
+        emitter.emission.rate = 2.0f;
+        emitter.initial.lifetime = {2.0f, 2.0f};
+        emitter.initial.size_x = emitter.initial.size_y = {1.0f, 1.0f};
+        emitter.max_particles = 4;
+    }
+    PreviewScene scene;
+    scene.add(model);
+    scene.add(model);
+    ASSERT_EQ(scene.particles.size(), 2u);
+    ASSERT_EQ(scene.particles[0].definition, scene.particles[1].definition);
+    for (auto& row : scene.particles) {
+        auto& system = row.system;
+        tick_particle_system(system, 0.5f);
+        auto& core = system.particles.core;
+        ASSERT_EQ(core.position.size(), 2u);
+        for (size_t i = 0; i < core.position.size(); ++i) {
+            core.position[i] = {row.owner_model_index == 0 ? -1.0f : 1.0f, 0, core.emitter_id[i] == 0 ? 1.0f : -1.0f};
+        }
+        ASSERT_EQ(build_particle_render_packets(system).size(), 2u);
+    }
+    RenderContext render{};
+    render.camera_position = {0, -4, 0};
+    render.camera_target = {0, 0, 0};
+    render.view = glm::lookAt(render.camera_position, render.camera_target, glm::vec3{0, 0, 1});
+    render.projection = glm::orthoRH_ZO(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 20.0f);
+    render.projection[1][1] *= -1.0f;
+    for (const auto fade : {TileCutaway{.neighbor = 1.0f}, TileCutaway{.direct = 0.5f}, TileCutaway{.direct = 1.0f}, TileCutaway{}}) {
+        SCOPED_TRACE(fade.direct);
+        const std::array fades{fade, TileCutaway{}};
+        auto* cmd = nw::gfx::begin_frame(ctx);
+        ASSERT_NE(cmd, nullptr);
+        nw::gfx::cmd_begin_render(cmd, {}, nw::gfx::RenderLoadOp::clear);
+        nw::gfx::cmd_set_viewport(cmd, 0, 0, 64, 64, 0, 1);
+        nw::gfx::cmd_set_scissor(cmd, 0, 0, 64, 64);
+        render_scene_particles(service, cmd, scene, render, {.model_fade_amounts = fades});
+        nw::gfx::cmd_end_render(cmd);
+        const auto png = temp_dir / "tilefade_particles.png";
+        ASSERT_TRUE(nw::gfx::capture_screenshot(ctx, cmd, png.c_str()));
+        const nw::Image image{png};
+        ASSERT_TRUE(image.valid());
+        // Count a complete 8x8 square inside each billboard.
+        const auto visible = [&](unsigned x, unsigned y) {
+            unsigned count = 0;
+            for (unsigned j = y - 4; j < y + 4; ++j) {
+                for (unsigned i = x - 4; i < x + 4; ++i) {
+                    count += image.data()[4u * (j * image.width() + i)] > 128;
+                }
+            }
+            return count;
+        };
+        EXPECT_EQ(visible(16, 16), unsigned(64 * (1.0f - fade.direct)));
+        EXPECT_EQ(visible(16, 48), 64u);
+        EXPECT_EQ(visible(48, 16), 64u);
+        EXPECT_EQ(visible(48, 48), 64u);
+    }
+}
+
 TEST(RenderViewerCameraOcclusion, GpuStencilSilhouetteIsUnifiedWithoutDoubleBlendAndProtectsFeet)
 {
     const bool owns_video = (SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0;
@@ -349,6 +452,7 @@ TEST(RenderViewerCameraOcclusion, GpuStencilSilhouetteIsUnifiedWithoutDoubleBlen
         RenderService service{nw::kernel::global_allocator()};
         service.configure(ctx, &shaders);
         ASSERT_TRUE(service.ensure_initialized());
+        EXPECT_NO_FATAL_FAILURE(check_particle_cutaways(ctx, service, temp_dir));
 
         {
             // Walk backwards through a facade, looking away from it. The

@@ -57,6 +57,7 @@ enum class LiveWorldClickKind : uint8_t {
     placeable = 3,
     item = 4,
     creature = 5,
+    remains = 6,
 };
 
 struct LiveWorldClickInput {
@@ -91,6 +92,13 @@ bool build_live_world_click_commands(std::span<const LiveWorldClickInput> inputs
 // touching ObjectManager. Retains allocations across frames.
 struct LiveSceneFrameUpdates {
     std::vector<LiveActorRenderPose> poses;
+    struct Damage {
+        uint32_t pose_index;
+        float progress;
+        int32_t amount;
+        bool critical;
+    };
+    std::vector<Damage> damage;
     std::vector<nw::ObjectSpatialState> spatial_rows;
     std::vector<render::viewer::AreaCreatureAnimationInput> creature_animations;
     std::vector<render::viewer::AreaDoorAnimationInput> door_animations;
@@ -114,6 +122,21 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
     double render_time_s,
     PreviewCameraState& camera,
     LiveSceneFrameUpdates& out);
+
+// Project only active hits against the current camera and target models.
+// Culled, unavailable and off-screen targets produce no HUD rows.
+void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandle controlled_actor,
+    const render::viewer::ViewerSession& viewer, render::viewer::ViewerViewport viewport,
+    std::vector<LiveDamageNumber>& out);
+
+// Both preview and replicated actors sample the same item animation cursor.
+// A confirmed drink pulses one reusable world-space emitter per installed scene.
+void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position);
+
+void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept;
+
+[[nodiscard]] bool is_live_lootable_remains(const LivePlaySession& session, ObjectHandle target) noexcept;
+[[nodiscard]] bool is_live_hostile(const LivePlaySession& session, ObjectHandle target) noexcept;
 
 // Batch transform: maps authoritative simulation tick numbers into normalized
 // viewer day/night cycle elapsed seconds in [0, kAreaDayNightCycleSeconds)
@@ -274,6 +297,7 @@ bool build_live_interactive_overlays(
 // Resolves the semantic live-play hover cursor role ("game_door", "game_lock",
 // "game_trap", "game_transition", "game_use", "game_pickup", "game_talk",
 // "game_attack", "game_walk", or "game_default") matching click priority.
+[[nodiscard]] bool live_click_attacks(const LivePlaySession& session, ObjectHandle target, bool modifier) noexcept;
 [[nodiscard]] const char* resolve_live_hover_cursor_name(
     const LivePlaySession& session,
     ObjectHandle hovered_door,
@@ -294,6 +318,9 @@ struct LivePlayRuntime {
     std::array<PreviewInputSample, pc_max_ticks_per_frame> tick_inputs{};
     LivePlayHudState hud;
     LiveSceneFrameUpdates frame_updates;
+    std::vector<LiveDamageNumber> damage_numbers;
+    std::vector<ObjectHandle> ground_items;
+    bool locate_items = false;
 
     // Installed external area scene tracking & dynamic AOI actor membership.
     bool scene_installed = false;
@@ -309,7 +336,10 @@ struct LivePlayRuntime {
     bool dm_jump_targeting = false;
     double last_camera_render_time_s = -1.0;
     absl::flat_hash_set<uint64_t> scene_actors;
+    absl::flat_hash_set<uint64_t> installed_bags;
+    std::vector<ObjectHandle> lootable_actors;
     absl::flat_hash_set<uint64_t> skipped_actors;
+    absl::flat_hash_map<uint64_t, glm::vec3> installed_items;
 
     // Reusable scratch for interactive/door hit-testing and membership reconciliation.
     std::vector<ObjectHandle> door_handles_scratch;
@@ -332,7 +362,6 @@ struct LivePlayRuntime {
     double lmb_hold_start_s = 0.0;
     glm::vec2 lmb_hold_start_point{0.0f};
     glm::vec2 lmb_hold_cursor_point{0.0f};
-    bool viewport_cursor_active = false;
 
     // Per-area query-only physics world for camera terrain/ground clearance
     // and future dynamic/world queries.

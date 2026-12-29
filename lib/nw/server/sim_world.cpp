@@ -93,6 +93,8 @@ void clear_area_slot(AreaSimState& area) noexcept
     area.dimensions.clear();
     area.dimension_revision = 0;
     area.actions.clear();
+    area.announced_impacts.clear();
+    area.remains.clear();
     area.routes.clear();
     area.dirty_pose_bits.clear();
     area.spatial_x.clear();
@@ -311,6 +313,7 @@ bool spawn_sim_actors(SimWorld& sim, std::span<const SimActorSpawn> inputs,
         area->dimensions.emplace_back();
         area->dimension_revision = 0;
         area->actions.push_back(gameplay::ActorActionState{.actor = req.actor});
+        area->announced_impacts.push_back(0);
         area->routes.push_back(AreaRouteState{});
 
         const size_t required_words = (area->actor_handles.size() + 63u) / 64u;
@@ -367,6 +370,7 @@ bool despawn_sim_actors(SimWorld& sim, std::span<const SimActorDespawn> inputs,
             area->dimensions[remove_index] = area->dimensions[last_index];
             area->poses[remove_index].actor_index = remove_index;
             area->actions[remove_index] = area->actions[last_index];
+            area->announced_impacts[remove_index] = area->announced_impacts[last_index];
             area->routes[remove_index] = area->routes[last_index];
             set_pose_bit(*area, remove_index, last_was_dirty);
             area->actor_index_by_handle[swapped_handle.to_ull()] = remove_index;
@@ -377,6 +381,7 @@ bool despawn_sim_actors(SimWorld& sim, std::span<const SimActorDespawn> inputs,
         area->poses.pop_back();
         area->dimensions.pop_back();
         area->actions.pop_back();
+        area->announced_impacts.pop_back();
         area->routes.pop_back();
         const size_t required_words = (area->actor_handles.size() + 63u) / 64u;
         area->dirty_pose_bits.resize(required_words);
@@ -546,6 +551,15 @@ uint64_t compute_sim_world_hash(const SimWorld& sim)
             hash_u32(h, static_cast<uint32_t>(action.status));
             hash_u32(h, action.elapsed_ticks);
             hash_u64(h, action.target.to_ull());
+            hash_u32(h, static_cast<uint32_t>(action.previous.kind));
+            if (action.previous.kind != gameplay::ActionKind::cancel) {
+                hash_u64(h, action.previous.target.to_ull());
+                hash_f32(h, action.previous.destination.x);
+                hash_f32(h, action.previous.destination.y);
+                hash_f32(h, action.previous.destination.z);
+                hash_f32(h, action.previous.attack_range);
+                hash_u32(h, action.previous.in_guard ? 1u : 0u);
+            }
         }
     }
 
@@ -563,10 +577,14 @@ uint64_t compute_sim_world_hash(const SimWorld& sim)
         hash_u64(h, attacker_bits);
         hash_u64(h, row.target.to_ull());
         hash_u64(h, row.generation);
+        hash_u64(h, row.next_attack_tick);
+        hash_u32(h, row.windup_ticks);
+        hash_u32(h, row.policy_windup_ticks);
         hash_u32(h, row.pacing_ticks);
         hash_u32(h, static_cast<uint32_t>(row.initiative));
         hash_u32(h, row.active ? 1u : 0u);
         hash_u32(h, row.has_acted ? 1u : 0u);
+        hash_u32(h, row.paused ? 1u : 0u);
     }
 
     return h;

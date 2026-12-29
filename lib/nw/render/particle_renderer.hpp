@@ -7,6 +7,7 @@
 #include <nw/gfx/gfx.hpp>
 #include <nw/render/particle_def.hpp>
 #include <nw/render/particle_system.hpp>
+#include <nw/render/tile_fade.hpp>
 
 #include <array>
 #include <span>
@@ -37,7 +38,7 @@ public:
     void render_precipitation(nw::gfx::CommandList* cmd, const RenderContext& ctx);
     void render(nw::gfx::CommandList* cmd, const ParticleSystemInstance& system,
         std::span<const ParticleMaterialDef> source_materials, const RenderContext& ctx,
-        ParticleResourceProvider& resources, const Frustum& frustum);
+        ParticleResourceProvider& resources, const Frustum& frustum, TileCutaway cutaway = {});
 
 private:
     [[nodiscard]] nw::gfx::StorageSpan upload_instances(

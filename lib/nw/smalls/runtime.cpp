@@ -359,6 +359,11 @@ void Runtime::load_profile_display_hooks()
         throw std::runtime_error("runtime: invalid selected-profile startup_models hook");
     }
     profile_startup_models_hook_ = startup;
+    const auto* animations = profile_hook_module_->get_function("project_creature_animations");
+    if (animations && !function_has_signature(*this, animations, {}, type_id("array!(core.display.CreatureAnimation)", false))) {
+        throw std::runtime_error("runtime: invalid selected-profile project_creature_animations hook");
+    }
+    load_profile_creature_animations(animations);
     const auto* previews = profile_hook_module_->get_function("preview_resources");
     if (previews && !function_has_signature(*this, previews, std::span{parameters}.first(1), type_id("array!(core.preview.Resources)", false))) {
         throw std::runtime_error("runtime: invalid selected-profile preview_resources hook");
@@ -527,6 +532,8 @@ void Runtime::load_profile_gameplay_hooks()
     profile_replace_sound_radius_hook_ = nullptr;
     profile_cursor_resource_hook_ = nullptr;
     profile_script_slots_.fill(ProfileScriptFieldBinding{});
+    profile_enemy_faction_type_ = invalid_type_id;
+    profile_enemy_faction_offset_ = UINT32_MAX;
     profile_door_state_propset_type_ = invalid_type_id;
     profile_door_open_state_offset_ = UINT32_MAX;
     profile_door_locked_offset_ = UINT32_MAX;
@@ -554,6 +561,12 @@ void Runtime::load_profile_gameplay_hooks()
     const TypeID door_type_id = object_subtype_for_tag(ObjectType::door);
     const TypeID sound_type_id = object_subtype_for_tag(ObjectType::sound);
     const TypeID area_type = object_subtype_for_tag(ObjectType::area);
+
+    const auto* resume = profile_hook_module_->get_function("should_resume_action");
+    const std::array resume_params{creature_type, int_type(), object_type(), vec3_type(), int_type(), object_type()};
+    if (resume && !function_has_signature(*this, resume, resume_params, bool_type())) {
+        throw std::runtime_error("runtime: invalid selected-profile should_resume_action hook");
+    }
 
     const auto* equip_hook = profile_hook_module_->get_function("equip_item");
     const std::array equip_params{creature_type, item_type, int_type()};
@@ -685,6 +698,20 @@ void Runtime::load_profile_gameplay_hooks()
         return type_id(schema_name, false);
     };
 
+    const auto factions = resolve_descriptor_propset("enemy_faction_propset");
+    if (factions != invalid_type_id) {
+        if (const auto* def = get_struct_def(factions)) {
+            for (uint32_t i = 0; i < def->field_count; ++i) {
+                const auto& field = def->fields[i];
+                if (field.name.view() == "faction_id" && field.type_id == int_type()
+                    && size_t(field.offset) + sizeof(int32_t) <= def->size) {
+                    profile_enemy_faction_type_ = factions;
+                    profile_enemy_faction_offset_ = field.offset;
+                    break;
+                }
+            }
+        }
+    }
     const TypeID door_type = resolve_descriptor_propset("door_state_propset");
     if (door_type != invalid_type_id) {
         if (const auto* def = get_struct_def(door_type)) {
@@ -831,6 +858,7 @@ void Runtime::load_profile_gameplay_hooks()
                                                  {"on_used", ObjectScriptSlot::placeable_on_used},
                                                  {"on_open", ObjectScriptSlot::placeable_on_open},
                                                  {"on_closed", ObjectScriptSlot::placeable_on_closed},
+                                                 {"on_inventory_disturbed", ObjectScriptSlot::placeable_on_inventory_disturbed},
                                                  {"on_damaged", ObjectScriptSlot::placeable_on_damaged},
                                                  {"on_death", ObjectScriptSlot::placeable_on_death},
                                                  {"on_heartbeat", ObjectScriptSlot::placeable_on_heartbeat},
@@ -1102,6 +1130,12 @@ bool Runtime::profile_match_qualifier(ObjectHandle object, int32_t type,
         return false;
     }
     return result.value.data.bval;
+}
+
+StringView Runtime::profile_module_for_hook(StringView function) const
+{
+    if (!profile_hook_module_ || !profile_hook_module_->get_function(function)) { return {}; }
+    return profile_hook_module_->module_name;
 }
 
 bool Runtime::profile_has_equipment_hooks() const noexcept
@@ -1455,6 +1489,21 @@ StringView Runtime::get_script_param(StringView key) const noexcept
         }
     }
     return {};
+}
+
+void Runtime::profile_enemy_factions(std::span<const ObjectHandle> actors, std::span<int32_t> out)
+{
+    std::ranges::fill(out, -1);
+    if (actors.size() != out.size() || profile_enemy_faction_type_ == invalid_type_id) { return; }
+    for (size_t i = 0; i < actors.size(); ++i) {
+        const auto ref = find_propset_ref(profile_enemy_faction_type_, actors[i]);
+        if (ref.storage != ValueStorage::propset || !ref.data.propset_ptr
+            || !reinterpret_cast<const PropsetHeader*>(ref.data.propset_ptr)->alive()) { continue; }
+        const auto* data = static_cast<const uint8_t*>(ref.data.propset_ptr) + sizeof(PropsetHeader);
+        int32_t id = -1;
+        std::memcpy(&id, data + profile_enemy_faction_offset_, sizeof(id));
+        if (id >= 0 && id <= UINT16_MAX) { out[i] = id; }
+    }
 }
 
 bool Runtime::profile_door_open_states(std::span<const ObjectHandle> doors,
@@ -2829,7 +2878,7 @@ ModuleBuilder Runtime::module(StringView path)
     return ModuleBuilder(this, path);
 }
 
-Script* Runtime::load_module(StringView path)
+Script* Runtime::load_module(StringView path, bool report_missing)
 {
     if (path.empty()) { return nullptr; }
 
@@ -2873,7 +2922,7 @@ Script* Runtime::load_module(StringView path)
     auto data = resman_.demand({Resref(resref_str), ResourceType::smalls});
 
     if (!data.bytes.size()) {
-        LOG_F(ERROR, "[runtime] Failed to load module: {}", path);
+        if (report_missing) { LOG_F(ERROR, "[runtime] Failed to load module: {}", path); }
         loading_stack_.pop_back();
         return nullptr;
     }

@@ -81,8 +81,12 @@ SDL_Cursor* build_sdl_cursor_from_image(const nw::Image& image, bool centered_ho
         return nullptr;
     }
 
-    const int hot_x = centered_hotspot ? static_cast<int>(rgba.width / 2u) : 0;
-    const int hot_y = centered_hotspot ? static_cast<int>(rgba.height / 2u) : 0;
+    // A pointing tip can occupy the very first pixel of the profile art.
+    // Keep that pixel under the mouse when switching between arrow and hand.
+    // Padded symbols keep their centered hotspot, including the built-in walk icon.
+    const bool corner_tip = rgba.rgba[3] == 255 && rgba.rgba[rgba.width * 4u - 1] == 0;
+    const int hot_x = centered_hotspot && !corner_tip ? static_cast<int>(rgba.width / 2u) : 0;
+    const int hot_y = centered_hotspot && !corner_tip ? static_cast<int>(rgba.height / 2u) : 0;
     SDL_Cursor* cursor = SDL_CreateColorCursor(surface, hot_x, hot_y);
     SDL_DestroySurface(surface);
     return cursor;
@@ -123,6 +127,7 @@ void ClientSystemInterface::ensure_profile_bindings()
         return;
     }
     profile_bindings_loaded_ = true;
+    static_assert(kGameCursorCount == kGameCursorSpecs.size());
     std::array<std::string_view, kGameCursorCount> roles{};
     for (size_t i = 0; i < kGameCursorCount; ++i) {
         roles[i] = kGameCursorSpecs[i].role;
@@ -171,25 +176,35 @@ SDL_Cursor* ClientSystemInterface::resolve_game_cursor(size_t slot)
 
 void ClientSystemInterface::SetMouseCursor(const Rml::String& cursor_name)
 {
-    const std::string_view key{cursor_name};
+    requested_cursor_name_ = cursor_name;
+}
+
+void ClientSystemInterface::apply_mouse_cursor(const char* play_cursor)
+{
+    auto key = play_cursor ? std::string_view{play_cursor} : std::string_view{requested_cursor_name_};
     if (key == active_cursor_name_) {
         return;
     }
 
+    active_cursor_name_.assign(key);
     const size_t slot = find_game_cursor_slot(key);
     if (slot < kGameCursorSpecs.size()) {
         if (SDL_Cursor* cursor = resolve_game_cursor(slot)) {
             SDL_SetCursor(cursor);
-            active_cursor_name_.assign(key);
             return;
         }
-        active_cursor_name_.assign(key);
-        SystemInterface_SDL::SetMouseCursor(kGameCursorSpecs[slot].fallback);
-        return;
+        key = kGameCursorSpecs[slot].fallback;
     }
 
-    active_cursor_name_.assign(key);
-    SystemInterface_SDL::SetMouseCursor(cursor_name);
+    // SDL can provide a default cursor even when its video driver cannot
+    // create the system arrow requested by the RmlUi backend.
+    if (key.empty() || key == "arrow") {
+        if (auto* cursor = SDL_GetDefaultCursor()) {
+            SDL_SetCursor(cursor);
+            return;
+        }
+    }
+    SystemInterface_SDL::SetMouseCursor(Rml::String{key});
 }
 
 } // namespace nw::toolset

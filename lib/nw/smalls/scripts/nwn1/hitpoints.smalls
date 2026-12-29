@@ -63,6 +63,17 @@ fn sync_creature_vitals(cre: Creature): bool {
     return NativeCreature.set_vitals(cre, health.hp_current, health.hp_max);
 }
 
+// Keep profile damage and the simulation's death check on the same HP
+// after a server-authorized revival or DM adjustment.
+fn set_creature_vitals(cre: Creature, current: int, maximum: int): bool {
+    if (maximum <= 0 || current < 0 || current > maximum) { return false; }
+    var health = get_propset!(CreatureHealth)(cre);
+    if (!NativeCreature.set_vitals(cre, current, maximum)) { return false; }
+    health.hp_current = current;
+    health.hp_max = maximum;
+    return true;
+}
+
 fn initialize_creature_health(cre: Creature): bool {
     var health = get_propset!(CreatureHealth)(cre);
     health.hp_max = get_max_hitpoints(cre);
@@ -117,10 +128,11 @@ fn heal_damage(cre: Creature, amount: int): int {
     if (amount <= 0) { return 0; }
     var health = get_propset!(CreatureHealth)(cre);
     var before = health.hp_current;
-    var hp_max = get_max_hitpoints(cre);
-    var after = before + amount;
-    if (after > hp_max) { after = hp_max; }
-    health.hp_current = after;
+    // Respawn and DM overrides can set a maximum distinct from a fresh
+    // character build. Clamp to the same vitals published to the client.
+    if (before >= health.hp_max) { return 0; }
+    var restored = Math.min(amount, health.hp_max - before);
+    health.hp_current = before + restored;
     NativeCreature.set_vitals(cre, health.hp_current, health.hp_max);
-    return after - before;
+    return restored;
 }

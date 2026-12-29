@@ -25,10 +25,16 @@ checkpoint history. Related work that remains unresolved stays active.
 
 ## Gameplay work
 
+- [Functional gameplay UI](functional-gameplay-ui.md) — playtest screens that still need game design and presentation work.
+- [Shared containers and remains](live-loot.md) — inventory transfers, NPC loot and corpse decay in play.
+- [Live patrol combat](live-patrol-combat.md) — playable quest, server-timed melee contact and remaining inventory work.
+
 - [Ability use pipeline](server-ability-use-pipeline.md) — gameplay resolution is complete. Ground decals and wall clipping remain open.
 - [Controlled-character movement prediction](live-client-movement-prediction.md) — make direct movement and the follow camera respond immediately while the server resolves movement.
 
 ## Renderer work
+
+- [Isolate invalid particle effects](renderer-particle-failure-isolation.md) — keep unrelated gear changes, loot bag spawning and corpse removal working when an effect fails validation.
 
 Start with [renderer status and next work](rendering-performance-overhaul.md)
 and [workload requirements](render-perf-workload-contract.md). The status page

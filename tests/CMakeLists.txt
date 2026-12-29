@@ -493,7 +493,7 @@ endif()
 if(TARGET rollnw_client_scene)
     target_sources(rollnw_test PRIVATE server_nwn_helper_scene.cpp server_nwn_object_scene.cpp server_nwn_area_scene.cpp server_nwn_body_scene.cpp server_nwn_item_scene.cpp server_browser_body_preview.cpp server_browser_object_loading.cpp)
     target_link_libraries(rollnw_test PRIVATE rollnw_client_scene)
-    set_property(SOURCE rollnw_client_live_play.cpp APPEND PROPERTY
+    set_property(SOURCE rollnw_client_live_play.cpp rollnw_client_live_session.cpp APPEND PROPERTY
         COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_SCENE=1")
 endif()
 
@@ -544,9 +544,11 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_loading.cpp
         rollnw_client_rml_files.cpp
         rollnw_client_sdl_runtime.cpp
+        ../tools/client/client_system_interface.cpp
         ../tools/client/client_runtime.cpp
         rollnw_client_rml_runtime.cpp
         ../tools/client/client_rml_runtime.cpp
+        ../tools/client/live_play_hud_view.cpp
         ../tools/client/client_rml_file_interface.cpp
         rollnw_client_browser_workspace.cpp
         rollnw_client_object_workbench.cpp
@@ -602,6 +604,7 @@ if(TARGET RmlUi::RmlUi)
         ../tools/client/live_play_hud_view.cpp
         ../tools/client/play_preview_view.cpp
         ../tools/client/play_preview_inventory.cpp
+        ../tools/client/play_quickbar.cpp
         ../tools/client/play_preview_runtime.cpp
         ../tools/client/runtime_input_renderer.cpp
         ../tools/client/client_metrics.cpp
@@ -644,12 +647,14 @@ if(TARGET RmlUi::RmlUi)
         ../external/RmlUi-6.2/Include
     )
     set_source_files_properties(
+        rollnw_client_sdl_runtime.cpp
+        ../tools/client/client_system_interface.cpp
         ../tools/client/client_input.cpp
         ../external/RmlUi-6.2/Backends/RmlUi_Platform_SDL.cpp
         PROPERTIES
             INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/external/RmlUi-6.2/Backends"
             COMPILE_DEFINITIONS RMLUI_SDL_VERSION_MAJOR=3)
-    target_link_libraries(rollnw_test PRIVATE RmlUi::RmlUi SDL3::SDL3)
+    target_link_libraries(rollnw_test PRIVATE RmlUi::RmlUi SDL3::SDL3 rollnw_dialogue_text)
     set_property(SOURCE rollnw_client_live_session.cpp APPEND PROPERTY
         COMPILE_DEFINITIONS "ROLLNW_TEST_HAS_LOCAL_SERVER=1")
 endif()

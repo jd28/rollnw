@@ -3,8 +3,9 @@ import core.string as S;
 import nwn1.appearances as Appearances;
 import nwn1.creature as CreatureRules;
 import core.array as A;
+import core.display as D;
 import core.visual as V;
-from core.display import { MarkerDisplay, SoundDisplay, CreatureModelDisplay, ToolsetModelDisplay };
+from core.display import { CreatureAnimation, MarkerDisplay, SoundDisplay, CreatureModelDisplay, ToolsetModelDisplay };
 import core.object as O;
 import core.types as T;
 import nwn1.item as ItemRules;
@@ -172,6 +173,34 @@ const sound_position_model = "gi_sound_pos";
 const sound_random_model = "gi_sound_rndm";
 const store_model = "gi_store";
 const spawn_model = "spawnpoint";
+
+// Both melee rigs mark hit at 0.5 s. Start an evasion with the swing,
+// and schedule damage and the matching backward fall at contact.
+fn creature_animations(): array!(CreatureAnimation) {
+    var rows: array!(CreatureAnimation) = {};
+    A.push(rows, CreatureAnimation { motion = D.motion_idle, clips = {"cpause1", "pause1"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_walk, clips = {"walk", "cwalkf", "ccwalkf", "cwalk"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_run, clips = {"crun", "run", "walk", "cwalkf", "ccwalkf", "cwalk"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_back, clips = {"cwalkb", "ccwalkb", "walk"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_strafe_left, clips = {"cwalkl", "ccwalkl", "walk"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_strafe_right, clips = {"cwalkr", "ccwalkr", "walk"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_turn_left, clips = {"cturnl", "ccturnl"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_turn_right, clips = {"cturnr", "ccturnr"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_drink, clips = {"drink"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_pickup, clips = {"getlow"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_draw_right, clips = {"drwright"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_draw_left, clips = {"drwleft"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_ready, clips = {"creadyr", "nwreadyr", "creadyl", "nwreadyl"} });
+    // The slash suffix describes the finishing guard. Both use the weapon hand.
+    A.push(rows, CreatureAnimation { motion = D.motion_armed_ready, clips = {"1hreadyr", "1hreadyl"}, alternate_clips = {"1hreadyl"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_swing, clips = {"ca1slashr", "nwslashr", "ca1stab", "nwstab"}, delay = 0.0, duration = 1.0 });
+    A.push(rows, CreatureAnimation { motion = D.motion_armed_swing, clips = {"1hslashl", "1hslashr", "1hstab"}, alternate_clips = {"1hslashr"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_dodge, clips = {"cdodgelr", "dodgelr", "cdodges", "dodges"}, delay = 0.0, duration = 1.0 });
+    A.push(rows, CreatureAnimation { motion = D.motion_flinch, clips = {"cdamages", "damages", "cdamager", "damager"}, delay = 0.5, duration = 0.667 });
+    A.push(rows, CreatureAnimation { motion = D.motion_fall, clips = {"ckdbckdie", "kdbckdie", "kdfntdie"}, delay = 0.5, duration = 1.0 });
+    A.push(rows, CreatureAnimation { motion = D.motion_dead, clips = {"cdead", "deadbck", "deadfnt", "deadf", "deadb", "cdeadf", "cdeadb"} });
+    return rows;
+}
 
 fn startup_models(): array!(string) {
     var models: array!(string) = {sound_area_model, sound_position_model, sound_random_model, store_model, spawn_model};

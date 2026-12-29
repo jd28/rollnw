@@ -5,6 +5,7 @@
     body { background: transparent; pointer-events: none; margin: 0dp; padding: 0dp; width: 100%; height: 100%; }
     #live_play_hud_root { position: absolute; left: 0dp; top: 0dp; right: 0dp; bottom: 0dp; pointer-events: none; color: #eee5d2; font-size: 13dp; }
     #live_play_hud_root * { box-sizing: border-box; }
+    dialogue-text { display: block; width: 100%; min-height: 1em; pointer-events: none; }
 
     .live_hud_button {
       padding: 3dp 10dp; background: #1c1a15; border: 1dp #a38c5e; color: #eee5d2;
@@ -14,6 +15,59 @@
     .live_hud_button.active { background: #b89b5840; border-color: #d5b980; }
     .live_hud_button.disabled { opacity: 0.5; cursor: default; }
     .live_hud_button.disabled:hover, .live_hud_button.disabled:focus { background: #1c1a15; border-color: #a38c5e; }
+
+    #live_hud_death_anchor {
+      position: absolute; left: 0; right: 0; bottom: 10%; display: flex;
+      justify-content: center; pointer-events: none;
+    }
+    #live_hud_death {
+      display: none; flex-direction: column; width: 398dp; max-width: 96%; padding: 17dp 18dp 20dp;
+      background: #0c1014f2; border: 1dp #816a46; border-top: 2dp #d2b578;
+      text-align: center; pointer-events: auto;
+    }
+    #live_hud_death.visible { display: flex; }
+    #live_hud_death_title { color: #f0d8aa; font-weight: bold; font-size: 22dp; line-height: 30dp; }
+    #live_hud_death_error { display: none; margin-top: 6dp; color: #f2b294; }
+    #live_hud_death.rejected #live_hud_death_error { display: block; }
+    #live_hud_death_actions { display: flex; justify-content: center; margin-top: 14dp; }
+    #live_hud_death .live_hud_button { padding: 8dp 14dp; font-size: 14dp; }
+    #live_hud_respawn { color: #ffedc8; background: #614626; border-color: #d2b578; }
+    #live_hud_respawn:hover, #live_hud_respawn:focus { background: #805e33; border-color: #f4d99d; }
+    #live_hud_wait { margin-left: 10dp; }
+    #live_hud_death.waiting { flex-direction: row; justify-content: space-between; align-items: center; padding: 8dp 14dp; }
+    #live_hud_death.waiting #live_hud_death_title { font-size: 14dp; }
+    #live_hud_death.waiting #live_hud_death_actions { margin-top: 0; }
+    #live_hud_death.waiting #live_hud_wait, #live_hud_death.pending #live_hud_death_actions { display: none; }
+
+    #live_hud_damage {
+      position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      overflow: hidden; pointer-events: none;
+    }
+    #live_hud_damage div {
+      position: absolute; width: 220dp; margin-left: -110dp; margin-top: -38dp;
+      text-align: center; font-size: 24dp; font-weight: bold; line-height: 32dp;
+      color: #fff1c5; font-effect: outline(2dp #1b100b); pointer-events: none;
+    }
+    #live_hud_damage .critical { color: #ffcc54; font-size: 30dp; }
+    #live_hud_damage .incoming { color: #ff7962; }
+
+    #live_hud_combat {
+      display: none; position: absolute; left: 18dp; bottom: 22dp; width: 238dp;
+      padding: 8dp 14dp 12dp; background: #080c10e6; border-left: 2dp #b89b58;
+      pointer-events: none; font-size: 14dp; line-height: 20dp;
+    }
+    #live_hud_combat.visible { display: block; }
+    .quickbar_bottom #live_hud_combat { bottom: 68dp; }
+    .quickbar_left #live_hud_combat { left: 68dp; }
+    #live_hud_combat div { display: block; }
+    #live_hud_combat .health_header { display: flex; justify-content: space-between; color: #f1e2c9; font-weight: bold; }
+    .health_track { background: #3a3330; height: 5dp; margin: 3dp 0 8dp; }
+    .health_self { height: 5dp; background: #83bda1; }
+    .health_target { height: 5dp; background: #d7795e; }
+    #live_hud_combat .dealt { color: #e3e9ed; }
+    #live_hud_combat .taken { color: #f0ae96; }
+    #live_hud_combat .loot { color: #e8cfa0; }
+    #live_hud_combat .gear_keys { color: #cebc94; font-size: 12dp; margin-top: 4dp; }
 
     #live_hud_diagnostic {
       display: none; position: absolute; left: 12dp; top: 12dp; max-width: 520dp;
@@ -32,43 +86,101 @@
     #live_hud_diagnostic_actions { display: flex; margin-top: 8dp; }
 
     #live_hud_conversation {
-      display: none; position: absolute; left: 50%; bottom: 20dp; width: 620dp; max-width: 92%;
-      margin-left: -310dp; max-height: 46%; flex-direction: column;
-      background: #10100ee0; border: 1dp #a38c5e; pointer-events: auto;
+      display: none; position: absolute; bottom: 0; left: 0; right: 0;
+      max-height: 51%; flex-direction: column; align-items: center; pointer-events: auto;
+      background: #080c10f5; padding: 0dp 16dp 14dp;
     }
     #live_hud_conversation.visible { display: flex; }
+    #live_hud_conversation.with_journal { right: 340dp; }
+    .live_hud_fade {
+      position: absolute; top: -84dp; left: 0; right: 0; height: 84dp;
+      decorator: vertical-gradient(#080c1000 #080c10f5); pointer-events: none;
+    }
+    #live_hud_turn, #live_hud_history {
+      width: 100%; max-width: 760dp; overflow-y: auto; overflow-x: hidden; min-height: 0;
+      word-break: break-word;
+    }
     .live_hud_panel_header {
       display: flex; align-items: center; justify-content: space-between;
       padding: 6dp 10dp; border-bottom: 1dp #a38c5e60; background: #191712; flex-shrink: 0;
     }
-    #live_hud_speaker { font-weight: bold; color: #e8cfa0; }
-    #live_hud_role_badge {
-      padding: 1dp 7dp; font-size: 11dp; border: 1dp #a38c5e80; background: #222019; color: #d5b980;
+    .live_hud_name_line { display: flex; align-items: center; justify-content: center; }
+    .live_hud_gilt_left, .live_hud_gilt_right { height: 1dp; width: 112dp; }
+    .live_hud_gilt_left { decorator: horizontal-gradient(#caa15e00 #caa15ec0); }
+    .live_hud_gilt_right { decorator: horizontal-gradient(#caa15ec0 #caa15e00); }
+    .live_hud_lozenge { width: 5dp; height: 5dp; background: #ddbb79; transform: rotate(45deg); flex-shrink: 0; }
+    #live_hud_speaker {
+      text-align: center; padding: 0 17dp; color: #f3cf8e; font-size: 14dp; line-height: 22dp;
+      font-weight: 600; letter-spacing: 2dp; text-transform: uppercase; min-width: 0;
     }
-    #live_hud_role_badge.observer { background: #1d2633; border-color: #6f94be; color: #b7d2f0; }
+    #live_hud_speaker.shaped { width: 40%; font-size: 17dp; }
+    #live_hud_role_badge { display: none; }
+    #live_hud_role_badge.observer { display: block; text-align: center; color: #b7d2f0; margin-bottom: 5dp; }
+    #live_hud_observed_reply { display: none; text-align: center; color: #aec3db; margin-top: 8dp; font-size: 15dp; }
+    #live_hud_observed_reply.visible { display: block; }
     #live_hud_entry_text {
-      padding: 10dp 12dp; color: #f3ecdc; line-height: 1.4; flex-shrink: 0;
+      display: block; text-align: center; color: #fff5df; font-size: 20dp; line-height: 28dp; font-weight: normal;
+      margin: 9dp 0 18dp;
     }
-    #live_hud_replies {
-      display: flex; flex-direction: column; gap: 4dp; padding: 0dp 10dp 10dp;
-      overflow-y: auto; min-height: 0dp;
+    #live_hud_replies { display: block; padding: 0 4%; }
+    #live_hud_replies button {
+      display: flex; width: 100%; text-align: left; padding: 8dp 12dp;
+      background: transparent; border: 0; border-left: 2dp transparent; border-radius: 0;
+      font-size: 16dp; line-height: 23dp; color: #f1e7d4;
     }
-    .live_hud_reply {
-      display: block; width: 100%; text-align: left; padding: 6dp 9dp;
-      background: #1a1813; border: 1dp #8d795370; color: #e6dac1; cursor: pointer;
+    #live_hud_replies button:hover, #live_hud_replies button:focus {
+      decorator: horizontal-gradient(#dca85830 #dca85800); border-left-color: #eaca87; color: #ffda92;
     }
-    .live_hud_reply:hover, .live_hud_reply:focus { background: #b89b5828; border-color: #d5b980; }
-    .live_hud_reply.disabled {
-      opacity: 0.6; cursor: default; background: #151411; border-color: #6a5f4950;
+    #live_hud_replies button:disabled {
+      decorator: none; color: #b7b5ad; border-left-color: transparent; cursor: arrow;
     }
-    .live_hud_reply.disabled:hover, .live_hud_reply.disabled:focus {
-      background: #151411; border-color: #6a5f4950;
+    .live_hud_choice_number { width: 34dp; flex-shrink: 0; font-size: 15dp; color: #eaca87; font-weight: 600; }
+    button:disabled .live_hud_choice_number { color: #a39b89; }
+    #live_hud_replies button.rtl { flex-direction: row-reverse; }
+    button.rtl .live_hud_choice_number { text-align: right; }
+    .live_hud_choice_text { display: block; flex: 1; min-width: 0; }
+    .live_hud_choice_tag {
+      font-size: 12dp; letter-spacing: 1dp; text-transform: uppercase; color: #dbb679;
+      font-weight: 600; padding-right: 5dp;
     }
-    .live_hud_panel_footer {
-      display: flex; justify-content: flex-end; padding: 6dp 10dp;
-      border-top: 1dp #a38c5e40; flex-shrink: 0;
+    .live_hud_choice_locked {
+      display: inline-block; font-size: 13dp; color: #dab395; padding-left: 10dp;
+      line-height: 15dp; margin-left: 8dp; border-left: 1dp #ba926370; vertical-align: middle;
     }
-
+    .live_hud_choice_tag.shaped, .live_hud_choice_locked.shaped {
+      display: block; width: 100%; padding: 0; margin: 0; border: 0; font-size: 14dp;
+    }
+    .live_hud_footer {
+      display: flex; flex-shrink: 0; width: 100%; justify-content: space-between; align-items: center;
+    }
+    #live_hud_history, #live_hud_history_title, .reading #live_hud_turn, .reading #live_hud_conv_abort {
+      display: none;
+    }
+    .reading #live_hud_history_title {
+      display: flex; flex-shrink: 0; margin-bottom: 10dp;
+    }
+    .reading #live_hud_history_title span {
+      color: #f3cf8e; font-weight: 600; font-size: 14dp; letter-spacing: 2dp;
+      text-transform: uppercase; padding: 0 16dp;
+    }
+    .reading #live_hud_history {
+      display: block; font-size: 16dp; line-height: 24dp; color: #fff5df; padding: 0 15dp;
+    }
+    .live_hud_line, .live_hud_line div { display: block; }
+    .live_hud_line { margin-bottom: 13dp; }
+    .live_hud_attribution { font-size: 14dp; font-weight: 600; color: #edca86; line-height: 22dp; }
+    .live_hud_line.reply { color: #d4e0ed; }
+    .live_hud_line.reply .live_hud_attribution { color: #92b8d8; }
+    .live_hud_footer button {
+      border: 0; background: transparent;
+      font-size: 13dp; color: #c5bcaa; padding: 4dp 12dp;
+    }
+    .live_hud_footer span {
+      border: 1dp #d8ba805d; padding: 1dp 5dp; margin-left: 5dp; color: #ddc696;
+    }
+    .live_hud_footer button:hover, .live_hud_footer button:focus { color: #ffda92; }
+    .live_hud_journal_title span:first-child { flex: 1; min-width: 0; }
+    .live_hud_objective { margin-top: 4dp; color: #e6dac1; }
     #live_hud_journal {
       display: none; position: absolute; right: 12dp; top: 12dp; bottom: 20dp; width: 320dp;
       flex-direction: column; background: #10100ed8; border: 1dp #a38c5e; pointer-events: auto;
@@ -85,11 +197,23 @@
     .live_hud_journal_title { display: flex; justify-content: space-between; font-weight: bold; color: #e8cfa0; }
     .live_hud_journal_meta { display: flex; justify-content: space-between; margin-top: 3dp; font-size: 11dp; color: #b8a47b; }
     .live_hud_journal_completed { color: #9dd494; font-weight: bold; }
-    .live_hud_empty { color: #9a8d73; font-style: italic; padding: 6dp 2dp; }
+    .live_hud_empty { color: #9a8d73; padding: 6dp 2dp; }
   </style>
 </head>
 <body>
   <div id="live_play_hud_root">
+    <div id="live_hud_damage"></div>
+    <div id="live_hud_combat"></div>
+    <div id="live_hud_death_anchor">
+      <div id="live_hud_death">
+        <div id="live_hud_death_title"></div>
+        <div id="live_hud_death_error">Respawn unavailable. Try again or wait for resurrection.</div>
+        <div id="live_hud_death_actions">
+          <button id="live_hud_respawn" class="live_hud_button" type="button">Respawn</button>
+          <button id="live_hud_wait" class="live_hud_button" type="button">Wait for Resurrection</button>
+        </div>
+      </div>
+    </div>
     <div id="live_hud_diagnostic">
       <div id="live_hud_diagnostic_text"></div>
       <div id="live_hud_progress" class="home_import_progress">
@@ -101,14 +225,27 @@
     </div>
 
     <div id="live_hud_conversation">
-      <div class="live_hud_panel_header">
-        <span id="live_hud_speaker"></span>
-        <span id="live_hud_role_badge"></span>
+      <div class="live_hud_fade"></div>
+      <div id="live_hud_turn">
+        <div id="live_hud_role_badge"></div>
+        <div class="live_hud_name_line">
+          <div class="live_hud_gilt_left"></div><div class="live_hud_lozenge"></div>
+          <span id="live_hud_speaker"></span>
+          <div class="live_hud_lozenge"></div><div class="live_hud_gilt_right"></div>
+        </div>
+        <div id="live_hud_observed_reply"></div>
+        <div id="live_hud_entry_text"></div>
+        <div id="live_hud_replies"></div>
       </div>
-      <div id="live_hud_entry_text"></div>
-      <div id="live_hud_replies"></div>
-      <div class="live_hud_panel_footer">
-        <button id="live_hud_conv_abort" class="live_hud_button" type="button">Close / Abort [Esc]</button>
+      <div id="live_hud_history_title" class="live_hud_name_line">
+        <div class="live_hud_gilt_left"></div><div class="live_hud_lozenge"></div>
+        <span>Conversation history</span>
+        <div class="live_hud_lozenge"></div><div class="live_hud_gilt_right"></div>
+      </div>
+      <div id="live_hud_history"></div>
+      <div class="live_hud_footer">
+        <button id="live_hud_history_toggle" type="button"></button>
+        <button id="live_hud_conv_abort" type="button"></button>
       </div>
     </div>
 

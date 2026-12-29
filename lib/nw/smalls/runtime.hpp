@@ -124,6 +124,7 @@ enum class ObjectScriptSlot : uint8_t {
     placeable_on_used,
     placeable_on_open,
     placeable_on_closed,
+    placeable_on_inventory_disturbed,
     placeable_on_damaged,
     placeable_on_death,
     placeable_on_heartbeat,
@@ -149,6 +150,8 @@ struct JournalScriptHooks {
     bool (*remove_entry)(void* userdata, ObjectHandle actor, StringView quest_tag) = nullptr;
     int32_t (*get_entry)(void* userdata, ObjectHandle actor, StringView quest_tag) = nullptr;
     bool (*is_completed)(void* userdata, ObjectHandle actor, StringView quest_tag) = nullptr;
+    bool (*set_objective)(void*, ObjectHandle, StringView, StringView, int32_t, int32_t, int32_t, int32_t, bool) = nullptr;
+    int32_t (*objective_progress)(void*, ObjectHandle, StringView, StringView, int32_t) = nullptr;
 };
 
 // Forward declarations
@@ -720,6 +723,7 @@ struct Runtime : public nw::kernel::Service {
     bool profile_toolset_models(std::span<const ToolsetModelSelection> input,
         std::span<ToolsetModelDisplay> output, String& error);
 
+    const CreatureAnimationSet& profile_creature_animations() const noexcept { return creature_animations_; }
     // Optional selected-profile startup hints. Owns/canonicalizes/deduplicates
     // names in declaration order; absent hook means empty. Same 4096-row/16-MiB
     // display bounds, names 1..Resref::maximum_size. Invalid results preserve
@@ -737,6 +741,8 @@ struct Runtime : public nw::kernel::Service {
         String& diagnostic);
 
     // Selected-profile gameplay & simulation hooks (optional on minimal profiles).
+    /// Returns the active profile module name when it defines this optional hook.
+    StringView profile_module_for_hook(StringView function) const;
     bool profile_has_equipment_hooks() const noexcept;
     bool profile_equip_item(ObjectHandle creature, ObjectHandle item, int32_t slot, bool& out_applied);
     bool profile_unequip_item(ObjectHandle creature, int32_t slot, ObjectHandle& out_removed);
@@ -803,6 +809,8 @@ struct Runtime : public nw::kernel::Service {
         journal_script_hooks_ = hooks;
         return prev;
     }
+    // Opt-in profile rule: distinct valid factions are enemies. Unknown = -1.
+    void profile_enemy_factions(std::span<const ObjectHandle> actors, std::span<int32_t> out);
     // Batch door open-state discovery using startup-validated door_state_propset.
     // Missing propset or out-of-range values produce -1; valid states are 0..2.
     bool profile_door_open_states(std::span<const ObjectHandle> doors,
@@ -1037,8 +1045,9 @@ struct Runtime : public nw::kernel::Service {
     /// Creates a builder for registering a C++/internal module
     ModuleBuilder module(StringView path);
 
-    /// Loads a module by path from disk
-    Script* load_module(StringView path);
+    /// Optional module lookups may suppress missing resource diagnostics.
+    /// Parse and compilation errors are always reported.
+    Script* load_module(StringView path, bool report_missing = true);
 
     /// Loads a module from source code
     Script* load_module_from_source(StringView path, StringView source);
@@ -1979,6 +1988,8 @@ private:
     const CompiledFunction* profile_replace_sound_radius_hook_ = nullptr;
     const CompiledFunction* profile_cursor_resource_hook_ = nullptr;
     std::array<ProfileScriptFieldBinding, static_cast<size_t>(ObjectScriptSlot::count)> profile_script_slots_{};
+    TypeID profile_enemy_faction_type_ = invalid_type_id;
+    uint32_t profile_enemy_faction_offset_ = UINT32_MAX;
     TypeID profile_door_state_propset_type_ = invalid_type_id;
     uint32_t profile_door_open_state_offset_ = UINT32_MAX;
     uint32_t profile_door_locked_offset_ = UINT32_MAX;
@@ -1998,6 +2009,8 @@ private:
     uint32_t profile_trigger_linked_to_flags_offset_ = UINT32_MAX;
     std::span<const std::pair<String, String>> active_script_params_;
     JournalScriptHooks journal_script_hooks_{};
+    CreatureAnimationSet creature_animations_;
+    void load_profile_creature_animations(const CompiledFunction* hook);
     void load_profile_display_hooks();
     void load_profile_gameplay_hooks();
 

@@ -521,6 +521,7 @@ std::span<const nw::render::PreparedModelSurfaceDraw> prepared_surface_pass_span
         return nw::render::prepared_model_surface_draws_for_pass_indices(surfaces, 2u, 3u);
     case nw::render::RenderPassSelection::transparent:
         return nw::render::prepared_model_surface_draws_for_pass_indices(surfaces, 3u, 4u);
+    case nw::render::RenderPassSelection::outline:
     case nw::render::RenderPassSelection::all:
         return surfaces;
     }
@@ -532,6 +533,8 @@ bool prepared_surface_visible_in_pass(
     nw::render::RenderPassSelection pass) noexcept
 {
     switch (pass) {
+    case nw::render::RenderPassSelection::outline:
+        return mode != nw::render::MaterialMode::water;
     case nw::render::RenderPassSelection::opaque_cutout:
     case nw::render::RenderPassSelection::silhouette:
         return mode == nw::render::MaterialMode::opaque
@@ -619,7 +622,8 @@ void prepare_surface_batches(
     };
     const auto batch_eligible = [&](const PreparedSurfaceBatches::Run& run,
                                     const nw::render::ModelInstance& instance) {
-        if (run.begin >= run.end || pass == nw::render::RenderPassSelection::silhouette) {
+        if (run.begin >= run.end || pass == nw::render::RenderPassSelection::silhouette
+            || pass == nw::render::RenderPassSelection::outline) {
             return false;
         }
         for (size_t offset = 0u;
@@ -743,7 +747,6 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_surface_batches(
     std::span<const TileCutaway> model_fade_amounts = {})
 {
     constexpr float kActiveFadeEpsilon = 0.001f;
-    constexpr float kFullyFadedSkipThreshold = 0.99f;
 
     nw::render::PreparedRenderModelSurfaceSubmissionStats stats{};
     stats.dropped_invalid_surface_count = batches.dropped_invalid_surface_count;
@@ -1020,6 +1023,7 @@ nw::render::PreparedRenderModelSurfaceSubmissionStats render_area_model_surface_
     case nw::render::RenderPassSelection::transparent:
         indices = frame.visible_transparent_prepared_surface_indices();
         break;
+    case nw::render::RenderPassSelection::outline:
     case nw::render::RenderPassSelection::all:
         indices = frame.visible_prepared_surface_indices();
         break;

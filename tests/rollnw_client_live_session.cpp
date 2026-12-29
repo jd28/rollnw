@@ -15,6 +15,10 @@
 #if defined(ROLLNW_WITH_SERVER) && defined(ROLLNW_TEST_SERVER_EXECUTABLE) && defined(ROLLNW_TEST_HAS_LOCAL_SERVER)
 #include "local_server.hpp"
 #include "project.hpp"
+#ifdef ROLLNW_TEST_HAS_SCENE
+#include "gameplay_module.hpp"
+#include "test_nwn_root.hpp"
+#endif
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/util/platform.hpp>
@@ -454,6 +458,77 @@ TEST(LivePlaySessionTest, EventBatchesUpdateDoorsActorsResyncAndBoundedHistory)
     EXPECT_EQ(session.recent_events.back().tick, 24 + live_recent_event_limit + 49);
 }
 
+TEST(LivePlaySessionTest, HistoryKeepsOnlyHeardLinesAcrossTurnsAndDropsOldest)
+{
+    LivePlaySession session;
+    session.world = 1;
+    session.controlled_actor = make_handle(10, ObjectType::creature);
+    server::SimConversationSnapshot greeting{
+        .world = 1,
+        .tick = 2,
+        .conversation_id = 1,
+        .listener = session.controlled_actor,
+        .speaker = make_handle(20, ObjectType::creature),
+        .entry_text = "暗号是什么？",
+        .speaker_tag = "Scout",
+        .replies = {{.reply_index = 0, .text = "Hidden", .locked_reason = "Locked"},
+            {.reply_index = 2, .text = "علّمني الإشارة."}},
+    };
+    auto refresh = greeting;
+    ++refresh.tick;
+    auto end = refresh;
+    ++end.tick;
+    end.status = uint8_t(gameplay::ConversationStatus::ended);
+    end.entry_text = "Two short whistles and one long.";
+    end.selected_reply = 2;
+    end.replies.clear();
+    const std::array turns{greeting, refresh, end, end, greeting};
+    const auto result = apply_live_conversation_snapshots(session, turns);
+    EXPECT_EQ(result.dropped_stale, 1u);
+    const auto& lines = session.dialogue_history;
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[0].speaker, "Scout");
+    EXPECT_EQ(lines[0].text, greeting.entry_text);
+    EXPECT_EQ(lines[1].speaker, "You");
+    EXPECT_EQ(lines[1].text, greeting.replies.back().text);
+    EXPECT_TRUE(lines[1].reply);
+    EXPECT_EQ(lines[2].text, end.entry_text);
+    EXPECT_TRUE(session.observed_reply.empty());
+
+    // Joining halfway through cannot reveal a choice from another conversation.
+    auto joined = greeting;
+    joined.role = uint8_t(server::SimConversationRole::observer);
+    joined.conversation_id = 2;
+    joined.tick = 5;
+    joined.selected_reply = 2;
+    auto advance = joined;
+    ++advance.tick;
+    advance.entry_text = "Look east.";
+    advance.selected_reply = 0; // Locked, never a spoken line.
+    const std::array observed{joined, advance};
+    (void)apply_live_conversation_snapshots(session, observed);
+    ASSERT_EQ(lines.size(), 5u);
+    EXPECT_TRUE(session.observed_reply.empty());
+    advance.selected_reply = 2;
+    ++advance.tick;
+    advance.entry_text = "At the wall.";
+    (void)apply_live_conversation_snapshots(session, {&advance, 1});
+    ASSERT_EQ(lines.size(), 7u);
+    EXPECT_EQ(lines[5].speaker, "Player");
+    EXPECT_EQ(lines[5].text, session.observed_reply);
+
+    for (size_t i = 0; i < live_dialogue_history_limit + 1; ++i) {
+        ++advance.tick;
+        advance.selected_reply = UINT32_MAX;
+        advance.entry_text = std::to_string(i);
+        (void)apply_live_conversation_snapshots(session, {&advance, 1});
+    }
+    ASSERT_EQ(lines.size(), live_dialogue_history_limit);
+    EXPECT_EQ(lines.front().text, "1");
+    reset_live_session(session);
+    EXPECT_TRUE(lines.empty());
+}
+
 TEST(LivePlaySessionTest, ConversationAndJournalSnapshotsApplyAndRejectStale)
 {
     LivePlaySession session;
@@ -750,8 +825,18 @@ TEST(LivePlaySessionTest, DmSessionReadyAreaChangedControlChangedAndCommands)
             .kind = server::SimEventKind::control_changed,
         }},
     };
+    const server::SimConversationSnapshot old_turn{.world = session.world, .tick = 13, .listener = dm_avatar, .entry_text = "Private"};
+    const server::SimJournalSnapshot old_quests{.world = session.world, .tick = 13, .actor = dm_avatar};
+    EXPECT_EQ(apply_live_conversation_snapshots(session, {&old_turn, 1}).applied, 1u);
+    ASSERT_EQ(session.dialogue_history.size(), 1u);
+    EXPECT_EQ(apply_live_journal_snapshots(session, {&old_quests, 1}).applied, 1u);
     (void)apply_live_event_batches(session, std::span{&possess_batch, 1});
     EXPECT_EQ(session.controlled_actor, npc_target);
+    EXPECT_FALSE(session.active_conversation);
+    EXPECT_TRUE(session.dialogue_history.empty());
+    EXPECT_FALSE(session.active_journal);
+    EXPECT_EQ(apply_live_conversation_snapshots(session, {&old_turn, 1}).dropped_invalid, 1u);
+    EXPECT_EQ(apply_live_journal_snapshots(session, {&old_quests, 1}).dropped_invalid, 1u);
     EXPECT_TRUE(session.possessing);
 
     server::SimEventBatch unpossess_batch{
@@ -1050,6 +1135,312 @@ TEST_F(LiveClientIntegrationTest, PreviewModeLocalServerConnectsOverLocalhostEnd
     EXPECT_NE(log_text.find("seed 99"), std::string::npos) << log_text;
 }
 
+#ifdef ROLLNW_TEST_HAS_SCENE
+TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
+{
+    using Action = PreviewItemAction;
+    using Kind = server::SimCommandKind;
+    const auto path = root / "patrol";
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(path, false));
+    LocalServer server;
+    std::string error;
+    ASSERT_TRUE(server.start(server_exe, path, root / "sessions", error, {.mode = server::RunMode::preview_game})) << error;
+    const auto ready = wait_server_ready(server);
+    ASSERT_TRUE(ready);
+    ASSERT_NE(ready->port, 0u) << ready->message;
+    LivePlaySession session;
+    LiveConnection conn;
+    ASSERT_TRUE(connect_live(conn, session, ready->port, server::AccessToken{}, error)) << error;
+    LivePlaySession observer;
+    LiveConnection second;
+    bool connected = false;
+    const auto rejected = [](const LivePlaySession& peer) {
+        return std::ranges::any_of(peer.recent_events, [&](const auto& row) {
+            return row.event.kind == server::SimEventKind::command_rejected && row.event.source == peer.controlled_actor;
+        });
+    };
+    const auto until = [&](auto done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        do {
+            ASSERT_TRUE(pump_live_connection(conn, session, steady_seconds())) << conn.diagnostic;
+            if (connected) {
+                ASSERT_TRUE(pump_live_connection(second, observer, steady_seconds())) << second.diagnostic;
+            }
+            ASSERT_FALSE(rejected(session));
+            if (done()) { return; }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        } while (std::chrono::steady_clock::now() < deadline);
+        for (const auto* peer : {&session, &observer}) {
+            if (const auto* actor = find_live_actor(*peer, peer->controlled_actor)) {
+                const auto pos = actor->current.position;
+                ADD_FAILURE() << "Last position " << pos.x << ", " << pos.y << ", " << pos.z << " loot seq " << peer->loot_sequence;
+            }
+        }
+        FAIL() << "Timed out waiting for inventory, phase " << static_cast<int>(session.phase)
+               << ", sequence " << (session.inventory ? session.inventory->grid.context.sequence : 0)
+               << ", area loaded " << session.area_view.has_value() << " " << conn.diagnostic;
+    };
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.area_view && session.phase == LiveSessionPhase::ready; }));
+    ObjectHandle scout{};
+    for (const auto& obj : session.area_view->view.objects) {
+        if (obj.object.type == ObjectType::creature && obj.object != session.controlled_actor && obj.position.y > 17.2f) {
+            scout = obj.object;
+        }
+    }
+    ASSERT_NE(scout, ObjectHandle{});
+    // Accept the watch dagger and training before opening the inventory.
+    const auto send = [&](LiveActionRequest request) {
+        ASSERT_EQ(enqueue_live_actions(session, {&request, 1}).enqueued, 1u);
+    };
+    ASSERT_NO_FATAL_FAILURE(send({Kind::start_conversation, scout}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 2; }));
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 1}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 1; }));
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 0}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return !session.active_conversation || session.active_conversation->status != 0; }));
+    const auto previous = session.inventory ? session.inventory->grid.context.sequence : 0;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = 0}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory && session.inventory->grid.context.sequence > previous; }));
+    const auto item = session.inventory->grid.pages.front().equipment[4];
+    ASSERT_NE(item, ObjectHandle{});
+    const auto key = session.controlled_actor.to_ull();
+    const auto observe_hand = [&](bool shown) {
+        ASSERT_NO_FATAL_FAILURE(until([&] {
+            return observer.pending_equipment_visuals.contains(key);
+        }));
+        EXPECT_NE(observer.controlled_actor, session.controlled_actor);
+        EXPECT_FALSE(observer.inventory); // No private page requested by this peer.
+        const auto& snapshot = observer.pending_equipment_visuals.at(key);
+        EXPECT_EQ(snapshot.scope, observer.area_handle);
+        ASSERT_EQ(snapshot.view.objects.size(), 1u);
+        EXPECT_EQ(snapshot.view.objects.front().object, session.controlled_actor);
+        EXPECT_EQ(std::ranges::any_of(snapshot.view.models, [](const auto& model) {
+            return model.slot == 4;
+        }),
+            shown);
+        observer.pending_equipment_visuals.erase(key);
+    };
+    const auto set_hidden = [&](bool hide) {
+        ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::equipment_visibility, .target = item, .param0 = 4, .param1 = int(hide)}));
+        ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->hidden_slots == (hide ? 1u << 4 : 0u); }));
+        EXPECT_EQ(session.inventory->grid.pages.front().equipment[4], item);
+    };
+    // A late join must see the current hidden state before any later edit.
+    ASSERT_NO_FATAL_FAILURE(set_hidden(true));
+    ASSERT_TRUE(connect_live(second, observer, ready->port, server::AccessToken{}, error)) << error;
+    connected = true;
+    ASSERT_NO_FATAL_FAILURE(observe_hand(false));
+    // A cosmetic update is public. The description is private even if
+    // another player knows the exact handle and slot.
+    const LiveActionRequest inspect{.kind = Kind::inspect_item, .target = item, .param0 = 4, .param1 = 1};
+    ASSERT_NO_FATAL_FAILURE(send(inspect));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.item_inspection.request == 1; }));
+    ASSERT_GE(session.item_inspection.details.rows.size(), 3u);
+    EXPECT_NE(session.item_inspection.details.rows[2].value.find("scout's dagger"), std::string::npos);
+    EXPECT_EQ(observer.item_inspection.request, 0);
+    ASSERT_EQ(enqueue_live_actions(observer, {&inspect, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return observer.item_inspection.request == 1; }));
+    EXPECT_TRUE(observer.item_inspection.details.rows.empty());
+    EXPECT_FALSE(observer.inventory);
+    const LiveActionRequest bind{.kind = Kind::bind_quickslot, .target = item, .param0 = 11, .param1 = 1};
+    ASSERT_NO_FATAL_FAILURE(send(bind));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->quickbar_request == 1; }));
+    EXPECT_EQ(session.inventory->quick_items[11].item, item);
+    EXPECT_EQ(session.inventory->quick_items[11].worn_slot, 4);
+    EXPECT_FALSE(observer.inventory);
+    for (bool hide : {false, true, false}) {
+        ASSERT_NO_FATAL_FAILURE(set_hidden(hide));
+        ASSERT_NO_FATAL_FAILURE(observe_hand(!hide));
+    }
+    const auto perform = [&](PreviewItemRequest request) {
+        SCOPED_TRACE(static_cast<int>(request.action));
+        PreviewInputSample sample{};
+        ASSERT_TRUE(set_preview_item_action(sample, request));
+        const auto last = session.inventory->grid.context.sequence;
+        ASSERT_EQ(enqueue_live_preview_inputs(session, {&sample, 1}).enqueued, 1u);
+        bool animated = false;
+        ASSERT_NO_FATAL_FAILURE(until([&] {
+            const auto* actor = find_live_actor(session, session.controlled_actor);
+            if (!actor || !session.inventory) { return false; }
+            animated |= actor->current.item_pose != 0;
+            return session.inventory->grid.context.sequence > last && actor->current.item_pose == 0;
+        }));
+        if (test::has_full_game_assets() && request.action != Action::move_inventory) {
+            EXPECT_TRUE(animated) << static_cast<int>(request.action);
+        }
+        if (request.action == Action::equip || request.action == Action::unequip || request.action == Action::drop) {
+            ASSERT_NO_FATAL_FAILURE(observe_hand(request.action == Action::equip));
+        }
+        const auto& page = session.inventory->grid.pages.front();
+        if (request.action == Action::equip) {
+            EXPECT_EQ(page.equipment[4], item);
+            EXPECT_TRUE(page.items.empty());
+            EXPECT_GT(session.inventory->equipment_sizes[4].height, 0);
+        } else if (request.action == Action::drop) {
+            EXPECT_EQ(page.equipment[4], ObjectHandle{});
+            EXPECT_TRUE(page.items.empty());
+            ASSERT_TRUE(session.item_transfers.contains(item.to_ull()));
+            ASSERT_TRUE(session.item_transfers.at(item.to_ull()));
+            EXPECT_EQ(session.item_transfers.at(item.to_ull())->position, *request.drop_position);
+        } else {
+            EXPECT_EQ(page.equipment[4], ObjectHandle{});
+            ASSERT_EQ(page.items.size(), 1u);
+            EXPECT_EQ(page.items.front().item, item);
+            if (request.inventory_cell.page >= 0) {
+                EXPECT_EQ(page.selection.page, request.inventory_cell.page);
+                EXPECT_EQ(page.items.front().row, request.inventory_cell.row);
+                EXPECT_EQ(page.items.front().column, request.inventory_cell.col);
+            }
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::unequip, {0, 4, 2}}));
+    ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {0, 3, 5}}));
+    for (int page : {1, 0}) {
+        ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = page}));
+        ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory->grid.pages.front().selection.page == page; }));
+        EXPECT_TRUE(session.inventory->grid.pages.front().items.empty());
+        EXPECT_EQ(session.inventory->quick_items[11].item, item);
+        EXPECT_EQ(session.inventory->quick_items[11].actions, 1u << 4);
+        ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::move_inventory, {page, 2, 4}}));
+    }
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
+    const auto* player = find_live_actor(session, session.controlled_actor);
+    ASSERT_NE(player, nullptr);
+    // Obtain the actual height of a walkable point on the road from a
+    // server pose. This client has no renderer to pick a surface.
+    const auto start = player->current.position;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::move_to, .point = start + glm::vec3{0, -2.5f, 0}}));
+    ASSERT_NO_FATAL_FAILURE(until([&] {
+        const auto* self = find_live_actor(session, session.controlled_actor);
+        return self && glm::distance(self->current.position, start) > 2.0f;
+    }));
+    const auto ground = find_live_actor(session, session.controlled_actor)->current.position;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::move_to, .point = start}));
+    ASSERT_NO_FATAL_FAILURE(until([&] {
+        const auto* self = find_live_actor(session, session.controlled_actor);
+        return self && glm::distance(self->current.position, start) < 0.25f;
+    }));
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::drop, {}, ground}));
+    EXPECT_EQ(session.inventory->quick_items[11].item, ObjectHandle{});
+    ASSERT_NO_FATAL_FAILURE(perform({item, -1, Action::pickup}));
+    EXPECT_EQ(session.inventory->quick_items[11].item, ObjectHandle{});
+    ASSERT_NO_FATAL_FAILURE(perform({item, 4, Action::equip}));
+    ObjectHandle chest{};
+    for (const auto& obj : session.area_view->view.objects) {
+        if (obj.object.type == ObjectType::placeable) { chest = obj.object; }
+    }
+    ASSERT_NE(chest, ObjectHandle{});
+    const LiveActionRequest open{Kind::interact_placeable, chest};
+    ASSERT_NO_FATAL_FAILURE(send(open));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.inventory; }));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return std::ranges::find(observer.open_containers, chest) != observer.open_containers.end(); }));
+    EXPECT_FALSE(observer.loot);
+    EXPECT_EQ(session.open_containers, observer.open_containers);
+    ASSERT_EQ(session.loot->grid.scope, chest);
+    ASSERT_EQ(session.loot->grid.pages.front().items.size(), 3u);
+    ASSERT_EQ(enqueue_live_actions(observer, {&open, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return observer.loot && observer.inventory; }));
+    EXPECT_EQ(session.loot->grid.pages, observer.loot->grid.pages);
+    // Knowing the other actor's item handle grants no shortcut or stack data.
+    ASSERT_EQ(enqueue_live_actions(observer, {&bind, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return observer.inventory->quickbar_request == 1; }));
+    EXPECT_EQ(observer.inventory->quick_items[11], server::QuickItem{});
+    const auto spare = session.loot->grid.pages.front().items.front().item;
+    using Op = server::LootOperation;
+    auto transfer = [&](Op op, int cell = -1) {
+        return LiveActionRequest{.kind = Kind::loot, .target = chest, .param0 = static_cast<int32_t>(spare.to_ull()), .param1 = static_cast<int32_t>(spare.to_ull() >> 32), .param2 = cell, .flags = static_cast<uint8_t>(op)};
+    };
+    const auto take = transfer(Op::take, server::pack_sim_inventory_cell(0, 4, 2));
+    ASSERT_NO_FATAL_FAILURE(send(take));
+    ASSERT_NO_FATAL_FAILURE(until([&] {
+        return session.loot && session.loot->grid.pages.front().items.size() == 2
+            && session.inventory->grid.pages.front().items.size() == 1;
+    }));
+    const auto cell = session.inventory->grid.pages.front().items.front();
+    EXPECT_EQ(cell.item, spare);
+    EXPECT_EQ(cell.row, 4);
+    EXPECT_EQ(cell.column, 2);
+    // A second take carrying a stale handle must fail without duplicating it.
+    ASSERT_EQ(enqueue_live_actions(observer, {&take, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return rejected(observer); }));
+    ASSERT_TRUE(observer.loot);
+    EXPECT_EQ(session.loot->grid.pages, observer.loot->grid.pages);
+    EXPECT_TRUE(observer.inventory->grid.pages.front().items.empty());
+    observer.recent_events.clear();
+    const auto stale_move = transfer(Op::move, server::pack_sim_inventory_cell(0, 4, 5));
+    ASSERT_EQ(enqueue_live_actions(observer, {&stale_move, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return rejected(observer); }));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::page, 1)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 1; }));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::store, server::pack_sim_inventory_cell(1, 4, 5))));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().items.size() == 1
+                                            && session.inventory->grid.pages.front().items.empty(); }));
+    const auto stored = session.loot->grid.pages.front().items.front();
+    EXPECT_EQ(stored.item, spare);
+    EXPECT_EQ(stored.column, 5);
+    EXPECT_EQ(stored.row, 4);
+
+    // Reorganize the chest without changing either player's backpack. The
+    // observer stays on page zero and must see the dagger arrive and leave.
+    const auto before_move = session.inventory->grid.context.sequence;
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::page, 0)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 0; }));
+    const auto to_first = server::pack_loot_drag_cell(1, server::pack_sim_inventory_cell(0, 4, 5));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::move, to_first)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 3
+                                            && session.loot->grid.pages == observer.loot->grid.pages; }));
+    const auto& items = observer.loot->grid.pages.front().items;
+    const auto moved = std::ranges::find_if(items, [&](const auto& row) { return row.item == spare; });
+    ASSERT_NE(moved, items.end());
+    EXPECT_EQ(moved->column, 5);
+    EXPECT_EQ(moved->row, 4);
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::page, 1)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && session.loot->grid.pages.front().selection.page == 1; }));
+    const auto to_second = server::pack_loot_drag_cell(0, server::pack_sim_inventory_cell(1, 4, 5));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::move, to_second)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && session.loot->grid.pages.front().items.size() == 1
+                                            && observer.loot->grid.pages.front().items.size() == 2; }));
+    EXPECT_EQ(session.inventory->grid.context.sequence, before_move);
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::take_all)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.loot && observer.loot && observer.loot->grid.pages.front().items.empty()
+                                            && session.loot->grid.pages.front().items.empty() && session.inventory->grid.pages.front().items.size() == 3; }));
+    const auto& pack = session.inventory->summaries;
+    const auto stack = std::ranges::find_if(pack, [](const auto& entry) { return entry.rows.back().value == "3"; });
+    ASSERT_NE(stack, pack.end());
+    const auto potion = stack->selection.object;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inspect_item, .target = potion, .param0 = -1, .param1 = 2}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.item_inspection.request == 2; }));
+    EXPECT_EQ(session.item_inspection.actions, server::item_action_use);
+    const auto full_health = [&](const LivePlaySession& peer) {
+        return std::ranges::any_of(peer.recent_events, [&](const auto& row) {
+            return row.event.kind == server::SimEventKind::item_used && row.event.source == session.controlled_actor
+                && row.event.value0 == 0;
+        });
+    };
+    const auto before_use = session.inventory->grid.context.sequence;
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::use_item, .target = potion}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return full_health(session); }));
+    EXPECT_FALSE(full_health(observer));
+    EXPECT_EQ(session.inventory->grid.context.sequence, before_use);
+    // A second Take All on the now-empty chest must produce neither a
+    // rejection nor a replacement backpack. Wait for the subsequent close.
+    const auto backpack_sequence = session.inventory->grid.context.sequence;
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::take_all)));
+    ASSERT_NO_FATAL_FAILURE(send(transfer(Op::close)));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return !session.loot; }));
+    EXPECT_EQ(session.inventory->grid.context.sequence, backpack_sequence);
+    ASSERT_TRUE(observer.loot);
+    ASSERT_EQ(session.open_containers.size(), 1u);
+    EXPECT_EQ(session.open_containers.front(), chest);
+    const LiveActionRequest leave{.kind = Kind::move_to, .point = ground};
+    ASSERT_EQ(enqueue_live_actions(observer, {&leave, 1}).enqueued, 1u);
+    ASSERT_NO_FATAL_FAILURE(until([&] { return !observer.loot && session.open_containers.empty() && observer.open_containers.empty(); }));
+    disconnect_live(second, &observer);
+    disconnect_live(conn, &session);
+    server.stop();
+}
+#endif
+
 TEST_F(LiveClientIntegrationTest, SingleAndTwoClientCoopOverLiveLocalServer)
 {
     LocalServer server;
@@ -1306,6 +1697,29 @@ TEST_F(LiveClientIntegrationTest, DmSessionHandshakePauseAndSameAreaTeleport)
         << start_pos.x << "," << start_pos.y << " target="
         << target_pos.x << "," << target_pos.y << " last="
         << last_pos.x << "," << last_pos.y << ")";
+
+    // Direct uses the same player request over GNS, after the DM command
+    // has produced a dead pose on the unreliable channel.
+    const auto avatar = session.controlled_actor;
+    const auto await_death_state = [&](bool dead) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (!pump_live_connection(conn, session, steady_seconds())) { return false; }
+            if (find_live_actor(session, avatar) && live_controlled_actor_dead(session) == dead) { return true; }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return false;
+    };
+    ASSERT_EQ(enqueue_live_dm_set_vitals(session, avatar, 0).enqueued, 1u);
+    ASSERT_TRUE(await_death_state(true)) << conn.diagnostic;
+    const LiveActionRequest respawn{.kind = server::SimCommandKind::respawn};
+    ASSERT_EQ(enqueue_live_actions(session, {&respawn, 1}).enqueued, 1u);
+    ASSERT_TRUE(await_death_state(false)) << conn.diagnostic;
+    EXPECT_EQ(session.controlled_actor, avatar);
+    const auto& restored = find_live_actor(session, avatar)->current;
+    EXPECT_GT(restored.hp_current, 0);
+    EXPECT_EQ(restored.hp_current, restored.hp_max);
+    EXPECT_EQ(session.respawn, LiveRespawnState::ready);
 
     disconnect_live(conn, &session);
     server.stop();

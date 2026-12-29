@@ -6,6 +6,7 @@
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/ObjectHandle.hpp>
 #include <nw/server/dependency_protocol.hpp>
+#include <nw/server/sim_inventory.hpp>
 #include <nw/server/sim_protocol.hpp>
 #include <nw/server/view_protocol.hpp>
 #include <nw/server/world.hpp>
@@ -31,6 +32,7 @@ constexpr size_t live_max_replicated_actors = 4096;
 constexpr size_t live_max_replicated_doors = 1024;
 constexpr size_t live_max_dm_areas = 4096;
 constexpr size_t live_recent_event_limit = 256;
+constexpr size_t live_dialogue_history_limit = 48;
 constexpr size_t live_pending_command_limit = 64;
 constexpr size_t live_pose_history_capacity = 6;
 constexpr double live_interpolation_delay_s = 0.075;
@@ -49,6 +51,14 @@ struct LiveActorPoseSample {
     double time_s = 0.0;
 };
 
+struct LiveDamageCue {
+    uint64_t tick = UINT64_MAX;
+    int32_t amount = 0;
+    bool critical = false;
+    bool lethal = false;
+    bool at_contact = false;
+};
+
 // Replicated per-actor inline snapshot ring for jitter-free 20 Hz -> render-rate interpolation.
 struct LiveActorState {
     ObjectHandle actor{};
@@ -62,6 +72,17 @@ struct LiveActorState {
     bool has_pose_sample = false;
     std::array<LiveActorPoseSample, live_pose_history_capacity> history{};
     uint8_t history_count = 0;
+    // Transient presentation only. Newer results replace the same actor's cue.
+    uint64_t windup_tick = UINT64_MAX; // Unconfirmed, never changes the guard.
+    uint64_t swing_tick = UINT64_MAX;
+    uint64_t reaction_tick = UINT64_MAX;
+    uint64_t death_tick = UINT64_MAX; // Only a witnessed living -> dead transition.
+    bool alternate_guard = false;     // Guard after the last distinct swing tick.
+    bool lethal = false;
+    bool dodged = false;
+    bool reaction_at_contact = false;
+    // Newest first. Rapid hits can overlap while the previous number rises.
+    std::array<LiveDamageCue, 3> damage{};
 };
 
 // Interpolated render-ready actor pose produced by sample_interpolated_live_poses.
@@ -75,6 +96,7 @@ struct LiveActorRenderPose {
     uint16_t pose_flags = 0;
     uint8_t action_kind = 0;
     uint8_t action_phase = 0;
+    uint16_t item_pose = 0;
     int32_t hp_current = 0;
     int32_t hp_max = 0;
 };
@@ -99,6 +121,13 @@ struct LiveDmAreaEntry {
     bool operator==(const LiveDmAreaEntry&) const = default;
 };
 
+// Only spoken text is retained, never the turn's unchosen alternatives.
+struct LiveDialogueLine {
+    std::string speaker;
+    std::string text;
+    bool reply = false;
+};
+
 // Bounded reliable event record retained for HUD / gameplay listeners.
 struct LiveRecordedEvent {
     uint64_t tick = 0;
@@ -115,6 +144,7 @@ struct LiveActionRequest {
     int32_t param1 = -1;
     int32_t param2 = -1;
     uint8_t flags = 0;
+    server::StackTransfer stack{};
 };
 
 struct LiveIngestStats {
@@ -130,6 +160,14 @@ struct LiveCommandBuildStats {
     size_t rejected_overflow = 0;
 };
 
+// UI request state for a single controlled avatar. Life is always read from its pose.
+enum class LiveRespawnState : uint8_t {
+    ready,
+    waiting,
+    pending,
+    rejected,
+};
+
 // Pure headless owner of replicated live-play client state.
 // No SDL, GPU, RmlUi, or transport handles. All tables and queues are strictly
 // bounded and maintained on a single owner thread.
@@ -141,6 +179,8 @@ struct LivePlaySession {
     server::ModuleDependencyMessage dependencies;
     uint64_t world = 0;
     ObjectHandle controlled_actor{};
+    ObjectHandle attack_target{};
+    LiveRespawnState respawn = LiveRespawnState::ready;
     ObjectHandle area_handle{};
     server::RunMode run_mode = server::RunMode::live_game;
     server::SimSessionRole role = server::SimSessionRole::player;
@@ -165,19 +205,38 @@ struct LivePlaySession {
 
     // Replicated door states + door_index -> dense slot lookup.
     std::vector<LiveDoorState> doors;
+    std::vector<ObjectHandle> open_containers;
     absl::flat_hash_map<uint32_t, uint32_t> door_slot_by_index;
 
     // Bounded reliable event history + resync tracking.
     std::deque<LiveRecordedEvent> recent_events;
+    int32_t pending_heal = 0; // Controlled actor, consumed once by the next presentation frame.
+    // Last three local outcomes, newest first.
+    std::array<LiveRecordedEvent, 3> outcomes{};
+    // A missing entry uses the area baseline. An empty optional hides a
+    // collected item. Only dropped items own display rows, until picked up.
+    struct GroundItem {
+        glm::vec3 position{};
+        server::ViewObjectRows visual;
+        std::string name;
+    };
+    absl::flat_hash_map<uint64_t, std::optional<GroundItem>> item_transfers;
     uint64_t last_event_tick = 0;
     bool has_event_tick = false;
     bool resync_in_progress = false;
 
     // Latest authoritative rich conversation & journal snapshots (RNCV / RNJV).
     std::optional<server::SimConversationSnapshot> active_conversation;
+    std::string observed_reply;
+    std::deque<LiveDialogueLine> dialogue_history;
     uint64_t last_conversation_tick = 0;
     bool has_conversation_tick = false;
 
+    std::optional<server::SimInventorySnapshot> inventory;
+    std::optional<server::SimInventorySnapshot> loot;
+    server::ItemInspection item_inspection;
+    uint64_t loot_sequence = 0;
+    absl::flat_hash_map<uint64_t, server::ObjectVisualSnapshot> pending_equipment_visuals;
     std::optional<server::SimJournalSnapshot> active_journal;
     uint64_t last_journal_tick = 0;
     bool has_journal_tick = false;
@@ -208,6 +267,9 @@ bool apply_live_session_ready_json(LivePlaySession& session, std::string_view js
 // session.dm_areas and resolves session.current_area_slot if not yet matched.
 bool apply_live_dm_areas_chunk_json(LivePlaySession& session, std::string_view json_bytes, std::string& error);
 
+[[nodiscard]] bool live_controlled_actor_dead(const LivePlaySession& session) noexcept;
+[[nodiscard]] bool live_conversation_active(const LivePlaySession& session) noexcept;
+
 // Dense read helpers (return nullptr if not present).
 [[nodiscard]] const LiveActorState* find_live_actor(const LivePlaySession& session, ObjectHandle actor) noexcept;
 [[nodiscard]] const LiveDoorState* find_live_door(const LivePlaySession& session, uint32_t door_index) noexcept;
@@ -230,6 +292,11 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 // Drops mismatched world or stale ticks.
 LiveIngestStats apply_live_conversation_snapshots(LivePlaySession& session,
     std::span<const server::SimConversationSnapshot> snapshots);
+
+LiveIngestStats apply_live_equipment_visuals(LivePlaySession& session,
+    std::span<server::ObjectVisualSnapshot> snapshots);
+LiveIngestStats apply_live_inventory_snapshots(LivePlaySession& session,
+    std::span<server::SimInventorySnapshot> snapshots);
 
 // Batch Lane B actor journal snapshot ingestion (RNJV v1).
 // Drops mismatched world or stale ticks.

@@ -121,6 +121,24 @@ TEST(SimProtocol, RoundTripsCommandsPoseFramesAndEvents)
     frame_view = wire_frame;
     ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
     EXPECT_EQ(decoded_frame, frame);
+    frame.actors[0].item_pose = nw::gameplay::drink_pose_start + 17;
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 4);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    wire_frame[4] = 3;
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    frame.actors[0].item_pose = (1u << 14) | 17;
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 3);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    wire_frame[4] = 2; // A legacy frame must keep the reserved field zero.
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    EXPECT_EQ(decoded_frame, frame);
+    wire_frame[4] = 3;
     // Zero the Z scale before the final removed handle. Reject atomically.
     std::fill_n(wire_frame.end() - 12, 4, char{});
     EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
@@ -137,13 +155,23 @@ TEST(SimProtocol, RoundTripsCommandsPoseFramesAndEvents)
         SimEventRow{
             .source = make_handle(10, nw::ObjectType::creature, 2),
             .target = make_handle(20, nw::ObjectType::creature, 1),
+            .value0 = 30,
+            .kind = SimEventKind::attack_windup,
+        },
+        SimEventRow{
+            .source = make_handle(10, nw::ObjectType::creature, 2),
+            .kind = SimEventKind::attack_windup,
+        },
+        SimEventRow{
+            .source = make_handle(10, nw::ObjectType::creature, 2),
+            .target = make_handle(20, nw::ObjectType::creature, 1),
             .point = {1.0f, 2.0f, 0.0f},
             .value0 = 14,
             .value1 = 1,
             .value2 = 0,
             .kind = SimEventKind::attack_resolved,
             .status = 0,
-            .flags = 1,
+            .flags = 30u << 8,
         },
         SimEventRow{
             .source = make_handle(20, nw::ObjectType::creature, 1),
@@ -1369,16 +1397,76 @@ fn set_hp(c: Creature, hp: int): bool {
     ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&valid_attack, 1}, {&res, 1}));
     ASSERT_EQ(res, Status::ok);
 
-    for (int t = 0; t < 120; ++t) {
+    // Break off one tick before contact. No stale scheduled callback may
+    // damage the target, even when a fresh attack starts on the same pair.
+    const auto step = [&] {
         ++rt.world.clock.current_tick;
         SimTickStats stats{};
         ASSERT_TRUE(step_sim_world(rt, stats));
-        for (const auto& ev : rt.area_events[area_id.slot]) {
-            if (ev.kind == SimEventKind::attack_resolved) { saw_attack_resolved = true; }
-        }
-        clear_sim_tick_events(rt);
+    };
+    const auto& events = rt.area_events[area_id.slot];
+    ASSERT_NO_FATAL_FAILURE(step());
+    const auto start = std::ranges::find(events, SimEventKind::attack_windup, &SimEventRow::kind);
+    ASSERT_NE(start, events.end());
+    EXPECT_EQ(start->value0, 30);
+    EXPECT_EQ(start->target, target->handle());
+    for (int t = 1; t < 29; ++t) {
+        ASSERT_NO_FATAL_FAILURE(step());
+        EXPECT_EQ(std::ranges::count(events, SimEventKind::attack_windup, &SimEventRow::kind), 0);
+        EXPECT_EQ(std::ranges::count(events, SimEventKind::attack_resolved, &SimEventRow::kind), 0);
     }
-    EXPECT_TRUE(saw_attack_resolved);
+    SimCommand stop{.sequence = 3, .actor = attacker->handle(), .kind = SimCommandKind::stop_attack};
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&stop, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    ASSERT_NO_FATAL_FAILURE(step());
+    const auto cancel = std::ranges::find(events, SimEventKind::attack_windup, &SimEventRow::kind);
+    ASSERT_NE(cancel, events.end());
+    EXPECT_EQ(cancel->value0, 0);
+    EXPECT_EQ(cancel->target, nw::ObjectHandle{});
+    EXPECT_EQ(comps.find_vitals(target->handle())->hp_current, 500);
+
+    valid_attack.sequence = 4;
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&valid_attack, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    ASSERT_NO_FATAL_FAILURE(step());
+    ASSERT_EQ(std::ranges::count(events, SimEventKind::attack_windup, &SimEventRow::kind), 1);
+    // Reissuing attack resets the action phase. If the target is now
+    // beyond reach, pursuit must still invalidate that scheduled callback.
+    sim_area->poses[1].position = {12.0f, 2.0f, 0.0f};
+    ASSERT_TRUE(comps.set_position(target->handle(), sim_area->poses[1].position));
+    valid_attack.sequence = 5;
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&valid_attack, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    ASSERT_NO_FATAL_FAILURE(step());
+    EXPECT_EQ(rt.world.combat_scheduler.find(attacker->handle()), nullptr);
+    const auto pursuit = std::ranges::find(events, SimEventKind::attack_windup, &SimEventRow::kind);
+    ASSERT_NE(pursuit, events.end());
+    EXPECT_EQ(pursuit->value0, 0);
+    sim_area->poses[1].position = {3.2f, 2.0f, 0.0f};
+    ASSERT_TRUE(comps.set_position(target->handle(), sim_area->poses[1].position));
+    valid_attack.sequence = 6;
+    ASSERT_TRUE(enqueue_sim_commands(rt, 0, {&valid_attack, 1}, {&res, 1}));
+    ASSERT_EQ(res, Status::ok);
+    int swings = 0;
+    int last_start = -1;
+    for (int t = 0; t <= 390 && swings < 2; ++t) {
+        ASSERT_NO_FATAL_FAILURE(step());
+        for (const auto& ev : rt.area_events[area_id.slot]) {
+            if (ev.kind == SimEventKind::attack_windup) {
+                EXPECT_EQ(last_start, -1);
+                EXPECT_EQ(ev.value0, 30);
+                last_start = t;
+            } else if (ev.kind == SimEventKind::attack_resolved) {
+                ASSERT_GE(last_start, 0);
+                EXPECT_EQ(t - last_start, 30);
+                EXPECT_EQ(ev.flags >> 8, 30);
+                ++swings;
+                last_start = -1;
+            }
+        }
+        if (t < 30) { EXPECT_EQ(comps.find_vitals(target->handle())->hp_current, 500); }
+    }
+    EXPECT_EQ(swings, 2);
     EXPECT_LT(comps.find_vitals(target->handle())->hp_current, 500);
 }
 
@@ -1672,6 +1760,7 @@ fn main(self: object) {
 )";
     std::ofstream{package / "profile.smalls"} << R"(
 import core.combat as Combat;
+import core.actions as Action;
 import core.item as CItem;
 import core.types as Types;
 import sim_alt_test.propsets as Props;
@@ -1680,6 +1769,15 @@ from core.combat import { AbilityPolicy, AbilityBeginResult, AbilityImpactResult
 fn init(): bool { return true; }
 fn object_instantiated(_obj: object) {}
 fn match_qualifier(_obj: object, _type: int, _subtype: int, _match: int, _value: int): bool { return true; }
+
+// A different profile can keep an attack through a targeted cast and
+// decline a potion, or use the old destination to decide about a move.
+fn should_resume_action(_actor: Creature, previous: int, target: object, point: vec3,
+                        incoming: int, next_target: object): bool {
+    if (incoming != Action.use_ability) { return false; }
+    if (previous == Action.move_to) { return point.x > 3.0; }
+    return previous == Action.attack && target == next_target;
+}
 
 fn creature_heartbeat_propset(): string {
     return "sim_alt_test.propsets.AltCreatureScripts";
@@ -1910,6 +2008,29 @@ fn main(self: object) {
     EXPECT_GE(read_counter(1), 1) << "Alt profile ability_count";
     EXPECT_GE(read_counter(2), 1) << "Alt profile equip_count";
     EXPECT_GE(read_counter(3), 1) << "Alt profile heartbeat_count";
+    auto* active = find_sim_area(rt.world, area_id);
+    ASSERT_NE(active, nullptr);
+    const auto& action = active->actions[indices[0]];
+    EXPECT_EQ(action.kind, nw::gameplay::ActionKind::attack);
+    EXPECT_EQ(action.target, target->handle());
+    EXPECT_EQ(action.phase, nw::gameplay::ActionPhase::attacking);
+
+    using namespace nw::gameplay;
+    const auto submit = [&](ActorActionRequest request) {
+        request.actor_index = indices[0];
+        ActorActionResult result;
+        ASSERT_TRUE(submit_actor_actions(active->actions, {&request, 1}, {&result, 1}));
+        ASSERT_EQ(result.status, ActionStatus::accepted);
+    };
+    submit({.kind = ActionKind::use_item, .target = blade->handle()});
+    EXPECT_EQ(action.previous.kind, ActionKind::cancel);
+    const ActorActionRequest cast{.kind = ActionKind::use_ability, .target = target->handle(), .ability_domain = 1, .ability_id = 42};
+    submit({.kind = ActionKind::move_to, .destination = {2, 2, 0}});
+    submit(cast);
+    EXPECT_EQ(action.previous.kind, ActionKind::cancel);
+    submit({.kind = ActionKind::move_to, .destination = {4, 2, 0}});
+    submit(cast);
+    EXPECT_EQ(action.previous.kind, ActionKind::move_to);
 }
 
 } // namespace

@@ -250,7 +250,18 @@ void validate_rows(const Rows& value)
     }
 }
 
-void validate_object_rows(const ViewArea& value) { validate_rows(value); }
+void validate_object_rows(const ViewArea& value)
+{
+    if (!value.item_names.empty()) {
+        const auto items = std::ranges::count_if(value.objects, [](const auto& row) { return row.object.type == ObjectType::item; });
+        require_with_context(value.item_names.size() == static_cast<size_t>(items),
+            "Ground item name count does not match area items");
+        for (const auto& name : value.item_names) {
+            require_with_context(!name.empty() && name.size() <= object_inspection_text_limit, "Invalid ground item name");
+        }
+    }
+    validate_rows(value);
+}
 void validate_object_rows(const ViewObjectRows& value) { validate_rows(value); }
 
 void validate(const ViewArea& value)
@@ -273,7 +284,7 @@ void validate(const ViewArea& value)
                 "Invalid view object interaction flag bits");
         }
     }
-    validate_rows(value);
+    validate_object_rows(value);
 }
 
 void weather(Writer& w, const AreaWeather& v)
@@ -452,6 +463,25 @@ void validate_visual_scope(ObjectHandle scope)
         "Invalid object visual scope");
 }
 
+void write_ground_items(Writer& w, const ViewObjectRows& rows, std::span<const std::string> names)
+{
+    validate_object_rows(rows);
+    write_object_rows(w, rows, false);
+    for (const auto& name : names) {
+        w.string(name, object_inspection_text_limit);
+    }
+}
+
+void read_ground_items(Reader& r, ViewObjectRows& rows, std::vector<std::string>& names, size_t limit)
+{
+    read_object_rows(r, rows, false, limit);
+    validate_object_rows(rows);
+    names.resize(rows.objects.size());
+    for (auto& name : names) {
+        r.string(name, object_inspection_text_limit);
+    }
+}
+
 void write(Writer& w, const ObjectVisualSnapshot& value)
 {
     validate_visual_scope(value.scope);
@@ -486,7 +516,7 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
     const bool metadata = !snapshot.tile_fields.empty();
     const bool interactions = !v.interaction_flags.empty();
     const bool liquids = std::ranges::any_of(v.tiles, [](const auto& row) { return row.liquid != 0; });
-    header(w, 1, (liquids ? 16 : 0) | (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0) | (v.weather_track.empty() ? 0 : 8), snapshot.context);
+    header(w, 1, (v.item_names.empty() ? 0 : 32) | (liquids ? 16 : 0) | (overlays ? 1 : 0) | (metadata ? 2 : 0) | (interactions ? 4 : 0) | (v.weather_track.empty() ? 0 : 8), snapshot.context);
     w.u64(v.area.to_ull());
     w.i32(v.width);
     w.i32(v.height);
@@ -528,6 +558,12 @@ void write(Writer& w, const AreaViewSnapshot& snapshot)
             w.u8(row);
         }
     }
+    if (!v.item_names.empty()) {
+        w.rows(v.item_names);
+        for (const auto& name : v.item_names) {
+            w.string(name, object_inspection_text_limit);
+        }
+    }
 }
 
 void read(Reader& r, AreaViewSnapshot& snapshot)
@@ -563,6 +599,10 @@ void read(Reader& r, AreaViewSnapshot& snapshot)
     if (flags & 4) {
         r.rows(v.interaction_flags, view_objects_limit, 1, [&](uint8_t& row) { row = r.u8(); });
         require_with_context(!v.interaction_flags.empty(), "Empty area interaction flags extension");
+    }
+    if (flags & 32) {
+        r.rows(v.item_names, view_objects_limit, 4, [&](auto& name) { r.string(name, object_inspection_text_limit); });
+        require_with_context(!v.item_names.empty(), "Empty ground item names extension");
     }
     validate_tile_metadata(snapshot);
     validate(v);

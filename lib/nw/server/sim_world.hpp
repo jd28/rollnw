@@ -30,6 +30,26 @@ enum AreaActorPoseFlag : uint16_t {
     pose_flag_moving = 1u << 1,
     pose_flag_dead = 1u << 2,
     pose_flag_grounded = 1u << 3,
+    // Bits 4 and 5 are viewer-specific hostility and attack target flags.
+    pose_flag_lootable = 1u << 6,
+    pose_flag_decayed = 1u << 7,
+};
+
+// Decayed with loot draws the profile's treasure model (high byte).
+// Decayed without loot removes the visual. The creature still owns its items.
+constexpr uint16_t pose_remains_mask = pose_flag_lootable | pose_flag_decayed | 0xff00u;
+
+constexpr bool lootable_remains(uint16_t flags) noexcept
+{
+    return (flags & (pose_flag_dead | pose_flag_lootable)) == (pose_flag_dead | pose_flag_lootable);
+}
+
+struct SimRemains {
+    ObjectHandle actor{};
+    uint64_t deadline = UINT64_MAX;
+    uint64_t inventory_version = UINT64_MAX;
+    uint32_t delay_ticks = 0;
+    int32_t treasure_model = -1; // -1 leaves the body until empty.
 };
 
 enum AreaRouteFlag : uint8_t {
@@ -121,6 +141,9 @@ struct AreaSimState {
     std::vector<AreaActorDimensions> dimensions;
     uint64_t dimension_revision = 0;
     std::vector<gameplay::ActorActionState> actions;
+    // Last announced impact in EventSystem ticks, zero outside a windup.
+    std::vector<uint64_t> announced_impacts;
+    std::vector<SimRemains> remains; // Only NPCs awaiting decay or collection.
     std::vector<AreaRouteState> routes;
     std::vector<uint64_t> dirty_pose_bits;
     std::vector<AreaSpatialEntry> spatial_x;

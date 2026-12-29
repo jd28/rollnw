@@ -206,6 +206,12 @@ bool register_area_nav_actors(AreaSimState& area, AreaNavigationState& nav,
 bool release_area_nav_actors(AreaSimState& area, AreaNavigationState& nav,
     std::span<const uint32_t> actor_indices);
 
+// After navigation, commit actions and stop/focus actors for timed item
+// interactions. Movement and result spans cover every dense area actor.
+bool complete_area_actions(AreaSimState& area, AreaNavigationState& nav,
+    std::span<const gameplay::ActionMovementStatus> movement,
+    std::span<gameplay::ActorActionResult> results, float pickup_reach = gameplay::default_pickup_reach);
+
 // Cancel active and queued paths without releasing the actors' nav agents.
 // Indices outside the area are ignored.
 void cancel_area_routes(AreaSimState& area, AreaNavigationState& nav,

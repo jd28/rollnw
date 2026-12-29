@@ -76,7 +76,7 @@ nw::toolset::CommandResult resolve_command_result(ClientApplicationState& state,
     if (nw::toolset::take_command_form_prompt(state.command_view, result)) { sync_command_form(state); }
     state.quit_requested |= result.ok() && result.quit_requested;
     if (result.ok() && result.inventory_open_requested) {
-        (void)open_play_preview_inventory(state.play_preview, state.runtime_input);
+        (void)open_play_preview_inventory(state.play_preview);
     }
 
     nw::toolset::release_area_map_textures(
@@ -137,6 +137,10 @@ void enter_launcher_mode(ClientApplicationSurfaces& surfaces, ClientRenderer& re
         state.backend.disconnect_workspace();
         renderer.release_viewer_resources();
     } else if (state.mode == ClientMode::live_play) {
+        if (state.play_preview.live_inventory) {
+            nw::toolset::toggle_live_inventory(state.play_preview, state.live_play.session);
+        }
+        reset_play_quickbar(state.play_preview);
 #ifdef ROLLNW_WITH_SERVER
         nw::toolset::disconnect_live(state.live_play.connection, &state.live_play.session);
 #endif
@@ -519,7 +523,7 @@ void execute_palette_command(ClientApplicationSurfaces& surfaces,
         return;
     }
 
-    if (command_id == "object.inventory.open") {
+    if (command_id == "object.inventory.open" || command_id == quickbar_auto_hide_command().id) {
         toggle_command_palette(context, palette_context, doc, palette_doc, state, false);
         (void)dispatch_command_flow(state, command_id, {}, nw::toolset::CommandSource::palette);
         return;
@@ -844,7 +848,7 @@ void toggle_command_palette(Rml::Context* context,
     }
 }
 
-void toggle_live_dm_command_palette(Rml::Context* context,
+void toggle_live_command_palette(Rml::Context* context,
     Rml::Context* palette_context,
     Rml::ElementDocument* doc,
     Rml::ElementDocument* palette_doc,
@@ -857,7 +861,6 @@ void toggle_live_dm_command_palette(Rml::Context* context,
     }
     const bool allow_open = visible
         && state.mode == ClientMode::live_play
-        && state.live_play.session.role == nw::server::SimSessionRole::dm
         && state.live_play.session.phase == nw::toolset::LiveSessionPhase::ready;
     if (allow_open) {
         state.live_play.dm_jump_targeting = false;
@@ -870,7 +873,7 @@ void toggle_live_dm_command_palette(Rml::Context* context,
         state.shell.set_command_palette_visible(true);
         nw::toolset::set_command_palette_visibility(state.command_view, context,
             palette_context, doc, palette_doc, state.viewer_viewport_focused, true);
-        nw::toolset::refresh_live_dm_command_palette(palette_doc, state.command_view);
+        nw::toolset::refresh_live_command_palette(palette_doc, state.command_view, state.live_play.session.role);
         if (auto* input = find_el(palette_doc, "command_input")) {
             input->Focus();
         }
@@ -884,14 +887,18 @@ void toggle_live_dm_command_palette(Rml::Context* context,
     }
 }
 
-bool execute_live_dm_palette_command(Rml::Context* context,
+bool execute_live_palette_command(Rml::Context* context,
     Rml::Context* palette_context,
     Rml::ElementDocument* doc,
     Rml::ElementDocument* palette_doc,
     ClientApplicationState& state,
     std::string_view command_id)
 {
-    toggle_live_dm_command_palette(context, palette_context, doc, palette_doc, state, false);
+    toggle_live_command_palette(context, palette_context, doc, palette_doc, state, false);
+    if (command_id == quickbar_auto_hide_command().id) {
+        (void)dispatch_command_flow(state, command_id, {}, CommandSource::palette);
+        return false;
+    }
     if ((command_id == "dm.jump" || command_id == "dm_jump")
         && state.mode == ClientMode::live_play
         && state.live_play.session.role == nw::server::SimSessionRole::dm

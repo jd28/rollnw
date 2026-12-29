@@ -214,6 +214,7 @@ public:
             const auto runtime = original_to_runtime[original];
             if (runtime < 0 || static_cast<size_t>(runtime) >= masks.size()) { continue; }
             const auto& track = clip.tracks[original];
+            if (!track.overlay_enabled) { continue; }
             masks[runtime] = (!track.translations.empty() ? 1u : 0u)
                 | (!track.rotations.empty() ? 2u : 0u) | (!track.scales.empty() ? 4u : 0u);
         }
@@ -313,7 +314,7 @@ private:
     std::vector<std::vector<int32_t>> runtime_to_original_;
     std::vector<std::vector<int32_t>> original_to_runtime_;
     std::vector<ozz::animation::Animation> runtime_clips_;
-    std::vector<std::vector<uint8_t>> channel_masks_; // authored T/R/S bits, runtime joint order
+    std::vector<std::vector<uint8_t>> channel_masks_; // masked T/R/S bits, runtime joint order
     std::vector<std::unique_ptr<ozz::animation::SamplingJob::Context>> sampling_contexts_;
     ozz::vector<ozz::math::SoaTransform> locals_scratch_; // reused across frames; grows to high-water mark
 };

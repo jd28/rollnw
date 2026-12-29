@@ -16,6 +16,7 @@ struct ModelRenderContext {
     // Rebuild after view/light/shadow changes; never retain across frames/devices.
     // An empty span makes standalone submission prepare its own batch view.
     nw::gfx::UniformSpan view_uniforms{};
+    glm::vec4 outline_color{1.0f, 0.055f, 0.018f, 1.0f};
 };
 
 } // namespace nw::render

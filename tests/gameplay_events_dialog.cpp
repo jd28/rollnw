@@ -369,16 +369,170 @@ fn get_last_param(): string { return g_last_param; }
     vitals->hp_max = 10;
     vitals->hp_current = 0;
 
-    std::vector<std::pair<nw::ObjectHandle, nw::ObjectHandle>> pruned;
+    std::vector<nw::gameplay::ConversationExit> pruned;
     EXPECT_EQ(nw::gameplay::prune_conversations(convs, rt, &journal, 6, &pruned), 1u);
     ASSERT_EQ(pruned.size(), 1u);
-    EXPECT_EQ(pruned[0].first, player_h);
-    EXPECT_EQ(pruned[0].second, npc_h);
+    EXPECT_EQ(pruned[0].actor, player_h);
+    EXPECT_EQ(pruned[0].speaker, npc_h);
     EXPECT_TRUE(convs.active.empty());
     EXPECT_EQ(read_script_int(rt, "test.p3_dlg", "get_aborts"), 1);
 
     objects.destroy(npc_h);
     objects.destroy(player_h);
+}
+
+TEST(GameplayConversation, ObserversSeeTheSameLockedChoicesAndNeverRunControllerActions)
+{
+    using namespace nw::gameplay;
+    auto& rt = nw::kernel::runtime();
+    auto& objects = nw::kernel::objects();
+    auto* area = objects.make<nw::Area>();
+    auto* pc = objects.make<nw::Creature>();
+    auto* guest = objects.make<nw::Creature>();
+    auto* npc = objects.make<nw::Creature>();
+    ASSERT_TRUE(area && pc && guest && npc);
+    for (const auto actor : {pc->handle(), guest->handle(), npc->handle()}) {
+        objects.components().set_area(actor, area->handle().id);
+        objects.components().set_position(actor, {1, 1, 0});
+    }
+    ASSERT_NE(rt.load_module_from_source("test.guide", R"(
+import core.journal as J;
+var greetings: int = 0;
+fn greet(_self: object, pc: object) {
+    greetings = greetings + 1;
+    J.set_objective(pc, "The lost scout", "Light the beacons", 1, 1, 3, 0, false);
+}
+fn count(): int { return greetings; }
+fn has_signal(_self: object, pc: object): bool {
+    return J.objective_progress(pc, "The lost scout", "Light the beacons", 1) == 3;
+}
+)"),
+        nullptr);
+    auto dlg = std::make_shared<nw::Dialog>();
+    auto* greeting = dlg->add_string("Did you see the signal?");
+    greeting->node->script_action = nw::Resref{"test.guide:greet"};
+    auto* locked = greeting->add_string("The way is clear.");
+    locked->script_appears = nw::Resref{"test.guide:has_signal"};
+    locked->set_condition_param("rollnw.locked", "Light all three beacons");
+    locked->set_condition_param("rollnw.tag", "Scout");
+    locked->set_condition_param("rollnw.check", "Signal");
+    auto* more = greeting->add_string("Which beacons?");
+    auto* east = more->add_string("看东边。", nw::LanguageID::chinese_simplified);
+    east->add_string("إلى اللقاء.");
+    ConversationSystem system;
+    JournalState journal;
+    const auto speaker = npc->handle();
+    const auto player = pc->handle();
+    const auto observer = guest->handle();
+    const nw::Resref ref{"scout"};
+    ASSERT_TRUE(register_conversation_dialog(system, ref, dlg));
+    const ConversationStartRequest start{player, speaker, ref};
+    const ConversationStartRequest join{observer, speaker};
+    ConversationView turn;
+    ASSERT_TRUE(start_conversations(system, rt, &journal, 1, {&start, 1}, {&turn, 1}));
+    ASSERT_EQ(turn.status, ConversationStatus::active);
+    ASSERT_EQ(turn.replies.size(), 2u);
+    ASSERT_EQ(journal.rows.size(), 1u);
+    EXPECT_EQ(journal.rows.front().objective.progress, 1u);
+    EXPECT_EQ(turn.replies[0].locked_reason, "Light all three beacons");
+    EXPECT_EQ(turn.replies[0].tag, "Scout");
+    EXPECT_EQ(turn.replies[0].check, "Signal");
+    const auto id = turn.conversation_id;
+    ASSERT_TRUE(observe_conversations(system, {&join, 1}, {&turn, 1}));
+    EXPECT_TRUE(turn.observing);
+    EXPECT_EQ(turn.conversation_id, id);
+    EXPECT_EQ(read_script_int(rt, "test.guide", "count"), 1);
+    EXPECT_EQ(turn.replies[0].locked_reason, "Light all three beacons");
+    ASSERT_TRUE(observe_conversations(system, {&join, 1}, {&turn, 1}));
+    EXPECT_EQ(turn.status, ConversationStatus::already_in_conversation);
+    const ConversationReplyRequest spoof{observer, 1};
+    ASSERT_TRUE(select_conversation_replies(system, rt, &journal, 2, {&spoof, 1}, {&turn, 1}));
+    EXPECT_EQ(turn.status, ConversationStatus::not_in_conversation);
+    const ConversationReplyRequest denied{player, 0};
+    ASSERT_TRUE(select_conversation_replies(system, rt, &journal, 2, {&denied, 1}, {&turn, 1}));
+    EXPECT_EQ(turn.status, ConversationStatus::invalid_reply);
+    const ConversationReplyRequest next{player, 1};
+    ASSERT_TRUE(select_conversation_replies(system, rt, &journal, 3, {&next, 1}, {&turn, 1}));
+    ASSERT_TRUE(query_conversation_views(system, {&observer, 1}, nw::LanguageID::english, {&turn, 1}));
+    EXPECT_TRUE(turn.observing);
+    EXPECT_EQ(turn.entry_text, "看东边。");
+    ASSERT_EQ(turn.replies.size(), 1u);
+    EXPECT_EQ(turn.replies.front().text, "إلى اللقاء.");
+    objects.components().set_position(observer, {10, 1, 0});
+    std::vector<ConversationExit> exits;
+    EXPECT_EQ(prune_conversations(system, rt, &journal, 4, &exits), 0u);
+    ASSERT_EQ(exits.size(), 1u);
+    EXPECT_EQ(exits.front().actor, observer);
+    EXPECT_TRUE(exits.front().observing);
+    ASSERT_TRUE(observe_conversations(system, {&join, 1}, {&turn, 1}));
+    EXPECT_EQ(turn.status, ConversationStatus::speaker_unavailable);
+    objects.components().set_position(observer, {1, 1, 0});
+    ASSERT_TRUE(observe_conversations(system, {&join, 1}, {&turn, 1}));
+    EXPECT_EQ(turn.entry_text, "看东边。");
+    exits.clear();
+    EXPECT_EQ(prune_conversations(system, rt, &journal, 5, &exits, player), 1u);
+    EXPECT_EQ(exits.size(), 2u);
+    EXPECT_TRUE(system.active.empty());
+
+    greeting->set_condition_param("rollnw.private", "1");
+    ASSERT_TRUE(start_conversations(system, rt, &journal, 6, {&start, 1}, {&turn, 1}));
+    ASSERT_EQ(turn.status, ConversationStatus::active);
+    ASSERT_TRUE(observe_conversations(system, {&join, 1}, {&turn, 1}));
+    EXPECT_EQ(turn.status, ConversationStatus::speaker_unavailable);
+    EXPECT_TRUE(turn.replies.empty());
+    for (auto h : {player, observer, speaker, area->handle()}) {
+        objects.destroy(h);
+    }
+}
+
+TEST(GameplayJournal, ScopedParallelObjectivesRejectCrossPartyAndTerminalWrites)
+{
+    using namespace nw::gameplay;
+    auto& objects = nw::kernel::objects();
+    const auto actor = objects.make<nw::Creature>()->handle();
+    const auto friend_pc = objects.make<nw::Creature>()->handle();
+    const auto other = objects.make<nw::Creature>()->handle();
+    JournalState journal;
+    journal.parties[other.to_ull()] = 2;
+    std::array updates{
+        JournalObjectiveUpdate{actor, "Rescue", {.name = "Find the key", .target = 1}},
+        JournalObjectiveUpdate{actor, "Rescue", {.name = "Beacons", .scope = JournalScope::party, .party = 1, .progress = 1, .target = 3}},
+        JournalObjectiveUpdate{actor, "Rescue", {.name = "Warn the town", .scope = JournalScope::world, .outcome = JournalOutcome::failed, .target = 1, .optional = true}}};
+    std::array<JournalStatus, 3> results{};
+    ASSERT_TRUE(update_journal_objectives(journal, updates, 1, results));
+    for (auto result : results) {
+        EXPECT_EQ(result, JournalStatus::ok);
+    }
+    std::vector<JournalEntryView> rows;
+    collect_actor_journal(journal, actor, rows);
+    EXPECT_EQ(rows.size(), 3u);
+    collect_actor_journal(journal, friend_pc, rows);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].objective.progress, 1u);
+    collect_actor_journal(journal, other, rows);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].objective.outcome, JournalOutcome::failed);
+    EXPECT_TRUE(rows[0].objective.optional);
+    updates[0].objective.progress = 2;
+    updates[1].actor = other;
+    updates[2].objective.outcome = JournalOutcome::active;
+    ASSERT_TRUE(update_journal_objectives(journal, updates, 2, results));
+    for (auto result : results) {
+        EXPECT_EQ(result, JournalStatus::invalid_input);
+    }
+    updates[1].actor = friend_pc;
+    updates[1].objective.progress = 3;
+    updates[1].objective.outcome = JournalOutcome::completed;
+    ASSERT_TRUE(update_journal_objectives(journal, updates, 3, results));
+    EXPECT_EQ(results[1], JournalStatus::ok);
+    EXPECT_EQ(clear_actor_journal(journal, actor), 1u);
+    collect_actor_journal(journal, friend_pc, rows);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_TRUE(rows.front().completed);
+    EXPECT_EQ(rows.front().objective.progress, 3u);
+    for (auto h : {actor, friend_pc, other}) {
+        objects.destroy(h);
+    }
 }
 
 TEST(ServerLifecycleAndConversation, WireProtocolAndSimRuntimeHooks)

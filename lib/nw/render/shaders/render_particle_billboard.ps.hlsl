@@ -1,4 +1,5 @@
 #include "bindless_textures.inc.hlsl"
+#include "tile_fade.inc.hlsl"
 
 [[vk::binding(1, 0)]] cbuffer ParticleDrawConstants : register(b1) {
     float4x4 view;
@@ -10,6 +11,7 @@
     float alpha_cutout_threshold;
     float additive_intensity;
     float alpha_intensity;
+    float fade_amount;
     float4 fog_color;
     float2 fog_range;
     float fog_amount;
@@ -25,6 +27,7 @@ struct PSInput {
 
 float4 main(PSInput input) : SV_Target
 {
+    apply_tile_fade(input.position.xy, fade_amount);
     float4 texel = g_textures[texture_index].Sample(g_sampler, input.texcoord);
     float4 color = texel * input.color;
     float source_alpha = texel.a * input.color.a;

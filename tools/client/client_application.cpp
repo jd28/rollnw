@@ -341,6 +341,13 @@ int run_client_application(const char* executable, const ClientApplicationOption
 
     ClientApplicationSurfaces surfaces{window, &system_interface, context, fps_context, palette_context, doc, fps_doc, palette_doc, width, height, frame_width, frame_height};
     state.shell_view.preferences_path = nw::toolset::client_preferences_path();
+    const auto quickbar_path = state.shell_view.preferences_path.empty()
+        ? std::filesystem::path{}
+        : state.shell_view.preferences_path.parent_path() / "quickbar.json";
+    load_quickbar_settings(state.play_preview.quickbar.settings, ui_dir / "quickbar.json", quickbar_path);
+    state.backend.bind_quickbar(state.play_preview.quickbar, quickbar_path);
+    const auto& bar = state.play_preview.quickbar.settings;
+    if (bar.enabled) { state.live_play_hud.document->SetClass("quickbar_" + bar.edge, true); }
     nw::toolset::load_ui_preferences(state.shell_view.preferences_path,
         state.shell.docks, state.browser.recent_projects,
         &state.workbench.toolset_language);

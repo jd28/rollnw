@@ -27,15 +27,19 @@ struct AutoAttackRow {
     ObjectHandle attacker{};
     ObjectHandle target{};
     uint64_t generation = 0;
+    uint64_t next_attack_tick = 0; // EventSystem clock, never a wall time.
     // 0 = defer to the policy's own pacing; see resolve_attack_cooldown_ticks.
     uint32_t pacing_ticks = 0;
     // Rolled once, on the transition into combat, and cleared on the way out.
     int32_t initiative = 0;
+    uint8_t windup_ticks = 0;
+    uint8_t policy_windup_ticks = 0; // Short cooldowns can truncate one windup.
     bool active = false;
     // Per-combat acted-yet state: starts false on entry into combat, flips true
     // on the actor's first resolved attack or explicit mark_combatants_acted().
     // Cleared when the combatant leaves combat.
     bool has_acted = false;
+    bool paused = false; // Suppress contact during item use but retain initiative and cooldown.
 };
 
 /// Flat record of one resolved & committed attack swing during a simulation tick.
@@ -45,6 +49,7 @@ struct AttackEventRecord {
     int32_t damage_applied = 0;
     int32_t attack_result = 0;
     bool killing_blow = false;
+    uint8_t windup_ticks = 0; // Immediate reactions and follow-ups have no lead.
 };
 
 /// World/simulation-owned indexed combat scheduler table.
@@ -77,6 +82,9 @@ struct AutoAttackStartRequest {
     ObjectBase* target = nullptr;
     uint64_t initial_delay_ticks = 0;
     uint32_t pacing_ticks = 0;
+    // Actor actions start just before the current tick's event advance.
+    // Explicit script schedules retain their exact delay.
+    bool use_policy_windup = false;
 };
 
 /// Binds an owner-thread CombatSchedulerState for combat scheduler APIs and

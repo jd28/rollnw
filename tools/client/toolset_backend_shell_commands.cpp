@@ -1,4 +1,5 @@
 #include "browser_authoring.hpp"
+#include "play_preview_inventory.hpp"
 #include "toolset_backend_internal.hpp"
 
 #include <absl/strings/charconv.h>
@@ -15,7 +16,6 @@ struct WeatherCommand {
     const char* usage;
 };
 
-// The live terminal admits exactly the local previews registered below.
 constexpr std::array weather_commands{
     WeatherCommand{"area.weather", "Preview Area Weather",
         "Preview a weather preset", "area.weather auto|clear|rain:0..1|snow:0..1"},
@@ -100,14 +100,42 @@ CommandResult preview_area_weather(ShellController& shell, const WeatherCommand&
 
 } // namespace
 
+const CommandSpec& quickbar_auto_hide_command()
+{
+    static const CommandSpec command{
+        .id = "quickbar.auto_hide",
+        .title = "Toggle Quickbar Auto-Hide",
+        .description = "Show the quickbar all the time or hide it when idle",
+        .category = "Gameplay",
+        .usage = "quickbar.auto_hide",
+    };
+    return command;
+}
+
+void ToolsetBackend::bind_quickbar(PlayQuickbar& bar, std::filesystem::path overrides)
+{
+    register_native_command(quickbar_auto_hide_command(),
+        [&bar, overrides = std::move(overrides)](const CommandInvocation& invocation, CommandContext&) {
+            if (!invocation.args.empty()) {
+                return command_result(CommandStatus::rejected, "Usage: quickbar.auto_hide", CommandOutputChannel::warn);
+            }
+            if (!toggle_quickbar_auto_hide(bar, overrides)) {
+                return command_result(CommandStatus::failed, "Could not save quickbar.json. Auto-hide unchanged.", CommandOutputChannel::error);
+            }
+            return command_result(CommandStatus::success,
+                bar.settings.auto_hide ? "Quickbar auto-hide enabled" : "Quickbar auto-hide disabled");
+        });
+}
+
 CommandResult ToolsetBackend::live_console_execute(std::string_view line)
 {
-    // Only local preview commands may cross from live play into the editor command bus.
+    // Only local settings and weather previews may use the editor command bus.
     auto parsed = terminal_.parse(line);
     if (!parsed.error.empty()) {
         return command_result(CommandStatus::rejected, std::move(parsed.error), CommandOutputChannel::warn);
     }
-    if (std::ranges::find(weather_commands, parsed.invocation.command_id, &WeatherCommand::id) == weather_commands.end()) {
+    if (parsed.invocation.command_id != quickbar_auto_hide_command().id
+        && std::ranges::find(weather_commands, parsed.invocation.command_id, &WeatherCommand::id) == weather_commands.end()) {
         return command_result(CommandStatus::unknown_command,
             std::string{"Unknown live command: "} + std::string{line}, CommandOutputChannel::warn);
     }

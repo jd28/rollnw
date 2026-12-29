@@ -82,6 +82,7 @@ struct ViewArea {
     std::vector<ObjectVisualLight> lights;
     std::vector<uint8_t> interaction_flags; // Optional, parallel to objects (nw::object_interact_*); empty retains v1/v2 wire bytes.
     ViewToolset toolset;                    // Optional, separately requested/authorized extension.
+    std::vector<std::string> item_names;    // Optional game display names in ground item order.
 };
 
 struct WorkspaceInventorySelection {

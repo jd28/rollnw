@@ -1363,6 +1363,7 @@ bool compatible_packet_state(const ParticleSystemInstance& system, uint32_t mate
     return packet_mode(lhs) == packet_mode(rhs)
         && lhs.render.sort_order == rhs.render.sort_order
         && lhs.render.semantic == rhs.render.semantic
+        && lhs.render.tile_fade == rhs.render.tile_fade
         && lhs.render.tint_to_scene_ambient == rhs.render.tint_to_scene_ambient
         && lhs.render.opacity_scale == rhs.render.opacity_scale
         && lhs.render.blur_length == rhs.render.blur_length
@@ -1797,6 +1798,7 @@ std::span<const ParticleRenderPacket> build_particle_render_packets(ParticleSyst
             .uniform_frame = uniform_frame,
             .uniform_rotation = uniform_rotation,
             .tint_to_scene_ambient = emitter.render.tint_to_scene_ambient,
+            .tile_fade = emitter.render.tile_fade,
             .opacity_scale = emitter.render.opacity_scale,
             .blur_length = emitter.render.blur_length,
             .deadspace_radians = emitter.render.deadspace_radians,

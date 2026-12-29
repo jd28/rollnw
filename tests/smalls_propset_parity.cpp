@@ -517,7 +517,7 @@ static void check_item_stats_parity(
 
     const char* fields[] = {
         "base_item", "stack_size", "charges",
-        "cursed", "identified", "plot", "stolen",
+        "cursed", "identified", "plot", "stolen", "droppable",
         nullptr};
     for (const char** f = fields; *f; ++f) {
         EXPECT_EQ(read_int(rt, ref_l, def, *f), read_int(rt, ref_i, def, *f))

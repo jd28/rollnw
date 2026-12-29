@@ -1,5 +1,6 @@
 #include "../tools/client/client_rml_runtime.hpp"
 #include "../tools/client/item_editor_data_model.hpp"
+#include "../tools/client/live_play_runtime.hpp"
 #include "../tools/client/play_preview_inventory.hpp"
 #include "../tools/client/rml_nwgfx_renderer.hpp"
 #include "../tools/client/runtime_input.hpp"
@@ -12,8 +13,10 @@
 #include <nw/objects/Item.hpp>
 #include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
+#include <nw/objects/Placeable.hpp>
 #include <nw/render/viewer/device.hpp>
 #include <nw/render/viewer/session.hpp>
+#include <nw/smalls/runtime.hpp>
 #include <nw/util/scope_exit.hpp>
 
 #include <RmlUi/Core.h>
@@ -291,6 +294,30 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     auto& components = nw::kernel::objects().components();
     ASSERT_TRUE(components.set_area(source->handle(), area->handle().id));
     ASSERT_TRUE(components.set_position(source->handle(), module->entry_position));
+    auto* chest = nw::kernel::objects().make<nw::Placeable>();
+    ASSERT_NE(chest, nullptr);
+    auto& rt = nw::kernel::runtime();
+    ASSERT_NE(rt.load_module_from_source("test.preview_supplies", R"(
+import nwn1.propsets as P;
+fn bind(c: Placeable) {
+    var ps = get_propset!(P.PlaceableState)(c);
+    ps.appearance = 7;
+    ps.has_inventory = 1;
+}
+)"),
+        nullptr);
+    auto arg = nw::smalls::Value::make_object(chest->handle());
+    arg.type_id = rt.object_subtype_for_tag(nw::ObjectType::placeable);
+    ASSERT_TRUE(rt.execute_script("test.preview_supplies", "bind", {arg}).ok());
+    ASSERT_TRUE(chest->instantiate());
+    area->placeables.push_back(chest);
+    ASSERT_TRUE(components.set_area(chest->handle(), area->handle().id));
+    ASSERT_TRUE(components.set_position(chest->handle(), module->entry_position + glm::vec3{1.7f, 0, 0}));
+    for (const auto resref : {"nw_wswdg001", "nw_wswss001"}) {
+        auto* spare = nw::kernel::objects().load<nw::Item>(resref);
+        ASSERT_NE(spare, nullptr);
+        ASSERT_TRUE(chest->inventory().add_item(spare));
+    }
     const std::filesystem::path root{ROLLNW_TEST_SOURCE_DIR};
     RmlNwgfxRenderer renderer;
     ASSERT_TRUE(renderer.initialize(core, ctx));
@@ -432,7 +459,72 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     };
     EXPECT_FALSE(has_visual(source->handle()));
     EXPECT_TRUE(has_visual(item));
-    preview.inventory_visible = true;
+    viewer::AreaDoorAnimationLease lids;
+    scene->set_area_containers(world.containers, {}, &lids);
+    ASSERT_TRUE(lids.active);
+    const auto chest_row = std::ranges::find_if(scene->scene()->static_area_model_info, [&](const auto& row) { return row.object == chest->handle(); });
+    ASSERT_NE(chest_row, scene->scene()->static_area_model_info.end());
+    const auto chest_index = size_t(chest_row - scene->scene()->static_area_model_info.begin());
+    const auto* chest_instance = scene->scene()->static_model_instance(chest_index);
+    ASSERT_TRUE(chest_instance);
+    const auto& lid_clips = scene->scene()->static_models[chest_index]->animations;
+    const auto& lid = chest_instance->animation;
+    ASSERT_LT(lid.clip, lid_clips.size());
+    EXPECT_EQ(lid_clips[lid.clip].name, "close");
+    ASSERT_TRUE(preview.session.queue_loot({.target = chest->handle(), .kind = nw::server::SimCommandKind::interact_placeable}));
+    const auto advance_loot = [&] {
+        PreviewInputSample sample;
+        nw::ObjectSpatialState spatial;
+        PreviewActorLocomotion motion;
+        tick_toolset_preview(preview.session, {&sample, 1}, {&spatial, 1}, {&motion, 1});
+        const auto open = toolset_preview_item_world(preview.session).open_container;
+        scene->set_open_area_containers({&open, open == nw::ObjectHandle{} ? 0u : 1u});
+        sync_play_preview_inventory(preview);
+        context->Update();
+    };
+    advance_loot();
+    EXPECT_EQ(lid_clips[lid.clip].name, "close2open");
+    scene->tick(2000);
+    EXPECT_EQ(lid_clips[lid.clip].name, "open");
+    ASSERT_TRUE(preview.inventory_visible);
+    ASSERT_EQ(preview.loot_rows.inventory.size(), 2u);
+    for (const auto& row : preview.loot_rows.inventory) {
+        const auto icon = preview.loot_rows.text_view(row.icon_source);
+        EXPECT_FALSE(icon.empty());
+        EXPECT_TRUE(std::ranges::any_of(inventory_icons.textures, [&](const auto& texture) { return texture.source == icon; }));
+    }
+    capture("tmp/preview-loot.png");
+    {
+        auto* origin = preview.inventory_document->GetElementById("preview_loot_items")->GetChild(0);
+        auto* dot = preview.inventory_document->QuerySelector(".loot_page.preview_inventory_page_mark[data-page='1']");
+        ASSERT_TRUE(origin && dot);
+        context->ProcessMouseMove(int(origin->GetAbsoluteLeft()) + 8, int(origin->GetAbsoluteTop()) + 8, 0);
+        context->ProcessMouseButtonDown(0, 0);
+        context->ProcessMouseMove(int(dot->GetAbsoluteLeft()) + 12, int(dot->GetAbsoluteTop()) + 12, 0);
+        context->Update();
+        advance_loot();
+        ASSERT_EQ(preview.loot_page, 1);
+        ASSERT_TRUE(preview.inventory_dragging);
+        EXPECT_EQ(preview.inventory_dragging->loot_source_page, 0);
+        ASSERT_TRUE(cancel_play_inventory_drag(preview));
+        context->ProcessMouseButtonUp(0, 0);
+        advance_loot();
+        EXPECT_FALSE(preview.inventory_dragging);
+        EXPECT_EQ(preview.loot_page, 1);
+        ASSERT_EQ(preview.loot_rows.inventory.size(), 2u);
+        for (const auto& row : preview.loot_rows.inventory) {
+            EXPECT_EQ(row.page, 0);
+        }
+    }
+    preview.inventory_document->GetElementById("preview_loot_close")->Click();
+    advance_loot();
+    EXPECT_EQ(lid_clips[lid.clip].name, "open2close");
+    scene->tick(2000);
+    EXPECT_EQ(lid_clips[lid.clip].name, "close");
+    scene->set_area_containers({});
+    ASSERT_TRUE(scene->restore_area_door_animation_lease(lids));
+    EXPECT_EQ(preview.loot_chest, nw::ObjectHandle{});
+    EXPECT_TRUE(preview.inventory_visible);
     sync_play_preview_inventory(preview);
     context->Update();
     capture("tmp/preview-items-inventory.png");
@@ -452,8 +544,9 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
         context->ProcessMouseButtonUp(0, 0);
         context->Update();
     };
-    move_window(110, -60);
-    EXPECT_NEAR(panel->GetAbsoluteLeft(), original_position.x + 110, 1.0f);
+    EXPECT_GT(original_position.x, 500.0f);
+    move_window(-110, -60);
+    EXPECT_NEAR(panel->GetAbsoluteLeft(), original_position.x - 110, 1.0f);
     EXPECT_NEAR(panel->GetAbsoluteTop(), original_position.y - 60, 1.0f);
     EXPECT_FALSE(preview.inventory_dragging);
     EXPECT_FALSE(preview.pending_item);
@@ -474,14 +567,7 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     const auto sample_equipment_pose = [&] {
         const auto action = toolset_preview_action_state(preview.session);
         viewer::AreaCreatureAnimationInput input{.owner = started.actor};
-        if (action.phase == nw::gameplay::ActionPhase::drawing) {
-            const auto duration = action.hand_timings[0].duration_ticks;
-            const auto pose_tick = action.kind == nw::gameplay::ActionKind::unequip
-                ? duration - std::min(action.elapsed_ticks, duration)
-                : action.elapsed_ticks;
-            input.action = viewer::AreaCreatureActionAnimation::draw_right;
-            input.action_time = static_cast<float>(pose_tick) / nw::gameplay::action_ticks_per_second;
-        }
+        apply_item_animation(input, nw::gameplay::item_action_pose(action));
         ASSERT_EQ(scene->update_area_creature_animations({&input, 1}).rejected_input_count, 0u);
         // Inspect a completed render so pose sampling and dependent attachment
         // updates run together, just as they do in the client.
@@ -578,10 +664,18 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             auto* cell = preview.inventory_document->QuerySelector(
                 ".preview_inventory_item[data-item='" + std::to_string(index) + "']");
             ASSERT_NE(cell, nullptr);
-            cell->DispatchEvent("click", {});
-            Rml::Dictionary key_parameters;
-            key_parameters["key_identifier"] = static_cast<int>(Rml::Input::KI_DELETE);
-            cell->DispatchEvent("keydown", key_parameters);
+            context->ProcessMouseMove(static_cast<int>(cell->GetAbsoluteLeft() + 8),
+                static_cast<int>(cell->GetAbsoluteTop() + 8), 0);
+            context->ProcessMouseButtonDown(0, 0);
+            context->ProcessMouseMove(455, 380, 0);
+            context->Update();
+            ASSERT_TRUE(preview.inventory_dragging);
+            const auto ground = scene->area_surface_point(455, 380, viewport);
+            ASSERT_TRUE(ground);
+            release_play_inventory_on_map(preview, {455, 380}, ground);
+            context->ProcessMouseButtonUp(0, 0);
+            ASSERT_TRUE(preview.pending_item);
+            EXPECT_EQ(preview.pending_item->drop_position, ground);
         } else {
             // Pickup comes from the world, not an inventory-panel shortcut.
             preview.pending_item = PreviewItemRequest{item};
@@ -594,6 +688,12 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
         auto tick = tick_toolset_preview(preview.session, {&sample, 1}, preview.spatial_rows, preview.locomotion_rows);
         sample = {};
         const bool hand_action = action == PreviewItemAction::equip || action == PreviewItemAction::unequip;
+        if (action == PreviewItemAction::drop) {
+            const auto& dropping = toolset_preview_action_state(preview.session);
+            EXPECT_EQ(dropping.phase, nw::gameplay::ActionPhase::grabbing);
+            EXPECT_NE(nw::gameplay::item_action_pose(dropping), 0);
+            EXPECT_FALSE(tick.action_result.changed);
+        }
         if (hand_action) {
             ASSERT_EQ(toolset_preview_action_state(preview.session).phase, nw::gameplay::ActionPhase::drawing);
             EXPECT_FALSE(tick.action_result.changed);
@@ -653,12 +753,30 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             }
             EXPECT_GT(retained, 0u);
         }
-        if (action == PreviewItemAction::equip) { EXPECT_GT(scene->scene()->static_models.size(), model_count_before); }
+        if (action == PreviewItemAction::equip) {
+            EXPECT_GT(scene->scene()->static_models.size(), model_count_before);
+            // The detached F9 scene keeps the same attachment instances when
+            // a pickup is interrupted by a new movement command.
+            for (const auto motion : {viewer::AreaCreatureActionAnimation::pickup, viewer::AreaCreatureActionAnimation::none}) {
+                const viewer::AreaCreatureAnimationInput input{.owner = started.actor, .action = motion};
+                ASSERT_EQ(scene->update_area_creature_animations({&input, 1}).rejected_input_count, 0u);
+                size_t parts = 0;
+                for (size_t model = 0; model < scene->scene()->static_area_model_info.size(); ++model) {
+                    const auto& info = scene->scene()->static_area_model_info[model];
+                    if (info.object != started.actor || !info.main_hand_item) { continue; }
+                    ++parts;
+                    EXPECT_EQ(scene->scene()->static_model_instance(model)->visible, motion == viewer::AreaCreatureActionAnimation::none);
+                }
+                EXPECT_GT(parts, 0u);
+            }
+        }
         if (action == PreviewItemAction::unequip) { EXPECT_LT(scene->scene()->static_models.size(), model_count_before); }
+        if (action == PreviewItemAction::drop) {
+            EXPECT_EQ(toolset_preview_action_state(preview.session).phase, nw::gameplay::ActionPhase::recovering);
+        }
         EXPECT_EQ(has_visual(item), action == PreviewItemAction::drop);
         EXPECT_TRUE(has_visual(started.actor));
         if (hand_action) { sample_equipment_pose(); }
-        preview.item_message.clear();
         preview.inventory_dirty = true;
         sync_play_preview_inventory(preview);
         capture(action == PreviewItemAction::equip  ? "tmp/preview-items-equipped.png"
@@ -672,6 +790,58 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
             }
             EXPECT_EQ(toolset_preview_action_state(preview.session).phase, nw::gameplay::ActionPhase::finished);
             capture(action == PreviewItemAction::equip ? "tmp/preview-equip-finished.png" : "tmp/preview-unequip-finished.png");
+            if (action == PreviewItemAction::equip) {
+                for (bool hidden : {true, false}) {
+                    context->Update();
+                    auto* hand = preview.inventory_document->QuerySelector(".preview_equipment_slot[data-slot='4']");
+                    ASSERT_TRUE(hand);
+                    context->ProcessMouseMove(int(hand->GetAbsoluteLeft() + 12), int(hand->GetAbsoluteTop() + 15), 0);
+                    context->ProcessMouseButtonDown(1, 0);
+                    context->ProcessMouseButtonUp(1, 0);
+                    context->Update();
+                    auto* popup = preview.inventory_document->GetElementById("preview_item_popup");
+                    ASSERT_TRUE(popup->IsVisible());
+                    ASSERT_FALSE(preview.pending_visibility);
+                    if (hidden) {
+                        capture("tmp/preview-items-menu.png");
+                        preview.inventory_document->GetElementById("preview_item_examine")->Click();
+                        capture("tmp/preview-items-examine.png");
+                        EXPECT_TRUE(popup->IsClassSet("examining"));
+                        EXPECT_TRUE(dismiss_play_item_menu(preview));
+                        context->Update();
+                        context->ProcessMouseMove(int(hand->GetAbsoluteLeft() + 16), int(hand->GetAbsoluteTop() + 17), 0);
+                        context->ProcessMouseButtonDown(1, 0);
+                        context->ProcessMouseButtonUp(1, 0);
+                        context->Update();
+                    }
+                    auto* visibility = preview.inventory_document->GetElementById("preview_item_visibility");
+                    ASSERT_TRUE(popup->IsVisible());
+                    ASSERT_TRUE(visibility && visibility->IsVisible());
+                    EXPECT_EQ(visibility->GetInnerRML(), hidden ? "Hide" : "Show");
+                    context->ProcessMouseMove(int(visibility->GetAbsoluteLeft() + 12), int(visibility->GetAbsoluteTop() + 12), 0);
+                    context->ProcessMouseButtonDown(0, 0);
+                    context->ProcessMouseButtonUp(0, 0);
+                    ASSERT_TRUE(preview.pending_visibility);
+                    ASSERT_FALSE(preview.pending_item);
+                    auto change = *preview.pending_visibility;
+                    preview.pending_visibility.reset();
+                    EXPECT_EQ(change.hidden, hidden);
+                    nw::gameplay::set_equipment_visibility({&change, 1});
+                    ASSERT_TRUE(change.applied);
+                    ASSERT_TRUE(scene->replace_area_transient_visuals(removed, added, world.area).ok());
+                    preview.inventory_dirty = true;
+                    sync_play_preview_inventory(preview);
+                    context->ProcessMouseMove(0, 0, 0);
+                    context->Update();
+                    EXPECT_EQ(preview.inventory_rows.equipment[4].item, item);
+                    EXPECT_EQ(preview.inventory_document->QuerySelector(".preview_equipment_slot.concealed") != nullptr, hidden);
+                    EXPECT_EQ(std::ranges::any_of(scene->scene()->static_area_model_info, [&](const auto& info) {
+                        return info.object == started.actor && info.main_hand_item;
+                    }),
+                        !hidden);
+                    if (hidden) { capture("tmp/preview-equipped-hidden.png"); }
+                }
+            }
         }
     }
     // A carried item keeps the clicked cell under the pointer when rearranged.
@@ -681,6 +851,16 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     context->ProcessMouseMove(static_cast<int>(pack_item->GetAbsoluteLeft() + 8),
         static_cast<int>(pack_item->GetAbsoluteTop() + 8), 0);
     context->ProcessMouseButtonDown(0, 0);
+    auto* second_page = preview.inventory_document->QuerySelector(".preview_inventory_page_mark[data-page='1']");
+    ASSERT_NE(second_page, nullptr);
+    context->ProcessMouseMove(static_cast<int>(second_page->GetAbsoluteLeft() + 12),
+        static_cast<int>(second_page->GetAbsoluteTop() + 12), 0);
+    sync_play_preview_inventory(preview);
+    context->Update();
+    ASSERT_TRUE(preview.inventory_dragging);
+    EXPECT_TRUE(second_page->IsClassSet("active"));
+    EXPECT_EQ(preview.inventory_page, 1);
+    EXPECT_FALSE(preview.pending_item);
     context->ProcessMouseMove(static_cast<int>(pack_board->GetAbsoluteLeft() + 6 * 32 + 8),
         static_cast<int>(pack_board->GetAbsoluteTop() + 2 * 32 + 8), 0);
     context->Update();
@@ -689,9 +869,12 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     ASSERT_NE(footprint, nullptr);
     EXPECT_EQ(footprint->GetOffsetWidth(), static_cast<float>(preview.inventory_drag.width * 32));
     EXPECT_EQ(footprint->GetOffsetHeight(), static_cast<float>(preview.inventory_drag.height * 32));
+    capture("tmp/preview-inventory-drag-page.png");
     context->ProcessMouseButtonUp(0, 0);
     ASSERT_TRUE(preview.pending_item);
     EXPECT_EQ(preview.pending_item->action, PreviewItemAction::move_inventory);
+    EXPECT_EQ(preview.pending_item->item, item);
+    EXPECT_EQ(preview.pending_item->inventory_cell.page, 1);
     EXPECT_EQ(preview.pending_item->inventory_cell.col, 6);
     EXPECT_EQ(preview.pending_item->inventory_cell.row, 2 + preview.inventory_drag.height - 1);
     const auto destination_cell = preview.pending_item->inventory_cell;
@@ -705,6 +888,7 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     sync_play_preview_inventory(preview);
     const auto relocated = std::ranges::find(preview.inventory_rows.inventory, item, &InventoryRow::item);
     ASSERT_NE(relocated, preview.inventory_rows.inventory.end());
+    EXPECT_EQ(relocated->page, destination_cell.page);
     EXPECT_EQ(relocated->column, destination_cell.col);
     EXPECT_EQ(relocated->row, destination_cell.row);
 
@@ -752,12 +936,11 @@ TEST(ClientGfxResources, PlayPreviewItemLoopUsesQueuedControlsAndRestoresAuthore
     context->ProcessMouseButtonDown(0, 0);
     context->ProcessMouseMove(drag_x + 8, drag_y + 8, 0);
     ASSERT_TRUE(preview.inventory_dragging);
-    RuntimeInputState inventory_input;
-    toggle_play_preview_inventory(preview, inventory_input);
+    toggle_play_preview_inventory(preview);
     EXPECT_FALSE(preview.inventory_dragging);
     EXPECT_FALSE(preview.pending_item);
     capture("tmp/preview-inventory-drag-cancelled.png");
-    ASSERT_TRUE(open_play_preview_inventory(preview, inventory_input));
+    ASSERT_TRUE(open_play_preview_inventory(preview));
     context->ProcessMouseButtonUp(0, 0);
     EXPECT_FALSE(preview.pending_item);
     // The same panel must remain usable in smaller windows; its content scrolls.
@@ -950,18 +1133,12 @@ TEST(ClientGfxResources, PickupApproachRendersAndPublishesInventory)
             EXPECT_GT(scene->update_area_object_spatial_states(preview.spatial_rows).render_model_root_count, 0u);
             const auto action = toolset_preview_action_state(preview.session);
             grab_frames += action.phase == nw::gameplay::ActionPhase::grabbing;
-            const std::array animations{viewer::AreaCreatureAnimationInput{
+            std::array animations{viewer::AreaCreatureAnimationInput{
                 .owner = started.actor,
                 .locomotion = preview.locomotion_rows[0] == PreviewActorLocomotion::walking_forward
                     ? viewer::AreaCreatureLocomotion::walking_forward
-                    : viewer::AreaCreatureLocomotion::idle,
-                .action_time = static_cast<float>(action.phase == nw::gameplay::ActionPhase::recovering
-                                       ? action.pickup_ticks - action.elapsed_ticks
-                                       : action.elapsed_ticks)
-                    / nw::gameplay::action_ticks_per_second,
-                .action = action.phase == nw::gameplay::ActionPhase::grabbing || action.phase == nw::gameplay::ActionPhase::recovering
-                    ? viewer::AreaCreatureActionAnimation::pickup
-                    : viewer::AreaCreatureActionAnimation::none}};
+                    : viewer::AreaCreatureLocomotion::idle}};
+            apply_item_animation(animations.front(), nw::gameplay::item_action_pose(action));
             ASSERT_EQ(scene->update_area_creature_animations(animations).rejected_input_count, 0u);
         }
         (void)scene->update_area_item_hover(frame < 64 ? std::optional{pixel} : std::nullopt, viewport);

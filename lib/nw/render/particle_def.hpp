@@ -195,6 +195,7 @@ struct ParticleRenderDef {
     float blur_length = 0.0f;
     float deadspace_radians = 0.0f;
     bool tint_to_scene_ambient = false;
+    uint8_t tile_fade = 0; // Cutaway group of the supporting mesh, resolved at model import.
     int32_t sort_order = 0;
 };
 

@@ -523,9 +523,46 @@ fn startup_models(): array!(string) {
     EXPECT_EQ(names, (Vector<String>{"alternate_root", "second"}));
 }
 
+TEST_F(ProfileDisplays, CreatureMotionsAreSelectedByTheActivePackage)
+{
+    ASSERT_NO_THROW(start(R"(
+import core.array as A;
+import core.display as D;
+from core.display import { CreatureAnimation };
+fn project_creature_animations(): array!(CreatureAnimation) {
+    var rows: array!(CreatureAnimation) = {};
+    A.push(rows, CreatureAnimation { motion = D.motion_swing, clips = {"strike", "jab"}, alternate_clips = {"riposte"}, duration = 0.75 });
+    A.push(rows, CreatureAnimation { motion = D.motion_fall, clips = {"collapse"}, delay = 0.25, duration = 2.0 });
+    return rows;
+}
+)"));
+    const auto& motions = creature_animations();
+    EXPECT_EQ(motions[CreatureMotion::swing].clips, (std::vector<std::string>{"strike", "jab"}));
+    EXPECT_EQ(motions[CreatureMotion::swing].alternate_clips, (std::vector<std::string>{"riposte"}));
+    EXPECT_TRUE(motions[CreatureMotion::fall].alternate_clips.empty());
+    EXPECT_FLOAT_EQ(motions[CreatureMotion::swing].duration, 0.75f);
+    EXPECT_FLOAT_EQ(motions[CreatureMotion::fall].delay, 0.25f);
+    EXPECT_TRUE(motions[CreatureMotion::ready].clips.empty());
+}
+
+TEST_F(ProfileDisplays, InvalidCreatureMotionRejectsStartup)
+{
+    EXPECT_THROW(start(R"(
+import core.array as A;
+from core.display import { CreatureAnimation };
+fn project_creature_animations(): array!(CreatureAnimation) {
+    var rows: array!(CreatureAnimation) = {};
+    A.push(rows, CreatureAnimation { motion = -1, clips = {"bad"} });
+    return rows;
+}
+)"),
+        std::runtime_error);
+}
+
 TEST_F(ProfileDisplays, MissingStartupDeclarationIsAnEmptyBatch)
 {
     ASSERT_NO_THROW(start(""));
+    EXPECT_TRUE(creature_animations()[CreatureMotion::swing].clips.empty());
     Vector<String> names{"old"};
     ASSERT_TRUE(kernel::runtime().profile_startup_models(names, error)) << error;
     EXPECT_TRUE(names.empty());
@@ -2143,6 +2180,13 @@ TEST(NamedInformationNwn, InventoryItemsUseProfileNamesInRequestedOrder)
         objects.destroy(first_handle);
         objects.destroy(second_handle);
     });
+    // Only an identified item exposes its authored translation to a game client.
+    auto& rt = kernel::runtime();
+    const auto type = rt.type_id("nwn1.propsets.ItemStats", false);
+    const auto* definition = rt.get_struct_def(type);
+    ASSERT_NE(definition, nullptr);
+    ASSERT_TRUE(rt.write_struct_value_field(rt.get_or_create_propset_ref(type, first_handle), definition,
+        definition->field_index("identified"), smalls::Value::make_int(1)));
     first->resref = Resref{"first_item"};
     first->name.add(LanguageID::english, "First item");
     first->name.add(LanguageID::french, "Premier objet");

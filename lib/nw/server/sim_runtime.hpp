@@ -34,12 +34,27 @@ constexpr uint32_t sim_default_pose_keyframe_slice = 8;
 constexpr size_t sim_eager_nav_area_threshold = 16;
 constexpr uint8_t sim_move_axis_hold_ticks = 6;
 constexpr float sim_default_aoi_radius = 60.0f;
-constexpr float sim_default_pickup_reach = 1.5f;
+constexpr float sim_default_pickup_reach = gameplay::default_pickup_reach;
+
+struct SimLootState {
+    ObjectHandle actor{}, chest{};
+    uint64_t version = 0;
+    uint8_t page = 0;
+    bool dirty = false;
+};
 
 struct SimSessionInputState {
+    SimLootState loot;
+    // One context menu per viewer. A newer right-click replaces a pending read.
+    SimCommand inspection{};
+    std::array<ObjectHandle, quickbar_capacity> quick_items{};
+    int32_t quickbar_request = 0;
+    bool inspection_dirty = false;
+    std::vector<ObjectHandle> visible_open_containers; // Last reliable area state, independent of private inventory.
     uint64_t last_sequence = 0;
     std::deque<SimCommand> pending_commands;
     SimCommand coalesced_move_axis{};
+    SimCommand approaching_speaker{}; // Original talk request until arrival or replacement.
     SimSessionRole role = SimSessionRole::player;
     ObjectHandle own_avatar{};
     AreaInstanceId own_avatar_area{};
@@ -48,10 +63,17 @@ struct SimSessionInputState {
     bool needs_pose_baseline = true;
     bool resync_required = false;
     bool owns_spawned_actor = false;
+    uint64_t inventory_sequence = 0; // Private views can change while the simulation clock is paused.
+    uint8_t inventory_page = 0;
+    bool inventory_dirty = false;
+    bool equipment_visual_dirty = false;
+    // Other visible actors whose public appearance must be refreshed reliably.
+    absl::flat_hash_set<uint64_t> pending_equipment_visuals;
     bool journal_snapshot_dirty = false;
     bool journal_snapshot_baseline = true;
     uint32_t pose_keyframe_cursor = 0;
     uint32_t pose_overflow_cursor = 0;
+    ObjectHandle published_attack_target{};
     absl::flat_hash_set<uint64_t> visible_actors;
     std::deque<SimEventRow> pending_reliable_events;
     std::deque<SimConversationSnapshot> pending_conversation_snapshots;
@@ -104,6 +126,7 @@ struct SimActorAreaTransfer {
     glm::vec3 position{0.0f};
     float yaw = 0.0f;
     bool search_area = false;
+    bool respawn = false; // Admit a dead avatar at living clearance and restore its health.
 };
 
 struct SimTickStats {
@@ -157,12 +180,24 @@ struct SimPendingDoorInteract {
 struct SimPendingPlaceableInteract {
     ObjectHandle actor{};
     ObjectHandle placeable{};
-    glm::vec3 placeable_position{0.0f};
+    uint32_t session_index = UINT32_MAX;
     glm::vec3 approach_position{0.0f};
 };
 
 constexpr float sim_default_door_interact_reach = 2.25f;
 constexpr float sim_default_placeable_interact_reach = 2.25f;
+
+// Shared by server sessions and detached preview. One open grid per actor.
+// The owner thread supplies the current pose and area. Every move rechecks
+// membership and reach before publishing both inventories together.
+glm::vec3 resolve_placeable_approach_position(AreaNavigationState& nav, uint16_t surface,
+    glm::vec3 plc_pos, glm::vec3 actor_pos) noexcept;
+void update_area_remains(AreaSimState& area, std::span<const ObjectHandle> deaths, uint64_t tick, uint32_t ticks_per_second);
+bool can_loot(ObjectHandle chest, ObjectHandle area, glm::vec3 position, const AreaSimState* simulation = nullptr);
+void close_loot(SimLootState& loot, gameplay::GameEventQueue& events);
+bool apply_loot_commands(SimLootState& loot, ObjectHandle actor, ObjectHandle area, glm::vec3 position,
+    std::span<const SimCommand> commands, gameplay::GameEventQueue& events, const AreaSimState* simulation = nullptr);
+constexpr float sim_default_conversation_reach = 2.25f;
 
 // Authoritative live/preview simulation runtime pairing SimWorld with per-area
 // navigation state, trigger polygons, bounded script/GC budgets, per-session
@@ -303,14 +338,14 @@ bool collect_sim_event_batch_chunks(SimRuntime& runtime,
     std::vector<uint32_t>& out_session_indices,
     std::vector<SimEventBatch>& out_batches);
 
-// Batch Lane B drain for staged rich conversation snapshots (RNCV v1).
+// Batch Lane B drain for staged rich conversation snapshots (RNCV v1/v2).
 // Skips sessions currently marked resync_required.
 bool collect_sim_conversation_snapshots(SimRuntime& runtime,
     std::span<const uint32_t> session_indices,
     std::vector<uint32_t>& out_session_indices,
     std::vector<SimConversationSnapshot>& out_snapshots);
 
-// Batch Lane B collector for dirty actor journal snapshots (RNJV v1).
+// Batch Lane B collector for dirty actor journal snapshots (RNJV v1/v2).
 // Drains runtime.journal dirty actors first, then emits one full bounded
 // SimJournalSnapshot for each requested non-resyncing session marked dirty.
 bool collect_sim_journal_snapshots(SimRuntime& runtime,
