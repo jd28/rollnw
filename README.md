@@ -1,11 +1,38 @@
 # rollnw
 
-C++ tools and libraries for role-playing games using Neverwinter Nights content.
+We're building **rollnw**, a modern, open-source RPG engine and toolset
+inspired by *Neverwinter Nights* (NWN).
 
-- [Play or edit modules](tools/client/README.md)
+What we love about NWN is that players can become world builders and
+Dungeon Masters. You can spend an evening designing a villain's lair,
+then play the villain yourself when your friends decide to negotiate
+their way past the fight.
+
+[Explore the client](tools/client/README.md) · [Watch collaborative editing](https://youtu.be/RPTEqQSBILA) · [Follow the roadmap](ROADMAP.md)
+
+## An engine for original RPGs
+
+Our goal is to make the same tools useful for a turn-based science fiction
+game and a real-time fantasy adventure. Creators should be able to bring
+their own art, design the interface, and write the rules for everything
+from character creation to combat.
+
+We want rollnw to support single-player stories, weekly campaigns with
+friends, and persistent worlds run by communities. In a world that spans
+several servers, players should be able to take the same character from
+one region to the next.
+
+## What you can do today
+
+We're starting with the NWN ruleset. You can import a module, edit an area with
+another builder, and press **F9** to walk through your changes. We use
+[Smalls](lib/nw/smalls/docs/index.md) to write game rules and explore
+what RPG authors need from a scripting language.
+
+- [Try the editor](tools/client/docs/editing.md) or [play a module](tools/client/docs/gameplay.md)
 - [Host a local game](tools/server/README.md)
 - [View models with mudl](tools/mudl/README.md)
-- [Write Smalls scripts](lib/nw/smalls/docs/index.md) or [set up VS Code](tools/vscode-smalls/README.md)
+- [Run your first script](lib/nw/smalls/docs/index.md#run-your-first-script) or [set up VS Code](tools/vscode-smalls/README.md)
 - [Explore the library](lib/nw/README.md) and [renderer](lib/nw/render/README.md)
 
 ## Build
@@ -24,9 +51,9 @@ cmake --build --preset linux-renderer-dev --target rollnw-client mudl
 
 [Test instructions](docs/build.md#running-the-tests) · [Benchmarks](benchmarks/README.md)
 
-## Project
+## Development
 
-[Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Releases](docs/releases.md) · [Issues](issues/README.md)
+[Documentation](docs/README.md) · [Releases](docs/releases.md) · [Issues](issues/README.md)
 
 Smalls evolves as we build RPG features. Its syntax and APIs can change.
 Pin a revision for scripts and C++ builds.
