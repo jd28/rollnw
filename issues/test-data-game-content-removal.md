@@ -48,17 +48,14 @@ relying on the game happening to have one.
 
 ## nwsync: removed outright
 
-Not a fixture question. `docs/structure/resources.rst` already records that
-nwsync support was removed deliberately -- "not applicable to module/persistant
-world development, nor do I see it as having any 'future tense'" -- and there is
-no nwsync implementation anywhere in `lib/`. The 13 MB of
+The [resource guide](../lib/nw/docs/resources.md#containers) records the
+deliberate removal of nwsync. The 13 MB of
 `nwsyncdata_0.sqlite3` / `nwsyncmeta.sqlite3` was loaded by nothing: resman
 never mounts that directory and no test referenced it.
 
 Three stale references went with it:
 
-- `docs/index.rst` still advertised "a Resource Manager that can load all NWN
-  containers (e.g. erf, key, nwsync)", directly contradicting `resources.rst`.
+- The old documentation index still listed nwsync as a supported container.
 - `kernel/Config.hpp` documented `include_user` as overriding an
   `include_nwsync` option that does not exist.
 - `ResourceManager.hpp` carried a TODO listing `nwsync_savegame` as unhandled,

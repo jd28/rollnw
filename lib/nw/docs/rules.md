@@ -1,25 +1,24 @@
-# Rules
+# Game rules
 
-This page records the runtime rules ownership boundary. Gameplay rule authoring
-lives in the selected package's [SmallS](../smalls/docs/index.md) modules and
-[propsets](../smalls/docs/propset-architecture.md); C++ retains engine storage,
-native catalogs, and the narrow protocols consumed by native code.
+To change a rule, find the [active Smalls profile](../smalls/docs/profile-packages.md).
+For example, the NWN1 [requirement matcher](../smalls/scripts/nwn1/requirement_matching.smalls)
+checks whether a creature meets a condition such as a minimum level or
+a skill rank. The [profile](../smalls/scripts/nwn1/profile.smalls)
+connects these checks to the engine.
 
-## Original Goals
+A **qualifier** is one check on an attribute. A **requirement** combines
+checks. For example, a strength range of 20 through 40 needs both a
+lower and an upper bound. See [NWN1 requirements](../smalls/scripts/nwn1/requirements.smalls)
+for the comparison rules.
 
-- Rules should be overridable, expandable, or removable through configuration
-  or programmatic registration.
-- Rules should be queryable for a concrete situation, such as the modifiers
-  affecting one creature attacking one target with one weapon.
-- Rule constants should avoid being permanently tied to 2da row numbers when a
-  ruleset-specific mapping is the real policy.
+[Definitions](#useful-definitions) · [Imported tables](#imported-table-boundary) · [Runtime rules](#runtime-rules)
 
 ## Useful Definitions
 
 **Attribute**: A feature inherent to an object, such as creature ability scores.
 
 **Profile package**: The selected ruleset package. Its files declare resource
-layout, and its SmallS modules own schema, interpretation, and behavior; it is
+layout, and its Smalls modules own schema, interpretation, and behavior; it is
 not a C++ profile object.
 
 **Type**: A typed rule value, such as an armor class category. The rule system
@@ -30,7 +29,7 @@ defines the type and invalid value; profiles define valid values.
 ## Imported Table Boundary
 
 A BioWare 2DA is a legacy source container, not an ownership unit. One table
-may contain native engine/resource facts and SmallS gameplay inputs. Ownership
+may contain native engine/resource facts and Smalls gameplay inputs. Ownership
 is assigned per consumed field from its actual readers and invariants; the name
 of the table or column does not decide the owner.
 
@@ -39,12 +38,12 @@ The imported-data boundary is fixed:
 - The selected package's `resources.json` owns install-layout declarations.
   C++ validates paths, constructs resource containers, and stores raw facts
   consumed by the engine, renderer, native persistence machinery, or editor.
-- SmallS exclusively owns gameplay legality, interpretation, formulas, and
-  composition. A source field read only by gameplay policy is a SmallS
+- Smalls exclusively owns gameplay legality, interpretation, formulas, and
+  composition. A source field read only by gameplay policy is a Smalls
   gameplay input.
 - A field has exactly one semantic owner. If both runtimes need a raw fact,
   C++ owns it and exposes a narrow copied lookup or batch. A cold native tool
-  may call a narrow SmallS profile rule directly; hot native consumers receive
+  may call a narrow Smalls profile rule directly; hot native consumers receive
   an already resolved flat native row.
 - Unused source fields are explicitly ignored. They do not enter either
   runtime speculatively.
@@ -55,17 +54,17 @@ resolved source. The offline sink can emit one local, uncommitted review
 snapshot per valid source row; the runtime sink materializes the active batch
 directly. A mixed
 definition has an `info` group using a C++-registered native value type and a
-`rules` group using a profile SmallS value type. The source row index remains
+`rules` group using a profile Smalls value type. The source row index remains
 their stable parent key; sparse rows are not compacted.
 
-The mandatory NWN1 SmallS profile initializer is the import adapter: it loads
+The mandatory NWN1 Smalls profile initializer is the import adapter: it loads
 combined definitions once, publishes complete `Info[]` batches to canonical
 contiguous C++ storage, and retains `Rules[]` for gameplay. Runtime C++ and
-SmallS do not maintain independent converter lists for the same source.
+Smalls do not maintain independent converter lists for the same source.
 
 The accepted NWN1 field partitions begin with:
 
-| Source | Native facts | SmallS gameplay inputs |
+| Source | Native facts | Smalls gameplay inputs |
 | --- | --- | --- |
 | `appearance.2da` | identity, labels, model/assembly, attachment scales, weapon scale, arm availability, personal space | size category, base movement category |
 | `wingmodel.2da`, `tailmodel.2da` | identity, label, model | none |
@@ -79,7 +78,7 @@ is a structural failure and produces a typed empty config array so the rest of
 the profile and module can continue loading. Native publication validates and
 atomically replaces the resulting indexed `Info[]` array, including an empty
 array that marks only that domain unavailable. Native profile arrays
-and SmallS gameplay arrays live for the selected profile lifetime and use
+and Smalls gameplay arrays live for the selected profile lifetime and use
 explicit invalid-ID behavior at lookup boundaries.
 
 The nine NWN1 base movement rates are profile rules, not imported configuration.
@@ -87,14 +86,14 @@ The nine NWN1 base movement rates are profile rules, not imported configuration.
 returns `0.0` outside its `0..8` input domain. During creature initialization
 and appearance changes, `nwn1.creature.update_movement_rate` resolves the
 creature and appearance policy once and pushes the resulting float into the
-native spatial row. Native preview reads that row without calling into SmallS.
+native spatial row. Native preview reads that row without calling into Smalls.
 
 Creature body parts use the same ownership rule but a variable-length native
 resource protocol rather than a fixed NWN1 slot array. An assembly publishes
 only its supported part rows and each part's available model choices. Stable
 part and option IDs, anchors, labels, mirror relationships, and model
 associations are native facts. NWN1 naming and `0`/`255` sentinel conversion
-stay inside the NWN1 adapter. Profile SmallS owns persisted selection schema and
+stay inside the NWN1 adapter. Profile Smalls owns persisted selection schema and
 gameplay legality. A future model may expose fewer, different, or zero parts
 without padding to NWN1's shape or teaching generic code to infer model names.
 
@@ -148,12 +147,12 @@ canonical config binding and provenance, and native indexed publication. A
 feat-requirement aggregate plus its contiguous storage and VM writer. The
 subsequent ownership review approved migration of all remaining production
 config paths. It did not make data specs the owner of native-only facts or of
-authored SmallS policy.
+authored Smalls policy.
 
 ## Runtime Rules
 
 Gameplay modifiers and master-feat associations live in the selected package's
-SmallS modules. C++ retains only the native catalogs and storage protocols
+Smalls modules. C++ retains only the native catalogs and storage protocols
 required by native consumers, plus the qualifier protocol that delegates its
 interpretation to the mandatory package matcher. `nwn1.constants` is the sole
 named NWN rules-value declaration; C++ constructs typed numeric IDs only at

@@ -10,7 +10,7 @@ Keep the current gentle lift as the baseline. It starts within 1.25 m of a
 cutaway surface and moves the eye up to 22 cm along the orbit. A stronger
 response is worth playtesting before changing the default or adding a setting.
 
-Compare both versions on the [street and gate walks](../tools/client/README.md#replaying-camera-regressions)
+Compare both versions on the [street and gate walks](../tools/client/docs/playtests.md#replaying-camera-regressions)
 at 5 m and 8 m zoom. Walk beside a wall, round the corner and stop with the
 camera controls untouched. Ask which feels better. In either version, follow
 should stop with the character and a full turn should leave the camera free.

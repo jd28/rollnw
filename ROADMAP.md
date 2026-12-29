@@ -87,7 +87,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 - **N1 playable draft** supports nearby co-op observers, private
   conversations, reply labels and lock reasons. Personal, party and world
   objectives appear in the live journal and survive checkpoints. The
-  [scout encounter](tools/client/README.md#replaying-the-scout-conversation)
+  [scout encounter](tools/client/docs/playtests.md#replaying-the-scout-conversation)
   exercises walking up to a speaker, facing, confirmed dialogue history
   and a second visit that unlocks a reply.
 - **Deferred (narrative/plot upgrades):** Typed Plot/World-Fact store,
@@ -130,7 +130,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 - **Done:** Profile-agnostic combat/ability scheduler + near-complete NWN1 rules
   (reach, AoO, flanking, Cleave, two-phase casting with AoE/SR/Concentration/ASF,
   conditions, disease, 24 on-hit handlers).
-- **Playable encounter** — [The Missing Patrol](tools/client/README.md#playing-the-missing-patrol)
+- **Playable encounter** — [The Missing Patrol](tools/client/docs/playtests.md#playing-the-missing-patrol)
   combines scout dialogue, Smalls-directed pursuit, hostile cursors, melee feedback,
   live inventory, equipment and a journal-gated return. [Combat notes](issues/live-patrol-combat.md).
 - **Remaining:**
@@ -158,7 +158,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 
 [Native weather tracks](lib/nw/render/docs/weather.md) drive sky, light,
 visibility, wind, water, wet surfaces, rain and snow. Imported areas use
-their authored chances. The [scout encounter](tools/client/README.md#replaying-the-scout-conversation)
+their authored chances. The [scout encounter](tools/client/docs/playtests.md#replaying-the-scout-conversation)
 runs a short storm on the live clock. Local previews leave the module intact.
 
 [Exterior shelter](issues/weather-exposure.md) and snow accumulation remain

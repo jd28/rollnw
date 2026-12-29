@@ -9,7 +9,7 @@ the same server tick recovers the same weather without replaying a simulation.
 ## Try it
 
 Edit the saved settings under **Properties → Weather** in the
-[area editor](../../../../tools/client/README.md#area-weather). To try a
+[area editor](../../../../tools/client/docs/editing.md#area-weather). To try a
 local override, search the command palette for `weather` or press Backtick
 in the editor or live play. Try one line at a time in an exterior area.
 
@@ -31,7 +31,7 @@ Toggle once to clear the sky, then again to recover the previous strength
 or resume automatic weather. Rain and snow default to half strength when
 called without arguments. The compact form `area.weather snow:0.2` also works.
 
-To see the transitions in live play, [run the scout encounter](../../../../tools/client/README.md#replaying-the-scout-conversation).
+To see the transitions in live play, [run the scout encounter](../../../../tools/client/docs/playtests.md#replaying-the-scout-conversation).
 The 26-second loop includes mixed rain and snow and a wet clearing spell.
 
 The strength from 0 to 1 sets both precipitation and wind speed in these
@@ -146,7 +146,7 @@ and lightning currently affects lighting only.
 
 ### Liquid materials
 
-The [Tiles panel](../../../../tools/client/README.md#terrain-and-tiles) styles
+The [Tiles panel](../../../../tools/client/docs/editing.md#terrain-and-tiles) styles
 the original mesh in place. Unedited tiles retain the source shader, including
 opaque procedural pools. A style is scoped to the placed tile instance. The
 shared model, collision and authored light slots stay unchanged. The water

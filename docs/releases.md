@@ -1,5 +1,17 @@
 # Release process
 
+To check a packaged tool, run it with `--version` or `--build-info`.
+For release notes, choose a snapshot.
+
+- [2026.12.08](releases/2026.12.08.md)
+- [2026.10.24](releases/2026.10.24.md)
+- [2026.09.28](releases/2026.09.28.md)
+- [2026.09.27](releases/2026.09.27.md)
+
+[Prepare a distribution](#preparing-a-distribution) · [VS Code extension](#vs-code-extension) · [Verify packages](#verification)
+
+## Versioning
+
 rollnw's library lives at HEAD. A Git revision identifies library source; a
 `YYYY.MM.DD[.N]` tag identifies a distribution snapshot; each executable's numeric
 `tools/*/VERSION.txt` identifies its next tool release. The existing CMake project
@@ -51,7 +63,7 @@ tag (or `.2`, `.3`, etc.) and new versions for newly approved tools.
 
 An explicitly empty `-DROLLNW_RELEASE_TOOLS=` prepares a snapshot with no stable
 tool approvals. Unselected tools remain visibly developmental, even when bundled
-in a dated distribution. To approve all five tools, list all five. Approval is
+in a dated distribution. List each tool explicitly. Approval is
 never inferred from a tool name, a directory change, or an optimized build.
 
 For a local reproduction of an approved tagged build, configure with:
@@ -59,7 +71,7 @@ For a local reproduction of an approved tagged build, configure with:
 ```sh
 cmake --preset ci-linux-tools-package -DROLLNW_RELEASE_TAG=2026.09.08
 cmake --build --preset ci-linux-tools-package \
-  --target mudl rollnw-client smalls smalls-lsp smalls-datagen
+  --target mudl rollnw-client rollnw-server smalls smalls-lsp smalls-datagen
 ```
 
 When reusing that build directory for development, configure with
@@ -112,7 +124,7 @@ The other tools do not become releases as a side effect of an extension tag.
 
 ## Identity data contract
 
-`cmake/BuildIdentity.cmake` transforms the fixed batch of five numeric VERSION.txt
+`cmake/BuildIdentity.cmake` transforms the six numeric VERSION.txt
 files, one checkout identity, the extension package version, and an optional
 release approval into build-owned headers, Windows resources, and
 `tool_versions/build-identity.json`. `release.json` contains exactly `schema`
@@ -123,10 +135,9 @@ The generated record has schema `1`, full `revision`, `source_state`
 (`clean`, `dirty`, or `unknown`), `release_tag`, `snapshot` (date tag or empty),
 `extension_version`, and a `tools` object. Each tool entry includes those source
 fields plus `tool`, `base_version`, `version`, and `channel` (`development` or
-`release`). `--build-info` emits that tool entry. The record is a catalog of all
-five identities; the platform package's explicit tool list determines which
-executables must be present (Linux x64, Windows x64, and macOS arm64 all ship
-all five tools).
+`release`). `--build-info` emits that tool entry. The record covers all six
+identities. The package list determines which executables must be present.
+Linux x64, Windows x64 and macOS arm64 packages include all six tools.
 
 Examples of generated versions:
 
@@ -147,9 +158,9 @@ not a reproducible description of local edits.
 
 ```sh
 ctest --test-dir build --output-on-failure \
-  -R '^(build-identity|(rollnw-client|mudl|smalls|smalls-lsp|smalls-datagen)-version)$'
+  -R '^(build-identity|(rollnw-client|rollnw-server|mudl|smalls|smalls-lsp|smalls-datagen)-version)$'
 cmake -DPACKAGE_ROOT=/path/to/extracted/package \
-  '-DTOOLS=mudl;rollnw-client;smalls;smalls-lsp;smalls-datagen' \
+  '-DTOOLS=mudl;rollnw-client;rollnw-server;smalls;smalls-lsp;smalls-datagen' \
   -P scripts/ci/validate_tool_packages.cmake
 ```
 

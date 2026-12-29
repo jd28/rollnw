@@ -1,5 +1,25 @@
 # README-Style Docs Migration
 
+## Closed 2026-12-28
+
+The [documentation site](../../docs/README.md) now builds from Markdown.
+The legacy Sphinx tree and Read the Docs configuration have been retired.
+The sections below preserve the original migration plan and acceptance criteria.
+
+| Former topic | Current guide |
+| --- | --- |
+| Getting started and platform builds | [Project overview](../../README.md) and [build instructions](../../docs/build.md) |
+| Library usage and kernel | [C++ library](../../lib/nw/README.md) and [module loading](../../lib/nw/docs/kernel.md) |
+| Compatibility, file formats and resources | [Resource lookup](../../lib/nw/docs/resources.md) and [format readers](../../lib/nw/docs/formats.md) |
+| Encoding and serialization | [Text and localization](../../lib/nw/docs/text.md) and [GFF and JSON](../../lib/nw/docs/serialization.md) |
+| Runtime objects and rules | [Objects](../../lib/nw/docs/objects.md) and [game rules](../../lib/nw/docs/rules.md) |
+| Scripts and rendering | [NWScript](../../lib/nw/docs/script.md), [Smalls](../../lib/nw/smalls/docs/index.md) and [renderer](../../lib/nw/render/README.md) |
+
+The direct and CMake builds produced identical sites. The seven C++ guide
+examples passed independent syntax checks against the Linux test build.
+The Smalls example compiled and ran. The link check covered local pages,
+fragments and assets. External sites and other platforms were outside the check.
+
 ## Data
 
 The repository currently has two documentation styles:

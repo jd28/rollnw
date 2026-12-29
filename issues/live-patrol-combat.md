@@ -1,6 +1,6 @@
 # Live patrol combat
 
-[Play The Missing Patrol](../tools/client/README.md#playing-the-missing-patrol)
+[Play The Missing Patrol](../tools/client/docs/playtests.md#playing-the-missing-patrol)
 with the Linux renderer build. The fixture has five combat-capable actors
 including the scout and player, a dagger in the scout's pack, one ground
 sword and four weather keys.

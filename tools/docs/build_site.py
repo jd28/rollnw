@@ -451,7 +451,7 @@ def render_nav(ctx: SiteContext, current: Page) -> str:
             last_section = page.section
             if page.section:
                 links.append(f'<div class="site-nav-section">{html.escape(page.section)}</div>')
-        cls = ' class="active"' if page == current else ""
+        cls = ' class="active" aria-current="page"' if page == current else ""
         href = html.escape(relative_url(current.target, page.target))
         links.append(f'<a{cls} href="{href}">{html.escape(page.title)}</a>')
     return "\n".join(links)
@@ -461,7 +461,7 @@ def render_page(page: Page, ctx: SiteContext) -> str:
     body = render_markdown(page, ctx)
     css = html.escape(relative_url(page.target, STYLE_TARGET))
     source = html.escape(source_url(ctx, page.source_rel))
-    nav = render_nav(ctx, page)
+    nav = f'<nav class="site-nav" aria-label="Documentation">{render_nav(ctx, page)}</nav>'
     banner = page_banner(page)
     title = html.escape(f"{page.title} - {ctx.site_title}")
     return f"""<!doctype html>
@@ -473,14 +473,17 @@ def render_page(page: Page, ctx: SiteContext) -> str:
   <link rel="stylesheet" href="{css}">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="site-shell">
     <aside class="site-sidebar">
       <a class="site-title" href="{html.escape(relative_url(page.target, ctx.pages[0].target))}">{html.escape(ctx.site_title)}</a>
-      <nav class="site-nav" aria-label="Documentation">
+      <details class="mobile-menu">
+        <summary>Browse guides</summary>
 {nav}
-      </nav>
+      </details>
+      {nav}
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <div class="page-meta"><a href="{source}">Source</a></div>
       {banner}
       <article class="content">
@@ -539,11 +542,34 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 16px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 1rem/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 a {
   color: var(--link);
+}
+
+:focus-visible {
+  outline: 3px solid var(--link);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: 0;
+  transform: translateY(-150%);
+  background: var(--panel);
+  padding: 0.5rem 1rem;
+  z-index: 1;
+}
+
+.skip-link:focus {
+  transform: translateY(0.25rem);
+}
+
+.mobile-menu {
+  display: none;
 }
 
 .site-shell {
@@ -565,7 +591,7 @@ a {
 .site-title {
   color: var(--fg);
   display: block;
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 700;
   margin: 0 0 20px;
   text-decoration: none;
@@ -579,7 +605,7 @@ a {
 
 .site-nav-section {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.875rem;
   font-weight: 700;
   letter-spacing: 0;
   margin: 18px 10px 4px;
@@ -602,16 +628,19 @@ a {
   border-color: var(--link);
   color: var(--fg);
   background: var(--code-bg);
+  font-weight: 700;
 }
 
 .page {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
   max-width: 960px;
   padding: 36px clamp(24px, 5vw, 64px) 72px;
 }
 
 .page-meta {
-  font-size: 14px;
+  font-size: 0.875rem;
   margin-bottom: 14px;
   text-align: right;
 }
@@ -660,13 +689,13 @@ a {
 }
 
 .content h1 {
-  font-size: 36px;
+  font-size: 2.25rem;
   margin-top: 0;
 }
 
 .content h2 {
   border-bottom: 1px solid var(--line);
-  font-size: 26px;
+  font-size: 1.625rem;
   padding-bottom: 4px;
 }
 
@@ -744,10 +773,24 @@ a {
     margin-bottom: 12px;
   }
 
-  .site-nav {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 4px 8px;
+  .site-sidebar > .site-nav {
+    display: none;
+  }
+
+  .mobile-menu {
+    display: block;
+  }
+
+  .mobile-menu summary {
+    color: var(--link);
+    cursor: pointer;
+    padding: 0.5rem 0;
+  }
+
+  .mobile-menu[open] .site-nav {
+    max-height: 55vh;
+    overflow-y: auto;
+    padding: 0.5rem;
   }
 
   .page {

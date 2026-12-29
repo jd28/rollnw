@@ -181,7 +181,7 @@ checks failed moves and an NPC jump onto an occupied spot.
 ### Live stationary guard reproduction
 
 The `GameplayNarrative.ScoutAtTheGate` project provides a two-actor case.
-Start the [scout preview](../tools/client/README.md#replaying-the-scout-conversation)
+Start the [scout preview](../tools/client/docs/playtests.md#replaying-the-scout-conversation)
 and click the street directly beyond the stationary scout. Check that the
 player walks around the scout and can approach to talk without overlapping.
 Pointer picking and movement clearance have different inputs. The rendered

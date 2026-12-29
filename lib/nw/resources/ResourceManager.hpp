@@ -187,8 +187,8 @@ private:
     /// lookup does not duplicate the complete visible-resource registry.
     ResourceRegistry base_twoda_registry_;
 
-    // currentgame and savegame containers are not handled yet. nwsync is not a
-    // gap: support was removed deliberately, see docs/structure/resources.rst.
+    // currentgame and savegame containers are not handled yet.
+    // nwsync was removed deliberately. See lib/nw/docs/resources.md.
 
     std::filesystem::path module_path_;
     ModuleResourceFormat module_format_ = ModuleResourceFormat::invalid;

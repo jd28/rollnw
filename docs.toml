@@ -5,62 +5,149 @@ source_branch = "main"
 [[pages]]
 source = "README.md"
 target = "index.html"
-title = "rollnw"
-section = "Overview"
-status = "transitional"
-notice = "rollnw is in active transition. Older docs and APIs may show a narrower NWN-library view of the project."
+title = "Project overview"
+section = "Start here"
+status = "current"
+
+[[pages]]
+source = "docs/build.md"
+target = "build.html"
+title = "Build and test"
+section = "Start here"
+status = "current"
+
+[[pages]]
+source = "tools/client/README.md"
+target = "client/index.html"
+title = "Client launcher"
+section = "Client"
+status = "current"
+
+[[pages]]
+source = "tools/client/docs/gameplay.md"
+target = "client/gameplay.html"
+title = "Play a module"
+section = "Client"
+status = "current"
+
+[[pages]]
+source = "tools/client/docs/editing.md"
+target = "client/editing.html"
+title = "Edit a module"
+section = "Client"
+status = "current"
+
+[[pages]]
+source = "tools/client/docs/settings.md"
+target = "client/settings.html"
+title = "Display and shortcuts"
+section = "Client"
+status = "current"
+
+[[pages]]
+source = "tools/server/README.md"
+target = "server/index.html"
+title = "Host a local session"
+section = "Server"
+status = "current"
+
+[[pages]]
+source = "tools/server/DEVELOPMENT.md"
+target = "server/development.html"
+title = "Server development"
+section = "Server"
+status = "current"
+
+[[pages]]
+source = "tools/mudl/README.md"
+target = "mudl/index.html"
+title = "Model viewer (mudl)"
+section = "Tools"
+status = "current"
+
+[[pages]]
+source = "tools/mudl/reference.md"
+target = "mudl/reference.html"
+title = "mudl commands"
+section = "Tools"
+status = "current"
 
 [[pages]]
 source = "lib/nw/smalls/docs/index.md"
 target = "smalls/index.html"
-title = "Smalls"
+title = "First Smalls script"
+section = "Scripting"
+status = "current"
+
+[[pages]]
+source = "tools/vscode-smalls/README.md"
+target = "smalls/vscode.html"
+title = "Smalls in VS Code"
+section = "Scripting"
+status = "current"
+
+[[pages]]
+source = "tools/smalls-lsp/README.md"
+target = "smalls/language-server.html"
+title = "Language server"
+section = "Scripting"
+status = "current"
+
+[[pages]]
+source = "tools/smalls-lsp/protocol.md"
+target = "smalls/protocol.html"
+title = "Language server protocol"
 section = "Scripting"
 status = "current"
 
 [[pages]]
 source = "lib/nw/smalls/docs/spec.md"
 target = "smalls/spec.html"
-title = "Smalls Language Spec"
+title = "Language reference"
+section = "Scripting"
+status = "current"
+
+[[pages]]
+source = "lib/nw/smalls/docs/profile-packages.md"
+target = "smalls/profiles.html"
+title = "Profile packages"
 section = "Scripting"
 status = "current"
 
 [[pages]]
 source = "lib/nw/smalls/docs/load-config.md"
 target = "smalls/load-config.html"
-title = "load_config"
+title = "Configuration"
 section = "Scripting"
 status = "current"
 
 [[pages]]
 source = "lib/nw/smalls/docs/propset-architecture.md"
 target = "smalls/propset-architecture.html"
-title = "Propset Architecture"
+title = "Object properties"
 section = "Scripting"
 status = "current"
 
 [[pages]]
-source = "lib/nw/docs/rules.md"
-target = "rules/index.html"
-title = "Rules"
+source = "lib/nw/smalls/docs/conventions.md"
+target = "smalls/conventions.html"
+title = "Runtime conventions"
 section = "Scripting"
-status = "transitional"
-notice = "This describes the older C++ rules/modifier cross section. Active rules authoring work is moving toward Smalls."
+status = "current"
 
 [[pages]]
-source = "lib/nw/docs/script.md"
-target = "script/index.html"
-title = "NWScript Parser"
-section = "Scripting"
-status = "transitional"
-notice = "NWScript parsing remains compatibility tooling. New scripting and rules work should start with Smalls."
+source = "lib/nw/render/README.md"
+target = "render/index.html"
+title = "nw::render"
+section = "Rendering"
+status = "current"
 
 [[pages]]
-source = "lib/nw/docs/objects.md"
-target = "objects/index.html"
-title = "Objects"
-section = "Utility"
-status = "legacy"
-notice = "Object handles and loading remain useful runtime context. New game-data direction is Smalls propsets."
+source = "lib/nw/render/runtime.md"
+target = "render/runtime.html"
+title = "Rendering a frame"
+section = "Rendering"
+status = "current"
 
 [[pages]]
 source = "lib/nw/gfx/README.md"
@@ -70,9 +157,9 @@ section = "Rendering"
 status = "current"
 
 [[pages]]
-source = "lib/nw/render/README.md"
-target = "render/index.html"
-title = "nw::render"
+source = "lib/nw/render/docs/weather.md"
+target = "render/weather.html"
+title = "Area weather"
 section = "Rendering"
 status = "current"
 
@@ -133,36 +220,120 @@ section = "Rendering"
 status = "current"
 
 [[pages]]
-source = "tools/mudl/README.md"
-target = "mudl/index.html"
-title = "mudl"
-section = "Tools"
-status = "current"
-
-[[pages]]
-source = "tools/client/README.md"
-target = "client/index.html"
-title = "rollnw | client"
-section = "Client"
+source = "tools/client/docs/playtests.md"
+target = "client/playtests.html"
+title = "Client playtests"
+section = "Development"
 status = "current"
 
 [[pages]]
 source = "tools/client/docs/transactions.md"
 target = "client/transactions.html"
-title = "Transactions"
-section = "Client"
+title = "Document transactions"
+section = "Development"
 status = "current"
 
 [[pages]]
 source = "tools/ui/README.md"
 target = "client/ui-runtime.html"
-title = "Toolset UI Runtime"
-section = "Client"
+title = "Client UI runtime"
+section = "Development"
+status = "current"
+
+[[pages]]
+source = "tools/ui/runtime.md"
+target = "client/ui-events.html"
+title = "UI events and data"
+section = "Development"
 status = "current"
 
 [[pages]]
 source = "tools/ui/docs/rml_smalls.md"
 target = "client/rml-smalls.html"
-title = "RmlUi And Smalls"
-section = "Client"
+title = "RmlUi and Smalls"
+section = "Development"
+status = "current"
+
+[[pages]]
+source = "benchmarks/README.md"
+target = "benchmarks/index.html"
+title = "Benchmarks"
+section = "Development"
+status = "current"
+
+[[pages]]
+source = "docs/README.md"
+target = "docs/index.html"
+title = "Write and preview guides"
+section = "Development"
+status = "current"
+
+[[pages]]
+source = "docs/releases.md"
+target = "releases.html"
+title = "Releases"
+section = "Development"
+status = "current"
+
+[[pages]]
+source = "lib/nw/README.md"
+target = "library/index.html"
+title = "C++ library"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/kernel.md"
+target = "library/kernel.html"
+title = "Kernel and module loading"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/resources.md"
+target = "library/resources.html"
+title = "Resources"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/formats.md"
+target = "library/formats.html"
+title = "File formats"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/serialization.md"
+target = "library/serialization.html"
+title = "GFF and JSON"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/text.md"
+target = "library/text.html"
+title = "Text and localization"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/objects.md"
+target = "objects/index.html"
+title = "Runtime objects"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/rules.md"
+target = "rules/index.html"
+title = "Game rules"
+section = "Library reference"
+status = "current"
+
+[[pages]]
+source = "lib/nw/docs/script.md"
+target = "script/index.html"
+title = "NWScript parser"
+section = "Library reference"
 status = "current"
