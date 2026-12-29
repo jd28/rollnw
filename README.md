@@ -1,18 +1,18 @@
 # rollnw
 
 **rollnw** is a modern, open-source RPG engine and toolset inspired by
-*Neverwinter Nights* (NWN). The project is written in C++ and is under
-active development.
+*Neverwinter Nights* (NWN). The goal is to give anyone the tools to turn
+a story they’ve imagined into a world others can explore and shape.
 
-NWN gave players the tools to build adventures, run sessions as Dungeon
-Masters, and host persistent worlds. The goal of rollnw is to extend that
-creative control to the design of the game itself.
+NWN let players build adventures, run sessions as Dungeon Masters, and
+host persistent worlds. rollnw aims to extend that creative control to
+the design of the game itself.
 
 [Explore the client](tools/client/README.md) · [Watch collaborative editing](https://youtu.be/RPTEqQSBILA) · [Follow the roadmap](ROADMAP.md)
 
 ## An engine for original RPGs
 
-The engine handles rendering, navigation, and networking. Game authors
+The C++ engine handles rendering, navigation, and networking. Game authors
 define rules in [Smalls](lib/nw/smalls/docs/index.md), rollnw's scripting
 language. This lets a project specify how characters advance, which actions
 they can take, and how the game resolves those actions.
@@ -58,8 +58,9 @@ cmake --build --preset linux-renderer-dev --target rollnw-client mudl
 
 [Documentation](docs/README.md) · [Releases](docs/releases.md) · [Issues](issues/README.md)
 
-Smalls evolves with the scripting needs of RPG authors. Its syntax, script
-APIs, and the engine's C++ interfaces can change. Pin a revision for builds.
+rollnw is under active development. Smalls evolves with the scripting needs
+of RPG authors. Its syntax, script APIs, and the engine's C++ interfaces can
+change. Pin a revision for builds.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![ci](https://github.com/jd28/rollnw/actions/workflows/ci.yml/badge.svg)](https://github.com/jd28/rollnw/actions/workflows/ci.yml)
