@@ -628,6 +628,8 @@ int main(int argc, char** argv)
                     }
                     ticks_ran = plan.tick_count;
                     for (uint32_t step = 0; step < plan.tick_count; ++step) {
+                        // advance_sim_clock has already counted the whole catch-up batch.
+                        sim_runtime.world.clock.current_tick = plan.first_tick + step;
                         SimTickStats sim_stats{};
                         step_sim_world(sim_runtime, sim_stats);
                         SimPublishStats pub_stats{};

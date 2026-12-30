@@ -353,6 +353,9 @@ void VirtualMachine::close_upvalues(CallFrame& frame)
         Upvalue* next = uv->next;
         uv->closed = *uv->location;
         uv->location = &uv->closed;
+        if (uv->closed.storage == ValueStorage::heap && rt_->gc()) {
+            rt_->gc()->write_barrier(uv->heap_ptr, uv->closed.data.hptr);
+        }
         uv = next;
     }
     frame.open_upvalues = nullptr;
@@ -1919,33 +1922,15 @@ dispatch_top:
                 bool is_local = (desc & 0x1) != 0;
                 uint8_t index = static_cast<uint8_t>(desc >> 1);
 
-                if (is_local) {
-                    Upvalue* uv = get_or_create_upvalue(frame, index);
-                    closure->upvalues.push_back(uv);
-                    if (rt_->gc() && uv) {
-                        if (uv->heap_ptr.value != 0) {
-                            rt_->gc()->write_barrier(closure_ptr, uv->heap_ptr);
-                        }
-                        if (!uv->is_open() && uv->closed.storage == ValueStorage::heap && uv->closed.data.hptr.value != 0) {
-                            rt_->gc()->write_barrier(closure_ptr, uv->closed.data.hptr);
-                        }
-                    }
-                } else {
-                    if (!frame.closure || index >= frame.closure->upvalues.size()) {
-                        fail("Closure upvalue index out of range");
-                        ok = false;
-                        break;
-                    }
-                    Upvalue* uv = frame.closure->upvalues[index];
-                    closure->upvalues.push_back(uv);
-                    if (rt_->gc() && uv) {
-                        if (uv->heap_ptr.value != 0) {
-                            rt_->gc()->write_barrier(closure_ptr, uv->heap_ptr);
-                        }
-                        if (!uv->is_open() && uv->closed.storage == ValueStorage::heap && uv->closed.data.hptr.value != 0) {
-                            rt_->gc()->write_barrier(closure_ptr, uv->closed.data.hptr);
-                        }
-                    }
+                if (!is_local && (!frame.closure || index >= frame.closure->upvalues.size())) {
+                    fail("Closure upvalue index out of range");
+                    ok = false;
+                    break;
+                }
+                Upvalue* uv = is_local ? get_or_create_upvalue(frame, index) : frame.closure->upvalues[index];
+                closure->upvalues.push_back(uv);
+                if (rt_->gc() && uv) {
+                    rt_->gc()->write_barrier(closure_ptr, uv->heap_ptr);
                 }
             }
             if (!ok) { break; }
@@ -1968,6 +1953,14 @@ dispatch_top:
         Upvalue* uv = frame.closure->upvalues[b];
         if (!uv) {
             fail("Upvalue is null");
+            DISPATCH();
+        }
+        // An indirectly captured closure may escape its frame via a container.
+        // Stack offsets belong to the declaring frame. Propset borrows expire
+        // when that frame closes, even if the closure itself is still rooted.
+        if (uv->location->storage == ValueStorage::stack
+            || (!uv->is_open() && uv->location->storage == ValueStorage::propset)) {
+            fail("Cannot read a frame-bound capture. Capture a field or object handle instead.");
             DISPATCH();
         }
         reg(a) = *uv->location;

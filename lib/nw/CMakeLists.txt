@@ -158,6 +158,7 @@ add_library(nw-core STATIC
     smalls/native/core_prelude.cpp
     smalls/native/core_string.cpp
     smalls/native/core_test.cpp
+    smalls/native/core_time.cpp
     smalls/native/core_types.cpp
     smalls/native/core_text_values.cpp
     smalls/native/core_terrain.cpp

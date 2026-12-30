@@ -1301,10 +1301,11 @@ PreviewTickStats tick_toolset_preview(
         if (state.loot.chest != ObjectHandle{} && !server::can_loot(state.loot.chest, state.item_area, position)) {
             server::close_loot(state.loot, events);
         }
+        server::SimScriptTickStats scripts;
         if (!events.pending.empty()) {
-            server::SimScriptTickStats scripts;
             server::flush_sim_events(state.runtime, scripts);
         }
+        server::dispatch_delayed_commands(state.runtime, scripts);
         if (state.loot.dirty) {
             if (state.loot.chest == ObjectHandle{}) { state.open_container = ObjectHandle{}; }
             ++state.item_revision;

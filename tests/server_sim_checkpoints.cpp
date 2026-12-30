@@ -623,7 +623,27 @@ TEST(SimCheckpoints, FullSimRuntimeCaptureAsyncWriteAndRestore)
     std::string io_err;
     ASSERT_TRUE(read_live_checkpoint_file(ckpt_path, loaded_snap, io_err)) << io_err;
     std::string restore_diag;
+    auto& rt = nw::kernel::runtime();
+    ASSERT_TRUE(rt.load_module_from_source("test.pending", R"(
+import core.time as Time;
+fn arm(): bool { return Time.delay_ticks(1, fn() { panic("expired world"); }); }
+)"));
+    const auto roots = rt.pinned_root_count();
+    {
+        SimExecutionScope scope{sim_b.world};
+        const auto armed = rt.execute_script("test.pending", "arm");
+        ASSERT_TRUE(armed.ok()) << armed.error_message;
+        ASSERT_TRUE(armed.value.data.bval);
+    }
+    LiveCheckpointSnapshot while_pending;
+    ASSERT_TRUE(capture_live_checkpoint(sim_b, while_pending));
+    EXPECT_EQ(rt.pinned_root_count(), roots + 1);
+    while_pending.ticks_per_second = 0;
+    EXPECT_FALSE(restore_live_checkpoint(sim_b, while_pending, restore_diag));
+    EXPECT_EQ(rt.pinned_root_count(), roots + 1);
     ASSERT_TRUE(restore_live_checkpoint(sim_b, loaded_snap, restore_diag)) << restore_diag;
+    EXPECT_EQ(rt.pinned_root_count(), roots);
+    EXPECT_EQ(sim_b.world.delayed_commands->size(), 0u);
 
     // Verify world clock, seed, and exact PRNG continuity.
     EXPECT_EQ(sim_b.world.seed, 0xCAFEBABE1234ULL);

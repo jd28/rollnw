@@ -27,7 +27,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
    ↓
 [EARLY]   6. Multi-Player Co-op Sessions
 
-[DRAFT]     Area weather and water (independent)
+[DONE]      Area weather and water (presentation baseline, independent)
 [UNSTARTED] Track T (independent): Multi-Tileset Areas → Seam Blend → Paintable Terrain
 [ACTIVE]    Platform Track (independent): Linux/Windows Vulkan · macOS Metal · iPadOS
 ```
@@ -154,15 +154,24 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 
 ## Independent Tracks
 
-### Area weather and water · `Playable draft`
+### Area weather and water · `Done (Baseline)`
 
-[Native weather tracks](lib/nw/render/docs/weather.md) drive sky, light,
-visibility, wind, water, wet surfaces, rain and snow. Imported areas use
-their authored chances. The [scout encounter](tools/client/docs/playtests.md#replaying-the-scout-conversation)
-runs a short storm on the live clock. Local previews leave the module intact.
+- **Weather** follows the server clock in live play. [Native tracks](lib/nw/render/docs/weather.md)
+  and forecasts from imported areas drive clouds, lighting, wind and wet
+  surfaces. The [scout encounter](tools/client/docs/playtests.md#replaying-the-scout-conversation)
+  cycles through rain, snow and clearing skies in 26 seconds.
+  [Local previews](tools/client/docs/editing.md#local-weather-commands) leave the area unchanged.
+- **Water** reflects the sky and nearby banks. Wind drives waves and
+  whitecaps. Rain adds ripples.
+  [Shoreline foam](lib/nw/render/docs/weather.md#waves-and-shoreline)
+  follows hulls and bridge piers. Raised decks no longer create foam below them.
+- **The [liquid editor](tools/client/docs/editing.md#change-a-pool)** lets
+  authors tint connected pools and choose from seven materials. Both lava
+  styles light nearby surfaces when area lights are enabled.
 
-[Exterior shelter](issues/weather-exposure.md) and snow accumulation remain
-open. The current weather system affects presentation only.
+Weather affects presentation only. [Exterior shelter](issues/weather-exposure.md),
+snow accumulation and [water quality checks](issues/water-quality.md) for
+areas with multiple water levels remain open.
 
 ### Track T — Paintable Terrain · `Unstarted`
 - Single-tileset terrain brush exists; multi-tileset areas, narrow seam blend

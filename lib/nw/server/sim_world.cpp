@@ -108,6 +108,7 @@ void clear_area_slot(AreaSimState& area) noexcept
 SimExecutionScope::SimExecutionScope(SimWorld& sim) noexcept
     : previous_rng_(bind_active_dice_rng(&sim.world_rng))
     , previous_scheduler_(combat::bind_scheduler_state(&sim.combat_scheduler))
+    , delayed_scope_(sim.delayed_commands.get(), sim.clock.current_tick)
 {
 }
 
@@ -144,6 +145,7 @@ bool initialize_sim_world(SimWorld& sim, const World& world, RunMode mode,
     staged.service_generation = world.service_generation;
     staged.seed = seed;
     staged.clock = staged_clock;
+    staged.delayed_commands = std::make_unique<smalls::DelayedCommands>();
     staged.world_rng = DiceRng::from_seed(seed);
     staged.combat_scheduler.sync_service_generation(world.service_generation);
     staged.areas.resize(area_capacity);

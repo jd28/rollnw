@@ -542,10 +542,12 @@ TEST(ServerLifecycleAndConversation, WireProtocolAndSimRuntimeHooks)
 
     ASSERT_NE(rt.load_module_from_source("test.p3_hooks", R"(
 import core.object as Obj;
+import core.time as Time;
 
 var g_mod_load: int = 0;
 var g_mod_enter: int = 0;
 var g_mod_leave: int = 0;
+var g_removed: int = 0;
 var g_mod_pdeath: int = 0;
 var g_mod_hb: int = 0;
 var g_mod_ud: int = 0;
@@ -557,7 +559,14 @@ var g_ud_param: string = "";
 
 fn on_mod_load(_m: object) { g_mod_load = g_mod_load + 1; }
 fn on_mod_enter(_m: object, _p: object) { g_mod_enter = g_mod_enter + 1; }
-fn on_mod_leave(_m: object, _p: object) { g_mod_leave = g_mod_leave + 1; }
+fn on_mod_leave(_m: object, player: object) {
+    g_mod_leave += 1;
+    assert(Obj.is_valid(player));
+    assert(Time.delay_ticks(1, fn() {
+        if (!Obj.is_valid(player)) { g_removed += 1; }
+    }));
+}
+fn removed(): int { return g_removed; }
 fn on_mod_pdeath(_m: object, _p: object) { g_mod_pdeath = g_mod_pdeath + 1; }
 fn on_mod_hb(_m: object) { g_mod_hb = g_mod_hb + 1; }
 fn on_mod_ud(_m: object) { g_mod_ud = g_mod_ud + 1; g_ud_param = Obj.get_script_param("event_id"); }
@@ -807,6 +816,10 @@ fn set_cre_conv(cre: Creature, dlg: string) {
     nw::server::release_sim_session_on_disconnect(sim, 0);
     EXPECT_EQ(read_script_int(rt, "test.p3_hooks", "get_area_exit"), 1);
     EXPECT_EQ(read_script_int(rt, "test.p3_hooks", "get_mod_leave"), 1);
+    EXPECT_EQ(read_script_int(rt, "test.p3_hooks", "removed"), 0);
+    ++sim.world.clock.current_tick;
+    ASSERT_TRUE(nw::server::step_sim_world(sim, stats));
+    EXPECT_EQ(read_script_int(rt, "test.p3_hooks", "removed"), 1);
 
     objects.destroy(npc->handle());
     objects.destroy(plc->handle());

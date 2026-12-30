@@ -2315,6 +2315,7 @@ Closure* Runtime::get_closure(HeapPtr ptr) const
 Upvalue* Runtime::alloc_upvalue()
 {
     HeapPtr ptr = heap_.allocate(sizeof(Upvalue), alignof(Upvalue), invalid_type_id);
+    heap_.get_header(ptr)->is_upvalue = 1;
     auto* uv = new (heap_.get_ptr(ptr)) Upvalue();
     uv->heap_ptr = ptr;
     return uv;

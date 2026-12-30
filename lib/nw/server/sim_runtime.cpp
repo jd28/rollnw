@@ -3908,6 +3908,7 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             out_stats.actions_submitted += result.status == gameplay::ActionStatus::accepted;
         }
     }
+    dispatch_delayed_commands(runtime, out_stats.scripts);
     sync_dirty_journals_to_sessions(runtime);
     if (out_timings) {
         out_timings->s6b_scripts_heartbeats_ns = elapsed_ns(s6b_start, SteadyClock::now());
@@ -4782,6 +4783,41 @@ size_t enqueue_sim_events(SimRuntime& runtime, std::span<const gameplay::GameEve
         return 0;
     }
     return gameplay::enqueue_game_events(runtime.game_events, events);
+}
+
+void dispatch_delayed_commands(SimRuntime& runtime, SimScriptTickStats& stats)
+{
+    auto& world = runtime.world;
+    const auto tick = world.clock.current_tick;
+    if (!world.delayed_commands || !world.delayed_commands->due(tick) || world.clock.paused) { return; }
+
+    const auto& budget = runtime.script_budget;
+    const auto call_limit = budget.per_call_gas_limit ? budget.per_call_gas_limit : sim_default_per_call_gas_limit;
+    const auto tick_limit = budget.per_tick_gas_budget ? budget.per_tick_gas_budget : sim_default_per_tick_gas_budget;
+    SimExecutionScope scope{world};
+    gameplay::ScopedJournalRuntimeBinding journal_scope{kernel::runtime(), &runtime.journal, tick};
+    while (stats.total_gas_used < tick_limit) {
+        const auto limit = std::min(call_limit, tick_limit - stats.total_gas_used);
+        smalls::ExecutionResult result{};
+        const auto start = std::chrono::steady_clock::now();
+        if (!world.delayed_commands->execute_due(tick, limit, result)) { break; }
+        stats.vm_exec_ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start)
+                .count());
+        ++stats.requested;
+        ++stats.dispatched;
+        stats.total_gas_used += std::min(result.gas_used, limit);
+        if (result.ok()) {
+            ++stats.succeeded;
+        } else {
+            if (result.gas_exhausted) {
+                ++stats.gas_exhausted;
+            } else {
+                ++stats.errors;
+            }
+            LOG_F(WARNING, "[sim/scripts] delayed command failed at tick {} in '{}': {}", tick, result.error_module, result.error_message);
+        }
+    }
 }
 
 bool flush_sim_events(SimRuntime& runtime, SimScriptTickStats& out_stats)
