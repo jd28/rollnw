@@ -570,12 +570,18 @@ describe behavior within a revision. When updating a project, use the
 - Lexical capture by reference (Lua-style upvalues)
 - Mutations in a closure update the captured variable
 - Closures share upvalues when capturing the same variable
-- Upvalues close when the owning frame exits (return or error unwind)</p>
+- Upvalues close when the owning frame exits (return or error unwind)
+- Reading a frame-relative stack offset from a closure, or a borrowed
+  propset after its frame has closed, produces a runtime error. Capture a
+  field or a handle and look up the propset again when needed.</p>
+<p>In a running simulation, <a href="index.html#run-code-later-in-a-live-world"><code>core.time.delay_ticks</code></a>
+retains a <code>fn()</code> until it runs or is cancelled. It rejects direct captures
+of frame-backed structs and borrowed propsets when scheduling.</p>
 <h4 id="implementation_4">Implementation</h4>
 <p><strong>Status</strong>: Complete</p>
 <p><strong>Key files</strong>:
 - <code>lib/nw/smalls/Bytecode.hpp</code> — <code>CLOSURE</code>, <code>GETUPVAL</code>, <code>SETUPVAL</code>, <code>CLOSEUPVALS</code>, <code>CALLCLOSURE</code> opcodes
-- <code>lib/nw/smalls/runtime.hpp</code> — <code>Upvalue</code> struct, <code>ClosureObject</code>
+- <code>lib/nw/smalls/runtime.hpp</code> — <code>Upvalue</code> and <code>Closure</code>
 - <code>lib/nw/smalls/AstCompiler.hpp</code> — <code>compile_lambda()</code>, upvalue index management</p>
 <h3 id="generics">Generics</h3>
 <p><strong>Status</strong>: Complete — Full support for generic functions with type inference and on-demand monomorphization.</p>

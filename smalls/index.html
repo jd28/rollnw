@@ -161,6 +161,28 @@ cmake<span class="w"> </span>--build<span class="w"> </span>build<span class="w"
 The final argument is the module name without <code>.smalls</code>. The <code>-I</code> option
 locates your file. If <code>print</code> is unknown, check the <code>--scripts</code> path to the
 standard library.</p>
+<h2 id="run-code-later-in-a-live-world">Run code later in a live world</h2>
+<p>Use <code>core.time.delay_ticks</code> in a gameplay script. At 60 ticks per second,
+this example prints the target's name a second later if it still exists.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">import</span> <span class="n">core</span><span class="p">.</span><span class="kt">object</span> <span class="k">as</span> <span class="nc">Obj</span><span class="p">;</span>
+<span class="k">import</span> <span class="n">core</span><span class="p">.</span><span class="n">time</span> <span class="k">as</span> <span class="nc">Time</span><span class="p">;</span>
+
+<span class="k">fn</span> <span class="n">announce_later</span><span class="p">(</span><span class="n">target</span><span class="p">:</span> <span class="kt">object</span><span class="p">):</span> <span class="kt">bool</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nc">Time</span><span class="p">.</span><span class="n">delay_ticks</span><span class="p">(</span><span class="mi">60</span><span class="p">,</span> <span class="k">fn</span><span class="p">()</span> <span class="p">{</span>
+        <span class="k">if</span> <span class="p">(</span><span class="nc">Obj</span><span class="p">.</span><span class="n">is_valid</span><span class="p">(</span><span class="n">target</span><span class="p">))</span> <span class="p">{</span> <span class="n">println</span><span class="p">(</span><span class="nc">Obj</span><span class="p">.</span><span class="n">get_name</span><span class="p">(</span><span class="n">target</span><span class="p">));</span> <span class="p">}</span>
+    <span class="p">});</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>The call returns immediately. A delay of zero runs on the next tick.
+Pausing freezes the countdown. Callbacks due together run in the order
+scheduled, subject to the world's script budget.</p>
+<p>Capture individual fields or object handles. The call returns <code>false</code>
+for direct captures of stack-backed structs or borrowed property records,
+a missing callback, a negative or overflowing delay, a full queue or a
+call outside a running simulation.</p>
+<p>Stopping F9 clears its own queue. Restoring a checkpoint clears that
+world's queue. Unloading compiled scripts clears every queue in the VM.</p>
 <h2 id="next-steps">Next steps</h2>
 <ul>
 <li><a href="vscode.html">Edit scripts in VS Code</a> or <a href="language-server.html">connect a language client</a>.</li>
