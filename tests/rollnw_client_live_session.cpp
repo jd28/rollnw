@@ -1244,8 +1244,14 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     // The quickbar requests the owner's shortcuts before the scout conversation.
     ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = 0}));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory.has_value(); }));
-    ASSERT_EQ(session.inventory->quick_abilities.size(), 1u);
-    EXPECT_EQ(session.inventory->quick_abilities.front().uses, 3);
+    const auto& spells = session.inventory->quick_abilities;
+    ASSERT_EQ(spells.size(), 2u);
+    EXPECT_EQ(spells[0].name, "Magic Missile");
+    EXPECT_EQ(spells[0].uses, 3);
+    EXPECT_TRUE(spells[0].hostile);
+    EXPECT_EQ(spells[1].name, "Cure Light Wounds");
+    EXPECT_EQ(spells[1].uses, 2);
+    EXPECT_FALSE(spells[1].hostile);
     ASSERT_NO_FATAL_FAILURE(send({Kind::start_conversation, scout}));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 2; }));
     ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 1}));
