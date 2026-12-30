@@ -472,6 +472,18 @@ AreaCreatureAnimationStats update_area_creature_animations(
         instance->animation.overlay = {};
         LocomotionClipSelection selection;
         const auto clip = [&](Motion motion) { return find_creature_clip(*model, motions[motion].clips); };
+        // Use the same gesture for the stage, its outgoing blend and recovery.
+        // A rig may only supply the profile's default clips.
+        const auto cast_key = cast == scene.casts.end() ? input->cast_key : cast->key;
+        const auto recipe = cast_key == UINT64_MAX ? scene.cast_recipes.end() : scene.cast_recipes.find(cast_key);
+        const auto spell_clip = [&](Motion motion) {
+            if (recipe != scene.cast_recipes.end()) {
+                const auto& name = motion == Motion::conjure ? recipe->second.conjure_clip : recipe->second.cast_clip;
+                const auto index = find_render_model_animation_clip(*model, name);
+                if (index != UINT32_MAX) { return index; }
+            }
+            return clip(motion);
+        };
         const auto guard_clip = [&](Motion motion) {
             if (input->alternate_guard) {
                 const auto index = find_creature_clip(*model, motions[motion].alternate_clips);
@@ -515,14 +527,14 @@ AreaCreatureAnimationStats update_area_creature_animations(
             case Action::cast: {
                 const bool releasing = action == Action::cast;
                 const auto motion = releasing ? Motion::cast : Motion::conjure;
-                selection.clip = clip(motion);
+                selection.clip = spell_clip(motion);
                 if (selection.clip == UINT32_MAX) { break; }
                 const float window = input->action_duration > 0.0f ? input->action_duration : motions[motion].duration;
                 if (window <= 0.0f) { break; }
-                if (releasing) {
+                if (releasing && (recipe == scene.cast_recipes.end() || recipe->second.conjure_fraction > 0.f)) {
                     const float blend = std::min(window, motions[motion].delay);
                     if (action_time < blend) {
-                        const auto previous = clip(Motion::conjure);
+                        const auto previous = spell_clip(Motion::conjure);
                         if (previous != UINT32_MAX) {
                             instance->animation.overlay = {previous, model->animations[previous].duration,
                                 1.0f - glm::smoothstep(0.0f, blend, action_time)};
@@ -571,10 +583,10 @@ AreaCreatureAnimationStats update_area_creature_animations(
                 continue;
             }
         }
-        // Keep the last hand pose over the moving base, including changes
+        // Keep the last casting pose over the moving base, including changes
         // of direction during recovery. New actions take priority.
         if (action == Action::none && cast != scene.casts.end() && cast->recovery >= 0.f) {
-            const auto index = clip(Motion::cast);
+            const auto index = spell_clip(Motion::cast);
             const float blend = motions[Motion::cast].delay;
             if (index != UINT32_MAX && blend > 0.f && cast->duration > 0.f) {
                 const float progress = std::clamp(cast->stage_time / cast->duration, 0.f, 1.f);

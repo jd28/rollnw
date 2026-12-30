@@ -139,6 +139,10 @@ type SpellEntry {
     vs_components: string;   // active spells.2da VS (v/s/vs/-)
     conj_time_ms:  int;      // active spells.2da ConjTime (ms)
     cast_time_ms:  int;      // active spells.2da CastTime (ms)
+    conj_anim: string;
+    cast_anim: string;
+    conj_head_visual: string;
+    cast_head_visual: string;
     conj_hand_visual: string;
     cast_hand_visual: string;
     conj_sound: string;

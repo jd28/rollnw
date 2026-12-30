@@ -562,17 +562,17 @@ render::viewer::SceneCastRecipe load_cast_recipe(int32_t domain, int32_t ability
     const auto profile = rt.profile_module_for_hook("cast_recipe");
     if (profile.empty()) { return {}; }
     const auto result = rt.execute_script(profile, "cast_recipe", {smalls::Value::make_int(domain), smalls::Value::make_int(ability)});
-    if (!valid_recipe(result, 8)) { return {}; }
+    if (!valid_recipe(result, 11)) { return {}; }
     const auto& row = result.value;
     const auto split = rt.read_struct_field(row.data.hptr, row.type_id, "conjure_fraction");
     if (split.type_id != rt.float_type() || !std::isfinite(split.data.fval)
         || split.data.fval < 0.0f || split.data.fval > 1.0f) { return {}; }
-    const auto socket = recipe_text(row, "socket");
-    const auto conjure = recipe_text(row, "conjure");
-    const auto cast = recipe_text(row, "cast");
     render::viewer::SceneCastRecipe phases{
-        split.data.fval, import_visual(conjure, socket, true), import_visual(cast, socket, true),
-        {recipe_sound(row, "male_voice"), recipe_sound(row, "female_voice")}};
+        split.data.fval,
+        import_visual(recipe_text(row, "conjure"), recipe_text(row, "conjure_socket"), true),
+        import_visual(recipe_text(row, "cast"), recipe_text(row, "cast_socket"), true),
+        {recipe_sound(row, "male_voice"), recipe_sound(row, "female_voice")},
+        recipe_text(row, "conjure_clip"), recipe_text(row, "cast_clip")};
     phases.conjure.sound = recipe_sound(row, "conjure_sound");
     phases.cast.sound = recipe_sound(row, "cast_sound");
     return phases;
@@ -668,7 +668,7 @@ void apply_cast_animation(render::viewer::AreaCreatureAnimationInput& input, flo
     input.action_time = std::min(input.action_duration, releasing ? seconds - conjure : seconds);
 }
 
-// Both F9 and live supply the complete animation batch. Hand particles are
+// Both F9 and live supply the complete animation batch. Casting particles are
 // owned by the current phase. Cancellation or disappearance removes them
 // immediately, without touching already released projectiles.
 void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const render::viewer::AreaCreatureAnimationInput> animations, PlaySounds& sounds)

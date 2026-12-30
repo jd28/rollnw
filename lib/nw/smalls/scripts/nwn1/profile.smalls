@@ -721,7 +721,7 @@ fn item_drops_on_death(item: Item): bool {
 }
 
 fn cast_recipe(domain: int, ability: int): Spells.CastRecipe {
-    return Spells.hand_visuals(T.Spell(domain == Ability.domain_spell ? ability : -1));
+    return Spells.cast_recipe(T.Spell(domain == Ability.domain_spell ? ability : -1));
 }
 
 fn visual_recipe(row: int): Vfx.VisualRecipe {

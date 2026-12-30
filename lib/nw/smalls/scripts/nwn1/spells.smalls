@@ -160,7 +160,10 @@ fn cast_time_ticks(spell: Spell): int {
 type CastRecipe {
     conjure: string;
     cast: string;
-    socket: string;
+    conjure_socket: string;
+    cast_socket: string;
+    conjure_clip: string;
+    cast_clip: string;
     conjure_fraction: float;
     conjure_sound: string;
     male_voice: string;
@@ -168,15 +171,41 @@ type CastRecipe {
     cast_sound: string;
 };
 
-fn hand_visuals(spell: Spell): CastRecipe {
+fn _cast_clip(gesture: string): string {
+    var kind = String.to_lower(gesture);
+    if (kind == "out") { return "castout"; }
+    if (kind == "area") { return "castarea"; }
+    if (kind == "up") { return "castup"; }
+    if (kind == "self") { return "castself"; }
+    if (kind == "touch" || kind == "point") { return "castpoint"; }
+    return "";
+}
+
+fn cast_recipe(spell: Spell): CastRecipe {
     var result = CastRecipe {
-        conjure = "", cast = "", socket = "handconjure", conjure_fraction = -1.0,
+        conjure = "", cast = "", conjure_socket = "handconjure", cast_socket = "handconjure",
+        conjure_clip = "", cast_clip = "", conjure_fraction = -1.0,
         conjure_sound = "", male_voice = "", female_voice = "", cast_sound = "",
     };
     if (!exists(spell)) { return result; }
     var entry = Array.get(_spells, spell as int);
-    result.conjure = entry.conj_hand_visual;
+    var gesture = String.to_lower(entry.conj_anim);
+    if (gesture == "hand") { result.conjure_clip = "conjure1"; }
+    if (gesture == "head") { result.conjure_clip = "conjure2"; }
+    result.cast_clip = _cast_clip(entry.cast_anim);
+    // As in mudl, the gesture picks the socket even when the only model
+    // is in the other column (e.g. Acid Fog and Cone of Cold).
+    if (gesture == "head" || (gesture != "hand" && entry.conj_hand_visual == "")) {
+        result.conjure_socket = "headconjure";
+        result.conjure = entry.conj_head_visual != "" ? entry.conj_head_visual : entry.conj_hand_visual;
+    } else {
+        result.conjure = entry.conj_hand_visual != "" ? entry.conj_hand_visual : entry.conj_head_visual;
+    }
     result.cast = entry.cast_hand_visual;
+    if (result.cast == "" && entry.cast_head_visual != "") {
+        result.cast = entry.cast_head_visual;
+        result.cast_socket = "headconjure";
+    }
     result.conjure_sound = entry.conj_sound;
     result.male_voice = entry.conj_male;
     result.female_voice = entry.conj_female;

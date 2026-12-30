@@ -473,6 +473,33 @@ TEST(LivePlayClientTest, SyncLivePlayHudStateCoversVitalsResyncConversationAndJo
 
 #ifdef ROLLNW_TEST_HAS_SCENE
 
+TEST(LivePlayClientTest, SpellGesturesAndSocketsFollowTheActiveTable)
+{
+    using namespace render::viewer;
+    if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop spell models unavailable"; }
+    PreviewScene scene;
+    AreaCreatureAnimationInput input;
+    struct Example {
+        int id;
+        const char* conjure;
+        const char* cast;
+    };
+    for (const auto& spell : {Example{107, "conjure1", "castout"}, {58, "conjure1", "castarea"},
+             {32, "conjure1", "castpoint"}, {102, "conjure1", "castself"}, {100, "conjure2", "castup"},
+             {0, "conjure2", "castarea"}, {25, "conjure1", "castout"}}) {
+        SCOPED_TRACE(spell.id);
+        apply_cast_animation(input, 0.f, 0, spell.id, 150, &scene);
+        ASSERT_TRUE(scene.cast_recipes.contains(input.cast_key));
+        const auto& recipe = scene.cast_recipes.at(input.cast_key);
+        EXPECT_EQ(recipe.conjure_clip, spell.conjure);
+        EXPECT_EQ(recipe.cast_clip, spell.cast);
+        EXPECT_EQ(recipe.conjure.target_socket, std::string_view{spell.conjure} == "conjure2" ? "headconjure" : "handconjure");
+    }
+    apply_cast_animation(input, 1.f, 0, 690, 150, &scene);
+    ASSERT_TRUE(scene.cast_recipes.contains(input.cast_key));
+    EXPECT_EQ(scene.cast_recipes.at(input.cast_key).cast.target_socket, "headconjure");
+}
+
 TEST(LivePlayClientTest, SoundOnlyCastPlaysEachPhaseOnceAndStopsOnInterruption)
 {
     using namespace render::viewer;
@@ -3702,6 +3729,42 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
 TEST(GameplayNarrative, MissingPatrol)
 {
     replay_missing_patrol(false, server::RunMode::preview_game, server::SimSessionRole::player);
+}
+
+TEST(GameplayNarrative, WatchPreviewTargetsCasterWithoutCloningOrBypassingSpellChecks)
+{
+    const std::filesystem::path path{"tmp/gameplay/watch_self"};
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(path, false));
+    auto* module = kernel::load_module(path);
+    ASSERT_TRUE(module);
+    auto* area = module->get_area(0);
+    ASSERT_TRUE(area);
+    ToolsetPreviewSession preview;
+    const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+    const auto* detached = kernel::objects().get<Area>(toolset_preview_item_world(preview).area);
+    ASSERT_TRUE(detached);
+    const auto count = detached->creatures.size();
+    const auto spells = server::project_quick_abilities(started.actor);
+    ASSERT_EQ(spells.size(), 1u);
+    server::SimCommand cast{.target = started.actor, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
+    EXPECT_FALSE(preview.queue_ability(cast));
+
+    // Mage Armor can target the caster, but the recruit hasn't prepared it.
+    cast.param1 = 102;
+    cast.flags = 0;
+    ASSERT_TRUE(preview.queue_ability(cast));
+    std::array<PreviewInputSample, 1> samples{};
+    std::array<ObjectSpatialState, 1> position{};
+    std::array<PreviewActorLocomotion, 1> motion{};
+    const auto result = tick_toolset_preview(preview, samples, position, motion);
+    EXPECT_EQ(result.status, PreviewStatus::ok);
+    EXPECT_EQ(toolset_preview_action_state(preview).target, started.actor);
+    EXPECT_EQ(result.action_result.status, gameplay::ActionStatus::rejected);
+    EXPECT_EQ(detached->creatures.size(), count);
+    EXPECT_EQ(server::project_quick_abilities(started.actor).at(0).uses, spells[0].uses);
+    stop_toolset_preview(preview);
+    kernel::unload_module();
 }
 
 TEST(GameplayNarrative, WatchPreviewSpellLeavesAuthoredWolfUntouched)

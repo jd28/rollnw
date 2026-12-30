@@ -7,8 +7,9 @@ Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolutio
 [The Missing Patrol](../tools/client/docs/playtests.md#playing-the-missing-patrol)
 grants three prepared casts of Magic Missile. The NWN1 profile projects
 creature shortcuts through `quickbar_abilities` and owns eligibility, damage
-and prepared slots. F9, Direct and Play submit `use_ability`. F9 copies each
-target on first use and discards the copies on exit.
+and prepared slots. F9, Direct and Play submit `use_ability`. Non-hostile
+shortcuts can target the caster directly. F9 copies authored creatures on
+first use and discards the copies on exit.
 
 The client asks the profile for `quickbar_icon(domain, ability)` when the
 list changes. NWN1 reads `IconResRef` from the active `spells.2da`. The
@@ -67,17 +68,27 @@ wire versions. The server and client need matching builds for casting.
 ### Spell animation and sound for the Watch
 
 The profile maps `game_magic` to the installed magic pointer. F9, Direct
-and Play attach the spell row's `ConjHandVisual` and `CastHandVisual` to
-`handconjure`. The animation and particles share the current stage time.
+and Play use the same [casting recipe](../lib/nw/smalls/scripts/nwn1/spells.smalls).
+The client caches it once per spell in a scene. Missing gestures or clips
+fall back to the rig's configured animations.
+
+| Stage | Values in `spells.2da` | Animation clips in the same order |
+| --- | --- | --- |
+| `ConjAnim` | hand, head | `conjure1`, `conjure2` |
+| `CastAnim` | out, up, area, self, touch or point | `castout`, `castup`, `castarea`, `castself`, `castpoint` |
+
+The conjuring gesture selects `handconjure` or `headconjure`. If the
+matching visual is missing, the other column can supply the model for
+that socket. At release, `CastHandVisual` takes precedence over
+`CastHeadVisual`. The animation and particles share the current stage time.
 Live play uses the release clock for the gesture. Only the position needs
 the 75 ms interpolation delay during casting.
 The Watch recruit's clips last 1.0 and 0.5 seconds. Sampling them over
 the 1.5 and 1.0 second stages keeps them moving until release. The cast
 motion's profile delay sets a 0.2 second blend from the last conjure pose
 and back into locomotion after release. Movement can resume immediately.
-The recruit uses the hand and outward gestures. Other gestures still need
-their own mapping from `ConjAnim` and `CastAnim` to clips and release keys.
-The hand anchors both the emitter and its particle attraction point.
+Magic Missile uses the hand and outward gestures. The hand anchors both
+the emitter and its particle attraction point.
 The conjure model also casts a blue light when area lights are enabled.
 Only frames with spell lights combine those lights with the visible area
 lights for Forward+ rendering. The area light cache stays unchanged.
@@ -85,7 +96,7 @@ Interruption or release clears the hand effect and its light.
 
 The client plays `ConjSoundVFX`, the rig's `ConjSoundMale` or
 `ConjSoundFemale` and `CastSound` from `spells.2da`. Sound also plays
-for stages without a hand effect. Interruption and release stop only
+for stages without a visual. Interruption and release stop only
 that caster's phase audio. Each bolt plays its own `SoundDuration` from
 `visualeffects.2da` for up to its flight time. Each hit plays `SoundImpact`.
 The SDL client mixes up to 12 simultaneous spell sounds and skips missing
@@ -117,7 +128,7 @@ scene. Overflow drops visuals without changing any hits.
 
 The current playback supports creature-targeted particles. Persistent buff
 visuals need a lifetime tied to the gameplay effect. Ground targets, beams,
-mesh effects, projectile lights and head or ground casting effects remain open.
+mesh effects, projectile lights and ground casting effects remain open.
 
 For a frame-by-frame check, run `ClientGfxResources.WatchMagicMissile`
 with `ROLLNW_CAPTURE_CAST=1` from the test directory. It writes three

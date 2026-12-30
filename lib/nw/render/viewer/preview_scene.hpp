@@ -167,6 +167,8 @@ struct SceneCastRecipe {
     SceneVisualRecipe conjure;
     SceneVisualRecipe cast;
     std::array<Resref, 2> voices;
+    std::string conjure_clip;
+    std::string cast_clip;
 };
 
 // One row per active caster, including phases with sound but no hand

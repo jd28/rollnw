@@ -101,6 +101,8 @@ TEST_F(ClientRmlRuntime, AbilityShortcutTargetsOneLivingEnemyAndCanBeCancelled)
     session.controlled_actor = hero;
     session.actor_index_by_handle[wolf.to_ull()] = 0;
     session.actors.push_back({.actor = wolf, .current = {.actor = wolf, .pose_flags = nw::server::sim_pose_flag_hostile}, .has_pose_sample = true});
+    session.actor_index_by_handle[hero.to_ull()] = 1;
+    session.actors.push_back({.actor = hero, .current = {.actor = hero}, .has_pose_sample = true});
     const auto sync = [&] {
         sync_play_quickbar(panel, &session, {0, 0}, 0, 1, false);
         context->Update();
@@ -161,6 +163,17 @@ TEST_F(ClientRmlRuntime, AbilityShortcutTargetsOneLivingEnemyAndCanBeCancelled)
     EXPECT_TRUE(play_quickbar_key(panel, SDLK_F2, 0));
     EXPECT_FALSE(target_quickbar_ability(panel, wolf));
     EXPECT_EQ(session.pending_commands.size(), 1u);
+
+    inventory.quick_abilities.front() = {0, 102, 10, 1, false, "Mage Armor"};
+    ++inventory.grid.context.sequence;
+    sync();
+    ASSERT_TRUE(play_quickbar_key(panel, SDLK_F2, 0));
+    EXPECT_TRUE(target_quickbar_ability(panel, hero));
+    EXPECT_FALSE(bar.targeting);
+    ASSERT_EQ(session.pending_commands.size(), 2u);
+    EXPECT_EQ(session.pending_commands.back().target, hero);
+    EXPECT_EQ(session.pending_commands.back().param1, 102);
+    EXPECT_EQ(session.pending_commands.back().flags, 0);
 }
 
 TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)

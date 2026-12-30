@@ -755,35 +755,40 @@ bool ToolsetPreviewSession::queue_ability(const server::SimCommand& command)
     gameplay::ActorActionRequest request;
     if (server::resolve_ability_requests(state.actor, 0, {&command, 1}, {&request, 1}) != server::Status::ok) { return false; }
     auto& objects = kernel::objects();
-    auto* detached = objects.get<Area>(state.item_area);
-    const auto* authored = objects.get<Area>(state.area);
-    const auto* source = objects.get<Creature>(command.target);
-    if (!source || !authored || !detached || std::ranges::find(authored->creatures, source) == authored->creatures.end()) { return false; }
-
-    if (command.flags & server::sim_command_flag_hostile) {
-        const std::array actors{state.actor, command.target};
-        std::array<int32_t, 2> factions;
-        kernel::runtime().profile_enemy_factions(actors, factions);
-        if (factions[0] < 0 || factions[1] < 0 || factions[0] == factions[1]) { return false; }
-    }
-
-    // Copy on first target, then retain damage for this preview only.
-    const auto found = std::ranges::find(state.spell_targets, command.target, &Impl::SpellTarget::authored);
-    if (found == state.spell_targets.end()) {
-        nlohmann::json archive;
-        if (!object_to_component_propset_json(source, archive, &kernel::runtime(), SerializationProfile::instance)) { return false; }
-        auto* clone = objects.load_instance<Creature>(archive);
-        if (!clone) { return false; }
-        if (!objects.components().set_area(clone->handle(), state.item_area.id)) {
-            objects.destroy(clone->handle());
-            return false;
-        }
-        detached->creatures.push_back(clone);
-        state.spell_targets.push_back({command.target, clone->handle()});
-        request.target = clone->handle();
+    // The caster already belongs to the detached preview. Only authored
+    // targets need a private copy to retain changes between casts.
+    if (command.target == state.actor) {
+        if (command.flags & server::sim_command_flag_hostile) { return false; }
     } else {
-        request.target = found->copy;
-        if (!objects.valid(request.target)) { return false; }
+        auto* detached = objects.get<Area>(state.item_area);
+        const auto* authored = objects.get<Area>(state.area);
+        const auto* source = objects.get<Creature>(command.target);
+        if (!source || !authored || !detached || std::ranges::find(authored->creatures, source) == authored->creatures.end()) { return false; }
+
+        if (command.flags & server::sim_command_flag_hostile) {
+            const std::array actors{state.actor, command.target};
+            std::array<int32_t, 2> factions;
+            kernel::runtime().profile_enemy_factions(actors, factions);
+            if (factions[0] < 0 || factions[1] < 0 || factions[0] == factions[1]) { return false; }
+        }
+
+        const auto found = std::ranges::find(state.spell_targets, command.target, &Impl::SpellTarget::authored);
+        if (found == state.spell_targets.end()) {
+            nlohmann::json archive;
+            if (!object_to_component_propset_json(source, archive, &kernel::runtime(), SerializationProfile::instance)) { return false; }
+            auto* clone = objects.load_instance<Creature>(archive);
+            if (!clone) { return false; }
+            if (!objects.components().set_area(clone->handle(), state.item_area.id)) {
+                objects.destroy(clone->handle());
+                return false;
+            }
+            detached->creatures.push_back(clone);
+            state.spell_targets.push_back({command.target, clone->handle()});
+            request.target = clone->handle();
+        } else {
+            request.target = found->copy;
+            if (!objects.valid(request.target)) { return false; }
+        }
     }
     const auto* hp = objects.components().find_vitals(request.target);
     if (!hp || hp->hp_current <= 0) { return false; }
