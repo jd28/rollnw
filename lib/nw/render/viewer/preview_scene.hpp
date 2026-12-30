@@ -160,6 +160,9 @@ struct SceneVisualRecipe {
     bool burst_up = false;
     std::vector<LocalLight> lights;
     Resref sound;
+    // Optional model-space positions in [sample][emitter] order, including
+    // both ends of the clip. Shared by every playback of this recipe.
+    std::vector<glm::vec3> emitter_positions;
 };
 
 struct SceneCastRecipe {

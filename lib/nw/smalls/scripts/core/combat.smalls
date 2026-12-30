@@ -73,6 +73,10 @@ type AbilityBeginResult {
     context3: int;
 };
 
+// Completion returns 1 for success. A full-health result keeps the spell prepared.
+// Other statuses reject the action.
+const ability_status_full_health = -4;
+
 [[value_type]]
 type AbilityImpactResult {
     status: int;

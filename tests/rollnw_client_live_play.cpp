@@ -1671,6 +1671,10 @@ fn keep_item(item: Item) {
     var loot = get_propset!(P.ItemStats)(item);
     loot.droppable = 0;
 }
+fn bind_wounded_scout(c: Creature) {
+    var cd = get_propset!(P.CreatureDescriptor)(c);
+    cd.on_spawn = T.resref("patrol:wounded");
+}
 fn bind_wolf(c: Creature) {
     var cd = get_propset!(P.CreatureDescriptor)(c);
     cd.on_spawn = T.resref("");
@@ -1748,6 +1752,9 @@ fn bind_wolf(c: Creature) {
     block->scripts.on_enter = Resref{"patrol:enter"};
     auto* scout = block->creatures.front();
     scout->tag = kernel::strings().intern("WATCH_SCOUT");
+    auto scout_arg = smalls::Value::make_object(scout->handle());
+    scout_arg.type_id = rt.object_subtype_for_tag(ObjectType::creature);
+    ASSERT_TRUE(rt.execute_script("test.pack_setup", "bind_wounded_scout", {scout_arg}).ok());
     auto* helmet = objects.make<Item>();
     ASSERT_NE(helmet, nullptr);
     helmet->resref = Resref{"watch_helm"};
@@ -1792,7 +1799,7 @@ fn bind_wolf(c: Creature) {
     ASSERT_TRUE(rt.load_module_from_source("test.watch_training", training));
     auto who = smalls::Value::make_object(recruit->handle());
     who.type_id = rt.object_subtype_for_tag(ObjectType::creature);
-    ASSERT_TRUE(rt.execute_script("test.watch_training", "prepare_missiles", {who}).ok());
+    ASSERT_TRUE(rt.execute_script("test.watch_training", "prepare_spells", {who}).ok());
     nlohmann::json blueprint;
     ASSERT_TRUE(object_to_component_propset_json(recruit, blueprint, &rt, SerializationProfile::blueprint));
     ASSERT_TRUE(std::ofstream(shared / "blueprints/creatures/watch_recruit.utc.json") << blueprint << std::flush);
@@ -1813,7 +1820,7 @@ fn bind_wolf(c: Creature) {
     thanks->add_string("I'll take the next watch.");
     auto* accept = offer->add_string("I'll go. Show me the way.");
     accept->node->script_action = Resref{"patrol:accept"};
-    auto* instructions = accept->add_string("Take my dagger. Your training gives you three casts of Magic Missile. Select it on your quickbar and click a wolf. Follow the street south to find the pack. Hold Tab to spot the captain's sword in blue just beyond them. Pick it up and come back to me. Press J to check your progress.");
+    auto* instructions = accept->add_string("Take my dagger. Cast Magic Missile on the wolves. Use Cure Light Wounds on yourself or a friend. One of those wolves got my arm. Follow the street south to find the pack. Hold Tab to spot the captain's sword in blue just beyond them. Pick it up and come back to me. Press J to check your progress.");
     instructions->node->speaker = "Gate scout";
     instructions->add_string("Understood.");
     nlohmann::json json;
@@ -1823,7 +1830,11 @@ fn bind_wolf(c: Creature) {
 
 namespace {
 
-void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role, bool missiles = false)
+enum class WatchReplay { patrol,
+    missiles,
+    cures };
+
+void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role, WatchReplay replay = WatchReplay::patrol)
 {
     namespace fs = std::filesystem;
     using Kind = server::SimCommandKind;
@@ -1832,7 +1843,8 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
     const bool dm = role == server::SimSessionRole::dm;
     // Only the pickup fixture spawns inside the pack's melee reach.
     // Both casters start by the scout on the normal Watch map.
-    const bool near_sword = dm && !missiles;
+    const bool spells = replay != WatchReplay::patrol;
+    const bool near_sword = dm && !spells;
     const fs::path project{near_sword ? "tmp/gameplay/direct_pickup" : graphics ? "tmp/gameplay/patrol_visuals"
                                                                                 : "tmp/gameplay/missing_patrol"};
     ASSERT_NO_FATAL_FAILURE(write_missing_patrol(project, near_sword));
@@ -2051,7 +2063,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         if (batches.empty() && journals.empty() && !published) { return; }
         sync_live_play_hud_state(client, hud);
         ASSERT_TRUE(build_live_scene_frame_updates(client, now, camera, scene));
-        if (graphics && !missiles && !checked_number && !scene.damage.empty()) {
+        if (graphics && !spells && !checked_number && !scene.damage.empty()) {
             auto& viewer = *session;
             ASSERT_TRUE(sync_live_play_scene(play, viewer, now));
             constexpr render::viewer::ViewerViewport viewport{0, 0, 256, 256};
@@ -2604,12 +2616,115 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         EXPECT_EQ(action.status, gameplay::ActionStatus::rejected);
         EXPECT_EQ(client.pending_heal, 0);
     };
-    const auto check_missiles = [&] {
-        const auto render_time = [&] {
-            return double(sim.world.clock.current_tick) / 60.0 - live_interpolation_delay_s;
+    const auto render_time = [&] {
+        return double(sim.world.clock.current_tick) / 60.0 - live_interpolation_delay_s;
+    };
+    const auto check_cures = [&] {
+        const auto cure = client.inventory->quick_abilities.at(1);
+        ASSERT_EQ(cure.name, "Cure Light Wounds");
+        EXPECT_EQ(cure.ability, 32);
+        EXPECT_EQ(cure.source, 2);
+        ASSERT_EQ(cure.uses, 2);
+        EXPECT_FALSE(cure.hostile);
+        const auto& action = live->actions[hero_idx];
+        const auto cast = [&](ObjectHandle target) {
+            dispatch({.sequence = client.next_command_sequence++, .actor = hero, .target = target, .param0 = cure.domain, .param1 = cure.ability, .param2 = cure.source, .kind = Kind::use_ability});
+            ASSERT_EQ(action.phase, gameplay::ActionPhase::casting);
+            ASSERT_EQ(action.cast_ticks, 150u);
+            EXPECT_FLOAT_EQ(action.ability_range, 2.5f);
         };
-        ASSERT_TRUE(client.inventory);
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 1u);
+        const auto complete = [&] {
+            for (int i = 0; i < 149; ++i) {
+                ASSERT_NO_FATAL_FAILURE(step());
+                ASSERT_EQ(action.phase, gameplay::ActionPhase::casting)
+                    << "Cast ended after " << i + 1 << " ticks, status " << int(action.status)
+                    << ", HP " << objects.components().find_vitals(hero)->hp_current
+                    << ", incoming hits " << incoming;
+                if (graphics && action.target == scout) {
+                    ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+                    session->tick(i % 3 == 0 ? 16 : 17);
+                }
+            }
+            EXPECT_TRUE(client.pending_visuals.empty());
+            ASSERT_NO_FATAL_FAILURE(step());
+            EXPECT_EQ(action.phase, gameplay::ActionPhase::finished);
+        };
+        const auto* hp = objects.components().find_vitals(scout);
+        ASSERT_TRUE(hp);
+        const int before = hp->hp_current;
+        ASSERT_EQ(hp->hp_max - before, 10);
+        ASSERT_NO_FATAL_FAILURE(cast(scout));
+        ASSERT_NO_FATAL_FAILURE(submit(Kind::cancel_action, ObjectHandle{}));
+        EXPECT_EQ(hp->hp_current, before);
+        EXPECT_EQ(client.inventory->quick_abilities.at(1).uses, 2);
+        ASSERT_NO_FATAL_FAILURE(cast(scout));
+        ASSERT_NO_FATAL_FAILURE(complete());
+        ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
+        const int gain = hp->hp_current - before;
+        EXPECT_GE(gain, 2);
+        EXPECT_LE(gain, 9);
+        EXPECT_EQ(client.inventory->quick_abilities.at(1).uses, 1);
+        ASSERT_EQ(client.pending_visuals.size(), 1u);
+        EXPECT_EQ(client.pending_visuals.front().target, scout);
+        EXPECT_EQ(client.pending_visuals.front().visual, 69);
+        EXPECT_EQ(client.pending_visuals.front().flight_ticks, 0);
+        EXPECT_EQ(client.pending_heal, 0); // No potion sound or particles.
+        if (graphics) {
+            auto& viewer = *session;
+            ASSERT_TRUE(sync_live_play_scene(play, viewer, render_time()));
+            EXPECT_TRUE(std::ranges::any_of(play.pending_sounds, [](const auto& cue) {
+                return cue.resource.view() == "sco_mehanheal01";
+            }));
+            EXPECT_TRUE(std::ranges::any_of(play.pending_sounds, [](const auto& cue) {
+                return cue.resource.view() == "sim_heal01";
+            }));
+            const auto target = live->poses[live->actor_index_by_handle.at(scout.to_ull())].position;
+            viewer.camera().set_orbit_view(target + glm::vec3{0, -0.4f, 0.8f}, 4.5f, 155.f, 22.f);
+            for (int i = 0; i < 15; ++i) {
+                viewer.tick(17);
+            }
+            EXPECT_TRUE(std::ranges::any_of(viewer.scene()->particles, [&](const auto& row) {
+                return row.playback && row.playback->visual == 69 && row.playback->target == scout
+                    && !row.system.particles.core.position.empty();
+            }));
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_NE(cmd, nullptr);
+            viewer.render(cmd, {0, 0, 256, 256});
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, "tmp/gameplay/cure.png"));
+            gfx::wait_idle(gpu.context);
+        }
+        EXPECT_TRUE(std::ranges::any_of(batches, [&](const auto& batch) {
+            return std::ranges::any_of(batch.events, [&](const auto& event) {
+                return event.kind == server::SimEventKind::vitals_changed && event.source == hero
+                    && event.target == scout && event.value0 == before + gain && event.value2 == gain;
+            });
+        }));
+        client.pending_visuals.clear();
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        EXPECT_EQ(client.actors[client.actor_index_by_handle.at(scout.to_ull())].current.hp_current, before + gain);
+        const auto* self = objects.components().find_vitals(hero);
+        ASSERT_TRUE(self);
+        ASSERT_EQ(self->hp_current, self->hp_max);
+        ASSERT_NO_FATAL_FAILURE(cast(hero));
+        ASSERT_NO_FATAL_FAILURE(complete());
+        EXPECT_EQ(action.status, gameplay::ActionStatus::full_health);
+        EXPECT_EQ(client.inventory->quick_abilities.at(1).uses, 1);
+        EXPECT_TRUE(client.pending_visuals.empty());
+        if (dm) {
+            ASSERT_NO_FATAL_FAILURE(submit(Kind::dm_set_vitals, hero, self->hp_max - 1));
+            ASSERT_NO_FATAL_FAILURE(cast(hero));
+            ASSERT_NO_FATAL_FAILURE(complete());
+            EXPECT_EQ(action.status, gameplay::ActionStatus::applied);
+            EXPECT_EQ(self->hp_current, self->hp_max);
+            EXPECT_EQ(client.inventory->quick_abilities.at(1).uses, 0);
+            ASSERT_EQ(client.pending_visuals.size(), 1u);
+            EXPECT_EQ(client.pending_visuals.front().target, hero);
+            client.pending_visuals.clear();
+        }
+    };
+    const auto check_missiles = [&] {
         const auto spell = client.inventory->quick_abilities.front();
         EXPECT_EQ(spell.name, "Magic Missile");
         EXPECT_TRUE(spell.hostile);
@@ -2844,7 +2959,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         EXPECT_TRUE(releasing);
         ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
         EXPECT_EQ(hp(), before);
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 1u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 2u);
         EXPECT_EQ(client.inventory->quick_abilities.front().uses, 2);
         ASSERT_EQ(sim.world.delayed_commands->size(), 3u);
         const auto release_tick = sim.world.clock.current_tick;
@@ -2973,16 +3088,26 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             ASSERT_FALSE(sim.journal.rows.empty());
             EXPECT_EQ(sim.journal.rows[0].objective.progress, 1u);
         }
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 1u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 2u);
         EXPECT_EQ(client.inventory->quick_abilities.front().uses, 2);
+    };
+    const auto check_spells = [&] {
+        ASSERT_TRUE(client.inventory);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 2u);
+        // Keep the full-health and interruption cases independent of wolf attacks.
+        if (replay == WatchReplay::cures) {
+            ASSERT_NO_FATAL_FAILURE(check_cures());
+        } else {
+            ASSERT_NO_FATAL_FAILURE(check_missiles());
+        }
         server::release_sim_session_on_disconnect(sim, 0);
         session.reset();
         if (graphics) { device.shutdown(); }
         kernel::unload_module();
     };
-    if (dm && missiles) {
+    if (dm && spells) {
         ASSERT_NO_FATAL_FAILURE(submit(Kind::inventory_page, ObjectHandle{}, 0));
-        ASSERT_NO_FATAL_FAILURE(check_missiles());
+        ASSERT_NO_FATAL_FAILURE(check_spells());
         return;
     }
     if (dm) {
@@ -3086,8 +3211,8 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         return model.slot == static_cast<int>(EquipIndex::righthand);
     }));
     ASSERT_NO_FATAL_FAILURE(check_gear(starter));
-    if (missiles) {
-        ASSERT_NO_FATAL_FAILURE(check_missiles());
+    if (spells) {
+        ASSERT_NO_FATAL_FAILURE(check_spells());
         return;
     }
     // Exercise a private inspection through command admission, RNIV and the
@@ -3746,7 +3871,7 @@ TEST(GameplayNarrative, WatchPreviewTargetsCasterWithoutCloningOrBypassingSpellC
     ASSERT_TRUE(detached);
     const auto count = detached->creatures.size();
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 1u);
+    ASSERT_EQ(spells.size(), 2u);
     server::SimCommand cast{.target = started.actor, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
     EXPECT_FALSE(preview.queue_ability(cast));
 
@@ -3767,6 +3892,70 @@ TEST(GameplayNarrative, WatchPreviewTargetsCasterWithoutCloningOrBypassingSpellC
     kernel::unload_module();
 }
 
+TEST(GameplayNarrative, WatchPreviewCuresDetachedScoutAndChecksReachAtRelease)
+{
+    const std::filesystem::path path{"tmp/gameplay/watch_cure"};
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(path, false));
+    auto* module = kernel::load_module(path);
+    ASSERT_TRUE(module);
+    auto* area = module->get_area(0);
+    ASSERT_TRUE(area);
+    const auto scout = area->creatures.front()->handle();
+    auto& objects = kernel::objects();
+    const int original = objects.components().find_vitals(scout)->hp_current;
+    ToolsetPreviewSession preview;
+    const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = {13.3f, 14.f, 0.2f}, .camera = {.focus = module->entry_position}});
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+    const auto spells = server::project_quick_abilities(started.actor);
+    ASSERT_EQ(spells.size(), 2u);
+    const auto& cure = spells.back();
+    ASSERT_EQ(cure.uses, 2);
+    server::SimCommand cast{.target = area->creatures.at(1)->handle(), .param0 = cure.domain, .param1 = cure.ability, .param2 = cure.source, .kind = server::SimCommandKind::use_ability};
+    EXPECT_FALSE(preview.queue_ability(cast));
+    cast.target = scout;
+    ASSERT_TRUE(preview.queue_ability(cast));
+    std::array<PreviewInputSample, 151> samples{};
+    std::array<ObjectSpatialState, 1> position{};
+    std::array<PreviewActorLocomotion, 1> motion{};
+    const auto advance = [&](int ticks) {
+        return tick_toolset_preview(preview, std::span{samples}.first(ticks), position, motion);
+    };
+    ASSERT_EQ(advance(1).status, PreviewStatus::ok);
+    ASSERT_EQ(toolset_preview_action_state(preview).phase, gameplay::ActionPhase::moving);
+    for (int i = 0; i < 150 && toolset_preview_action_state(preview).phase == gameplay::ActionPhase::moving; ++i) {
+        ASSERT_EQ(advance(1).status, PreviewStatus::ok);
+    }
+    ASSERT_EQ(toolset_preview_action_state(preview).phase, gameplay::ActionPhase::casting);
+    const auto copy = toolset_preview_action_state(preview).target;
+    ASSERT_NE(copy, scout);
+    ASSERT_TRUE(objects.valid(copy));
+    const auto* hp = objects.components().find_vitals(copy);
+    ASSERT_TRUE(hp);
+    const int before = hp->hp_current;
+    ASSERT_EQ(hp->hp_max - before, 10);
+    const auto result = advance(150);
+    EXPECT_EQ(result.action_result.status, gameplay::ActionStatus::applied);
+    EXPECT_EQ(result.action_result.healed, hp->hp_current - before);
+    EXPECT_GE(result.action_result.healed, 2);
+    EXPECT_LE(result.action_result.healed, 9);
+    ASSERT_EQ(result.visual_cues.size(), 1u);
+    EXPECT_EQ(result.visual_cues.front().target, scout);
+    EXPECT_EQ(result.visual_cues.front().visual, 69);
+    EXPECT_EQ(objects.components().find_vitals(scout)->hp_current, original);
+    ASSERT_TRUE(preview.queue_ability(cast));
+    ASSERT_EQ(advance(1).status, PreviewStatus::ok);
+    ASSERT_EQ(toolset_preview_action_state(preview).target, copy);
+    ASSERT_TRUE(objects.components().set_position(copy, {13.3f, 12.0f, 0.2f}));
+    const auto missed = advance(150);
+    EXPECT_EQ(missed.action_result.status, gameplay::ActionStatus::rejected);
+    EXPECT_TRUE(missed.visual_cues.empty());
+    EXPECT_EQ(hp->hp_current, before + result.action_result.healed);
+    EXPECT_EQ(server::project_quick_abilities(started.actor).at(1).uses, 1);
+    stop_toolset_preview(preview);
+    EXPECT_FALSE(objects.valid(copy));
+    kernel::unload_module();
+}
+
 TEST(GameplayNarrative, WatchPreviewSpellLeavesAuthoredWolfUntouched)
 {
     const std::filesystem::path path{"tmp/gameplay/watch_preview"};
@@ -3782,7 +3971,7 @@ TEST(GameplayNarrative, WatchPreviewSpellLeavesAuthoredWolfUntouched)
     const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 1u);
+    ASSERT_EQ(spells.size(), 2u);
     ASSERT_EQ(spells[0].uses, 3);
     const server::SimCommand cast{.target = wolf, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
     auto friendly = cast;
@@ -3937,12 +4126,22 @@ fn show(a: object, b: object, id: int, ticks: int): bool {
 
 TEST(GameplayNarrative, WatchMagicMissile)
 {
-    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, true);
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::missiles);
+}
+
+TEST(GameplayNarrative, WatchCureLightWounds)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::cures);
 }
 
 TEST(GameplayNarrative, WatchDirectMagicMissile)
 {
-    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm, true);
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm, WatchReplay::missiles);
+}
+
+TEST(GameplayNarrative, WatchDirectCureLightWounds)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm, WatchReplay::cures);
 }
 
 TEST(GameplayNarrative, MissingPatrolLive)
@@ -3958,7 +4157,13 @@ TEST(GameplayNarrative, MissingPatrolDirectPickup)
 TEST(ClientGfxResources, WatchMagicMissile)
 {
     if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop models unavailable"; }
-    replay_missing_patrol(true, server::RunMode::live_game, server::SimSessionRole::player, true);
+    replay_missing_patrol(true, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::missiles);
+}
+
+TEST(ClientGfxResources, WatchCureLightWounds)
+{
+    if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop models unavailable"; }
+    replay_missing_patrol(true, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::cures);
 }
 
 TEST(ClientGfxResources, PatrolCombat)

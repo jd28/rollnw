@@ -164,15 +164,17 @@ TEST_F(ClientRmlRuntime, AbilityShortcutTargetsOneLivingEnemyAndCanBeCancelled)
     EXPECT_FALSE(target_quickbar_ability(panel, wolf));
     EXPECT_EQ(session.pending_commands.size(), 1u);
 
-    inventory.quick_abilities.front() = {0, 102, 10, 1, false, "Mage Armor"};
+    inventory.quick_abilities.front() = {0, 32, 2, 2, false, "Cure Light Wounds"};
     ++inventory.grid.context.sequence;
     sync();
     ASSERT_TRUE(play_quickbar_key(panel, SDLK_F2, 0));
+    EXPECT_TRUE(target_quickbar_ability(panel, wolf));
+    ASSERT_TRUE(bar.targeting);
     EXPECT_TRUE(target_quickbar_ability(panel, hero));
     EXPECT_FALSE(bar.targeting);
     ASSERT_EQ(session.pending_commands.size(), 2u);
     EXPECT_EQ(session.pending_commands.back().target, hero);
-    EXPECT_EQ(session.pending_commands.back().param1, 102);
+    EXPECT_EQ(session.pending_commands.back().param1, 32);
     EXPECT_EQ(session.pending_commands.back().flags, 0);
 }
 

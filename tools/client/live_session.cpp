@@ -811,6 +811,15 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 }
                 break;
             }
+            case server::SimEventKind::vitals_changed: {
+                if (batch.area == session.area_handle && ev.status == static_cast<uint8_t>(server::Status::ok)
+                    && ev.source.type == ObjectType::creature && ev.target.type == ObjectType::creature
+                    && (ev.source == session.controlled_actor || ev.target == session.controlled_actor)
+                    && ev.value2 > 0 && ev.value2 <= ev.value0 && ev.value0 <= ev.value1) {
+                    LOG_F(INFO, "[ability] Restored {} HP.", ev.value2);
+                }
+                break;
+            }
             case server::SimEventKind::ability_damage: {
                 if (batch.area != session.area_handle || ev.source.type != ObjectType::creature
                     || ev.target.type != ObjectType::creature || ev.value0 <= 0 || (ev.value1 != 0 && ev.value1 != 1)) { break; }
@@ -840,7 +849,9 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                     }
                 }
                 if (ev.source == session.controlled_actor) {
-                    if (ev.status != static_cast<uint8_t>(gameplay::ActionStatus::applied)) {
+                    if (ev.status == static_cast<uint8_t>(gameplay::ActionStatus::full_health)) {
+                        LOG_F(INFO, "[ability] Target is already at full health.");
+                    } else if (ev.status != static_cast<uint8_t>(gameplay::ActionStatus::applied)) {
                         LOG_F(INFO, "[ability] The cast failed or was interrupted.");
                     } else if (!ev.flags) {
                         LOG_F(INFO, "[ability] No targets were affected.");

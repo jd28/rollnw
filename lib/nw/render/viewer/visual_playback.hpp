@@ -44,12 +44,24 @@ inline glm::vec3 visual_anchor(const PreviewScene& scene, ObjectHandle owner,
 
 // MDL emitter and reference positions share the effect model's local space.
 // Move both or gravity pulls the particles back toward the world's origin.
-inline void position_visual_emitters(SceneParticleSystem& row, const glm::mat4& root, bool initial)
+inline void position_visual_emitters(SceneParticleSystem& row, const SceneVisualRecipe& recipe,
+    const glm::mat4& root, float progress, bool initial)
 {
-    for (size_t i = 0; i < row.system.emitters.size(); ++i) {
+    const auto count = row.system.emitters.size();
+    if (!count) { return; }
+    const auto& samples = recipe.emitter_positions;
+    const auto frames = samples.size() / count;
+    const float frame = frames > 1 && std::isfinite(progress) ? std::clamp(progress, 0.f, 1.f) * float(frames - 1) : 0.f;
+    const auto first = size_t(frame);
+    const auto next = first + 1 < frames ? first + 1 : first;
+    for (size_t i = 0; i < count; ++i) {
         auto& emitter = row.system.emitters[i];
         const auto& attachment = row.definition->compiled.effect.emitters[i].attachment;
         emitter.world_transform = root * attachment.default_transform;
+        if (frames > 1) {
+            const auto offset = glm::mix(samples[first * count + i], samples[next * count + i], frame - float(first));
+            emitter.world_transform[3] = root * glm::vec4{offset, 1.f};
+        }
         if (attachment.has_default_target_offset) {
             emitter.target_point = glm::vec3{root * glm::vec4{attachment.default_target_offset, 1.0f}};
         }

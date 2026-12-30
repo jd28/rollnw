@@ -148,10 +148,13 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
             LOG_F(INFO, "[ability] Spell hit for {} damage.", tick_stats.ability_damage);
         }
         if (tick_stats.action_result.status != PreviewItemStatus::none) {
-            if (tick_stats.action_result.healed > 0) { preview.pending_heal = tick_stats.action_result.healed; }
             const auto status = tick_stats.action_result.status;
             if (toolset_preview_action_state(preview.session).kind == gameplay::ActionKind::use_ability) {
+                if (tick_stats.action_result.healed > 0) { LOG_F(INFO, "[ability] Restored {} HP.", tick_stats.action_result.healed); }
+                if (status == PreviewItemStatus::full_health) { LOG_F(INFO, "[ability] Target is already at full health."); }
                 if (status == PreviewItemStatus::rejected) { LOG_F(INFO, "[ability] The cast failed or was interrupted."); }
+            } else if (tick_stats.action_result.healed > 0) {
+                preview.pending_heal = tick_stats.action_result.healed;
             } else if (status != PreviewItemStatus::accepted && status != PreviewItemStatus::applied
                 && status != PreviewItemStatus::cancelled) {
                 LOG_F(INFO, "[inventory] {}", preview_item_message(tick_stats.action_result));

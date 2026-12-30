@@ -765,12 +765,11 @@ bool ToolsetPreviewSession::queue_ability(const server::SimCommand& command)
         const auto* source = objects.get<Creature>(command.target);
         if (!source || !authored || !detached || std::ranges::find(authored->creatures, source) == authored->creatures.end()) { return false; }
 
-        if (command.flags & server::sim_command_flag_hostile) {
-            const std::array actors{state.actor, command.target};
-            std::array<int32_t, 2> factions;
-            kernel::runtime().profile_enemy_factions(actors, factions);
-            if (factions[0] < 0 || factions[1] < 0 || factions[0] == factions[1]) { return false; }
-        }
+        const std::array actors{state.actor, command.target};
+        std::array<int32_t, 2> factions{-1, -1};
+        kernel::runtime().profile_enemy_factions(actors, factions);
+        const bool hostile = command.flags & server::sim_command_flag_hostile;
+        if (factions[0] < 0 || factions[1] < 0 || hostile != (factions[0] != factions[1])) { return false; }
 
         const auto found = std::ranges::find(state.spell_targets, command.target, &Impl::SpellTarget::authored);
         if (found == state.spell_targets.end()) {
@@ -784,6 +783,8 @@ bool ToolsetPreviewSession::queue_ability(const server::SimCommand& command)
             }
             detached->creatures.push_back(clone);
             state.spell_targets.push_back({command.target, clone->handle()});
+            const gameplay::GameEvent spawn{.target = clone->handle(), .kind = gameplay::GameEventKind::creature_spawn};
+            gameplay::enqueue_game_events(state.runtime.game_events, {&spawn, 1});
             request.target = clone->handle();
         } else {
             request.target = found->copy;

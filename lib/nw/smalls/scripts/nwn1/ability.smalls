@@ -42,6 +42,7 @@ const domain_feat = 1;
 const domain_special_ability = 2;
 const domain_item_property = 3;
 
+const cure_light_wounds = 32;
 const magic_missile = 107;
 
 // NWN1 ability flag bit assignments (matching core action_ability_flag_*):
@@ -84,6 +85,7 @@ type AbilityUse {
     save_dc: int;
     is_hostile: bool;
     target_is_living_enemy: bool;
+    target_is_living_ally: bool;
 };
 
 // A handler describes a group of identical shots. Delayed calls retain this
@@ -98,11 +100,17 @@ type MissileVolley {
     bonus: int;
 };
 
+type Cure {
+    dice: int;
+    impact: int;
+};
+
 [[value_type]]
 type AbilityUseResult {
     handled: bool;
     consume_use: bool;
     volleys: array!(MissileVolley);
+    cures: array!(Cure);
     effects: array!(EffectApplication);
 };
 
@@ -212,10 +220,12 @@ fn resolve_ability_policy(
 fn empty_result(): AbilityUseResult {
     var effects: array!(EffectApplication) = {};
     var volleys: array!(MissileVolley) = {};
+    var cures: array!(Cure) = {};
     return AbilityUseResult {
         handled = false,
         consume_use = false,
         volleys = volleys,
+        cures = cures,
         effects = effects,
     };
 }
@@ -251,9 +261,9 @@ fn register_handler(
     });
 }
 
-fn _living_enemy(caster: Creature, target: object): bool {
+fn _living_target(caster: Creature, target: object, hostile: bool): bool {
     return target is Creature && SpatialCombat.is_creature_alive(target as Creature)
-        && SpatialCombat.is_enemy(caster, target as Creature);
+        && SpatialCombat.is_enemy(caster, target as Creature) == hostile;
 }
 
 // Builds the cast-time context for a spell. The caller supplies target and
@@ -288,7 +298,8 @@ fn make_spell_use(
         effective_level = NCre.effective_spell_level(class_, spell, meta),
         save_dc = NCre.get_spell_dc(caster, class_, spell),
         is_hostile = is_hostile,
-        target_is_living_enemy = is_hostile && _living_enemy(caster, target),
+        target_is_living_enemy = is_hostile && _living_target(caster, target, true),
+        target_is_living_ally = !is_hostile && _living_target(caster, target, false),
     };
 }
 
@@ -474,6 +485,9 @@ fn resolve_use(use: AbilityUse): AbilityUseResult {
         for (var volley in partial.volleys) {
             arr.push(result.volleys, volley);
         }
+        for (var cure in partial.cures) {
+            arr.push(result.cures, cure);
+        }
         for (var application in partial.effects) {
             arr.push(result.effects, application);
         }
@@ -502,9 +516,21 @@ fn _magic_missile(use: AbilityUse): AbilityUseResult {
     return result;
 }
 
+fn _cure_light_wounds(use: AbilityUse): AbilityUseResult {
+    var result = empty_result();
+    if (use.has_point || use.is_hostile || !use.target_is_living_ally || use.caster_level <= 0) {
+        return result;
+    }
+    result.handled = true;
+    result.consume_use = true;
+    arr.push(result.cures, Cure { dice = 1, impact = Vfx.impact_healing_small });
+    return result;
+}
+
 fn register_default_handlers() {
     clear_handlers();
     register_handler("magic_missile", domain_spell, magic_missile, _magic_missile);
+    register_handler("cure_light_wounds", domain_spell, cure_light_wounds, _cure_light_wounds);
 }
 
 // Status returned by the bridge entry points below.
@@ -773,7 +799,8 @@ fn execute_ability_impact(
         effective_level = effective_level,
         save_dc = save_dc,
         is_hostile = is_hostile,
-        target_is_living_enemy = is_hostile && _living_enemy(caster, target),
+        target_is_living_enemy = is_hostile && _living_target(caster, target, true),
+        target_is_living_ally = !is_hostile && _living_target(caster, target, false),
     };
 
     var result = resolve_use(use);
@@ -782,6 +809,21 @@ fn execute_ability_impact(
     }
 
     var applied = 0;
+    if (arr.len(result.cures) > 0) {
+        // A touch target may have moved, died or changed sides during the cast.
+        if (!use.target_is_living_ally || Obj.get_area(target) != area) { return use_status_unavailable; }
+        var reach = resolve_ability_policy(caster, domain, ability, source, meta).range;
+        if (Combat.resolve_target_distance_sq(caster, target) > reach * reach) { return use_status_unavailable; }
+        var recipient = target as Creature;
+        var health = get_propset!(CreatureHealth)(recipient);
+        if (health.hp_current <= 0) { return use_status_unavailable; }
+        if (health.hp_current >= health.hp_max) { return NativeCombat.ability_status_full_health; }
+        for (var cure in result.cures) {
+            if (HP.heal_damage(recipient, HP.roll_cure(cure.dice, caster_level)) > 0) {
+                Visual.play_visual(target, target, cure.impact, 0);
+            }
+        }
+    }
     if (arr.len(result.volleys) > 0) {
         if (domain != domain_spell || !_release_volleys(area, caster, target, Spell(ability), result.volleys)) {
             return use_status_unavailable;

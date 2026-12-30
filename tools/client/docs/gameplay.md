@@ -97,15 +97,20 @@ Switching characters or leaving the session clears all bindings.
 
 ## Target a spell
 
-In [The Missing Patrol](playtests.md#playing-the-missing-patrol), you start
-with the **Magic Missile** icon in the first free slot. Click it or press its key (**F1**
-on an empty bar). When the magic cursor appears, click a living enemy.
-**Escape**, right-click or the same shortcut cancels targeting.
+In [The Missing Patrol](playtests.md#playing-the-missing-patrol), click
+a spell icon or press its key, then click the target. The number on the
+icon shows how many casts remain. Items keep their slots, so check the
+key labels if you've bound an item.
 
-The number on the spell shows how many casts you have left. Move before
-the first missile launches to interrupt the cast and keep the charge.
-The recruit fires two missiles per cast, a tenth of a second apart.
-You can move or attack after the first launch. Each hit appears in the log.
+| Default key | Spell | Target |
+| --- | --- | --- |
+| **F1** | Magic Missile (3 casts) | Click a living enemy. Two bolts launch a tenth of a second apart. |
+| **F2** | Cure Light Wounds (2 casts) | Click yourself or a living ally. The recruit walks into reach to heal. |
+
+Press **Escape**, right-click or press the same key to cancel targeting.
+Moving before release interrupts the cast and keeps the charge. You can
+move as soon as the first missile launches. Healing a target at full
+health keeps the charge. Check the log for damage and healing.
 
 ## Combat and recovery
 

@@ -1,5 +1,6 @@
 import nwn1.creature_state as Cre;
 import core.creature as NativeCreature;
+import core.combat as NativeCombat;
 import core.math as Math;
 import core.object as O;
 from nwn1.propsets import { CreatureHealth };
@@ -122,6 +123,12 @@ fn apply_damage(obj: object, amount: int): int {
             return 0;
         }
     }
+}
+
+// Cure spells and their bottled equivalents use the same level cap.
+fn roll_cure(dice: int, caster_level: int): int {
+    if (dice < 1 || dice > 4 || caster_level < 1) { return 0; }
+    return NativeCombat.roll_dice(dice, 8, Math.min(caster_level, dice * 5), 1);
 }
 
 fn heal_damage(cre: Creature, amount: int): int {

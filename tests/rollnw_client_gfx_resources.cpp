@@ -58,6 +58,7 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     inventory.grid.scope = session.controlled_actor;
     inventory.grid.context = {9, 1, 1};
     inventory.quick_abilities.push_back({0, 107, 10, 3, true, "Magic Missile"});
+    inventory.quick_abilities.push_back({0, 32, 2, 2, false, "Cure Light Wounds"});
     sync_play_quickbar(preview, &session, {0, 0}, 0, 1, false);
     context->Update();
     auto* slot = preview.inventory_document->QuerySelector(".quickslot.ability");
@@ -70,6 +71,12 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     EXPECT_FALSE(slot->QuerySelector(".quickslot_spell"));
     EXPECT_EQ(slot->QuerySelector(".quickslot_key")->GetInnerRML(), "F1");
     EXPECT_EQ(slot->QuerySelector(".quickslot_count")->GetInnerRML(), "3");
+    auto* cure = preview.inventory_document->QuerySelector(".ability[data-quickslot='1']");
+    ASSERT_NE(cure, nullptr);
+    ASSERT_NE(cure->QuerySelector("img"), nullptr);
+    EXPECT_EQ(cure->QuerySelector("img")->GetAttribute<Rml::String>("src", ""), "/is_curlgtw.tga");
+    EXPECT_EQ(cure->QuerySelector(".quickslot_key")->GetInnerRML(), "F2");
+    EXPECT_EQ(cure->QuerySelector(".quickslot_count")->GetInnerRML(), "2");
     ASSERT_TRUE(renderer.begin_frame());
     context->Render();
     renderer.finish_render_pass();

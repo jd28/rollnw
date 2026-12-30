@@ -28,7 +28,9 @@ Generate the quest and start a fresh server in preview mode.
 1. Hold **Tab** to find the Watch supply chest near the scout. Take the
    healing potions. The spare short sword in the chest won't complete
    the quest.
-2. Click the scout and choose **I'll go**. Open your inventory with **I**.
+2. Press **F2** and click the wounded scout. Check the log for 2–9 HP
+   restored and the icon for one remaining cast. Click the scout again
+   and choose **I'll go**. Open your inventory with **I**.
    Check the equipped dagger and helmet. Try [hiding the helmet, dropping
    the dagger or splitting the potions](gameplay.md#inventory-and-loot).
    Re-equip the dagger before the fight.
@@ -50,9 +52,9 @@ Generate the quest and start a fresh server in preview mode.
    and wait for **Item recovered**. Check **J** for the objectives. Carry
    or equip the sword, report to the scout and talk again for the epilogue.
 
-To try the spell in **F9** without the conversation, choose **Watch recruit**
-when prompted for a blueprint. Hits affect preview copies of the wolves.
-In **Direct**, the DM avatar starts with the same three casts. Use Play
+To try the spells in **F9** without the conversation, choose **Watch recruit**
+when prompted for a blueprint. Casts affect preview copies of the scout and
+wolves. In **Direct**, the DM avatar starts with the same spells. Use Play
 for the full fight and quest.
 
 For the DM pickup test, generate the separate project that starts near

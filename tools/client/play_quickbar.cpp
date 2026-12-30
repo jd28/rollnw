@@ -438,9 +438,10 @@ bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target)
             return true;
         }
         const auto it = live.actor_index_by_handle.find(target.to_ull());
-        if (it == live.actor_index_by_handle.end()
-            || (live.actors[it->second].current.pose_flags & server::pose_flag_dead)
-            || (ability.hostile && !is_live_hostile(live, target))) { return true; }
+        if (it == live.actor_index_by_handle.end()) { return true; }
+        const auto& pose = live.actors[it->second].current;
+        if ((pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0)
+            || ability.hostile != is_live_hostile(live, target)) { return true; }
         const LiveActionRequest request{.kind = server::SimCommandKind::use_ability, .target = target, .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .flags = flags};
         if (!enqueue_live_actions(live, {&request, 1}).enqueued) { return true; }
     } else if (preview.session.actor() != bar.actor || !preview.session.queue_ability({.target = target, .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .kind = server::SimCommandKind::use_ability, .flags = flags})) {

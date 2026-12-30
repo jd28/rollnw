@@ -2,6 +2,7 @@
 // override the resource tables without changing a simulation packet.
 import core.array as A;
 
+const impact_healing_small = 69;
 const impact_magic_blue = 76;
 const missile = 181;
 const impact_resistance = 250;

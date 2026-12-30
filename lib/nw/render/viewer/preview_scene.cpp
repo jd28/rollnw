@@ -992,14 +992,18 @@ static void update_visual(const PreviewScene& scene, SceneParticleSystem& row, f
     if (from >= playback.duration && row.system.particles.core.position.empty()) { return; }
     if (from < playback.duration) {
         const float until = std::min(playback.duration, from + dt);
-        if (playback.traveling) {
+        if (playback.cast_key == UINT64_MAX) {
             const auto& recipe = scene.visual_recipes.at(playback.visual);
-            playback.destination = visual_anchor(scene, playback.target, recipe.target_socket, playback.destination);
             const float t = until / playback.duration;
-            const auto position = recipe.burst_up
-                ? projectile_bezier(playback.origin, playback.control, playback.destination, t)
-                : glm::mix(playback.origin, playback.destination, t);
-            position_visual_emitters(row, glm::translate(glm::mat4{1.0f}, position), false);
+            if (playback.traveling) {
+                playback.destination = visual_anchor(scene, playback.target, recipe.target_socket, playback.destination);
+                const auto position = recipe.burst_up
+                    ? projectile_bezier(playback.origin, playback.control, playback.destination, t)
+                    : glm::mix(playback.origin, playback.destination, t);
+                position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, position), t, false);
+            } else if (!recipe.emitter_positions.empty()) {
+                position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, playback.origin), t, false);
+            }
         }
         model::apply_particle_import_events(row.definition->import, row.system, from, until, playback.duration, from == 0.0f);
         tick_particle_system(row.system, until - from);
@@ -1038,7 +1042,7 @@ void update_cast_particles(const PreviewScene& scene, std::span<SceneParticleSys
         }
         const float dt = playback.stage_time - row.animation_time;
         if (dt <= 0.0f) { continue; }
-        position_visual_emitters(row, hand, row.animation_time == 0.0f);
+        position_visual_emitters(row, recipe, hand, playback.stage_time / playback.duration, row.animation_time == 0.0f);
         update_visual(scene, row, dt);
     }
 }

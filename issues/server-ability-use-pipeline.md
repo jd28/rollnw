@@ -5,17 +5,33 @@ Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolutio
 ## Watch playtest (2026-12-30)
 
 [The Missing Patrol](../tools/client/docs/playtests.md#playing-the-missing-patrol)
-grants three prepared casts of Magic Missile. The NWN1 profile projects
-creature shortcuts through `quickbar_abilities` and owns eligibility, damage
-and prepared slots. F9, Direct and Play submit `use_ability`. Non-hostile
-shortcuts can target the caster directly. F9 copies authored creatures on
+grants three prepared casts of Magic Missile and two of Cure Light Wounds.
+The NWN1 profile provides creature shortcuts through `quickbar_abilities`
+and controls eligibility, damage, healing and prepared slots. F9, Direct
+and Play submit `use_ability`. Hostile shortcuts select enemies. Friendly
+shortcuts select allies or the caster. F9 copies authored creatures on
 first use and discards the copies on exit.
 
 The client asks the profile for `quickbar_icon(domain, ability)` when the
 list changes. NWN1 reads `IconResRef` from the active `spells.2da`. The
 quickbar keeps the spell name as a fallback if the TGA can't load.
 
-### Release and impact
+### Cure Light Wounds
+
+The recruit's cleric level grants a 1d8 + 1 heal. The roll uses the same
+caster level cap as a potion, five per die. Row 32 uses a 2.5 m touch
+range and a 150-tick cast. The profile rechecks range, area, faction and
+health at release. A living ally or the caster can receive the heal. A
+miss, interruption or full-health target keeps the prepared spell.
+
+The scout's spawn script removes 10 HP once. F9 runs the spawn event on
+the detached copy when it first becomes a spell target. A successful heal
+plays visual 69 and its impact sound at the recipient without a projectile.
+The server sends the target's updated pose. The client logs the gain for
+the caster and recipient. A profile returning `ability_status_full_health`
+requests a full-health log message.
+
+### Magic Missile release and impact
 
 1. The [profile](../lib/nw/smalls/scripts/nwn1/ability.smalls) reads cast
    timing and `HasProjectile` from the active `spells.2da`. For row 107 the
@@ -56,6 +72,7 @@ rejects malformed snapshots.
 
 | Area event | When | Payload |
 | --- | --- | --- |
+| 7, `vitals_changed` | Direct healing or DM adjustment | Current HP, maximum HP and HP restored in `value0..2`. DM adjustments report zero restored. |
 | 22, `visual_effect` | Script calls `play_visual` | Source, target, origin, visual ID in `value0`, flight ticks in `value1`, zero in `value2` |
 | 21, `ability_damage` | HP lost | Caster, target, hit position, actual HP lost and lethal flag |
 
@@ -120,8 +137,16 @@ Missing models or sockets fall back to skipping the art or using the
 creature's position. Presentation is limited to 256 concurrent systems per
 scene. Overflow drops visuals without changing any hits.
 
+Some emitters release particles by distance traveled. The two in
+`vim_heal01` orbit a stationary target. For animated effects with these
+emitters, the client samples model-space positions at 60 Hz once per
+recipe, including parent motion. Each frame interpolates two adjacent
+samples. Clips with missing joints, invalid positions or more than 4,096
+positions use static attachments.
+
 | Visual | Source in the active module | Playback |
 | --- | --- | --- |
+| 69, heal | `Imp_Impact_Node` → `vim_heal01` | Healing burst and `sim_heal01` at the target |
 | 181, missile | `visualeffects.2da` → `progfx.2da` row 900 → `vpr_magmisl` | From `handconjure` to `torso_g` |
 | 76, hit | `Imp_Impact_Node` → `vim_magblue` | Blue burst at the target |
 | 250, resisted | `Imp_HeadCon_Node` → `vim_cntresist` | Flash at the target's head |

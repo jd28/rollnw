@@ -793,7 +793,7 @@ fn healing_potion(item: Item): ItemSpellEntry {
 }
 
 fn cure_dice(spell: int): int {
-    if (spell == 32) { return 1; } // Light
+    if (spell == Ability.cure_light_wounds) { return 1; }
     if (spell == 34) { return 2; } // Moderate
     if (spell == 35) { return 3; } // Serious
     if (spell == 31) { return 4; } // Critical
@@ -816,10 +816,7 @@ fn use_item(creature: Creature, item: Item, commit: bool): int {
     if (health.hp_current >= health.hp_max) { return 0; }
     if (!commit) { return 1; }
 
-    var dice = cure_dice(entry.spell);
-    var bonus = entry.caster_level;
-    if (bonus > dice * 5) { bonus = dice * 5; }
-    var healing = CoreCombat.roll_dice(dice, 8, bonus, 1);
+    var healing = Hitpoints.roll_cure(cure_dice(entry.spell), entry.caster_level);
     if (healing <= 0) { return -1; }
     var stats = get_propset!(ItemStats)(item);
     if (stats.stack_size == 1) {
@@ -852,18 +849,23 @@ fn quickbar_icon(domain: int, ability: int): string {
     return Spells.icon(T.Spell(ability));
 }
 
-fn quickbar_abilities(creature: Creature): array!(QuickAbility) {
-    var rows: array!(QuickAbility) = {};
-    var wizard = Const.class_type_wizard;
-    if (CreatureState.get_level_by_class(creature, wizard) <= 0) { return rows; }
-    var spell = T.Spell(Ability.magic_missile);
-    var uses = CreatureRules.get_memorized_spell_uses(creature, wizard, spell, 0);
-    if (uses > 0 || CreatureRules.get_knows_spell(creature, wizard, spell)) {
+fn _prepared_shortcut(rows: array!(QuickAbility), creature: Creature, source: T.Class,
+                     id: int, hostile: bool, name: string) {
+    if (CreatureState.get_level_by_class(creature, source) <= 0) { return; }
+    var spell = T.Spell(id);
+    var uses = CreatureRules.get_memorized_spell_uses(creature, source, spell, 0);
+    if (uses > 0 || CreatureRules.get_knows_spell(creature, source, spell)) {
         Array.push(rows, QuickAbility {
-            domain = Ability.domain_spell, ability = Ability.magic_missile,
-            source = wizard as int, uses = uses, hostile = true, name = "Magic Missile",
+            domain = Ability.domain_spell, ability = id,
+            source = source as int, uses = uses, hostile = hostile, name = name,
         });
     }
+}
+
+fn quickbar_abilities(creature: Creature): array!(QuickAbility) {
+    var rows: array!(QuickAbility) = {};
+    _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.magic_missile, true, "Magic Missile");
+    _prepared_shortcut(rows, creature, Const.class_type_cleric, Ability.cure_light_wounds, false, "Cure Light Wounds");
     return rows;
 }
 

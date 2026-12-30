@@ -3550,6 +3550,23 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
             } else if (act.kind == gameplay::ActionKind::use_ability
                 && res.status != gameplay::ActionStatus::accepted) {
                 mark_sim_actor_pose_dirty(area, static_cast<uint32_t>(i));
+                if (res.healed > 0) {
+                    const auto target = area.actor_index_by_handle.find(act.target.to_ull());
+                    const auto* hp = kernel::objects().components().find_vitals(act.target);
+                    if (target != area.actor_index_by_handle.end() && hp) {
+                        mark_sim_actor_pose_dirty(area, target->second);
+                        push_area_event(events, SimEventRow{
+                                                    .source = act.actor,
+                                                    .target = act.target,
+                                                    .point = act.destination,
+                                                    .value0 = hp->hp_current,
+                                                    .value1 = hp->hp_max,
+                                                    .value2 = res.healed,
+                                                    .kind = SimEventKind::vitals_changed,
+                                                    .status = static_cast<uint8_t>(Status::ok),
+                                                });
+                    }
+                }
                 push_area_event(events, SimEventRow{
                                             .source = area.actor_handles[i],
                                             .target = act.target,

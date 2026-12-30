@@ -10,6 +10,7 @@
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/render/nwn/model_loader.hpp>
+#include <nw/render/nwn/nwn_animation.hpp>
 #include <nw/render/projectile_motion.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
 #include <nw/render/viewer/visual_playback.hpp>
@@ -488,6 +489,47 @@ void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position
 
 namespace {
 
+// A distance emitter can travel around a stationary target through animated
+// parents. Sample those paths once, without keeping a skeleton per burst.
+std::vector<glm::vec3> sample_emitter_paths(const model::Mdl& mdl, const model::Animation& animation,
+    std::span<const render::CompiledParticleEmitter> emitters)
+{
+    using namespace render;
+    if (std::ranges::none_of(emitters, [](const auto& e) {
+            return e.emission.metric == ParticleSpawnMetric::per_distance;
+        })) { return {}; }
+    // Keep at most 4096 positions per recipe. Oversize or incomplete clips
+    // use the imported static transforms.
+    const float steps = std::ceil(animation.length * gameplay::action_ticks_per_second);
+    if (!(steps >= 1.f && steps < 4096.f) || emitters.size() > 4096 / (size_t(steps) + 1)) { return {}; }
+    std::vector<int32_t> nodes;
+    const auto rig = nwn::build_nwn_skeleton(mdl, nodes);
+    if (rig.joints.empty()) { return {}; }
+    const auto clip = nwn::build_nwn_clip(animation, rig, 0, 1.f);
+    if (std::ranges::none_of(clip.tracks, [](const auto& t) {
+            return t.translations.size() > 1 || t.rotations.size() > 1 || t.scales.size() > 1;
+        })) { return {}; }
+    std::vector<uint32_t> joints;
+    for (const auto& emitter : emitters) {
+        const auto node = emitter.attachment.emitter_attachment_point;
+        if (node >= rig.node_to_joint.size() || rig.node_to_joint[node] < 0) { return {}; }
+        joints.push_back(static_cast<uint32_t>(rig.node_to_joint[node]));
+    }
+    Pose pose;
+    std::vector<glm::vec3> samples;
+    samples.reserve((size_t(steps) + 1) * joints.size());
+    for (size_t i = 0; i <= size_t(steps); ++i) {
+        if (!sample_clip(rig, clip, animation.length * (float(i) / steps), pose, false)) { return {}; }
+        build_model_matrices(rig, pose);
+        for (const auto joint : joints) {
+            const glm::vec3 position{pose.model[joint][3]};
+            if (!finite_vec3(position)) { return {}; }
+            samples.push_back(position);
+        }
+    }
+    return samples;
+}
+
 // Only the first use in a scene reads the profile and compiles local art.
 render::viewer::SceneVisualRecipe import_visual(const std::string& name, std::string socket, bool attached)
 {
@@ -511,7 +553,8 @@ render::viewer::SceneVisualRecipe import_visual(const std::string& name, std::st
     const float duration = animation && std::isfinite(animation->length) && animation->length > 0.0f
         ? animation->length
         : 1.0f;
-    SceneVisualRecipe recipe{std::move(data), {}, std::move(socket), duration, false, {}, {}};
+    SceneVisualRecipe recipe{std::move(data), {}, std::move(socket), duration, false, {}, {}, {}};
+    if (animation) { recipe.emitter_positions = sample_emitter_paths(*mdl, *animation, recipe.particles->compiled.effect.emitters); }
     if (attached) { recipe.lights = render::nwn::import_nwn_effect_lights(*mdl); }
     return recipe;
 }
@@ -630,7 +673,7 @@ void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue
         const auto control = recipe.burst_up ? projectile_burst_control(origin, target, float(cursor) * 12.9898f) : origin;
         const float duration = traveling ? flight : recipe.duration;
         row.playback = SceneVisualPlayback{cue.target, origin, target, control, duration, cue.visual, traveling};
-        position_visual_emitters(row, glm::translate(glm::mat4{1.0f}, origin), true);
+        position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, origin), 0.f, true);
         if (traveling) { start_projectile_particles(row.system); }
         if (recipe.particles->import.effect_events.empty()) {
             for (size_t i = 0; i < row.system.emitters.size(); ++i) {

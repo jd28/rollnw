@@ -142,11 +142,28 @@ fn missile_rolls(): bool {
     return !Ability.resolve_use(use).handled;
 }
 
+fn cure_targets(): bool {
+    Ability.register_default_handlers();
+    var use = _make_use(Ability.domain_spell, Ability.cure_light_wounds, 0);
+    use.is_hostile = false;
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.target_is_living_ally = true;
+    var result = Ability.resolve_use(use);
+    if (!result.handled || !result.consume_use || A.len(result.cures) != 1
+        || result.cures[0].dice != 1 || result.cures[0].impact != 69
+        || A.len(result.volleys) != 0) { return false; }
+    use.is_hostile = true;
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.is_hostile = false;
+    use.has_point = true;
+    return !Ability.resolve_use(use).handled;
+}
+
 fn registry_counts(): bool {
     Ability.clear_handlers();
     if (Ability.handler_count() != 0 || Ability.has_handlers()) { return false; }
     Ability.register_default_handlers();
-    if (Ability.handler_count() != 1 || !Ability.has_handlers()) { return false; }
+    if (Ability.handler_count() != 2 || !Ability.has_handlers()) { return false; }
     Ability.clear_handlers();
     return Ability.handler_count() == 0;
 }
@@ -159,6 +176,7 @@ fn registry_counts(): bool {
              "wildcard_matches_any_ability_in_domain",
              "multiple_handlers_merge",
              "missile_rolls",
+             "cure_targets",
              "registry_counts"}) {
         auto result = runtime.execute_script("test.ability_dispatch", check);
         ASSERT_TRUE(result.ok()) << check << ": " << result.error_message;
