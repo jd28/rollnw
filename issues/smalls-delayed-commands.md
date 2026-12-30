@@ -28,30 +28,31 @@ queues a single call in the current simulation. See the
   borrow fails at execution.
 - Captures share mutable locals. Validate object handles at execution.
   A player leaving the world does not cancel a released spell.
-- [Dispatch](../lib/nw/server/sim_runtime.cpp#L4830) runs before damage
-  and death checks. Callbacks and the hooks that follow share one
+- [`dispatch_delayed_commands`](../lib/nw/server/sim_runtime.cpp) runs
+  before damage and death checks. Callbacks and the hooks that follow share one
   [script budget](../lib/nw/server/sim_scripts.hpp#L49).
   The defaults are 50,000 gas per call and 500,000 per tick. Unstarted
   callbacks stay queued when the budget runs out. Hooks that exceed the
   remaining budget can be skipped. A callback that fails or exceeds its
   allowance is logged and released. Retrying could duplicate side effects.
 
-In the Watch, [handler evaluation](../lib/nw/smalls/scripts/nwn1/ability.smalls#L445)
-describes a volley. A preview query can run the handler without launching
-anything. Only the [execution step](../lib/nw/smalls/scripts/nwn1/ability.smalls#L600)
-schedules damage at release. A rejected launch preserves the prepared use.
+In the [NWN1 ability script](../lib/nw/smalls/scripts/nwn1/ability.smalls),
+`resolve_use` describes the volley. A preview query can run the handler
+without launching anything. At release, `execute_ability_impact` calls
+`_release_volleys` to schedule the hits. A rejected launch preserves the
+prepared use.
 
 ## Lifetime and reload
 
-Each [world](../lib/nw/server/sim_world.hpp#L184) owns a
+Each [`SimWorld`](../lib/nw/server/sim_world.hpp) owns a
 [queue](../lib/nw/smalls/DelayedCommands.hpp) on the simulation thread.
 Each entry holds a 64-bit deadline, a 64-bit sequence and a 32-bit
-[root slot](../lib/nw/smalls/runtime.cpp#L2849). Dispatch removes each
+[root slot](../lib/nw/smalls/runtime.cpp#L2846). Dispatch removes each
 due entry before calling Smalls and keeps its root until the call returns.
 Exiting F9 releases only that preview's roots.
 
 The VM borrows stable queue addresses so it can release all pending work
-before shutdown or [any bytecode eviction](../lib/nw/smalls/runtime.cpp#L2390).
+before shutdown or [any bytecode eviction](../lib/nw/smalls/runtime.cpp#L2387).
 This includes work from other modules in the same VM. A
 [closure](../lib/nw/smalls/runtime.hpp#L282) can capture closures that
 reference other compiled modules. An edit or failed lookup that evicts
@@ -83,7 +84,7 @@ ASSUMPTION: Most ticks have no due work and 4,096 pending calls suffice
 per world — this sets the provisional queue limit. Measure gameplay queue
 depth and capture sizes when integrating spells.
 
-The [Watch recruit's spell](server-ability-use-pipeline.md#release-and-impact)
+The [Watch recruit's Magic Missile](server-ability-use-pipeline.md#magic-missile-release-and-impact)
 schedules three callbacks at release. The second launch and the two hits
 share the volley data. A five-missile cast uses nine callbacks.
 

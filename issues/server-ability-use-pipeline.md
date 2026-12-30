@@ -1,11 +1,15 @@
 # Ability use pipeline: spells, feats, and truthful telegraphs
 
-Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolution)** on branch `nwn1-combat-subsystems`; renderer ground-decal telegraphs and walkmesh/LOS wall clipping remain open renderer/nav tasks.
+**Creature targeting is playable in F9, Direct and Play.** Use **F1** on
+a wolf or **F2** on the wounded scout or yourself in a fresh Watch game.
+See the [playtest guide](../tools/client/docs/playtests.md#playing-the-missing-patrol)
+for setup. Ground targeting, area previews and wall clipping remain open.
 
 ## Watch playtest (2026-12-30)
 
-[The Missing Patrol](../tools/client/docs/playtests.md#playing-the-missing-patrol)
-grants three prepared casts of Magic Missile and two of Cure Light Wounds.
+The Missing Patrol grants three prepared casts of Magic Missile and two
+of Cure Light Wounds. Item bindings keep their slots. The spells occupy
+the first free slots in that order.
 The NWN1 profile provides creature shortcuts through `quickbar_abilities`
 and controls eligibility, damage, healing and prepared slots. F9, Direct
 and Play submit `use_ability`. Hostile shortcuts select enemies. Friendly
@@ -73,8 +77,8 @@ rejects malformed snapshots.
 | Area event | When | Payload |
 | --- | --- | --- |
 | 7, `vitals_changed` | Direct healing or DM adjustment | Current HP, maximum HP and HP restored in `value0..2`. DM adjustments report zero restored. |
-| 22, `visual_effect` | Script calls `play_visual` | Source, target, origin, visual ID in `value0`, flight ticks in `value1`, zero in `value2` |
 | 21, `ability_damage` | HP lost | Caster, target, hit position, actual HP lost and lethal flag |
+| 22, `visual_effect` | Script calls `play_visual` | Source, target, origin, visual ID in `value0`, flight ticks in `value1`, zero in `value2` |
 
 RNSP v5 adds 13 bytes per casting actor after its scale. Domain (u8, 0–3),
 ability ID (nonnegative i32), elapsed ticks and duration (both u32) let an
@@ -92,7 +96,8 @@ fall back to the rig's configured animations.
 | Stage | Values in `spells.2da` | Animation clips in the same order |
 | --- | --- | --- |
 | `ConjAnim` | hand, head | `conjure1`, `conjure2` |
-| `CastAnim` | out, up, area, self, touch or point | `castout`, `castup`, `castarea`, `castself`, `castpoint` |
+| `CastAnim` | out, up, area, self | `castout`, `castup`, `castarea`, `castself` |
+| `CastAnim` | touch or point | `castpoint` |
 
 The conjuring gesture selects `handconjure` or `headconjure`. If the
 matching visual is missing, the other column can supply the model for
@@ -189,16 +194,22 @@ At 10 m that gives 68 ticks of flight and hits at ticks 218 and 224.
   - Impact (`execute_ability_impact`) checks `armor.2da` + shield arcane spell failure (bypassed by Still Spell), populates `AbilityUse.affected` at impact via `AreaSpatialIndex` (`core.area.creatures_within`), filters hostile spell targets through immunity and SR before invoking pure handlers, stamps `creator`/`spell_id` on applied effects, and marks combat acted-yet state.
 - **Verified tests**: `Nwn1AbilityPipeline.*`, `Nwn1CombatSubsystems.AbilityPipelineSnapshotImpactSrImmunityAndCastingInCombat`, `Nwn1CombatSubsystems.SchoolAwareSavingThrowsAndArmorArcaneSpellFailure`, `Nwn1CombatSubsystems.SyntheticArmor2daArcaneSpellFailureAndStillSpellBypass`, and `SimLoopback.TwoPeersMovePickupEquipDoorAttackAndCastAbilities`.
 
-### Explicit remaining open limits
-- **LOS / walkmesh wall clipping for AoE target collection**: `AreaSpatialIndex` provides broadphase radius/point discovery; wall-occluded AoE clipping remains nav/geometry work.
-- **Renderer telegraphs / ground-projected decals**: client preview rendering and affected-creature highlighting sharing the profile shape definition remain renderer/UI work.
+## Remaining work for ground targeting
+
+- Check line of sight when gathering targets. `AreaSpatialIndex` finds
+  creatures in a radius, including creatures behind walls.
+- Draw the area on the ground and highlight eligible creatures using the
+  same shape and visibility rules as the simulation.
 
 ---
 
-Tier 1. Implementation design, 2026-11-23. Covers the runtime path for *using*
-an ability. Spellbook storage, slot authoring and legacy conversion are already
-owned by [spellbook storage cutover](closed/server-spellbook-storage-cutover.md); this
-plan consumes that store and does not change it.
+<details>
+<summary>Original design from November 23, 2026, before runtime casting shipped</summary>
+
+This Tier 1 plan covered using an ability. The
+[spellbook storage cutover](closed/server-spellbook-storage-cutover.md)
+covered storage, slot authoring and legacy conversion. The design questions
+below reflect the state of the project at the time.
 
 ## Frame and actual boundaries
 
@@ -444,3 +455,5 @@ plan grows a fourth new subsystem, it has drifted.
   interface before the query exists would bake the guess into the context
   struct.
 - It does not touch spellbook storage, slot authoring, or legacy conversion.
+
+</details>
