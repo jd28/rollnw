@@ -51,7 +51,7 @@ struct ScriptHeap {
         uint8_t mark_color : 2;
         uint8_t generation : 1;
         uint8_t age : 4;
-        uint8_t _reserved1 : 1;
+        uint8_t is_upvalue : 1;
         uint16_t pin_count; // Saturating pin refcount for non-recursive external owners (e.g. propset strings)
 
         HeapPtr next_object;
@@ -65,7 +65,7 @@ struct ScriptHeap {
             , mark_color{0}
             , generation{0}
             , age{0}
-            , _reserved1{0}
+            , is_upvalue{0}
             , pin_count{0}
             , next_object{0}
             , prev_object{0}

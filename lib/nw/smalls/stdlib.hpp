@@ -11,6 +11,7 @@ void register_core_string(Runtime& rt);
 void register_core_array(Runtime& rt);
 void register_core_map(Runtime& rt);
 void register_core_math(Runtime& rt);
+void register_core_time(Runtime& rt);
 void register_core_effects(Runtime& rt);
 void register_core_item(Runtime& rt);
 void register_core_object(Runtime& rt);

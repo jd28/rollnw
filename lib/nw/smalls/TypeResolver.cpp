@@ -1093,6 +1093,11 @@ struct CallResolver {
             if (decl && decl->type_id_ != invalid_type_id) {
                 expr->expr->type_id_ = decl->type_id_;
                 if (resolve_function_type_call(expr, decl->type_id_)) {
+                    // A call through a local function value also reads that local.
+                    // Record the capture even when the callee has no other uses.
+                    if (resolver.ctx.current_lambda_ && path_expr->parts.size() == 1) {
+                        ve->accept(&resolver);
+                    }
                     return;
                 }
             }

@@ -16,6 +16,7 @@
 #include "AstResolver.hpp"
 #include "BytecodeVerifier.hpp"
 #include "Context.hpp"
+#include "DelayedCommands.hpp"
 #include "NullVisitor.hpp"
 #include "ObjectValueComponent.hpp"
 #include "PropsetPool.hpp"
@@ -116,6 +117,7 @@ Runtime::Runtime(MemoryResource* scope)
 Runtime::~Runtime()
 {
     LOG_F(INFO, "[runtime] Runtime destructor starting");
+    cancel_delayed_commands();
 
     // Destroy VM and GC first to release any references before cleaning up
     // objects they might point to.
@@ -156,6 +158,7 @@ void Runtime::initialize(nw::kernel::ServiceInitTime time)
         register_core_array(*this);
         register_core_map(*this);
         register_core_math(*this);
+        register_core_time(*this);
         register_core_effects(*this);
         register_core_item(*this);
         register_core_object(*this);
@@ -2118,7 +2121,11 @@ ExecutionResult Runtime::execute_compiled(BytecodeModule* module, const Compiled
             .error_snippet = {}};
     }
 
-    Value result = vm_->execute(module, function, args, gas_limit);
+    return finish_execution(vm_->execute(module, function, args, gas_limit));
+}
+
+ExecutionResult Runtime::finish_execution(Value result)
+{
     const uint64_t gas_used = vm_->gas_used();
     const bool gas_exhausted = vm_->gas_exhausted();
 
@@ -2376,6 +2383,8 @@ size_t Runtime::evict_cached_modules(const absl::flat_hash_set<String>& module_n
         auto bytecode_it = bytecode_cache_.find(script_it->second);
         if (bytecode_it != bytecode_cache_.end()) {
             if (bytecode_it->second) {
+                // Captures can themselves contain closures from other modules.
+                if (evicted_modules.empty()) { cancel_delayed_commands(); }
                 evicted_modules.insert(bytecode_it->second.get());
             }
             bytecode_cache_.erase(bytecode_it);
@@ -2837,6 +2846,7 @@ void Runtime::enumerate_module_globals(GCRootVisitor& visitor)
 uint32_t Runtime::pin_root(HeapPtr ptr)
 {
     if (ptr.value == 0) { return 0; }
+    if (gc_) { gc_->write_barrier_root(ptr); }
     if (!pinned_roots_free_.empty()) {
         const uint32_t idx = pinned_roots_free_.back();
         pinned_roots_free_.pop_back();

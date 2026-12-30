@@ -6,6 +6,7 @@
 #include "../resources/assets.hpp"
 #include "../rules/Dice.hpp"
 #include "../rules/combat_scheduler.hpp"
+#include "../smalls/DelayedCommands.hpp"
 #include "sim_clock.hpp"
 #include "world.hpp"
 
@@ -13,6 +14,7 @@
 #include <glm/vec3.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <type_traits>
 #include <vector>
@@ -187,6 +189,7 @@ struct SimWorld {
     SimClock clock;
     DiceRng world_rng;
     combat::CombatSchedulerState combat_scheduler;
+    std::unique_ptr<smalls::DelayedCommands> delayed_commands;
 
     std::vector<AreaSimState> areas;
     std::vector<uint32_t> area_generations;
@@ -210,6 +213,7 @@ public:
 private:
     DiceRng* previous_rng_ = nullptr;
     combat::CombatSchedulerState* previous_scheduler_ = nullptr;
+    smalls::ScopedDelayedCommands delayed_scope_;
 };
 
 // Cold singleton setup for one module instance. Rejects an already initialized

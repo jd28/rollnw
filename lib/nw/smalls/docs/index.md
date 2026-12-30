@@ -37,6 +37,34 @@ The final argument is the module name without `.smalls`. The `-I` option
 locates your file. If `print` is unknown, check the `--scripts` path to the
 standard library.
 
+## Run code later in a live world
+
+Use `core.time.delay_ticks` in a gameplay script. At 60 ticks per second,
+this example prints the target's name a second later if it still exists.
+
+```smalls
+import core.object as Obj;
+import core.time as Time;
+
+fn announce_later(target: object): bool {
+    return Time.delay_ticks(60, fn() {
+        if (Obj.is_valid(target)) { println(Obj.get_name(target)); }
+    });
+}
+```
+
+The call returns immediately. A delay of zero runs on the next tick.
+Pausing freezes the countdown. Callbacks due together run in the order
+scheduled, subject to the world's script budget.
+
+Capture individual fields or object handles. The call returns `false`
+for direct captures of stack-backed structs or borrowed property records,
+a missing callback, a negative or overflowing delay, a full queue or a
+call outside a running simulation.
+
+Stopping F9 clears its own queue. Restoring a checkpoint clears that
+world's queue. Unloading compiled scripts clears every queue in the VM.
+
 ## Next steps
 
 - [Edit scripts in VS Code](../../../../tools/vscode-smalls/README.md) or [connect a language client](../../../../tools/smalls-lsp/README.md).

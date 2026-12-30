@@ -1127,9 +1127,12 @@ TEST(ClientPreview, LootTransfersUseDetachedGridsAndFireHooks)
     auto* chest = objects.make<nw::Placeable>();
     ASSERT_NE(chest, nullptr);
     ASSERT_NE(rt.load_module_from_source("test.loot", R"(
+import core.time as Time;
 import core.types as T;
 import nwn1.propsets as P;
 var calls: int = 0;
+var delayed: int = 0;
+fn pending_result(): int { return delayed; }
 fn bind(c: Placeable) {
     var ps = get_propset!(P.PlaceableState)(c);
     ps.has_inventory = 1;
@@ -1138,7 +1141,11 @@ fn bind(c: Placeable) {
     ps.on_inventory_disturbed = T.resref("test.loot:move");
     ps.on_closed = T.resref("test.loot:shut");
 }
-fn open(c: object, p: object) { calls = calls * 10 + 1; }
+fn open(c: object, p: object) {
+    calls = calls * 10 + 1;
+    assert(Time.delay_ticks(1, fn() { delayed += 1; }));
+    assert(Time.delay_ticks(1000, fn() { delayed += 10; }));
+}
 fn move(c: object, p: object) { calls = calls * 10 + 2; }
 fn shut(c: object, p: object) { calls = calls * 10 + 3; }
 fn count(): int { return calls; }
@@ -1165,7 +1172,10 @@ fn count(): int { return calls; }
         PreviewActorLocomotion locomotion;
         return tick_toolset_preview(session, {&sample, 1}, {&spatial, 1}, {&locomotion, 1}).action_result.status;
     };
+    const auto roots = rt.pinned_root_count();
     run({.target = chest->handle(), .kind = server::SimCommandKind::interact_placeable});
+    EXPECT_EQ(rt.execute_script("test.loot", "pending_result").value.data.ival, 0);
+    EXPECT_EQ(rt.pinned_root_count(), roots + 2);
     const auto detached = toolset_preview_item_world(session).loot_chest;
     ASSERT_NE(detached, chest->handle());
     auto* copy = objects.get<nw::Placeable>(detached);
@@ -1182,6 +1192,7 @@ fn count(): int { return calls; }
         return run({.target = detached, .param0 = int32_t(key), .param1 = int32_t(key >> 32), .param2 = cell, .kind = server::SimCommandKind::loot, .flags = uint8_t(op)});
     };
     EXPECT_EQ(transfer(Op::take, server::pack_sim_inventory_cell(0, 250, 2)), nw::gameplay::ActionStatus::rejected);
+    EXPECT_EQ(rt.execute_script("test.loot", "pending_result").value.data.ival, 1);
     EXPECT_TRUE(copy->inventory().has_item(spare));
     ASSERT_GT(copy->inventory().pages(), 1);
     transfer(Op::page, 1);
@@ -1245,7 +1256,9 @@ fn count(): int { return calls; }
     const auto calls = rt.execute_script("test.loot", "count", {});
     ASSERT_TRUE(calls.ok());
     EXPECT_EQ(calls.value.data.ival, 1222223);
+    EXPECT_EQ(rt.pinned_root_count(), roots + 1);
     stop_toolset_preview(session);
+    EXPECT_EQ(rt.pinned_root_count(), roots);
     EXPECT_FALSE(objects.valid(detached));
     EXPECT_EQ(objects.object_count(), count);
     EXPECT_TRUE(chest->inventory().has_item(original));

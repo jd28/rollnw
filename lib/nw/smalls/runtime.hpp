@@ -172,6 +172,7 @@ class PropsetPoolManager;
 class ObjectValueComponent;
 struct ObjectValueOwner;
 struct Runtime;
+class DelayedCommands;
 
 struct StringRepr {
     HeapPtr backing;
@@ -1813,6 +1814,10 @@ public:
     bool stack_empty() const { return stack_.empty(); }
 
 private:
+    friend class DelayedCommands;
+    ExecutionResult finish_execution(Value result);
+    void cancel_delayed_commands() noexcept;
+
     bool capture_propset_record_values(const PropsetRecordBindings& bindings,
         std::span<const PropsetFieldSelection> input, std::span<RecordPage> output, std::string& error, bool complete);
     friend struct ModuleBuilder;
@@ -2088,6 +2093,8 @@ private:
     Vector<HeapPtr> config_roots_;
     Vector<HeapPtr> pinned_roots_;
     Vector<uint32_t> pinned_roots_free_;
+    // Non-owning. Queues detach on world teardown or before bytecode is freed.
+    Vector<DelayedCommands*> delayed_queues_;
     absl::flat_hash_map<std::pair<String, TypeID>, HeapPtr> config_array_cache_;
     // Cold provenance is separate so repeated config lookups stay HeapPtr-only.
     struct CachedConfigSource {

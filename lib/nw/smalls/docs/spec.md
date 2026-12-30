@@ -451,6 +451,13 @@ fn(x: int) { print(x); } // void return inferred
 - Mutations in a closure update the captured variable
 - Closures share upvalues when capturing the same variable
 - Upvalues close when the owning frame exits (return or error unwind)
+- Reading a frame-relative stack offset from a closure, or a borrowed
+  propset after its frame has closed, produces a runtime error. Capture a
+  field or a handle and look up the propset again when needed.
+
+In a running simulation, [`core.time.delay_ticks`](index.md#run-code-later-in-a-live-world)
+retains a `fn()` until it runs or is cancelled. It rejects direct captures
+of frame-backed structs and borrowed propsets when scheduling.
 
 #### Implementation
 
@@ -458,7 +465,7 @@ fn(x: int) { print(x); } // void return inferred
 
 **Key files**:
 - `lib/nw/smalls/Bytecode.hpp` — `CLOSURE`, `GETUPVAL`, `SETUPVAL`, `CLOSEUPVALS`, `CALLCLOSURE` opcodes
-- `lib/nw/smalls/runtime.hpp` — `Upvalue` struct, `ClosureObject`
+- `lib/nw/smalls/runtime.hpp` — `Upvalue` and `Closure`
 - `lib/nw/smalls/AstCompiler.hpp` — `compile_lambda()`, upvalue index management
 
 ### Generics

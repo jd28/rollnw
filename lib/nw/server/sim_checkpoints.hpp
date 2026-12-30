@@ -105,6 +105,7 @@ struct LiveCheckpointJournalRow {
 // Transient runtime state intentionally NOT persisted (resets cleanly on restart):
 //   - Active navigation routes & pending pathfind FIFOs
 //   - In-flight combat swings & CombatSchedulerState auto-attack rows
+//   - Pending Smalls callbacks and their captured variables
 //   - Active NPC/player conversations
 //   - Transient client network sessions & join-spawned player actors
 //   - Per-tick event/trigger-crossing staging buffers

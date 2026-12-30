@@ -391,4 +391,8 @@ size_t enqueue_sim_events(SimRuntime& runtime, std::span<const gameplay::GameEve
 // runtime.script_budget without advancing the simulation clock.
 bool flush_sim_events(SimRuntime& runtime, SimScriptTickStats& out_stats);
 
+// At the end of the world's script phase, spend the remaining tick budget.
+// A separate event flush never advances timers.
+void dispatch_delayed_commands(SimRuntime& runtime, SimScriptTickStats& stats);
+
 } // namespace nw::server

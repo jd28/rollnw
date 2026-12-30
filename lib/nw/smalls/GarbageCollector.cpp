@@ -932,16 +932,6 @@ bool GarbageCollector::trace_object(HeapPtr ptr, bool young_only)
     if (!header) {
         return false;
     }
-    const Type* type = runtime_->get_type(header->type_id);
-    if (!type) { return false; }
-    while (type && (type->type_kind == TK_newtype || type->type_kind == TK_alias)) {
-        if (type->type_params.empty() || !type->type_params[0].is<TypeID>()) {
-            return false;
-        }
-        type = runtime_->get_type(type->type_params[0].as<TypeID>());
-    }
-    if (!type) { return false; }
-
     bool has_young_refs = false;
 
     auto try_mark_child = [this, young_only, &has_young_refs](HeapPtr child) {
@@ -958,6 +948,25 @@ bool GarbageCollector::trace_object(HeapPtr ptr, bool young_only)
             shade_gray(child);
         }
     };
+
+    // SETUPVAL remembers the shared cell, not every closure that refers to it.
+    // Minor collections must follow its current value even for old closures.
+    if (header->is_upvalue) {
+        auto* uv = static_cast<Upvalue*>(heap_->get_ptr(ptr));
+        if (!uv->is_open() && uv->closed.storage == ValueStorage::heap) {
+            try_mark_child(uv->closed.data.hptr);
+        }
+        return has_young_refs;
+    }
+
+    const Type* type = runtime_->get_type(header->type_id);
+    while (type && (type->type_kind == TK_newtype || type->type_kind == TK_alias)) {
+        if (type->type_params.empty() || !type->type_params[0].is<TypeID>()) {
+            return false;
+        }
+        type = runtime_->get_type(type->type_params[0].as<TypeID>());
+    }
+    if (!type) { return false; }
 
     switch (type->type_kind) {
     case TK_primitive:
@@ -1142,10 +1151,6 @@ bool GarbageCollector::trace_object(HeapPtr ptr, bool young_only)
 
             if (uv->heap_ptr.value != 0) {
                 try_mark_child(uv->heap_ptr);
-            }
-
-            if (!uv->is_open() && uv->closed.storage == ValueStorage::heap) {
-                try_mark_child(uv->closed.data.hptr);
             }
         }
         break;

@@ -575,6 +575,80 @@ TEST_F(SmallsGCTest, ClosureUpvalueSurvival)
     EXPECT_EQ(result.value.data.ival, 2);
 }
 
+TEST_F(SmallsGCTest, PinnedClosureRetainsCapturedStateAfterScriptReturns)
+{
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test/gc/pinned_closure", R"(
+        type Counter { value: int; };
+        fn make_callback(): fn(): int {
+            var counter = Counter { value = 40 };
+            return fn(): int {
+                counter.value += 1;
+                return counter.value;
+            };
+        }
+        fn unrelated(): int { return 0; }
+    )");
+    ASSERT_TRUE(script);
+    ASSERT_EQ(script->errors(), 0);
+
+    const auto initial_roots = runtime.pinned_root_count();
+    auto result = runtime.execute_script(script, "make_callback");
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    ScriptClosure callback{result.value.data.hptr};
+    const auto root = runtime.pin_root(callback.ptr);
+    ASSERT_NE(root, 0u);
+
+    // Replace the last VM result so only the pin keeps the closure alive.
+    ASSERT_TRUE(runtime.execute_script(script, "unrelated").ok());
+    for (int expected : {41, 42}) {
+        runtime.gc()->collect_minor();
+        runtime.gc()->collect_major();
+        ASSERT_TRUE(heap_contains(runtime, callback.ptr));
+        auto value = runtime.call_closure(callback, {});
+        ASSERT_EQ(value.type_id, runtime.int_type());
+        EXPECT_EQ(value.data.ival, expected);
+    }
+
+    runtime.unpin_root(root);
+    EXPECT_EQ(runtime.pinned_root_count(), initial_roots);
+    runtime.gc()->collect_major();
+    EXPECT_FALSE(heap_contains(runtime, callback.ptr));
+}
+
+TEST_F(SmallsGCTest, PinnedClosureRetainsReassignedCaptureAfterPromotion)
+{
+    auto& runtime = nw::kernel::runtime();
+    auto* script = runtime.load_module_from_source("test/gc/replace_capture", R"(
+        type Counter { value: int; };
+        fn make_callback(): fn(): int {
+            var counter = Counter { value = 0 };
+            return fn(): int {
+                counter = Counter { value = counter.value + 1 };
+                return counter.value;
+            };
+        }
+    )");
+    ASSERT_TRUE(script);
+    auto result = runtime.execute_script(script, "make_callback");
+    ASSERT_TRUE(result.ok()) << result.error_message;
+    ScriptClosure callback{result.value.data.hptr};
+    const auto root = runtime.pin_root(callback.ptr);
+    auto* gc = runtime.gc();
+    for (int i = 0; i <= gc->config().promotion_threshold; ++i) {
+        gc->collect_minor();
+    }
+    ASSERT_TRUE(gc->is_old(callback.ptr));
+    ASSERT_EQ(runtime.call_closure(callback, {}).data.ival, 1);
+    const auto* closure = runtime.get_closure(callback.ptr);
+    ASSERT_EQ(closure->upvalues.size(), 1u);
+    const auto captured = closure->upvalues[0]->closed.data.hptr;
+    ASSERT_TRUE(gc->is_young(captured));
+    gc->collect_minor();
+    EXPECT_TRUE(heap_contains(runtime, captured));
+    runtime.unpin_root(root);
+}
+
 TEST_F(SmallsGCTest, StructFieldSurvival)
 {
     auto& runtime = nw::kernel::runtime();

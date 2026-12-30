@@ -1,0 +1,7 @@
+// Run once in this simulation after the requested number of ticks (zero means
+// next tick). Pausing freezes time. Pending callbacks expire on world exit,
+// checkpoint restore or code eviction. Captures follow normal closure rules.
+// Returns false outside simulation, on a negative or overflowing delay, for
+// null callbacks, direct stack or propset captures, or when the queue is full.
+// Capture a field or object handle and check validity at execution.
+[[native]] fn delay_ticks(ticks: int, callback: fn()): bool;

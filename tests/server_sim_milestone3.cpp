@@ -278,6 +278,263 @@ fn get_last_actor(): object { return last_actor; }
     EXPECT_EQ(read_int("get_exit_count"), 3);
 }
 
+TEST(SimScripts, DelayedClosuresKeepSharedCapturesAndRunInDeadlineOrder)
+{
+    reset_kernel();
+    auto& rt = nw::kernel::runtime();
+    ASSERT_TRUE(rt.load_module_from_source("test.delay", R"(
+import core.time as Time;
+var order: int = 0;
+fn read(): int { return order; }
+fn schedule(ticks: int): bool {
+    var count = 0;
+    var bump = fn() { count += 1; };
+    return Time.delay_ticks(ticks, fn() {
+        bump();
+        order = order * 10 + count;
+        assert(Time.delay_ticks(0, fn() { order = order * 10 + 4; }));
+    }) && Time.delay_ticks(ticks, fn() {
+        count += 1;
+        order = order * 10 + count;
+    }) && Time.delay_ticks(1, fn() { order = order * 10 + 3; });
+}
+)"));
+    World world;
+    ASSERT_TRUE(initialize_world(world, 101, 1));
+    SimRuntime sim;
+    ASSERT_TRUE(initialize_sim_runtime(sim, world, RunMode::live_game, 1, 0));
+    const auto schedule = [&](int ticks) {
+        auto res = rt.execute_script("test.delay", "schedule", {nw::smalls::Value::make_int(ticks)});
+        EXPECT_TRUE(res.ok()) << res.error_message;
+        return res.ok() && res.value.data.bval;
+    };
+    const auto roots = rt.pinned_root_count();
+    EXPECT_FALSE(schedule(1));
+    {
+        SimExecutionScope scope{sim.world};
+        EXPECT_FALSE(schedule(-1));
+        sim.world.clock.current_tick = UINT64_MAX;
+        EXPECT_FALSE(schedule(0));
+        sim.world.clock.current_tick = 0;
+        ASSERT_TRUE(schedule(2));
+    }
+    EXPECT_EQ(rt.pinned_root_count(), roots + 3);
+    rt.gc()->collect_minor();
+    rt.gc()->collect_major();
+
+    SimTickStats stats;
+    sim.world.clock.paused = true;
+    EXPECT_FALSE(step_sim_world(sim, stats));
+    sim.world.clock.paused = false;
+    for (const auto expected : {0, 3, 312, 3124, 3124}) {
+        advance_one_tick(sim, stats);
+        const auto value = rt.execute_script("test.delay", "read");
+        ASSERT_TRUE(value.ok()) << value.error_message;
+        EXPECT_EQ(value.value.data.ival, expected);
+    }
+    EXPECT_EQ(rt.pinned_root_count(), roots);
+}
+
+TEST(SimScripts, DelayedClosuresRejectNullAndFrameBoundCaptures)
+{
+    reset_kernel();
+    auto& rt = nw::kernel::runtime();
+    ASSERT_TRUE(rt.load_module_from_source("test.delay_storage", R"(
+import core.time as Time;
+import nwn1.propsets as P;
+[[value_type]] type Local { number: int; };
+fn schedule(cre: Creature): bool {
+    var empty: fn();
+    var local = Local { number = 5 };
+    var health = get_propset!(P.CreatureHealth)(cre);
+    if (Time.delay_ticks(1, empty)) { return false; }
+    if (Time.delay_ticks(1, fn() { assert(local.number == 5); })) { return false; }
+    if (Time.delay_ticks(1, fn() { assert(health.hp_current >= 0); })) { return false; }
+    // The inner closure escapes indirectly. Reading its frame offset must fail safely.
+    var read = fn(): int { return local.number; };
+    if (!Time.delay_ticks(1, fn() { assert(read() == 5); })) { return false; }
+    var amount = local.number;
+    return Time.delay_ticks(1, fn() { assert(amount == 5); });
+}
+)"));
+    World world;
+    ASSERT_TRUE(initialize_world(world, 101, 1));
+    SimRuntime sim;
+    ASSERT_TRUE(initialize_sim_runtime(sim, world, RunMode::live_game, 1, 0));
+    auto* actor = nw::kernel::objects().make<nw::Creature>();
+    ASSERT_TRUE(actor);
+    auto arg = nw::smalls::Value::make_object(actor->handle());
+    arg.type_id = rt.object_subtype_for_tag(nw::ObjectType::creature);
+    const auto roots = rt.pinned_root_count();
+    {
+        SimExecutionScope scope{sim.world};
+        const auto result = rt.execute_script("test.delay_storage", "schedule", {arg});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        ASSERT_TRUE(result.value.data.bval);
+    }
+    EXPECT_EQ(rt.pinned_root_count(), roots + 2);
+    sim.world.clock.current_tick = 1;
+    SimTickStats stats;
+    advance_one_tick(sim, stats);
+    EXPECT_EQ(stats.scripts.errors, 1u);
+    EXPECT_EQ(stats.scripts.succeeded, 1u);
+    EXPECT_EQ(rt.pinned_root_count(), roots);
+}
+
+TEST(SimScripts, DelayedClosuresRespectGasAndReleaseFailedCallbacks)
+{
+    reset_kernel();
+    auto& rt = nw::kernel::runtime();
+    ASSERT_TRUE(rt.load_module_from_source("test.delay_gas", R"(
+import core.time as Time;
+var calls: int = 0;
+fn schedule() {
+    assert(Time.delay_ticks(0, fn() { for (var i = 0; i < 1000000; i += 1) { calls += 1; } }));
+    assert(Time.delay_ticks(0, fn() { panic("expected timer failure"); }));
+    assert(Time.delay_ticks(0, fn() { calls = 42; }));
+}
+fn read(): int { return calls; }
+)"));
+    World world;
+    ASSERT_TRUE(initialize_world(world, 101, 1));
+    SimRuntime sim;
+    ASSERT_TRUE(initialize_sim_runtime(sim, world, RunMode::live_game, 1, 0));
+    const auto roots = rt.pinned_root_count();
+    {
+        SimExecutionScope scope{sim.world};
+        const auto scheduled = rt.execute_script("test.delay_gas", "schedule");
+        ASSERT_TRUE(scheduled.ok()) << scheduled.error_message;
+    }
+    sim.world.clock.current_tick = 1;
+    sim.script_budget.per_call_gas_limit = 100;
+    sim.script_budget.per_tick_gas_budget = 125;
+    SimScriptTickStats scripts{.total_gas_used = 25};
+    dispatch_delayed_commands(sim, scripts);
+    EXPECT_EQ(scripts.gas_exhausted, 1u);
+    EXPECT_EQ(scripts.dispatched, 1u);
+    EXPECT_EQ(scripts.total_gas_used, 125u);
+    EXPECT_EQ(rt.pinned_root_count(), roots + 2);
+
+    ++sim.world.clock.current_tick;
+    SimTickStats stats;
+    advance_one_tick(sim, stats);
+    EXPECT_EQ(stats.scripts.errors, 1u);
+    EXPECT_EQ(stats.scripts.succeeded, 1u);
+    EXPECT_EQ(rt.execute_script("test.delay_gas", "read").value.data.ival, 42);
+    EXPECT_EQ(rt.pinned_root_count(), roots);
+}
+
+TEST(SimScripts, DelayedClosuresStayInTheirWorldAndExpireBeforeEviction)
+{
+    reset_kernel();
+    auto& rt = nw::kernel::runtime();
+    ASSERT_TRUE(rt.load_module_from_source("test.delay_worlds", R"(
+import core.time as Time;
+var calls: int = 0;
+fn schedule(n: int): bool {
+    return Time.delay_ticks(1, fn() { calls += n; });
+}
+fn read(): int { return calls; }
+)"));
+    World world;
+    ASSERT_TRUE(initialize_world(world, 101, 1));
+    SimRuntime live;
+    ASSERT_TRUE(initialize_sim_runtime(live, world, RunMode::live_game, 1, 0));
+    const auto roots = rt.pinned_root_count();
+    const auto schedule = [&](int n) {
+        auto result = rt.execute_script("test.delay_worlds", "schedule", {nw::smalls::Value::make_int(n)});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        EXPECT_TRUE(result.value.data.bval);
+    };
+    {
+        SimExecutionScope scope{live.world};
+        schedule(1);
+        {
+            SimRuntime other;
+            ASSERT_TRUE(initialize_sim_runtime(other, world, RunMode::live_game, 2, 0));
+            SimExecutionScope nested{other.world};
+            schedule(10);
+            EXPECT_EQ(rt.pinned_root_count(), roots + 2);
+        }
+        EXPECT_EQ(rt.pinned_root_count(), roots + 1);
+        schedule(2);
+    }
+    live.world.clock.current_tick = 1;
+    SimTickStats stats;
+    advance_one_tick(live, stats);
+    EXPECT_EQ(rt.execute_script("test.delay_worlds", "read").value.data.ival, 3);
+    {
+        SimExecutionScope scope{live.world};
+        schedule(4);
+    }
+    EXPECT_FALSE(rt.evict_module("test.missing"));
+    EXPECT_EQ(rt.pinned_root_count(), roots + 1);
+    ASSERT_TRUE(rt.evict_module("test.delay_worlds"));
+    EXPECT_EQ(rt.pinned_root_count(), roots);
+    advance_one_tick(live, stats);
+    EXPECT_EQ(stats.scripts.dispatched, 0u);
+
+    // A replacement module can schedule fresh work, and the VM may exit first.
+    ASSERT_TRUE(rt.load_module_from_source("test.delay_worlds", R"(
+import core.time as Time;
+fn schedule(n: int): bool { return Time.delay_ticks(n, fn() { panic("retired VM"); }); }
+)"));
+    {
+        SimExecutionScope scope{live.world};
+        schedule(1);
+    }
+    ASSERT_EQ(live.world.delayed_commands->size(), 1u);
+    nw::kernel::services().shutdown();
+    EXPECT_EQ(live.world.delayed_commands->size(), 0u);
+}
+
+TEST(SimScripts, DelayedQueueRejectsExcessWorkWithoutLeakingCaptures)
+{
+    reset_kernel();
+    auto& rt = nw::kernel::runtime();
+    ASSERT_TRUE(rt.load_module_from_source("test.delay_batch", R"(
+import core.time as Time;
+var count: int = 0;
+fn arm(n: int, amount: int): int {
+    for (var i = 0; i < n; i += 1) {
+        if (!Time.delay_ticks(1, fn() { count += amount; })) { return i; }
+    }
+    return n;
+}
+fn read(): int { return count; }
+)"));
+    World world;
+    ASSERT_TRUE(initialize_world(world, 101, 1));
+    SimRuntime sim;
+    ASSERT_TRUE(initialize_sim_runtime(sim, world, RunMode::live_game, 1, 0));
+    const auto roots = rt.pinned_root_count();
+    constexpr int capacity = nw::smalls::DelayedCommands::capacity;
+    using nw::smalls::Value;
+    {
+        SimExecutionScope scope{sim.world};
+        const auto result = rt.execute_script("test.delay_batch", "arm",
+            {Value::make_int(capacity + 1), Value::make_int(1)}, 1'000'000);
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        EXPECT_EQ(result.value.data.ival, capacity);
+    }
+    ASSERT_EQ(rt.pinned_root_count(), roots + capacity);
+    rt.gc()->collect_major();
+    const auto retained = rt.heap_.young_bytes() + rt.heap_.old_bytes();
+    sim.world.clock.current_tick = 1;
+    SimScriptTickStats stats;
+    const auto start = std::chrono::steady_clock::now();
+    dispatch_delayed_commands(sim, stats);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(stats.succeeded, capacity);
+    EXPECT_EQ(rt.pinned_root_count(), roots);
+    EXPECT_EQ(rt.execute_script("test.delay_batch", "read").value.data.ival, capacity);
+    rt.gc()->collect_major();
+    const auto remaining = rt.heap_.young_bytes() + rt.heap_.old_bytes();
+    std::cout << "[SimScripts] " << stats.succeeded << " delayed calls, "
+              << std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()
+              << " us, VM heap delta " << int64_t(retained) - int64_t(remaining) << " bytes\n";
+}
+
 TEST(SimScripts, RunawayInfiniteLoopTerminatesAtGasLimitWithoutStarvingOtherActors)
 {
     reset_kernel();

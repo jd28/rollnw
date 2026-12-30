@@ -456,33 +456,19 @@ to change: a turn-based mode returns a sentinel until its turn is granted, and a
 action-driven one a per-attack recovery with no round at all. The round-division
 is nwn1's model, commented as such in `resolve_attack_cooldown_ticks`.
 
-**What "scripts can schedule attacks" needs.** Nothing in `core/*.smalls`
-exposes scheduling — `core.combat` is queries and dice only — so this is new
-surface, in two sizes:
+**Scheduling from scripts.** Two paths are available.
 
-- *Small, and probably enough for combat:* **done 2026-11-21.**
-  `core.combat` now exposes `schedule_attack`, `start_auto_attack` and
-  `stop_auto_attack`. Request-shaped on purpose: a script asks the engine to
-  schedule, and never hands over a closure the engine must retain, which would
-  put VM state in the event queue and break the explicit-data contract
-  `nw::gameplay`'s action rows already hold themselves to — the thing that makes
-  the queue reconstructible for checkpoint and replay.
-  `Nwn1ScriptsCanScheduleAttacks` drives a one-shot attack, an auto-attack
-  sequence, and a script-issued stop, and checks damage was committed.
-- *Larger, and the real generalisation:* a script-callable "call me back in N
-  ticks". `EventSystem::add_custom` takes a C function pointer, so a script
-  callback needs a dispatch shim — exactly the shape `dispatch_on_effects()`
-  already uses to call `on_effects` in smalls, and what
-  `EffectSystem::apply_to()` now uses to schedule effect expiry. Worth copying
-  that pattern rather than inventing one.
+- `core.combat` exposes `schedule_attack`, `start_auto_attack` and
+  `stop_auto_attack`. Attack requests stay in the combat scheduler as
+  data. `Nwn1ScriptsCanScheduleAttacks` checks one-shot attacks, repeated
+  attacks, stopping and damage.
+- [`core.time.delay_ticks`](smalls-delayed-commands.md) runs a closure
+  once in the current world. This separate queue keeps VM references
+  out of combat rows. A checkpoint restore discards both pending swings
+  and pending callbacks.
 
-The second is what makes pacing genuinely script-owned rather than
-script-advised, and it is the piece a turn-based mode will want anyway, since
-"grant this actor its turn" is a scheduling decision rather than a cooldown.
-The shape should stay a returned **next-allowed-tick**, not a registered
-callback, for the reason above. Not built yet: nothing consumes it, and a
-scheduling mode with no consumer is the registered-and-inert pattern this
-cluster exists to eliminate.
+Turn-based pacing still needs a consumer for a **next-allowed-tick**
+decision. A delayed callback by itself does not grant an actor a turn.
 
 ## Attack-loop benchmarks, and one unexplained symptom
 
