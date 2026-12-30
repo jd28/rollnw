@@ -137,6 +137,7 @@ add_executable(rollnw-client
     client_application.cpp
     client_application_browser.cpp
     client_application_frame.cpp
+    play_audio.cpp
     client_application_input.cpp
     client_application_editor.cpp
     client_application_placement.cpp

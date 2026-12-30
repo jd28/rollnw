@@ -3,6 +3,7 @@
 #include <nw/model/Mdl.hpp>
 #include <nw/render/model.hpp>
 #include <nw/render/model_asset.hpp>
+#include <nw/render/render_context.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -107,6 +108,7 @@ enum class DanglyDeformPolicy {
 [[nodiscard]] std::string resolve_nwn_model_albedo_resref(
     std::string_view model_resref, std::string_view albedo_resref);
 [[nodiscard]] MaterialMode classify_nwn_material(const NwnMaterialClassificationInput& input);
+[[nodiscard]] std::vector<LocalLight> import_nwn_effect_lights(const nw::model::Mdl& mdl);
 [[nodiscard]] NwnModelAssetImportResult import_nwn_model_asset(const nw::model::Mdl& mdl);
 [[nodiscard]] NwnRenderModelImportResult import_nwn_render_model(
     const nw::model::Mdl& mdl, const nw::render::ModelAssetTextureUploadDesc& texture_upload);

@@ -635,15 +635,18 @@ fn arm(): bool { return Time.delay_ticks(1, fn() { panic("expired world"); }); }
         ASSERT_TRUE(armed.ok()) << armed.error_message;
         ASSERT_TRUE(armed.value.data.bval);
     }
+    sim_b.world.visual_cues.push_back({.source = hero_b->handle(), .target = guard_b->handle(), .visual = 181, .flight_ticks = 68});
     LiveCheckpointSnapshot while_pending;
     ASSERT_TRUE(capture_live_checkpoint(sim_b, while_pending));
     EXPECT_EQ(rt.pinned_root_count(), roots + 1);
     while_pending.ticks_per_second = 0;
     EXPECT_FALSE(restore_live_checkpoint(sim_b, while_pending, restore_diag));
     EXPECT_EQ(rt.pinned_root_count(), roots + 1);
+    EXPECT_EQ(sim_b.world.visual_cues.size(), 1u);
     ASSERT_TRUE(restore_live_checkpoint(sim_b, loaded_snap, restore_diag)) << restore_diag;
     EXPECT_EQ(rt.pinned_root_count(), roots);
     EXPECT_EQ(sim_b.world.delayed_commands->size(), 0u);
+    EXPECT_TRUE(sim_b.world.visual_cues.empty());
 
     // Verify world clock, seed, and exact PRNG continuity.
     EXPECT_EQ(sim_b.world.seed, 0xCAFEBABE1234ULL);

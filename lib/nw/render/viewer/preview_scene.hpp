@@ -21,9 +21,11 @@
 
 #include <absl/container/flat_hash_map.h>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -150,6 +152,45 @@ struct SceneParticleDefinitionCacheEntry {
     std::vector<std::weak_ptr<const SceneParticleDefinition>> definitions;
 };
 
+struct SceneVisualRecipe {
+    std::shared_ptr<const SceneParticleDefinition> particles;
+    std::string source_socket;
+    std::string target_socket;
+    float duration = 0.0f;
+    bool burst_up = false;
+    std::vector<LocalLight> lights;
+    Resref sound;
+};
+
+struct SceneCastRecipe {
+    float conjure_fraction = -1.0f;
+    SceneVisualRecipe conjure;
+    SceneVisualRecipe cast;
+    std::array<Resref, 2> voices;
+};
+
+// One row per active caster, including phases with sound but no hand
+// model. Recovery starts when locomotion takes over from the last pose.
+struct SceneCastState {
+    ObjectHandle owner{};
+    uint64_t key = UINT64_MAX;
+    float stage_time = 0.f;
+    float duration = 0.f;
+    bool releasing = false;
+    float recovery = -1.f;
+};
+
+struct SceneVisualPlayback {
+    ObjectHandle target{};
+    glm::vec3 origin{0}, destination{0}, control{0};
+    float duration = 0.0f;
+    int32_t visual = -1;
+    bool traveling = false;
+    uint64_t cast_key = UINT64_MAX;
+    bool releasing = false;
+    float stage_time = 0.0f;
+};
+
 struct SceneParticleSystem {
     explicit SceneParticleSystem(std::shared_ptr<const SceneParticleDefinition> data);
     SceneParticleSystem(SceneParticleSystem&& other) noexcept = default;
@@ -168,6 +209,7 @@ struct SceneParticleSystem {
     nw::render::ParticleSystemInstance system;
     float animation_time = 0.0f;
     float particle_animation_length = 0.0f;
+    std::optional<SceneVisualPlayback> playback;
     bool animation_time_initialized = false;
     bool owner_visible_last = true;
 };
@@ -476,6 +518,9 @@ struct PreviewScene {
     // this table or changes definition reference counts.
     absl::flat_hash_map<const nw::render::RenderModel*, SceneParticleDefinitionCacheEntry> particle_definitions;
     std::vector<SceneParticleSystem> particles;
+    absl::flat_hash_map<int32_t, SceneVisualRecipe> visual_recipes;
+    absl::flat_hash_map<uint64_t, SceneCastRecipe> cast_recipes;
+    std::vector<SceneCastState> casts;
     std::vector<DebugShapeVertex> debug_shape_vertices;
     std::vector<uint32_t> debug_shape_indices;
     std::vector<DebugShapeRange> debug_shape_ranges;

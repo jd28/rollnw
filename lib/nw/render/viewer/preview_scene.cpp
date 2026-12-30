@@ -7,11 +7,13 @@
 #include "scene_debug.hpp"
 #include "scene_lights.hpp"
 #include "tile_light.hpp"
+#include "visual_playback.hpp"
 
 #include <nw/model/Mdl.hpp>
 #include <nw/render/model_instance_animation.hpp>
 #include <nw/render/model_instance_attachment.hpp>
 #include <nw/render/particle_json.hpp>
+#include <nw/render/projectile_motion.hpp>
 
 #include <nw/formats/Tileset.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -983,11 +985,73 @@ void PreviewScene::rebuild_model_particles(
     }
 }
 
+static void update_visual(const PreviewScene& scene, SceneParticleSystem& row, float dt)
+{
+    auto& playback = *row.playback;
+    const float from = row.animation_time;
+    if (from >= playback.duration && row.system.particles.core.position.empty()) { return; }
+    if (from < playback.duration) {
+        const float until = std::min(playback.duration, from + dt);
+        if (playback.traveling) {
+            const auto& recipe = scene.visual_recipes.at(playback.visual);
+            playback.destination = visual_anchor(scene, playback.target, recipe.target_socket, playback.destination);
+            const float t = until / playback.duration;
+            const auto position = recipe.burst_up
+                ? projectile_bezier(playback.origin, playback.control, playback.destination, t)
+                : glm::mix(playback.origin, playback.destination, t);
+            position_visual_emitters(row, glm::translate(glm::mat4{1.0f}, position), false);
+        }
+        model::apply_particle_import_events(row.definition->import, row.system, from, until, playback.duration, from == 0.0f);
+        tick_particle_system(row.system, until - from);
+        row.animation_time = until;
+        dt = std::max(0.0f, from + dt - playback.duration);
+        if (until >= playback.duration) {
+            for (auto& emitter : row.system.emitters) {
+                emitter.active = false;
+            }
+        }
+    }
+    // After arrival existing sparks finish their lives without respawning.
+    if (dt > 0.0f) { tick_particle_system(row.system, dt); }
+    build_particle_render_packets(row.system);
+}
+
+// Hand effects must see this frame's sampled pose. Advance them only by
+// elapsed simulation time, even if a paused frame is rendered repeatedly.
+void update_cast_particles(const PreviewScene& scene, std::span<SceneParticleSystem> particles, std::vector<LocalLight>& lights)
+{
+    lights.clear();
+    if (scene.cast_recipes.empty()) { return; }
+    for (auto& row : particles) {
+        if (!row.playback || row.playback->cast_key == UINT64_MAX) { continue; }
+        const auto& playback = *row.playback;
+        const auto& phases = scene.cast_recipes.at(playback.cast_key);
+        const auto& recipe = playback.releasing ? phases.cast : phases.conjure;
+        glm::mat4 hand{1.0f};
+        if (!visual_anchor_transform(scene, playback.target, recipe.target_socket, hand)) { continue; }
+        for (auto light : recipe.lights) {
+            const auto tuning = scene_local_light_tuning(scene);
+            light.position = glm::vec3{hand * glm::vec4{light.position, 1.0f}};
+            light.intensity *= tuning.intensity_scale;
+            light.radius *= tuning.radius_scale;
+            lights.push_back(light);
+        }
+        const float dt = playback.stage_time - row.animation_time;
+        if (dt <= 0.0f) { continue; }
+        position_visual_emitters(row, hand, row.animation_time == 0.0f);
+        update_visual(scene, row, dt);
+    }
+}
+
 void update_scene_particles(const PreviewScene& scene,
     std::span<SceneParticleSystem> particles, int32_t dt_ms)
 {
     const float dt = std::max(0.0f, static_cast<float>(dt_ms) * 0.001f);
     for (auto& scene_particles : particles) {
+        if (scene_particles.playback) {
+            if (dt > 0.0f && scene_particles.playback->cast_key == UINT64_MAX) { update_visual(scene, scene_particles, dt); }
+            continue;
+        }
         const bool owner_visible = scene_particle_owner_visible(scene, scene_particles);
         if (owner_visible && !scene_particles.owner_visible_last) {
             for (auto& emitter : scene_particles.system.emitters) {

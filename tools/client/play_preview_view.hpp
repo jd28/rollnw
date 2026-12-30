@@ -1,5 +1,7 @@
 #pragma once
 
+#include "play_sounds.hpp"
+
 #include "inventory_drag.hpp"
 #include "preview_session.hpp"
 #include "smalls_creature_inventory.hpp"
@@ -94,6 +96,10 @@ struct PlayQuickbar {
     ObjectHandle actor{};
     std::array<QuickbarBinding, server::quickbar_capacity> bindings;
     server::QuickItems items{};
+    std::vector<server::QuickAbility> abilities;
+    std::vector<std::string> ability_icons;                         // Local Rml sources in ability order, independent of item bindings.
+    std::array<uint8_t, server::quickbar_capacity> ability_slots{}; // One-based indices, zero for item or empty.
+    std::optional<size_t> targeting;
     uint64_t revision = UINT64_MAX;
     uint64_t reveal_until = 0;
     glm::ivec2 layout_pixels{};
@@ -126,6 +132,7 @@ struct PlayPreviewState {
     bool visuals_attached = false;
     bool locate_items = false;
     int32_t pending_heal = 0;
+    PlaySounds pending_sounds;
     ObjectHandle hovered_item{};
     std::string hovered_item_name;
     Rml::ElementDocument* inventory_document = nullptr; // borrowed from Rml runtime

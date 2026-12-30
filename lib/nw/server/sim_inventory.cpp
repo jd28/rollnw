@@ -28,7 +28,15 @@
 namespace nw::server {
 namespace {
 
-constexpr uint8_t inventory_stack_limits_flag = 0x80;
+constexpr size_t ability_name_limit = 64;
+
+bool valid_ability(const QuickAbility& row)
+{
+    return row.domain >= 0 && row.domain <= 3 && row.ability >= 0
+        && row.source >= -1 && row.source <= UINT16_MAX
+        && row.uses >= 0 && row.uses <= UINT16_MAX
+        && !row.name.empty() && row.name.size() <= ability_name_limit && row.name.find('\0') == std::string::npos;
+}
 
 bool drops_on_death(ObjectHandle item)
 {
@@ -358,17 +366,29 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     const bool equipped = items.size() > page.items.size();
     const auto hidden = container ? 0 : gameplay::hidden_equipment_slots(actor);
     const bool shortcuts = !container && session.quickbar_request > 0;
+    const auto abilities = container ? std::vector<QuickAbility>{} : project_quick_abilities(actor);
     if (!container) {
         const uint8_t version = shortcuts ? 8 : hidden ? 3
             : equipped                                 ? 2
                                                        : 1;
-        w.u8(version);
+        w.u8(version | (abilities.empty() ? 0 : inventory_abilities_flag));
     }
     const auto limits = project_stack_limits(std::span{items}.last(page.items.size()));
     if (!limits.empty()) { w.bytes[4] = char(uint8_t(w.bytes[4]) | inventory_stack_limits_flag); }
     view_wire::write(w, grid);
     for (auto limit : limits) {
         w.integer(limit, 2);
+    }
+    if (!abilities.empty()) {
+        w.u8(static_cast<uint8_t>(abilities.size()));
+        for (const auto& row : abilities) {
+            w.u8(static_cast<uint8_t>(row.domain));
+            w.u32(row.ability);
+            w.u32(row.source + 1);
+            w.integer(row.uses, 2);
+            w.boolean(row.hostile);
+            w.string(row.name, ability_name_limit);
+        }
     }
     if (hidden || shortcuts) { w.u32(hidden); }
     if (shortcuts) {
@@ -469,6 +489,33 @@ std::vector<uint16_t> project_stack_limits(std::span<const ObjectHandle> items)
         limits[i] = static_cast<uint16_t>(limit.data.ival);
     }
     return limits;
+}
+
+std::vector<QuickAbility> project_quick_abilities(ObjectHandle actor)
+{
+    if (actor.type != ObjectType::creature || !kernel::objects().valid(actor)) { return {}; }
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("quickbar_abilities");
+    if (profile.empty()) { return {}; }
+    auto who = smalls::Value::make_object(actor);
+    who.type_id = rt.object_subtype_for_tag(actor.type);
+    const auto result = rt.execute_script(profile, "quickbar_abilities", {who});
+    if (!result.ok() || result.value.storage != smalls::ValueStorage::heap
+        || result.value.type_id != rt.type_id("array!(core.combat.QuickAbility)", false)) { return {}; }
+    const auto* rows = rt.get_array_typed(result.value.data.hptr);
+    if (!rows || !rows->size() || rows->size() > quickbar_capacity) { return {}; }
+    std::vector<QuickAbility> out;
+    out.reserve(rows->size());
+    for (size_t i = 0; i < rows->size(); ++i) {
+        smalls::Value value;
+        if (!rows->get_value(i, value, rt) || value.storage != smalls::ValueStorage::heap) { return {}; }
+        const auto field = [&](StringView name) { return rt.read_struct_field(value.data.hptr, value.type_id, name); };
+        QuickAbility row{field("domain").data.ival, field("ability").data.ival,
+            field("source").data.ival, field("uses").data.ival, field("hostile").data.bval,
+            std::string{rt.get_string_view(field("name").data.hptr)}};
+        if (valid_ability(row)) { out.push_back(std::move(row)); }
+    }
+    return out;
 }
 
 void project_quick_items(ObjectHandle actor, const std::array<ObjectHandle, quickbar_capacity>& items, QuickItems& out)
@@ -794,7 +841,9 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
             view_wire::Reader r{wires[i], 4};
             const auto header = r.u8();
             const bool limits = header & inventory_stack_limits_flag;
-            const auto version = header & ~inventory_stack_limits_flag;
+            const bool abilities = header & inventory_abilities_flag;
+            const auto version = inventory_update_version(header);
+            require_with_context(!abilities || version < 4 || version == 8, "Unexpected container abilities");
             require_with_context(version >= 1 && version <= 8 && !(limits && (version == 6 || version == 7)), "Unsupported inventory version");
             auto& out = next[i];
             if (version >= 4 && version <= 7) {
@@ -839,6 +888,23 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                     require_with_context(limit > 0, "Invalid stack limit");
                 }
                 require_with_context(std::ranges::any_of(out.stack_limits, [](auto n) { return n > 1; }), "Empty stack limits");
+            }
+            if (abilities) {
+                const auto count = r.u8();
+                require_with_context(count > 0 && count <= quickbar_capacity, "Invalid ability count");
+                out.quick_abilities.resize(count);
+                for (auto& row : out.quick_abilities) {
+                    row.domain = r.u8();
+                    const auto ability = r.u32();
+                    const auto source = r.u32();
+                    require_with_context(ability <= INT32_MAX && source <= UINT16_MAX + 1u, "Invalid ability key");
+                    row.ability = static_cast<int32_t>(ability);
+                    row.source = static_cast<int32_t>(source) - 1;
+                    row.uses = static_cast<int32_t>(r.integer(2));
+                    row.hostile = r.boolean();
+                    r.string(row.name, ability_name_limit);
+                    require_with_context(valid_ability(row), "Invalid ability row");
+                }
             }
             if (version == 3 || version == 8) {
                 out.hidden_slots = r.u32();

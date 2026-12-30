@@ -25,7 +25,8 @@ Use **Ctrl+Shift+Q** to return to the launcher.
 | Check an error | Ctrl+J for Output |
 | Find a command | Ctrl+Shift+P |
 
-Movement, the camera and item controls also work in [F9 preview](editing.md#play-preview).
+Movement, camera controls, items and [spell targeting](#target-a-spell)
+also work in [F9 preview](editing.md#play-preview).
 Use Play or Direct for combat, dialogue and quests. [Adjust the interface size
 and shortcut keys](settings.md).
 
@@ -93,6 +94,18 @@ an item to reveal a hidden bar. The keys still work while it's hidden.
 A shortcut follows the item between pages and equipment slots and shows
 its stack count. Losing the item or using the last dose clears the slot.
 Switching characters or leaving the session clears all bindings.
+
+## Target a spell
+
+In [The Missing Patrol](playtests.md#playing-the-missing-patrol), you start
+with the **Magic Missile** icon in the first free slot. Click it or press its key (**F1**
+on an empty bar). When the magic cursor appears, click a living enemy.
+**Escape**, right-click or the same shortcut cancels targeting.
+
+The number on the spell shows how many casts you have left. Move before
+the first missile launches to interrupt the cast and keep the charge.
+The recruit fires two missiles per cast, a tenth of a second apart.
+You can move or attack after the first launch. Each hit appears in the log.
 
 ## Combat and recovery
 

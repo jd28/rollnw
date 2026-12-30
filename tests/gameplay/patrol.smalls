@@ -5,12 +5,14 @@ import core.creature as C;
 import core.item as I;
 import nwn1.item as Gear;
 import nwn1.creature_state as Training;
-from core.types import { Feat };
+from core.types import { Feat, Spell };
+import nwn1.ability as Ability;
+import nwn1.creature as Spells;
 import nwn1.constants as Const;
 import core.journal as J;
 import core.object as O;
 from core.combat import { AttackTarget };
-from nwn1.propsets import { CreatureHealth, CreatureStats };
+from nwn1.propsets import { CreatureHealth, CreatureStats, CreatureLevels };
 
 const quest = "The missing patrol";
 const pack = "Defeat the wolves south of the gate";
@@ -33,9 +35,27 @@ fn issue_gear(scout: object, hero: Creature, tag: string, slot: I.EquipIndex) {
     }
 }
 
+fn prepare_missiles(hero: Creature) {
+    // The test recruit starts with a single fighter level. Preserve existing
+    // class choices and never refill a trained recruit on repeat visits.
+    var levels = get_propset!(CreatureLevels)(hero);
+    var wizard = Const.class_type_wizard;
+    if (Training.get_level_by_class(hero, wizard) > 0 || levels.class_levels[1] > 0) { return; }
+    levels.classes[1] = wizard as int;
+    levels.class_levels[1] = 3;
+    var stats = get_propset!(CreatureStats)(hero);
+    stats.abilities[Const.ability_intelligence as int] = 14;
+    var missile = Spell(Ability.magic_missile);
+    Spells.add_known_spell(hero, wizard, missile);
+    for (var i = 0; i < 3; i += 1) {
+        Spells.add_memorized_spell(hero, wizard, missile, 0);
+    }
+}
+
 fn enter(area: object, pc: object) {
     if (!(pc is Creature)) { return; }
     var hero = pc as Creature;
+    prepare_missiles(hero);
     if (I.get_equipped_item(hero, Const.equip_index_head) != O.invalid) { return; }
     var scout = Area.find_by_tag(area as Area, "WATCH_SCOUT", 0);
     if (scout != O.invalid) { issue_gear(scout, hero, "WATCH_HELM", Const.equip_index_head); }

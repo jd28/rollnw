@@ -1,6 +1,7 @@
 #include "client_runtime.hpp"
 #include "client_system_interface.hpp"
 #include "loading_view.hpp"
+#include "play_audio.hpp"
 
 #include <nw/kernel/Kernel.hpp>
 #include <nw/resources/ResourceManager.hpp>
@@ -63,6 +64,7 @@ protected:
         if (SDL_WasInit(0)) { GTEST_SKIP() << "The process already owns SDL subsystems"; }
         isolated = true;
         if (const auto* hint = SDL_GetHint(SDL_HINT_VIDEO_DRIVER)) { previous_driver = hint; }
+        if (const auto* hint = SDL_GetHint(SDL_HINT_AUDIO_DRIVER)) { previous_audio_driver = hint; }
         ASSERT_TRUE(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy"));
     }
 
@@ -70,6 +72,8 @@ protected:
     {
         if (!isolated) { return; }
         SDL_Quit();
+        SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+        if (previous_audio_driver) { SDL_SetHint(SDL_HINT_AUDIO_DRIVER, previous_audio_driver->c_str()); }
         if (previous_driver) {
             SDL_SetHint(SDL_HINT_VIDEO_DRIVER, previous_driver->c_str());
         } else {
@@ -78,8 +82,52 @@ protected:
     }
 
     std::optional<std::string> previous_driver;
+    std::optional<std::string> previous_audio_driver;
     bool isolated = false;
 };
+
+TEST_F(ClientSdlRuntime, SpellSoundsOverlapAndInterruptOnlyTheCaster)
+{
+    using namespace nw;
+    using namespace nw::toolset;
+    if (kernel::resman().demand({Resref{"sco_mehancold03"}, ResourceType::wav}).bytes.size() == 0) {
+        GTEST_SKIP() << "Requires installed spell sounds";
+    }
+    ASSERT_TRUE(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    PlayAudio audio;
+    const ObjectHandle caster{.id = ObjectID{3}, .type = ObjectType::creature};
+    PlaySounds sounds{
+        {Resref{"sco_mehancold03"}, caster},
+        {Resref{"vs_chant_evoc_lm"}, caster},
+        {Resref{"sca_outsonic"}, caster},
+        {Resref{"spr_magicmissile"}, ObjectHandle{}, 0.0f, 0.6f},
+        {Resref{"spr_magicmissile"}, ObjectHandle{}, 0.0f, 0.6f},
+        {Resref{"sim_magblue"}},
+        {Resref{"missing_sound"}},
+    };
+    play_sounds(audio, sounds);
+    EXPECT_TRUE(sounds.empty());
+    ASSERT_TRUE(SDL_GetCurrentAudioDriver());
+    EXPECT_STREQ(SDL_GetCurrentAudioDriver(), "dummy");
+    for (size_t i = 0; i < 6; ++i) {
+        ASSERT_TRUE(audio.voices[i].stream) << i;
+        EXPECT_GT(SDL_GetAudioStreamQueued(audio.voices[i].stream.get()), 0) << i;
+    }
+    EXPECT_FALSE(audio.voices[6].stream);
+    SDL_AudioSpec spec{};
+    ASSERT_TRUE(SDL_GetAudioStreamFormat(audio.voices[3].stream.get(), &spec, nullptr));
+    EXPECT_LE(SDL_GetAudioStreamQueued(audio.voices[3].stream.get()), int(0.601f * float(spec.freq) * float(SDL_AUDIO_FRAMESIZE(spec))));
+    sounds.push_back({.resource = {}, .caster = caster});
+    play_sounds(audio, sounds);
+    for (size_t i = 0; i < 6; ++i) {
+        EXPECT_EQ(SDL_GetAudioStreamQueued(audio.voices[i].stream.get()) > 0, i >= 3) << i;
+    }
+    int32_t healed = 5;
+    play_potion_feedback(audio, healed);
+    EXPECT_EQ(healed, 0);
+    ASSERT_TRUE(audio.potion);
+    EXPECT_GT(SDL_GetAudioStreamQueued(audio.potion.get()), 0);
+}
 
 TEST_F(ClientSdlRuntime, DummyVideoKeepsActualVulkanWindowFailureUntilExplicitShutdown)
 {

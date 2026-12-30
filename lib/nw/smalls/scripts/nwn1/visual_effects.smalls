@@ -1,0 +1,61 @@
+// Numeric IDs belong to the profile. A module can change the effect or
+// override the resource tables without changing a simulation packet.
+import core.array as A;
+
+const impact_magic_blue = 76;
+const missile = 181;
+const impact_resistance = 250;
+
+[[value_type]]
+type VisualEntry {
+    [[index]]
+    id: int;
+    impact: string;
+    head: string;
+    sound_impact: string;
+    sound_duration: string;
+    program: int;
+};
+
+[[value_type]]
+type ProgramEntry {
+    [[index]]
+    id: int;
+    kind: int;
+    model: string;
+    path: string;
+};
+
+// The client caches the result on first use. A sound can play without a model.
+type VisualRecipe {
+    model: string;
+    source_socket: string;
+    target_socket: string;
+    burst_up: bool;
+    sound: string;
+};
+
+fn resolve(row: int): VisualRecipe {
+    var result = VisualRecipe { model = "", source_socket = "", target_socket = "torso_g", burst_up = false, sound = "" };
+    var visuals = load_config!(VisualEntry)("nwn1.data.visualeffects");
+    if (row < 0 || row >= A.len(visuals)) { return result; }
+    var visual = A.get(visuals, row);
+    if (visual.id != row) { return result; }
+    result.sound = visual.sound_impact;
+    if (visual.impact != "") {
+        result.model = visual.impact;
+    } elif (visual.head != "") {
+        result.model = visual.head;
+        result.target_socket = "headconjure";
+    } elif (visual.program >= 0) {
+        var programs = load_config!(ProgramEntry)("nwn1.data.progfx");
+        if (visual.program >= A.len(programs)) { return result; }
+        var program = A.get(programs, visual.program);
+        if (program.id != visual.program || (program.kind != 10 && program.kind != 11)) { return result; }
+        result.model = program.model;
+        if (visual.sound_duration != "") { result.sound = visual.sound_duration; }
+        result.source_socket = "handconjure";
+        result.burst_up = program.path == "4" || program.path == "10";
+    }
+    return result;
+}

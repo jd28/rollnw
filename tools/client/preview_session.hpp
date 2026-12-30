@@ -1,6 +1,7 @@
 #pragma once
 
 #include <nw/gameplay/actions.hpp>
+#include <nw/gameplay/visual_effects.hpp>
 #include <nw/nav/NavWorld.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/item_transfers.hpp>
@@ -169,6 +170,8 @@ struct PreviewTickStats {
     uint64_t door_rebuild_nanoseconds = 0;
     size_t output_count = 0;
     PreviewItemResult action_result;
+    std::vector<VisualCue> visual_cues;
+    int32_t ability_damage = 0; // HP lost across all impacts in the input batch.
 };
 
 /// Renderer-facing state for one live area door. Rows are dense by the
@@ -243,6 +246,7 @@ public:
 
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] ObjectHandle actor() const noexcept;
+    bool queue_ability(const server::SimCommand& command);
     bool queue_loot(const server::SimCommand& command);
     [[nodiscard]] const PreviewCameraState& camera() const noexcept;
 

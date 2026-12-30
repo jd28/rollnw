@@ -143,6 +143,23 @@ TEST(SimProtocol, RoundTripsCommandsPoseFramesAndEvents)
     std::fill_n(wire_frame.end() - 12, 4, char{});
     EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
     EXPECT_EQ(decoded_frame, frame);
+    auto& cast = frame.actors[0];
+    cast.item_pose = 0;
+    cast.action_kind = static_cast<uint8_t>(nw::gameplay::ActionKind::use_ability);
+    cast.action_phase = static_cast<uint8_t>(nw::gameplay::ActionPhase::casting);
+    cast.cast = {.ability = 107, .elapsed_ticks = 97, .duration_ticks = 150};
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 5);
+    EXPECT_EQ(wire_frame.size(), unscaled_bytes + 12 + 13);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    wire_frame[wire_frame.size() - 8 - 13] = 4; // Invalid ability domain.
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    EXPECT_EQ(decoded_frame, frame);
+    cast.cast.elapsed_ticks = 150;
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
+    cast.cast.elapsed_ticks = 97;
     frame.actors[0].scale.x = -1;
     EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
 

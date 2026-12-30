@@ -96,6 +96,11 @@
     #play_quickbar button { padding: 0; margin: 2dp; color: #e2c186; cursor: pointer; }
     #play_quickbar .quickslot { position: relative; display: flex; justify-content: center; align-items: center; width: 42dp; height: 42dp; overflow: hidden; background: #0c0d0ce6; border: 1dp #574b39; }
     #play_quickbar .bound { background: #272622; border-color: #9c845f; }
+    #play_quickbar .ability { background: #19293b; border-color: #5c93b6; }
+    #play_quickbar .targeting { background: #335879; border-color: #bbecff; }
+    #play_quickbar .spent { opacity: 0.55; }
+    .quickslot_icon { width: 32dp; height: 32dp; }
+    .quickslot_spell { font-size: 10dp; line-height: 10dp; text-align: center; width: 38dp; color: #ecf7ff; }
     #play_quickbar .worn { background: #223743; border-color: #8cc8ed; }
     #play_quickbar .quickslot:hover, #play_quickbar .inventory_drop_target { border-color: #acf0ff; background: #384d55; }
     #play_quickbar .quickslot:active { background: #526773; }

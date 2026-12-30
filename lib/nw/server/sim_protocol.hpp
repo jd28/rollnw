@@ -17,7 +17,7 @@
 namespace nw::server {
 
 constexpr uint16_t sim_command_wire_version = 1;
-constexpr uint16_t sim_pose_wire_version = 4;
+constexpr uint16_t sim_pose_wire_version = 5;
 constexpr uint16_t sim_event_wire_version = 2;
 constexpr uint16_t sim_conversation_wire_version = 2;
 constexpr uint16_t sim_journal_wire_version = 2;
@@ -133,9 +133,19 @@ struct SimCommandPacket {
     bool operator==(const SimCommandPacket&) const = default;
 };
 
-// Lane A replaceable actor pose row (Server -> Client, RNSP v1/v2/v3, 20 Hz unreliable).
+// Lane A replaceable actor pose row (Server -> Client, RNSP v1–v5, 20 Hz unreliable).
 constexpr uint16_t sim_pose_flag_hostile = 1u << 4; // Viewer-relative, never written into the simulation.
 constexpr uint16_t sim_pose_flag_attack_target = 1u << 5; // This viewer's active attack, including pursuit.
+// RNSP v5 appends this payload only to casting rows. A late observer
+// samples the same cast phase as the player, including after a resync.
+struct SimCastPose {
+    int32_t ability = -1;
+    uint32_t elapsed_ticks = 0;
+    uint32_t duration_ticks = 0;
+    uint8_t domain = 0;
+    bool operator==(const SimCastPose&) const = default;
+};
+
 struct SimPoseWireRow {
     ObjectHandle actor{};
     glm::vec3 position{0.0f};
@@ -145,11 +155,13 @@ struct SimPoseWireRow {
     uint16_t pose_flags = 0;
     uint8_t action_kind = 0;
     uint8_t action_phase = 0;
-    uint16_t item_pose = 0; // v3/v4 item_action_pose, reserved zero in v1/v2.
+    uint16_t item_pose = 0; // v3+ item_action_pose, reserved zero in v1/v2.
     int32_t hp_current = 0;
     int32_t hp_max = 0;
 
     glm::vec3 scale{1.0f};
+
+    SimCastPose cast;
 
     bool operator==(const SimPoseWireRow&) const = default;
 };
@@ -188,6 +200,8 @@ enum class SimEventKind : uint8_t {
     attack_windup = 18,           // source starts a swing at target, value0 = 1..255 ticks to impact. Zero cancels source's windup.
     container_state_changed = 19, // source = area, target = placeable, value0 = open (0/1), no contents
     item_used = 20,               // source = drinker, value0 = HP restored, zero for private full-health response
+    ability_damage = 21,          // source = caster, target = victim, value0 = HP lost, value1 = lethal
+    visual_effect = 22,           // point = origin, value0 = profile visual ID, value1 = flight ticks (0 = at target)
 };
 
 [[nodiscard]] constexpr bool is_valid_command_kind(uint8_t raw) noexcept
@@ -206,7 +220,7 @@ enum class SimEventKind : uint8_t {
 [[nodiscard]] constexpr bool is_valid_event_kind(uint8_t raw) noexcept
 {
     return raw >= static_cast<uint8_t>(SimEventKind::command_rejected)
-        && raw <= static_cast<uint8_t>(SimEventKind::item_used);
+        && raw <= static_cast<uint8_t>(SimEventKind::visual_effect);
 }
 
 struct SimEventRow {
@@ -343,7 +357,7 @@ bool encode_sim_commands(std::span<const SimCommandPacket> input,
 bool decode_sim_commands(std::span<const std::string_view> input,
     std::span<SimCommandPacket> output, std::string& error);
 
-// Batch RNSP v1/v2/v3 codecs (Lane A 20 Hz replaceable pose frames).
+// Batch RNSP v1–v5 codecs (Lane A 20 Hz replaceable pose frames).
 bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_pose_frames(std::span<const std::string_view> input,

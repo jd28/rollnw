@@ -3,6 +3,7 @@
 #include "client_application_commands.hpp"
 #include "client_application_editor.hpp"
 #include "client_application_input.hpp"
+#include "client_application_pointer.hpp"
 #include "client_application_preview.hpp"
 #include "client_application_shell.hpp"
 #include "client_application_workbench.hpp"
@@ -13,6 +14,7 @@
 #include "client_runtime.hpp"
 #include "client_ui_action.hpp"
 #include "gameplay_input.hpp"
+#include "play_audio.hpp"
 #include "play_preview_inventory.hpp"
 #include "rml_managed_list.hpp"
 #include "rollnw_tool_version.hpp"
@@ -32,6 +34,7 @@
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/server/workspace_views.hpp>
 #include <nw/util/profile.hpp>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -48,44 +51,6 @@ void update_quickbar(ClientApplicationSurfaces& surfaces, ClientApplicationState
     const bool blocked = state.shell.command_palette_visible || state.command_view.command_form
         || (live && (!state.live_play.scene_installed || state.live_play.hud.defeated || state.live_play.hud.journal_open || !state.live_play.hud.history.empty()));
     sync_play_quickbar(state.play_preview, live, point, SDL_GetModState(), SDL_GetTicks(), blocked);
-}
-
-// Owned by the frame loop so the stream closes before SDL_Quit. Headless
-// sessions and installations without the sound files can still use potions.
-using PotionAudio = std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)>;
-
-void play_potion_feedback(PotionAudio& audio, int32_t& pending_heal)
-{
-    if (pending_heal <= 0) { return; }
-    const auto healed = std::exchange(pending_heal, 0);
-    LOG_F(INFO, "[inventory] Drank a healing potion and recovered {} HP.", healed);
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        LOG_F(WARNING, "Potion audio unavailable: {}", SDL_GetError());
-        return;
-    }
-    if (audio) { SDL_ClearAudioStream(audio.get()); }
-    for (const auto* cue : {"gui_potiondrink", "sim_heal01"}) {
-        const auto sound = kernel::resman().demand({Resref{cue}, ResourceType::wav});
-        if (sound.bytes.size() == 0 || sound.bytes.size() > 4 * 1024 * 1024) { continue; }
-        SDL_AudioSpec spec{};
-        uint8_t* pcm = nullptr;
-        uint32_t size = 0;
-        if (!SDL_LoadWAV_IO(SDL_IOFromConstMem(sound.bytes.data(), sound.bytes.size()), true, &spec, &pcm, &size)) {
-            LOG_F(WARNING, "Cannot decode {}: {}", cue, SDL_GetError());
-            continue;
-        }
-        const std::unique_ptr<uint8_t, decltype(&SDL_free)> samples{pcm, SDL_free};
-        if (!audio) { audio.reset(SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr)); }
-        if (!audio || !SDL_SetAudioStreamFormat(audio.get(), &spec, nullptr) || size > INT_MAX
-            || !SDL_PutAudioStreamData(audio.get(), samples.get(), static_cast<int>(size))) {
-            LOG_F(WARNING, "Cannot queue {}: {}", cue, SDL_GetError());
-            break;
-        }
-    }
-    if (audio) {
-        SDL_FlushAudioStream(audio.get());
-        SDL_ResumeAudioStreamDevice(audio.get());
-    }
 }
 
 float seconds_between_performance_counters(Uint64 start, Uint64 end)
@@ -235,6 +200,12 @@ glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, Cli
     if (live.dm_jump_targeting) {
         play_cursor = "cross";
         return {};
+    }
+
+    play_cursor = ability_target_cursor(state.play_preview.quickbar);
+    if (play_cursor) {
+        live.hovered_overlay_target = pick_live_ability_target(renderer, state, point, live_rect);
+        return {point.x, point.y};
     }
 
     if (live.lmb_hold_steering) {
@@ -616,7 +587,8 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
         }
         sync_item_tooltip(surfaces.fps_doc, viewer_viewport->rect, hover_pixel.value_or(glm::vec2{}), preview.hovered_item_name);
         if (hover_pixel) {
-            play_cursor = nw::toolset::play_preview_pointer_cursor(renderer, preview, *hover_pixel, viewer_viewport->rect);
+            play_cursor = ability_target_cursor(preview.quickbar);
+            if (!play_cursor) { play_cursor = nw::toolset::play_preview_pointer_cursor(renderer, preview, *hover_pixel, viewer_viewport->rect); }
         }
     } else {
         sync_item_tooltip(surfaces.fps_doc, {}, {}, {});
@@ -789,7 +761,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
     auto* palette_context = surfaces.palette_context;
     auto* fps_context = surfaces.fps_context;
     auto* fps_doc = surfaces.fps_doc;
-    PotionAudio potion_audio{nullptr, SDL_DestroyAudioStream};
+    std::optional<PlayAudio> audio;
     const bool frame_pacing_enabled = nw::toolset::client_frame_pacing_enabled();
     ClientEditTrace edit_trace{SDL_getenv("ROLLNW_CLIENT_EDIT_TRACE")};
     if (!edit_trace.valid()) {
@@ -835,6 +807,12 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
             poll_client_input(surfaces, renderer, state, object_workbench_change_listener, running);
         }
         if (!running || state.quit_requested) { break; }
+        // Close any active streams on leaving the game or ending F9.
+        if (state.mode == ClientMode::live_play || state.play_preview.session.active()) {
+            if (!audio) { audio.emplace(); }
+        } else {
+            audio.reset();
+        }
         if (state.mode == ClientMode::editor_workspace) {
             refresh_client_queries(surfaces, renderer, state, log_capture);
         }
@@ -966,10 +944,11 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                 if (auto* viewer = renderer.prepare_live_area_viewport(live_rect)) {
                     const double live_render_time_s = now_seconds - nw::toolset::live_interpolation_delay_s;
                     if (nw::toolset::sync_live_play_scene(state.live_play, *viewer, live_render_time_s)) {
+                        play_sounds(*audio, live.pending_sounds);
                         if (live.session.pending_heal > 0) {
                             const auto* actor = find_live_actor(live.session, live.session.controlled_actor);
                             if (actor && viewer->scene()) { emit_potion_healing(*viewer->scene(), actor->current.position); }
-                            play_potion_feedback(potion_audio, live.session.pending_heal);
+                            play_potion_feedback(*audio, live.session.pending_heal);
                         }
                         viewer->set_weather_override(state.shell.viewer_area_weather, state.shell.viewer_area_wind);
                         pointer = update_live_play_hover_cursor(surfaces, renderer, state, live_rect, play_cursor);
@@ -1101,7 +1080,10 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         render_client_layout(surfaces, renderer, state);
         const Uint64 ui_end_counter = SDL_GetPerformanceCounter();
         const auto viewer_viewport = render_client_workspace(surfaces, renderer, state, raw_frame_delta_seconds, frame_delta_ms, play_cursor);
-        play_potion_feedback(potion_audio, state.play_preview.pending_heal);
+        if (audio) {
+            play_sounds(*audio, state.play_preview.pending_sounds);
+            play_potion_feedback(*audio, state.play_preview.pending_heal);
+        }
         const Uint64 view_end_counter = SDL_GetPerformanceCounter();
         update_viewer_internal_metrics(state.metrics, renderer.last_viewer_frame_stats());
         const Uint64 overlay_start_counter = view_end_counter;

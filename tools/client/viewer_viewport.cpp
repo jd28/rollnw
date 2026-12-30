@@ -1291,6 +1291,7 @@ struct ClientViewerViewport::Impl {
         std::span<const nw::ObjectSpatialState> spatial_rows,
         std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
         std::span<const nw::gameplay::ActorActionState> actions,
+        std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
         std::span<const nw::toolset::PreviewDoorVisualState> doors,
         const nw::toolset::PreviewCameraState& camera)
     {
@@ -1311,7 +1312,13 @@ struct ClientViewerViewport::Impl {
                 return false;
             }
             const auto& action = actions[index];
-            nw::toolset::apply_item_animation(input, nw::gameplay::item_action_pose(action));
+            if (action.phase == nw::gameplay::ActionPhase::casting) {
+                nw::toolset::apply_cast_animation(input, float(action.elapsed_ticks) / nw::gameplay::action_ticks_per_second,
+                    action.ability_domain, action.ability_id, action.cast_ticks, session->scene());
+            } else {
+                input.cast_key = UINT64_MAX;
+                nw::toolset::apply_item_animation(input, nw::gameplay::item_action_pose(action));
+            }
             switch (locomotion_rows[index]) {
             case nw::toolset::PreviewActorLocomotion::walking_forward:
                 input.locomotion = viewer::AreaCreatureLocomotion::walking_forward;
@@ -1336,6 +1343,7 @@ struct ClientViewerViewport::Impl {
                 break;
             }
         }
+        if (session->scene()) { nw::toolset::sync_cast_visuals(*session->scene(), transient_animation_inputs, sounds); }
         const auto animation_stats = session->update_area_creature_animations(
             transient_animation_inputs);
         if (animation_stats.rejected_input_count != 0) {
@@ -1361,6 +1369,7 @@ struct ClientViewerViewport::Impl {
         const auto door_stats = session->update_area_door_animations(
             transient_door_animation_inputs);
         if (door_stats.rejected_input_count != 0) return false;
+        if (!visuals.empty() && session->scene()) { nw::toolset::play_visuals(*session->scene(), visuals, sounds); }
         apply_preview_camera_with_occlusion(
             *session,
             camera,
@@ -2007,6 +2016,7 @@ struct ClientViewerViewport::Impl {
 
         bool removed = false;
         if (session && session->scene()) {
+            std::erase_if(session->scene()->particles, [](const auto& row) { return row.playback.has_value(); });
             std::vector<nw::ObjectHandle> removed_objects = transient_preview_objects;
             removed_objects.insert(removed_objects.end(), transient_ground_items.begin(), transient_ground_items.end());
             // Include originals so teardown also repairs a partially failed start.
@@ -2584,12 +2594,13 @@ bool ClientViewerViewport::update_toolset_preview_visuals(
     std::span<const nw::ObjectSpatialState> spatial_rows,
     std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
     std::span<const nw::gameplay::ActorActionState> actions,
+    std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
     std::span<const nw::toolset::PreviewDoorVisualState> doors,
     const nw::toolset::PreviewCameraState& camera)
 {
     return impl_
         && impl_->update_toolset_preview_visuals(
-            spatial_rows, locomotion_rows, actions, doors, camera);
+            spatial_rows, locomotion_rows, actions, visuals, sounds, doors, camera);
 }
 
 bool ClientViewerViewport::update_toolset_preview_navigation_debug(

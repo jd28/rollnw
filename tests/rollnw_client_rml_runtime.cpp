@@ -77,6 +77,92 @@ protected:
     Rml::SystemInterface system;
 };
 
+TEST_F(ClientRmlRuntime, AbilityShortcutTargetsOneLivingEnemyAndCanBeCancelled)
+{
+    using namespace nw::toolset;
+    nw::toolset::ClientRmlRuntime runtime{source / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(runtime.initialize(system, renderer, directory / "fonts", {960, 660}));
+    ASSERT_TRUE(runtime.create_overlay_contexts({960, 660}));
+    auto* context = runtime.contexts().palette;
+    PlayPreviewState panel;
+    auto* doc = runtime.load_document(*context, {nw::Resref{"ui/preview_inventory"}, nw::ResourceType::rml});
+    ASSERT_TRUE(doc);
+    panel.inventory_document = doc;
+    PlayPreviewInventoryListener listener{panel};
+    context->AddEventListener("click", &listener);
+    const auto detach = create_scope_exit([&] { context->RemoveEventListener("click", &listener); });
+    auto& bar = panel.quickbar;
+    load_quickbar_settings(bar.settings, source / "tools/client/ui/quickbar.json", {});
+    LivePlaySession session;
+    session.phase = LiveSessionPhase::ready;
+    session.world = 9;
+    const nw::ObjectHandle hero{nw::ObjectID{91}, nw::ObjectType::creature, 2};
+    const nw::ObjectHandle wolf{nw::ObjectID{92}, nw::ObjectType::creature, 2};
+    session.controlled_actor = hero;
+    session.actor_index_by_handle[wolf.to_ull()] = 0;
+    session.actors.push_back({.actor = wolf, .current = {.actor = wolf, .pose_flags = nw::server::sim_pose_flag_hostile}, .has_pose_sample = true});
+    const auto sync = [&] {
+        sync_play_quickbar(panel, &session, {0, 0}, 0, 1, false);
+        context->Update();
+    };
+    sync();
+    sync();
+    ASSERT_EQ(session.pending_commands.size(), 1u);
+    EXPECT_EQ(session.pending_commands.front().kind, nw::server::SimCommandKind::inventory_page);
+    session.pending_commands.clear();
+    auto& inventory = session.inventory.emplace();
+    inventory.grid.scope = hero;
+    inventory.grid.context = {9, 1, 1};
+    inventory.quick_abilities.push_back({0, 107, 10, 3, true, "Magic Missile"});
+    sync();
+    auto* spell = doc->QuerySelector(".quickslot.ability");
+    ASSERT_TRUE(spell);
+    EXPECT_EQ(spell->GetAttribute<Rml::String>("title", ""), "Magic Missile · 3 remaining");
+    // This renderer has no textures. The fallback must still be clickable.
+    ASSERT_TRUE(spell->QuerySelector(".quickslot_spell"));
+    EXPECT_EQ(spell->QuerySelector(".quickslot_spell")->GetInnerRML(), "Magic Missile");
+    EXPECT_EQ(spell->QuerySelector(".quickslot_count")->GetInnerRML(), "3");
+    spell->Click();
+    sync();
+    ASSERT_TRUE(doc->QuerySelector(".targeting"));
+    EXPECT_STREQ(ability_target_cursor(bar), "game_magic");
+    EXPECT_TRUE(target_quickbar_ability(panel, nw::ObjectHandle{}));
+    EXPECT_TRUE(target_quickbar_ability(panel, hero));
+    EXPECT_TRUE(cancel_ability_targeting(bar));
+    EXPECT_EQ(ability_target_cursor(bar), nullptr);
+    EXPECT_TRUE(session.pending_commands.empty());
+    ASSERT_TRUE(play_quickbar_key(panel, SDLK_F1, 0));
+    EXPECT_TRUE(target_quickbar_ability(panel, wolf));
+    EXPECT_FALSE(bar.targeting);
+    ASSERT_EQ(session.pending_commands.size(), 1u);
+    const auto& cmd = session.pending_commands.front();
+    EXPECT_EQ(cmd.kind, nw::server::SimCommandKind::use_ability);
+    EXPECT_EQ(cmd.target, wolf);
+    EXPECT_EQ(cmd.param0, 0);
+    EXPECT_EQ(cmd.param1, 107);
+    EXPECT_EQ(cmd.param2, 10);
+    EXPECT_EQ(cmd.flags, nw::server::sim_command_flag_hostile);
+
+    const nw::ObjectHandle potion{nw::ObjectID{93}, nw::ObjectType::item, 2};
+    bar.bindings[0] = {potion, "Potion"};
+    inventory.quick_items[0] = {potion, nw::server::item_action_use, 1, -1};
+    ++inventory.grid.context.sequence;
+    sync();
+    EXPECT_TRUE(doc->QuerySelector(".bound[data-quickslot='0']"));
+    EXPECT_TRUE(doc->QuerySelector(".ability[data-quickslot='1']"));
+    ASSERT_TRUE(play_quickbar_key(panel, SDLK_F2, 0));
+    ASSERT_EQ(bar.targeting, 1u);
+    inventory.quick_abilities.front().uses = 0;
+    ++inventory.grid.context.sequence;
+    sync();
+    ASSERT_TRUE(doc->QuerySelector(".spent"));
+    EXPECT_EQ(doc->QuerySelector(".spent")->GetAttribute<Rml::String>("title", ""), "Magic Missile · 0 remaining");
+    EXPECT_FALSE(bar.targeting);
+    EXPECT_TRUE(play_quickbar_key(panel, SDLK_F2, 0));
+    EXPECT_FALSE(target_quickbar_ability(panel, wolf));
+    EXPECT_EQ(session.pending_commands.size(), 1u);
+}
+
 TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)
 {
     using namespace nw::toolset;

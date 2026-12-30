@@ -143,6 +143,7 @@ enum class AnimationSampleMode : uint8_t { replace,
 struct AnimationOverlay {
     uint32_t clip = UINT32_MAX;
     float time = 0.0f;
+    float weight = 1.0f;
 };
 
 namespace detail {
@@ -173,7 +174,7 @@ T sample_keys(const std::vector<Keyframe<T>>& keys, float time, InterpolationMod
 } // namespace detail
 
 inline bool sample_clip(const Skeleton& skeleton, const AnimationClip& clip, float time, Pose& out_pose,
-    bool looping = true, AnimationSampleMode mode = AnimationSampleMode::replace)
+    bool looping = true, AnimationSampleMode mode = AnimationSampleMode::replace, float weight = 1.0f)
 {
     const size_t joint_count = skeleton.joints.size();
     if (clip.tracks.size() != joint_count || mode > AnimationSampleMode::overlay
@@ -203,6 +204,12 @@ inline bool sample_clip(const Skeleton& skeleton, const AnimationClip& clip, flo
         }
         if (!track.scales.empty()) {
             local.scale = detail::sample_keys(track.scales, sample_time, track.scale_mode);
+        }
+        if (mode == AnimationSampleMode::overlay && weight < 1.0f) {
+            const auto& base = out_pose.local[i];
+            local.translation = glm::mix(base.translation, local.translation, weight);
+            local.scale = glm::mix(base.scale, local.scale, weight);
+            local.rotation = glm::normalize(glm::slerp(base.rotation, local.rotation, weight));
         }
         out_pose.local[i] = local;
     }

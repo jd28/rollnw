@@ -96,6 +96,11 @@ fn school(spell: Spell): SpellSchool {
     return SpellSchool(Array.get(_spells, spell as int).school);
 }
 
+fn icon(spell: Spell): string {
+    if (!exists(spell)) { return ""; }
+    return Array.get(_spells, spell as int).icon;
+}
+
 fn name_strref(spell: Spell): StrRef {
     if (!exists(spell)) {
         return StrRef(-1);
@@ -148,6 +153,42 @@ fn cast_time_ticks(spell: Spell): int {
     }
     // Round up ms -> 60 Hz ticks: ceil(total_ms * 60 / 1000).
     return (total_ms * 60 + 999) / 1000;
+}
+
+// Presentation is looked up once per spell on the client. The server's
+// total duration controls release, including when a module adjusts it.
+type CastRecipe {
+    conjure: string;
+    cast: string;
+    socket: string;
+    conjure_fraction: float;
+    conjure_sound: string;
+    male_voice: string;
+    female_voice: string;
+    cast_sound: string;
+};
+
+fn hand_visuals(spell: Spell): CastRecipe {
+    var result = CastRecipe {
+        conjure = "", cast = "", socket = "handconjure", conjure_fraction = -1.0,
+        conjure_sound = "", male_voice = "", female_voice = "", cast_sound = "",
+    };
+    if (!exists(spell)) { return result; }
+    var entry = Array.get(_spells, spell as int);
+    result.conjure = entry.conj_hand_visual;
+    result.cast = entry.cast_hand_visual;
+    result.conjure_sound = entry.conj_sound;
+    result.male_voice = entry.conj_male;
+    result.female_voice = entry.conj_female;
+    result.cast_sound = entry.cast_sound;
+    var conjure = entry.conj_time_ms > 0 ? entry.conj_time_ms as float : 0.0;
+    var cast = entry.cast_time_ms > 0 ? entry.cast_time_ms as float : 0.0;
+    if (conjure + cast > 0.0) { result.conjure_fraction = conjure / (conjure + cast); }
+    return result;
+}
+
+fn has_projectile(spell: Spell): bool {
+    return exists(spell) && Array.get(_spells, spell as int).has_projectile == 1;
 }
 
 // Returns true if the spell carries a verbal component according to spells.2da VS.

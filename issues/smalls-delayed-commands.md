@@ -28,31 +28,30 @@ queues a single call in the current simulation. See the
   borrow fails at execution.
 - Captures share mutable locals. Validate object handles at execution.
   A player leaving the world does not cancel a released spell.
-- After script hooks, [dispatch](../lib/nw/server/sim_runtime.cpp#L4788)
-  charges the remaining [script budget](../lib/nw/server/sim_scripts.hpp#L49).
+- [Dispatch](../lib/nw/server/sim_runtime.cpp#L4830) runs before damage
+  and death checks. Callbacks and the hooks that follow share one
+  [script budget](../lib/nw/server/sim_scripts.hpp#L49).
   The defaults are 50,000 gas per call and 500,000 per tick. Unstarted
-  calls wait when the tick runs out. A call that fails or exceeds its
+  callbacks stay queued when the budget runs out. Hooks that exceed the
+  remaining budget can be skipped. A callback that fails or exceeds its
   allowance is logged and released. Retrying could duplicate side effects.
 
-For the Watch, schedule the missile at release in the
-[execution step](../lib/nw/smalls/scripts/nwn1/ability.smalls#L552).
-Keep [handler evaluation](../lib/nw/smalls/scripts/nwn1/ability.smalls#L428)
-free of scheduling. A query can evaluate the same handler in a live
-world. The queue checks the simulation scope and cannot infer the caller's
-intent. The spell still needs to handle a rejected launch before spending
-a prepared use.
+In the Watch, [handler evaluation](../lib/nw/smalls/scripts/nwn1/ability.smalls#L445)
+describes a volley. A preview query can run the handler without launching
+anything. Only the [execution step](../lib/nw/smalls/scripts/nwn1/ability.smalls#L600)
+schedules damage at release. A rejected launch preserves the prepared use.
 
 ## Lifetime and reload
 
 Each [world](../lib/nw/server/sim_world.hpp#L184) owns a
 [queue](../lib/nw/smalls/DelayedCommands.hpp) on the simulation thread.
 Each entry holds a 64-bit deadline, a 64-bit sequence and a 32-bit
-[root slot](../lib/nw/smalls/runtime.cpp#L2846). Dispatch removes each
+[root slot](../lib/nw/smalls/runtime.cpp#L2849). Dispatch removes each
 due entry before calling Smalls and keeps its root until the call returns.
 Exiting F9 releases only that preview's roots.
 
 The VM borrows stable queue addresses so it can release all pending work
-before shutdown or [any bytecode eviction](../lib/nw/smalls/runtime.cpp#L2387).
+before shutdown or [any bytecode eviction](../lib/nw/smalls/runtime.cpp#L2390).
 This includes work from other modules in the same VM. A
 [closure](../lib/nw/smalls/runtime.hpp#L282) can capture closures that
 reference other compiled modules. An edit or failed lookup that evicts
@@ -66,15 +65,15 @@ running. A successful restore discards pending work. Checkpoints omit VM
 frames, closures and captured locals.
 
 For module-defined persistence, start with existing player
-[entry](../lib/nw/server/sim_runtime.cpp#L1420) and
-[departure](../lib/nw/server/sim_runtime.cpp#L1488) hooks. Write important
+[entry](../lib/nw/server/sim_runtime.cpp#L1453) and
+[departure](../lib/nw/server/sim_runtime.cpp#L1521) hooks. Write important
 changes when they happen since a crash can skip departure. Use stable
 world and character identities. Let the module version its own records.
 Storage and identity are separate work from scheduling.
 
 One lifecycle gap matters before offering a world-ready hook.
 [Bootstrap queues module load](../lib/nw/server/sim_runtime.cpp#L1015),
-then [checkpoint restore clears pending events](../lib/nw/server/sim_checkpoints.cpp#L1452).
+then [checkpoint restore clears pending events](../lib/nw/server/sim_checkpoints.cpp#L1453).
 Ensure initialization runs once after fresh startup or successful recovery
 and before players enter. Keep preview writes isolated from live records.
 
@@ -84,6 +83,10 @@ ASSUMPTION: Most ticks have no due work and 4,096 pending calls suffice
 per world — this sets the provisional queue limit. Measure gameplay queue
 depth and capture sizes when integrating spells.
 
+The [Watch recruit's spell](server-ability-use-pipeline.md#release-and-impact)
+schedules three callbacks at release. The second launch and the two hits
+share the volley data. A five-missile cast uses nine callbacks.
+
 The [server loop](../tools/server/main.cpp#L630) exposes each tick in a
 catch-up batch. An idle tick checks the heap head. Push and pop visit
 O(log n) entries. Scheduling also checks each direct capture. The queue
@@ -91,7 +94,7 @@ uses 24 bytes per entry on Linux x86-64 and retains the reachable VM
 objects until release. The limit bounds entries, so a captured array can
 still retain substantial memory.
 
-In one Linux x86-64 [stress test](../tests/server_sim_milestone3.cpp#L491)
+In one Linux x86-64 [stress test](../tests/server_sim_milestone3.cpp#L499)
 with `-O0 -DNDEBUG` and other suites running, 4,096 callbacks sharing one
 integer took 4,539 µs to dispatch. The VM heap shrank by 368,730 bytes
 after release and collection. This excludes queue storage, root tables

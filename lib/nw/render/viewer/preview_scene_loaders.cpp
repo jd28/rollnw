@@ -923,6 +923,7 @@ bool add_dynamic_creature_scene_models(
         log_preview_error_context();
         return false;
     }
+    scene.static_area_model_info.front().body_variant = visual_body_variant(visual);
     return true;
 }
 
@@ -1330,6 +1331,7 @@ size_t append_render_models(
             if (target_model_index < target.static_area_model_info.size()) {
                 target.static_area_model_info[target_model_index] = area_info;
                 const auto& source_info = source.static_area_model_info[source_model_index];
+                target.static_area_model_info[target_model_index].body_variant = source_info.body_variant;
                 target.static_area_model_info[target_model_index].main_hand_occupied = source_info.main_hand_occupied;
                 target.static_area_model_info[target_model_index].main_hand_item = source_info.main_hand_item;
                 target.static_area_model_info[target_model_index].off_hand_item = source_info.off_hand_item;

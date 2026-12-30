@@ -797,7 +797,8 @@ bool complete_area_actions(AreaSimState& area, AreaNavigationState& nav,
         const auto& action = area.actions[i];
         // Stop on the transfer tick, before walking over a placed item.
         const bool placed = action.drop_at_point && results[i].changed;
-        if (!placed && (action.elapsed_ticks != 0 || !gameplay::item_action_pose(action))) { continue; }
+        const bool casting = action.phase == gameplay::ActionPhase::casting && !action.elapsed_ticks;
+        if (!placed && !casting && (action.elapsed_ticks != 0 || !gameplay::item_action_pose(action))) { continue; }
         mark_sim_actor_pose_dirty(area, i);
         auto& pose = area.poses[i];
         cancel_area_routes(area, nav, {&i, 1});
@@ -806,7 +807,7 @@ bool complete_area_actions(AreaSimState& area, AreaNavigationState& nav,
         pose.flags &= ~pose_flag_moving;
         auto& components = kernel::objects().components();
         components.set_velocity(action.actor, glm::vec3{0.0f});
-        if (placed || (action.phase == gameplay::ActionPhase::grabbing && (action.kind == gameplay::ActionKind::pickup || action.drop_at_point))) {
+        if (placed || casting || (action.phase == gameplay::ActionPhase::grabbing && (action.kind == gameplay::ActionKind::pickup || action.drop_at_point))) {
             const glm::vec2 delta{action.destination - pose.position};
             if (glm::dot(delta, delta) > 1.0e-6f) {
                 pose.yaw = std::atan2(delta.y, delta.x);

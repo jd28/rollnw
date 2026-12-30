@@ -263,6 +263,7 @@ void reset_live_session(LivePlaySession& session) noexcept
 
     session.recent_events.clear();
     session.outcomes = {};
+    session.pending_visuals.clear();
     session.pending_heal = 0;
     session.respawn = LiveRespawnState::ready;
     session.attack_target = ObjectHandle{};
@@ -716,6 +717,10 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                     state.previous_time_s = sample_time_s;
                     state.has_previous = false;
                 }
+                if (row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
+                    && (!state.has_pose_sample || state.current.action_phase != row.action_phase || row.cast.ability >= 0)) {
+                    state.cast_tick = frame.tick - std::min<uint64_t>(frame.tick, row.cast.elapsed_ticks);
+                }
                 state.current = row;
                 state.current_tick = frame.tick;
                 state.current_time_s = sample_time_s;
@@ -734,6 +739,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                     .has_previous = false,
                     .has_pose_sample = true,
                 };
+                if (row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)) { created.cast_tick = frame.tick - std::min<uint64_t>(frame.tick, row.cast.elapsed_ticks); }
                 push_actor_history(created, row, frame.tick, sample_time_s);
                 session.actors.push_back(created);
                 session.actor_index_by_handle.emplace(key, idx);
@@ -790,6 +796,55 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 } else if (ev.target.type == ObjectType::creature && ev.target != ev.source
                     && session.actor_index_by_handle.contains(ev.target.to_ull())) {
                     actor.windup_tick = batch.tick;
+                }
+                break;
+            }
+            case server::SimEventKind::visual_effect: {
+                if (batch.area != session.area_handle || ev.status != 0 || ev.flags != 0
+                    || ev.target.type != ObjectType::creature || ev.source.type != ObjectType::creature
+                    || ev.value0 < 0 || ev.value1 < 0 || ev.value1 > UINT16_MAX || ev.value2 != 0
+                    || !finite_vec3(ev.point) || session.pending_visuals.size() >= live_recent_event_limit) { break; }
+                const auto* target = find_live_actor(session, ev.target);
+                if (target) {
+                    session.pending_visuals.push_back({ev.source, ev.target, ev.point,
+                        target->current.position, ev.value0, static_cast<uint16_t>(ev.value1)});
+                }
+                break;
+            }
+            case server::SimEventKind::ability_damage: {
+                if (batch.area != session.area_handle || ev.source.type != ObjectType::creature
+                    || ev.target.type != ObjectType::creature || ev.value0 <= 0 || (ev.value1 != 0 && ev.value1 != 1)) { break; }
+                const auto victim = session.actor_index_by_handle.find(ev.target.to_ull());
+                if (victim == session.actor_index_by_handle.end()) { break; }
+                auto& defender = session.actors[victim->second];
+                defender.dodged = false;
+                defender.reaction_tick = batch.tick;
+                defender.reaction_at_contact = true;
+                defender.lethal = ev.value1 != 0;
+                std::shift_right(defender.damage.begin(), defender.damage.end(), 1);
+                defender.damage.front() = {batch.tick, ev.value0, false, defender.lethal, true};
+                if (ev.source == session.controlled_actor) {
+                    LOG_F(INFO, "[ability] Spell hit for {} damage.", ev.value0);
+                }
+                break;
+            }
+            case server::SimEventKind::ability_resolved: {
+                if (batch.area != session.area_handle) { break; }
+                // Release may arrive before the next replicated pose.
+                const auto src = session.actor_index_by_handle.find(ev.source.to_ull());
+                if (src != session.actor_index_by_handle.end()) {
+                    auto& actor = session.actors[src->second];
+                    if (actor.cast_tick <= batch.tick && actor.current.cast.domain == ev.value0
+                        && actor.current.cast.ability == ev.value1) {
+                        actor.cast_tick = UINT64_MAX;
+                    }
+                }
+                if (ev.source == session.controlled_actor) {
+                    if (ev.status != static_cast<uint8_t>(gameplay::ActionStatus::applied)) {
+                        LOG_F(INFO, "[ability] The cast failed or was interrupted.");
+                    } else if (!ev.flags) {
+                        LOG_F(INFO, "[ability] No targets were affected.");
+                    }
                 }
                 break;
             }
@@ -892,6 +947,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                         LOG_F(INFO, "[inventory] Cannot change visibility for that item.");
                     } else if (kind == server::SimCommandKind::inventory_page) {
                         LOG_F(INFO, "[inventory] Inventory unavailable. Close and reopen to retry.");
+                    } else if (kind == server::SimCommandKind::use_ability) {
+                        LOG_F(INFO, "[ability] Cannot use that ability.");
                     } else if (kind == server::SimCommandKind::use_item) {
                         LOG_F(INFO, "[inventory] Cannot use that item.");
                     } else if (kind == server::SimCommandKind::drop_item) {
@@ -909,6 +966,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.item_inspection = {};
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
+                session.pending_visuals.clear();
                 session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
@@ -1013,6 +1071,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.item_inspection = {};
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
+                session.pending_visuals.clear();
                 session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
@@ -1067,6 +1126,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
 
             case server::SimEventKind::control_changed:
                 session.outcomes = {};
+                session.pending_visuals.clear();
                 session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};

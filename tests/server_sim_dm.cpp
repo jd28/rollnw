@@ -203,7 +203,7 @@ TEST(SimDmProtocol, WireCodecsRoundTripAndRejectInvalidDmKindsAndRoles)
     EXPECT_EQ(ev_decoded, batch);
 
     // Reject the first event kind beyond the supported range in both directions.
-    constexpr auto invalid_event = static_cast<uint8_t>(SimEventKind::item_used) + 1;
+    constexpr auto invalid_event = static_cast<uint8_t>(SimEventKind::visual_effect) + 1;
     SimEventBatch bad_ev = batch;
     bad_ev.events.resize(1);
     bad_ev.events[0].kind = static_cast<SimEventKind>(invalid_event);

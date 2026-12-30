@@ -5,6 +5,8 @@
 #include "../tools/client/rml_nwgfx_renderer.hpp"
 #include "../tools/client/runtime_input.hpp"
 #include "../tools/ui/ui_v1.hpp"
+#include "render_test_gfx.hpp"
+#include "test_nwn_root.hpp"
 
 #include <nw/gfx/gfx.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -26,6 +28,60 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+
+TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
+{
+    using namespace nw::toolset;
+    if (!nw::test::has_full_game_assets()) { GTEST_SKIP() << "Desktop textures unavailable"; }
+    TestGfxRuntime gpu;
+    ASSERT_TRUE(gpu.initialize());
+    const std::filesystem::path root{ROLLNW_TEST_SOURCE_DIR};
+    RmlNwgfxRenderer renderer;
+    ASSERT_TRUE(renderer.initialize(gpu.core, gpu.context));
+    Rml::SystemInterface system;
+    ClientRmlRuntime ui{root / "tools/client/ui", nw::kernel::resman()};
+    ASSERT_TRUE(ui.initialize(system, renderer, std::filesystem::path{ROLLNW_TEST_CLIENT_EXECUTABLE}.parent_path(), {256, 256}));
+    ASSERT_TRUE(ui.create_overlay_contexts({256, 256}));
+    auto* context = ui.contexts().palette;
+    renderer.on_resize(256, 256, context);
+    PlayPreviewState preview;
+    preview.inventory_document = ui.load_document(*context, {nw::Resref{"ui/preview_inventory"}, nw::ResourceType::rml});
+    ASSERT_NE(preview.inventory_document, nullptr);
+    auto& layout = preview.quickbar.settings;
+    load_quickbar_settings(layout, root / "tools/client/ui/quickbar.json", {});
+    layout.keys.resize(4);
+    layout.labels.resize(4);
+    LivePlaySession session;
+    session.phase = LiveSessionPhase::ready;
+    session.controlled_actor = nw::ObjectHandle{nw::ObjectID{91}, nw::ObjectType::creature, 2};
+    auto& inventory = session.inventory.emplace();
+    inventory.grid.scope = session.controlled_actor;
+    inventory.grid.context = {9, 1, 1};
+    inventory.quick_abilities.push_back({0, 107, 10, 3, true, "Magic Missile"});
+    sync_play_quickbar(preview, &session, {0, 0}, 0, 1, false);
+    context->Update();
+    auto* slot = preview.inventory_document->QuerySelector(".quickslot.ability");
+    ASSERT_NE(slot, nullptr);
+    auto* icon = slot->QuerySelector("img");
+    ASSERT_NE(icon, nullptr);
+    EXPECT_EQ(icon->GetAttribute<Rml::String>("src", ""), "/is_magmiss.tga");
+    EXPECT_EQ(icon->GetOffsetWidth(), 32.f);
+    EXPECT_EQ(icon->GetOffsetHeight(), 32.f);
+    EXPECT_FALSE(slot->QuerySelector(".quickslot_spell"));
+    EXPECT_EQ(slot->QuerySelector(".quickslot_key")->GetInnerRML(), "F1");
+    EXPECT_EQ(slot->QuerySelector(".quickslot_count")->GetInnerRML(), "3");
+    ASSERT_TRUE(renderer.begin_frame());
+    context->Render();
+    renderer.finish_render_pass();
+    std::filesystem::create_directories("tmp");
+    ASSERT_TRUE(nw::gfx::capture_screenshot(gpu.context, renderer.command_list(), "tmp/quickbar-spell.png"));
+    ASSERT_TRUE(renderer.begin_frame());
+    context->Render();
+    renderer.end_frame();
+    ui.release_render_resources();
+    ui.shutdown();
+    renderer.shutdown();
+}
 
 TEST(ClientGfxResources, ItemAppearanceActionsAlignAtEditorWidths)
 {
