@@ -24,6 +24,21 @@ promise cross-revision C++ ABI compatibility. Persisted project formats are a
 separate contract: incompatible format changes need explicit version/migration
 handling, not merely a tool version bump.
 
+## Checking a branch
+
+Open a pull request to start automatic checks. A newer run of the same
+workflow on that PR cancels the older one. Pushing a feature branch
+without a PR leaves CI idle.
+
+The Linux, Windows and macOS tool packages are built and verified on
+qualifying pushes to `main`, published releases and manual CI runs.
+To check packaging before merging, select the pushed branch under
+**Actions → CI → Run workflow** or run the following from that branch.
+
+```sh
+gh workflow run ci.yml --ref "$(git branch --show-current)"
+```
+
 ## Preparing a distribution
 
 Before preparing a release, build and run the **complete test suite twice**:
