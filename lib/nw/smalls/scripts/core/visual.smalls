@@ -5,6 +5,9 @@ from core.types import { ResRef };
 // False means the request was rejected. Presentation never changes gameplay.
 [[native]] fn play_visual(source: object, target: object, visual: int, flight_ticks: int): bool;
 
+// A fixed area point. Zero ticks plays at the point without a source.
+[[native]] fn play_visual_at(source: object, area: Area, x: float, y: float, z: float, visual: int, flight_ticks: int): bool;
+
 const visual_model_kind_root = 0;
 const visual_model_kind_item_model = 1;
 const visual_model_kind_creature_model_part = 2;

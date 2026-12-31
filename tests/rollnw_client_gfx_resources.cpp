@@ -59,6 +59,7 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     inventory.grid.context = {9, 1, 1};
     inventory.quick_abilities.push_back({0, 107, 10, 3, true, "Magic Missile"});
     inventory.quick_abilities.push_back({0, 32, 2, 2, false, "Cure Light Wounds"});
+    inventory.quick_abilities.push_back({0, 58, 10, 6, true, "Fireball", 5.f});
     sync_play_quickbar(preview, &session, {0, 0}, 0, 1, false);
     context->Update();
     auto* slot = preview.inventory_document->QuerySelector(".quickslot.ability");
@@ -77,6 +78,12 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     EXPECT_EQ(cure->QuerySelector("img")->GetAttribute<Rml::String>("src", ""), "/is_curlgtw.tga");
     EXPECT_EQ(cure->QuerySelector(".quickslot_key")->GetInnerRML(), "F2");
     EXPECT_EQ(cure->QuerySelector(".quickslot_count")->GetInnerRML(), "2");
+    auto* blast = preview.inventory_document->QuerySelector(".ability[data-quickslot='2']");
+    ASSERT_NE(blast, nullptr);
+    ASSERT_NE(blast->QuerySelector("img"), nullptr);
+    EXPECT_EQ(blast->QuerySelector("img")->GetAttribute<Rml::String>("src", ""), "/is_fireball.tga");
+    EXPECT_EQ(blast->QuerySelector(".quickslot_key")->GetInnerRML(), "F3");
+    EXPECT_EQ(blast->QuerySelector(".quickslot_count")->GetInnerRML(), "6");
     ASSERT_TRUE(renderer.begin_frame());
     context->Render();
     renderer.finish_render_pass();

@@ -116,6 +116,19 @@ fn multiple_handlers_merge(): bool {
     return r.handled && calls == 2;
 }
 
+fn fireball_requires_hostile_point(): bool {
+    Ability.register_default_handlers();
+    var use = _make_use(Ability.domain_spell, Ability.fireball, 14);
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.has_point = true;
+    use.is_hostile = false;
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.is_hostile = true;
+    var result = Ability.resolve_use(use);
+    return result.handled && result.consume_use && result.bursts[0].dice == 7
+        && Ability.projectile_ticks(10.0, 2.0) == 34;
+}
+
 fn missile_rolls(): bool {
     Ability.register_default_handlers();
     if (Ability.projectile_ticks(10.0) != 68 || Ability.projectile_ticks(0.5) != 15
@@ -163,7 +176,7 @@ fn registry_counts(): bool {
     Ability.clear_handlers();
     if (Ability.handler_count() != 0 || Ability.has_handlers()) { return false; }
     Ability.register_default_handlers();
-    if (Ability.handler_count() != 2 || !Ability.has_handlers()) { return false; }
+    if (Ability.handler_count() != 3 || !Ability.has_handlers()) { return false; }
     Ability.clear_handlers();
     return Ability.handler_count() == 0;
 }
@@ -175,6 +188,7 @@ fn registry_counts(): bool {
              "other_domain_is_skipped",
              "wildcard_matches_any_ability_in_domain",
              "multiple_handlers_merge",
+             "fireball_requires_hostile_point",
              "missile_rolls",
              "cure_targets",
              "registry_counts"}) {

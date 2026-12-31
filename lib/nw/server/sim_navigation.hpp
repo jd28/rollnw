@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gameplay/actions.hpp"
+#include "../gameplay/ground_target.hpp"
 #include "../nav/CreatureClearance.hpp"
 #include "../nav/NavGeometry.hpp"
 #include "../nav/NavTileBuild.hpp"
@@ -110,6 +111,13 @@ struct AreaNavigationState {
     // Heap-pinned cold build source so each world's internal area_source pointer
     // remains valid across AreaNavigationState moves.
     std::unique_ptr<nav::NavAreaBuildSource> source;
+
+    [[nodiscard]] gameplay::GroundMesh ground_mesh() const noexcept
+    {
+        if (!source) { return {}; }
+        return {source->surface_vertices, source->surface_indices, source->surface_ids, source->surface_walkable,
+            source->obstacle_vertices, source->obstacle_indices, source->obstacle_surface_ids, source->obstacle_owner, obstacle_active};
+    }
     Vector<uint8_t> obstacle_active;
     nav::NavTileBuildConfig config;
     // Parallel rows in profile order, retained even when a class has no actors.

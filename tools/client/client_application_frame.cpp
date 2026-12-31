@@ -40,6 +40,43 @@
 
 namespace nw::toolset::client_application_detail {
 namespace {
+void update_ground_aim(ClientApplicationState& state, render::viewer::ViewerSession& viewer, std::optional<glm::vec3> point, bool live)
+{
+    auto& aim = state.ground_aim;
+    auto& preview = state.play_preview;
+    const auto radius = targeted_ground_radius(preview.quickbar);
+    if (point && radius > 0.f) {
+        gameplay::GroundMesh mesh;
+        glm::vec3 caster{};
+        if (live) {
+            auto& play = state.live_play;
+            const auto* actor = find_live_actor(play.session, play.session.controlled_actor);
+            if (actor) {
+                mesh = play.ground_mesh();
+                caster = actor->current.position;
+            }
+            aim.enemies.clear();
+            for (const auto& candidate : play.session.actors) {
+                if (is_live_hostile(play.session, candidate.actor)) { aim.enemies.push_back(candidate.current.position); }
+            }
+        } else {
+            mesh = preview.session.ground_mesh();
+            caster = preview.spatial_rows.front().position;
+            preview.session.collect_ground_enemies(aim.enemies);
+        }
+        if (build_ground_indicator(aim, mesh, *point, caster, radius)
+            && viewer.set_transient_debug_geometry(aim.vertices, aim.indices, true)) {
+            aim.visible = true;
+            return;
+        }
+    }
+    if (aim.visible) {
+        viewer.clear_transient_debug_geometry();
+        if (live) { state.live_play.overlays_dirty = true; }
+        aim.visible = false;
+    }
+}
+
 void update_quickbar(ClientApplicationSurfaces& surfaces, ClientApplicationState& state, LivePlaySession* live)
 {
     Rml::Vector2f point{-1, -1};
@@ -204,7 +241,9 @@ glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, Cli
 
     play_cursor = ability_target_cursor(state.play_preview.quickbar);
     if (play_cursor) {
-        live.hovered_overlay_target = pick_live_ability_target(renderer, state, point, live_rect);
+        if (targeted_ground_radius(state.play_preview.quickbar) == 0.f) {
+            live.hovered_overlay_target = pick_live_ability_target(renderer, state, point, live_rect);
+        }
         return {point.x, point.y};
     }
 
@@ -575,7 +614,13 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
             }
         }
         auto& preview = state.play_preview;
-        const auto hovered = renderer.update_viewer_area_item_hover(hover_pixel, viewer_viewport->rect, preview.locate_items);
+        const bool ground = targeted_ground_radius(preview.quickbar) > 0.f;
+        if (ground || state.ground_aim.visible) {
+            if (auto* viewer = renderer.play_preview_session()) {
+                update_ground_aim(state, *viewer, ground && hover_pixel ? renderer.viewer_area_surface_point(hover_pixel->x, hover_pixel->y, viewer_viewport->rect) : std::nullopt, false);
+            }
+        }
+        const auto hovered = renderer.update_viewer_area_item_hover(ground ? std::nullopt : hover_pixel, viewer_viewport->rect, preview.locate_items);
         if (hovered != preview.hovered_item) {
             preview.hovered_item = hovered;
             preview.hovered_item_name.clear();
@@ -952,6 +997,10 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                         }
                         viewer->set_weather_override(state.shell.viewer_area_weather, state.shell.viewer_area_wind);
                         pointer = update_live_play_hover_cursor(surfaces, renderer, state, live_rect, play_cursor);
+                        const bool ground = targeted_ground_radius(state.play_preview.quickbar) > 0.f;
+                        if (ground || state.ground_aim.visible) {
+                            update_ground_aim(state, *viewer, ground && pointer != glm::vec2{} ? renderer.viewer_area_surface_point(pointer.x, pointer.y, live_rect) : std::nullopt, true);
+                        }
                         const auto hovered = live.hovered_overlay_target;
                         const bool item = hovered.type == nw::ObjectType::item;
                         if (!item) { viewer->clear_area_item_hover(); }

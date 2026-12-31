@@ -149,6 +149,8 @@ type SpellEntry {
     conj_male: string;
     conj_female: string;
     cast_sound: string;
+    projectile_model: string;
+    projectile_sound: string;
     has_projectile: int;     // active spells.2da HasProjectile
     user_type:     int;
     class_levels:  int[6];   // Bard, Cleric, Druid, Paladin, Ranger, Wiz/Sorc; -1=not a class spell

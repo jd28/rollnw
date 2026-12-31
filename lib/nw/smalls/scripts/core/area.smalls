@@ -41,6 +41,9 @@ from core.types import { ResRef };
 // invalid area, non-finite coordinates, or negative radius.
 // Conservative horizontal scale bound, at least one.
 [[native]] fn max_creature_scale(area: Area): float;
+// Ground bursts use the same walkable floor and wall tests as the aiming marker.
+[[native]] fn ground_visible(area: Area, caster: Creature, x: float, y: float, z: float, radius: float): bool;
+[[native]] fn ground_creatures_within(area: Area, x: float, y: float, z: float, radius: float): array!(Creature);
 [[native]] fn creatures_within(area: Area, x: float, y: float, z: float, radius: float): array!(Creature);
 [[native]] fn objects_within(area: Area, x: float, y: float, z: float, radius: float, type_mask: int): array!(object);
 

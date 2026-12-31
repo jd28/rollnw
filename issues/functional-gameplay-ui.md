@@ -27,6 +27,34 @@ useful for testing. After the fall, **Respawn** returns the player at full HP.
 See the [current server behavior](../tools/server/DEVELOPMENT.md#player-death-and-respawn)
 and [live HUD](../tools/client/ui/live_play_hud.rml).
 
+### Animated spell indicators
+
+**Planned.** The [Fireball preview](fireball-ground-targeting.md) uses a
+static orange tint and red rings under exposed enemies. In the Watch
+comparison, the lighter tint kept the cobblestones visible and the narrow
+amber rim made cover around the barrel easier to read. That version was
+a prototype. Keep its small aiming reticle and simple rings as the visual
+reference for the next pass.
+
+- Let profiles choose a material per spell and module authors override it.
+  Try embers drifting along Fireball's rim or frost spreading inside an
+  ice spell. Keep the aim point and boundary steady. Motion should never
+  suggest a changing radius, damage falloff or a countdown.
+- Highlight exposed creatures subtly. Keep a distinct shape under their
+  feet so players can read the preview without relying on color or motion.
+  A mark means exposed now. The simulation checks again at impact.
+- Reuse the same clipped floor geometry and eligible targets in F9, Direct
+  and Play. Animate the material without repeating cover queries. Use the
+  static overlay when reduced motion is enabled or art is missing.
+
+**Playtest.** In the Watch, aim around the barrel and the building corner
+as a wolf moves behind cover. Compare the animated and static views from
+above and at street level. Both must show the same reachable ground and
+marked wolves, leave allies unmarked and clear on **Escape**. Repeat in
+an area with a door while it opens and closes. Check that a module can
+change the look without changing who takes damage. Record client frame
+time and geometry counts for both views before sign-off.
+
 ## Candidates for the next UI review
 
 These screens work today. The questions below are suggestions for the next

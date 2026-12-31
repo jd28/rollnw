@@ -175,6 +175,24 @@ bool valid_object(nw::ObjectHandle obj) noexcept
     return nw::kernel::objects().valid(obj);
 }
 
+bool play_visual_at(ObjectHandle source, ObjectHandle area, float x, float y, float z, int32_t visual, int32_t flight_ticks)
+{
+    if (!visual_cues || visual_cues->size() >= 4096 || visual < 0 || flight_ticks < 0 || flight_ticks > UINT16_MAX
+        || area.type != ObjectType::area || !valid_object(area)
+        || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) { return false; }
+    const glm::vec3 point{x, y, z};
+    auto origin = point;
+    if (flight_ticks) {
+        const auto* from = kernel::objects().components().find_spatial(source);
+        if (!from || source.type != ObjectType::creature || from->area != area.id) { return false; }
+        origin = from->position;
+    } else {
+        source = area;
+    }
+    visual_cues->push_back({source, area, origin, point, visual, static_cast<uint16_t>(flight_ticks)});
+    return true;
+}
+
 bool play_visual(ObjectHandle source, ObjectHandle target, int32_t visual, int32_t flight_ticks)
 {
     if (!visual_cues || visual_cues->size() >= 4096 || visual < 0 || flight_ticks < 0 || flight_ticks > UINT16_MAX
@@ -234,6 +252,7 @@ void register_core_visual(Runtime& rt)
 
     rt.module("core.visual")
         .function("play_visual", &play_visual)
+        .function("play_visual_at", &play_visual_at)
         .function("get_visual_states", &read_visual_rows<VisualRows::states>)
         .function("get_visual_models", &read_visual_rows<VisualRows::models>)
         .function("get_visual_lights", &read_visual_rows<VisualRows::lights>)

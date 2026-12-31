@@ -52,6 +52,7 @@ add_library(nw-core STATIC
     objects/AreaDuplication.cpp
     objects/AreaMembership.cpp
     objects/AreaRegions.cpp
+    gameplay/ground_target.cpp
     objects/AreaSpatialIndex.cpp
     objects/AreaTileValidation.cpp
     objects/AreaTransforms.cpp

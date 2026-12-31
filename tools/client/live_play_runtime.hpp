@@ -11,6 +11,7 @@
 #include "live_connection.hpp"
 #endif
 
+#include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
 #include <nw/objects/ObjectHandle.hpp>
 #include <nw/physics/PhysicsCamera.hpp>
@@ -197,7 +198,7 @@ bool build_gameplay_camera_world(nav::NavGeometry& tile_geom,
 bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
-    physics::NwnPhysicsHullStats& out_stats);
+    physics::NwnPhysicsHullStats& out_stats, nav::NavGeometry* ground = nullptr);
 
 // Builds a gameplay-mode (nw::ObjectVisualRenderMode::game, zero editor helpers)
 // external PreviewScene from a replicated AreaViewSnapshot using local resman.
@@ -313,6 +314,18 @@ bool build_live_interactive_overlays(
     bool hostile_modifier = false,
     ObjectHandle hovered_trigger = ObjectHandle{}) noexcept;
 
+// Reusable scratch for the active quickbar targeting gesture in all three modes.
+struct GroundAim {
+    gameplay::GroundPatch patch;
+    std::vector<glm::vec3> enemies;
+    std::vector<gameplay::GroundRay> rays;
+    std::vector<render::viewer::DebugShapeVertex> vertices;
+    std::vector<uint32_t> indices;
+    bool visible = false;
+};
+
+bool build_ground_indicator(GroundAim& aim, gameplay::GroundMesh mesh, glm::vec3 point, glm::vec3 caster, float radius);
+
 // Owner of live-play client state, transport, follow camera, scene membership,
 // reusable render-row scratch, and HUD snapshot. Zero SDL or RmlUi ownership.
 struct LivePlayRuntime {
@@ -373,6 +386,10 @@ struct LivePlayRuntime {
 
     // Per-area query-only physics world for camera terrain/ground clearance
     // and future dynamic/world queries.
+    nav::NavGeometry ground_geometry;
+    Vector<uint8_t> ground_walkable;
+    nav::NavObjectObstacleSnapshot ground_obstacles;
+    [[nodiscard]] gameplay::GroundMesh ground_mesh() noexcept;
     physics::PhysicsWorldState physics_world;
     physics::NwnAreaPhysicsHandles physics_handles;
     physics::PhysicsCameraState camera_physics_state;

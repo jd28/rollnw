@@ -22,6 +22,7 @@
 #include <nw/render/viewer/device.hpp>
 
 #include <nw/kernel/Strings.hpp>
+#include <nw/nav/NavObstacleInputs.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -1832,7 +1833,8 @@ namespace {
 
 enum class WatchReplay { patrol,
     missiles,
-    cures };
+    cures,
+    fireball };
 
 void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role, WatchReplay replay = WatchReplay::patrol)
 {
@@ -2959,7 +2961,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         EXPECT_TRUE(releasing);
         ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
         EXPECT_EQ(hp(), before);
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 2u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 3u);
         EXPECT_EQ(client.inventory->quick_abilities.front().uses, 2);
         ASSERT_EQ(sim.world.delayed_commands->size(), 3u);
         const auto release_tick = sim.world.clock.current_tick;
@@ -3088,14 +3090,201 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             ASSERT_FALSE(sim.journal.rows.empty());
             EXPECT_EQ(sim.journal.rows[0].objective.progress, 1u);
         }
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 2u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 3u);
         EXPECT_EQ(client.inventory->quick_abilities.front().uses, 2);
+    };
+    const auto check_fireball = [&] {
+        const auto spell = client.inventory->quick_abilities.at(2);
+        ASSERT_EQ(spell.ability, 58);
+        EXPECT_TRUE(spell.hostile);
+        EXPECT_EQ(spell.uses, 6);
+        EXPECT_FLOAT_EQ(spell.ground_radius, 5.f);
+        // In Direct include the caster and scout with just the nearest wolf.
+        const auto point = dm ? glm::vec3{13.3f, 13.9f, 0.2f} : glm::vec3{13.4f, 7.2f, 0.2f};
+        const std::array wolves{area->creatures[1]->handle(), area->creatures[2]->handle(), area->creatures[3]->handle()};
+        const auto hp = [&](ObjectHandle id) { return objects.components().find_vitals(id)->hp_current; };
+        const auto before = std::array{hp(wolves[0]), hp(wolves[1]), hp(wolves[2])};
+        const auto ally_hp = hp(scout);
+        const auto hero_hp = hp(hero);
+        if (dm) {
+            for (auto id : {scout, hero, wolves.front()}) {
+                EXPECT_LT(glm::distance(point, objects.components().find_spatial(id)->position), spell.ground_radius);
+            }
+        }
+        const bool record = graphics && std::getenv("ROLLNW_CAPTURE_CAST");
+        const auto start = live->poses[hero_idx].position;
+        const auto hand_flame = [hero](const auto& row) {
+            return row.playback && row.playback->target == hero && row.playback->cast_key != UINT64_MAX;
+        };
+        const auto record_views = [&](int frame, int flight) {
+            if (!record) { return; }
+            auto& view_camera = session->camera();
+            const auto saved = view_camera;
+            const float yaw = glm::degrees(live->poses[hero_idx].yaw);
+            const float progress = flight ? glm::clamp(float(frame - 150) / float(flight), 0.f, 1.f) : 0.f;
+            const auto focus = glm::mix(start, point, progress) + glm::vec3{0, 0, 1.f - progress * 0.5f};
+            constexpr std::array names{"front", "side", "back"};
+            constexpr std::array pitch{13.f, 20.f, 27.f};
+            for (size_t angle = 0; angle < names.size(); ++angle) {
+                view_camera.set_orbit_view(focus, 3.8f + 4.2f * progress, yaw - 90.f * float(angle), pitch[angle]);
+                auto* cmd = gfx::begin_frame(gpu.context);
+                ASSERT_TRUE(cmd);
+                session->render(cmd, {0, 0, 256, 256});
+                const auto path = std::string{"tmp/gameplay/fireball-"} + names[angle] + "-" + std::to_string(frame) + ".png";
+                ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, path.c_str()));
+                gfx::wait_idle(gpu.context);
+            }
+            view_camera = saved;
+        };
+        const auto capture = [&](int ms, const char* name, bool flight = false) {
+            auto& viewer = *session;
+            if (flight) {
+                viewer.camera().set_orbit_view((live->poses[hero_idx].position + point) * 0.5f + glm::vec3{0, 0, 0.85f}, 14.f, 90.f, 45.f);
+            } else {
+                viewer.camera().set_orbit_view(point + glm::vec3{0, 0, 0.4f}, 12.f, 180.f, 55.f);
+            }
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_TRUE(cmd);
+            viewer.tick(ms);
+            viewer.render(cmd, {0, 0, 256, 256});
+            if (!name) {
+                gfx::end_frame(gpu.context);
+                return;
+            }
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, name));
+            gfx::wait_idle(gpu.context);
+        };
+        if (graphics) {
+            ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+            GroundAim aim;
+            for (auto wolf : wolves) {
+                aim.enemies.push_back(live->poses[live->actor_index_by_handle.at(wolf.to_ull())].position);
+            }
+            ASSERT_TRUE(build_ground_indicator(aim, play.ground_mesh(), point, live->poses[hero_idx].position, spell.ground_radius));
+            ASSERT_TRUE(session->set_transient_debug_geometry(aim.vertices, aim.indices, true));
+            ASSERT_NO_FATAL_FAILURE(capture(17, "tmp/gameplay/fireball-aim.png"));
+            const auto picked = session->area_surface_point(128, 131, {0, 0, 256, 256});
+            ASSERT_TRUE(picked);
+            EXPECT_TRUE(build_ground_indicator(aim, play.ground_mesh(), *picked, live->poses[hero_idx].position, spell.ground_radius));
+            session->clear_transient_debug_geometry();
+        }
+        ASSERT_NO_FATAL_FAILURE(dispatch({.sequence = client.next_command_sequence++, .actor = hero, .point = point, .param0 = spell.domain, .param1 = spell.ability, .param2 = spell.source, .kind = Kind::use_ability, .flags = server::sim_command_flag_hostile | server::sim_command_flag_has_point}));
+        const auto& action = live->actions[hero_idx];
+        ASSERT_EQ(action.phase, gameplay::ActionPhase::casting);
+        EXPECT_EQ(action.cast_ticks, 150u);
+        for (int i = 0; i < 150; ++i) {
+            ASSERT_TRUE(client.pending_visuals.empty());
+            ASSERT_NO_FATAL_FAILURE(step());
+            if (graphics && i < 149) {
+                ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+                // Hand particles advance after render samples the current pose.
+                // Keep that step independent of the optional camera captures.
+                const char* path = i == 59 ? "tmp/gameplay/fireball-conjure.png"
+                    : i == 144             ? "tmp/gameplay/fireball-cast.png"
+                                           : nullptr;
+                ASSERT_NO_FATAL_FAILURE(capture(i % 3 == 0 ? 16 : 17, path, true));
+                if (i == 89 || i == 119 || i == 148) {
+                    const auto& systems = session->scene()->particles;
+                    const auto attached = std::ranges::find_if(systems, hand_flame);
+                    ASSERT_NE(attached, systems.end());
+                    EXPECT_NEAR(attached->animation_time, float(i + 1) / 60.f, 0.02f);
+                    EXPECT_FALSE(attached->system.particles.core.position.empty()) << i;
+                }
+                ASSERT_NO_FATAL_FAILURE(record_views(i + 1, 0));
+                if (i == 59) {
+                    EXPECT_TRUE(std::ranges::any_of(play.pending_sounds, [](const auto& sound) { return sound.resource.view() == "sco_mehanfire03"; }));
+                }
+                if (i == 59 || i == 144) { play.pending_sounds.clear(); }
+            }
+        }
+        ASSERT_EQ(client.pending_visuals.size(), 1u);
+        const auto launch = client.pending_visuals.front();
+        EXPECT_EQ(launch.visual, 1000058);
+        EXPECT_EQ(launch.target, area->handle());
+        EXPECT_NEAR(glm::distance(launch.destination, point), 0.f, 0.01f);
+        ASSERT_GT(launch.flight_ticks, 1);
+        if (graphics) {
+            ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+            ASSERT_NO_FATAL_FAILURE(capture(0, nullptr, true));
+            const auto& systems = session->scene()->particles;
+            const auto attached = std::ranges::find_if(systems, hand_flame);
+            ASSERT_NE(attached, systems.end());
+            EXPECT_FLOAT_EQ(attached->animation_time, attached->playback->duration);
+            EXPECT_FALSE(attached->system.particles.core.position.empty());
+            ASSERT_NO_FATAL_FAILURE(record_views(150, launch.flight_ticks));
+            EXPECT_TRUE(std::ranges::any_of(play.pending_sounds, [](const auto& sound) { return sound.resource.view() == "spr_fireball"; }));
+            play.pending_sounds.clear();
+        }
+        client.pending_visuals.clear();
+        for (int tick = 1; tick <= launch.flight_ticks; ++tick) {
+            ASSERT_TRUE(client.pending_visuals.empty());
+            for (size_t i = 0; i < wolves.size(); ++i) {
+                EXPECT_EQ(hp(wolves[i]), before[i]);
+            }
+            ASSERT_NO_FATAL_FAILURE(step());
+            if (graphics) {
+                const int dt = tick * 1000 / 60 - (tick - 1) * 1000 / 60;
+                if (tick < launch.flight_ticks) { ASSERT_TRUE(sync_live_play_scene(play, *session, render_time())); }
+                if (tick == launch.flight_ticks / 2) {
+                    ASSERT_NO_FATAL_FAILURE(capture(dt, "tmp/gameplay/fireball-flight.png", true));
+                    EXPECT_TRUE(std::ranges::any_of(session->scene()->particles, [&](const auto& row) {
+                        return row.playback && row.playback->visual == launch.visual && row.playback->destination == point && !row.system.particles.core.position.empty();
+                    }));
+                } else {
+                    session->tick(dt);
+                }
+                if (tick == 1) {
+                    const auto& systems = session->scene()->particles;
+                    EXPECT_TRUE(std::ranges::none_of(systems, hand_flame));
+                    EXPECT_TRUE(std::ranges::any_of(systems, [&](const auto& row) {
+                        return row.playback && row.playback->visual == launch.visual && !row.system.particles.core.position.empty();
+                    }));
+                }
+                if (tick < launch.flight_ticks) { ASSERT_NO_FATAL_FAILURE(record_views(150 + tick, launch.flight_ticks)); }
+            }
+        }
+        ASSERT_EQ(client.pending_visuals.size(), 1u);
+        const auto& blast = client.pending_visuals.front();
+        EXPECT_EQ(blast.visual, 22);
+        EXPECT_EQ(blast.target, area->handle());
+        EXPECT_EQ(blast.destination, launch.destination);
+        EXPECT_EQ(blast.flight_ticks, 0);
+        for (size_t i = 0; i < wolves.size(); ++i) {
+            if (dm && i > 0) {
+                EXPECT_EQ(hp(wolves[i]), before[i]);
+            } else {
+                EXPECT_LT(hp(wolves[i]), before[i]);
+            }
+        }
+        EXPECT_EQ(hp(scout), ally_hp);
+        if (dm) { EXPECT_EQ(hp(hero), hero_hp); }
+        EXPECT_EQ(client.inventory->quick_abilities.at(2).uses, 5);
+        if (graphics) {
+            ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+            for (int i = 0; i < 12; ++i) {
+                session->tick(i % 3 == 0 ? 16 : 17);
+                ASSERT_NO_FATAL_FAILURE(record_views(150 + launch.flight_ticks + i, launch.flight_ticks));
+            }
+            EXPECT_TRUE(std::ranges::any_of(play.pending_sounds, [](const auto& sound) { return sound.resource.view() == "sff_explfire"; }));
+            ASSERT_NO_FATAL_FAILURE(capture(17, "tmp/gameplay/fireball-impact.png"));
+            EXPECT_TRUE(std::ranges::any_of(session->scene()->particles, [](const auto& row) {
+                return row.playback && row.playback->visual == 22 && !row.system.particles.core.position.empty();
+            }));
+            if (record) {
+                for (int i = 12; i <= 60; ++i) {
+                    if (i > 12) { session->tick(i % 3 == 0 ? 16 : 17); }
+                    ASSERT_NO_FATAL_FAILURE(record_views(150 + launch.flight_ticks + i, launch.flight_ticks));
+                }
+            }
+        }
     };
     const auto check_spells = [&] {
         ASSERT_TRUE(client.inventory);
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 2u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 3u);
         // Keep the full-health and interruption cases independent of wolf attacks.
-        if (replay == WatchReplay::cures) {
+        if (replay == WatchReplay::fireball) {
+            ASSERT_NO_FATAL_FAILURE(check_fireball());
+        } else if (replay == WatchReplay::cures) {
             ASSERT_NO_FATAL_FAILURE(check_cures());
         } else {
             ASSERT_NO_FATAL_FAILURE(check_missiles());
@@ -3871,7 +4060,7 @@ TEST(GameplayNarrative, WatchPreviewTargetsCasterWithoutCloningOrBypassingSpellC
     ASSERT_TRUE(detached);
     const auto count = detached->creatures.size();
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 2u);
+    ASSERT_EQ(spells.size(), 3u);
     server::SimCommand cast{.target = started.actor, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
     EXPECT_FALSE(preview.queue_ability(cast));
 
@@ -3907,8 +4096,8 @@ TEST(GameplayNarrative, WatchPreviewCuresDetachedScoutAndChecksReachAtRelease)
     const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = {13.3f, 14.f, 0.2f}, .camera = {.focus = module->entry_position}});
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 2u);
-    const auto& cure = spells.back();
+    ASSERT_EQ(spells.size(), 3u);
+    const auto& cure = spells.at(1);
     ASSERT_EQ(cure.uses, 2);
     server::SimCommand cast{.target = area->creatures.at(1)->handle(), .param0 = cure.domain, .param1 = cure.ability, .param2 = cure.source, .kind = server::SimCommandKind::use_ability};
     EXPECT_FALSE(preview.queue_ability(cast));
@@ -3956,6 +4145,133 @@ TEST(GameplayNarrative, WatchPreviewCuresDetachedScoutAndChecksReachAtRelease)
     kernel::unload_module();
 }
 
+TEST(GameplayNarrative, WatchPreviewFireball)
+{
+    const std::filesystem::path path{"tmp/gameplay/watch_preview"};
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(path, false));
+    auto* module = kernel::load_module(path);
+    ASSERT_TRUE(module);
+    auto* area = module->get_area(0);
+    ASSERT_TRUE(area);
+    const auto wolf = area->creatures.at(1)->handle();
+    auto& objects = kernel::objects();
+    const auto original_hp = objects.components().find_vitals(wolf)->hp_current;
+    ToolsetPreviewSession preview;
+    const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+    const auto spells = server::project_quick_abilities(started.actor);
+    ASSERT_EQ(spells.size(), 3u);
+    const auto& fire = spells.at(2);
+    ASSERT_EQ(fire.ability, 58);
+    const server::SimCommand cast{.point = {13.4f, 7.2f, 0.2f}, .param0 = fire.domain, .param1 = fire.ability, .param2 = fire.source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile | server::sim_command_flag_has_point};
+    std::vector<glm::vec3> enemies;
+    preview.collect_ground_enemies(enemies);
+    EXPECT_EQ(enemies.size(), 3u);
+    auto invalid = cast;
+    invalid.point.z += 10.f;
+    EXPECT_FALSE(preview.queue_ability(invalid));
+    invalid = cast;
+    invalid.target = wolf;
+    EXPECT_FALSE(preview.queue_ability(invalid));
+    ASSERT_TRUE(preview.queue_ability(cast));
+    std::array<PreviewInputSample, 151> samples{};
+    std::array<ObjectSpatialState, 1> position{};
+    std::array<PreviewActorLocomotion, 1> motion{};
+    const auto fly = [&](int ticks) { return tick_toolset_preview(preview, std::span{samples}.first(ticks), position, motion); };
+    const auto release = fly(151);
+    ASSERT_EQ(release.status, PreviewStatus::ok);
+    EXPECT_EQ(release.ability_damage, 0);
+    ASSERT_EQ(release.visual_cues.size(), 1u);
+    const auto flight = release.visual_cues.front().flight_ticks;
+    ASSERT_GT(flight, 1);
+    ASSERT_LE(flight, samples.size());
+    auto* detached = objects.get<Area>(toolset_preview_item_world(preview).area);
+    ASSERT_TRUE(detached);
+    ASSERT_EQ(detached->creatures.size(), 4u);
+    ASSERT_EQ(detached->creatures[0]->handle(), started.actor);
+    const auto escaped = detached->creatures[1]->handle();
+    const auto stayed = detached->creatures[2]->handle();
+    const auto hp = [&](ObjectHandle target) { return objects.components().find_vitals(target)->hp_current; };
+    const auto safe_hp = hp(escaped);
+    const auto hit_hp = hp(stayed);
+    EXPECT_EQ(fly(flight - 1).ability_damage, 0);
+    ASSERT_TRUE(objects.components().set_position(escaped, module->entry_position));
+    const auto impact = fly(1);
+    ASSERT_EQ(impact.visual_cues.size(), 1u);
+    EXPECT_EQ(impact.visual_cues.front().visual, 22);
+    EXPECT_GT(impact.ability_damage, 0);
+    EXPECT_EQ(hp(escaped), safe_hp);
+    EXPECT_LT(hp(stayed), hit_hp);
+    EXPECT_EQ(server::project_quick_abilities(started.actor).at(2).uses, 5);
+    stop_toolset_preview(preview);
+    EXPECT_EQ(objects.components().find_vitals(wolf)->hp_current, original_hp);
+    kernel::unload_module();
+}
+
+TEST(GameplayNarrative, GroundExposureUsesActiveDoorAndPlaceableMeshes)
+{
+    if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop walkmeshes unavailable"; }
+    LivePlayRuntime play;
+    play.ground_geometry.vertices = {{-20, -20, 0}, {20, -20, 0}, {20, 20, 0}, {-20, 20, 0}};
+    play.ground_geometry.indices = {0, 1, 2, 0, 2, 3};
+    play.ground_geometry.surface = {1, 1};
+    play.ground_walkable = {0, 1};
+    const auto door = make_handle(450, ObjectType::door);
+    const std::array inputs{
+        nav::NavObstacleInput{make_handle(451, ObjectType::placeable), Resource{Resref{"plc_dwchair"}, ResourceType::pwk}, {{10, 10, 0}}, nav::NavGeometryKind::placeable_pwk},
+        nav::NavObstacleInput{door, Resource{Resref{"tn_sdoor_18"}, ResourceType::dwk}, {}, nav::NavGeometryKind::door_dwk}};
+    const auto stats = nav::build_object_nav_obstacles(inputs, kernel::resman(), play.ground_obstacles);
+    ASSERT_EQ(stats.rejected_object_count, 0u);
+    ASSERT_EQ(play.ground_obstacles.doors.size(), 1u);
+    const auto normal = play.ground_obstacles.doors[0].normal;
+    const auto crosses = [&](glm::vec3 a, glm::vec3 b) {
+        gameplay::GroundPatch patch;
+        return gameplay::prepare_ground_aim(play.ground_mesh(), a, b, 5.f, patch);
+    };
+    EXPECT_FALSE(crosses({8, 10, 0}, {12, 10, 0}));
+    EXPECT_TRUE(crosses({8, 11, 0}, {12, 11, 0}));
+    EXPECT_FALSE(crosses(-9.f * normal, 9.f * normal));
+    play.session.doors.push_back({.door = door, .door_index = 7, .state = nav::NavDoorState::open1});
+    play.session.door_slot_by_index[7] = 0;
+    EXPECT_TRUE(crosses(-9.f * normal, 9.f * normal));
+    play.session.doors[0].state = nav::NavDoorState::open2;
+    EXPECT_TRUE(crosses(9.f * normal, -9.f * normal));
+    play.session.doors[0].state = nav::NavDoorState::closed;
+    EXPECT_FALSE(crosses(9.f * normal, -9.f * normal));
+}
+
+TEST(GameplayNarrative, GroundExposureClipsWallsGapsAndRange)
+{
+    const std::array<glm::vec3, 7> vertices{{{-5, -5, 0}, {5, -5, 0}, {5, 5, 0}, {-5, 5, 0}, {1, -3, 0}, {1, 3, 0}, {1, 0, 3}}};
+    const std::array<uint32_t, 9> indices{0, 1, 2, 0, 2, 3, 4, 5, 6};
+    const std::array<uint32_t, 3> materials{0, 0, 1};
+    const std::array<uint8_t, 2> walkable{1, 0};
+    const gameplay::GroundMesh mesh{vertices, indices, materials, walkable};
+    gameplay::GroundPatch patch;
+    EXPECT_FALSE(gameplay::prepare_ground_patch(mesh, {0, 0, 2}, 4, patch));
+    EXPECT_FALSE(gameplay::prepare_ground_patch(mesh, {0, 0, 0}, 0, patch));
+    EXPECT_FALSE(gameplay::prepare_ground_patch(mesh, {NAN, 0, 0}, 4, patch));
+    EXPECT_FALSE(gameplay::prepare_ground_aim(mesh, {0, 0, 0}, {2, 0, 0}, 4, patch));
+    EXPECT_TRUE(gameplay::prepare_ground_aim(mesh, {0, 0, 0}, {-3, 0, 0}, 2, patch));
+    ASSERT_TRUE(gameplay::prepare_ground_patch(mesh, {0, 0, 0}, 4, patch));
+    std::array<gameplay::GroundRay, 4> rays{{{{2, 0, 0}}, {{-3, 0, 0}}, {{0, 6, 0}}, {{0, 0, 2}}}};
+    gameplay::trace_ground_rays(patch, rays);
+    EXPECT_FALSE(rays[0].reached);
+    EXPECT_FLOAT_EQ(rays[0].end.x, 1.f);
+    EXPECT_TRUE(rays[1].reached);
+    EXPECT_FALSE(rays[2].reached);
+    EXPECT_FLOAT_EQ(rays[2].end.y, 4.f);
+    EXPECT_FALSE(rays[3].reached);
+    ASSERT_TRUE(gameplay::prepare_ground_patch(mesh, {2, 0, 0}, 8, patch));
+    rays[0].end = {0, 0, 0};
+    rays[1].end = {2, 6, 0};
+    gameplay::trace_ground_rays(patch, rays);
+    EXPECT_FALSE(rays[0].reached);
+    EXPECT_FLOAT_EQ(rays[0].end.x, 1.f);
+    EXPECT_FALSE(rays[1].reached);
+    EXPECT_FLOAT_EQ(rays[1].end.y, 5.f);
+}
+
 TEST(GameplayNarrative, WatchPreviewSpellLeavesAuthoredWolfUntouched)
 {
     const std::filesystem::path path{"tmp/gameplay/watch_preview"};
@@ -3971,7 +4287,7 @@ TEST(GameplayNarrative, WatchPreviewSpellLeavesAuthoredWolfUntouched)
     const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 2u);
+    ASSERT_EQ(spells.size(), 3u);
     ASSERT_EQ(spells[0].uses, 3);
     const server::SimCommand cast{.target = wolf, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
     auto friendly = cast;
@@ -4124,6 +4440,11 @@ fn show(a: object, b: object, id: int, ticks: int): bool {
     kernel::unload_module();
 }
 
+TEST(GameplayNarrative, WatchFireball)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::fireball);
+}
+
 TEST(GameplayNarrative, WatchMagicMissile)
 {
     replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::missiles);
@@ -4132,6 +4453,11 @@ TEST(GameplayNarrative, WatchMagicMissile)
 TEST(GameplayNarrative, WatchCureLightWounds)
 {
     replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::cures);
+}
+
+TEST(GameplayNarrative, WatchDirectFireball)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm, WatchReplay::fireball);
 }
 
 TEST(GameplayNarrative, WatchDirectMagicMissile)
@@ -4152,6 +4478,12 @@ TEST(GameplayNarrative, MissingPatrolLive)
 TEST(GameplayNarrative, MissingPatrolDirectPickup)
 {
     replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm);
+}
+
+TEST(ClientGfxResources, WatchFireball)
+{
+    if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop models unavailable"; }
+    replay_missing_patrol(true, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::fireball);
 }
 
 TEST(ClientGfxResources, WatchMagicMissile)

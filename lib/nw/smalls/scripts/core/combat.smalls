@@ -54,6 +54,7 @@ type QuickAbility {
     uses: int;
     hostile: bool;
     name: string;
+    ground_radius: float;
 };
 
 [[value_type]]

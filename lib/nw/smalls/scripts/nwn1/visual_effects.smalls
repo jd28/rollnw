@@ -2,6 +2,9 @@
 // override the resource tables without changing a simulation packet.
 import core.array as A;
 
+// Spell projectiles can come directly from spells.2da instead of a VFX row.
+const fireball_projectile = 1000058;
+const fireball_blast = 22;
 const impact_healing_small = 69;
 const impact_magic_blue = 76;
 const missile = 181;
@@ -11,6 +14,7 @@ const impact_resistance = 250;
 type VisualEntry {
     [[index]]
     id: int;
+    root: string;
     impact: string;
     head: string;
     sound_impact: string;
@@ -43,7 +47,10 @@ fn resolve(row: int): VisualRecipe {
     var visual = A.get(visuals, row);
     if (visual.id != row) { return result; }
     result.sound = visual.sound_impact;
-    if (visual.impact != "") {
+    if (visual.root != "") {
+        result.model = visual.root;
+        result.target_socket = "";
+    } elif (visual.impact != "") {
         result.model = visual.impact;
     } elif (visual.head != "") {
         result.model = visual.head;

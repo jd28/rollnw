@@ -7,6 +7,7 @@
 #include <nw/kernel/TwoDACache.hpp>
 #include <nw/log.hpp>
 #include <nw/nav/NavGeometry.hpp>
+#include <nw/nav/NavObstacleInputs.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/render/nwn/model_loader.hpp>
@@ -610,10 +611,17 @@ render::viewer::SceneCastRecipe load_cast_recipe(int32_t domain, int32_t ability
     const auto split = rt.read_struct_field(row.data.hptr, row.type_id, "conjure_fraction");
     if (split.type_id != rt.float_type() || !std::isfinite(split.data.fval)
         || split.data.fval < 0.0f || split.data.fval > 1.0f) { return {}; }
+    const auto conjure = recipe_text(row, "conjure");
+    const auto cast = recipe_text(row, "cast");
+    const auto conjure_socket = recipe_text(row, "conjure_socket");
+    const auto cast_socket = recipe_text(row, "cast_socket");
+    auto hand = import_visual(conjure, conjure_socket, true);
+    auto release = cast == conjure && cast_socket == conjure_socket
+        ? hand
+        : import_visual(cast, cast_socket, true);
     render::viewer::SceneCastRecipe phases{
         split.data.fval,
-        import_visual(recipe_text(row, "conjure"), recipe_text(row, "conjure_socket"), true),
-        import_visual(recipe_text(row, "cast"), recipe_text(row, "cast_socket"), true),
+        std::move(hand), std::move(release),
         {recipe_sound(row, "male_voice"), recipe_sound(row, "female_voice")},
         recipe_text(row, "conjure_clip"), recipe_text(row, "cast_clip")};
     phases.conjure.sound = recipe_sound(row, "conjure_sound");
@@ -647,7 +655,8 @@ void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue
             sounds.push_back({.resource = recipe.sound, .duration_seconds = flight});
         }
         if (!recipe.particles) { continue; }
-        const auto target = visual_anchor(scene, cue.target, recipe.target_socket, cue.destination + glm::vec3{0, 0, 1.0f});
+        const auto target = cue.target.type == ObjectType::area ? cue.destination
+                                                                : visual_anchor(scene, cue.target, recipe.target_socket, cue.destination + glm::vec3{0, 0, 1.0f});
         const auto origin = traveling
             ? visual_anchor(scene, cue.source, recipe.source_socket, cue.origin + glm::vec3{0, 0, 1.25f})
             : target;
@@ -726,7 +735,15 @@ void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const rend
         const auto it = std::ranges::find(animations, cast.owner, &AreaCreatureAnimationInput::owner);
         if (it != animations.end() && it->cast_key == cast.key && cast.recovery < 0.f) {
             // The chant and conjuring audio can continue through the gesture.
-            if (!cast.releasing && it->action == Action::cast) { continue; }
+            if (!cast.releasing && it->action == Action::cast) {
+                const auto& phases = scene.cast_recipes.at(cast.key);
+                if (!phases.conjure.particles || phases.cast.particles != phases.conjure.particles) { continue; }
+                // The gesture changes but the attached system stays alive.
+                if (!phases.cast.sound.empty()) { sounds.push_back({phases.cast.sound, it->owner, it->action_time}); }
+                cast.releasing = true;
+                cast.duration = it->action_duration;
+                cast.stage_time = 0.f;
+            }
             if (cast.releasing == (it->action == Action::cast) && it->action_time >= cast.stage_time) {
                 cast.stage_time = it->action_time;
                 casts[retained++] = cast;
@@ -751,8 +768,18 @@ void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const rend
             auto& playback = *it->playback;
             if (playback.cast_key != UINT64_MAX) {
                 const auto active = std::ranges::find(casts, playback.target, &SceneCastState::owner);
-                if (active == casts.end() || active->recovery >= 0.f) { continue; }
-                playback.stage_time = active->stage_time;
+                if (active == casts.end()) { continue; }
+                if (active->recovery >= 0.f) {
+                    // A continuous hand effect covers the final release pose.
+                    // Event-driven projectiles first emit after time starts.
+                    const auto& phases = scene.cast_recipes.at(playback.cast_key);
+                    if (phases.cast.particles != phases.conjure.particles || playback.stage_time >= playback.duration) { continue; }
+                    playback.stage_time = playback.duration;
+                } else {
+                    playback.releasing = active->releasing;
+                    playback.stage_time = active->stage_time;
+                    if (active->releasing) { playback.stage_time += playback.duration - active->duration; }
+                }
                 ++count;
             } else if (it->animation_time < playback.duration || !it->system.particles.core.position.empty()) {
                 ++count;
@@ -783,7 +810,9 @@ void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const rend
         }
         if (!recipe.particles || count >= live_recent_event_limit) { continue; }
         auto& row = scene.particles.emplace_back(recipe.particles);
-        row.playback = SceneVisualPlayback{.target = input.owner, .duration = input.action_duration, .cast_key = input.cast_key, .releasing = releasing, .stage_time = input.action_time};
+        const bool continuous = !releasing && phases.conjure_fraction > 0.f && phases.cast.particles == phases.conjure.particles;
+        const float duration = continuous ? input.action_duration / phases.conjure_fraction : input.action_duration;
+        row.playback = SceneVisualPlayback{.target = input.owner, .duration = duration, .cast_key = input.cast_key, .releasing = releasing, .stage_time = input.action_time};
         ++count;
     }
 }
@@ -1184,14 +1213,60 @@ void apply_live_preview_camera_with_occlusion(render::viewer::ViewerSession& vie
     viewer.set_camera_occlusion_config(occlusion);
 }
 
+static void build_ground_obstacles(const server::ViewArea& view, nav::NavObjectObstacleSnapshot& obstacles)
+{
+    auto& resources = kernel::resman();
+    Vector<nav::NavObstacleInput> rows;
+    for (const auto& obj : view.objects) {
+        const bool door = obj.object.type == ObjectType::door;
+        if (!door && obj.object.type != ObjectType::placeable) { continue; }
+        if (obj.models.first > view.models.size() || obj.models.count > view.models.size() - obj.models.first) { continue; }
+        for (const auto& model : std::span{view.models}.subspan(obj.models.first, obj.models.count)) {
+            if (model.kind != static_cast<int>(ObjectVisualModelKind::root) || model.model.empty()
+                || (model.flags & ObjectVisualModelFlags::hidden_in_game)) { continue; }
+            const Resource resource{model.model, door ? ResourceType::dwk : ResourceType::pwk};
+            if (resources.contains(resource)) {
+                rows.push_back({obj.object, resource, {obj.position, obj.orientation, obj.scale},
+                    door ? nav::NavGeometryKind::door_dwk : nav::NavGeometryKind::placeable_pwk});
+            }
+            break;
+        }
+    }
+    nav::build_object_nav_obstacles(rows, resources, obstacles);
+}
+
+gameplay::GroundMesh LivePlayRuntime::ground_mesh() noexcept
+{
+    auto& active = ground_obstacles.active;
+    for (auto& row : ground_obstacles.doors) {
+        const auto* door = find_live_door(session, row.door_index);
+        if (!door || door->door != row.door) {
+            // A client missing a model may have a different local door order.
+            const auto match = std::ranges::find(session.doors, row.door, &LiveDoorState::door);
+            if (match == session.doors.end()) { continue; }
+            door = &*match;
+            row.door_index = door->door_index;
+        }
+        if (row.state == door->state) { continue; }
+        row.state = door->state;
+        active[row.closed_obstacle_state] = row.state == nav::NavDoorState::closed;
+        active[row.open1_obstacle_state] = row.state == nav::NavDoorState::open1;
+        active[row.open2_obstacle_state] = row.state == nav::NavDoorState::open2;
+    }
+    const auto& geometry = ground_obstacles.geometry;
+    return {ground_geometry.vertices, ground_geometry.indices, ground_geometry.surface, ground_walkable,
+        geometry.vertices, geometry.indices, geometry.surface, geometry.owner, active};
+}
+
 bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     physics::PhysicsWorldState& out_world,
     physics::NwnAreaPhysicsHandles& out_handles,
-    physics::NwnPhysicsHullStats& out_stats)
+    physics::NwnPhysicsHullStats& out_stats, nav::NavGeometry* ground)
 {
     out_world = {};
     out_handles.clear();
     out_stats = {};
+    if (ground) { ground->clear(); }
 
     const auto& view = snapshot.view;
     if (view.width <= 0 || view.height <= 0 || view.tiles.empty() || view.tileset.empty()) {
@@ -1213,7 +1288,9 @@ bool build_live_area_physics_world(const server::AreaViewSnapshot& snapshot,
     nav::NavGeometry tile_geom;
     (void)nav::build_area_tile_nav_geometry(
         view.width, view.height, tileset, view.tiles, resman, tile_geom, /*build_adjacency=*/false);
-    return build_gameplay_camera_world(tile_geom, out_world, out_handles, out_stats);
+    const bool ready = build_gameplay_camera_world(tile_geom, out_world, out_handles, out_stats);
+    if (ground) { *ground = std::move(tile_geom); }
+    return ready;
 }
 
 bool build_gameplay_camera_world(nav::NavGeometry& tile_geom,
@@ -1923,7 +2000,12 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             const auto phys_start = std::chrono::steady_clock::now();
             physics::NwnPhysicsHullStats hull_stats{};
             runtime.physics_world_ready = build_live_area_physics_world(
-                snapshot, runtime.physics_world, runtime.physics_handles, hull_stats);
+                snapshot, runtime.physics_world, runtime.physics_handles, hull_stats, &runtime.ground_geometry);
+            build_ground_obstacles(snapshot.view, runtime.ground_obstacles);
+            runtime.ground_walkable.clear();
+            if (const auto* table = kernel::twodas().get("surfacemat")) {
+                nav::build_nav_surface_walkability(*table, runtime.ground_walkable);
+            }
             const double phys_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - phys_start)
                                        .count();
@@ -2388,6 +2470,77 @@ ObjectHandle find_live_hovered_open_transition_door(
         }
     }
     return best;
+}
+
+bool build_ground_indicator(GroundAim& aim, gameplay::GroundMesh mesh, glm::vec3 point, glm::vec3 caster, float radius)
+{
+    aim.vertices.clear();
+    aim.indices.clear();
+    auto& patch = aim.patch;
+    if (!gameplay::prepare_ground_aim(mesh, point, caster, radius, patch)) { return false; }
+
+    // Radial strips follow the floor, ending at the first gap or wall. The
+    // tighter rings mark eligible enemies, never an estimate of a saving throw.
+    constexpr size_t sides = 96;
+    constexpr size_t bands = 4;
+    constexpr float tau = 6.28318530718f;
+    auto& rays = aim.rays;
+    rays.clear();
+    const auto unit = [](size_t i, size_t count) {
+        const float angle = tau * float(i) / float(count);
+        return glm::vec3{std::cos(angle), std::sin(angle), 0};
+    };
+    for (size_t i = 0; i < sides; ++i) {
+        const auto dir = unit(i, sides);
+        for (size_t j = 1; j <= bands; ++j) {
+            rays.push_back({patch.center + dir * (radius * float(j) / float(bands))});
+        }
+    }
+    constexpr size_t first_enemy = sides * bands;
+    for (auto pos : aim.enemies) {
+        if (glm::distance(pos, point) <= radius) { rays.push_back({pos}); }
+    }
+    gameplay::trace_ground_rays(patch, rays);
+    const auto vertex = [&](glm::vec3 v, glm::vec4 color) {
+        v.z += 0.055f;
+        aim.vertices.push_back({v, color});
+    };
+    const auto strip = [&](uint32_t start, uint32_t rows, uint32_t columns) {
+        for (uint32_t i = 0; i < rows; ++i) {
+            const auto a = start + i * columns;
+            const auto b = start + ((i + 1) % rows) * columns;
+            for (uint32_t j = 1; j < columns; ++j) {
+                aim.indices.insert(aim.indices.end(), {a + j - 1, a + j, b + j, b + j, b + j - 1, a + j - 1});
+            }
+        }
+    };
+    for (size_t i = 0; i < sides; ++i) {
+        const auto base = i * bands;
+        const auto edge = rays[base + bands - 1].end;
+        vertex(patch.center, {1.f, 0.19f, 0.02f, 0.18f});
+        for (size_t j = 0; j < bands - 1; ++j) {
+            const auto p = rays[base + j].end;
+            vertex(glm::mix(p, patch.center, 0.045f), {1.f, 0.20f, 0.02f, 0.12f});
+        }
+        vertex(glm::mix(edge, patch.center, 0.04f), {1.f, 0.30f, 0.03f, 0.18f});
+        vertex(glm::mix(edge, patch.center, 0.014f), {1.f, 0.62f, 0.13f, 0.96f});
+        vertex(edge, {1.f, 0.32f, 0.02f, 0.15f});
+    }
+    strip(0, sides, bands + 3);
+    const auto ring = [&](glm::vec3 center, float size, glm::vec4 color) {
+        const auto start = static_cast<uint32_t>(aim.vertices.size());
+        for (size_t i = 0; i < 32; ++i) {
+            const auto dir = unit(i, 32);
+            vertex(center + dir * (size - 0.065f), color);
+            vertex(center + dir * size, color);
+        }
+        strip(start, 32, 2);
+    };
+    ring(patch.center, 0.22f, {1.f, 0.88f, 0.45f, 1.f});
+    for (size_t i = first_enemy; i < rays.size(); ++i) {
+        if (rays[i].reached) { ring(rays[i].end, 0.57f, {1.f, 0.12f, 0.015f, 0.98f}); }
+    }
+    return true;
 }
 
 bool build_live_interactive_overlays(

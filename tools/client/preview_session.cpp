@@ -255,6 +255,8 @@ struct ToolsetPreviewSession::Impl {
         ObjectHandle copy;
     };
     Vector<SpellTarget> spell_targets;
+    Vector<ObjectHandle> aim_actors;
+    Vector<int32_t> aim_factions;
     Vector<ObjectHandle> ground_items;
     uint64_t service_generation = 0;
     uint64_t item_revision = 0;
@@ -747,52 +749,96 @@ PreviewSessionStartResult start_toolset_preview(
     return result;
 }
 
+gameplay::GroundMesh ToolsetPreviewSession::ground_mesh() const noexcept
+{
+    return active() ? impl_->sim_nav.ground_mesh() : gameplay::GroundMesh{};
+}
+
+void ToolsetPreviewSession::collect_ground_enemies(std::vector<glm::vec3>& positions) const
+{
+    positions.clear();
+    if (!active()) { return; }
+    auto& objects = kernel::objects();
+    const auto* area = objects.get<Area>(impl_->area);
+    if (!area) { return; }
+    auto& actors = impl_->aim_actors;
+    actors.clear();
+    actors.push_back(impl_->actor);
+    for (const auto* source : area->creatures) {
+        const auto copy = std::ranges::find(impl_->spell_targets, source->handle(), &Impl::SpellTarget::authored);
+        actors.push_back(copy == impl_->spell_targets.end() ? source->handle() : copy->copy);
+    }
+    auto& factions = impl_->aim_factions;
+    factions.resize(actors.size());
+    kernel::runtime().profile_enemy_factions(actors, factions);
+    if (factions.front() < 0) { return; }
+    for (size_t i = 1; i < actors.size(); ++i) {
+        const auto* hp = objects.components().find_vitals(actors[i]);
+        const auto* spatial = objects.components().find_spatial(actors[i]);
+        if (hp && hp->hp_current > 0 && spatial && factions[i] >= 0 && factions[i] != factions.front()) {
+            positions.push_back(spatial->position);
+        }
+    }
+}
+
 bool ToolsetPreviewSession::queue_ability(const server::SimCommand& command)
 {
-    if (!active() || impl_->pending_ability || command.target.type != ObjectType::creature
-        || (command.flags & server::sim_command_flag_has_point)) { return false; }
+    if (!active() || impl_->pending_ability) { return false; }
     auto& state = *impl_;
     gameplay::ActorActionRequest request;
     if (server::resolve_ability_requests(state.actor, 0, {&command, 1}, {&request, 1}) != server::Status::ok) { return false; }
     auto& objects = kernel::objects();
-    // The caster already belongs to the detached preview. Only authored
-    // targets need a private copy to retain changes between casts.
-    if (command.target == state.actor) {
-        if (command.flags & server::sim_command_flag_hostile) { return false; }
+    auto* detached = objects.get<Area>(state.item_area);
+    const auto* authored = objects.get<Area>(state.area);
+    if (!authored || !detached) { return false; }
+    // A copy persists across point and creature casts. Its spawn hook runs once.
+    const auto copy_target = [&](const Creature* source) -> ObjectHandle {
+        const auto found = std::ranges::find(state.spell_targets, source->handle(), &Impl::SpellTarget::authored);
+        if (found != state.spell_targets.end()) { return found->copy; }
+        nlohmann::json archive;
+        if (!object_to_component_propset_json(source, archive, &kernel::runtime(), SerializationProfile::instance)) { return ObjectHandle{}; }
+        auto* clone = objects.load_instance<Creature>(archive);
+        if (!clone) { return ObjectHandle{}; }
+        if (!objects.components().set_area(clone->handle(), state.item_area.id)) {
+            objects.destroy(clone->handle());
+            return ObjectHandle{};
+        }
+        detached->creatures.push_back(clone);
+        state.spell_targets.push_back({source->handle(), clone->handle()});
+        const gameplay::GameEvent spawn{.target = clone->handle(), .kind = gameplay::GameEventKind::creature_spawn};
+        gameplay::enqueue_game_events(state.runtime.game_events, {&spawn, 1});
+        return clone->handle();
+    };
+    const bool ground = command.flags & server::sim_command_flag_has_point;
+    const bool hostile = command.flags & server::sim_command_flag_hostile;
+    if (ground) {
+        if (command.target != ObjectHandle{} || !hostile || !(request.ability_aoe_radius > 0.f)) { return false; }
+        gameplay::GroundPatch patch;
+        if (!gameplay::prepare_ground_aim(ground_mesh(), command.point, state.spatial.position, request.ability_aoe_radius, patch)) { return false; }
+        // The editor's untouched actors are stationary. Materialize only those
+        // inside the candidate sphere, leaving final selection to the script.
+        for (const auto* creature : authored->creatures) {
+            const auto* pos = objects.components().find_spatial(creature->handle());
+            if (pos && glm::distance(pos->position, command.point) <= request.ability_aoe_radius
+                && !objects.valid(copy_target(creature))) { return false; }
+        }
     } else {
-        auto* detached = objects.get<Area>(state.item_area);
-        const auto* authored = objects.get<Area>(state.area);
-        const auto* source = objects.get<Creature>(command.target);
-        if (!source || !authored || !detached || std::ranges::find(authored->creatures, source) == authored->creatures.end()) { return false; }
-
-        const std::array actors{state.actor, command.target};
-        std::array<int32_t, 2> factions{-1, -1};
-        kernel::runtime().profile_enemy_factions(actors, factions);
-        const bool hostile = command.flags & server::sim_command_flag_hostile;
-        if (factions[0] < 0 || factions[1] < 0 || hostile != (factions[0] != factions[1])) { return false; }
-
-        const auto found = std::ranges::find(state.spell_targets, command.target, &Impl::SpellTarget::authored);
-        if (found == state.spell_targets.end()) {
-            nlohmann::json archive;
-            if (!object_to_component_propset_json(source, archive, &kernel::runtime(), SerializationProfile::instance)) { return false; }
-            auto* clone = objects.load_instance<Creature>(archive);
-            if (!clone) { return false; }
-            if (!objects.components().set_area(clone->handle(), state.item_area.id)) {
-                objects.destroy(clone->handle());
-                return false;
-            }
-            detached->creatures.push_back(clone);
-            state.spell_targets.push_back({command.target, clone->handle()});
-            const gameplay::GameEvent spawn{.target = clone->handle(), .kind = gameplay::GameEventKind::creature_spawn};
-            gameplay::enqueue_game_events(state.runtime.game_events, {&spawn, 1});
-            request.target = clone->handle();
+        if (command.target.type != ObjectType::creature || request.ability_aoe_radius > 0.f) { return false; }
+        if (command.target == state.actor) {
+            if (hostile) { return false; }
         } else {
-            request.target = found->copy;
+            const auto* source = objects.get<Creature>(command.target);
+            if (!source || std::ranges::find(authored->creatures, source) == authored->creatures.end()) { return false; }
+            const std::array actors{state.actor, command.target};
+            std::array<int32_t, 2> factions{-1, -1};
+            kernel::runtime().profile_enemy_factions(actors, factions);
+            if (factions[0] < 0 || factions[1] < 0 || hostile != (factions[0] != factions[1])) { return false; }
+            request.target = copy_target(source);
             if (!objects.valid(request.target)) { return false; }
         }
+        const auto* hp = objects.components().find_vitals(request.target);
+        if (!hp || hp->hp_current <= 0) { return false; }
     }
-    const auto* hp = objects.components().find_vitals(request.target);
-    if (!hp || hp->hp_current <= 0) { return false; }
     state.pending_ability = request;
     return true;
 }
@@ -966,6 +1012,11 @@ PreviewTickStats tick_toolset_preview(
     }
 
     server::SimExecutionScope exec{state.runtime.world};
+    const auto meshes = [&](ObjectHandle area) {
+        return area == state.item_area ? state.sim_nav.ground_mesh() : gameplay::GroundMesh{};
+    };
+    const gameplay::ScopedGroundQuery::Lookup lookup{meshes};
+    const gameplay::ScopedGroundQuery ground{lookup};
     server::refresh_area_actor_dimensions(*sim_area, state.sim_nav);
     if (state.spatial.scale != sim_area->dimensions[0].scale && state.navigation_debug_enabled) {
         nav::collect_nav_debug_triangles(state.actor_world(), state.navigation_debug_triangles);

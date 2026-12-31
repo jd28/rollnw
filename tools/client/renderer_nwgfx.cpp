@@ -305,6 +305,11 @@ nw::render::viewer::ViewerSession* ClientRendererNwgfx::browser_viewer_session()
     return viewer_viewport_ ? viewer_viewport_->browser_viewer_session() : nullptr;
 }
 
+nw::render::viewer::ViewerSession* ClientRendererNwgfx::play_preview_session() noexcept
+{
+    return viewer_viewport_ ? viewer_viewport_->play_preview_session() : nullptr;
+}
+
 bool ClientRendererNwgfx::render_preview_viewport(const std::filesystem::path& project_dir,
     uint64_t module_generation,
     std::string_view resource_path,

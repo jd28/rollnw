@@ -2499,6 +2499,11 @@ nw::render::viewer::ViewerSession* ClientViewerViewport::browser_viewer_session(
     return impl_ ? impl_->session.get() : nullptr;
 }
 
+nw::render::viewer::ViewerSession* ClientViewerViewport::play_preview_session() noexcept
+{
+    return impl_ && !impl_->transient_preview_objects.empty() ? impl_->session.get() : nullptr;
+}
+
 bool ClientViewerViewport::begin_browser_play_preview(std::string_view area_resource)
 {
     return impl_ && impl_->begin_browser_play_preview(area_resource);

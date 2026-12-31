@@ -1,8 +1,8 @@
 # rollnw Roadmap
 
 **Current focus — Phase 5 combat.** In [The Missing Patrol](tools/client/docs/playtests.md#playing-the-missing-patrol),
-players can target enemies, allies and themselves. Next, players will aim
-Fireball at the ground and see the blast radius before casting.
+players can aim Fireball between wolves and see which enemies are in
+the blast. Next up is Mage Armor with a visual that lasts with the spell.
 
 Jump to [upcoming abilities](#upcoming-abilities), [gameplay audio](#gameplay-audio)
 or [weather and water](#area-weather-and-water--done-baseline).
@@ -134,6 +134,13 @@ The phases show dependencies. Detailed designs and test results live in
 - **[Creature targeting](tools/client/docs/gameplay.md#target-a-spell)** — In F9, Direct
   and Play, cast Magic Missile at a wolf or Cure Light Wounds on the scout
   or yourself. The NWN1 profile controls prepared uses, damage and healing.
+- **[Ground targeting](issues/fireball-ground-targeting.md)** — Fireball
+  previews a 5 m circle clipped by walls, doors and solid placeables.
+  The NWN1 profile checks which enemies are exposed at impact.
+  Plot objects provide cover and take no damage.
+- **[Animated spell indicators](issues/functional-gameplay-ui.md#animated-spell-indicators) · Planned**
+  — Let profiles and modules style each spell's preview. Keep the blast
+  boundary steady and offer a static option with the same targeting cues.
 - **Remaining rules work**
   - Turn-based, initiative-ordered scheduling mode alongside real-time ticks.
   - One non-NWN genre profile played end-to-end on its own policy.
@@ -148,10 +155,9 @@ rules. The Watch gives each step a small, repeatable test.
 
 | Order | First playtest | What to verify |
 | --- | --- | --- |
-| 1. [Ground targeting](issues/server-ability-use-pipeline.md#remaining-work-for-ground-targeting) | Fireball | Aim between wolves. Preview the blast radius and check who gets hit, including near a wall. |
-| 2. Persistent effects | Mage Armor | The benefit and its attached visual start together and end on expiry or dispel. |
-| 3. Spellbook | Prepare a spell | Browse known spells, prepare one and bind it to a chosen quickbar slot. Remaining casts stay in sync. |
-| 4. Combat feats | Knockdown | Select an enemy, approach and attempt the feat. Show the outcome in the log and the target's reaction in the world. |
+| 1. Persistent effects | Mage Armor | The benefit and its attached visual start together and end on expiry or dispel. |
+| 2. Spellbook | Prepare a spell | Browse known spells, prepare one and bind it to a chosen quickbar slot. Remaining casts stay in sync. |
+| 3. Combat feats | Knockdown | Select an enemy, approach and attempt the feat. Show the outcome in the log and the target's reaction in the world. |
 
 ### Phase 6 — Multi-Player Co-op Sessions · `Early`
 - **Done:** Session-to-actor binding, per-session command admission,
