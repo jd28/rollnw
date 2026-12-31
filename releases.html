@@ -152,6 +152,17 @@ Document public source/behavior changes and migrations in release notes. Do not
 promise cross-revision C++ ABI compatibility. Persisted project formats are a
 separate contract: incompatible format changes need explicit version/migration
 handling, not merely a tool version bump.</p>
+<h2 id="checking-a-branch">Checking a branch</h2>
+<p>Open a pull request to start automatic checks. A newer run of the same
+workflow on that PR cancels the older one. Pushing a feature branch
+without a PR leaves CI idle.</p>
+<p>The Linux, Windows and macOS tool packages are built and verified on
+qualifying pushes to <code>main</code>, published releases and manual CI runs.
+To check packaging before merging, select the pushed branch under
+<strong>Actions → CI → Run workflow</strong> or run the following from that branch.</p>
+<div class="codehilite"><pre><span></span><code>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span>ci.yml<span class="w"> </span>--ref<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>git<span class="w"> </span>branch<span class="w"> </span>--show-current<span class="k">)</span><span class="s2">"</span>
+</code></pre></div>
+
 <h2 id="preparing-a-distribution">Preparing a distribution</h2>
 <p>Before preparing a release, build and run the <strong>complete test suite twice</strong>:
 once with <code>ROLLNW_BUILD_RENDERER=ON</code> and once with <code>ROLLNW_BUILD_RENDERER=OFF</code>,
