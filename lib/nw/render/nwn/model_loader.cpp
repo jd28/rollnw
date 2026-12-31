@@ -3058,6 +3058,30 @@ MaterialMode classify_nwn_material(const NwnMaterialClassificationInput& input)
     return classify_nwn_material_impl(input);
 }
 
+// Hand effects only need local light positions and photometric data. Use
+// the same controller defaults as an installed model without loading meshes.
+std::vector<LocalLight> import_nwn_effect_lights(const nwm::Mdl& mdl)
+{
+    if (!mdl.valid()) { return {}; }
+    ModelAsset asset;
+    NwnModelAssetImportStats stats{};
+    append_nwn_model_asset_lights(mdl.model, asset, stats);
+    if (asset.lights.empty()) { return {}; }
+    initialize_nwn_model_asset_nodes(mdl.model, asset);
+    std::vector<LocalLight> result;
+    for (const auto& light : asset.lights) {
+        if (light.radius <= 0.0f || light.intensity <= 0.0f || !visible_light_color(light.color)) { continue; }
+        result.push_back({
+            .position = glm::vec3{asset.nodes[light.node].world_transform[3]},
+            .radius = light.radius,
+            .color = light.color,
+            .intensity = light.intensity,
+            .contribution = light.ambient ? LocalLightContribution::ambient : LocalLightContribution::diffuse,
+        });
+    }
+    return result;
+}
+
 NwnModelAssetImportResult import_nwn_model_asset(const nwm::Mdl& mdl)
 {
     NwnModelAssetImportResult result{};

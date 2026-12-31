@@ -540,6 +540,37 @@ TEST(RenderParticles, TickHandlesEmittersWithoutCompiledMaterials)
     EXPECT_EQ(packets[0].blend, ParticleBlendMode::alpha);
 }
 
+TEST(RenderParticles, ProjectileStartsAtTimeZeroWithoutPrimingTrailsOrEvents)
+{
+    ParticleEffectDef effect;
+    effect.materials.emplace_back();
+    ParticleEmitterDef body;
+    body.render.material = 0;
+    body.emission.mode = ParticleEmissionMode::continuous;
+    body.emission.metric = ParticleSpawnMetric::per_second;
+    body.emission.rate = 10.f;
+    body.simulation_space = ParticleSimulationSpace::emitter_attached;
+    body.initial.lifetime = {1.f, 1.f};
+    body.max_particles = 8;
+    effect.emitters.assign(5, body);
+    effect.emitters[1].emission.metric = ParticleSpawnMetric::per_distance;
+    effect.emitters[2].emission.mode = ParticleEmissionMode::event_burst;
+    effect.emitters[3].emission.rate = 0.f;
+    effect.emitters[4].simulation_space = ParticleSimulationSpace::world;
+    const auto compiled = compile_particle_effect(effect).effect;
+    auto system = create_particle_system(compiled);
+    start_projectile_particles(system);
+    start_projectile_particles(system);
+    ASSERT_EQ(system.particles.core.age.size(), 1u);
+    EXPECT_EQ(system.live_particles_per_emitter[0], 1u);
+    EXPECT_FLOAT_EQ(system.particles.core.age[0], 0.f);
+    EXPECT_FLOAT_EQ(system.emitters[0].time, 0.f);
+    tick_particle_system(system, 0.05f);
+    EXPECT_EQ(system.live_particles_per_emitter[0], 1u);
+    tick_particle_system(system, 0.05f);
+    EXPECT_EQ(system.live_particles_per_emitter[0], 2u);
+}
+
 TEST(RenderParticles, TickSpawnsAndUpdatesContinuousEmitter)
 {
     ParticleEffectDef effect;

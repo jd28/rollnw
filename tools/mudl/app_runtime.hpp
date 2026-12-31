@@ -16,6 +16,7 @@
 #include <nw/render/model_draw.hpp>
 #include <nw/render/model_instance_animation.hpp>
 #include <nw/render/nwn/nwn_animation.hpp>
+#include <nw/render/projectile_motion.hpp>
 #include <nw/render/shader_provider.hpp>
 
 #include <SDL3/SDL.h>
@@ -488,36 +489,6 @@ inline float vfx_sequence_step_progress(const AppState::VfxSequencePlaybackStep&
         0.0f, 1.0f);
 }
 
-inline glm::vec3 vfx_sequence_perpendicular(const glm::vec3& direction)
-{
-    glm::vec3 axis = glm::cross(direction, glm::vec3{0.0f, 0.0f, 1.0f});
-    if (glm::dot(axis, axis) <= 1.0e-6f) {
-        axis = glm::cross(direction, glm::vec3{1.0f, 0.0f, 0.0f});
-    }
-    const float length_sq = glm::dot(axis, axis);
-    if (length_sq <= 1.0e-6f) {
-        return glm::vec3{0.0f, 1.0f, 0.0f};
-    }
-    return axis / std::sqrt(length_sq);
-}
-
-inline float vfx_sequence_fract(float value)
-{
-    return value - std::floor(value);
-}
-
-inline float vfx_sequence_hash(float value)
-{
-    return vfx_sequence_fract(std::sin(value) * 43758.5453f);
-}
-
-inline glm::vec3 vfx_sequence_quadratic_bezier(
-    const glm::vec3& start, const glm::vec3& control, const glm::vec3& end, float t)
-{
-    const float inv_t = 1.0f - t;
-    return inv_t * inv_t * start + 2.0f * inv_t * t * control + t * t * end;
-}
-
 inline glm::vec3 vfx_sequence_projectile_position(
     const AppState::VfxSequencePlaybackStep& step, float t, uint32_t loop_seed)
 {
@@ -527,23 +498,14 @@ inline glm::vec3 vfx_sequence_projectile_position(
         return step.start_pos;
     }
 
-    const glm::vec3 direction = delta / distance;
     switch (step.projectile_path) {
     case VfxProjectilePathKind::burst_up:
     case VfxProjectilePathKind::linked_burst_up: {
-        const glm::vec3 side = vfx_sequence_perpendicular(direction);
-        const glm::vec3 bitangent = glm::normalize(glm::cross(direction, side));
         const float seed = static_cast<float>(step.model_index) * 12.9898f
             + static_cast<float>(step.start_ms) * 0.0137f
             + static_cast<float>(loop_seed) * 0.0000137f;
-        const float angle = glm::two_pi<float>() * vfx_sequence_hash(seed);
-        const float cone_mix = 0.32f + 0.48f * vfx_sequence_hash(seed + 3.17f);
-        const glm::vec3 radial = side * std::cos(angle) + bitangent * std::sin(angle);
-        const glm::vec3 burst_direction = glm::normalize(direction * (1.0f - cone_mix) + radial * cone_mix);
-        const float burst_distance = std::clamp(distance * (0.18f + 0.12f * vfx_sequence_hash(seed + 7.31f)),
-            0.35f, 2.2f);
-        const glm::vec3 control = step.start_pos + burst_direction * burst_distance;
-        return vfx_sequence_quadratic_bezier(step.start_pos, control, step.end_pos, t);
+        const auto control = nw::render::projectile_burst_control(step.start_pos, step.end_pos, seed);
+        return nw::render::projectile_bezier(step.start_pos, control, step.end_pos, t);
     }
     default:
         return step.start_pos + delta * t;

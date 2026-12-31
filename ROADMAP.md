@@ -1,16 +1,13 @@
 # rollnw Roadmap
 
-A bird's-eye sequence of how rollnw grows from NWN-compatible tools into a
-server-first, multi-genre RPG engine. This is a dependency order, not a
-schedule. Detailed designs, contracts, and test evidence stay in
-[issues/](issues/README.md).
+**Current focus — Phase 5 combat.** In [The Missing Patrol](tools/client/docs/playtests.md#playing-the-missing-patrol),
+players can target enemies, allies and themselves. Next, players will aim
+Fireball at the ground and see the blast radius before casting.
 
-**Current focus:** **Phase 4 complete (Slices 4A–4D done)** (server live-view
-handle binding, `RNCV`/`RNJV` snapshots, headless client `LivePlaySession`,
-`LiveConnection`, `LocalServer` live/preview launch, client `--play` /
-`ClientControlRole::player` viewport multi-actor live driver, minimal RmlUi
-play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
-`--resume-checkpoint`); next is **Phase 5** (multi-genre combat & rule policies).
+Jump to [upcoming abilities](#upcoming-abilities), [gameplay audio](#gameplay-audio)
+or [weather and water](#area-weather-and-water--done-baseline).
+The phases show dependencies. Detailed designs and test results live in
+[local issues](issues/README.md).
 
 ```text
 [DONE]    0. Variable Authoring
@@ -28,6 +25,7 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 [EARLY]   6. Multi-Player Co-op Sessions
 
 [DONE]      Area weather and water (presentation baseline, independent)
+[PARTIAL]   Gameplay audio (spell and potion sounds work, spatial playback planned)
 [UNSTARTED] Track T (independent): Multi-Tileset Areas → Seam Blend → Paintable Terrain
 [ACTIVE]    Platform Track (independent): Linux/Windows Vulkan · macOS Metal · iPadOS
 ```
@@ -133,12 +131,27 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 - **Playable encounter** — [The Missing Patrol](tools/client/docs/playtests.md#playing-the-missing-patrol)
   combines scout dialogue, Smalls-directed pursuit, hostile cursors, melee feedback,
   live inventory, equipment and a journal-gated return. [Combat notes](issues/live-patrol-combat.md).
-- **Remaining:**
+- **[Creature targeting](tools/client/docs/gameplay.md#target-a-spell)** — In F9, Direct
+  and Play, cast Magic Missile at a wolf or Cure Light Wounds on the scout
+  or yourself. The NWN1 profile controls prepared uses, damage and healing.
+- **Remaining rules work**
   - Turn-based, initiative-ordered scheduling mode alongside real-time ticks.
   - One non-NWN genre profile played end-to-end on its own policy.
   - Small NWN1 tail (`LevelDrain`, `Called Shot`, `Defensive Roll`).
 - *Refs:* [nwn1-combat-blocked-subsystems.md](issues/nwn1-combat-blocked-subsystems.md),
   [server-ability-use-pipeline.md](issues/server-ability-use-pipeline.md)
+
+#### Upcoming abilities
+
+Each step should be playable in F9, Direct and Play. The profile sets the
+rules. The Watch gives each step a small, repeatable test.
+
+| Order | First playtest | What to verify |
+| --- | --- | --- |
+| 1. [Ground targeting](issues/server-ability-use-pipeline.md#remaining-work-for-ground-targeting) | Fireball | Aim between wolves. Preview the blast radius and check who gets hit, including near a wall. |
+| 2. Persistent effects | Mage Armor | The benefit and its attached visual start together and end on expiry or dispel. |
+| 3. Spellbook | Prepare a spell | Browse known spells, prepare one and bind it to a chosen quickbar slot. Remaining casts stay in sync. |
+| 4. Combat feats | Knockdown | Select an enemy, approach and attempt the feat. Show the outcome in the log and the target's reaction in the world. |
 
 ### Phase 6 — Multi-Player Co-op Sessions · `Early`
 - **Done:** Session-to-actor binding, per-session command admission,
@@ -153,6 +166,23 @@ play HUD, and periodic async frozen-cut `RNLC v1` live-world checkpoints +
 ---
 
 ## Independent Tracks
+
+### Gameplay audio
+
+**Playable today.** Spell chants, gestures, projectiles, impacts and potion
+sounds play through SDL. These cues have no spatial positioning yet.
+
+1. **Spatial playback.** Pan sounds as the listener turns and reduce volume
+   with distance. Follow moving sources such as missiles. Keep UI sounds
+   independent of camera movement.
+2. **World sounds.** Let authors place ambient loops and trigger sounds
+   from scripts. Match weather, footsteps, weapon strikes and doors to the
+   action on screen.
+3. **Occlusion and mixing.** Muffle sources behind walls or closed doors.
+   Give players separate volume controls for speech, effects, ambience
+   and UI. Keep dialogue audible during a fight.
+
+[Audio playtests and open decisions](issues/gameplay-audio.md)
 
 ### Area weather and water · `Done (Baseline)`
 

@@ -10,6 +10,13 @@
 namespace nw::server {
 struct SimRuntime;
 
+inline constexpr uint8_t inventory_stack_limits_flag = 0x80;
+inline constexpr uint8_t inventory_abilities_flag = 0x40;
+constexpr uint8_t inventory_update_version(uint8_t header) noexcept
+{
+    return header & ~(inventory_stack_limits_flag | inventory_abilities_flag);
+}
+
 // RNIV v6/v7 answers one right-click. Version 7 adds the profile's Use action.
 // An empty row list means the item is no longer available. A zero request id
 // identifies ordinary grid packets.
@@ -37,6 +44,19 @@ struct QuickItem {
 };
 using QuickItems = std::array<QuickItem, quickbar_capacity>;
 
+// Private, profile-projected creature-target shortcuts. A row is not
+// authorization to cast. The action pipeline checks ownership at cast time.
+struct QuickAbility {
+    int32_t domain = -1;
+    int32_t ability = -1;
+    int32_t source = -1;
+    int32_t uses = 0;
+    bool hostile = false;
+    std::string name;
+    bool operator==(const QuickAbility&) const = default;
+};
+std::vector<QuickAbility> project_quick_abilities(ObjectHandle actor);
+
 // Recheck membership across the whole pack and its worn slots. Empty or
 // expired handles produce empty rows. No inventory mutation or use occurs.
 void project_quick_items(ObjectHandle actor, const std::array<ObjectHandle, quickbar_capacity>& items, QuickItems& out);
@@ -54,6 +74,7 @@ struct SimInventorySnapshot {
     ItemInspection inspection;
     int32_t quickbar_request = 0;
     QuickItems quick_items{};
+    std::vector<QuickAbility> quick_abilities;
     InventoryPageSnapshot grid;
     ItemIconViewSnapshot icons;
     std::vector<NamedInspection> summaries;

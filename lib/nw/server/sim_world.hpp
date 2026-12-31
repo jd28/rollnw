@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gameplay/actions.hpp"
+#include "../gameplay/visual_effects.hpp"
 #include "../objects/AreaSpatialIndex.hpp"
 #include "../objects/ObjectHandle.hpp"
 #include "../resources/assets.hpp"
@@ -189,6 +190,7 @@ struct SimWorld {
     SimClock clock;
     DiceRng world_rng;
     combat::CombatSchedulerState combat_scheduler;
+    std::vector<VisualCue> visual_cues;
     std::unique_ptr<smalls::DelayedCommands> delayed_commands;
 
     std::vector<AreaSimState> areas;
@@ -213,6 +215,7 @@ public:
 private:
     DiceRng* previous_rng_ = nullptr;
     combat::CombatSchedulerState* previous_scheduler_ = nullptr;
+    std::vector<VisualCue>* previous_visuals_ = nullptr;
     smalls::ScopedDelayedCommands delayed_scope_;
 };
 

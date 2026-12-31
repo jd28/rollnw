@@ -1,12 +1,18 @@
 #include "client_preferences.hpp"
+#include "live_play_runtime.hpp"
 #include "live_session.hpp"
 #include "play_preview_inventory.hpp"
 
 #include <RmlUi/Core.h>
+#include <RmlUi/Core/RenderManager.h>
+#include <RmlUi/Core/Texture.h>
 #include <SDL3/SDL.h>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
+#include <nw/kernel/Kernel.hpp>
 #include <nw/log.hpp>
+#include <nw/server/sim_world.hpp>
+#include <nw/smalls/runtime.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -88,22 +94,59 @@ void bind_item(PlayPreviewState& preview, size_t index, QuickbarBinding binding)
         }
         bar.request = request;
     }
+    cancel_ability_targeting(bar);
+    bar.ability_slots[index] = 0;
     bar.bindings[index] = std::move(binding);
     bar.items[index] = {};
     bar.revision = UINT64_MAX;
     bar.dirty = true;
 }
 
-void update_items(PlayPreviewState& preview)
+void update_abilities(PlayQuickbar& bar, std::vector<server::QuickAbility> abilities)
+{
+    // Uses and item placements change without changing the ability art.
+    const bool same_icons = std::ranges::equal(bar.abilities, abilities, [](const auto& a, const auto& b) {
+        return a.domain == b.domain && a.ability == b.ability;
+    });
+    bar.abilities = std::move(abilities);
+    if (same_icons) { return; }
+    bar.ability_icons.assign(bar.abilities.size(), {});
+    if (bar.abilities.empty()) { return; }
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("quickbar_icon");
+    if (profile.empty()) { return; }
+    for (size_t i = 0; i < bar.abilities.size(); ++i) {
+        const auto& ability = bar.abilities[i];
+        const auto result = rt.execute_script(profile, "quickbar_icon",
+            {smalls::Value::make_int(ability.domain), smalls::Value::make_int(ability.ability)});
+        const auto& value = result.value;
+        if (!result.ok() || value.type_id != rt.string_type() || value.storage != smalls::ValueStorage::heap || !value.data.hptr.value) { continue; }
+        const auto name = rt.get_string_view(value.data.hptr);
+        if (name.empty() || name.size() > Resref::maximum_size || name.find_first_of("/\\:.?#") != StringView::npos) { continue; }
+        bar.ability_icons[i] = fmt::format("/{}.tga", Resref{name}.view());
+    }
+}
+
+void update_shortcuts(PlayPreviewState& preview)
 {
     auto& bar = preview.quickbar;
     if (bar.live) {
         const auto& update = bar.live->inventory;
-        if (!update || update->grid.scope != bar.actor || update->quickbar_request != bar.request
+        // A new actor can have spells before opening the pack or binding an item.
+        // Request its private view once. Published sequences start at one.
+        if (!update) {
+            if (!bar.live->paused && !bar.request && bar.revision == UINT64_MAX) {
+                const LiveActionRequest initial{.kind = server::SimCommandKind::inventory_page, .param0 = 0};
+                if (enqueue_live_actions(*bar.live, {&initial, 1}).enqueued) { bar.revision = 0; }
+            }
+            return;
+        }
+        if (update->grid.scope != bar.actor || update->quickbar_request != bar.request
             || update->grid.context.sequence == bar.revision) { return; }
         const bool pending = bar.revision == UINT64_MAX;
         bar.revision = update->grid.context.sequence;
-        if (!pending && bar.items == update->quick_items) { return; }
+        if (!pending && bar.items == update->quick_items && bar.abilities == update->quick_abilities) { return; }
+        update_abilities(bar, update->quick_abilities);
         bar.items = update->quick_items;
     } else {
         const auto revision = toolset_preview_item_world(preview.session).revision;
@@ -114,6 +157,7 @@ void update_items(PlayPreviewState& preview)
             items[i] = bar.bindings[i].item;
         }
         server::project_quick_items(bar.actor, items, bar.items);
+        update_abilities(bar, server::project_quick_abilities(bar.actor));
     }
     for (size_t i = 0; i < bar.items.size(); ++i) {
         auto& binding = bar.bindings[i];
@@ -122,16 +166,40 @@ void update_items(PlayPreviewState& preview)
         binding = {};
         bar.items[i] = {};
     }
+    // Explicit item bindings win. Offer the profile's creature actions
+    // in the first free cells of the configured rows, in profile order.
+    cancel_ability_targeting(bar);
+    bar.ability_slots.fill(0);
+    size_t next = 0;
+    for (size_t row = 0; row < bar.settings.modifiers.size() && next < bar.abilities.size(); ++row) {
+        for (size_t col = 0; col < bar.settings.keys.size() && next < bar.abilities.size(); ++col) {
+            const auto slot = row * server::quickbar_columns + col;
+            if (!bar.items[slot].actions) { bar.ability_slots[slot] = static_cast<uint8_t>(++next); }
+        }
+    }
     bar.dirty = true;
 }
 
-void activate_item(PlayPreviewState& preview, size_t index)
+void activate_shortcut(PlayPreviewState& preview, size_t index)
 {
     auto& bar = preview.quickbar;
     if (bar.blocked || preview.inventory_dragging || preview.pending_item || preview.item_menu.item != ObjectHandle{}) { return; }
     if (bar.live && (bar.live->controlled_actor != bar.actor || bar.live->phase != LiveSessionPhase::ready || bar.live->paused || live_controlled_actor_dead(*bar.live) || live_conversation_active(*bar.live))) { return; }
     if (!bar.live && (!preview.session.active() || preview.session.actor() != bar.actor)) { return; }
-    update_items(preview);
+    update_shortcuts(preview);
+    if (const auto slot = bar.ability_slots[index]) {
+        const auto& ability = bar.abilities[slot - 1];
+        if (bar.targeting == index) {
+            cancel_ability_targeting(bar);
+        } else if (!ability.uses) {
+            LOG_F(INFO, "[ability] No uses of {} remaining.", ability.name);
+        } else {
+            bar.targeting = index;
+            bar.dirty = true;
+        }
+        return;
+    }
+    cancel_ability_targeting(bar);
     const auto& entry = bar.items[index];
     if (!entry.actions || entry.item != bar.bindings[index].item) { return; }
     PreviewItemRequest request{entry.item, -1, PreviewItemAction::use_item};
@@ -167,6 +235,25 @@ void render_row(PlayPreviewState& preview)
     }
     for (size_t column = 0; column < settings.keys.size(); ++column) {
         const auto i = bar.row * server::quickbar_columns + column;
+        if (const auto spell = bar.ability_slots[i]) {
+            const auto& ability = bar.abilities[spell - 1];
+            const auto label = escape(ability.name);
+            const auto& icon = bar.ability_icons[spell - 1];
+            markup += fmt::format("<button class=\"quickslot ability{}\" data-quickslot=\"{}\" title=\"{} · {} remaining\">",
+                !ability.uses ? " spent" : bar.targeting == i ? " targeting"
+                                                              : "",
+                i, label, ability.uses);
+            // Rml caches the same texture used by the image. A server-only
+            // installation can list an icon but have no image bytes.
+            if (!icon.empty() && doc->GetRenderManager()->LoadTexture(icon).GetDimensions().x > 0) {
+                markup += fmt::format("<img class=\"quickslot_icon\" src=\"{}\"/>", escape(icon));
+            } else {
+                markup += fmt::format("<span class=\"quickslot_spell\">{}</span>", label);
+            }
+            markup += fmt::format("<span class=\"quickslot_key\">{}</span><span class=\"quickslot_count\">{}</span></button>",
+                escape(settings.labels[column]), ability.uses);
+            continue;
+        }
         const auto& binding = bar.bindings[i];
         const auto& slot = bar.items[i];
         const auto action = slot.actions == server::item_action_stow ? "Unequip"
@@ -283,8 +370,9 @@ void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::V
     const auto& settings = bar.settings;
     bar.blocked = blocked || !settings.enabled || settings.keys.empty() || actor == ObjectHandle{}
         || (live && (live->phase != LiveSessionPhase::ready || live_controlled_actor_dead(*live) || live_conversation_active(*live)));
+    if (bar.blocked || (live && live->paused)) { cancel_ability_targeting(bar); }
     if (!bar.blocked) {
-        update_items(preview);
+        update_shortcuts(preview);
         const auto held = std::ranges::find(settings.modifiers, held_modifiers(modifiers));
         const size_t row = held == settings.modifiers.end() ? 0 : size_t(held - settings.modifiers.begin());
         if (bar.row != row) {
@@ -310,7 +398,7 @@ void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::V
             root->GetBox().GetSize(Rml::BoxArea::Border));
         const bool hovering = mouse.x >= 0 && mouse.y >= 0 && mouse.x < float(pixels.x) && mouse.y < float(pixels.y)
             && bounds.Extend(float(settings.reveal_dp) * scale).Contains(mouse);
-        const bool reveal = hovering || preview.inventory_dragging || bar.row != 0 || root->IsPseudoClassSet("active");
+        const bool reveal = hovering || bar.targeting || preview.inventory_dragging || bar.row != 0 || root->IsPseudoClassSet("active");
         if (reveal) { bar.reveal_until = now_ms + settings.hide_ms; }
         visible = reveal || now_ms < bar.reveal_until;
     }
@@ -323,6 +411,44 @@ void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::V
         }
         if (!visible && !preview.inventory_visible && doc->IsVisible()) { doc->Hide(); }
     }
+}
+
+bool cancel_ability_targeting(PlayQuickbar& bar)
+{
+    if (!bar.targeting) { return false; }
+    bar.targeting.reset();
+    bar.dirty = true;
+    return true;
+}
+
+bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target)
+{
+    auto& bar = preview.quickbar;
+    if (!bar.targeting) { return false; }
+    // Consume even misses so a targeting click cannot move, loot or attack.
+    update_shortcuts(preview);
+    if (!bar.targeting || bar.blocked || target.type != ObjectType::creature) { return true; }
+    const auto& ability = bar.abilities[bar.ability_slots[*bar.targeting] - 1];
+    const uint8_t flags = ability.hostile ? server::sim_command_flag_hostile : 0;
+    if (bar.live) {
+        auto& live = *bar.live;
+        if (live.controlled_actor != bar.actor || live.paused || live_controlled_actor_dead(live)
+            || live_conversation_active(live) || live.phase != LiveSessionPhase::ready) {
+            cancel_ability_targeting(bar);
+            return true;
+        }
+        const auto it = live.actor_index_by_handle.find(target.to_ull());
+        if (it == live.actor_index_by_handle.end()) { return true; }
+        const auto& pose = live.actors[it->second].current;
+        if ((pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0)
+            || ability.hostile != is_live_hostile(live, target)) { return true; }
+        const LiveActionRequest request{.kind = server::SimCommandKind::use_ability, .target = target, .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .flags = flags};
+        if (!enqueue_live_actions(live, {&request, 1}).enqueued) { return true; }
+    } else if (preview.session.actor() != bar.actor || !preview.session.queue_ability({.target = target, .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .kind = server::SimCommandKind::use_ability, .flags = flags})) {
+        return true;
+    }
+    cancel_ability_targeting(bar);
+    return true;
 }
 
 bool preview_shortcut_modifier(const QuickbarSettings& settings, uint16_t modifiers)
@@ -338,7 +464,7 @@ bool play_quickbar_key(PlayPreviewState& preview, uint32_t key, uint16_t modifie
     const auto column = std::ranges::find(settings.keys, key);
     const auto row = std::ranges::find(settings.modifiers, held_modifiers(modifiers));
     if (row == settings.modifiers.end() || column == settings.keys.end()) { return false; }
-    activate_item(preview, (row - settings.modifiers.begin()) * server::quickbar_columns + (column - settings.keys.begin()));
+    activate_shortcut(preview, (row - settings.modifiers.begin()) * server::quickbar_columns + (column - settings.keys.begin()));
     return true;
 }
 
@@ -354,7 +480,7 @@ bool handle_quickbar_event(PlayPreviewState& preview, Rml::Event& event)
     if (type == "mouseup" && event.GetParameter<int>("button", -1) == 1 && !preview.inventory_dragging) {
         if (bar.bindings[index].item != ObjectHandle{}) { bind_item(preview, index, {}); }
     } else if (type == "click") {
-        activate_item(preview, index);
+        activate_shortcut(preview, index);
     } else if (type == "dragover" || type == "dragmove" || type == "dragout" || type == "dragdrop") {
         const auto& drag = preview.inventory_dragging;
         const bool accept = drag && !drag->from_loot() && drag->requested_page < 0 && !preview.pending_item

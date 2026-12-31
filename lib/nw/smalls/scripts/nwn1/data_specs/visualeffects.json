@@ -1,0 +1,15 @@
+{
+  "source": { "kind": "twoda", "resource": "visualeffects" },
+  "output": {
+    "config_path": "nwn1.data.visualeffects",
+    "entry_type": "nwn1.visual_effects.VisualEntry",
+    "fields": [
+      { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "impact", "value": { "kind": "column", "column": "Imp_Impact_Node", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "head", "value": { "kind": "column", "column": "Imp_HeadCon_Node", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "sound_impact", "value": { "kind": "column", "column": "SoundImpact", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "sound_duration", "value": { "kind": "column", "column": "SoundDuration", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "program", "value": { "kind": "column", "column": "ProgFX_Impact", "type": "int", "on_missing": "default", "default": -1 } }
+    ]
+  }
+}

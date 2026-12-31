@@ -19,6 +19,14 @@ constexpr size_t rnsc_row_bytes = 52;
 constexpr size_t rnsp_header_bytes = 40;
 constexpr size_t rnsp_row_bytes = 44;
 constexpr size_t rnsp_scale_bytes = 12;
+constexpr size_t rnsp_cast_bytes = 13;
+
+bool valid_cast_pose(const SimPoseWireRow& row, uint64_t tick)
+{
+    return row.action_kind == static_cast<uint8_t>(gameplay::ActionKind::use_ability)
+        && row.item_pose == 0 && row.cast.domain <= 3 && row.cast.ability >= 0
+        && row.cast.elapsed_ticks < row.cast.duration_ticks && row.cast.elapsed_ticks <= tick;
+}
 
 constexpr size_t rnse_header_bytes = 36;
 constexpr size_t rnse_row_bytes = 44;
@@ -382,21 +390,33 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
             return false;
         }
 
-        uint16_t item_version = 0;
+        uint16_t version = 1;
+        size_t casts = 0;
         for (const auto& row : frame.actors) {
-            if (gameplay::is_drink_pose(row.item_pose)) {
-                item_version = sim_pose_wire_version;
-                break;
+            if (row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)) {
+                if (!valid_cast_pose(row, frame.tick)) {
+                    error = "invalid casting pose";
+                    return false;
+                }
+                ++casts;
+                version = 5;
+            } else if (row.cast != SimCastPose{}) {
+                error = "cast data on non-casting pose";
+                return false;
+            } else if (version < 4 && gameplay::is_drink_pose(row.item_pose)) {
+                version = 4;
+            } else if (version < 3 && row.item_pose) {
+                version = 3;
+            } else if (version < 2 && row.scale != glm::vec3{1.0f}) {
+                version = 2;
             }
-            if (row.item_pose) { item_version = 3; }
         }
-        const bool scaled = item_version || std::ranges::any_of(frame.actors, [](const auto& row) { return row.scale != glm::vec3{1.0f}; });
+        const bool scaled = version >= 2;
         auto& wire = staged[i];
-        wire.reserve(rnsp_header_bytes + frame.actors.size() * (rnsp_row_bytes + (scaled ? rnsp_scale_bytes : 0))
+        wire.reserve(rnsp_header_bytes + casts * rnsp_cast_bytes + frame.actors.size() * (rnsp_row_bytes + (scaled ? rnsp_scale_bytes : 0))
             + frame.removed.size() * sizeof(uint64_t));
         wire.append("RNSP", 4);
-        write_u16(wire, item_version ? item_version : scaled ? 2
-                                                             : 1);
+        write_u16(wire, version);
         write_u8(wire, frame.flags);
         write_u8(wire, 0);
         write_u64(wire, frame.world);
@@ -431,6 +451,12 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
                 write_f32(wire, row.scale.x);
                 write_f32(wire, row.scale.y);
                 write_f32(wire, row.scale.z);
+            }
+            if (row.cast.ability >= 0) {
+                write_u8(wire, row.cast.domain);
+                write_i32(wire, row.cast.ability);
+                write_u32(wire, row.cast.elapsed_ticks);
+                write_u32(wire, row.cast.duration_ticks);
             }
         }
 
@@ -480,7 +506,8 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
         const size_t expected_size = rnsp_header_bytes
             + static_cast<size_t>(actor_count) * (rnsp_row_bytes + (version >= 2 ? rnsp_scale_bytes : 0))
             + static_cast<size_t>(removed_count) * sizeof(uint64_t);
-        if (input[i].size() != expected_size) {
+        const auto extra = version == 5 ? actor_count * rnsp_cast_bytes : 0;
+        if (input[i].size() < expected_size || input[i].size() > expected_size + extra) {
             error = "RNSP payload length mismatch";
             return false;
         }
@@ -516,6 +543,17 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
                 return false;
             }
             row.actor = ObjectHandle::from_ull(actor_bits);
+            if (version == 5 && row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
+                && (!r.read_u8(row.cast.domain) || !r.read_i32(row.cast.ability)
+                    || !r.read_u32(row.cast.elapsed_ticks) || !r.read_u32(row.cast.duration_ticks)
+                    || !valid_cast_pose(row, tick))) {
+                error = "malformed RNSP casting pose";
+                return false;
+            }
+        }
+        if (r.pos + removed_count * sizeof(uint64_t) != input[i].size()) {
+            error = "RNSP unexpected casting payload length";
+            return false;
         }
 
         frame.removed.resize(removed_count);

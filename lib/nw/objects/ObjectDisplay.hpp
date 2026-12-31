@@ -62,6 +62,8 @@ enum class CreatureMotion : uint8_t {
     fall,
     dead,
     drink,
+    conjure,
+    cast,
     count,
 };
 struct CreatureAnimationDisplay {

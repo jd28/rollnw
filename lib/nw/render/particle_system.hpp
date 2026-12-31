@@ -133,6 +133,9 @@ struct ParticleSystemInstance {
 ParticleSystemInstance create_particle_system(const CompiledParticleEffect& effect);
 void apply_particle_attachment_defaults(ParticleSystemInstance& system);
 void kill_particle(ParticleSystemInstance& system, size_t particle_index);
+// Seed continuous attached emitters at launch, without advancing time or
+// consuming any distance from their trails. Call on a newly positioned system.
+void start_projectile_particles(ParticleSystemInstance& system);
 void trigger_particle_emitter(ParticleSystemInstance& system, uint16_t emitter_id, uint32_t burst_count = 1);
 void tick_particle_system(ParticleSystemInstance& system, float dt, const ParticleExternalForces& forces = {});
 void tick_particle_system(ParticleSystemInstance& system, float dt, const ParticleSimulationContext& context);

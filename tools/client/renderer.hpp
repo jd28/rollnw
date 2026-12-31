@@ -1,5 +1,7 @@
 #pragma once
 
+#include "play_sounds.hpp"
+
 #include <nw/gameplay/actions.hpp>
 
 #include "../ui/rml_generated_texture.hpp"
@@ -26,6 +28,10 @@
 namespace Rml {
 class Context;
 class RenderInterface;
+}
+
+namespace nw {
+struct VisualCue;
 }
 
 namespace nw::toolset {
@@ -164,6 +170,7 @@ public:
         std::span<const nw::ObjectSpatialState> spatial_rows,
         std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
         std::span<const nw::gameplay::ActorActionState> actions,
+        std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
         std::span<const nw::toolset::PreviewDoorVisualState> doors,
         const nw::toolset::PreviewCameraState& camera);
     bool update_toolset_preview_navigation_debug(

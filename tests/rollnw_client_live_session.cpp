@@ -349,6 +349,56 @@ TEST(LivePlaySessionTest, PoseBaselineResetsRemovedPrunesAndStaleTicksReject)
     ASSERT_NE(find_live_actor(session, d), nullptr);
 }
 
+TEST(LivePlaySessionTest, ProjectileLaunchIsIndependentOfDamageAndRejectsInvalidRows)
+{
+    LivePlaySession session;
+    session.world = 88;
+    session.area_handle = make_handle(5, ObjectType::area);
+    const auto caster = make_handle(1, ObjectType::creature);
+    const auto target = make_handle(2, ObjectType::creature);
+    const server::SimPoseFrame poses{.world = 88, .tick = 1, .area = session.area_handle, .actors = {{.actor = caster}, {.actor = target, .position = {10, 0, 0}, .hp_current = 10, .hp_max = 10}}};
+    ASSERT_EQ(apply_live_pose_frames(session, {&poses, 1}, 0.0).applied, 1u);
+    server::SimEventRow launch{.source = caster, .target = target, .point = {0, 1, 0}, .value0 = 181, .value1 = 68, .kind = server::SimEventKind::visual_effect};
+    server::SimEventBatch events{.world = 88, .tick = 2, .area = session.area_handle, .events = {launch}};
+    launch.value1 = -1;
+    events.events.push_back(launch);
+    launch.value1 = 65536;
+    events.events.push_back(launch);
+    launch.value1 = 68;
+    launch.value0 = -1;
+    events.events.push_back(launch);
+    launch.value0 = 181;
+    launch.value2 = 1;
+    events.events.push_back(launch);
+    launch.value2 = 0;
+    launch.point.x = std::numeric_limits<float>::quiet_NaN();
+    events.events.push_back(launch);
+    ASSERT_EQ(apply_live_event_batches(session, {&events, 1}).applied, 1u);
+    ASSERT_EQ(session.pending_visuals.size(), 1u);
+    const auto& shot = session.pending_visuals.front();
+    EXPECT_EQ(shot.flight_ticks, 68);
+    EXPECT_EQ(shot.visual, 181);
+    EXPECT_EQ(shot.source, caster);
+    EXPECT_EQ(shot.target, target);
+    EXPECT_EQ(shot.origin, glm::vec3(0, 1, 0));
+    EXPECT_EQ(shot.destination, glm::vec3(10, 0, 0));
+    ASSERT_NE(find_live_actor(session, target), nullptr);
+    EXPECT_EQ(find_live_actor(session, target)->damage.front().tick, UINT64_MAX);
+    session.pending_visuals.clear();
+    events.tick = 70;
+    events.events = {{.source = caster, .target = target, .value0 = 4, .kind = server::SimEventKind::ability_damage}};
+    ASSERT_EQ(apply_live_event_batches(session, {&events, 1}).applied, 1u);
+    EXPECT_TRUE(session.pending_visuals.empty());
+    EXPECT_EQ(find_live_actor(session, target)->damage.front().tick, 70u);
+    events.tick = 71;
+    events.events = {{.source = target, .target = target, .value0 = 76, .kind = server::SimEventKind::visual_effect}};
+    ASSERT_EQ(apply_live_event_batches(session, {&events, 1}).applied, 1u);
+    ASSERT_EQ(session.pending_visuals.size(), 1u);
+    EXPECT_EQ(session.pending_visuals.front().visual, 76);
+    EXPECT_EQ(session.pending_visuals.front().flight_ticks, 0);
+    EXPECT_EQ(find_live_actor(session, target)->damage.front().tick, 70u);
+}
+
 TEST(LivePlaySessionTest, EventBatchesUpdateDoorsActorsResyncAndBoundedHistory)
 {
     LivePlaySession session;
@@ -1188,10 +1238,20 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
         }
     }
     ASSERT_NE(scout, ObjectHandle{});
-    // Accept the watch dagger and training before opening the inventory.
     const auto send = [&](LiveActionRequest request) {
         ASSERT_EQ(enqueue_live_actions(session, {&request, 1}).enqueued, 1u);
     };
+    // The quickbar requests the owner's shortcuts before the scout conversation.
+    ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = 0}));
+    ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory.has_value(); }));
+    const auto& spells = session.inventory->quick_abilities;
+    ASSERT_EQ(spells.size(), 2u);
+    EXPECT_EQ(spells[0].name, "Magic Missile");
+    EXPECT_EQ(spells[0].uses, 3);
+    EXPECT_TRUE(spells[0].hostile);
+    EXPECT_EQ(spells[1].name, "Cure Light Wounds");
+    EXPECT_EQ(spells[1].uses, 2);
+    EXPECT_FALSE(spells[1].hostile);
     ASSERT_NO_FATAL_FAILURE(send({Kind::start_conversation, scout}));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 2; }));
     ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 1}));

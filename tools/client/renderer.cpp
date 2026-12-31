@@ -578,19 +578,22 @@ bool ClientRenderer::update_toolset_preview_visuals(
     std::span<const nw::ObjectSpatialState> spatial_rows,
     std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
     std::span<const nw::gameplay::ActorActionState> actions,
+    std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
     std::span<const nw::toolset::PreviewDoorVisualState> doors,
     const nw::toolset::PreviewCameraState& camera)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
     if (backend_ == Backend::nwgfx) {
         return nwgfx_.update_toolset_preview_visuals(
-            spatial_rows, locomotion_rows, actions, doors, camera);
+            spatial_rows, locomotion_rows, actions, visuals, sounds, doors, camera);
     }
 #endif
 
     (void)spatial_rows;
     (void)locomotion_rows;
     (void)actions;
+    (void)visuals;
+    (void)sounds;
     (void)doors;
     (void)camera;
     return false;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "play_sounds.hpp"
+
 #include "live_play_hud.hpp"
 #include "live_session.hpp"
 #include "pc_input.hpp"
@@ -121,7 +123,7 @@ struct LiveSceneFrameUpdates {
 bool build_live_scene_frame_updates(const LivePlaySession& session,
     double render_time_s,
     PreviewCameraState& camera,
-    LiveSceneFrameUpdates& out);
+    LiveSceneFrameUpdates& out, render::viewer::PreviewScene* scene = nullptr);
 
 // Project only active hits against the current camera and target models.
 // Culled, unavailable and off-screen targets produce no HUD rows.
@@ -129,10 +131,15 @@ void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandl
     const render::viewer::ViewerSession& viewer, render::viewer::ViewerViewport viewport,
     std::vector<LiveDamageNumber>& out);
 
-// Both preview and replicated actors sample the same item animation cursor.
+// Both preview and replicated actors use the same confirmed hit positions.
+void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue> cues, PlaySounds& sounds);
+
 // A confirmed drink pulses one reusable world-space emitter per installed scene.
 void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position);
 
+void apply_cast_animation(render::viewer::AreaCreatureAnimationInput& input, float seconds,
+    int32_t domain, int32_t ability, uint32_t duration_ticks, render::viewer::PreviewScene* scene);
+void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const render::viewer::AreaCreatureAnimationInput> animations, PlaySounds& sounds);
 void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept;
 
 [[nodiscard]] bool is_live_lootable_remains(const LivePlaySession& session, ObjectHandle target) noexcept;
@@ -318,6 +325,7 @@ struct LivePlayRuntime {
     std::array<PreviewInputSample, pc_max_ticks_per_frame> tick_inputs{};
     LivePlayHudState hud;
     LiveSceneFrameUpdates frame_updates;
+    PlaySounds pending_sounds;
     std::vector<LiveDamageNumber> damage_numbers;
     std::vector<ObjectHandle> ground_items;
     bool locate_items = false;

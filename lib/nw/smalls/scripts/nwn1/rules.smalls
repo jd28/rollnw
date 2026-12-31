@@ -131,6 +131,7 @@ type SpellEntry {
     [[index]]
     id:            int;
     name_strref:   StrRef;
+    icon:          string;
     innate_level:  int;      // -1 if invalid
     school:        int;      // SpellSchool int, -1=none
     school_letter: string;   // active spells.2da source value
@@ -138,6 +139,17 @@ type SpellEntry {
     vs_components: string;   // active spells.2da VS (v/s/vs/-)
     conj_time_ms:  int;      // active spells.2da ConjTime (ms)
     cast_time_ms:  int;      // active spells.2da CastTime (ms)
+    conj_anim: string;
+    cast_anim: string;
+    conj_head_visual: string;
+    cast_head_visual: string;
+    conj_hand_visual: string;
+    cast_hand_visual: string;
+    conj_sound: string;
+    conj_male: string;
+    conj_female: string;
+    cast_sound: string;
+    has_projectile: int;     // active spells.2da HasProjectile
     user_type:     int;
     class_levels:  int[6];   // Bard, Cleric, Druid, Paladin, Ranger, Wiz/Sorc; -1=not a class spell
 };

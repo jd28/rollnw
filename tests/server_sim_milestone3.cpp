@@ -415,6 +415,14 @@ fn read(): int { return calls; }
     EXPECT_EQ(scripts.total_gas_used, 125u);
     EXPECT_EQ(rt.pinned_root_count(), roots + 2);
 
+    // Damage and death hooks run after arrivals and must share their tick budget.
+    const std::array calls{SimScriptCall{.module = "test.delay_gas", .function = "read"}};
+    std::array<SimScriptStatus, 1> statuses{};
+    ASSERT_TRUE(dispatch_sim_scripts(rt, sim.script_budget, calls, statuses, scripts));
+    EXPECT_EQ(statuses[0], SimScriptStatus::tick_budget_exhausted);
+    EXPECT_EQ(scripts.dispatched, 1u);
+    EXPECT_EQ(scripts.total_gas_used, 125u);
+
     ++sim.world.clock.current_tick;
     SimTickStats stats;
     advance_one_tick(sim, stats);

@@ -1448,6 +1448,7 @@ bool restore_live_checkpoint(SimRuntime& runtime,
     // Reset transient execution state cleanly.
     runtime.world.combat_scheduler.clear();
     runtime.world.delayed_commands->clear();
+    runtime.world.visual_cues.clear();
     runtime.conversations.active.clear();
     runtime.game_events.clear();
     runtime.last_tick_trigger_crossings.clear();

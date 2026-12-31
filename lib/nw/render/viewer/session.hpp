@@ -567,6 +567,7 @@ private:
     ViewerAreaLoadStats last_area_load_stats_{};
     AreaRenderFrame area_frame_;
     ForwardPlusFrame forward_plus_frame_;
+    std::vector<LocalLight> cast_frame_lights_;
     PreviewPreparedModelDraws prepared_model_draws_;
     nw::render::PreparedModelSurfaceDrawList prepared_model_surfaces_;
     PreviewSceneLoadOptions preview_scene_load_options_{};

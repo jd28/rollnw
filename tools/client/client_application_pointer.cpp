@@ -8,6 +8,7 @@
 #include "client_application_workspace.hpp"
 #include "editor_input.hpp"
 #include "gameplay_input.hpp"
+#include "play_preview_inventory.hpp"
 #include "rml_managed_list.hpp"
 #include "runtime_input.hpp"
 #include "smalls_rmlui.hpp"
@@ -24,9 +25,24 @@
 #include <nw/log.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
+#include <nw/server/sim_world.hpp>
 #include <utility>
 
 namespace nw::toolset::client_application_detail {
+
+ObjectHandle pick_live_ability_target(ClientRenderer& renderer, ClientApplicationState& state, Rml::Vector2f point, ClientViewportRect rect)
+{
+    auto& live = state.live_play;
+    auto& candidates = live.interactive_handles_scratch;
+    candidates.clear();
+    for (const auto& actor : live.session.actors) {
+        if (actor.actor.type == ObjectType::creature && !(actor.current.pose_flags & server::pose_flag_dead)) {
+            candidates.push_back(actor.actor);
+        }
+    }
+    return candidates.empty() ? ObjectHandle{} : renderer.pick_live_area_object(point.x, point.y, rect, candidates);
+}
+
 namespace {
 
 int parse_sidebar_row_index(Rml::Element* item) noexcept
@@ -51,6 +67,11 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
         return;
     }
 
+    if (state.play_preview.quickbar.targeting) {
+        live.lmb_ground_held = live.lmb_hold_steering = false;
+        target_quickbar_ability(state.play_preview, pick_live_ability_target(renderer, state, point, rect));
+        return;
+    }
     const bool is_dm = live.session.role == nw::server::SimSessionRole::dm;
     nw::toolset::LiveWorldClickInput click{};
     if (is_dm && dm_teleport_modifier) {
@@ -150,6 +171,10 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
 
 ClientEventFlow process_client_pointer_down(SDL_Event& event, ClientInputDispatchState& dispatch, ClientApplicationSurfaces& surfaces, ClientRenderer& renderer, ClientApplicationState& state)
 {
+    if (event.button.button == SDL_BUTTON_RIGHT && cancel_ability_targeting(state.play_preview.quickbar)) {
+        dispatch.native_handled = true;
+        return ClientEventFlow::finish;
+    }
     auto* window = surfaces.window;
     auto* context = surfaces.context;
     auto* palette_context = surfaces.palette_context;

@@ -108,6 +108,7 @@ void clear_area_slot(AreaSimState& area) noexcept
 SimExecutionScope::SimExecutionScope(SimWorld& sim) noexcept
     : previous_rng_(bind_active_dice_rng(&sim.world_rng))
     , previous_scheduler_(combat::bind_scheduler_state(&sim.combat_scheduler))
+    , previous_visuals_(bind_visual_cues(&sim.visual_cues))
     , delayed_scope_(sim.delayed_commands.get(), sim.clock.current_tick)
 {
 }
@@ -116,6 +117,7 @@ SimExecutionScope::~SimExecutionScope() noexcept
 {
     bind_active_dice_rng(previous_rng_);
     combat::bind_scheduler_state(previous_scheduler_);
+    bind_visual_cues(previous_visuals_);
 }
 
 bool initialize_sim_world(SimWorld& sim, const World& world, RunMode mode,

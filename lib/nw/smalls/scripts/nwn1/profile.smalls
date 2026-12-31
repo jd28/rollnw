@@ -1,7 +1,9 @@
 from nwn1.propsets import { SpellEntry, EncounterSpawn, CreatureDescriptor, CreatureStats, CreatureAppearance, CreatureHealth, ItemStats };
 from nwn1.rules import { BodyBagEntry, ItemSpellEntry };
 import nwn1.constants as Const;
+import nwn1.creature_state as CreatureState;
 import core.combat as CoreCombat;
+from core.combat import { QuickAbility };
 import core.actions as Action;
 import core.creature_classes as ClassRows;
 import core.item as CoreItem;
@@ -47,6 +49,7 @@ import nwn1.item_preview as ItemPreview;
 import nwn1.appearance_records as AppearanceRecords;
 import core.visual as VisualRows;
 import nwn1.visual_records as VisualRecords;
+import nwn1.visual_effects as Vfx;
 import nwn1.standalone_preview as StandalonePreview;
 import nwn1.gallery_records as GalleryRecords;
 import core.preview as Preview;
@@ -338,6 +341,7 @@ fn init(): bool {
     if (!Skills.init()) { result = false; }
     if (!SpellSchools.init()) { result = false; }
     if (!Spells.init()) { result = false; }
+    if (!Ability.has_handlers()) { Ability.register_default_handlers(); }
     return result;
 }
 
@@ -659,6 +663,7 @@ fn cursor_resource(role: string): string {
     if (role == "game_use") { return "gui_mp_useu"; }
     if (role == "game_pickup") { return "gui_mp_pickupu"; }
     if (role == "game_talk") { return "gui_mp_talku"; }
+    if (role == "game_magic") { return "gui_mp_magicu"; }
     if (role == "game_attack") { return "gui_mp_attacku"; }
     if (role == "game_hold_00") { return "gui_mp_arrun00"; }
     if (role == "game_hold_01") { return "gui_mp_arrun01"; }
@@ -713,6 +718,14 @@ fn corpse_treasure_model(creature: Creature): int {
 fn item_drops_on_death(item: Item): bool {
     var stats = get_propset!(ItemStats)(item);
     return stats.droppable != 0;
+}
+
+fn cast_recipe(domain: int, ability: int): Spells.CastRecipe {
+    return Spells.cast_recipe(T.Spell(domain == Ability.domain_spell ? ability : -1));
+}
+
+fn visual_recipe(row: int): Vfx.VisualRecipe {
+    return Vfx.resolve(row);
 }
 
 fn treasure_model_resource(row: int): string {
@@ -780,7 +793,7 @@ fn healing_potion(item: Item): ItemSpellEntry {
 }
 
 fn cure_dice(spell: int): int {
-    if (spell == 32) { return 1; } // Light
+    if (spell == Ability.cure_light_wounds) { return 1; }
     if (spell == 34) { return 2; } // Moderate
     if (spell == 35) { return 3; } // Serious
     if (spell == 31) { return 4; } // Critical
@@ -803,10 +816,7 @@ fn use_item(creature: Creature, item: Item, commit: bool): int {
     if (health.hp_current >= health.hp_max) { return 0; }
     if (!commit) { return 1; }
 
-    var dice = cure_dice(entry.spell);
-    var bonus = entry.caster_level;
-    if (bonus > dice * 5) { bonus = dice * 5; }
-    var healing = CoreCombat.roll_dice(dice, 8, bonus, 1);
+    var healing = Hitpoints.roll_cure(cure_dice(entry.spell), entry.caster_level);
     if (healing <= 0) { return -1; }
     var stats = get_propset!(ItemStats)(item);
     if (stats.stack_size == 1) {
@@ -832,6 +842,31 @@ fn item_actions(creature: Creature, item: Item): int {
         }
     }
     return slots;
+}
+
+fn quickbar_icon(domain: int, ability: int): string {
+    if (domain != Ability.domain_spell) { return ""; }
+    return Spells.icon(T.Spell(ability));
+}
+
+fn _prepared_shortcut(rows: array!(QuickAbility), creature: Creature, source: T.Class,
+                     id: int, hostile: bool, name: string) {
+    if (CreatureState.get_level_by_class(creature, source) <= 0) { return; }
+    var spell = T.Spell(id);
+    var uses = CreatureRules.get_memorized_spell_uses(creature, source, spell, 0);
+    if (uses > 0 || CreatureRules.get_knows_spell(creature, source, spell)) {
+        Array.push(rows, QuickAbility {
+            domain = Ability.domain_spell, ability = id,
+            source = source as int, uses = uses, hostile = hostile, name = name,
+        });
+    }
+}
+
+fn quickbar_abilities(creature: Creature): array!(QuickAbility) {
+    var rows: array!(QuickAbility) = {};
+    _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.magic_missile, true, "Magic Missile");
+    _prepared_shortcut(rows, creature, Const.class_type_cleric, Ability.cure_light_wounds, false, "Cure Light Wounds");
+    return rows;
 }
 
 // Select the preferred action at projection time. Slots follow the normal

@@ -6,6 +6,7 @@
 #include "scene_lights.hpp"
 #include "scene_particles.hpp"
 #include "scene_shadow.hpp"
+#include "visual_playback.hpp"
 
 #include <nw/gfx/gfx.hpp>
 #include <nw/kernel/Kernel.hpp>
@@ -1797,6 +1798,8 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             *scene_, scene_->runtime_sync_model_scratch);
     }
 
+    update_cast_particles(*scene_, scene_->particles, cast_frame_lights_);
+
     const auto apply_prepared_model_draw_stats = [&]() {
         if (frame_stats.prepared_render_model_draws_enabled) {
             frame_stats.prepared_render_model_draw_count = prepared_model_draws_.common.stats.render_model_draw_count;
@@ -1856,7 +1859,13 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
     }
     const bool local_lights_enabled = scene_forward_plus_lights_enabled(scene_kind_, area_lights_enabled_, forward_plus_policy_);
     if (local_lights_enabled) {
-        frame_stats.local_light_count = saturating_count(scene_->local_lights.size());
+        frame_stats.local_light_count = saturating_count(scene_->local_lights.size() + cast_frame_lights_.size());
+        frame_stats.local_light_authored_model_count = saturating_count(cast_frame_lights_.size());
+        for (const auto& light : cast_frame_lights_) {
+            ++frame_stats.local_light_colored_count;
+            frame_stats.local_light_color_max = std::max({frame_stats.local_light_color_max, light.color.x, light.color.y, light.color.z});
+            frame_stats.local_light_intensity_max = std::max(frame_stats.local_light_intensity_max, light.intensity);
+        }
         for (const auto& light : scene_->local_lights) {
             if (light.source == SceneLocalLightSource::tile_model) {
                 ++frame_stats.local_light_tile_model_count;
@@ -2004,7 +2013,7 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         render_context.local_shadows = resolve_local_shadows(
             scene_->render_local_lights, std::nullopt, render_context.camera_target);
     }
-    if (local_lights_enabled && !render_context.local_lights.empty()) {
+    if (local_lights_enabled && (!render_context.local_lights.empty() || !cast_frame_lights_.empty())) {
         ForwardPlusRenderPolicy forward_plus_policy = resolve_scene_forward_plus_policy(forward_plus_policy_, scene_kind_, area_render_frame);
         ForwardPlusRenderResult forward_plus_result{};
         auto& forward_plus_renderer = render_service.forward_plus_renderer();
@@ -2034,9 +2043,23 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
         const bool use_filtered_lights = scene_kind_ == ViewerSceneKind::area
             && area_render_frame
             && area_render_frame->uses_filtered_light_indices();
-        const std::optional<std::span<const uint32_t>> light_indices = use_filtered_lights
+        std::optional<std::span<const uint32_t>> light_indices = use_filtered_lights
             ? std::optional<std::span<const uint32_t>>{area_render_frame->visible_light_indices()}
             : std::nullopt;
+        // Only a lit cast needs a merged list. Leave the area light indices,
+        // shadow slots and culling cache intact across spell stages.
+        if (!cast_frame_lights_.empty()) {
+            const auto area = render_context.local_lights;
+            if (light_indices) {
+                for (const auto index : *light_indices) {
+                    if (index < area.size()) { cast_frame_lights_.push_back(area[index]); }
+                }
+                light_indices.reset();
+            } else {
+                cast_frame_lights_.insert(cast_frame_lights_.end(), area.begin(), area.end());
+            }
+            render_context.local_lights = cast_frame_lights_;
+        }
         forward_plus_result = forward_plus_renderer.prepare_render_context(
             forward_plus_frame_,
             command_list,

@@ -13,7 +13,10 @@ import core.bit as bit;
 import core.combat as NativeCombat;
 from core.combat import { AbilityPolicy, AbilityBeginResult, AbilityImpactResult };
 import core.effects as eff;
+import core.math as Math;
 import core.object as Obj;
+import core.time as Time;
+import core.visual as Visual;
 from core.types import { Class, Spell };
 
 import nwn1.classes as Classes;
@@ -24,11 +27,13 @@ import nwn1.creature as NCre;
 import nwn1.creature_state as Cre;
 import nwn1.equipment as Equipment;
 import nwn1.feats as Feats;
+import nwn1.hitpoints as HP;
 import nwn1.metamagic as Metamagic;
 import nwn1.modifier as Mod;
 from nwn1.propsets import { CreatureHealth };
 import nwn1.spatial_combat as SpatialCombat;
 import nwn1.spells as Spells;
+import nwn1.visual_effects as Vfx;
 
 // Ability domains. What `ability` means depends on the domain; core carries
 // both as opaque integers and never learns that 0 is a spell.
@@ -36,6 +41,9 @@ const domain_spell = 0;
 const domain_feat = 1;
 const domain_special_ability = 2;
 const domain_item_property = 3;
+
+const cure_light_wounds = 32;
+const magic_missile = 107;
 
 // NWN1 ability flag bit assignments (matching core action_ability_flag_*):
 // bit 1 = hostile, bit 2 = profile0 (NWN1 defensive casting).
@@ -76,12 +84,33 @@ type AbilityUse {
     effective_level: int;
     save_dc: int;
     is_hostile: bool;
+    target_is_living_enemy: bool;
+    target_is_living_ally: bool;
+};
+
+// A handler describes a group of identical shots. Delayed calls retain this
+// heap record, never a frame-local AbilityUse or a borrowed creature propset.
+type MissileVolley {
+    count: int;
+    spacing_ticks: int;
+    projectile: int;
+    impact: int;
+    dice: int;
+    sides: int;
+    bonus: int;
+};
+
+type Cure {
+    dice: int;
+    impact: int;
 };
 
 [[value_type]]
 type AbilityUseResult {
     handled: bool;
     consume_use: bool;
+    volleys: array!(MissileVolley);
+    cures: array!(Cure);
     effects: array!(EffectApplication);
 };
 
@@ -190,9 +219,13 @@ fn resolve_ability_policy(
 
 fn empty_result(): AbilityUseResult {
     var effects: array!(EffectApplication) = {};
+    var volleys: array!(MissileVolley) = {};
+    var cures: array!(Cure) = {};
     return AbilityUseResult {
         handled = false,
         consume_use = false,
+        volleys = volleys,
+        cures = cures,
         effects = effects,
     };
 }
@@ -228,6 +261,11 @@ fn register_handler(
     });
 }
 
+fn _living_target(caster: Creature, target: object, hostile: bool): bool {
+    return target is Creature && SpatialCombat.is_creature_alive(target as Creature)
+        && SpatialCombat.is_enemy(caster, target as Creature) == hostile;
+}
+
 // Builds the cast-time context for a spell. The caller supplies target and
 // point; everything caster-derived is snapshotted here from the existing rules.
 fn make_spell_use(
@@ -260,6 +298,8 @@ fn make_spell_use(
         effective_level = NCre.effective_spell_level(class_, spell, meta),
         save_dc = NCre.get_spell_dc(caster, class_, spell),
         is_hostile = is_hostile,
+        target_is_living_enemy = is_hostile && _living_target(caster, target, true),
+        target_is_living_ally = !is_hostile && _living_target(caster, target, false),
     };
 }
 
@@ -442,6 +482,12 @@ fn resolve_use(use: AbilityUse): AbilityUseResult {
         if (partial.consume_use) {
             result.consume_use = true;
         }
+        for (var volley in partial.volleys) {
+            arr.push(result.volleys, volley);
+        }
+        for (var cure in partial.cures) {
+            arr.push(result.cures, cure);
+        }
         for (var application in partial.effects) {
             arr.push(result.effects, application);
         }
@@ -449,17 +495,42 @@ fn resolve_use(use: AbilityUse): AbilityUseResult {
     return result;
 }
 
-// Placeholder occupying the spell domain until real content exists, matching
-// the inert stubs in on_hit. It deliberately claims nothing: a wildcard handler
-// that reported `handled` and `consume_use` would silently spend a slot for
-// every spell in the game and look like working casting.
-fn _stub_spell(_use: AbilityUse): AbilityUseResult {
-    return empty_result();
+fn _magic_missile(use: AbilityUse): AbilityUseResult {
+    var result = empty_result();
+    if (use.has_point || !use.is_hostile || !use.target_is_living_enemy || use.caster_level <= 0) {
+        return result;
+    }
+    result.handled = true;
+    result.consume_use = true;
+    // Check resistance once per target. Blocked shots still travel.
+    var hits = arr.len(use.affected) == 1 && use.affected[0] == use.target;
+    arr.push(result.volleys, MissileVolley {
+        count = use.caster_level >= 9 ? 5 : (use.caster_level + 1) / 2,
+        spacing_ticks = 6,
+        projectile = Vfx.missile,
+        impact = hits ? Vfx.impact_magic_blue : Vfx.impact_resistance,
+        dice = hits ? 1 : 0,
+        sides = 4,
+        bonus = hits ? 1 : 0,
+    });
+    return result;
+}
+
+fn _cure_light_wounds(use: AbilityUse): AbilityUseResult {
+    var result = empty_result();
+    if (use.has_point || use.is_hostile || !use.target_is_living_ally || use.caster_level <= 0) {
+        return result;
+    }
+    result.handled = true;
+    result.consume_use = true;
+    arr.push(result.cures, Cure { dice = 1, impact = Vfx.impact_healing_small });
+    return result;
 }
 
 fn register_default_handlers() {
     clear_handlers();
-    register_handler("stub_spell", domain_spell, -1, _stub_spell);
+    register_handler("magic_missile", domain_spell, magic_missile, _magic_missile);
+    register_handler("cure_light_wounds", domain_spell, cure_light_wounds, _cure_light_wounds);
 }
 
 // Status returned by the bridge entry points below.
@@ -545,10 +616,76 @@ fn snapshot_ability_use(
     return use_status_handled;
 }
 
-// Phase 2 (impact): uses the caller-supplied cast-time snapshot, checks arcane
-// spell failure, collects AoE targets via AreaSpatialIndex, filters hostile
-// spell targets through Spell Immunity and Spell Resistance, dispatches pure
-// handlers, commits effects, and spends one slot when requested.
+// The Watch uses the logarithmic flight timing from mudl's burst-up preview.
+// Below one metre keep the one-metre speed so near casts never stall.
+fn projectile_ticks(distance: float): int {
+    var speed = 3.0 * Math.log(Math.max(distance, 1.0)) + 2.0;
+    var ms = Math.round(1000.0 * distance / speed) as int;
+    return Math.max(1, (ms * 60 + 999) / 1000);
+}
+
+fn _valid_missile_target(area: Area, target: object): bool {
+    return Obj.is_valid(target) && Obj.get_area(target) == area
+        && target is Creature && SpatialCombat.is_creature_alive(target as Creature);
+}
+
+fn _missile_impact(caster: object, target: object, volley: MissileVolley) {
+    Visual.play_visual(target, target, volley.impact, 0);
+    if (volley.dice <= 0) { return; }
+    var damage = NativeCombat.roll_dice(volley.dice, volley.sides, volley.bonus, 1);
+    var lost = HP.apply_damage(target, damage);
+    if (lost > 0) { NativeCombat.report_ability_damage(caster, target, lost); }
+}
+
+// Both launch and impact deadlines are relative to release. Each callback
+// checks the original target independently, including after a lethal hit.
+fn _queue_missiles(area: Area, caster: object, target: object, volley: MissileVolley,
+    flight: int, committed: fn(): bool): bool {
+    if (volley.count <= 0 || volley.spacing_ticks <= 0 || flight < 0 || flight > 65535
+        || volley.count - 1 > (2147483647 - flight) / volley.spacing_ticks) { return false; }
+    for (var i = 0; i < volley.count; i += 1) {
+        var offset = i * volley.spacing_ticks;
+        if (offset > 0 && flight > 0 && !Time.delay_ticks(offset, fn() {
+            if (committed() && _valid_missile_target(area, target)) {
+                Visual.play_visual(caster, target, volley.projectile, flight);
+            }
+        })) { return false; }
+        if (offset + flight > 0 && !Time.delay_ticks(offset + flight, fn() {
+            if (committed() && _valid_missile_target(area, target)) {
+                _missile_impact(caster, target, volley);
+            }
+        })) { return false; }
+    }
+    return true;
+}
+
+fn _release_volleys(area: Area, caster: Creature, target: object, spell: Spell, volleys: array!(MissileVolley)): bool {
+    if (!_valid_missile_target(area, target)) { return false; }
+    var flight = 0;
+    if (Spells.has_projectile(spell)) {
+        flight = projectile_ticks(Math.sqrt(Combat.resolve_target_distance_sq(caster, target)));
+    }
+    // Delay admission may fail partway through. Already queued callbacks
+    // share this flag and do nothing unless the entire cast was accepted.
+    var ready = false;
+    var committed = fn(): bool { return ready; };
+    for (var volley in volleys) {
+        if (!_queue_missiles(area, caster as object, target, volley, flight, committed)) { return false; }
+    }
+    ready = true;
+    for (var volley in volleys) {
+        if (flight > 0) {
+            Visual.play_visual(caster as object, target, volley.projectile, flight);
+        } else {
+            _missile_impact(caster as object, target, volley);
+        }
+    }
+    return true;
+}
+
+// Phase 2 (release) uses the cast snapshot to check spell failure, collect
+// targets and apply immunity and resistance before dispatching pure handlers.
+// Commit effects or schedule the volley before spending a prepared use.
 fn execute_ability_impact(
     area: Area,
     caster: Creature,
@@ -662,6 +799,8 @@ fn execute_ability_impact(
         effective_level = effective_level,
         save_dc = save_dc,
         is_hostile = is_hostile,
+        target_is_living_enemy = is_hostile && _living_target(caster, target, true),
+        target_is_living_ally = !is_hostile && _living_target(caster, target, false),
     };
 
     var result = resolve_use(use);
@@ -670,6 +809,26 @@ fn execute_ability_impact(
     }
 
     var applied = 0;
+    if (arr.len(result.cures) > 0) {
+        // A touch target may have moved, died or changed sides during the cast.
+        if (!use.target_is_living_ally || Obj.get_area(target) != area) { return use_status_unavailable; }
+        var reach = resolve_ability_policy(caster, domain, ability, source, meta).range;
+        if (Combat.resolve_target_distance_sq(caster, target) > reach * reach) { return use_status_unavailable; }
+        var recipient = target as Creature;
+        var health = get_propset!(CreatureHealth)(recipient);
+        if (health.hp_current <= 0) { return use_status_unavailable; }
+        if (health.hp_current >= health.hp_max) { return NativeCombat.ability_status_full_health; }
+        for (var cure in result.cures) {
+            if (HP.heal_damage(recipient, HP.roll_cure(cure.dice, caster_level)) > 0) {
+                Visual.play_visual(target, target, cure.impact, 0);
+            }
+        }
+    }
+    if (arr.len(result.volleys) > 0) {
+        if (domain != domain_spell || !_release_volleys(area, caster, target, Spell(ability), result.volleys)) {
+            return use_status_unavailable;
+        }
+    }
     for (var app in result.effects) {
         if (Obj.is_valid(app.target) && eff.is_valid(app.effect)) {
             if (!Obj.is_valid(eff.get_creator(app.effect))) {

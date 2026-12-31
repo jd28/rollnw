@@ -30,6 +30,9 @@ type AttackTarget(object);
 [[native]] fn combat_has_acted(actor: Creature): bool;
 // Marks an active combatant as having acted (e.g. after resolving an ability).
 [[native]] fn mark_combat_acted(actor: Creature): bool;
+// Report the actual HP lost after committing an ability hit. The original
+// caster's handle identifies the source even after leaving the area.
+[[native]] fn report_ability_damage(caster: object, target: object, damage: int);
 // Executes one immediate reaction attack through the engine's unified attack commit & bookkeeping path.
 [[native]] fn execute_reaction_attack(reactor: Creature, subject: object): bool;
 // Current simulation tick from EventSystem::current_tick().
@@ -42,6 +45,17 @@ type AttackTarget(object);
 // Selected profiles implement hooks returning these types so core/server code
 // never trusts client range/AoE/timing parameters or encodes profile-specific
 // casting rules or snapshot fields.
+// Private creature-target shortcuts, in preferred order. Zero uses keeps
+// a learned spell visible after the last prepared use is spent.
+type QuickAbility {
+    domain: int;
+    ability: int;
+    source: int;
+    uses: int;
+    hostile: bool;
+    name: string;
+};
+
 [[value_type]]
 type AbilityPolicy {
     range: float;
@@ -58,6 +72,10 @@ type AbilityBeginResult {
     context2: int;
     context3: int;
 };
+
+// Completion returns 1 for success. A full-health result keeps the spell prepared.
+// Other statuses reject the action.
+const ability_status_full_health = -4;
 
 [[value_type]]
 type AbilityImpactResult {

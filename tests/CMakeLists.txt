@@ -544,6 +544,7 @@ if(TARGET RmlUi::RmlUi)
         rollnw_client_loading.cpp
         rollnw_client_rml_files.cpp
         rollnw_client_sdl_runtime.cpp
+        ../tools/client/play_audio.cpp
         ../tools/client/client_system_interface.cpp
         ../tools/client/client_runtime.cpp
         rollnw_client_rml_runtime.cpp

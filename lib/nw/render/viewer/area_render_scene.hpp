@@ -34,6 +34,7 @@ struct AreaRenderSourceInfo {
     int16_t tile_y = -1;
     uint8_t tile_orientation = 0;
     bool static_candidate = false;
+    uint8_t body_variant = 0;
     bool main_hand_occupied = false; // Set only on a rig with an attached main-hand model.
     bool off_hand_item = false;
     bool main_hand_item = false;     // Every part attached from the reaching hand slot.

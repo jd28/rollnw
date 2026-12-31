@@ -52,6 +52,14 @@ struct AttackEventRecord {
     uint8_t windup_ticks = 0; // Immediate reactions and follow-ups have no lead.
 };
 
+// Committed HP loss during this tick. The caster can be gone by impact.
+struct AbilityDamageRecord {
+    ObjectHandle caster{};
+    ObjectHandle target{};
+    int32_t damage = 0;
+    bool lethal = false;
+};
+
 /// World/simulation-owned indexed combat scheduler table.
 /// Replaces thread-local vector storage and per-swing heap allocations:
 /// active combatants live in dense `rows`, indexed O(1) by attacker handle,
@@ -62,6 +70,7 @@ struct CombatSchedulerState {
     std::vector<AutoAttackRow> rows;
     absl::flat_hash_map<uint64_t, uint32_t> attacker_index;
     std::vector<AttackEventRecord> recent_attacks;
+    std::vector<AbilityDamageRecord> recent_ability_damage;
     // Per-attacker immediate follow-up attack cap state for the current tick
     // (reset when tick changes) to prevent unbounded same-tick attack chains.
     uint64_t immediate_chain_tick = UINT64_MAX;

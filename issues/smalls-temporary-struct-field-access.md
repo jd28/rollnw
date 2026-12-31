@@ -36,3 +36,10 @@ visual record producer already uses local row values. No VM change was made.
 The failing log/XML is retained under
 `tmp/server-client-verification/resolved-visual-records-native-0-attempt1.*`;
 the corrected native cohort is `resolved-visual-records-native-0.*`.
+
+On 2026-12-30 the Watch spell test hit the same diagnostic while reading
+`blocked.volleys[0].damage.dice`. The array contained heap records with
+a nested `core.types.DiceRoll` value. In a delayed impact, assigning
+`var roll = volley.damage` and checking `roll.dice` also produced zero
+damage for both shots. Storing the three integers directly on the volley
+restored the two separate rolls. The cause of the nested read remains open.

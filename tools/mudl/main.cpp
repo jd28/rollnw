@@ -463,6 +463,7 @@ int main(int argc, char* argv[])
                 args.particle_preview_frame, args.particle_preview_view, args.particle_preview_metadata);
         }
 
+        replace_current_scene_after_gpu_idle(state, {});
         reset_viewer_renderers(state);
         state.shader_provider.reset();
         shutdown_graphics(state);

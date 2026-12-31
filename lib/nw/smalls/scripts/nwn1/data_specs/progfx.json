@@ -1,0 +1,13 @@
+{
+  "source": { "kind": "twoda", "resource": "progfx" },
+  "output": {
+    "config_path": "nwn1.data.progfx",
+    "entry_type": "nwn1.visual_effects.ProgramEntry",
+    "fields": [
+      { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "kind", "value": { "kind": "column", "column": "Type", "type": "int", "on_missing": "default", "default": -1 } },
+      { "target": "model", "value": { "kind": "column", "column": "Param1", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "path", "value": { "kind": "column", "column": "Param4", "type": "string", "on_missing": "default", "default": "" } }
+    ]
+  }
+}

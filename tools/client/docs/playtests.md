@@ -28,12 +28,21 @@ Generate the quest and start a fresh server in preview mode.
 1. Hold **Tab** to find the Watch supply chest near the scout. Take the
    healing potions. The spare short sword in the chest won't complete
    the quest.
-2. Click the scout and choose **I'll go**. Open your inventory with **I**.
+2. Press **F2** and click the wounded scout. Check the log for 2–9 HP
+   restored and the icon for one remaining cast. Click the scout again
+   and choose **I'll go**. Open your inventory with **I**.
    Check the equipped dagger and helmet. Try [hiding the helmet, dropping
    the dagger or splitting the potions](gameplay.md#inventory-and-loot).
    Re-equip the dagger before the fight.
-3. Follow the street south. Click a wolf to attack. Check that the next
-   nearby hostile becomes your target after a kill. If you fall, **Respawn**
+3. Try [Magic Missile](gameplay.md#target-a-spell) from the first free
+   shortcut. Cancel once with **Escape**, then select it again and click
+   a wolf. The counter should drop from **3** to **2** at launch.
+   Listen for the chant and watch the glowing hand. The first blue bolt
+   should leave as the arm extends. The second follows a tenth of a
+   second later. Move during flight and listen for each impact.
+   Check the log for two hits unless the first kills the wolf.
+   Click a wolf again for a weapon attack. Check that the next nearby
+   hostile becomes your target after a kill. If you fall, **Respawn**
    returns you near the scout with full health, gear and quest progress.
 4. Defeat all three wolves. The northern wolf leaves a lootable body with
    a dagger. After five seconds the southern wolf leaves a pouch with a
@@ -42,6 +51,11 @@ Generate the quest and start a fresh server in preview mode.
 5. Find the patrol sword **on the street beyond the last wolf**. Click it
    and wait for **Item recovered**. Check **J** for the objectives. Carry
    or equip the sword, report to the scout and talk again for the epilogue.
+
+To try the spells in **F9** without the conversation, choose **Watch recruit**
+when prompted for a blueprint. Casts affect preview copies of the scout and
+wolves. In **Direct**, the DM avatar starts with the same spells. Use Play
+for the full fight and quest.
 
 For the DM pickup test, generate the separate project that starts near
 the sword and supply chest.

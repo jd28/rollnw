@@ -65,6 +65,30 @@ call outside a running simulation.
 Stopping F9 clears its own queue. Restoring a checkpoint clears that
 world's queue. Unloading compiled scripts clears every queue in the VM.
 
+## Play a visual once
+
+Use `core.visual.play_visual` for a projectile or a flash. This example uses
+the NWN1 profile's blue impact at the target's position.
+
+```smalls
+import core.visual as Visual;
+import nwn1.visual_effects as Vfx;
+
+fn flash(target: object): bool {
+    return Visual.play_visual(target, target, Vfx.impact_magic_blue, 0);
+}
+```
+
+For a projectile, pass the caster first and the flight time in ticks last.
+The call queues presentation only. Schedule damage separately with
+`delay_ticks` so missing art never changes the result of a spell.
+
+The target must be a creature. Zero ticks ignores the source. A flight
+of 1–65,535 ticks requires two creatures in the same area. The call returns
+`false` for invalid inputs, a negative visual ID, a full queue or a call
+outside a simulation. The client's [profile](../scripts/nwn1/visual_effects.smalls)
+chooses the model and attachment for each ID.
+
 ## Next steps
 
 - [Edit scripts in VS Code](../../../../tools/vscode-smalls/README.md) or [connect a language client](../../../../tools/smalls-lsp/README.md).

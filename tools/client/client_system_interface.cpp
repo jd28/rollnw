@@ -19,7 +19,7 @@ struct GameCursorSpec {
     bool centered_hotspot;
 };
 
-constexpr std::array<GameCursorSpec, 27> kGameCursorSpecs{{
+constexpr std::array<GameCursorSpec, 28> kGameCursorSpecs{{
     {"game_default", "arrow", false},
     {"game_walk", "arrow", true},
     {"game_nowalk", "unavailable", true},
@@ -31,6 +31,7 @@ constexpr std::array<GameCursorSpec, 27> kGameCursorSpecs{{
     {"game_pickup", "pointer", true},
     {"game_talk", "pointer", true},
     {"game_attack", "cross", true},
+    {"game_magic", "game_use", true},
     {"game_hold_00", "move", true},
     {"game_hold_01", "move", true},
     {"game_hold_02", "move", true},
@@ -194,6 +195,13 @@ void ClientSystemInterface::apply_mouse_cursor(const char* play_cursor)
             return;
         }
         key = kGameCursorSpecs[slot].fallback;
+        if (key.starts_with("game_")) {
+            if (auto* cursor = resolve_game_cursor(find_game_cursor_slot(key))) {
+                SDL_SetCursor(cursor);
+                return;
+            }
+            key = "arrow";
+        }
     }
 
     // SDL can provide a default cursor even when its video driver cannot
