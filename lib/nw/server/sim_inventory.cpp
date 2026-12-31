@@ -35,6 +35,7 @@ bool valid_ability(const QuickAbility& row)
     return row.domain >= 0 && row.domain <= 3 && row.ability >= 0
         && row.source >= -1 && row.source <= UINT16_MAX
         && row.uses >= 0 && row.uses <= UINT16_MAX
+        && row.ground_radius >= 0.f && row.ground_radius <= 100.f
         && !row.name.empty() && row.name.size() <= ability_name_limit && row.name.find('\0') == std::string::npos;
 }
 
@@ -367,11 +368,12 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
     const auto hidden = container ? 0 : gameplay::hidden_equipment_slots(actor);
     const bool shortcuts = !container && session.quickbar_request > 0;
     const auto abilities = container ? std::vector<QuickAbility>{} : project_quick_abilities(actor);
+    const bool radii = std::ranges::any_of(abilities, [](const auto& row) { return row.ground_radius > 0.f; });
     if (!container) {
         const uint8_t version = shortcuts ? 8 : hidden ? 3
             : equipped                                 ? 2
                                                        : 1;
-        w.u8(version | (abilities.empty() ? 0 : inventory_abilities_flag));
+        w.u8(version | (abilities.empty() ? 0 : inventory_abilities_flag) | (radii ? inventory_ground_radii_flag : 0));
     }
     const auto limits = project_stack_limits(std::span{items}.last(page.items.size()));
     if (!limits.empty()) { w.bytes[4] = char(uint8_t(w.bytes[4]) | inventory_stack_limits_flag); }
@@ -388,6 +390,7 @@ std::string capture_inventory_update(SimRuntime& runtime, uint32_t index, bool c
             w.integer(row.uses, 2);
             w.boolean(row.hostile);
             w.string(row.name, ability_name_limit);
+            if (radii) { w.f32(row.ground_radius); }
         }
     }
     if (hidden || shortcuts) { w.u32(hidden); }
@@ -512,7 +515,7 @@ std::vector<QuickAbility> project_quick_abilities(ObjectHandle actor)
         const auto field = [&](StringView name) { return rt.read_struct_field(value.data.hptr, value.type_id, name); };
         QuickAbility row{field("domain").data.ival, field("ability").data.ival,
             field("source").data.ival, field("uses").data.ival, field("hostile").data.bval,
-            std::string{rt.get_string_view(field("name").data.hptr)}};
+            std::string{rt.get_string_view(field("name").data.hptr)}, field("ground_radius").data.fval};
         if (valid_ability(row)) { out.push_back(std::move(row)); }
     }
     return out;
@@ -842,6 +845,8 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
             const auto header = r.u8();
             const bool limits = header & inventory_stack_limits_flag;
             const bool abilities = header & inventory_abilities_flag;
+            const bool radii = header & inventory_ground_radii_flag;
+            require_with_context(!radii || abilities, "Ground radii require ability rows");
             const auto version = inventory_update_version(header);
             require_with_context(!abilities || version < 4 || version == 8, "Unexpected container abilities");
             require_with_context(version >= 1 && version <= 8 && !(limits && (version == 6 || version == 7)), "Unsupported inventory version");
@@ -903,6 +908,7 @@ bool decode_sim_inventory_updates(std::span<const std::string_view> wires,
                     row.uses = static_cast<int32_t>(r.integer(2));
                     row.hostile = r.boolean();
                     r.string(row.name, ability_name_limit);
+                    if (radii) { row.ground_radius = r.f32(); }
                     require_with_context(valid_ability(row), "Invalid ability row");
                 }
             }

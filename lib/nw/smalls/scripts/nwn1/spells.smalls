@@ -206,6 +206,12 @@ fn cast_recipe(spell: Spell): CastRecipe {
         result.cast = entry.cast_head_visual;
         result.cast_socket = "headconjure";
     }
+    // Some projectiles supply just one hand effect for the whole windup.
+    // Keep its clock running until release unless the cast has its own art.
+    if (result.cast == "" && entry.has_projectile == 1 && result.conjure != "") {
+        result.cast = result.conjure;
+        result.cast_socket = result.conjure_socket;
+    }
     result.conjure_sound = entry.conj_sound;
     result.male_voice = entry.conj_male;
     result.female_voice = entry.conj_female;
@@ -214,6 +220,17 @@ fn cast_recipe(spell: Spell): CastRecipe {
     var cast = entry.cast_time_ms > 0 ? entry.cast_time_ms as float : 0.0;
     if (conjure + cast > 0.0) { result.conjure_fraction = conjure / (conjure + cast); }
     return result;
+}
+
+fn projectile_model(spell: Spell): string {
+    if (!exists(spell)) { return ""; }
+    var entry = Array.get(_spells, spell as int);
+    return entry.projectile_model;
+}
+
+fn projectile_sound(spell: Spell): string {
+    if (!exists(spell)) { return ""; }
+    return Array.get(_spells, spell as int).projectile_sound;
 }
 
 fn has_projectile(spell: Spell): bool {

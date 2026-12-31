@@ -421,15 +421,25 @@ bool cancel_ability_targeting(PlayQuickbar& bar)
     return true;
 }
 
-bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target)
+float targeted_ground_radius(const PlayQuickbar& bar)
+{
+    if (!bar.targeting || bar.blocked) { return 0.f; }
+    const auto slot = bar.ability_slots[*bar.targeting];
+    return slot && slot <= bar.abilities.size() ? bar.abilities[slot - 1].ground_radius : 0.f;
+}
+
+bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target, std::optional<glm::vec3> point)
 {
     auto& bar = preview.quickbar;
     if (!bar.targeting) { return false; }
     // Consume even misses so a targeting click cannot move, loot or attack.
     update_shortcuts(preview);
-    if (!bar.targeting || bar.blocked || target.type != ObjectType::creature) { return true; }
+    if (!bar.targeting || bar.blocked) { return true; }
     const auto& ability = bar.abilities[bar.ability_slots[*bar.targeting] - 1];
-    const uint8_t flags = ability.hostile ? server::sim_command_flag_hostile : 0;
+    const bool ground = ability.ground_radius > 0.f;
+    if (ground != point.has_value() || (ground ? target != ObjectHandle{} : target.type != ObjectType::creature)) { return true; }
+    uint8_t flags = ability.hostile ? server::sim_command_flag_hostile : 0;
+    if (ground) { flags |= server::sim_command_flag_has_point; }
     if (bar.live) {
         auto& live = *bar.live;
         if (live.controlled_actor != bar.actor || live.paused || live_controlled_actor_dead(live)
@@ -437,14 +447,16 @@ bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target)
             cancel_ability_targeting(bar);
             return true;
         }
-        const auto it = live.actor_index_by_handle.find(target.to_ull());
-        if (it == live.actor_index_by_handle.end()) { return true; }
-        const auto& pose = live.actors[it->second].current;
-        if ((pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0)
-            || ability.hostile != is_live_hostile(live, target)) { return true; }
-        const LiveActionRequest request{.kind = server::SimCommandKind::use_ability, .target = target, .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .flags = flags};
+        if (!ground) {
+            const auto it = live.actor_index_by_handle.find(target.to_ull());
+            if (it == live.actor_index_by_handle.end()) { return true; }
+            const auto& pose = live.actors[it->second].current;
+            if ((pose.pose_flags & server::pose_flag_dead) || (pose.hp_max > 0 && pose.hp_current <= 0)
+                || ability.hostile != is_live_hostile(live, target)) { return true; }
+        }
+        const LiveActionRequest request{.kind = server::SimCommandKind::use_ability, .target = target, .point = point.value_or(glm::vec3{}), .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .flags = flags};
         if (!enqueue_live_actions(live, {&request, 1}).enqueued) { return true; }
-    } else if (preview.session.actor() != bar.actor || !preview.session.queue_ability({.target = target, .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .kind = server::SimCommandKind::use_ability, .flags = flags})) {
+    } else if (preview.session.actor() != bar.actor || !preview.session.queue_ability({.target = target, .point = point.value_or(glm::vec3{}), .param0 = ability.domain, .param1 = ability.ability, .param2 = ability.source, .kind = server::SimCommandKind::use_ability, .flags = flags})) {
         return true;
     }
     cancel_ability_targeting(bar);

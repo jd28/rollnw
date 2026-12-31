@@ -176,6 +176,27 @@ TEST_F(ClientRmlRuntime, AbilityShortcutTargetsOneLivingEnemyAndCanBeCancelled)
     EXPECT_EQ(session.pending_commands.back().target, hero);
     EXPECT_EQ(session.pending_commands.back().param1, 32);
     EXPECT_EQ(session.pending_commands.back().flags, 0);
+
+    inventory.quick_abilities.push_back({0, 58, 10, 6, true, "Fireball", 5.f});
+    ++inventory.grid.context.sequence;
+    sync();
+    ASSERT_TRUE(play_quickbar_key(panel, SDLK_F3, 0));
+    EXPECT_FLOAT_EQ(targeted_ground_radius(bar), 5.f);
+    EXPECT_TRUE(target_quickbar_ability(panel, wolf));
+    EXPECT_TRUE(target_quickbar_ability(panel, nw::ObjectHandle{}));
+    EXPECT_EQ(session.pending_commands.size(), 2u);
+    EXPECT_TRUE(cancel_ability_targeting(bar));
+    EXPECT_FLOAT_EQ(targeted_ground_radius(bar), 0.f);
+    ASSERT_TRUE(play_quickbar_key(panel, SDLK_F3, 0));
+    const glm::vec3 point{3, 4, 0};
+    ASSERT_TRUE(target_quickbar_ability(panel, nw::ObjectHandle{}, point));
+    ASSERT_EQ(session.pending_commands.size(), 3u);
+    const auto& ground = session.pending_commands.back();
+    EXPECT_EQ(ground.param1, 58);
+    EXPECT_EQ(ground.target, nw::ObjectHandle{});
+    EXPECT_EQ(ground.point, point);
+    EXPECT_EQ(ground.flags, nw::server::sim_command_flag_hostile | nw::server::sim_command_flag_has_point);
+    EXPECT_FALSE(bar.targeting);
 }
 
 TEST_F(ClientRmlRuntime, LiveInventoryUsesServerRowsAndQueuesEquipmentCommands)

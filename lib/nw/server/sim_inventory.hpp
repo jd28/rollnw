@@ -12,9 +12,10 @@ struct SimRuntime;
 
 inline constexpr uint8_t inventory_stack_limits_flag = 0x80;
 inline constexpr uint8_t inventory_abilities_flag = 0x40;
+inline constexpr uint8_t inventory_ground_radii_flag = 0x20;
 constexpr uint8_t inventory_update_version(uint8_t header) noexcept
 {
-    return header & ~(inventory_stack_limits_flag | inventory_abilities_flag);
+    return header & ~(inventory_stack_limits_flag | inventory_abilities_flag | inventory_ground_radii_flag);
 }
 
 // RNIV v6/v7 answers one right-click. Version 7 adds the profile's Use action.
@@ -44,7 +45,7 @@ struct QuickItem {
 };
 using QuickItems = std::array<QuickItem, quickbar_capacity>;
 
-// Private, profile-projected creature-target shortcuts. A row is not
+// Private, profile-projected shortcuts. A row is not
 // authorization to cast. The action pipeline checks ownership at cast time.
 struct QuickAbility {
     int32_t domain = -1;
@@ -53,6 +54,7 @@ struct QuickAbility {
     int32_t uses = 0;
     bool hostile = false;
     std::string name;
+    float ground_radius = 0.f; // Metres, zero for a creature target.
     bool operator==(const QuickAbility&) const = default;
 };
 std::vector<QuickAbility> project_quick_abilities(ObjectHandle actor);

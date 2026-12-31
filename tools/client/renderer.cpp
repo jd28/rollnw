@@ -230,6 +230,14 @@ nw::render::viewer::ViewerSession* ClientRenderer::browser_viewer_session() noex
     return nullptr;
 }
 
+nw::render::viewer::ViewerSession* ClientRenderer::play_preview_session() noexcept
+{
+#if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
+    if (backend_ == Backend::nwgfx) { return nwgfx_.play_preview_session(); }
+#endif
+    return nullptr;
+}
+
 nw::render::viewer::ViewerSession* ClientRenderer::prepare_browser_area_viewport(nw::toolset::BrowserSession& session,
     nw::toolset::BrowserViews& views, nw::toolset::BrowserAreaLoading& loading,
     nw::toolset::BrowserAreaPresentation& presentation, uint64_t now, ClientViewportRect viewport)

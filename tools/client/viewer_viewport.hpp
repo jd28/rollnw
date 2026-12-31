@@ -132,6 +132,7 @@ public:
         const nw::toolset::BrowserObjectLoading& loading, nw::toolset::BrowserAreaPresentation& presentation,
         ClientViewportRect viewport, int32_t dt_ms);
     nw::render::viewer::ViewerSession* browser_viewer_session() noexcept;
+    nw::render::viewer::ViewerSession* play_preview_session() noexcept;
     bool begin_browser_play_preview(std::string_view area_resource);
     void shutdown();
     bool drag(ClientViewportDragMode mode, float delta_x, float delta_y, ClientViewportRect viewport);

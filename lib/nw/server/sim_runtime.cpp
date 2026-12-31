@@ -2113,6 +2113,13 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
 
     ensure_runtime_area_tables(runtime);
     SimExecutionScope scope{runtime.world};
+    const auto meshes = [&](ObjectHandle area) -> gameplay::GroundMesh {
+        const auto it = runtime.world.area_slot_by_handle.find(area.to_ull());
+        if (it == runtime.world.area_slot_by_handle.end() || it->second >= runtime.area_nav.size()) { return {}; }
+        return runtime.area_nav[it->second].ground_mesh();
+    };
+    const gameplay::ScopedGroundQuery::Lookup lookup{meshes};
+    const gameplay::ScopedGroundQuery ground{lookup};
 
     const uint64_t tick = runtime.world.clock.current_tick;
     auto& rt = nw::kernel::runtime();
@@ -3956,12 +3963,19 @@ bool step_sim_world(SimRuntime& runtime, SimTickStats& out_stats, SimTickTimings
     for (const auto& cue : runtime.world.visual_cues) {
         AreaSimState* area = nullptr;
         uint32_t index = sim_invalid_slot;
-        if (!find_actor_in_sim_areas(runtime, cue.target, {}, area, index)) { continue; }
+        const bool ground_target = cue.target.type == ObjectType::area;
+        if (ground_target) {
+            const auto it = runtime.world.area_slot_by_handle.find(cue.target.to_ull());
+            if (it == runtime.world.area_slot_by_handle.end()) { continue; }
+            area = &runtime.world.areas[it->second];
+        } else if (!find_actor_in_sim_areas(runtime, cue.target, {}, area, index)) {
+            continue;
+        }
         auto& events = runtime.area_events[area->instance_id.slot];
         push_area_event(events, SimEventRow{
                                     .source = cue.source,
                                     .target = cue.target,
-                                    .point = cue.origin,
+                                    .point = ground_target ? cue.destination : cue.origin,
                                     .value0 = cue.visual,
                                     .value1 = cue.flight_ticks,
                                     .kind = SimEventKind::visual_effect,

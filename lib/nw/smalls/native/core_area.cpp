@@ -1,5 +1,6 @@
 #include "../stdlib.hpp"
 
+#include "../../gameplay/ground_target.hpp"
 #include "../../objects/AreaSpatialIndex.hpp"
 #include "../../objects/ObjectManager.hpp"
 
@@ -10,7 +11,7 @@ namespace nw::smalls {
 namespace {
 
 Value query_area_handles(Runtime& rt, nw::ObjectHandle area_handle,
-    float x, float y, float z, float radius, uint32_t type_mask, TypeID elem_type)
+    float x, float y, float z, float radius, uint32_t type_mask, TypeID elem_type, bool ground = false)
 {
     if (elem_type == invalid_type_id) {
         return {};
@@ -21,7 +22,7 @@ Value query_area_handles(Runtime& rt, nw::ObjectHandle area_handle,
     const auto* area = base ? base->as_area() : nullptr;
 
     std::vector<nw::ObjectHandle> matched;
-    if (area) {
+    if (area && (!ground || (radius > 0.f && radius <= 100.f))) {
         const nw::SpatialRadiusQuery query{
             .area = area->handle().id,
             .center = {x, y, z},
@@ -31,6 +32,25 @@ Value query_area_handles(Runtime& rt, nw::ObjectHandle area_handle,
         nw::query_spatial_radius(objects.components().spatial_index(), query, matched);
     }
 
+    if (ground && !matched.empty()) {
+        gameplay::GroundPatch patch;
+        if (!gameplay::prepare_ground_patch(gameplay::ScopedGroundQuery::mesh(area_handle), {x, y, z}, radius, patch)) {
+            matched.clear();
+        } else {
+            std::vector<gameplay::GroundRay> rays;
+            rays.reserve(matched.size());
+            for (auto target : matched) {
+                const auto* spatial = objects.components().find_spatial(target);
+                rays.push_back({spatial ? spatial->position : glm::vec3{INFINITY}});
+            }
+            gameplay::trace_ground_rays(patch, rays);
+            size_t write = 0;
+            for (size_t i = 0; i < rays.size(); ++i) {
+                if (rays[i].reached) { matched[write++] = matched[i]; }
+            }
+            matched.resize(write);
+        }
+    }
     const HeapPtr array_ptr = rt.create_array_typed(elem_type, matched.size());
     auto* arr = rt.get_array_typed(array_ptr);
     if (!arr) {
@@ -199,6 +219,15 @@ void register_core_area(Runtime& rt)
         .function("max_creature_scale", +[](nw::ObjectHandle area_h) -> float {
             const auto* bucket = nw::kernel::objects().components().spatial_index().find_area(area_h.id);
             return bucket ? bucket->max_creature_scale : 1.0f; })
+        .function("ground_visible", +[](ObjectHandle area, ObjectHandle caster, float x, float y, float z, float radius) -> bool {
+            const auto* spatial = kernel::objects().components().find_spatial(caster);
+            if (!spatial || spatial->area != area.id) { return false; }
+            gameplay::GroundPatch patch;
+            return gameplay::prepare_ground_aim(gameplay::ScopedGroundQuery::mesh(area), {x, y, z}, spatial->position, radius, patch); })
+        .function("ground_creatures_within", +[](ObjectHandle area, float x, float y, float z, float radius) -> Value {
+            auto& runtime = kernel::runtime();
+            return query_area_handles(runtime, area, x, y, z, radius, spatial_type_mask_creatures,
+                runtime.object_subtype_for_tag(ObjectType::creature), true); })
         .function("creatures_within", +[](nw::ObjectHandle area_h, float x, float y, float z, float radius) -> Value {
             auto& runtime = nw::kernel::runtime();
             return query_area_handles(runtime, area_h, x, y, z, radius,

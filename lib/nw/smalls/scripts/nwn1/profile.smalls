@@ -725,6 +725,12 @@ fn cast_recipe(domain: int, ability: int): Spells.CastRecipe {
 }
 
 fn visual_recipe(row: int): Vfx.VisualRecipe {
+    if (row == Vfx.fireball_projectile) {
+        var projectile: Vfx.VisualRecipe = { model = Spells.projectile_model(T.Spell(Ability.fireball)),
+            source_socket = "handconjure", target_socket = "", burst_up = false,
+            sound = Spells.projectile_sound(T.Spell(Ability.fireball)) };
+        return projectile;
+    }
     return Vfx.resolve(row);
 }
 
@@ -855,9 +861,11 @@ fn _prepared_shortcut(rows: array!(QuickAbility), creature: Creature, source: T.
     var spell = T.Spell(id);
     var uses = CreatureRules.get_memorized_spell_uses(creature, source, spell, 0);
     if (uses > 0 || CreatureRules.get_knows_spell(creature, source, spell)) {
+        var policy = Ability.resolve_ability_policy(creature, Ability.domain_spell, id, source as int, 0);
         Array.push(rows, QuickAbility {
             domain = Ability.domain_spell, ability = id,
             source = source as int, uses = uses, hostile = hostile, name = name,
+            ground_radius = policy.aoe_radius,
         });
     }
 }
@@ -866,6 +874,7 @@ fn quickbar_abilities(creature: Creature): array!(QuickAbility) {
     var rows: array!(QuickAbility) = {};
     _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.magic_missile, true, "Magic Missile");
     _prepared_shortcut(rows, creature, Const.class_type_cleric, Ability.cure_light_wounds, false, "Cure Light Wounds");
+    _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.fireball, true, "Fireball");
     return rows;
 }
 

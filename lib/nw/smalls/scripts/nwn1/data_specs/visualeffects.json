@@ -5,6 +5,7 @@
     "entry_type": "nwn1.visual_effects.VisualEntry",
     "fields": [
       { "target": "id", "value": { "kind": "row_index" } },
+      { "target": "root", "value": { "kind": "column", "column": "Imp_Root_M_Node", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "impact", "value": { "kind": "column", "column": "Imp_Impact_Node", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "head", "value": { "kind": "column", "column": "Imp_HeadCon_Node", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "sound_impact", "value": { "kind": "column", "column": "SoundImpact", "type": "string", "on_missing": "default", "default": "" } },

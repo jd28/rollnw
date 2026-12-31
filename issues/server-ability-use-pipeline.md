@@ -1,24 +1,48 @@
 # Ability use pipeline: spells, feats, and truthful telegraphs
 
-**Creature targeting is playable in F9, Direct and Play.** Use **F1** on
-a wolf or **F2** on the wounded scout or yourself in a fresh Watch game.
+**Spell targeting in F9, Direct and Play.** Use **F1** on a wolf,
+**F2** on an ally or yourself and **F3** on the ground between wolves.
 See the [playtest guide](../tools/client/docs/playtests.md#playing-the-missing-patrol)
-for setup. Ground targeting, area previews and wall clipping remain open.
+for setup.
 
 ## Watch playtest (2026-12-30)
 
 The Missing Patrol grants three prepared casts of Magic Missile and two
-of Cure Light Wounds. Item bindings keep their slots. The spells occupy
-the first free slots in that order.
-The NWN1 profile provides creature shortcuts through `quickbar_abilities`
+of Cure Light Wounds, plus six training casts of Fireball. Item bindings
+keep their slots. The spells occupy the first free slots in that order.
+The NWN1 profile provides shortcuts through `quickbar_abilities`
 and controls eligibility, damage, healing and prepared slots. F9, Direct
-and Play submit `use_ability`. Hostile shortcuts select enemies. Friendly
+and Play submit `use_ability`. Hostile spells affect enemies. Friendly
 shortcuts select allies or the caster. F9 copies authored creatures on
 first use and discards the copies on exit.
 
 The client asks the profile for `quickbar_icon(domain, ability)` when the
 list changes. NWN1 reads `IconResRef` from the active `spells.2da`. The
 quickbar keeps the spell name as a fallback if the TGA can't load.
+
+### Fireball
+
+The [ground targeting notes](fireball-ground-targeting.md) cover the
+shared floor and wall checks. Fireball keeps its selected point during
+approach, casting and flight. The Watch grants six level 3 spell slots
+for this exercise so the recruit can remain a level 3 wizard.
+
+Row 58 conjures for 90 ticks and casts for 60. The projectile takes 34 ticks
+at 10 m. Release schedules one callback. At arrival, the profile rolls
+3d6 once and checks living enemies within 5 m for cover, immunity, spell
+resistance, Reflex saves, evasion and fire protection. Each hit reports
+the HP actually lost. The blast plays once even if the enemies have moved.
+
+Fireball supplies a conjure model and no separate cast model. For that
+combination on projectile spells the profile carries the same attachment
+through both gestures. The client keeps the original particle clock
+running through the release pose. A distinct cast model still replaces
+the conjure effect.
+
+Run `ClientGfxResources.WatchFireball` with `ROLLNW_CAPTURE_CAST=1` for
+synchronized front, back and side captures under `tmp/gameplay/`. In the
+10 m replay check frames 89–91 for continuity, 149–151 for handoff and
+183–185 for impact. Each camera observes the same tick.
 
 ### Cure Light Wounds
 
@@ -71,14 +95,20 @@ An owner inventory snapshot can set RNIV bit `0x40`. After any stack limits
 and before equipment visibility, it carries a count (u8, 1–36) and that many
 rows. Each row holds domain (u8, 0–3), ability (u32, up to INT32_MAX),
 source plus one (u32, 0–65536), uses (u16), hostile (boolean) and name
-(u32 length and 1–64 bytes). Empty lists omit this section. The client
-rejects malformed snapshots.
+(u32 length and 1–64 bytes). With bit `0x20`, each name is followed by
+the ground radius (f32, 0–100 m). Zero or an absent field means creature
+targeting. Empty lists omit this section. The client rejects malformed
+snapshots. The server takes the radius from the profile when casting.
 
 | Area event | When | Payload |
 | --- | --- | --- |
 | 7, `vitals_changed` | Direct healing or DM adjustment | Current HP, maximum HP and HP restored in `value0..2`. DM adjustments report zero restored. |
 | 21, `ability_damage` | HP lost | Caster, target, hit position, actual HP lost and lethal flag |
-| 22, `visual_effect` | Script calls `play_visual` | Source, target, origin, visual ID in `value0`, flight ticks in `value1`, zero in `value2` |
+| 22, `visual_effect` | Script calls `play_visual` or `play_visual_at` | Source, target, point, visual ID in `value0`, flight ticks in `value1`, zero in `value2` |
+
+For a creature target the point is the origin. For an area target the
+point is the destination. A traveling shot starts at the caster. An
+instant effect uses the area as both handles.
 
 RNSP v5 adds 13 bytes per casting actor after its scale. Domain (u8, 0–3),
 ability ID (nonnegative i32), elapsed ticks and duration (both u32) let an
@@ -126,18 +156,19 @@ WAV files or excess cues. These sounds use the local resource stack.
 
 [Smalls scripts](../lib/nw/smalls/docs/index.md#play-a-visual-once) can
 request a one-shot visual independently of damage. The world buffers up to
-4,096 cues. Each contains two creature handles, two positions, a nonnegative
-profile ID and 0–65,535 flight ticks. Zero plays at the target. The server
+4,096 cues. Each contains a source, a creature or area target, two positions,
+a nonnegative profile ID and 0–65,535 flight ticks. Zero plays at the target. The server
 routes events to the target's area. F9 maps detached creatures back to
 visible models and passes the same cues to the client renderer.
 
 The [profile](../lib/nw/smalls/scripts/nwn1/visual_effects.smalls) resolves
 local art on first use in a scene. The client caches compiled emitters for
 each resolved visual and reuses completed particle systems. Each active
-projectile follows its target socket and retains its own clock and trail.
-Continuous attached emitters start at the hand on the launch frame.
-Waiting for the first regular emission would hide the missile's center
-for 100 ms at its authored rate of ten particles per second.
+projectile follows a target socket or flies to a fixed point and retains
+its own clock and trail. Magic Missile starts with one sprite at the
+launch socket. Fireball holds the flame at the hand on the release frame
+until its projectile starts emitting on the first flight tick. Distance
+trails start only after the projectile moves.
 Missing models or sockets fall back to skipping the art or using the
 creature's position. Presentation is limited to 256 concurrent systems per
 scene. Overflow drops visuals without changing any hits.
@@ -151,14 +182,15 @@ positions use static attachments.
 
 | Visual | Source in the active module | Playback |
 | --- | --- | --- |
+| 1000058, Fireball | `spells.2da` → `ProjModel` and `ProjSound` | From the hand to a fixed point with `spr_fireball` |
+| 22, explosion | `Imp_Root_M_Node` → `vff_explfire` | At the selected point with `sff_explfire` |
 | 69, heal | `Imp_Impact_Node` → `vim_heal01` | Healing burst and `sim_heal01` at the target |
 | 181, missile | `visualeffects.2da` → `progfx.2da` row 900 → `vpr_magmisl` | From `handconjure` to `torso_g` |
 | 76, hit | `Imp_Impact_Node` → `vim_magblue` | Blue burst at the target |
 | 250, resisted | `Imp_HeadCon_Node` → `vim_cntresist` | Flash at the target's head |
 
-The current playback supports creature-targeted particles. Persistent buff
-visuals need a lifetime tied to the gameplay effect. Ground targets, beams,
-mesh effects, projectile lights and ground casting effects remain open.
+Persistent buff visuals need a lifetime tied to the gameplay effect.
+Beams, mesh effects and projectile lights remain open.
 
 For a frame-by-frame check, run `ClientGfxResources.WatchMagicMissile`
 with `ROLLNW_CAPTURE_CAST=1` from the test directory. It writes three
@@ -196,10 +228,8 @@ At 10 m that gives 68 ticks of flight and hits at ticks 218 and 224.
 
 ## Remaining work for ground targeting
 
-- Check line of sight when gathering targets. `AreaSpatialIndex` finds
-  creatures in a radius, including creatures behind walls.
-- Draw the area on the ground and highlight eligible creatures using the
-  same shape and visibility rules as the simulation.
+- Check cover on modules with missing or mismatched client walkmeshes.
+- Check stacked floors and steep ramps beyond the Watch encounter.
 
 ---
 

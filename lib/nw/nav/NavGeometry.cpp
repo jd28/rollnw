@@ -1,4 +1,5 @@
 #include "NavGeometry.hpp"
+#include "NavObstacleInputs.hpp"
 
 #include "../formats/StaticTwoDA.hpp"
 #include "../formats/Tileset.hpp"
@@ -626,15 +627,7 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
     NavObjectObstacleSnapshot& output)
 {
     NavObjectGeometryStats stats;
-    output.clear();
-
-    struct ObjectRow {
-        ObjectBase* object = nullptr;
-        Resource resource;
-        AreaObjectTransformInput transform;
-        NavGeometryKind kind = NavGeometryKind::placeable_pwk;
-    };
-    Vector<ObjectRow> rows;
+    Vector<NavObstacleInput> rows;
     rows.reserve(area.placeables.size() + area.doors.size());
     const auto append_object = [&](ObjectBase* object, NavGeometryKind kind,
                                    ResourceType::type resource_type) {
@@ -660,7 +653,7 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
             return;
         }
         rows.push_back({
-            .object = object,
+            .object = object->handle(),
             .resource = resource,
             .transform = {
                 spatial->position, spatial->orientation, spatial->scale},
@@ -678,6 +671,37 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
         append_object(door, NavGeometryKind::door_dwk, ResourceType::dwk);
     }
 
+    Vector<ObjectHandle> door_handles;
+    Vector<size_t> door_row_indices;
+    door_handles.reserve(area.doors.size());
+    door_row_indices.reserve(area.doors.size());
+    for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
+        if (rows[row_index].kind != NavGeometryKind::placeable_pwk) {
+            door_handles.push_back(rows[row_index].object);
+            door_row_indices.push_back(row_index);
+        }
+    }
+    if (!door_handles.empty()) {
+        Vector<int32_t> resolved_states(door_handles.size(), -1);
+        kernel::runtime().profile_door_open_states(door_handles, resolved_states);
+        for (size_t i = 0; i < door_row_indices.size(); ++i) {
+            rows[door_row_indices[i]].door_state = resolved_states[i];
+        }
+    }
+
+    const auto built = build_object_nav_obstacles(rows, resources, output);
+    stats.empty_walkmesh_count = built.empty_walkmesh_count;
+    stats.rejected_object_count += built.rejected_object_count;
+    stats.unique_resource_count = built.unique_resource_count;
+    stats.append = built.append;
+    return stats;
+}
+
+NavObjectGeometryStats build_object_nav_obstacles(std::span<const NavObstacleInput> rows,
+    const ResourceManager& resources, NavObjectObstacleSnapshot& output)
+{
+    NavObjectGeometryStats stats;
+    output.clear();
     Vector<AreaObjectTransformInput> transform_inputs;
     transform_inputs.reserve(rows.size());
     for (const auto& row : rows)
@@ -696,26 +720,7 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
     absl::flat_hash_map<Resource, size_t> resource_indices;
     resource_indices.reserve(rows.size());
     Vector<NavGeometryModelInput> append_inputs;
-    append_inputs.reserve(area.placeables.size() + area.doors.size() * 3);
-
-    Vector<ObjectHandle> door_handles;
-    Vector<size_t> door_row_indices;
-    door_handles.reserve(area.doors.size());
-    door_row_indices.reserve(area.doors.size());
-    for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
-        if (rows[row_index].kind != NavGeometryKind::placeable_pwk) {
-            door_handles.push_back(rows[row_index].object->handle());
-            door_row_indices.push_back(row_index);
-        }
-    }
-    Vector<int32_t> row_door_states(rows.size(), -1);
-    if (!door_handles.empty()) {
-        Vector<int32_t> resolved_states(door_handles.size(), -1);
-        kernel::runtime().profile_door_open_states(door_handles, resolved_states);
-        for (size_t i = 0; i < door_row_indices.size(); ++i) {
-            row_door_states[door_row_indices[i]] = resolved_states[i];
-        }
-    }
+    append_inputs.reserve(rows.size());
 
     for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
         const auto [iterator, inserted] = resource_indices.try_emplace(
@@ -763,7 +768,7 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
             continue;
         }
 
-        const int32_t raw_state = row_door_states[row_index];
+        const int32_t raw_state = rows[row_index].door_state;
         const std::optional<NavDoorState> state = (raw_state >= 0 && raw_state <= 2)
             ? std::optional<NavDoorState>{static_cast<NavDoorState>(raw_state)}
             : std::nullopt;
@@ -793,7 +798,7 @@ NavObjectGeometryStats build_area_object_nav_obstacles(
             = closed_state + static_cast<uint32_t>(*state);
         output.active[selected_state] = 1;
         output.doors.push_back({
-            .door = rows[row_index].object->handle(),
+            .door = rows[row_index].object,
             .position = rows[row_index].transform.position,
             .normal = normal,
             .door_index = static_cast<uint32_t>(output.doors.size()),

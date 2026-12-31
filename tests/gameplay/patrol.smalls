@@ -1,6 +1,7 @@
 // The missing patrol. Personal acceptance and turn-in, shared pack counter.
 // Only the three wolves have these combat and death handlers.
 import core.area as Area;
+import core.array as A;
 import core.creature as C;
 import core.item as I;
 import nwn1.item as Gear;
@@ -8,12 +9,13 @@ import nwn1.creature_state as Training;
 from core.types import { Feat, Spell };
 import nwn1.ability as Ability;
 import nwn1.creature as Spells;
+import nwn1.spellbook as Books;
 import nwn1.hitpoints as HP;
 import nwn1.constants as Const;
 import core.journal as J;
 import core.object as O;
 from core.combat import { AttackTarget };
-from nwn1.propsets import { CreatureHealth, CreatureStats, CreatureLevels };
+from nwn1.propsets import { CreatureHealth, CreatureStats, CreatureLevels, CreatureSpellbook, SpellEntry };
 
 const quest = "The missing patrol";
 const pack = "Defeat the wolves south of the gate";
@@ -60,6 +62,17 @@ fn prepare_spells(hero: Creature) {
     for (var i = 0; i < 3; i += 1) {
         Spells.add_memorized_spell(hero, wizard, missile, 0);
     }
+    // Six training casts outside the recruit's usual level-three wizard slots.
+    // Keep Magic Missile at two bolts and leave normal class progression alone.
+    var book = get_propset!(CreatureSpellbook)(hero);
+    Books.add_known_spells(book.entries, {SpellEntry { class_id = wizard as int, spell_level = 3,
+        slot = -1, spell_id = Ability.fireball, metamagic = 0, flags = 0 }});
+    var fireballs: array!(SpellEntry) = {};
+    for (var i = 0; i < 6; i += 1) {
+        A.push(fireballs, SpellEntry { class_id = wizard as int, spell_level = 3,
+            slot = i, spell_id = Ability.fireball, metamagic = 0, flags = Spells.spell_flag_readied });
+    }
+    Books.set_prepared_spells(book.entries, fireballs);
     for (var i = 0; i < 2; i += 1) {
         Spells.add_memorized_spell(hero, cleric, Spell(Ability.cure_light_wounds), 0);
     }

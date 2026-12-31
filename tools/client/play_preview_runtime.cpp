@@ -214,7 +214,11 @@ void apply_play_preview_pointer_action(ClientRenderer& renderer, PlayPreviewStat
         input.pending);
     preview.pending_item.reset();
     if (preview.quickbar.targeting) {
-        target_quickbar_ability(preview, renderer.pick_live_area_object(point.x, point.y, viewport));
+        if (targeted_ground_radius(preview.quickbar) > 0.f) {
+            target_quickbar_ability(preview, nw::ObjectHandle{}, renderer.viewer_area_surface_point(point.x, point.y, viewport));
+        } else {
+            target_quickbar_ability(preview, renderer.pick_live_area_object(point.x, point.y, viewport));
+        }
         return;
     }
     const auto item = renderer.update_viewer_area_item_hover(point, viewport);

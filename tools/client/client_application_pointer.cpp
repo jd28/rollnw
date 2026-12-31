@@ -69,7 +69,16 @@ void handle_live_play_world_click(ClientRenderer& renderer, ClientApplicationSta
 
     if (state.play_preview.quickbar.targeting) {
         live.lmb_ground_held = live.lmb_hold_steering = false;
-        target_quickbar_ability(state.play_preview, pick_live_ability_target(renderer, state, point, rect));
+        const auto radius = targeted_ground_radius(state.play_preview.quickbar);
+        if (radius > 0.f) {
+            const auto selected = renderer.viewer_area_surface_point(point.x, point.y, rect);
+            const auto* caster = find_live_actor(live.session, live.session.controlled_actor);
+            if (selected && caster && gameplay::prepare_ground_aim(live.ground_mesh(), *selected, caster->current.position, radius, state.ground_aim.patch)) {
+                target_quickbar_ability(state.play_preview, nw::ObjectHandle{}, selected);
+            }
+        } else {
+            target_quickbar_ability(state.play_preview, pick_live_ability_target(renderer, state, point, rect));
+        }
         return;
     }
     const bool is_dm = live.session.role == nw::server::SimSessionRole::dm;

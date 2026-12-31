@@ -41,6 +41,12 @@ Generate the quest and start a fresh server in preview mode.
    should leave as the arm extends. The second follows a tenth of a
    second later. Move during flight and listen for each impact.
    Check the log for two hits unless the first kills the wolf.
+   Try **F3** with two wolves in view. Aim between them and move the
+   circle across a wall. Look for red rings on the exposed wolves.
+   Click the street. Watch the flame stay visible as the recruit raises
+   both arms. The counter should drop from **6** to **5** at launch.
+   Look for one explosion and check the log for damage at impact.
+   The recruit and scout are safe.
    Click a wolf again for a weapon attack. Check that the next nearby
    hostile becomes your target after a kill. If you fall, **Respawn**
    returns you near the scout with full health, gear and quest progress.

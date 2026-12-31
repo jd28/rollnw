@@ -996,7 +996,9 @@ static void update_visual(const PreviewScene& scene, SceneParticleSystem& row, f
             const auto& recipe = scene.visual_recipes.at(playback.visual);
             const float t = until / playback.duration;
             if (playback.traveling) {
-                playback.destination = visual_anchor(scene, playback.target, recipe.target_socket, playback.destination);
+                if (playback.target.type != ObjectType::area) {
+                    playback.destination = visual_anchor(scene, playback.target, recipe.target_socket, playback.destination);
+                }
                 const auto position = recipe.burst_up
                     ? projectile_bezier(playback.origin, playback.control, playback.destination, t)
                     : glm::mix(playback.origin, playback.destination, t);

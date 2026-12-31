@@ -32,7 +32,8 @@ void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::V
 void reset_play_quickbar(PlayPreviewState& preview);
 bool preview_shortcut_modifier(const QuickbarSettings& settings, uint16_t modifiers);
 bool cancel_ability_targeting(PlayQuickbar& bar);
-bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target);
+float targeted_ground_radius(const PlayQuickbar& bar);
+bool target_quickbar_ability(PlayPreviewState& preview, ObjectHandle target, std::optional<glm::vec3> point = {});
 bool play_quickbar_key(PlayPreviewState& preview, uint32_t key, uint16_t modifiers);
 bool quickbar_owns_pointer(const PlayPreviewState& preview, Rml::Vector2f point);
 bool handle_quickbar_event(PlayPreviewState& preview, Rml::Event& event);

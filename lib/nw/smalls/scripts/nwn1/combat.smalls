@@ -1940,6 +1940,11 @@ fn resolve_massive_critical_damage_bonus(weapon: Item, multiplier: int): int {
     return 0;
 }
 
+fn resolve_elemental_damage(target: object, attacker: Creature, kind: Const.Damage, amount: int): int {
+    var result = _make_elemental_damage_result(target, attacker, kind, amount, false);
+    return result.unblocked;
+}
+
 fn _make_elemental_damage_result(target: object, attacker: Creature, dmg_type: Const.Damage, amount: int, is_unblockable: bool): DamageResult {
     var result: DamageResult = {
         damage_type = dmg_type,

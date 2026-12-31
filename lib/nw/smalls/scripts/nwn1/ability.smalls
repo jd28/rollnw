@@ -32,6 +32,7 @@ import nwn1.metamagic as Metamagic;
 import nwn1.modifier as Mod;
 from nwn1.propsets import { CreatureHealth };
 import nwn1.spatial_combat as SpatialCombat;
+import nwn1.saving_throws as Saves;
 import nwn1.spells as Spells;
 import nwn1.visual_effects as Vfx;
 
@@ -43,6 +44,7 @@ const domain_special_ability = 2;
 const domain_item_property = 3;
 
 const cure_light_wounds = 32;
+const fireball = 58;
 const magic_missile = 107;
 
 // NWN1 ability flag bit assignments (matching core action_ability_flag_*):
@@ -100,6 +102,13 @@ type MissileVolley {
     bonus: int;
 };
 
+// One roll and one delayed impact per ground burst, independent of target count.
+type GroundBurst {
+    dice: int;
+    projectile: int;
+    impact: int;
+};
+
 type Cure {
     dice: int;
     impact: int;
@@ -110,6 +119,7 @@ type AbilityUseResult {
     handled: bool;
     consume_use: bool;
     volleys: array!(MissileVolley);
+    bursts: array!(GroundBurst);
     cures: array!(Cure);
     effects: array!(EffectApplication);
 };
@@ -204,7 +214,7 @@ fn resolve_ability_policy(
         var sp = Spell(ability);
         return AbilityPolicy {
             range = Spells.cast_range_meters(sp),
-            aoe_radius = 0.0,
+            aoe_radius = ability == fireball ? 5.0 : 0.0,
             cast_ticks = Spells.cast_time_ticks(sp),
             valid = true,
         };
@@ -220,11 +230,13 @@ fn resolve_ability_policy(
 fn empty_result(): AbilityUseResult {
     var effects: array!(EffectApplication) = {};
     var volleys: array!(MissileVolley) = {};
+    var bursts: array!(GroundBurst) = {};
     var cures: array!(Cure) = {};
     return AbilityUseResult {
         handled = false,
         consume_use = false,
         volleys = volleys,
+        bursts = bursts,
         cures = cures,
         effects = effects,
     };
@@ -485,6 +497,9 @@ fn resolve_use(use: AbilityUse): AbilityUseResult {
         for (var volley in partial.volleys) {
             arr.push(result.volleys, volley);
         }
+        for (var burst in partial.bursts) {
+            arr.push(result.bursts, burst);
+        }
         for (var cure in partial.cures) {
             arr.push(result.cures, cure);
         }
@@ -527,8 +542,19 @@ fn _cure_light_wounds(use: AbilityUse): AbilityUseResult {
     return result;
 }
 
+fn _fireball(use: AbilityUse): AbilityUseResult {
+    var result = empty_result();
+    if (!use.has_point || !use.is_hostile || use.target != Obj.invalid || use.caster_level <= 0) { return result; }
+    result.handled = true;
+    result.consume_use = true;
+    arr.push(result.bursts, GroundBurst { dice = Math.min(use.caster_level, 10),
+        projectile = Vfx.fireball_projectile, impact = Vfx.fireball_blast });
+    return result;
+}
+
 fn register_default_handlers() {
     clear_handlers();
+    register_handler("fireball", domain_spell, fireball, _fireball);
     register_handler("magic_missile", domain_spell, magic_missile, _magic_missile);
     register_handler("cure_light_wounds", domain_spell, cure_light_wounds, _cure_light_wounds);
 }
@@ -618,9 +644,10 @@ fn snapshot_ability_use(
 
 // The Watch uses the logarithmic flight timing from mudl's burst-up preview.
 // Below one metre keep the one-metre speed so near casts never stall.
-fn projectile_ticks(distance: float): int {
+fn projectile_ticks(distance: float, velocity_scale: float = 1.0): int {
+    if (velocity_scale <= 0.0) { return 0; }
     var speed = 3.0 * Math.log(Math.max(distance, 1.0)) + 2.0;
-    var ms = Math.round(1000.0 * distance / speed) as int;
+    var ms = Math.round(1000.0 * distance / (speed * velocity_scale)) as int;
     return Math.max(1, (ms * 60 + 999) / 1000);
 }
 
@@ -683,6 +710,52 @@ fn _release_volleys(area: Area, caster: Creature, target: object, spell: Spell, 
     return true;
 }
 
+// A fixed point survives movement by the caster and by the enemies. Only the
+// impact collects targets, so entering and leaving the circle both matter.
+fn _blast(area: Area, caster: Creature, x: float, y: float, z: float, radius: float,
+          burst: GroundBurst, spell: int, level: int, tier: int, dc: int) {
+    if (!Obj.is_valid(area as object)) { return; }
+    Visual.play_visual_at(Obj.invalid, area, x, y, z, burst.impact, 0);
+    if (!Obj.is_valid(caster as object)) { return; }
+    var roll = NativeCombat.roll_dice(burst.dice, 6, 0, 1);
+    var targets = Area.ground_creatures_within(area, x, y, z, radius);
+    for (var victim in targets) {
+        var obj = victim as object;
+        if (!_living_target(caster, obj, true)) { continue; }
+        if (is_spell_immune(obj, spell, tier, caster as object)
+            || resolve_spell_resistance(caster, level, obj)) {
+            Visual.play_visual(obj, obj, Vfx.impact_resistance, 0);
+            continue;
+        }
+        var saved = Saves.resolve_saving_throw_for_school(obj, Const.saving_throw_reflex,
+            dc, Const.saving_throw_vs_fire, Const.spell_school_evocation, caster as object);
+        var improved = Cre.has_feat(victim, Const.feat_improved_evasion);
+        if (saved && (improved || Cre.has_feat(victim, Const.feat_evasion))) { continue; }
+        var damage = saved || improved ? roll / 2 : roll;
+        var lost = HP.apply_damage(obj, Combat.resolve_elemental_damage(obj, caster, Const.damage_type_fire, damage));
+        if (lost > 0) { NativeCombat.report_ability_damage(caster as object, obj, lost); }
+    }
+}
+
+fn _launch_burst(area: Area, caster: Creature, x: float, y: float, z: float, radius: float,
+                  burst: GroundBurst, spell: int, level: int, tier: int, dc: int): bool {
+    if (!Spells.has_projectile(Spell(spell))) {
+        _blast(area, caster, x, y, z, radius, burst, spell, level, tier, dc);
+        return true;
+    }
+    var from_pos = Obj.get_position(caster as object);
+    var dx = from_pos.x - x;
+    var dy = from_pos.y - y;
+    var dz = from_pos.z - z;
+    // The homing path uses twice the logarithmic projectile speed in mudl.
+    var flight = projectile_ticks(Math.sqrt(dx*dx + dy*dy + dz*dz), 2.0);
+    if (flight > 65535 || !Time.delay_ticks(flight, fn() {
+        _blast(area, caster, x, y, z, radius, burst, spell, level, tier, dc);
+    })) { return false; }
+    Visual.play_visual_at(caster as object, area, x, y, z, burst.projectile, flight);
+    return true;
+}
+
 // Phase 2 (release) uses the cast snapshot to check spell failure, collect
 // targets and apply immunity and resistance before dispatching pure handlers.
 // Commit effects or schedule the volley before spending a prepared use.
@@ -720,6 +793,12 @@ fn execute_ability_impact(
             return use_status_unavailable;
         }
 
+        // Validate the point before a failed arcane or verbal cast can spend a slot.
+        if (ability == fireball && (!has_point || !is_hostile || target != Obj.invalid
+            || !Area.ground_visible(area, caster, px, py, pz, aoe_radius))) {
+            return use_status_unavailable;
+        }
+
         // Arcane Spell Failure (shields + armor.2da), bypassed by Still Spell metamagic.
         const is_still = meta >= 0 && bit.and(meta, Metamagic.metamagic_still) != 0;
         if (Classes.arcane(Class(source)) && !is_still) {
@@ -744,7 +823,8 @@ fn execute_ability_impact(
     }
 
     var candidates: array!(object) = {};
-    if (aoe_radius > 0.0) {
+    // A moving projectile gathers its blast victims only at arrival.
+    if (aoe_radius > 0.0 && !(domain == domain_spell && ability == fireball)) {
         var nearby = Area.creatures_within(area, px, py, pz, aoe_radius);
         for (var cre in nearby) {
             if (Obj.is_valid(cre as object)) {
@@ -809,6 +889,12 @@ fn execute_ability_impact(
     }
 
     var applied = 0;
+    if (arr.len(result.bursts) > 0) {
+        if (arr.len(result.bursts) != 1 || !_launch_burst(area, caster, px, py, pz, aoe_radius,
+            result.bursts[0], ability, caster_level, effective_level, save_dc)) {
+            return use_status_unavailable;
+        }
+    }
     if (arr.len(result.cures) > 0) {
         // A touch target may have moved, died or changed sides during the cast.
         if (!use.target_is_living_ally || Obj.get_area(target) != area) { return use_status_unavailable; }

@@ -29,7 +29,8 @@ checkpoint history. Related work that remains unresolved stays active.
 - [Shared containers and remains](live-loot.md) — inventory transfers, NPC loot and corpse decay in play.
 - [Live patrol combat](live-patrol-combat.md) — playable quest, server-timed melee contact and remaining inventory work.
 
-- [Ability use pipeline](server-ability-use-pipeline.md) — creature targeting works in the Watch. Ground targeting, area previews and wall clipping are next.
+- [Ability use pipeline](server-ability-use-pipeline.md) — the Watch supports creature and ground targets.
+- [Fireball](fireball-ground-targeting.md) — blast preview, enemy selection and remaining cover checks.
 - [Gameplay audio](gameplay-audio.md) — spatial spell sounds, authored ambience, occlusion and mixing.
 - [Controlled-character movement prediction](live-client-movement-prediction.md) — make direct movement and the follow camera respond immediately while the server resolves movement.
 

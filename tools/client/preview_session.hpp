@@ -1,6 +1,7 @@
 #pragma once
 
 #include <nw/gameplay/actions.hpp>
+#include <nw/gameplay/ground_target.hpp>
 #include <nw/gameplay/visual_effects.hpp>
 #include <nw/nav/NavWorld.hpp>
 #include <nw/objects/ObjectComponentSystem.hpp>
@@ -246,6 +247,8 @@ public:
 
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] ObjectHandle actor() const noexcept;
+    [[nodiscard]] gameplay::GroundMesh ground_mesh() const noexcept;
+    void collect_ground_enemies(std::vector<glm::vec3>& positions) const;
     bool queue_ability(const server::SimCommand& command);
     bool queue_loot(const server::SimCommand& command);
     [[nodiscard]] const PreviewCameraState& camera() const noexcept;

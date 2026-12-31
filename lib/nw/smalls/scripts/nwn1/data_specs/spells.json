@@ -25,6 +25,8 @@
       { "target": "conj_male", "value": { "kind": "column", "column": "ConjSoundMale", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "conj_female", "value": { "kind": "column", "column": "ConjSoundFemale", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "cast_sound", "value": { "kind": "column", "column": "CastSound", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "projectile_model", "value": { "kind": "column", "column": "ProjModel", "type": "string", "on_missing": "default", "default": "" } },
+      { "target": "projectile_sound", "value": { "kind": "column", "column": "ProjSound", "type": "string", "on_missing": "default", "default": "" } },
       { "target": "has_projectile", "value": { "kind": "column", "column": "HasProjectile", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "user_type", "value": { "kind": "column", "column": "UserType", "type": "int", "on_missing": "default", "default": 0 } },
       { "target": "class_levels", "value": { "kind": "fixed_array", "columns": ["Bard", "Cleric", "Druid", "Paladin", "Ranger", "Wiz_Sorc"], "on_missing": "default", "default": -1 } }

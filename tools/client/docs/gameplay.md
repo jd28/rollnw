@@ -106,6 +106,10 @@ key labels if you've bound an item.
 | --- | --- | --- |
 | **F1** | Magic Missile (3 casts) | Click a living enemy. Two bolts launch a tenth of a second apart. |
 | **F2** | Cure Light Wounds (2 casts) | Click yourself or a living ally. The recruit walks into reach to heal. |
+| **F3** | Fireball (6 casts) | Click the ground. The orange circle shows the 5 m blast. Only enemies can take damage. |
+
+Red rings mark exposed enemies. A wolf can run out of the circle or
+into it before the fireball lands. The blast stays where you clicked.
 
 Press **Escape**, right-click or press the same key to cancel targeting.
 Moving before release interrupts the cast and keeps the charge. You can

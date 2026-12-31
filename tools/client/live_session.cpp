@@ -801,9 +801,16 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
             }
             case server::SimEventKind::visual_effect: {
                 if (batch.area != session.area_handle || ev.status != 0 || ev.flags != 0
-                    || ev.target.type != ObjectType::creature || ev.source.type != ObjectType::creature
                     || ev.value0 < 0 || ev.value1 < 0 || ev.value1 > UINT16_MAX || ev.value2 != 0
                     || !finite_vec3(ev.point) || session.pending_visuals.size() >= live_recent_event_limit) { break; }
+                if (ev.target == batch.area && ev.target.type == ObjectType::area) {
+                    const auto* caster = ev.value1 ? find_live_actor(session, ev.source) : nullptr;
+                    if (ev.value1 ? (!caster || ev.source.type != ObjectType::creature) : ev.source != batch.area) { break; }
+                    session.pending_visuals.push_back({ev.source, ev.target, caster ? caster->current.position : ev.point,
+                        ev.point, ev.value0, static_cast<uint16_t>(ev.value1)});
+                    break;
+                }
+                if (ev.target.type != ObjectType::creature || ev.source.type != ObjectType::creature) { break; }
                 const auto* target = find_live_actor(session, ev.target);
                 if (target) {
                     session.pending_visuals.push_back({ev.source, ev.target, ev.point,
@@ -853,7 +860,7 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                         LOG_F(INFO, "[ability] Target is already at full health.");
                     } else if (ev.status != static_cast<uint8_t>(gameplay::ActionStatus::applied)) {
                         LOG_F(INFO, "[ability] The cast failed or was interrupted.");
-                    } else if (!ev.flags) {
+                    } else if (!ev.flags && ev.target != ObjectHandle{}) {
                         LOG_F(INFO, "[ability] No targets were affected.");
                     }
                 }

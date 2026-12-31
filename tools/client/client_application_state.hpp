@@ -64,6 +64,7 @@ struct ClientApplicationState {
     nw::toolset::ShellController shell;
     nw::toolset::ShellViewState shell_view;
     nw::toolset::PlayPreviewState play_preview;
+    nw::toolset::GroundAim ground_aim;
     nw::toolset::RuntimeInputState runtime_input;
     nw::toolset::WorkspaceState workspace;
     nw::toolset::WorkspaceViewState workspace_view;
