@@ -154,12 +154,21 @@ files. Copy the project elsewhere before making changes you want to keep.</p>
 <li>Hold <strong>Tab</strong> to find the Watch supply chest near the scout. Take the
    healing potions. The spare short sword in the chest won't complete
    the quest.</li>
-<li>Click the scout and choose <strong>I'll go</strong>. Open your inventory with <strong>I</strong>.
+<li>Press <strong>F2</strong> and click the wounded scout. Check the log for 2–9 HP
+   restored and the icon for one remaining cast. Click the scout again
+   and choose <strong>I'll go</strong>. Open your inventory with <strong>I</strong>.
    Check the equipped dagger and helmet. Try <a href="gameplay.html#inventory-and-loot">hiding the helmet, dropping
    the dagger or splitting the potions</a>.
    Re-equip the dagger before the fight.</li>
-<li>Follow the street south. Click a wolf to attack. Check that the next
-   nearby hostile becomes your target after a kill. If you fall, <strong>Respawn</strong>
+<li>Try <a href="gameplay.html#target-a-spell">Magic Missile</a> from the first free
+   shortcut. Cancel once with <strong>Escape</strong>, then select it again and click
+   a wolf. The counter should drop from <strong>3</strong> to <strong>2</strong> at launch.
+   Listen for the chant and watch the glowing hand. The first blue bolt
+   should leave as the arm extends. The second follows a tenth of a
+   second later. Move during flight and listen for each impact.
+   Check the log for two hits unless the first kills the wolf.
+   Click a wolf again for a weapon attack. Check that the next nearby
+   hostile becomes your target after a kill. If you fall, <strong>Respawn</strong>
    returns you near the scout with full health, gear and quest progress.</li>
 <li>Defeat all three wolves. The northern wolf leaves a lootable body with
    a dagger. After five seconds the southern wolf leaves a pouch with a
@@ -169,6 +178,10 @@ files. Copy the project elsewhere before making changes you want to keep.</p>
    and wait for <strong>Item recovered</strong>. Check <strong>J</strong> for the objectives. Carry
    or equip the sword, report to the scout and talk again for the epilogue.</li>
 </ol>
+<p>To try the spells in <strong>F9</strong> without the conversation, choose <strong>Watch recruit</strong>
+when prompted for a blueprint. Casts affect preview copies of the scout and
+wolves. In <strong>Direct</strong>, the DM avatar starts with the same spells. Use Play
+for the full fight and quest.</p>
 <p>For the DM pickup test, generate the separate project that starts near
 the sword and supply chest.</p>
 <div class="codehilite"><pre><span></span><code><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>build-renderer/tests<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./rollnw_test<span class="w"> </span>--gtest_filter<span class="o">=</span>GameplayNarrative.MissingPatrolDirectPickup<span class="o">)</span>

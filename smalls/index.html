@@ -183,6 +183,25 @@ a missing callback, a negative or overflowing delay, a full queue or a
 call outside a running simulation.</p>
 <p>Stopping F9 clears its own queue. Restoring a checkpoint clears that
 world's queue. Unloading compiled scripts clears every queue in the VM.</p>
+<h2 id="play-a-visual-once">Play a visual once</h2>
+<p>Use <code>core.visual.play_visual</code> for a projectile or a flash. This example uses
+the NWN1 profile's blue impact at the target's position.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">import</span> <span class="n">core</span><span class="p">.</span><span class="n">visual</span> <span class="k">as</span> <span class="nc">Visual</span><span class="p">;</span>
+<span class="k">import</span> <span class="n">nwn1</span><span class="p">.</span><span class="n">visual_effects</span> <span class="k">as</span> <span class="nc">Vfx</span><span class="p">;</span>
+
+<span class="k">fn</span> <span class="n">flash</span><span class="p">(</span><span class="n">target</span><span class="p">:</span> <span class="kt">object</span><span class="p">):</span> <span class="kt">bool</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nc">Visual</span><span class="p">.</span><span class="n">play_visual</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="nc">Vfx</span><span class="p">.</span><span class="n">impact_magic_blue</span><span class="p">,</span> <span class="mi">0</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>For a projectile, pass the caster first and the flight time in ticks last.
+The call queues presentation only. Schedule damage separately with
+<code>delay_ticks</code> so missing art never changes the result of a spell.</p>
+<p>The target must be a creature. Zero ticks ignores the source. A flight
+of 1–65,535 ticks requires two creatures in the same area. The call returns
+<code>false</code> for invalid inputs, a negative visual ID, a full queue or a call
+outside a simulation. The client's <a href="https://github.com/jd28/rollnw/blob/main/lib/nw/smalls/scripts/nwn1/visual_effects.smalls">profile</a>
+chooses the model and attachment for each ID.</p>
 <h2 id="next-steps">Next steps</h2>
 <ul>
 <li><a href="vscode.html">Edit scripts in VS Code</a> or <a href="language-server.html">connect a language client</a>.</li>
