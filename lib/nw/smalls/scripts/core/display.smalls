@@ -42,6 +42,8 @@ const motion_flinch = 16;
 const motion_fall = 17;
 const motion_dead = 18;
 const motion_drink = 19;
+const motion_conjure = 20;
+const motion_cast = 21;
 
 [[value_type]]
 type CreatureAnimation {

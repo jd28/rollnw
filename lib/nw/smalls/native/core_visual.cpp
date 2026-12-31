@@ -1,6 +1,7 @@
 #include "../Array.hpp"
 #include "../runtime.hpp"
 
+#include "../../gameplay/visual_effects.hpp"
 #include "../../kernel/Kernel.hpp"
 #include "../../objects/ObjectComponentSystem.hpp"
 #include "../../objects/ObjectHandle.hpp"
@@ -8,8 +9,21 @@
 #include "../../util/error_context.hpp"
 
 #include <array>
+#include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
+
+namespace nw {
+namespace {
+thread_local std::vector<VisualCue>* visual_cues = nullptr;
+}
+
+std::vector<VisualCue>* bind_visual_cues(std::vector<VisualCue>* outputs) noexcept
+{
+    return std::exchange(visual_cues, outputs);
+}
+} // namespace nw
 
 namespace nw::smalls {
 
@@ -161,6 +175,22 @@ bool valid_object(nw::ObjectHandle obj) noexcept
     return nw::kernel::objects().valid(obj);
 }
 
+bool play_visual(ObjectHandle source, ObjectHandle target, int32_t visual, int32_t flight_ticks)
+{
+    if (!visual_cues || visual_cues->size() >= 4096 || visual < 0 || flight_ticks < 0 || flight_ticks > UINT16_MAX
+        || target.type != ObjectType::creature || !valid_object(target)) { return false; }
+    if (!flight_ticks) { source = target; }
+    if (source.type != ObjectType::creature || !valid_object(source)) { return false; }
+    auto& components = kernel::objects().components();
+    const auto* from = components.find_spatial(source);
+    const auto* to = components.find_spatial(target);
+    const auto finite = [](glm::vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
+    if (!from || !to || from->area == object_invalid || from->area != to->area
+        || !finite(from->position) || !finite(to->position)) { return false; }
+    visual_cues->push_back({source, target, from->position, to->position, visual, static_cast<uint16_t>(flight_ticks)});
+    return true;
+}
+
 bool set_plt_color(nw::PltColors& colors, nw::PltLayer layer, int32_t value) noexcept
 {
     if (value < 0 || value > 255) {
@@ -203,6 +233,7 @@ void register_core_visual(Runtime& rt)
     }
 
     rt.module("core.visual")
+        .function("play_visual", &play_visual)
         .function("get_visual_states", &read_visual_rows<VisualRows::states>)
         .function("get_visual_models", &read_visual_rows<VisualRows::models>)
         .function("get_visual_lights", &read_visual_rows<VisualRows::lights>)

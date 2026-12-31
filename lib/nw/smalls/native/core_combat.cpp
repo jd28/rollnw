@@ -3,6 +3,7 @@
 #include "../../functions.hpp"
 #include "../../kernel/EventSystem.hpp"
 #include "../../objects/Creature.hpp"
+#include "../../objects/ObjectComponentSystem.hpp"
 #include "../../objects/ObjectManager.hpp"
 #include "../../rules/Dice.hpp"
 #include "../../rules/combat.hpp"
@@ -422,6 +423,17 @@ bool mark_combat_acted(nw::ObjectHandle actor)
     return cre && nw::combat::mark_acted_in_combat(cre);
 }
 
+void report_ability_damage(ObjectHandle caster, ObjectHandle target, int32_t damage)
+{
+    if (caster.type != ObjectType::creature || target.type != ObjectType::creature || damage <= 0) { return; }
+    const auto* hp = kernel::objects().components().find_vitals(target);
+    if (!hp) { return; }
+    auto& hits = combat::active_scheduler_state().recent_ability_damage;
+    if (hits.size() < 4096) {
+        hits.push_back({caster, target, damage, hp->hp_current <= 0});
+    }
+}
+
 bool execute_reaction_attack(nw::ObjectHandle reactor, nw::ObjectHandle subject)
 {
     auto* cre = as_creature(reactor);
@@ -476,6 +488,7 @@ void register_core_combat(Runtime& rt)
         .function("combat_in_combat", +[](nw::ObjectHandle actor) -> bool { return combat_in_combat(actor); })
         .function("combat_has_acted", +[](nw::ObjectHandle actor) -> bool { return combat_has_acted(actor); })
         .function("mark_combat_acted", +[](nw::ObjectHandle actor) -> bool { return mark_combat_acted(actor); })
+        .function("report_ability_damage", &report_ability_damage)
         .function("execute_reaction_attack", +[](nw::ObjectHandle reactor, nw::ObjectHandle subject) -> bool { return execute_reaction_attack(reactor, subject); })
         .function("current_tick", +[]() -> int32_t { return current_tick(); })
         .function("creature_equip_version", +[](nw::ObjectHandle obj) -> int32_t { return creature_equip_version(obj); })

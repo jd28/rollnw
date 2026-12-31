@@ -25,7 +25,8 @@ Use **Ctrl+Shift+Q** to return to the launcher.
 | Check an error | Ctrl+J for Output |
 | Find a command | Ctrl+Shift+P |
 
-Movement, the camera and item controls also work in [F9 preview](editing.md#play-preview).
+Movement, camera controls, items and [spell targeting](#target-a-spell)
+also work in [F9 preview](editing.md#play-preview).
 Use Play or Direct for combat, dialogue and quests. [Adjust the interface size
 and shortcut keys](settings.md).
 
@@ -93,6 +94,23 @@ an item to reveal a hidden bar. The keys still work while it's hidden.
 A shortcut follows the item between pages and equipment slots and shows
 its stack count. Losing the item or using the last dose clears the slot.
 Switching characters or leaving the session clears all bindings.
+
+## Target a spell
+
+In [The Missing Patrol](playtests.md#playing-the-missing-patrol), click
+a spell icon or press its key, then click the target. The number on the
+icon shows how many casts remain. Items keep their slots, so check the
+key labels if you've bound an item.
+
+| Default key | Spell | Target |
+| --- | --- | --- |
+| **F1** | Magic Missile (3 casts) | Click a living enemy. Two bolts launch a tenth of a second apart. |
+| **F2** | Cure Light Wounds (2 casts) | Click yourself or a living ally. The recruit walks into reach to heal. |
+
+Press **Escape**, right-click or press the same key to cancel targeting.
+Moving before release interrupts the cast and keeps the charge. You can
+move as soon as the first missile launches. Healing a target at full
+health keeps the charge. Check the log for damage and healing.
 
 ## Combat and recovery
 

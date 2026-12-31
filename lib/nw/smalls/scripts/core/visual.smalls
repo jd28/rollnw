@@ -1,5 +1,10 @@
 from core.types import { ResRef };
 
+// Queue a one-shot visual on a creature. Zero ticks plays at the target and
+// ignores the source. Positive flight ticks require a source in the same area.
+// False means the request was rejected. Presentation never changes gameplay.
+[[native]] fn play_visual(source: object, target: object, visual: int, flight_ticks: int): bool;
+
 const visual_model_kind_root = 0;
 const visual_model_kind_item_model = 1;
 const visual_model_kind_creature_model_part = 2;

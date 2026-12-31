@@ -60,10 +60,10 @@ choice. Click walkable ground to spawn, or press **F9** or **Escape** to
 cancel placement.
 
 The editor prepares navigation for a private copy of the area, including
-unsaved edits. Try [movement, inventory and shortcuts](gameplay.md).
+unsaved edits. Try [movement, inventory, shortcuts and spell targeting](gameplay.md).
 **Alt+F8** toggles navigation debugging. **Alt+F9** returns to the editor
-and restores its camera, selection and items. With inventory closed,
-**Escape** also ends preview.
+and restores its camera, selection and items. With inventory closed and
+no spell selected, **Escape** also ends preview.
 
 Switching areas, a server revision change or a disconnect ends preview.
 Use [Play](gameplay.md) for combat, conversations and gameplay scripts.

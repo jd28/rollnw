@@ -236,6 +236,10 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
         }
         if (!event.key.repeat) {
             const bool no_cmd_mod = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
+            if (event.key.key == SDLK_ESCAPE && cancel_ability_targeting(state.play_preview.quickbar)) {
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
             if ((event.key.key == SDLK_I && no_cmd_mod && !text_focused && !state.live_play.hud.defeated)
                 || (state.play_preview.live_inventory && event.key.key == SDLK_ESCAPE)) {
                 state.live_play.dm_jump_targeting = false;
@@ -337,6 +341,10 @@ ClientEventFlow process_client_key_down(SDL_Event& event, ClientInputDispatchSta
             const auto& layout = state.play_preview.quickbar.settings;
             const bool active = state.play_preview.session.active();
             const bool preview_mod = preview_shortcut_modifier(layout, event.key.mod);
+            if (!event.key.repeat && event.key.key == SDLK_ESCAPE && cancel_ability_targeting(state.play_preview.quickbar)) {
+                dispatch.native_handled = true;
+                return ClientEventFlow::finish;
+            }
             if (!event.key.repeat && active
                 && ((event.key.key == SDLK_I && (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0)
                     || (event.key.key == SDLK_ESCAPE && state.play_preview.inventory_visible))) {

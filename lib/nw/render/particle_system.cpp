@@ -1454,6 +1454,23 @@ void kill_particle(ParticleSystemInstance& system, size_t particle_index)
     resize_particle_sidecars(particles, live);
 }
 
+void start_projectile_particles(ParticleSystemInstance& system)
+{
+    if (!system.effect) { return; }
+    for (size_t i = 0; i < system.emitters.size(); ++i) {
+        const auto& def = system.effect->emitters[i];
+        auto& state = system.emitters[i];
+        if (!state.active || state.time != 0.0f || system.live_particles_per_emitter[i]
+            || def.emission.mode != ParticleEmissionMode::continuous
+            || def.emission.metric != ParticleSpawnMetric::per_second || def.emission.trigger_on_effect_events
+            || (def.simulation_space != ParticleSimulationSpace::emitter_attached && def.simulation_space != ParticleSimulationSpace::local)
+            || sanitize_emission_rate(eval_keyed_scalar_track(def.emission_rate_track, 0.0f)) <= 0.0f) { continue; }
+        state.inverse_world_transform = glm::inverse(state.world_transform);
+        spawn_particle(system, static_cast<uint16_t>(i), emitter_position(state));
+    }
+    build_particle_render_packets(system);
+}
+
 void trigger_particle_emitter(ParticleSystemInstance& system, uint16_t emitter_id, uint32_t burst_count)
 {
     NW_PROFILE_SCOPE();

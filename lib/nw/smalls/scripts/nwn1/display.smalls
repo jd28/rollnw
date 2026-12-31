@@ -186,6 +186,8 @@ fn creature_animations(): array!(CreatureAnimation) {
     A.push(rows, CreatureAnimation { motion = D.motion_strafe_right, clips = {"cwalkr", "ccwalkr", "walk"} });
     A.push(rows, CreatureAnimation { motion = D.motion_turn_left, clips = {"cturnl", "ccturnl"} });
     A.push(rows, CreatureAnimation { motion = D.motion_turn_right, clips = {"cturnr", "ccturnr"} });
+    A.push(rows, CreatureAnimation { motion = D.motion_conjure, clips = {"conjure1", "conjure2"}, duration = 1.5 });
+    A.push(rows, CreatureAnimation { motion = D.motion_cast, clips = {"castout"}, delay = 0.2, duration = 1.0 });
     A.push(rows, CreatureAnimation { motion = D.motion_drink, clips = {"drink"} });
     A.push(rows, CreatureAnimation { motion = D.motion_pickup, clips = {"getlow"} });
     A.push(rows, CreatureAnimation { motion = D.motion_draw_right, clips = {"drwright"} });

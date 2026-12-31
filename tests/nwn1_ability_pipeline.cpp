@@ -22,6 +22,7 @@ TEST_F(Nwn1AbilityPipeline, DispatchMatchesDomainAndAbilityAndPassesContext)
     auto& runtime = kernel::runtime();
     ASSERT_NE(runtime.load_module_from_source("test.ability_dispatch", R"(
 import nwn1.ability as Ability;
+import core.array as A;
 import core.object as O;
 from nwn1.ability import { AbilityUse, AbilityUseResult };
 
@@ -115,11 +116,54 @@ fn multiple_handlers_merge(): bool {
     return r.handled && calls == 2;
 }
 
+fn missile_rolls(): bool {
+    Ability.register_default_handlers();
+    if (Ability.projectile_ticks(10.0) != 68 || Ability.projectile_ticks(0.5) != 15
+        || Ability.projectile_ticks(0.0) != 1) { return false; }
+    var use = _make_use(Ability.domain_spell, Ability.magic_missile, 0);
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.target_is_living_enemy = true;
+    var blocked = Ability.resolve_use(use);
+    if (!blocked.handled || !blocked.consume_use || A.len(blocked.volleys) != 1
+        || blocked.volleys[0].projectile != 181 || blocked.volleys[0].impact != 250
+        || blocked.volleys[0].dice != 0) { return false; }
+    A.push(use.affected, use.target);
+    for (var level = 1; level <= 12; level += 1) {
+        use.caster_level = level;
+        var result = Ability.resolve_use(use);
+        if (!result.handled || !result.consume_use || A.len(result.volleys) != 1) { return false; }
+        var volley = result.volleys[0];
+        var count = level > 8 ? 5 : 1 + (level - 1) / 2;
+        if (volley.count != count || volley.spacing_ticks != 6 || volley.projectile != 181
+            || volley.impact != 76 || volley.dice != 1 || volley.sides != 4
+            || volley.bonus != 1) { return false; }
+    }
+    use.has_point = true;
+    return !Ability.resolve_use(use).handled;
+}
+
+fn cure_targets(): bool {
+    Ability.register_default_handlers();
+    var use = _make_use(Ability.domain_spell, Ability.cure_light_wounds, 0);
+    use.is_hostile = false;
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.target_is_living_ally = true;
+    var result = Ability.resolve_use(use);
+    if (!result.handled || !result.consume_use || A.len(result.cures) != 1
+        || result.cures[0].dice != 1 || result.cures[0].impact != 69
+        || A.len(result.volleys) != 0) { return false; }
+    use.is_hostile = true;
+    if (Ability.resolve_use(use).handled) { return false; }
+    use.is_hostile = false;
+    use.has_point = true;
+    return !Ability.resolve_use(use).handled;
+}
+
 fn registry_counts(): bool {
     Ability.clear_handlers();
     if (Ability.handler_count() != 0 || Ability.has_handlers()) { return false; }
     Ability.register_default_handlers();
-    if (Ability.handler_count() != 1 || !Ability.has_handlers()) { return false; }
+    if (Ability.handler_count() != 2 || !Ability.has_handlers()) { return false; }
     Ability.clear_handlers();
     return Ability.handler_count() == 0;
 }
@@ -131,6 +175,8 @@ fn registry_counts(): bool {
              "other_domain_is_skipped",
              "wildcard_matches_any_ability_in_domain",
              "multiple_handlers_merge",
+             "missile_rolls",
+             "cure_targets",
              "registry_counts"}) {
         auto result = runtime.execute_script("test.ability_dispatch", check);
         ASSERT_TRUE(result.ok()) << check << ": " << result.error_message;
@@ -149,7 +195,7 @@ TEST_F(Nwn1AbilityPipeline, BridgeEntryPointGatesOnAvailability)
     ASSERT_NE(creature, nullptr);
 
     const auto wizard = Class::make(10);        // CLASS_TYPE_WIZARD
-    const auto magic_missile = Spell::make(97); // SPELL_MAGIC_MISSILE
+    const auto magic_missile = Spell::make(107); // SPELL_MAGIC_MISSILE
 
     Vector<smalls::Value> args;
     args.push_back(nwn1::bridge::make_object_arg(creature->handle()));

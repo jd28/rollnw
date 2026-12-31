@@ -37,12 +37,11 @@ bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget
     std::span<SimScriptStatus> out_status,
     SimScriptTickStats& out_stats, std::vector<SimScriptAttack>* attacks)
 {
-    out_stats = {};
     if (calls.size() != out_status.size()) {
         return false;
     }
     if (attacks) { attacks->clear(); }
-    out_stats.requested = calls.size();
+    out_stats.requested += calls.size();
     if (calls.empty()) {
         return true;
     }
@@ -53,6 +52,7 @@ bool dispatch_sim_scripts(nw::smalls::Runtime& rt, const SimScriptBudget& budget
     uint64_t remaining_tick_gas = budget.per_tick_gas_budget > 0
         ? budget.per_tick_gas_budget
         : sim_default_per_tick_gas_budget;
+    remaining_tick_gas -= std::min(remaining_tick_gas, out_stats.total_gas_used);
 
     nw::Vector<nw::smalls::Value> args;
     args.reserve(2);

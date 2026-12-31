@@ -459,6 +459,7 @@ void CombatSchedulerState::clear() noexcept
     rows.clear();
     attacker_index.clear();
     recent_attacks.clear();
+    recent_ability_damage.clear();
     immediate_chain_tick = UINT64_MAX;
     immediate_chain_counts.clear();
     commit_notification_depth = 0;

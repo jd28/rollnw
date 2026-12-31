@@ -417,7 +417,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
     const auto valid_input = [&inputs](size_t index) {
         if (inputs[index].owner.type != nw::ObjectType::creature
             || inputs[index].locomotion > AreaCreatureLocomotion::dead
-            || inputs[index].action > Action::drink
+            || inputs[index].action > Action::cast
             || !std::isfinite(inputs[index].action_time) || inputs[index].action_time < 0.0f) {
             return false;
         }
@@ -453,11 +453,13 @@ AreaCreatureAnimationStats update_area_creature_animations(
 
         const auto& model = scene.static_models[model_index];
         auto* instance = scene.static_model_instance(model_index);
-        // Hand attachments have no clips of their own. Drinking hides both
-        // hands' items, pickup only the main hand. The next action restores them.
+        const auto cast = std::ranges::find(scene.casts, owner, &SceneCastState::owner);
+        // Hand attachments have no clips of their own. Drinking and casting
+        // hide both items. Pickup hides only the main hand.
         const auto& info = scene.static_area_model_info[model_index];
         if (instance && (info.main_hand_item || info.off_hand_item)) {
-            instance->visible = input->action != Action::drink && !(info.main_hand_item && input->action == Action::pickup);
+            instance->visible = cast == scene.casts.end() && input->action != Action::drink
+                && input->action != Action::conjure && input->action != Action::cast && !(info.main_hand_item && input->action == Action::pickup);
             continue;
         }
         if (!model || !instance || !instance->scene_animation_enabled
@@ -470,6 +472,18 @@ AreaCreatureAnimationStats update_area_creature_animations(
         instance->animation.overlay = {};
         LocomotionClipSelection selection;
         const auto clip = [&](Motion motion) { return find_creature_clip(*model, motions[motion].clips); };
+        // Use the same gesture for the stage, its outgoing blend and recovery.
+        // A rig may only supply the profile's default clips.
+        const auto cast_key = cast == scene.casts.end() ? input->cast_key : cast->key;
+        const auto recipe = cast_key == UINT64_MAX ? scene.cast_recipes.end() : scene.cast_recipes.find(cast_key);
+        const auto spell_clip = [&](Motion motion) {
+            if (recipe != scene.cast_recipes.end()) {
+                const auto& name = motion == Motion::conjure ? recipe->second.conjure_clip : recipe->second.cast_clip;
+                const auto index = find_render_model_animation_clip(*model, name);
+                if (index != UINT32_MAX) { return index; }
+            }
+            return clip(motion);
+        };
         const auto guard_clip = [&](Motion motion) {
             if (input->alternate_guard) {
                 const auto index = find_creature_clip(*model, motions[motion].alternate_clips);
@@ -509,6 +523,29 @@ AreaCreatureAnimationStats update_area_creature_animations(
                     if (selection.clip != UINT32_MAX) { action_time = model->animations[selection.clip].duration; }
                 }
                 break;
+            case Action::conjure:
+            case Action::cast: {
+                const bool releasing = action == Action::cast;
+                const auto motion = releasing ? Motion::cast : Motion::conjure;
+                selection.clip = spell_clip(motion);
+                if (selection.clip == UINT32_MAX) { break; }
+                const float window = input->action_duration > 0.0f ? input->action_duration : motions[motion].duration;
+                if (window <= 0.0f) { break; }
+                if (releasing && (recipe == scene.cast_recipes.end() || recipe->second.conjure_fraction > 0.f)) {
+                    const float blend = std::min(window, motions[motion].delay);
+                    if (action_time < blend) {
+                        const auto previous = spell_clip(Motion::conjure);
+                        if (previous != UINT32_MAX) {
+                            instance->animation.overlay = {previous, model->animations[previous].duration,
+                                1.0f - glm::smoothstep(0.0f, blend, action_time)};
+                        }
+                    }
+                }
+                // The model's cast event is at its last key. Sample the full
+                // clip over the gameplay window so the hand reaches it at release.
+                action_time = model->animations[selection.clip].duration * std::clamp(action_time / window, 0.0f, 1.0f);
+                break;
+            }
             case Action::drink:
                 selection.clip = clip(Motion::drink);
                 break;
@@ -546,8 +583,19 @@ AreaCreatureAnimationStats update_area_creature_animations(
                 continue;
             }
         }
+        // Keep the last casting pose over the moving base, including changes
+        // of direction during recovery. New actions take priority.
+        if (action == Action::none && cast != scene.casts.end() && cast->recovery >= 0.f) {
+            const auto index = spell_clip(Motion::cast);
+            const float blend = motions[Motion::cast].delay;
+            if (index != UINT32_MAX && blend > 0.f && cast->duration > 0.f) {
+                const float progress = std::clamp(cast->stage_time / cast->duration, 0.f, 1.f);
+                instance->animation.overlay = {index, model->animations[index].duration * progress,
+                    1.f - glm::smoothstep(0.f, blend, cast->recovery)};
+            }
+        }
         const bool overlay_changed = previous_overlay.clip != instance->animation.overlay.clip
-            || (previous_overlay.clip != UINT32_MAX && previous_overlay.time != instance->animation.overlay.time);
+            || (previous_overlay.clip != UINT32_MAX && (previous_overlay.time != instance->animation.overlay.time || previous_overlay.weight != instance->animation.overlay.weight));
         selection = {};
         switch (action == Action::pickup ? Loc::idle : input->locomotion) {
         case Loc::walking_forward:
@@ -901,6 +949,9 @@ bool restore_area_door_animation_lease(
 void advance_render_model_animation_times(PreviewScene& scene, float dt)
 {
     dt = std::max(0.0f, dt);
+    for (auto& cast : scene.casts) {
+        if (cast.recovery >= 0.f) { cast.recovery += dt; }
+    }
     for (size_t model_index = 0; model_index < scene.static_models.size(); ++model_index) {
         const auto& model = scene.static_models[model_index];
         if (!model || model->animations.empty()) {

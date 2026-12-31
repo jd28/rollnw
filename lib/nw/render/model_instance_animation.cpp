@@ -220,14 +220,17 @@ SampleResult sample_model_instance_animation_impl(
     if (animation.overlay.clip != UINT32_MAX) {
         const auto& overlay = animation.overlay;
         if (overlay.clip >= model.animations.size() || !std::isfinite(overlay.time) || overlay.time < 0.0f
+            || !std::isfinite(overlay.weight) || overlay.weight < 0.0f || overlay.weight > 1.0f
             || model.animations[overlay.clip].skeleton != clip.skeleton) {
             publish_render_model_static_node_world_transforms(*sample.instance, model);
             return SampleResult::failed_sample;
         }
-        sampled = animation.backend && animation.backend->sample(overlay.clip, overlay.time, animation.pose, false, AnimationSampleMode::overlay);
-        if (!sampled && allow_reference_fallback) {
+        // The packed backend supports replacement overlays. Blend directly
+        // into the sampled local transforms during a weighted transition.
+        sampled = overlay.weight == 1.0f && animation.backend && animation.backend->sample(overlay.clip, overlay.time, animation.pose, false, AnimationSampleMode::overlay);
+        if (!sampled && (overlay.weight < 1.0f || allow_reference_fallback)) {
             sampled = sample_clip(skeleton, model.animations[overlay.clip], overlay.time,
-                animation.pose, false, AnimationSampleMode::overlay);
+                animation.pose, false, AnimationSampleMode::overlay, overlay.weight);
         }
         if (!sampled) {
             publish_render_model_static_node_world_transforms(*sample.instance, model);
@@ -322,7 +325,7 @@ ModelInstanceAnimationSampleStats sample_changed_model_instance_animations(
                 && (!animation.enabled
                     || (inputs.clip == animation.clip && same_pose_time
                         && inputs.overlay.clip == animation.overlay.clip
-                        && (animation.overlay.clip == UINT32_MAX || inputs.overlay.time == animation.overlay.time)
+                        && (animation.overlay.clip == UINT32_MAX || (inputs.overlay.time == animation.overlay.time && inputs.overlay.weight == animation.overlay.weight))
                         && inputs.looping == animation.looping
                         && inputs.reference_fallback == allow_reference_fallback))) {
                 sample.sampled = animation.enabled;

@@ -145,6 +145,8 @@ struct SimGcSummary {
     uint64_t total_ns = 0;
 };
 
+// Accumulates into the current tick's stats, counting gas already used by
+// delayed commands. Start each tick with zeroed stats.
 // Executes a batch of Smalls script calls under strict per-call and per-tick gas
 // limits. A runaway or failing script terminates at its gas/error boundary and
 // never crashes or starves subsequent scripts in the batch (subject to the

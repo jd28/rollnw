@@ -24,6 +24,10 @@ struct AreaTilePreviewRow;
 struct ViewerFrameStats;
 }
 
+namespace nw {
+struct VisualCue;
+}
+
 namespace nw::toolset {
 struct AreaTileGridSource;
 class ObjectDocument;
@@ -150,6 +154,7 @@ public:
         std::span<const nw::ObjectSpatialState> spatial_rows,
         std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
         std::span<const nw::gameplay::ActorActionState> actions,
+        std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
         std::span<const nw::toolset::PreviewDoorVisualState> doors,
         const nw::toolset::PreviewCameraState& camera);
     bool update_toolset_preview_navigation_debug(

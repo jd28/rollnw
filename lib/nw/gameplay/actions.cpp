@@ -27,6 +27,7 @@ static_assert(std::is_trivially_copyable_v<ActorActionState>);
 
 constexpr float default_melee_attack_range = 2.5f;
 constexpr float default_ability_cast_range = 12.0f;
+constexpr int32_t ability_status_full_health = -4; // core.combat.AbilityImpactResult
 
 bool finite(glm::vec3 value)
 {
@@ -765,6 +766,11 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
                 if (state.elapsed_ticks < state.cast_ticks) { continue; }
             }
 
+            // Report only HP actually restored to a living, direct target
+            // during this release. Delayed impacts have their own reports.
+            const auto hp_before = !has_point && state.target.type == ObjectType::creature
+                ? read_actor_hp(state.target)
+                : 0;
             smalls::ProfileAbilityImpactResult impact{};
             const bool exec_ok = kernel::runtime().profile_complete_ability(
                 area, state.actor, state.ability_domain, state.ability_id,
@@ -779,7 +785,12 @@ bool complete_actor_actions(ObjectHandle area, const nav::NavWorldState& navigat
             result.applied_effects = impact.applied_effects;
             result.affected_count = impact.affected_count;
             result.changed = (impact.status == 1);
-            finish(state, result, impact.status == 1 ? ActionStatus::applied : ActionStatus::rejected);
+            if (result.changed && hp_before > 0 && kernel::objects().valid(state.target)) {
+                const auto hp_after = read_actor_hp(state.target);
+                if (hp_after > hp_before) { result.healed = hp_after - hp_before; }
+            }
+            const auto failure = impact.status == ability_status_full_health ? ActionStatus::full_health : ActionStatus::rejected;
+            finish(state, result, result.changed ? ActionStatus::applied : failure);
             continue;
         }
         auto* item = state.target.type == ObjectType::item ? kernel::objects().get<Item>(state.target) : nullptr;

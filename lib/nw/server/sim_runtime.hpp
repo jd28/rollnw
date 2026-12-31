@@ -36,6 +36,11 @@ constexpr uint8_t sim_move_axis_hold_ticks = 6;
 constexpr float sim_default_aoi_radius = 60.0f;
 constexpr float sim_default_pickup_reach = gameplay::default_pickup_reach;
 
+// Translate one actor's ability commands into simulation requests. Reject
+// the batch on malformed commands or a failed profile policy lookup.
+Status resolve_ability_requests(ObjectHandle actor, uint32_t actor_index,
+    std::span<const SimCommand> commands, std::span<gameplay::ActorActionRequest> requests);
+
 struct SimLootState {
     ObjectHandle actor{}, chest{};
     uint64_t version = 0;
@@ -388,10 +393,10 @@ bool dispatch_sim_area_transitions(SimRuntime& runtime,
 size_t enqueue_sim_events(SimRuntime& runtime, std::span<const gameplay::GameEvent> events);
 
 // Immediately drains and dispatches all queued runtime.game_events under
-// runtime.script_budget without advancing the simulation clock.
+// the remaining script budget in out_stats without advancing the clock.
 bool flush_sim_events(SimRuntime& runtime, SimScriptTickStats& out_stats);
 
-// At the end of the world's script phase, spend the remaining tick budget.
+// Run arrivals before damage/death processing, sharing the tick's script budget.
 // A separate event flush never advances timers.
 void dispatch_delayed_commands(SimRuntime& runtime, SimScriptTickStats& stats);
 

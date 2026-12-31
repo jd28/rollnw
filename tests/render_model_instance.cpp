@@ -474,6 +474,14 @@ TEST(RenderModelInstance, OverlayChangesInvalidateRetainedPosesAndPreserveOtherC
         EXPECT_EQ(instance.animation.pose.local[0].scale, base.scale);
         EXPECT_NE(instance.animation.pose.local[0].rotation, base.rotation);
         EXPECT_EQ(sample_changed_model_instance_animations(samples).reused_count, 1u);
+        const auto full = instance.animation.pose.local[0].rotation;
+        instance.animation.overlay.weight = 0.5f;
+        EXPECT_EQ(sample_changed_model_instance_animations(samples).reused_count, 0u);
+        EXPECT_NEAR(std::abs(glm::dot(instance.animation.pose.local[0].rotation,
+                        glm::slerp(base.rotation, full, 0.5f))),
+            1.0f, 0.0001f);
+        EXPECT_EQ(sample_changed_model_instance_animations(samples).reused_count, 1u);
+        instance.animation.overlay.weight = 1.0f;
         instance.animation.overlay.time = 0.6f;
         EXPECT_EQ(sample_changed_model_instance_animations(samples).reused_count, 0u);
         instance.animation.time = 0.7f;
@@ -483,7 +491,8 @@ TEST(RenderModelInstance, OverlayChangesInvalidateRetainedPosesAndPreserveOtherC
         EXPECT_EQ(sample_changed_model_instance_animations(samples).reused_count, 0u);
         EXPECT_EQ(instance.animation.pose.local[0].rotation, base.rotation);
         for (const auto bad : {AnimationOverlay{99, 0.0f}, AnimationOverlay{1, -1.0f},
-                 AnimationOverlay{1, std::numeric_limits<float>::quiet_NaN()}}) {
+                 AnimationOverlay{1, std::numeric_limits<float>::quiet_NaN()},
+                 AnimationOverlay{1, 0.0f, -0.1f}, AnimationOverlay{1, 0.0f, 1.1f}}) {
             instance.animation.overlay = bad;
             EXPECT_EQ(sample_changed_model_instance_animations(samples).failed_sample_count, 1u);
             EXPECT_EQ(sample_changed_model_instance_animations(samples).reused_count, 0u);

@@ -1498,6 +1498,49 @@ TEST(PreviewModelAnimation, CombatClipsSampleConfirmedActionTimeAndRestoreIdle)
     }
 }
 
+TEST(PreviewModelAnimation, SpellGestureSurvivesBothBlendsAndFallsBackForMissingClips)
+{
+    namespace viewer = nw::render::viewer;
+    using Action = viewer::AreaCreatureActionAnimation;
+    const nw::ObjectHandle owner{.id = nw::ObjectID{1}, .type = nw::ObjectType::creature};
+    viewer::PreviewScene scene;
+    scene.is_area = true;
+    auto model = make_two_clip_render_model("caster");
+    model->animations[0].name = "conjure1";
+    model->animations[1].name = "castout";
+    for (const auto name : {"conjure2", "castup", "pause1"}) {
+        auto clip = model->animations[0];
+        clip.name = name;
+        model->animations.push_back(std::move(clip));
+    }
+    scene.add(std::move(model));
+    scene.static_area_model_info[0] = {.kind = nw::ObjectType::creature, .object = owner};
+    auto& recipe = scene.cast_recipes[100];
+    recipe.conjure_fraction = 0.6f;
+    recipe.conjure_clip = "conjure2";
+    recipe.cast_clip = "castup";
+    viewer::AreaCreatureAnimationInput input{.owner = owner, .action_time = 0.1f, .action = Action::conjure, .action_duration = 1.f, .cast_key = 100};
+    const auto& animation = scene.static_model_instance(0)->animation;
+    const auto apply = [&] {
+        EXPECT_EQ(viewer::update_area_creature_animations(scene, {&input, 1}).missing_clip_count, 0u);
+        return animation.clip;
+    };
+    EXPECT_EQ(apply(), 2u);
+    input.action = Action::cast;
+    EXPECT_EQ(apply(), 3u);
+    EXPECT_EQ(animation.overlay.clip, 2u);
+    recipe.conjure_fraction = 0.f;
+    EXPECT_EQ(apply(), 3u);
+    EXPECT_EQ(animation.overlay.clip, UINT32_MAX);
+    input = {.owner = owner};
+    scene.casts.push_back({owner, 100, 1.f, 1.f, true, 0.f});
+    EXPECT_EQ(apply(), 4u);
+    EXPECT_EQ(animation.overlay.clip, 3u);
+    recipe.cast_clip = "unavailable";
+    EXPECT_EQ(apply(), 4u);
+    EXPECT_EQ(animation.overlay.clip, 1u);
+}
+
 TEST(PreviewModelAnimation, MainHandAndDeathUseProfileClipsAndRetainTheLastPose)
 {
     namespace viewer = nw::render::viewer;

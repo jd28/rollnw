@@ -33,6 +33,8 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.inventory_dirty = true;
     preview.pending_item.reset();
     preview.pending_visibility.reset();
+    preview.pending_sounds.clear();
+    preview.pending_heal = 0;
     preview.inventory_actor = ObjectHandle{};
     preview.inventory_selection = ObjectHandle{};
     preview.inventory_rows = {};
@@ -142,10 +144,18 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
             preview.locomotion_rows);
         const bool tick_ok
             = tick_stats.status == PreviewStatus::ok;
+        if (tick_stats.ability_damage > 0) {
+            LOG_F(INFO, "[ability] Spell hit for {} damage.", tick_stats.ability_damage);
+        }
         if (tick_stats.action_result.status != PreviewItemStatus::none) {
-            if (tick_stats.action_result.healed > 0) { preview.pending_heal = tick_stats.action_result.healed; }
             const auto status = tick_stats.action_result.status;
-            if (status != PreviewItemStatus::accepted && status != PreviewItemStatus::applied
+            if (toolset_preview_action_state(preview.session).kind == gameplay::ActionKind::use_ability) {
+                if (tick_stats.action_result.healed > 0) { LOG_F(INFO, "[ability] Restored {} HP.", tick_stats.action_result.healed); }
+                if (status == PreviewItemStatus::full_health) { LOG_F(INFO, "[ability] Target is already at full health."); }
+                if (status == PreviewItemStatus::rejected) { LOG_F(INFO, "[ability] The cast failed or was interrupted."); }
+            } else if (tick_stats.action_result.healed > 0) {
+                preview.pending_heal = tick_stats.action_result.healed;
+            } else if (status != PreviewItemStatus::accepted && status != PreviewItemStatus::applied
                 && status != PreviewItemStatus::cancelled) {
                 LOG_F(INFO, "[inventory] {}", preview_item_message(tick_stats.action_result));
             }
@@ -175,7 +185,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
                     tick_stats.output_count),
                 std::span{preview.locomotion_rows}.first(
                     tick_stats.output_count),
-                actions,
+                actions, tick_stats.visual_cues, preview.pending_sounds,
                 toolset_preview_door_visual_states(
                     preview.session),
                 preview.session.camera());
@@ -203,6 +213,10 @@ void apply_play_preview_pointer_action(ClientRenderer& renderer, PlayPreviewStat
     clear_preview_pointer_action(
         input.pending);
     preview.pending_item.reset();
+    if (preview.quickbar.targeting) {
+        target_quickbar_ability(preview, renderer.pick_live_area_object(point.x, point.y, viewport));
+        return;
+    }
     const auto item = renderer.update_viewer_area_item_hover(point, viewport);
     if (item.type == ObjectType::placeable) {
         preview.session.queue_loot({.target = item, .kind = server::SimCommandKind::interact_placeable});

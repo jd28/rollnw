@@ -249,6 +249,12 @@ struct ToolsetPreviewSession::Impl {
     size_t approaching_index = 0;
     ObjectHandle open_container{};
     std::optional<server::SimCommand> pending_loot;
+    std::optional<gameplay::ActorActionRequest> pending_ability;
+    struct SpellTarget {
+        ObjectHandle authored;
+        ObjectHandle copy;
+    };
+    Vector<SpellTarget> spell_targets;
     Vector<ObjectHandle> ground_items;
     uint64_t service_generation = 0;
     uint64_t item_revision = 0;
@@ -312,6 +318,8 @@ struct ToolsetPreviewSession::Impl {
         loot = {};
         approaching = ObjectHandle{};
         pending_loot.reset();
+        pending_ability.reset();
+        spell_targets.clear();
         open_container = ObjectHandle{};
         ground_items.clear();
         service_generation = 0;
@@ -739,6 +747,56 @@ PreviewSessionStartResult start_toolset_preview(
     return result;
 }
 
+bool ToolsetPreviewSession::queue_ability(const server::SimCommand& command)
+{
+    if (!active() || impl_->pending_ability || command.target.type != ObjectType::creature
+        || (command.flags & server::sim_command_flag_has_point)) { return false; }
+    auto& state = *impl_;
+    gameplay::ActorActionRequest request;
+    if (server::resolve_ability_requests(state.actor, 0, {&command, 1}, {&request, 1}) != server::Status::ok) { return false; }
+    auto& objects = kernel::objects();
+    // The caster already belongs to the detached preview. Only authored
+    // targets need a private copy to retain changes between casts.
+    if (command.target == state.actor) {
+        if (command.flags & server::sim_command_flag_hostile) { return false; }
+    } else {
+        auto* detached = objects.get<Area>(state.item_area);
+        const auto* authored = objects.get<Area>(state.area);
+        const auto* source = objects.get<Creature>(command.target);
+        if (!source || !authored || !detached || std::ranges::find(authored->creatures, source) == authored->creatures.end()) { return false; }
+
+        const std::array actors{state.actor, command.target};
+        std::array<int32_t, 2> factions{-1, -1};
+        kernel::runtime().profile_enemy_factions(actors, factions);
+        const bool hostile = command.flags & server::sim_command_flag_hostile;
+        if (factions[0] < 0 || factions[1] < 0 || hostile != (factions[0] != factions[1])) { return false; }
+
+        const auto found = std::ranges::find(state.spell_targets, command.target, &Impl::SpellTarget::authored);
+        if (found == state.spell_targets.end()) {
+            nlohmann::json archive;
+            if (!object_to_component_propset_json(source, archive, &kernel::runtime(), SerializationProfile::instance)) { return false; }
+            auto* clone = objects.load_instance<Creature>(archive);
+            if (!clone) { return false; }
+            if (!objects.components().set_area(clone->handle(), state.item_area.id)) {
+                objects.destroy(clone->handle());
+                return false;
+            }
+            detached->creatures.push_back(clone);
+            state.spell_targets.push_back({command.target, clone->handle()});
+            const gameplay::GameEvent spawn{.target = clone->handle(), .kind = gameplay::GameEventKind::creature_spawn};
+            gameplay::enqueue_game_events(state.runtime.game_events, {&spawn, 1});
+            request.target = clone->handle();
+        } else {
+            request.target = found->copy;
+            if (!objects.valid(request.target)) { return false; }
+        }
+    }
+    const auto* hp = objects.components().find_vitals(request.target);
+    if (!hp || hp->hp_current <= 0) { return false; }
+    state.pending_ability = request;
+    return true;
+}
+
 bool ToolsetPreviewSession::queue_loot(const server::SimCommand& command)
 {
     if (!active() || (command.kind != server::SimCommandKind::loot && command.kind != server::SimCommandKind::stack_item && command.kind != server::SimCommandKind::interact_placeable)) { return false; }
@@ -988,7 +1046,7 @@ PreviewTickStats tick_toolset_preview(
             clear_door_action();
         }
 
-        if (direct_input || (sample.flags & (preview_input_cancel | preview_input_click_target | preview_input_click_door | preview_input_item_action))) {
+        if (state.pending_ability || direct_input || (sample.flags & (preview_input_cancel | preview_input_click_target | preview_input_click_door | preview_input_item_action))) {
             state.approaching = ObjectHandle{};
         }
         auto& events = state.runtime.game_events;
@@ -1026,7 +1084,8 @@ PreviewTickStats tick_toolset_preview(
         const bool interrupt = direct_input || (sample.flags & (preview_input_cancel | preview_input_click_door)) != 0;
         const bool has_action = action.previous.kind != gameplay::ActionKind::cancel
             || (action.phase != gameplay::ActionPhase::idle && action.phase != gameplay::ActionPhase::finished);
-        if ((interrupt && has_action) || (!interrupt && (sample.flags & (preview_input_click_target | preview_input_item_action)) != 0)) {
+        const auto ability = std::exchange(state.pending_ability, std::nullopt);
+        if ((interrupt && has_action) || (!interrupt && (ability || (sample.flags & (preview_input_click_target | preview_input_item_action)) != 0))) {
             gameplay::ActorActionRequest request{.actor_index = 0};
             if (!interrupt && (sample.flags & preview_input_item_action) != 0) {
                 request.kind = sample.item_action.action;
@@ -1040,6 +1099,8 @@ PreviewTickStats tick_toolset_preview(
                     request.drop_at_point = true;
                     request.destination = *sample.item_action.drop_position;
                 }
+            } else if (!interrupt && ability && !(sample.flags & preview_input_click_target)) {
+                request = *ability;
             } else if (!interrupt) {
                 request.kind = gameplay::ActionKind::move_to;
                 request.target = state.approaching;
@@ -1266,7 +1327,8 @@ PreviewTickStats tick_toolset_preview(
             stats.status = PreviewStatus::actor_failed;
             break;
         }
-        if (action_results[0].changed) {
+        // A failed cast can still consume a prepared slot.
+        if (action_results[0].changed || action_results[0].ability_status != 0) {
             ++state.item_revision;
             if (action.kind == gameplay::ActionKind::pickup || action.kind == gameplay::ActionKind::drop) {
                 const auto* area = kernel::objects().get<Area>(state.item_area);
@@ -1302,10 +1364,17 @@ PreviewTickStats tick_toolset_preview(
             server::close_loot(state.loot, events);
         }
         server::SimScriptTickStats scripts;
+        server::dispatch_delayed_commands(state.runtime, scripts);
+        auto& impacts = state.runtime.world.combat_scheduler.recent_ability_damage;
+        for (const auto& hit : impacts) {
+            if (hit.caster == state.actor) {
+                stats.ability_damage += std::min(hit.damage, INT32_MAX - stats.ability_damage);
+            }
+        }
+        impacts.clear();
         if (!events.pending.empty()) {
             server::flush_sim_events(state.runtime, scripts);
         }
-        server::dispatch_delayed_commands(state.runtime, scripts);
         if (state.loot.dirty) {
             if (state.loot.chest == ObjectHandle{}) { state.open_container = ObjectHandle{}; }
             ++state.item_revision;
@@ -1322,6 +1391,15 @@ PreviewTickStats tick_toolset_preview(
         ++state.runtime.world.clock.current_tick;
     }
 
+    // The preview sim targets detached copies. Sockets belong to the authored
+    // models in the viewport. Keep every cue from the whole fixed-step batch.
+    stats.visual_cues.swap(state.runtime.world.visual_cues);
+    for (auto& cue : stats.visual_cues) {
+        for (const auto& row : state.spell_targets) {
+            if (cue.target == row.copy) { cue.target = row.authored; }
+            if (cue.source == row.copy) { cue.source = row.authored; }
+        }
+    }
     spatial_output[0] = state.spatial;
     locomotion_output[0] = state.locomotion;
     stats.output_count = 1;

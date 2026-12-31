@@ -3,12 +3,17 @@
 #include <nw/formats/Tileset.hpp>
 #include <nw/gameplay/actions.hpp>
 #include <nw/kernel/Kernel.hpp>
+#include <nw/kernel/ModelCache.hpp>
 #include <nw/kernel/TwoDACache.hpp>
 #include <nw/log.hpp>
 #include <nw/nav/NavGeometry.hpp>
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Equips.hpp>
+#include <nw/render/nwn/model_loader.hpp>
+#include <nw/render/nwn/nwn_animation.hpp>
+#include <nw/render/projectile_motion.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
+#include <nw/render/viewer/visual_playback.hpp>
 #include <nw/resources/ResourceManager.hpp>
 #include <nw/server/sim_navigation.hpp>
 #include <nw/server/sim_world.hpp>
@@ -482,6 +487,307 @@ void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position
     trigger_particle_emitter(row.system, 0);
 }
 
+namespace {
+
+// A distance emitter can travel around a stationary target through animated
+// parents. Sample those paths once, without keeping a skeleton per burst.
+std::vector<glm::vec3> sample_emitter_paths(const model::Mdl& mdl, const model::Animation& animation,
+    std::span<const render::CompiledParticleEmitter> emitters)
+{
+    using namespace render;
+    if (std::ranges::none_of(emitters, [](const auto& e) {
+            return e.emission.metric == ParticleSpawnMetric::per_distance;
+        })) { return {}; }
+    // Keep at most 4096 positions per recipe. Oversize or incomplete clips
+    // use the imported static transforms.
+    const float steps = std::ceil(animation.length * gameplay::action_ticks_per_second);
+    if (!(steps >= 1.f && steps < 4096.f) || emitters.size() > 4096 / (size_t(steps) + 1)) { return {}; }
+    std::vector<int32_t> nodes;
+    const auto rig = nwn::build_nwn_skeleton(mdl, nodes);
+    if (rig.joints.empty()) { return {}; }
+    const auto clip = nwn::build_nwn_clip(animation, rig, 0, 1.f);
+    if (std::ranges::none_of(clip.tracks, [](const auto& t) {
+            return t.translations.size() > 1 || t.rotations.size() > 1 || t.scales.size() > 1;
+        })) { return {}; }
+    std::vector<uint32_t> joints;
+    for (const auto& emitter : emitters) {
+        const auto node = emitter.attachment.emitter_attachment_point;
+        if (node >= rig.node_to_joint.size() || rig.node_to_joint[node] < 0) { return {}; }
+        joints.push_back(static_cast<uint32_t>(rig.node_to_joint[node]));
+    }
+    Pose pose;
+    std::vector<glm::vec3> samples;
+    samples.reserve((size_t(steps) + 1) * joints.size());
+    for (size_t i = 0; i <= size_t(steps); ++i) {
+        if (!sample_clip(rig, clip, animation.length * (float(i) / steps), pose, false)) { return {}; }
+        build_model_matrices(rig, pose);
+        for (const auto joint : joints) {
+            const glm::vec3 position{pose.model[joint][3]};
+            if (!finite_vec3(position)) { return {}; }
+            samples.push_back(position);
+        }
+    }
+    return samples;
+}
+
+// Only the first use in a scene reads the profile and compiles local art.
+render::viewer::SceneVisualRecipe import_visual(const std::string& name, std::string socket, bool attached)
+{
+    using namespace render::viewer;
+    if (name.empty() || name.size() > Resref::maximum_size
+        || !kernel::resman().contains({Resref{name}, ResourceType::mdl})) { return {}; }
+    const auto mdl = kernel::models().acquire(name);
+    if (!mdl) { return {}; }
+    const auto clip = preferred_model_animation_name(*mdl, PreferredModelAnimationContext::sequence_effect);
+    const auto* animation = mdl->model.find_animation(clip);
+    auto data = std::make_shared<SceneParticleDefinition>();
+    data->import = model::import_particle_effect(*mdl, clip, false);
+    if (data->import.effect.emitters.empty()) { return {}; }
+    if (attached) {
+        for (auto& emitter : data->import.effect.emitters) {
+            emitter.simulation_space = render::ParticleSimulationSpace::local;
+        }
+    }
+    data->compiled = render::compile_particle_effect(data->import.effect);
+    if (data->compiled.effect.emitters.empty()) { return {}; }
+    const float duration = animation && std::isfinite(animation->length) && animation->length > 0.0f
+        ? animation->length
+        : 1.0f;
+    SceneVisualRecipe recipe{std::move(data), {}, std::move(socket), duration, false, {}, {}, {}};
+    if (animation) { recipe.emitter_positions = sample_emitter_paths(*mdl, *animation, recipe.particles->compiled.effect.emitters); }
+    if (attached) { recipe.lights = render::nwn::import_nwn_effect_lights(*mdl); }
+    return recipe;
+}
+
+std::string recipe_text(const smalls::Value& row, std::string_view field)
+{
+    auto& rt = kernel::runtime();
+    const auto value = rt.read_struct_field(row.data.hptr, row.type_id, field);
+    if (value.type_id != rt.string_type() || value.storage != smalls::ValueStorage::heap || !value.data.hptr.value) { return {}; }
+    return std::string{rt.get_string_view(value.data.hptr)};
+}
+
+Resref recipe_sound(const smalls::Value& row, std::string_view field)
+{
+    const auto name = recipe_text(row, field);
+    return name.empty() || name.size() > Resref::maximum_size ? Resref{} : Resref{name};
+}
+
+bool valid_recipe(const smalls::ExecutionResult& result, size_t fields)
+{
+    const auto& row = result.value;
+    if (!result.ok() || row.storage != smalls::ValueStorage::heap || !row.data.hptr.value) { return false; }
+    const auto* shape = kernel::runtime().get_struct_def(row.type_id);
+    return shape && shape->field_count == fields;
+}
+
+render::viewer::SceneVisualRecipe load_visual_recipe(int32_t visual)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("visual_recipe");
+    if (profile.empty()) { return {}; }
+    const auto result = rt.execute_script(profile, "visual_recipe", {smalls::Value::make_int(visual)});
+    if (!valid_recipe(result, 5)) { return {}; }
+    const auto& row = result.value;
+    const auto path = rt.read_struct_field(row.data.hptr, row.type_id, "burst_up");
+    if (path.type_id != rt.bool_type()) { return {}; }
+    auto source = recipe_text(row, "source_socket");
+    auto recipe = import_visual(recipe_text(row, "model"), recipe_text(row, "target_socket"), false);
+    recipe.source_socket = std::move(source);
+    recipe.burst_up = path.data.bval;
+    recipe.sound = recipe_sound(row, "sound");
+    return recipe;
+}
+
+render::viewer::SceneCastRecipe load_cast_recipe(int32_t domain, int32_t ability)
+{
+    auto& rt = kernel::runtime();
+    const auto profile = rt.profile_module_for_hook("cast_recipe");
+    if (profile.empty()) { return {}; }
+    const auto result = rt.execute_script(profile, "cast_recipe", {smalls::Value::make_int(domain), smalls::Value::make_int(ability)});
+    if (!valid_recipe(result, 11)) { return {}; }
+    const auto& row = result.value;
+    const auto split = rt.read_struct_field(row.data.hptr, row.type_id, "conjure_fraction");
+    if (split.type_id != rt.float_type() || !std::isfinite(split.data.fval)
+        || split.data.fval < 0.0f || split.data.fval > 1.0f) { return {}; }
+    render::viewer::SceneCastRecipe phases{
+        split.data.fval,
+        import_visual(recipe_text(row, "conjure"), recipe_text(row, "conjure_socket"), true),
+        import_visual(recipe_text(row, "cast"), recipe_text(row, "cast_socket"), true),
+        {recipe_sound(row, "male_voice"), recipe_sound(row, "female_voice")},
+        recipe_text(row, "conjure_clip"), recipe_text(row, "cast_clip")};
+    phases.conjure.sound = recipe_sound(row, "conjure_sound");
+    phases.cast.sound = recipe_sound(row, "cast_sound");
+    return phases;
+}
+
+} // namespace
+
+void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue> cues, PlaySounds& sounds)
+{
+    using namespace render;
+    using namespace render::viewer;
+    if (cues.empty()) { return; }
+    if (scene.runtime_update_indices_dirty) { scene.rebuild_runtime_update_indices(); }
+    auto& rows = scene.particles;
+    size_t cursor = 0;
+    size_t playback_count = 0;
+    for (const auto& cue : cues) {
+        if (cue.visual < 0 || !finite_vec3(cue.origin) || !finite_vec3(cue.destination)) { continue; }
+        auto it = scene.visual_recipes.find(cue.visual);
+        if (it == scene.visual_recipes.end()) {
+            auto recipe = load_visual_recipe(cue.visual);
+            if (!recipe.particles && recipe.sound.empty()) { continue; }
+            it = scene.visual_recipes.emplace(cue.visual, std::move(recipe)).first;
+        }
+        const auto& recipe = it->second;
+        const bool traveling = cue.flight_ticks > 0;
+        const float flight = float(cue.flight_ticks) / gameplay::action_ticks_per_second;
+        if (!recipe.sound.empty() && sounds.size() < live_recent_event_limit) {
+            sounds.push_back({.resource = recipe.sound, .duration_seconds = flight});
+        }
+        if (!recipe.particles) { continue; }
+        const auto target = visual_anchor(scene, cue.target, recipe.target_socket, cue.destination + glm::vec3{0, 0, 1.0f});
+        const auto origin = traveling
+            ? visual_anchor(scene, cue.source, recipe.source_socket, cue.origin + glm::vec3{0, 0, 1.25f})
+            : target;
+        // Reuse only completed systems. Multiple missiles can share a recipe
+        // but must never share their positions, clocks or particle tails.
+        while (cursor < rows.size()) {
+            const auto& row = rows[cursor];
+            if (row.playback) {
+                ++playback_count;
+                if (row.playback->cast_key == UINT64_MAX && row.animation_time >= row.playback->duration && row.system.particles.core.position.empty()) { break; }
+            }
+            ++cursor;
+        }
+        if (cursor == rows.size()) {
+            // Bound outstanding effects across batches, including long flights.
+            if (playback_count >= live_recent_event_limit) { break; }
+            rows.emplace_back(recipe.particles);
+            ++playback_count;
+        } else {
+            rows[cursor] = SceneParticleSystem{recipe.particles};
+        }
+        auto& row = rows[cursor];
+        const auto control = recipe.burst_up ? projectile_burst_control(origin, target, float(cursor) * 12.9898f) : origin;
+        const float duration = traveling ? flight : recipe.duration;
+        row.playback = SceneVisualPlayback{cue.target, origin, target, control, duration, cue.visual, traveling};
+        position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, origin), 0.f, true);
+        if (traveling) { start_projectile_particles(row.system); }
+        if (recipe.particles->import.effect_events.empty()) {
+            for (size_t i = 0; i < row.system.emitters.size(); ++i) {
+                if (row.system.effect->emitters[i].emission.mode == ParticleEmissionMode::event_burst) {
+                    trigger_particle_emitter(row.system, static_cast<uint16_t>(i));
+                }
+            }
+        }
+        ++cursor;
+    }
+}
+
+void apply_cast_animation(render::viewer::AreaCreatureAnimationInput& input, float seconds,
+    int32_t domain, int32_t ability, uint32_t duration_ticks, render::viewer::PreviewScene* scene)
+{
+    using Action = render::viewer::AreaCreatureActionAnimation;
+    const auto& motions = creature_animations();
+    float conjure = motions[CreatureMotion::conjure].duration;
+    float total = conjure + motions[CreatureMotion::cast].duration;
+    input.cast_key = UINT64_MAX;
+    if (scene && ability >= 0 && domain >= 0 && domain <= 3) {
+        const auto key = (uint64_t(domain) << 32) | uint32_t(ability);
+        auto [it, added] = scene->cast_recipes.try_emplace(key);
+        if (added) { it->second = load_cast_recipe(domain, ability); }
+        if (it->second.conjure_fraction >= 0.0f) {
+            if (duration_ticks) { total = float(duration_ticks) / gameplay::action_ticks_per_second; }
+            conjure = total * it->second.conjure_fraction;
+            input.cast_key = key;
+        }
+    }
+    const bool releasing = seconds >= conjure && total > conjure;
+    input.combat_ready = false;
+    input.action = releasing ? Action::cast : Action::conjure;
+    input.action_duration = releasing ? total - conjure : conjure;
+    input.action_time = std::min(input.action_duration, releasing ? seconds - conjure : seconds);
+}
+
+// Both F9 and live supply the complete animation batch. Casting particles are
+// owned by the current phase. Cancellation or disappearance removes them
+// immediately, without touching already released projectiles.
+void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const render::viewer::AreaCreatureAnimationInput> animations, PlaySounds& sounds)
+{
+    using namespace render::viewer;
+    if (scene.cast_recipes.empty() || (scene.casts.empty() && std::ranges::none_of(animations, [](const auto& input) { return input.cast_key != UINT64_MAX; }))) { return; }
+    using Action = AreaCreatureActionAnimation;
+    const float blend = creature_animations()[CreatureMotion::cast].delay;
+    auto& casts = scene.casts;
+    size_t retained = 0;
+    for (auto cast : casts) {
+        const auto it = std::ranges::find(animations, cast.owner, &AreaCreatureAnimationInput::owner);
+        if (it != animations.end() && it->cast_key == cast.key && cast.recovery < 0.f) {
+            // The chant and conjuring audio can continue through the gesture.
+            if (!cast.releasing && it->action == Action::cast) { continue; }
+            if (cast.releasing == (it->action == Action::cast) && it->action_time >= cast.stage_time) {
+                cast.stage_time = it->action_time;
+                casts[retained++] = cast;
+                continue;
+            }
+        }
+        if (cast.recovery < 0.f) {
+            sounds.push_back({.resource = {}, .caster = cast.owner});
+            cast.recovery = 0.f;
+        }
+        // Only a nearly complete release blends back to locomotion.
+        if (it != animations.end() && it->action == Action::none && it->locomotion != AreaCreatureLocomotion::dead
+            && cast.releasing && cast.stage_time + blend >= cast.duration && cast.recovery < blend) {
+            casts[retained++] = cast;
+        }
+    }
+    casts.resize(retained);
+    size_t count = 0;
+    auto write = scene.particles.begin();
+    for (auto it = scene.particles.begin(); it != scene.particles.end(); ++it) {
+        if (it->playback) {
+            auto& playback = *it->playback;
+            if (playback.cast_key != UINT64_MAX) {
+                const auto active = std::ranges::find(casts, playback.target, &SceneCastState::owner);
+                if (active == casts.end() || active->recovery >= 0.f) { continue; }
+                playback.stage_time = active->stage_time;
+                ++count;
+            } else if (it->animation_time < playback.duration || !it->system.particles.core.position.empty()) {
+                ++count;
+            }
+        }
+        if (write != it) { *write = std::move(*it); }
+        ++write;
+    }
+    scene.particles.erase(write, scene.particles.end());
+    for (const auto& input : animations) {
+        if (input.cast_key == UINT64_MAX || casts.size() >= live_recent_event_limit
+            || std::ranges::find(casts, input.owner, &SceneCastState::owner) != casts.end()) { continue; }
+        const bool releasing = input.action == Action::cast;
+        const auto& phases = scene.cast_recipes.at(input.cast_key);
+        const auto& recipe = releasing ? phases.cast : phases.conjure;
+        casts.push_back({input.owner, input.cast_key, input.action_time, input.action_duration, releasing});
+        if (!recipe.sound.empty()) {
+            sounds.push_back({recipe.sound, input.owner, input.action_time});
+        }
+        if (!releasing) {
+            const auto& models = scene.area_object_model_indices;
+            const auto model = std::ranges::lower_bound(models, input.owner, std::less<>{}, &AreaObjectModelIndexEntry::object);
+            if (model != models.end() && model->object == input.owner && model->model_index < scene.static_area_model_info.size()) {
+                const auto variant = scene.static_area_model_info[model->model_index].body_variant;
+                const auto voice = phases.voices[variant == 1 ? 1 : 0];
+                if (!voice.empty()) { sounds.push_back({voice, input.owner, input.action_time}); }
+            }
+        }
+        if (!recipe.particles || count >= live_recent_event_limit) { continue; }
+        auto& row = scene.particles.emplace_back(recipe.particles);
+        row.playback = SceneVisualPlayback{.target = input.owner, .duration = input.action_duration, .cast_key = input.cast_key, .releasing = releasing, .stage_time = input.action_time};
+        ++count;
+    }
+}
+
 void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uint16_t pose) noexcept
 {
     using Action = render::viewer::AreaCreatureActionAnimation;
@@ -500,7 +806,7 @@ void apply_item_animation(render::viewer::AreaCreatureAnimationInput& input, uin
 bool build_live_scene_frame_updates(const LivePlaySession& session,
     double render_time_s,
     PreviewCameraState& camera,
-    LiveSceneFrameUpdates& out)
+    LiveSceneFrameUpdates& out, render::viewer::PreviewScene* scene)
 {
     out.poses.clear();
     out.damage.clear();
@@ -590,6 +896,15 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
                     animation.action = Action::fall;
                     animation.action_time = age;
                 }
+            } else if (locomotion != Loc::dead && actor.current.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
+                && actor.cast_tick != UINT64_MAX) {
+                const auto& cast = actor.current.cast;
+                // Release events start projectiles immediately. Use the same
+                // clock for the gesture, leaving position interpolation alone.
+                const auto now = compute_live_continuous_tick(session, render_time_s + live_interpolation_delay_s);
+                const auto cast_seconds = static_cast<float>((now - double(actor.cast_tick)) / ticks_per_second);
+                apply_cast_animation(animation, std::max(0.f, cast_seconds),
+                    cast.domain, cast.ability, cast.duration_ticks, scene);
             } else if (pose.item_pose && (locomotion == Loc::idle || (locomotion != Loc::dead && gameplay::is_drink_pose(pose.item_pose)))) {
                 apply_item_animation(animation, pose.item_pose);
             } else if (locomotion == Loc::idle) {
@@ -1305,6 +1620,7 @@ void collect_live_interactive_pick_candidates(const LivePlaySession& session,
 void reset_live_play_runtime(LivePlayRuntime& runtime) noexcept
 {
     runtime.fixed_step = {};
+    runtime.pending_sounds.clear();
     runtime.tick_inputs = {};
     runtime.scene_installed = false;
     runtime.scene_build_failed = false;
@@ -1865,10 +2181,11 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
     // Sample interpolated poses & apply batch spatial + animation updates + follow camera.
     const glm::vec3 previous_focus = runtime.camera.focus;
     viewer.set_open_area_containers(session.open_containers);
-    if (build_live_scene_frame_updates(session, render_time_s, runtime.camera, runtime.frame_updates)) {
+    if (build_live_scene_frame_updates(session, render_time_s, runtime.camera, runtime.frame_updates, viewer.scene())) {
         if (!runtime.frame_updates.spatial_rows.empty()) {
             (void)viewer.update_area_object_spatial_states(runtime.frame_updates.spatial_rows);
         }
+        if (viewer.scene()) { sync_cast_visuals(*viewer.scene(), runtime.frame_updates.creature_animations, runtime.pending_sounds); }
         if (!runtime.frame_updates.creature_animations.empty()) {
             (void)viewer.update_area_creature_animations(runtime.frame_updates.creature_animations);
         }
@@ -1892,6 +2209,11 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             runtime.physics_world_ready ? &runtime.physics_world : nullptr,
             &runtime.camera_physics_state,
             glm::dot(focus_step, focus_step) > live_teleport_distance_squared);
+    }
+
+    if (!runtime.session.pending_visuals.empty() && viewer.scene()) {
+        play_visuals(*viewer.scene(), runtime.session.pending_visuals, runtime.pending_sounds);
+        runtime.session.pending_visuals.clear();
     }
 
     // Refresh world-space interactive overlays (door transitions, locked/trapped markers)

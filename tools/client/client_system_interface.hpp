@@ -28,7 +28,7 @@ public:
     void apply_mouse_cursor(const char* play_cursor = nullptr);
 
 private:
-    static constexpr size_t kGameCursorCount = 27;
+    static constexpr size_t kGameCursorCount = 28;
 
     struct CachedCursor {
         SDL_Cursor* cursor = nullptr;

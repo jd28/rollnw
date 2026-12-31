@@ -1,6 +1,186 @@
 # Ability use pipeline: spells, feats, and truthful telegraphs
 
-Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolution)** on branch `nwn1-combat-subsystems`; renderer ground-decal telegraphs and walkmesh/LOS wall clipping remain open renderer/nav tasks.
+**Creature targeting is playable in F9, Direct and Play.** Use **F1** on
+a wolf or **F2** on the wounded scout or yourself in a fresh Watch game.
+See the [playtest guide](../tools/client/docs/playtests.md#playing-the-missing-patrol)
+for setup. Ground targeting, area previews and wall clipping remain open.
+
+## Watch playtest (2026-12-30)
+
+The Missing Patrol grants three prepared casts of Magic Missile and two
+of Cure Light Wounds. Item bindings keep their slots. The spells occupy
+the first free slots in that order.
+The NWN1 profile provides creature shortcuts through `quickbar_abilities`
+and controls eligibility, damage, healing and prepared slots. F9, Direct
+and Play submit `use_ability`. Hostile shortcuts select enemies. Friendly
+shortcuts select allies or the caster. F9 copies authored creatures on
+first use and discards the copies on exit.
+
+The client asks the profile for `quickbar_icon(domain, ability)` when the
+list changes. NWN1 reads `IconResRef` from the active `spells.2da`. The
+quickbar keeps the spell name as a fallback if the TGA can't load.
+
+### Cure Light Wounds
+
+The recruit's cleric level grants a 1d8 + 1 heal. The roll uses the same
+caster level cap as a potion, five per die. Row 32 uses a 2.5 m touch
+range and a 150-tick cast. The profile rechecks range, area, faction and
+health at release. A living ally or the caster can receive the heal. A
+miss, interruption or full-health target keeps the prepared spell.
+
+The scout's spawn script removes 10 HP once. F9 runs the spawn event on
+the detached copy when it first becomes a spell target. A successful heal
+plays visual 69 and its impact sound at the recipient without a projectile.
+The server sends the target's updated pose. The client logs the gain for
+the caster and recipient. A profile returning `ability_status_full_health`
+requests a full-health log message.
+
+### Magic Missile release and impact
+
+1. The [profile](../lib/nw/smalls/scripts/nwn1/ability.smalls) reads cast
+   timing and `HasProjectile` from the active `spells.2da`. For row 107 the
+   recruit conjures for 1500 ms and casts for 1000 ms. Interrupting before
+   release keeps the slot.
+2. At release (tick 150), the profile checks immunity and resistance
+   once per target. The handler returns a volley with the missile count,
+   spacing, visual IDs and dice for a single hit. The recruit fires two
+   missiles. Higher caster levels grant up to five.
+3. The first missile launches at release. Each subsequent missile launches
+   six ticks (0.1 seconds) later. The profile spends one prepared cast.
+   The caster can move immediately. Both launches and impacts use
+   [deadlines relative to release](smalls-delayed-commands.md).
+4. Each arrival checks the target handle, area and life state. A hit rolls
+   1d4 + 1 and reports the actual HP lost. A resisted shot plays a flash
+   and deals no damage. If the first hit kills the wolf, the second callback
+   skips the corpse. Removing or transferring a target also skips the hit.
+
+A cast of N projectiles queues N impacts and N − 1 later launches. The
+level 3 recruit uses three queue entries. They share one volley and a flag
+that becomes true only after the last callback is accepted. If the queue
+fills partway through, the remaining callbacks do nothing and the caster
+keeps the slot. Stopping the simulation discards all pending callbacks.
+
+The server drains up to 4,096 hit reports per tick before the death checks
+and hooks. The [Watch replays](../tests/rollnw_client_live_play.cpp) check
+each deadline, cancellation, queue exhaustion, movement, HP, inventory,
+detached F9 targets and particle cleanup.
+
+### Client messages
+
+An owner inventory snapshot can set RNIV bit `0x40`. After any stack limits
+and before equipment visibility, it carries a count (u8, 1–36) and that many
+rows. Each row holds domain (u8, 0–3), ability (u32, up to INT32_MAX),
+source plus one (u32, 0–65536), uses (u16), hostile (boolean) and name
+(u32 length and 1–64 bytes). Empty lists omit this section. The client
+rejects malformed snapshots.
+
+| Area event | When | Payload |
+| --- | --- | --- |
+| 7, `vitals_changed` | Direct healing or DM adjustment | Current HP, maximum HP and HP restored in `value0..2`. DM adjustments report zero restored. |
+| 21, `ability_damage` | HP lost | Caster, target, hit position, actual HP lost and lethal flag |
+| 22, `visual_effect` | Script calls `play_visual` | Source, target, origin, visual ID in `value0`, flight ticks in `value1`, zero in `value2` |
+
+RNSP v5 adds 13 bytes per casting actor after its scale. Domain (u8, 0–3),
+ability ID (nonnegative i32), elapsed ticks and duration (both u32) let an
+observer join partway through a cast. Elapsed ticks must precede release
+and cannot exceed the frame tick. Frames without casts keep their previous
+wire versions. The server and client need matching builds for casting.
+
+### Spell animation and sound for the Watch
+
+The profile maps `game_magic` to the installed magic pointer. F9, Direct
+and Play use the same [casting recipe](../lib/nw/smalls/scripts/nwn1/spells.smalls).
+The client caches it once per spell in a scene. Missing gestures or clips
+fall back to the rig's configured animations.
+
+| Stage | Values in `spells.2da` | Animation clips in the same order |
+| --- | --- | --- |
+| `ConjAnim` | hand, head | `conjure1`, `conjure2` |
+| `CastAnim` | out, up, area, self | `castout`, `castup`, `castarea`, `castself` |
+| `CastAnim` | touch or point | `castpoint` |
+
+The conjuring gesture selects `handconjure` or `headconjure`. If the
+matching visual is missing, the other column can supply the model for
+that socket. At release, `CastHandVisual` takes precedence over
+`CastHeadVisual`. The animation and particles share the current stage time.
+Live play uses the release clock for the gesture. Only the position needs
+the 75 ms interpolation delay during casting.
+The Watch recruit's clips last 1.0 and 0.5 seconds. Sampling them over
+the 1.5 and 1.0 second stages keeps them moving until release. The cast
+motion's profile delay sets a 0.2 second blend from the last conjure pose
+and back into locomotion after release. Movement can resume immediately.
+Magic Missile uses the hand and outward gestures. The hand anchors both
+the emitter and its particle attraction point.
+The conjure model also casts a blue light when area lights are enabled.
+Only frames with spell lights combine those lights with the visible area
+lights for Forward+ rendering. The area light cache stays unchanged.
+Interruption or release clears the hand effect and its light.
+
+The client plays `ConjSoundVFX`, the rig's `ConjSoundMale` or
+`ConjSoundFemale` and `CastSound` from `spells.2da`. Sound also plays
+for stages without a visual. Interruption and release stop only
+that caster's phase audio. Each bolt plays its own `SoundDuration` from
+`visualeffects.2da` for up to its flight time. Each hit plays `SoundImpact`.
+The SDL client mixes up to 12 simultaneous spell sounds and skips missing
+WAV files or excess cues. These sounds use the local resource stack.
+
+[Smalls scripts](../lib/nw/smalls/docs/index.md#play-a-visual-once) can
+request a one-shot visual independently of damage. The world buffers up to
+4,096 cues. Each contains two creature handles, two positions, a nonnegative
+profile ID and 0–65,535 flight ticks. Zero plays at the target. The server
+routes events to the target's area. F9 maps detached creatures back to
+visible models and passes the same cues to the client renderer.
+
+The [profile](../lib/nw/smalls/scripts/nwn1/visual_effects.smalls) resolves
+local art on first use in a scene. The client caches compiled emitters for
+each resolved visual and reuses completed particle systems. Each active
+projectile follows its target socket and retains its own clock and trail.
+Continuous attached emitters start at the hand on the launch frame.
+Waiting for the first regular emission would hide the missile's center
+for 100 ms at its authored rate of ten particles per second.
+Missing models or sockets fall back to skipping the art or using the
+creature's position. Presentation is limited to 256 concurrent systems per
+scene. Overflow drops visuals without changing any hits.
+
+Some emitters release particles by distance traveled. The two in
+`vim_heal01` orbit a stationary target. For animated effects with these
+emitters, the client samples model-space positions at 60 Hz once per
+recipe, including parent motion. Each frame interpolates two adjacent
+samples. Clips with missing joints, invalid positions or more than 4,096
+positions use static attachments.
+
+| Visual | Source in the active module | Playback |
+| --- | --- | --- |
+| 69, heal | `Imp_Impact_Node` → `vim_heal01` | Healing burst and `sim_heal01` at the target |
+| 181, missile | `visualeffects.2da` → `progfx.2da` row 900 → `vpr_magmisl` | From `handconjure` to `torso_g` |
+| 76, hit | `Imp_Impact_Node` → `vim_magblue` | Blue burst at the target |
+| 250, resisted | `Imp_HeadCon_Node` → `vim_cntresist` | Flash at the target's head |
+
+The current playback supports creature-targeted particles. Persistent buff
+visuals need a lifetime tied to the gameplay effect. Ground targets, beams,
+mesh effects, projectile lights and ground casting effects remain open.
+
+For a frame-by-frame check, run `ClientGfxResources.WatchMagicMissile`
+with `ROLLNW_CAPTURE_CAST=1` from the test directory. It writes three
+synchronized views to `tmp/gameplay/missile-<view>-<frame>.png` at 60 Hz.
+Check the launch frames 150 and 156 from the front, side and rear.
+
+The [mudl preview](../tests/test_data/user/development/spell_corpus.json#L59)
+and gameplay share the [burst trajectory](../lib/nw/render/projectile_motion.hpp).
+To see one bolt at 10 m, run `mudl spell-preview-live 107 missile.png --frame 140`.
+The corpus frame 40 shows the conjure stage.
+
+`progfx.2da` row 900 selects path 4 (burst up) and `Param5 = log`. The
+[mudl estimator](../tools/mudl/mudl_commands.cpp#L576) uses straight-line
+distance in metres to choose the speed. For this path, `d = max(distance, 0.1)`
+and `v = max(3 ln(d) + 2, 0.1)` m/s. Flight takes `d / v` seconds, rounded
+to milliseconds, subject to the model animation minimum. The 10 m export
+includes 1123 ms of flight. Its full 5191 ms loop includes effect tails.
+
+The Watch uses this speed curve from one metre out. At shorter ranges it
+keeps the one-metre speed of 2 m/s to avoid a five-second flight at 0.5 m.
+Flight rounds up to a whole tick at 60 Hz, with a one-tick minimum.
+At 10 m that gives 68 ticks of flight and hits at ticks 218 and 224.
 
 ## Completion evidence (2026-12-03)
 
@@ -14,16 +194,22 @@ Status (2026-12-03): **runtime pipeline complete (Steps 1–4 gameplay resolutio
   - Impact (`execute_ability_impact`) checks `armor.2da` + shield arcane spell failure (bypassed by Still Spell), populates `AbilityUse.affected` at impact via `AreaSpatialIndex` (`core.area.creatures_within`), filters hostile spell targets through immunity and SR before invoking pure handlers, stamps `creator`/`spell_id` on applied effects, and marks combat acted-yet state.
 - **Verified tests**: `Nwn1AbilityPipeline.*`, `Nwn1CombatSubsystems.AbilityPipelineSnapshotImpactSrImmunityAndCastingInCombat`, `Nwn1CombatSubsystems.SchoolAwareSavingThrowsAndArmorArcaneSpellFailure`, `Nwn1CombatSubsystems.SyntheticArmor2daArcaneSpellFailureAndStillSpellBypass`, and `SimLoopback.TwoPeersMovePickupEquipDoorAttackAndCastAbilities`.
 
-### Explicit remaining open limits
-- **LOS / walkmesh wall clipping for AoE target collection**: `AreaSpatialIndex` provides broadphase radius/point discovery; wall-occluded AoE clipping remains nav/geometry work.
-- **Renderer telegraphs / ground-projected decals**: client preview rendering and affected-creature highlighting sharing the profile shape definition remain renderer/UI work.
+## Remaining work for ground targeting
+
+- Check line of sight when gathering targets. `AreaSpatialIndex` finds
+  creatures in a radius, including creatures behind walls.
+- Draw the area on the ground and highlight eligible creatures using the
+  same shape and visibility rules as the simulation.
 
 ---
 
-Tier 1. Implementation design, 2026-11-23. Covers the runtime path for *using*
-an ability. Spellbook storage, slot authoring and legacy conversion are already
-owned by [spellbook storage cutover](closed/server-spellbook-storage-cutover.md); this
-plan consumes that store and does not change it.
+<details>
+<summary>Original design from November 23, 2026, before runtime casting shipped</summary>
+
+This Tier 1 plan covered using an ability. The
+[spellbook storage cutover](closed/server-spellbook-storage-cutover.md)
+covered storage, slot authoring and legacy conversion. The design questions
+below reflect the state of the project at the time.
 
 ## Frame and actual boundaries
 
@@ -269,3 +455,5 @@ plan grows a fourth new subsystem, it has drifted.
   interface before the query exists would bake the guess into the context
   struct.
 - It does not touch spellbook storage, slot authoring, or legacy conversion.
+
+</details>
