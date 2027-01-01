@@ -14,6 +14,7 @@
 #include <nw/objects/Area.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/Item.hpp>
+#include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/objects/Store.hpp>
 #include <nw/resources/ResourceManager.hpp>
@@ -22,6 +23,7 @@
 #include <nw/server/workspace_authoring.hpp>
 #include <nw/server/workspace_files.hpp>
 #include <nw/server/workspace_insertions.hpp>
+#include <nw/server/workspace_lifecycle.hpp>
 #include <nw/server/workspace_memberships.hpp>
 #include <nw/server/workspace_recovery.hpp>
 #include <nw/smalls/runtime.hpp>
@@ -6679,6 +6681,42 @@ protected:
         transport.toolset_text_authoring = true;
     }
 
+    uint32_t module_id = 0;
+    void register_module(std::string_view entry = "one")
+    {
+        auto* module = kernel::objects().make<Module>();
+        ASSERT_NE(module, nullptr);
+        module->areas = Vector<Resref>{Resref{"one"}};
+        module->entry_area = Resref{entry};
+        nlohmann::json doc;
+        ASSERT_TRUE(Module::serialize(module, doc));
+        doc["extension"] = "preserve";
+        const auto path = project / "module.ifo.json";
+        write(path, doc.dump());
+        module_id = static_cast<uint32_t>(catalog.resources.size() + 1);
+        catalog.resources.push_back({module_id, static_cast<uint32_t>(fs::file_size(path)), ResourceType::ifo, "module.ifo.json", "Module", "json", true});
+        catalog.sources.push_back({path, fs::last_write_time(path)});
+        ASSERT_TRUE(register_view_module(views.authority, module->handle(), error)) << error;
+        ASSERT_TRUE(register_catalog_module(views, catalog, module_id, error)) << error;
+    }
+
+    void expect_membership(const Vector<Resref>& expected)
+    {
+        const auto* module = kernel::objects().get<Module>(views.authority.module.object);
+        ASSERT_NE(module, nullptr);
+        EXPECT_EQ(module->areas.as<Vector<Resref>>(), expected);
+        std::string bytes;
+        ASSERT_TRUE(read_catalog_resources(catalog, {&module_id, 1}, {&bytes, 1}, error)) << error;
+        const auto doc = nlohmann::json::parse(bytes);
+        EXPECT_EQ(doc.at("areas").get<Vector<Resref>>(), expected);
+        EXPECT_EQ(doc.at("extension"), "preserve");
+        const auto slot = std::ranges::find(views.authority.roots, module_id, [](const auto& row) { return row.source.document; });
+        ASSERT_NE(slot, views.authority.roots.end());
+        const auto index = slot - views.authority.roots.begin();
+        EXPECT_EQ(views.area_source_digests[index], server::detail::workspace_digest(bytes));
+        EXPECT_GE(views.allocations[index].bytes, bytes.size());
+    }
+
     WorkspaceLifecycleReply lifecycle(size_t client, const WorkspaceLifecycleRequest& request,
         std::vector<BrowserMessage>& patches)
     {
@@ -6726,6 +6764,13 @@ protected:
 
 TEST_F(WorkspaceLifecyclePeer, AreaCreateAndDeleteBroadcastCatalogTopologyAndEnforceTombstones)
 {
+    register_module();
+    ASSERT_FALSE(HasFatalFailure());
+    const auto draft = project / "shared/areas/draft.caf.json";
+    write(draft, source());
+    const auto draft_id = static_cast<uint32_t>(catalog.resources.size() + 1);
+    catalog.resources.push_back({draft_id, static_cast<uint32_t>(fs::file_size(draft)), ResourceType::caf, "shared/areas/draft.caf.json", "Draft", "json", false});
+    catalog.sources.push_back({draft, fs::last_write_time(draft)});
     connect(0);
     connect(1);
     (void)open_stream(0);
@@ -6755,6 +6800,11 @@ TEST_F(WorkspaceLifecyclePeer, AreaCreateAndDeleteBroadcastCatalogTopologyAndEnf
 
     BrowserMessage p0_patch, p1_patch;
     ack_revision_both(p0_patches, rev0 + 1, p0_patch, p1_patch);
+    ASSERT_EQ(p0_patch.patches.size(), 1u);
+    EXPECT_EQ(p0_patch.patches.front().id, module_id);
+    EXPECT_TRUE(p0_patch.patches.front().content_changed);
+    EXPECT_EQ(p1_patch.patches, p0_patch.patches);
+    expect_membership({Resref{"one"}, Resref{"arena_new"}});
     ASSERT_EQ(p0_patch.added.size(), 2u);
     ASSERT_EQ(p1_patch.added.size(), 2u);
     EXPECT_EQ(p0_patch.added[0].id, p1_patch.added[0].id);
@@ -6792,12 +6842,173 @@ TEST_F(WorkspaceLifecyclePeer, AreaCreateAndDeleteBroadcastCatalogTopologyAndEnf
     EXPECT_EQ(catalog.resources[tiles_id - 1].size, 0u);
 
     ack_revision_both(p0_patches, rev0 + 2, p0_patch, p1_patch);
+    ASSERT_EQ(p0_patch.patches.size(), 1u);
+    EXPECT_EQ(p0_patch.patches.front().id, module_id);
+    EXPECT_EQ(p1_patch.patches, p0_patch.patches);
+    expect_membership({Resref{"one"}});
+    EXPECT_TRUE(fs::is_regular_file(draft));
     EXPECT_EQ(p0_patch.removed, (std::vector<uint32_t>{area_id, tiles_id}));
     EXPECT_EQ(p1_patch.removed, p0_patch.removed);
 
     // Tombstoned catalog resource reads must reject.
     std::string read_out;
     EXPECT_FALSE(read_catalog_resources(catalog, {&area_id, 1}, {&read_out, 1}, error));
+
+    // Deleting an unlisted draft must leave the IFO untouched.
+    delete_req.request = 4;
+    delete_req.content_revision = catalog.content_revision;
+    delete_req.deletions = {{draft_id, "shared/areas/draft.caf.json"}};
+    const auto removed_draft = lifecycle(0, delete_req, p0_patches);
+    ASSERT_TRUE(removed_draft.ok) << removed_draft.diagnostic;
+    ack_revision_both(p0_patches, rev0 + 3, p0_patch, p1_patch);
+    EXPECT_TRUE(p0_patch.patches.empty());
+    EXPECT_FALSE(fs::exists(draft));
+    expect_membership({Resref{"one"}});
+}
+
+TEST_F(WorkspaceLifecyclePeer, RejectsEntryAndLastAreaRemovalBeforeChangingFiles)
+{
+    register_module();
+    ASSERT_FALSE(HasFatalFailure());
+    connect(0);
+    (void)open_stream(0);
+    const auto revision = catalog.content_revision;
+    WorkspaceLifecycleRequest request{
+        .request = 1,
+        .world = catalog.world,
+        .catalog_generation = catalog.generation,
+        .content_revision = revision,
+        .kind = WorkspaceLifecycleKind::delete_areas,
+        .deletions = {{1, "areas/one.caf.json"}},
+    };
+    std::vector<BrowserMessage> patches;
+    auto rejected = lifecycle(0, request, patches);
+    EXPECT_FALSE(rejected.ok);
+    EXPECT_NE(rejected.diagnostic.find("last playable area"), std::string::npos) << rejected.diagnostic;
+    EXPECT_EQ(catalog.content_revision, revision);
+    EXPECT_TRUE(fs::is_regular_file(project / "shared/areas/one.caf.json"));
+    expect_membership({Resref{"one"}});
+
+    WorkspaceLifecycleRequest create{
+        .request = 2,
+        .world = catalog.world,
+        .catalog_generation = catalog.generation,
+        .content_revision = revision,
+        .kind = WorkspaceLifecycleKind::create_areas,
+        .areas = {{"shared/areas", "second", "Second", "authoring_tiles", 2, 2},
+            {"shared/areas", "third", "Third", "authoring_tiles", 2, 2}},
+    };
+    const auto created = lifecycle(0, create, patches);
+    ASSERT_TRUE(created.ok) << created.diagnostic;
+    if (patches.empty()) { patches.push_back(receive(0)); }
+    ASSERT_EQ(patches.front().added.size(), 4u);
+    ack(0, created.content_revision);
+    await_barrier();
+    request.request = 3;
+    request.content_revision = created.content_revision;
+    request.deletions.push_back({patches.front().added[0].id, patches.front().added[0].path});
+    rejected = lifecycle(0, request, patches);
+    EXPECT_FALSE(rejected.ok);
+    EXPECT_NE(rejected.diagnostic.find("entry area"), std::string::npos) << rejected.diagnostic;
+    EXPECT_EQ(catalog.content_revision, created.content_revision);
+    EXPECT_TRUE(fs::is_regular_file(project / "shared/areas/one.caf.json"));
+    EXPECT_TRUE(fs::is_regular_file(project / "shared/areas/second.caf.json"));
+    expect_membership({Resref{"one"}, Resref{"second"}, Resref{"third"}});
+}
+
+TEST_F(WorkspaceLifecyclePeer, RejectsExternalModuleChangesEvenWhenSizeAndTimestampMatch)
+{
+    register_module();
+    ASSERT_FALSE(HasFatalFailure());
+    const auto path = project / "module.ifo.json";
+    auto external = server::detail::read_workspace_file(path, workspace_document_limit);
+    external.replace(external.find("preserve"), 8, "external");
+    write(path, external);
+    fs::last_write_time(path, catalog.sources[module_id - 1].modified);
+    const WorkspaceLifecycleRequest request{
+        .request = 1,
+        .world = catalog.world,
+        .catalog_generation = catalog.generation,
+        .content_revision = catalog.content_revision,
+        .kind = WorkspaceLifecycleKind::create_areas,
+        .areas = {{"shared/areas", "second", "Second", "authoring_tiles", 2, 2}},
+    };
+    WorkspaceLifecycleReply reply;
+    ASSERT_TRUE(execute_workspace_lifecycles(owner, {&request, 1}, {&reply, 1}, error)) << error;
+    EXPECT_FALSE(reply.ok);
+    EXPECT_NE(reply.diagnostic.find("changed on disk"), std::string::npos) << reply.diagnostic;
+    EXPECT_FALSE(fs::exists(project / "shared/areas/second.caf.json"));
+    EXPECT_EQ(server::detail::read_workspace_file(path, workspace_document_limit), external);
+    EXPECT_EQ(catalog.content_revision, request.content_revision);
+}
+
+TEST_F(WorkspaceLifecyclePeer, ProtectsImplicitEntryAndRestoresFailedDeletion)
+{
+    register_module("");
+    ASSERT_FALSE(HasFatalFailure());
+    WorkspaceLifecycleRequest request{
+        .request = 1,
+        .world = catalog.world,
+        .catalog_generation = catalog.generation,
+        .content_revision = catalog.content_revision,
+        .kind = WorkspaceLifecycleKind::create_areas,
+        .areas = {{"shared/areas", "second", "Second", "authoring_tiles", 2, 2}},
+    };
+    WorkspaceLifecycleReply reply;
+    const auto second = static_cast<uint32_t>(catalog.resources.size() + 1);
+    ASSERT_TRUE(execute_workspace_lifecycles(owner, {&request, 1}, {&reply, 1}, error)) << error;
+    ASSERT_TRUE(reply.ok) << reply.diagnostic;
+
+    request.request = 2;
+    request.content_revision = reply.content_revision;
+    request.kind = WorkspaceLifecycleKind::delete_areas;
+    request.areas.clear();
+    request.deletions = {{1, "areas/one.caf.json"}};
+    ASSERT_TRUE(execute_workspace_lifecycles(owner, {&request, 1}, {&reply, 1}, error)) << error;
+    EXPECT_FALSE(reply.ok);
+    EXPECT_NE(reply.diagnostic.find("entry area"), std::string::npos) << reply.diagnostic;
+    EXPECT_TRUE(fs::is_regular_file(project / "shared/areas/one.caf.json"));
+
+    std::string before, after;
+    ASSERT_TRUE(read_catalog_resources(catalog, {&second, 1}, {&before, 1}, error)) << error;
+    request.request = 3;
+    catalog.content_revision = UINT64_MAX;
+    request.content_revision = catalog.content_revision;
+    request.deletions = {{second, catalog.resources[second - 1].path}};
+    ASSERT_TRUE(execute_workspace_lifecycles(owner, {&request, 1}, {&reply, 1}, error)) << error;
+    EXPECT_FALSE(reply.ok);
+    EXPECT_NE(reply.diagnostic.find("topology publication"), std::string::npos) << reply.diagnostic;
+    EXPECT_TRUE(kernel::resman().contains(Resource{Resref{"second"}, ResourceType::caf}));
+    ASSERT_TRUE(read_catalog_resources(catalog, {&second, 1}, {&after, 1}, error)) << error;
+    EXPECT_EQ(before, after);
+    expect_membership({Resref{"one"}, Resref{"second"}});
+}
+
+TEST_F(WorkspaceLifecyclePeer, FailedTopologyPublicationRestoresMembershipAndCatalogSource)
+{
+    register_module();
+    ASSERT_FALSE(HasFatalFailure());
+    // No next revision can be published. Roll back both the CAF and IFO.
+    const auto allocations = views.allocations;
+    catalog.content_revision = UINT64_MAX;
+    const auto before = server::detail::read_workspace_file(project / "module.ifo.json", workspace_document_limit);
+    WorkspaceLifecycleRequest request{
+        .request = 1,
+        .world = catalog.world,
+        .catalog_generation = catalog.generation,
+        .content_revision = catalog.content_revision,
+        .kind = WorkspaceLifecycleKind::create_areas,
+        .areas = {{"shared/areas", "rolled_back", "Test", "authoring_tiles", 2, 2}},
+    };
+    WorkspaceLifecycleReply reply;
+    ASSERT_TRUE(execute_workspace_lifecycles(owner, {&request, 1}, {&reply, 1}, error)) << error;
+    EXPECT_FALSE(reply.ok);
+    EXPECT_NE(reply.diagnostic.find("topology publication"), std::string::npos) << reply.diagnostic;
+    EXPECT_EQ(views.allocations, allocations);
+    EXPECT_FALSE(fs::exists(project / "shared/areas/rolled_back.caf.json"));
+    EXPECT_FALSE(kernel::resman().contains(Resource{Resref{"rolled_back"}, ResourceType::caf}));
+    EXPECT_EQ(server::detail::read_workspace_file(project / "module.ifo.json", workspace_document_limit), before);
+    expect_membership({Resref{"one"}});
 }
 
 TEST_F(WorkspaceLifecyclePeer, BlueprintCreateSaveAsUpdateAndValidationBroadcastToPeers)
