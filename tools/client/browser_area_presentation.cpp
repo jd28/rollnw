@@ -692,10 +692,12 @@ bool sync_browser_preview_documents(BrowserSession& session, BrowserAreaPresenta
     auto& resources = kernel::resman();
     const auto before = resources.generation();
     if (session.revision_update) {
+        // The startup module owns its decoded metadata. Area membership
+        // changes can release the cached IFO with the other native documents.
         // Other consumers must release their own render assets.
         for (const auto id : session.invalidation_resources) {
             const auto type = session.catalog[id - 1].type;
-            if (type != ResourceType::caf && type != ResourceType::utc && type != ResourceType::uti) { return true; }
+            if (type != ResourceType::ifo && type != ResourceType::caf && type != ResourceType::utc && type != ResourceType::uti) { return true; }
         }
         if (!complete_browser_invalidations(session, session.invalidation_resources, error)
             || !resources.refresh_module_resources(error)) { return false; }

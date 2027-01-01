@@ -8,6 +8,7 @@
 #include <nw/kernel/Strings.hpp>
 #include <nw/kernel/TilesetRegistry.hpp>
 #include <nw/objects/Area.hpp>
+#include <nw/objects/Module.hpp>
 #include <nw/objects/ObjectManager.hpp>
 #include <nw/resources/ResourceManager.hpp>
 
@@ -22,10 +23,12 @@
 #include <thread>
 
 #ifdef ROLLNW_TEST_CLIENT_EXECUTABLE
+#include "browser_area_presentation.hpp"
 #include "project.hpp"
 #include "rml_smalls_bridge.hpp"
 #include "toolset_backend.hpp"
 #include "workspace.hpp"
+#include <nw/server/navigation_bake.hpp>
 #include <nw/util/scope_exit.hpp>
 #endif
 
@@ -373,9 +376,24 @@ bool wait_for_area_server(ToolsetBackend& backend)
 template <typename Pred>
 bool wait_for_area_condition(ToolsetBackend& backend, Pred&& predicate)
 {
+    BrowserAreaPresentation presentation;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
     while (std::chrono::steady_clock::now() < deadline) {
         backend.poll_server_workspace();
+        // The application releases changed native documents after each poll,
+        // once any F9 preview using them has stopped.
+        auto& session = backend.server_session();
+        if (session.phase == BrowserPhase::failed) {
+            ADD_FAILURE() << session.diagnostic;
+            return false;
+        }
+        if (session.revision_update) {
+            std::string error;
+            if (!sync_browser_preview_documents(session, presentation, error) || session.revision_update) {
+                ADD_FAILURE() << error << session.diagnostic;
+                return false;
+            }
+        }
         if (predicate()) { return true; }
         std::this_thread::sleep_for(std::chrono::milliseconds{5});
     }
@@ -432,6 +450,21 @@ TEST(ClientAreaCreationCommands, FormCreatesOpensAndIndexesArea)
     const auto areas = backend.list_areas("Command Area");
     ASSERT_EQ(areas.size(), 1u);
     EXPECT_EQ(areas[0].resref, "command_area");
+
+    // Exercise the Play/Direct startup path, which instantiates the IFO
+    // membership list rather than discovering CAFs from the browser catalog.
+    backend.disconnect_workspace();
+    auto* module = kernel::load_module(project);
+    ASSERT_NE(module, nullptr);
+    std::vector<server::AreaNavAsset> assets;
+    server::NavigationBakeStats stats;
+    std::string error;
+    ASSERT_TRUE(server::build_module_navigation(*module, project, assets, stats, error)) << error;
+    ASSERT_EQ(module->area_count(), 2u);
+    EXPECT_EQ(module->entry_area.view(), "start");
+    EXPECT_EQ(module->get_area(0)->resref.view(), "start");
+    EXPECT_EQ(module->get_area(1)->resref.view(), "command_area");
+    EXPECT_EQ(assets.size(), 2u);
 }
 
 TEST(ClientAreaCreationCommands, DeleteRequiresConfirmationAndClearsActiveArea)
@@ -500,6 +533,12 @@ TEST(ClientAreaCreationCommands, DeleteRequiresConfirmationAndClearsActiveArea)
     ASSERT_NE(workspace.find_tab("area"), nullptr);
     EXPECT_TRUE(workspace.find_tab("area")->detail.empty());
     EXPECT_FALSE(workspace.find_tab("area")->dirty);
+
+    backend.disconnect_workspace();
+    auto* module = kernel::load_module(project);
+    ASSERT_NE(module, nullptr);
+    ASSERT_EQ(module->area_count(), 1u);
+    EXPECT_EQ(module->get_area(0)->resref.view(), "start");
 }
 #endif
 

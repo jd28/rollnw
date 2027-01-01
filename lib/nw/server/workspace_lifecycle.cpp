@@ -10,6 +10,7 @@
 #include "../objects/Door.hpp"
 #include "../objects/Encounter.hpp"
 #include "../objects/Item.hpp"
+#include "../objects/Module.hpp"
 #include "../objects/ObjectManager.hpp"
 #include "../objects/Placeable.hpp"
 #include "../objects/Sound.hpp"
@@ -812,6 +813,241 @@ void apply_blueprint_replacements_to_doc(Json& doc, const DocRefs& refs, Resourc
     }
 }
 
+struct AreaFile {
+    fs::path path;
+    Resref resref;
+    std::string rel_path;
+    std::string bytes; // New CAF on creation, original CAF on deletion.
+    std::string name;
+    std::string tiles_bytes;
+    uint32_t id = 0;
+    uint32_t tiles_id = 0;
+};
+
+// The registered Module is borrowed from the kernel. Keep its identity and
+// source proof intact across the same catalog revision as the area changes.
+struct AreaMembership {
+    Module* module = nullptr;
+    size_t slot = 0;
+    fs::path path;
+    std::string before;
+    std::string after;
+    std::string digest;
+    Vector<Resref> areas;
+    std::vector<ResourcePatchRow> patches;
+};
+
+bool prepare_area_membership(WorkspaceLifecycleBindings& b, const fs::path& root,
+    std::span<const AreaFile> files, bool create, AreaMembership& edit, std::string& error)
+{
+    auto& views = *b.views;
+    const auto handle = views.authority.module.object;
+    auto* module = kernel::objects().get<Module>(handle);
+    const auto& roots = views.authority.roots;
+    const auto found = std::ranges::find(roots, handle, [](const auto& row) { return row.source.object; });
+    if (!module || !module->areas.is<Vector<Resref>>() || found == roots.end()
+        || !found->source.document || found->source.document > b.catalog->resources.size()) {
+        error = "Area membership requires the registered native module";
+        return false;
+    }
+    edit.module = module;
+    edit.slot = static_cast<size_t>(found - roots.begin());
+    const auto id = found->source.document;
+    const auto& meta = b.catalog->resources[id - 1];
+    edit.path = b.catalog->sources[id - 1].path;
+    if (meta.type != ResourceType::ifo || meta.format != "json" || meta.size > workspace_document_limit
+        || fs::is_symlink(edit.path) || !inside(root, fs::canonical(edit.path))) {
+        error = "Invalid module source for area membership";
+        return false;
+    }
+    if (!read_catalog_resources(*b.catalog, {&id, 1}, {&edit.before, 1}, error)) { return false; }
+    if (detail::workspace_digest(edit.before) != views.area_source_digests[edit.slot]) {
+        error = "Module changed on disk; reopen the project before editing areas";
+        return false;
+    }
+
+    auto document = Json::parse(edit.before);
+    auto& listed = document.at("areas").get_ref<Json::array_t&>();
+    const auto& current = module->areas.as<Vector<Resref>>();
+    if (!std::ranges::equal(listed, current, {}, [](const Json& value) { return value.get<Resref>(); })) {
+        error = "Module area list is out of date";
+        return false;
+    }
+    if (create) {
+        for (const auto& file : files) {
+            if (std::ranges::find(current, file.resref) != current.end()) {
+                error = "Area already listed in module: " + file.resref.string();
+                return false;
+            }
+            listed.emplace_back(file.resref.string());
+        }
+    } else {
+        const auto selected = [&](Resref area) {
+            return std::ranges::find(files, area, &AreaFile::resref) != files.end();
+        };
+        std::erase_if(listed, [&](const Json& area) { return selected(area.get<Resref>()); });
+        if (listed.empty() && !current.empty()) {
+            error = "Cannot delete the last playable area";
+            return false;
+        }
+        // Play uses the first listed area if the entry ResRef is absent.
+        const bool fallback = !current.empty() && std::ranges::find(current, module->entry_area) == current.end();
+        if (selected(module->entry_area) || (fallback && selected(current.front()))) {
+            error = "Choose a different module entry area before deleting this one";
+            return false;
+        }
+        if (listed.size() == current.size()) { return true; } // Unlisted drafts only.
+    }
+
+    document.at("areas").get_to(edit.areas);
+    edit.after = detail::encode_workspace_json(document, workspace_document_limit);
+    edit.digest = detail::workspace_digest(edit.after);
+    edit.patches.push_back({id, static_cast<uint32_t>(edit.after.size()), meta.name, true});
+    return true;
+}
+
+void commit_area_files(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
+    const fs::path& root, std::span<const AreaFile> files, bool create, WorkspaceLifecycleReply& reply)
+{
+    AreaMembership edit;
+    std::string error;
+    if (!prepare_area_membership(b, root, files, create, edit, error)) {
+        reply.diagnostic = std::move(error);
+        return;
+    }
+
+    std::vector<uint32_t> removed;
+    for (const auto& file : files) {
+        if (file.id) { removed.push_back(file.id); }
+        if (file.tiles_id) { removed.push_back(file.tiles_id); }
+        reply.paths.push_back(file.rel_path);
+    }
+    const auto refresh = [&](std::span<const uint32_t> evict) {
+        if (!kernel::resman().refresh_module_resources(error)
+            || !rebind_browser_catalog_container(*b.catalog, error)
+            || !evict_workspace_authoring_documents(owner, evict, error)) {
+            throw std::runtime_error(error);
+        }
+    };
+    const bool changed = !edit.patches.empty();
+    const auto allocation = b.views->allocations[edit.slot];
+    size_t touched = 0;
+    bool module_touched = false;
+    std::string wire;
+    try {
+        if (changed) {
+            const auto bytes = std::max(allocation.bytes, edit.patches.front().size);
+            const CatalogAreaRetention charge{edit.module->handle(), bytes, false};
+            PreparedCatalogAreaRetentions prepared;
+            if (!prepare_catalog_area_retentions(*b.views, {&charge, 1}, prepared, error)) {
+                throw std::runtime_error(error);
+            }
+            if (!publish_catalog_area_retentions(*b.views, std::move(prepared))) {
+                throw std::runtime_error("Module source charge became stale");
+            }
+        }
+        // A reference can be published only while its CAF is durable.
+        // Interruption can leave a draft, never a reference to a missing file.
+        if (!create && changed) {
+            module_touched = true;
+            write_file_atomic(edit.path, edit.after);
+        }
+        for (const auto& file : files) {
+            if (create) {
+                // As in the client resource writer, link a complete sibling
+                // exclusively. A racing destination never belongs to rollback.
+                auto temporary = file.path;
+                temporary += ".rollnw-tmp-" + detail::workspace_random_token();
+                detail::write_workspace_file(temporary, file.bytes);
+                std::error_code ec;
+                fs::create_hard_link(temporary, file.path, ec);
+                if (!ec) { ++touched; }
+                detail::remove_workspace_file(temporary); // Syncs the parent directory.
+                if (ec) { throw fs::filesystem_error("Cannot publish new area", file.path, ec); }
+            } else {
+                ++touched; // Removal can succeed before directory sync fails.
+                detail::remove_workspace_file(file.path);
+            }
+        }
+        if (create) {
+            module_touched = true;
+            write_file_atomic(edit.path, edit.after);
+        }
+        refresh(removed);
+
+        std::vector<CatalogResource> added;
+        std::vector<CatalogSource> sources;
+        if (create) {
+            std::unordered_map<std::string, const ContainerKey*> keys;
+            b.catalog->container->visit([&](Resource, const ContainerKey* key) {
+                const auto* entry = static_cast<const nw::detail::StaticDirectoryKey*>(key);
+                if (entry) { keys.emplace(entry->path, key); }
+            });
+            for (const auto& file : files) {
+                const auto path = fs::canonical(file.path);
+                const auto key = keys.find(path_to_string(path));
+                added.push_back({0, static_cast<uint32_t>(file.bytes.size()), ResourceType::caf, file.rel_path, file.name, "json", false});
+                sources.push_back({path, fs::last_write_time(path), key == keys.end() ? nullptr : key->second, {}});
+                added.push_back({0, static_cast<uint32_t>(file.tiles_bytes.size()), ResourceType::caf, file.rel_path + ".tiles", file.name, "tiles", false});
+                sources.push_back({{}, {}, nullptr, file.tiles_bytes});
+            }
+        }
+        if (!publish_catalog_topology(*b.catalog, edit.patches, added, sources, removed, {}, wire, error)) {
+            throw std::runtime_error(error);
+        }
+    } catch (const std::exception& ex) {
+        reply.paths.clear();
+        reply.diagnostic = ex.what();
+        b.views->allocations[edit.slot] = allocation;
+        if (!touched && !module_touched) { return; }
+        try {
+            const auto restore_module = [&] {
+                // Atomic publication may fail either before or after rename.
+                const auto bytes = detail::read_workspace_file(edit.path, workspace_document_limit);
+                if (bytes == edit.before) { return; }
+                if (bytes != edit.after) { throw std::runtime_error("Module changed during area rollback"); }
+                write_file_atomic(edit.path, edit.before);
+                fs::last_write_time(edit.path, b.catalog->sources[edit.patches.front().id - 1].modified);
+            };
+            if (create && module_touched) { restore_module(); }
+            for (const auto& file : files.first(touched)) {
+                if (create) {
+                    if (detail::read_workspace_file(file.path, workspace_document_limit) != file.bytes) {
+                        throw std::runtime_error("Area changed during creation rollback");
+                    }
+                    detail::remove_workspace_file(file.path);
+                } else if (!fs::exists(file.path)) {
+                    detail::write_workspace_file(file.path, file.bytes);
+                    fs::last_write_time(file.path, b.catalog->sources[file.id - 1].modified);
+                }
+            }
+            if (!create && module_touched) { restore_module(); }
+            refresh({});
+        } catch (const std::exception& failure) {
+            reply.diagnostic += std::string{"; area rollback failed: "} + failure.what();
+        }
+        return;
+    }
+
+    if (changed) {
+        edit.module->areas.as<Vector<Resref>>().swap(edit.areas);
+        b.views->area_source_digests[edit.slot].swap(edit.digest);
+    }
+    reply.content_revision = b.catalog->content_revision;
+    if (b.transport && b.transport->sockets
+        && !broadcast_browser_publication(*b.transport, reply.content_revision, std::move(wire), error)) {
+        reply.diagnostic = "Area changes saved but clients must reconnect: " + error;
+        return;
+    }
+    reply.ok = true;
+    if (!create) {
+        for (const auto& file : files) {
+            std::error_code ec;
+            fs::remove(*b.project / ".rollnw/maps" / (file.resref.string() + ".png"), ec);
+        }
+    }
+}
+
 void run_create_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
     const WorkspaceLifecycleRequest& req, WorkspaceLifecycleReply& reply)
 {
@@ -831,14 +1067,7 @@ void run_create_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
         const auto res = Resource::from_path(entry.path(), false);
         if (res.type == ResourceType::caf) { existing_cafs.insert(res.filename()); }
     }
-    struct StagedArea {
-        fs::path target;
-        std::string rel_path;
-        std::string name;
-        std::string bytes;
-        std::string tiles_bytes;
-    };
-    std::vector<StagedArea> staged;
+    std::vector<AreaFile> staged;
     staged.reserve(req.areas.size());
     std::unordered_set<std::string> batch_resrefs;
     std::unordered_map<std::string, std::vector<AreaTile>> ground_cache;
@@ -925,8 +1154,9 @@ void run_create_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
         }
         Json serialized;
         serialize(area, serialized);
-        StagedArea item;
-        item.target = target;
+        AreaFile item;
+        item.path = target;
+        item.resref = resource.resref;
         item.rel_path = fs::relative(target, root).generic_string();
         item.name = sanitize_catalog_label(clean_name, normalized);
         item.bytes = serialized.dump(2) + "\n";
@@ -934,61 +1164,7 @@ void run_create_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
         staged.push_back(std::move(item));
     }
 
-    std::vector<fs::path> written;
-    auto rollback = [&] {
-        for (const auto& p : written) {
-            std::error_code ec;
-            fs::remove(p, ec);
-        }
-    };
-    try {
-        for (const auto& s : staged) {
-            write_file_atomic(s.target, s.bytes);
-            written.push_back(s.target);
-        }
-        String refresh_err;
-        if (!kernel::resman().refresh_module_resources(refresh_err)) {
-            rollback();
-            reply.diagnostic = "Resource refresh failed after creating area: " + std::string{refresh_err};
-            return;
-        }
-        if (!rebind_browser_catalog_container(*b.catalog, error)) {
-            reply.diagnostic = std::move(error);
-            return;
-        }
-        if (!evict_workspace_authoring_documents(owner, {}, error)) {
-            reply.diagnostic = std::move(error);
-            return;
-        }
-        // Build added catalog rows + sources (CAF + synthetic .tiles).
-        std::unordered_map<std::string, const ContainerKey*> keys;
-        b.catalog->container->visit([&](Resource, const ContainerKey* key) {
-            const auto* entry = static_cast<const nw::detail::StaticDirectoryKey*>(key);
-            if (entry) { keys.emplace(entry->path, key); }
-        });
-        std::vector<CatalogResource> added_meta;
-        std::vector<CatalogSource> added_sources;
-        added_meta.reserve(staged.size() * 2);
-        added_sources.reserve(staged.size() * 2);
-        for (const auto& s : staged) {
-            const auto canonical_target = fs::canonical(s.target);
-            const auto key_it = keys.find(path_to_string(canonical_target));
-            added_meta.push_back({0, static_cast<uint32_t>(s.bytes.size()), ResourceType::caf, s.rel_path, s.name, "json", false});
-            added_sources.push_back({canonical_target, fs::last_write_time(canonical_target), key_it == keys.end() ? nullptr : key_it->second, {}});
-            added_meta.push_back({0, static_cast<uint32_t>(s.tiles_bytes.size()), ResourceType::caf, s.rel_path + ".tiles", s.name, "tiles", false});
-            added_sources.push_back({{}, {}, nullptr, s.tiles_bytes});
-            reply.paths.push_back(s.rel_path);
-        }
-        if (!refresh_and_publish(b, {}, added_meta, added_sources, {}, {}, error)) {
-            reply.diagnostic = std::move(error);
-            return;
-        }
-        reply.ok = true;
-        reply.content_revision = b.catalog->content_revision;
-    } catch (const std::exception& ex) {
-        rollback();
-        reply.diagnostic = ex.what();
-    }
+    commit_area_files(owner, b, root, staged, true, reply);
 }
 
 void run_delete_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
@@ -1004,24 +1180,14 @@ void run_delete_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
         reply.diagnostic = std::move(error);
         return;
     }
-    struct Target {
-        uint32_t id = 0;
-        uint32_t tiles_id = 0;
-        fs::path path;
-        std::string rel_path;
-        std::string backup;
-        fs::path map_path;
-    };
-    std::vector<Target> targets;
+    std::vector<AreaFile> targets;
     targets.reserve(req.deletions.size());
-    std::vector<uint32_t> doc_ids;
-    std::vector<uint32_t> removed_ids;
     for (const auto& row : req.deletions) {
         if (!row.resource_id || row.resource_id > b.catalog->resources.size()) {
             reply.diagnostic = "Unknown area catalog resource";
             return;
         }
-        if (std::ranges::any_of(targets, [&](const Target& t) { return t.id == row.resource_id; })) {
+        if (std::ranges::any_of(targets, [&](const AreaFile& t) { return t.id == row.resource_id; })) {
             reply.diagnostic = "Duplicate area deletion request";
             return;
         }
@@ -1035,13 +1201,15 @@ void run_delete_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
             reply.diagnostic = "Area file is unavailable inside the module root";
             return;
         }
-        Target t;
+        AreaFile t;
         t.id = row.resource_id;
         t.path = src.path;
         t.rel_path = meta.path;
-        t.backup = read_file_bytes(src.path);
-        const auto res = Resource::from_path(src.path, false);
-        t.map_path = *b.project / ".rollnw/maps" / (res.resref.string() + ".png");
+        if (!read_catalog_resources(*b.catalog, {&t.id, 1}, {&t.bytes, 1}, error)) {
+            reply.diagnostic = std::move(error);
+            return;
+        }
+        t.resref = Resource::from_path(src.path, false).resref;
         const auto tiles_path = meta.path + ".tiles";
         for (const auto& r : b.catalog->resources) {
             if (r.format == "tiles" && r.path == tiles_path) {
@@ -1049,61 +1217,9 @@ void run_delete_areas(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
                 break;
             }
         }
-        doc_ids.push_back(t.id);
-        removed_ids.push_back(t.id);
-        if (t.tiles_id) { removed_ids.push_back(t.tiles_id); }
         targets.push_back(std::move(t));
     }
-
-    if (!evict_workspace_authoring_documents(owner, doc_ids, error)) {
-        reply.diagnostic = std::move(error);
-        return;
-    }
-    std::vector<size_t> deleted_indices;
-    auto restore_deleted = [&] {
-        for (size_t idx : deleted_indices) {
-            try {
-                write_file_atomic(targets[idx].path, targets[idx].backup);
-            } catch (...) {
-            }
-        }
-    };
-    try {
-        for (size_t i = 0; i < targets.size(); ++i) {
-            detail::remove_workspace_file(targets[i].path);
-            deleted_indices.push_back(i);
-        }
-        String refresh_err;
-        if (!kernel::resman().refresh_module_resources(refresh_err)) {
-            restore_deleted();
-            String ignore;
-            (void)kernel::resman().refresh_module_resources(ignore);
-            reply.diagnostic = "Resource refresh failed after deleting area: " + std::string{refresh_err};
-            return;
-        }
-        if (!rebind_browser_catalog_container(*b.catalog, error)) {
-            reply.diagnostic = std::move(error);
-            return;
-        }
-        if (!evict_workspace_authoring_documents(owner, {}, error)) {
-            reply.diagnostic = std::move(error);
-            return;
-        }
-        for (const auto& t : targets) {
-            std::error_code ec;
-            if (fs::exists(t.map_path, ec)) { fs::remove(t.map_path, ec); }
-            reply.paths.push_back(t.rel_path);
-        }
-        if (!refresh_and_publish(b, {}, {}, {}, removed_ids, {}, error)) {
-            reply.diagnostic = std::move(error);
-            return;
-        }
-        reply.ok = true;
-        reply.content_revision = b.catalog->content_revision;
-    } catch (const std::exception& ex) {
-        restore_deleted();
-        reply.diagnostic = ex.what();
-    }
+    commit_area_files(owner, b, root, targets, false, reply);
 }
 
 void run_create_blueprints(WorkspaceAuthoring& owner, WorkspaceLifecycleBindings& b,
@@ -1913,10 +2029,21 @@ bool execute_workspace_lifecycles(WorkspaceAuthoring& owner,
         }
         switch (req.kind) {
         case WorkspaceLifecycleKind::create_areas:
-            run_create_areas(owner, bindings, req, reply);
-            break;
         case WorkspaceLifecycleKind::delete_areas:
-            run_delete_areas(owner, bindings, req, reply);
+            try {
+                const size_t count = req.kind == WorkspaceLifecycleKind::create_areas ? req.areas.size() : req.deletions.size();
+                if (!count || count > workspace_lifecycle_batch_limit) {
+                    reply.diagnostic = "Invalid area lifecycle batch size";
+                    break;
+                }
+                if (req.kind == WorkspaceLifecycleKind::create_areas) {
+                    run_create_areas(owner, bindings, req, reply);
+                } else {
+                    run_delete_areas(owner, bindings, req, reply);
+                }
+            } catch (const std::exception& ex) {
+                reply.diagnostic = ex.what();
+            }
             break;
         case WorkspaceLifecycleKind::create_blueprints:
             run_create_blueprints(owner, bindings, req, reply);
