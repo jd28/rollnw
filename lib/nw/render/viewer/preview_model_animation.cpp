@@ -476,6 +476,7 @@ AreaCreatureAnimationStats update_area_creature_animations(
         // A rig may only supply the profile's default clips.
         const auto cast_key = cast == scene.casts.end() ? input->cast_key : cast->key;
         const auto recipe = cast_key == UINT64_MAX ? scene.cast_recipes.end() : scene.cast_recipes.find(cast_key);
+        const float follow = recipe == scene.cast_recipes.end() ? 0.f : recipe->second.follow_through;
         const auto spell_clip = [&](Motion motion) {
             if (recipe != scene.cast_recipes.end()) {
                 const auto& name = motion == Motion::conjure ? recipe->second.conjure_clip : recipe->second.cast_clip;
@@ -589,9 +590,9 @@ AreaCreatureAnimationStats update_area_creature_animations(
             const auto index = spell_clip(Motion::cast);
             const float blend = motions[Motion::cast].delay;
             if (index != UINT32_MAX && blend > 0.f && cast->duration > 0.f) {
-                const float progress = std::clamp(cast->stage_time / cast->duration, 0.f, 1.f);
+                const float progress = follow > 0.f ? 1.f : std::clamp(cast->stage_time / cast->duration, 0.f, 1.f);
                 instance->animation.overlay = {index, model->animations[index].duration * progress,
-                    1.f - glm::smoothstep(0.f, blend, cast->recovery)};
+                    1.f - glm::smoothstep(follow, follow + blend, cast->recovery)};
             }
         }
         const bool overlay_changed = previous_overlay.clip != instance->animation.overlay.clip

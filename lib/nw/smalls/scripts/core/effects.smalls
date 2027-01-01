@@ -4,6 +4,8 @@
 [[native]] fn create(): Effect;
 [[native]] fn apply(effect: Effect): void;
 [[native]] fn is_valid(effect: Effect): bool;
+// Skip children when a rule (for example, dispel) rolls once per application.
+[[native]] fn is_link_child(effect: Effect): bool;
 [[native]] fn destroy(effect: Effect): void;
 [[native]] fn get_int(effect: Effect, index: int): int;
 [[native]] fn set_int(effect: Effect, index: int, value: int): void;
@@ -12,6 +14,9 @@
 // expiry is scheduled at apply time.
 [[native]] fn get_duration(effect: Effect): float;
 [[native]] fn set_duration(effect: Effect, seconds: float): void;
+// Attach a profile visual for exactly the applied lifetime. Set before application.
+// -1 clears the attachment. Already applied effects cannot be retagged.
+[[native]] fn set_visual(effect: Effect, visual: int): void;
 // Repeating tick cadence in seconds; zero or negative disables recurring ticks.
 // Set before applying -- first recurring tick is scheduled at apply time.
 [[native]] fn get_tick_interval(effect: Effect): float;

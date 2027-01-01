@@ -494,11 +494,48 @@ TEST(LivePlayClientTest, SpellGesturesAndSocketsFollowTheActiveTable)
         const auto& recipe = scene.cast_recipes.at(input.cast_key);
         EXPECT_EQ(recipe.conjure_clip, spell.conjure);
         EXPECT_EQ(recipe.cast_clip, spell.cast);
+        EXPECT_FLOAT_EQ(recipe.follow_through, spell.id == 102 ? 1.f : 0.f);
+        if (spell.id == 102) {
+            EXPECT_FLOAT_EQ(recipe.conjure_fraction, 0.75f);
+            EXPECT_EQ(recipe.conjure.particles, recipe.cast.particles);
+            ASSERT_EQ(recipe.cast.lights.size(), 1u);
+            const auto& colors = recipe.cast.lights.front().colors;
+            ASSERT_EQ(colors.size(), 7u);
+            EXPECT_LT(colors[1].value.r, 0.25f);
+            EXPECT_GT(colors[2].value.r, 0.95f);
+        }
         EXPECT_EQ(recipe.conjure.target_socket, std::string_view{spell.conjure} == "conjure2" ? "headconjure" : "handconjure");
     }
     apply_cast_animation(input, 1.f, 0, 690, 150, &scene);
     ASSERT_TRUE(scene.cast_recipes.contains(input.cast_key));
     EXPECT_EQ(scene.cast_recipes.at(input.cast_key).cast.target_socket, "headconjure");
+}
+
+TEST(LivePlayClientTest, FollowThroughRequiresImpactAndYieldsToMovementAndNewActions)
+{
+    using namespace render::viewer;
+    using Action = AreaCreatureActionAnimation;
+    const auto caster = make_handle(1, ObjectType::creature);
+    PreviewScene scene;
+    scene.cast_recipes[1].follow_through = 1.f;
+    PlaySounds sounds;
+    const auto sync = [&](AreaCreatureAnimationInput input) {
+        sync_cast_visuals(scene, {&input, 1}, sounds);
+    };
+    const auto cast = AreaCreatureAnimationInput{.owner = caster, .action_time = 0.49f, .action = Action::cast, .action_duration = 0.5f, .cast_key = 1};
+    sync(cast);
+    sync({.owner = caster});
+    EXPECT_TRUE(scene.casts.empty());
+    sync(cast);
+    sync({.owner = caster, .cast_applied = true});
+    ASSERT_EQ(scene.casts.size(), 1u);
+    EXPECT_FLOAT_EQ(scene.casts.front().recovery, 0.f);
+    sync({.owner = caster, .locomotion = AreaCreatureLocomotion::walking_forward, .cast_applied = true});
+    EXPECT_TRUE(scene.casts.empty());
+    sync(cast);
+    sync({.owner = caster, .cast_applied = true});
+    sync({.owner = caster, .action = Action::drink, .cast_applied = true});
+    EXPECT_TRUE(scene.casts.empty());
 }
 
 TEST(LivePlayClientTest, SoundOnlyCastPlaysEachPhaseOnceAndStopsOnInterruption)
@@ -1834,6 +1871,7 @@ namespace {
 enum class WatchReplay { patrol,
     missiles,
     cures,
+    armor,
     fireball };
 
 void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessionRole role, WatchReplay replay = WatchReplay::patrol)
@@ -2123,9 +2161,8 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                         ASSERT_TRUE(sync_live_play_scene(play, viewer, now));
                         const auto& wolf = live->poses[live->actor_index_by_handle.at(ev.source.to_ull())];
                         viewer.camera().set_orbit_view(wolf.position + glm::vec3{0, 0, 0.7f}, 3.9f, 174.0f, 23.0f);
-                        std::array<size_t, 2> red_pixels{};
-                        for (size_t i = 0; i < red_pixels.size(); ++i) {
-                            viewer.set_area_hover_outline(i == 0 ? ev.source : ObjectHandle{});
+                        for (size_t i = 0; i < 2; ++i) {
+                            viewer.set_area_hover_outline(i == 0 ? ev.source : ObjectHandle{}, false, true);
                             auto* cmd = gfx::begin_frame(gpu.context);
                             ASSERT_TRUE(cmd);
                             viewer.tick(0);
@@ -2133,15 +2170,20 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
                             const auto file = i == 0 ? "tmp/gameplay/hover.png" : "tmp/gameplay/clear.png";
                             ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, file));
                             gfx::wait_idle(gpu.context);
-                            Image image{fs::path{file}};
-                            ASSERT_TRUE(image.valid());
-                            ASSERT_EQ(image.channels(), 4u);
-                            for (size_t px = 0; px < image.width() * image.height(); ++px) {
-                                const auto* rgb = image.data() + 4 * px;
-                                red_pixels[i] += rgb[0] > 235 && rgb[1] < 110 && rgb[2] < 85;
-                            }
                         }
-                        EXPECT_GT(red_pixels[0], red_pixels[1] + 50);
+                        Image red{fs::path{"tmp/gameplay/hover.png"}};
+                        Image clear{fs::path{"tmp/gameplay/clear.png"}};
+                        ASSERT_TRUE(red.valid() && clear.valid());
+                        ASSERT_EQ(red.channels(), 4u);
+                        ASSERT_EQ(clear.channels(), 4u);
+                        ASSERT_EQ(red.width() * red.height(), clear.width() * clear.height());
+                        size_t red_pixels = 0;
+                        for (size_t i = 0; i < red.width() * red.height() * 4; i += 4) {
+                            const int dr = red.data()[i] - clear.data()[i];
+                            const int dg = red.data()[i + 1] - clear.data()[i + 1];
+                            red_pixels += dr > 15 && dr > dg + 12;
+                        }
+                        EXPECT_GT(red_pixels, 50u);
                         checked_outline = true;
                     }
                     incoming += ev.target == hero;
@@ -2427,7 +2469,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             const auto clip = viewer.camera().get_projection_matrix() * viewer.camera().get_view_matrix()
                 * glm::vec4{bounds.bounds.center(), 1.0f};
             ASSERT_GT(clip.w, 0);
-            EXPECT_EQ(viewer.update_area_item_hover((glm::vec2{clip} / clip.w + 1.0f) * 128.0f, viewport), potion);
+            EXPECT_EQ(viewer.update_area_hover((glm::vec2{clip} / clip.w + 1.0f) * 128.0f, viewport), potion);
         }
         ASSERT_NO_FATAL_FAILURE(submit(Kind::pickup_item, potion));
         for (int i = 0; i < 240 && client.item_transfers.at(key); ++i) {
@@ -2620,6 +2662,244 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
     };
     const auto render_time = [&] {
         return double(sim.world.clock.current_tick) / 60.0 - live_interpolation_delay_s;
+    };
+    const auto check_armor = [&] {
+        const auto spell = client.inventory->quick_abilities.at(3);
+        ASSERT_EQ(spell.name, "Mage Armor");
+        EXPECT_EQ(spell.ability, 102);
+        EXPECT_EQ(spell.uses, 3);
+        EXPECT_FALSE(spell.hostile);
+        const auto target = dm ? scout : hero;
+        const auto& action = live->actions[hero_idx];
+        auto* recipient = objects.get<Creature>(target);
+        ASSERT_NE(recipient, nullptr);
+        const auto ac = [&] {
+            auto result = rt.execute_script("nwn1.modifier", "compute_armor_class",
+                {smalls::Value::make_object(target), smalls::Value::make_object(ObjectHandle{})});
+            EXPECT_TRUE(result.ok()) << result.error_message;
+            return result.value.data.ival;
+        };
+        const bool record = graphics && std::getenv("ROLLNW_CAPTURE_CAST");
+        const uint32_t side = record ? 768u : 256u;
+        if (record) { ASSERT_TRUE(gfx::resize_context(gpu.context, side, side)); }
+        const auto capture = [&](const char* file, float yaw = 155.f, float pitch = 25.f, float distance = 4.5f) {
+            auto& viewer = *session;
+            viewer.camera().set_orbit_view(live->poses[hero_idx].position + glm::vec3{0, 0, 1.f}, distance, yaw, pitch);
+            auto* cmd = gfx::begin_frame(gpu.context);
+            ASSERT_NE(cmd, nullptr);
+            viewer.render(cmd, {0, 0, side, side});
+            ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, file));
+            gfx::wait_idle(gpu.context);
+        };
+        if (graphics) {
+            ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+            const auto saved = session->camera();
+            session->set_area_hover_outline(hero);
+            ASSERT_NO_FATAL_FAILURE(capture("tmp/gameplay/armor-hover.png", 180.f, 38.f, 3.25f));
+            session->set_area_hover_outline(ObjectHandle{});
+            ASSERT_NO_FATAL_FAILURE(capture("tmp/gameplay/armor-clear.png", 180.f, 38.f, 3.25f));
+            session->camera() = saved;
+            Image white{fs::path{"tmp/gameplay/armor-hover.png"}};
+            Image clear{fs::path{"tmp/gameplay/armor-clear.png"}};
+            ASSERT_TRUE(white.valid() && clear.valid());
+            ASSERT_EQ(white.channels(), 4u);
+            ASSERT_EQ(clear.channels(), 4u);
+            ASSERT_EQ(white.width() * white.height(), clear.width() * clear.height());
+            size_t brightened = 0;
+            for (size_t i = 0; i < white.width() * white.height() * 4; i += 4) {
+                brightened += white.data()[i] > clear.data()[i] + 10
+                    && white.data()[i + 1] > clear.data()[i + 1] + 10
+                    && white.data()[i + 2] > clear.data()[i + 2] + 10;
+            }
+            EXPECT_GT(brightened, 50u);
+        }
+        const int before = ac();
+        dispatch({.sequence = client.next_command_sequence++, .actor = hero, .target = target, .param0 = spell.domain, .param1 = spell.ability, .param2 = spell.source, .kind = Kind::use_ability});
+        ASSERT_EQ(action.phase, gameplay::ActionPhase::casting);
+        EXPECT_FLOAT_EQ(action.ability_range, 2.5f);
+        constexpr int impact = 120;
+        ASSERT_EQ(action.cast_ticks, impact);
+        for (int i = 0; i < impact; ++i) {
+            ASSERT_TRUE(client.effect_visuals.empty());
+            if (graphics) {
+                ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+                session->tick(17);
+                if (record && (i % 9 == 0 || i == impact - 1)) {
+                    const auto saved = session->camera();
+                    const auto file = "tmp/gameplay/armor-windup-" + std::to_string(i) + ".png";
+                    ASSERT_NO_FATAL_FAILURE(capture(file.c_str(), 180.f, 38.f, 3.25f));
+                    session->camera() = saved;
+                }
+            }
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
+        EXPECT_EQ(ac(), before + 4);
+        ASSERT_EQ(client.inventory->quick_abilities.at(3).uses, 2);
+        ASSERT_EQ(client.pending_visuals.size(), 1u);
+        EXPECT_EQ(client.pending_visuals[0].target, target);
+        EXPECT_EQ(client.pending_visuals[0].visual, 42);
+        ASSERT_TRUE(client.effect_visuals.empty());
+        const auto& effects = recipient->effects();
+        TypedHandle armor_root{};
+        size_t members = 0;
+        for (const auto& row : effects) {
+            if (*row.spell_id != 102) { continue; }
+            if (members == 0) { armor_root = row.effect->link_root; }
+            ++members;
+            EXPECT_EQ(row.effect->link_root, armor_root);
+            EXPECT_EQ(row.category, EffectCategory::magical);
+            EXPECT_EQ(row.visual, -1);
+            EXPECT_EQ(row.creator, hero);
+            EXPECT_FLOAT_EQ(row.effect->duration, 18.f);
+        }
+        ASSERT_EQ(members, 5u);
+        ASSERT_TRUE(armor_root.is_valid());
+
+        // A peer arriving after impact sees neither a replay nor an aura.
+        server::SimPoseFrame baseline;
+        uint8_t published = 0;
+        ASSERT_TRUE(server::collect_sim_pose_frames(sim, peers, {&baseline, 1}, {&published, 1}, true));
+        ASSERT_NE(published, 0);
+        LivePlaySession observer;
+        ASSERT_EQ(apply_live_pose_frames(observer, {&baseline, 1}, render_time()).applied, 1u);
+        ASSERT_TRUE(observer.effect_visuals.empty());
+        if (dm) {
+            EXPECT_TRUE(observer.active_spells.empty());
+        } else {
+            EXPECT_EQ(observer.active_spells, (std::vector<ActiveSpell>{{102, 100}}));
+        }
+        EXPECT_TRUE(observer.pending_visuals.empty());
+
+        int impact_frame = 0;
+        const auto advance_animation = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                ASSERT_NO_FATAL_FAILURE(step());
+                ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+                session->tick(17);
+                if (record && ++impact_frame <= 144 && impact_frame % 9 == 0) {
+                    const auto saved = session->camera();
+                    const auto suffix = "-" + std::to_string(impact_frame) + ".png";
+                    ASSERT_NO_FATAL_FAILURE(capture(("tmp/gameplay/armor-low" + suffix).c_str(), 245.f, 10.f));
+                    ASSERT_NO_FATAL_FAILURE(capture(("tmp/gameplay/armor-orbit" + suffix).c_str()));
+                    ASSERT_NO_FATAL_FAILURE(capture(("tmp/gameplay/armor-reference" + suffix).c_str(), 180.f, 38.f, 3.25f));
+                    const PreviewCameraState follow;
+                    ASSERT_NO_FATAL_FAILURE(capture(("tmp/gameplay/armor-play" + suffix).c_str(),
+                        180.f, glm::degrees(-follow.view_pitch()), follow.view_distance()));
+                    ASSERT_NO_FATAL_FAILURE(capture(("tmp/gameplay/armor-top" + suffix).c_str(), 155.f, 85.f));
+                    session->camera() = saved;
+                }
+            }
+        };
+        const auto check_cue = [&](int visual, std::string_view sound, std::string_view socket, size_t emitters, int frames, const char* file) {
+            ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+            const auto& armor_scene = *session->scene();
+            const auto match = [&](const auto& row) { return row.playback && row.playback->visual == visual; };
+            ASSERT_EQ(std::ranges::count_if(armor_scene.particles, match), 1);
+            const auto playback = *std::ranges::find_if(armor_scene.particles, match)->playback;
+            ASSERT_EQ(playback.target, target);
+            ASSERT_FALSE(playback.persistent);
+            glm::mat4 anchor{1.f};
+            ASSERT_TRUE(render::viewer::visual_anchor_transform(armor_scene, target, socket, anchor));
+            EXPECT_LT(glm::distance(playback.origin, glm::vec3{anchor[3]}), 0.01f);
+            ASSERT_NO_FATAL_FAILURE(advance_animation(frames));
+            const auto live_row = std::ranges::find_if(armor_scene.particles, match);
+            ASSERT_NE(live_row, armor_scene.particles.end());
+            ASSERT_EQ(live_row->system.live_particles_per_emitter.size(), emitters);
+            for (auto count : live_row->system.live_particles_per_emitter) {
+                // Each AC emitter travels about five metres by .9s at ten particles per metre.
+                EXPECT_GT(count, visual == 42 ? 41u : 0u);
+            }
+            if (visual == 42) {
+                ASSERT_EQ(armor_scene.casts.size(), 1u);
+                EXPECT_NEAR(armor_scene.casts.front().recovery, 0.9f, 0.03f);
+                EXPECT_TRUE(std::ranges::any_of(armor_scene.particles, [&](const auto& row) {
+                    return row.playback && row.playback->cast_key != UINT64_MAX && row.playback->target == hero;
+                }));
+                const auto& core = live_row->system.particles.core;
+                for (size_t i = 0; i < core.position.size(); ++i) {
+                    const glm::vec2 radius{core.position[i] - playback.origin};
+                    const glm::vec2 tangent{core.render_direction[i]};
+                    EXPECT_NEAR(glm::length(radius), 1.13f, 0.02f);
+                    EXPECT_NEAR(glm::length(tangent), 1.f, 0.001f);
+                    EXPECT_NEAR(glm::dot(radius, tangent), 0.f, 0.06f);
+                }
+            }
+            ASSERT_NO_FATAL_FAILURE(capture(file));
+            const auto area_lights = armor_scene.local_lights.size();
+            EXPECT_EQ(session->last_frame_stats().local_light_count, area_lights + (visual == 42 ? 1 : 0));
+            ASSERT_NO_FATAL_FAILURE(advance_animation(150));
+            EXPECT_TRUE(armor_scene.casts.empty());
+            for (const auto& row : armor_scene.particles) {
+                if (row.playback) {
+                    EXPECT_FALSE(row.playback->persistent);
+                    EXPECT_TRUE(row.system.particles.core.position.empty());
+                }
+            }
+            EXPECT_EQ(std::ranges::count_if(play.pending_sounds, [&](const auto& cue) { return cue.resource.view() == sound; }), 1);
+            play.pending_sounds.clear();
+        };
+        if (graphics) {
+            ASSERT_NO_FATAL_FAILURE(check_cue(42, "sim_bonac", "", 2, 54, "tmp/gameplay/armor.png"));
+            ASSERT_NO_FATAL_FAILURE(capture("tmp/gameplay/armor-active.png"));
+        }
+        client.pending_visuals.clear();
+        // Use the profile's dispel roll at a guaranteed caster level. Only
+        // remove the test spell, leaving any unrelated equipment untouched.
+        ASSERT_NE(rt.load_module_from_source("test.watch_dispel", R"(
+import core.object as O;
+import core.effects as E;
+import nwn1.on_hit as Hit;
+fn strip(target: object): bool {
+    var removed = Hit._resolve_dispel(target, 40, 6);
+    for (var effect in removed) {
+        if (E.get_spell_id(effect) == 102) { return O.remove_effect(target, effect); }
+    }
+    return false;
+}
+)"),
+            nullptr);
+        {
+            server::SimExecutionScope scope{sim.world};
+            const auto dispelled = rt.execute_script("test.watch_dispel", "strip", {smalls::Value::make_object(target)});
+            ASSERT_TRUE(dispelled.ok()) << dispelled.error_message;
+            ASSERT_TRUE(dispelled.value.data.bval);
+        }
+        EXPECT_EQ(ac(), before);
+        EXPECT_FALSE(kernel::effects().get(armor_root));
+        for (int i = 0; i < 4; ++i) {
+            ASSERT_NO_FATAL_FAILURE(step());
+        }
+        EXPECT_TRUE(client.effect_visuals.empty());
+        EXPECT_TRUE(client.active_spells.empty());
+        ASSERT_EQ(client.pending_visuals.size(), 1u);
+        EXPECT_EQ(client.pending_visuals.front().visual, 206);
+        EXPECT_EQ(client.pending_visuals.front().target, target);
+        if (graphics) {
+            ASSERT_NO_FATAL_FAILURE(check_cue(206, "sce_positive", "headconjure", 3, 12, "tmp/gameplay/armor-end.png"));
+
+            // Separately exercise a profile that supplies duration art.
+            const auto& armor_scene = *session->scene();
+            const auto start = render::viewer::visual_anchor(armor_scene, target, "", glm::vec3{NAN});
+            const auto attached = [](const auto& row) { return row.playback && row.playback->persistent; };
+            for (int i = 0; i < 35; ++i) {
+                ASSERT_NO_FATAL_FAILURE(submit(Kind::move_axis, ObjectHandle{}, -1, {0, 1, 0}));
+                client.effect_visuals = {{target, 13}};
+                ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+                session->tick(17);
+            }
+            ASSERT_EQ(std::ranges::count_if(armor_scene.particles, attached), 1);
+            const auto& row = *std::ranges::find_if(armor_scene.particles, attached);
+            EXPECT_EQ(row.playback->target, target);
+            EXPECT_FALSE(row.system.particles.core.position.empty());
+            ASSERT_FALSE(row.system.emitters.empty());
+            const auto root = render::viewer::visual_anchor(armor_scene, target, "", start);
+            EXPECT_GT(glm::distance(start, root), 0.5f);
+            EXPECT_LT(glm::distance(root, glm::vec3{row.system.emitters.front().world_transform[3]}), 2.f);
+            client.effect_visuals.clear();
+            ASSERT_TRUE(sync_live_play_scene(play, *session, render_time()));
+            EXPECT_TRUE(std::ranges::none_of(armor_scene.particles, attached));
+        }
     };
     const auto check_cures = [&] {
         const auto cure = client.inventory->quick_abilities.at(1);
@@ -2961,7 +3241,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         EXPECT_TRUE(releasing);
         ASSERT_EQ(action.status, gameplay::ActionStatus::applied);
         EXPECT_EQ(hp(), before);
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 3u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 4u);
         EXPECT_EQ(client.inventory->quick_abilities.front().uses, 2);
         ASSERT_EQ(sim.world.delayed_commands->size(), 3u);
         const auto release_tick = sim.world.clock.current_tick;
@@ -3090,7 +3370,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
             ASSERT_FALSE(sim.journal.rows.empty());
             EXPECT_EQ(sim.journal.rows[0].objective.progress, 1u);
         }
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 3u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 4u);
         EXPECT_EQ(client.inventory->quick_abilities.front().uses, 2);
     };
     const auto check_fireball = [&] {
@@ -3280,10 +3560,12 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
     };
     const auto check_spells = [&] {
         ASSERT_TRUE(client.inventory);
-        ASSERT_EQ(client.inventory->quick_abilities.size(), 3u);
+        ASSERT_EQ(client.inventory->quick_abilities.size(), 4u);
         // Keep the full-health and interruption cases independent of wolf attacks.
         if (replay == WatchReplay::fireball) {
             ASSERT_NO_FATAL_FAILURE(check_fireball());
+        } else if (replay == WatchReplay::armor) {
+            ASSERT_NO_FATAL_FAILURE(check_armor());
         } else if (replay == WatchReplay::cures) {
             ASSERT_NO_FATAL_FAILURE(check_cures());
         } else {
@@ -3338,7 +3620,7 @@ void replay_missing_patrol(bool graphics, server::RunMode mode, server::SimSessi
         viewer.render(cmd, {0, 0, 256, 256});
         ASSERT_TRUE(gfx::capture_screenshot(gpu.context, cmd, "tmp/gameplay/supplies.png"));
         gfx::wait_idle(gpu.context);
-        EXPECT_EQ(viewer.update_area_item_hover(glm::vec2{128, 128}, {0, 0, 256, 256}), supplies);
+        EXPECT_EQ(viewer.update_area_hover(glm::vec2{128, 128}, {0, 0, 256, 256}), supplies);
         viewer.set_area_hover_outline(ObjectHandle{});
     }
     const auto* helmet = get_equipped_item(objects.get<Creature>(hero), EquipIndex::head);
@@ -3672,7 +3954,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
         // geometry query at that pixel must miss, even when assistance hits.
         const auto nearby = anchor + glm::vec2{14.0f, 0.0f};
         EXPECT_NE(session->select_area_object_candidate(nearby.x, nearby.y, pickup_view, play.ground_items).object, sword);
-        pick = session->update_area_item_hover(nearby, pickup_view);
+        pick = session->update_area_hover(nearby, pickup_view);
         ASSERT_EQ(pick, sword);
         ObjectHandle direct{};
         for (int y = -6; y <= 6 && direct != sword; ++y) {
@@ -3812,7 +4094,7 @@ fn resize(actor: object, x: float, y: float, z: float): bool {
             const auto clip = session->camera().get_projection_matrix() * session->camera().get_view_matrix()
                 * glm::vec4{bounds.bounds.center(), 1.0f};
             ASSERT_GT(clip.w, 0);
-            EXPECT_EQ(session->update_area_item_hover((glm::vec2{clip} / clip.w + 1.0f) * 128.0f, pickup_view), starter);
+            EXPECT_EQ(session->update_area_hover((glm::vec2{clip} / clip.w + 1.0f) * 128.0f, pickup_view), starter);
         }
         ASSERT_NO_FATAL_FAILURE(submit(Kind::pickup_item, starter));
         const bool animated = live->actions[hero_idx].pickup_ticks != 0;
@@ -4060,12 +4342,13 @@ TEST(GameplayNarrative, WatchPreviewTargetsCasterWithoutCloningOrBypassingSpellC
     ASSERT_TRUE(detached);
     const auto count = detached->creatures.size();
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 3u);
+    ASSERT_EQ(spells.size(), 4u);
     server::SimCommand cast{.target = started.actor, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
     EXPECT_FALSE(preview.queue_ability(cast));
 
-    // Mage Armor can target the caster, but the recruit hasn't prepared it.
-    cast.param1 = 102;
+    // The recruit cannot cast a prepared wizard spell from a cleric slot.
+    cast.param1 = spells[3].ability;
+    cast.param2 = spells[1].source;
     cast.flags = 0;
     ASSERT_TRUE(preview.queue_ability(cast));
     std::array<PreviewInputSample, 1> samples{};
@@ -4078,6 +4361,78 @@ TEST(GameplayNarrative, WatchPreviewTargetsCasterWithoutCloningOrBypassingSpellC
     EXPECT_EQ(detached->creatures.size(), count);
     EXPECT_EQ(server::project_quick_abilities(started.actor).at(0).uses, spells[0].uses);
     stop_toolset_preview(preview);
+    kernel::unload_module();
+}
+
+TEST(GameplayNarrative, WatchPreviewMageArmorRefreshesAndExpiresInIsolation)
+{
+    const std::filesystem::path path{"tmp/gameplay/watch_armor"};
+    ASSERT_NO_FATAL_FAILURE(write_missing_patrol(path, false));
+    auto* module = kernel::load_module(path);
+    ASSERT_TRUE(module);
+    auto* area = module->get_area(0);
+    ASSERT_TRUE(area);
+    auto* scout = area->creatures.front();
+    const auto authored_count = scout->effects().size();
+    ToolsetPreviewSession preview;
+    const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
+    ASSERT_TRUE(started.ok()) << started.diagnostic;
+    EXPECT_EQ(preview.hover_hostile(started.actor), false);
+    EXPECT_EQ(preview.hover_hostile(scout->handle()), false);
+    EXPECT_EQ(preview.hover_hostile(area->creatures[1]->handle()), true);
+    const auto spell = server::project_quick_abilities(started.actor).at(3);
+    ASSERT_EQ(spell.uses, 3);
+    server::SimCommand cast{.target = area->creatures[1]->handle(), .param0 = spell.domain, .param1 = spell.ability, .param2 = spell.source, .kind = server::SimCommandKind::use_ability};
+    EXPECT_FALSE(preview.queue_ability(cast));
+    cast.target = scout->handle();
+    const auto clock = kernel::events().current_tick();
+    const auto pending = kernel::events().pending();
+    std::vector<PreviewInputSample> samples(1080);
+    std::array<ObjectSpatialState, 1> position{};
+    std::array<PreviewActorLocomotion, 1> motion{};
+    const auto advance = [&](size_t ticks) {
+        return tick_toolset_preview(preview, std::span{samples}.first(ticks), position, motion);
+    };
+    const auto is_armor = [](const auto& row) { return *row.spell_id == 102; };
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(preview.queue_ability(cast));
+        const auto release = advance(121);
+        ASSERT_EQ(release.action_result.status, gameplay::ActionStatus::applied);
+        ASSERT_EQ(release.visual_cues.size(), 1u);
+        EXPECT_EQ(release.visual_cues.front().target, scout->handle());
+        EXPECT_EQ(release.visual_cues.front().visual, 42);
+        EXPECT_TRUE(release.effect_visuals.empty());
+        EXPECT_TRUE(release.active_spells.empty());
+        auto* copy = kernel::objects().get<Creature>(toolset_preview_action_state(preview).target);
+        ASSERT_TRUE(copy);
+        ASSERT_NE(scout, copy);
+        EXPECT_EQ(std::ranges::count_if(copy->effects(), is_armor), 5);
+        EXPECT_EQ(scout->effects().size(), authored_count);
+    }
+    // The first deadline passes while the replacement stays active.
+    auto active = advance(1078);
+    auto* recipient = kernel::objects().get<Creature>(toolset_preview_action_state(preview).target);
+    ASSERT_TRUE(recipient);
+    EXPECT_EQ(std::ranges::count_if(recipient->effects(), is_armor), 5);
+    EXPECT_TRUE(active.effect_visuals.empty());
+    EXPECT_TRUE(active.visual_cues.empty());
+    const auto expired = advance(2);
+    EXPECT_TRUE(expired.effect_visuals.empty());
+    ASSERT_EQ(expired.visual_cues.size(), 1u);
+    EXPECT_EQ(expired.visual_cues.front().visual, 206);
+    EXPECT_EQ(expired.visual_cues.front().target, scout->handle());
+    EXPECT_EQ(std::ranges::count_if(recipient->effects(), is_armor), 0);
+    EXPECT_TRUE(advance(1).visual_cues.empty());
+    EXPECT_EQ(server::project_quick_abilities(started.actor).at(3).uses, 1);
+    cast.target = started.actor;
+    ASSERT_TRUE(preview.queue_ability(cast));
+    EXPECT_EQ(advance(121).active_spells, (std::vector<ActiveSpell>{{102, 100}}));
+    EXPECT_EQ(advance(540).active_spells, (std::vector<ActiveSpell>{{102, 50}}));
+    EXPECT_TRUE(advance(540).active_spells.empty());
+    EXPECT_EQ(kernel::events().current_tick(), clock);
+    EXPECT_EQ(kernel::events().pending(), pending);
+    stop_toolset_preview(preview);
+    EXPECT_EQ(scout->effects().size(), authored_count);
     kernel::unload_module();
 }
 
@@ -4096,7 +4451,7 @@ TEST(GameplayNarrative, WatchPreviewCuresDetachedScoutAndChecksReachAtRelease)
     const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = {13.3f, 14.f, 0.2f}, .camera = {.focus = module->entry_position}});
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 3u);
+    ASSERT_EQ(spells.size(), 4u);
     const auto& cure = spells.at(1);
     ASSERT_EQ(cure.uses, 2);
     server::SimCommand cast{.target = area->creatures.at(1)->handle(), .param0 = cure.domain, .param1 = cure.ability, .param2 = cure.source, .kind = server::SimCommandKind::use_ability};
@@ -4160,7 +4515,7 @@ TEST(GameplayNarrative, WatchPreviewFireball)
     const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 3u);
+    ASSERT_EQ(spells.size(), 4u);
     const auto& fire = spells.at(2);
     ASSERT_EQ(fire.ability, 58);
     const server::SimCommand cast{.point = {13.4f, 7.2f, 0.2f}, .param0 = fire.domain, .param1 = fire.ability, .param2 = fire.source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile | server::sim_command_flag_has_point};
@@ -4287,7 +4642,7 @@ TEST(GameplayNarrative, WatchPreviewSpellLeavesAuthoredWolfUntouched)
     const auto started = start_toolset_preview(preview, {.area = area->handle(), .actor = Resource{Resref{"watch_recruit"}, ResourceType::utc}, .spawn_position = module->entry_position, .camera = {.focus = module->entry_position}});
     ASSERT_TRUE(started.ok()) << started.diagnostic;
     const auto spells = server::project_quick_abilities(started.actor);
-    ASSERT_EQ(spells.size(), 3u);
+    ASSERT_EQ(spells.size(), 4u);
     ASSERT_EQ(spells[0].uses, 3);
     const server::SimCommand cast{.target = wolf, .param0 = spells[0].domain, .param1 = spells[0].ability, .param2 = spells[0].source, .kind = server::SimCommandKind::use_ability, .flags = server::sim_command_flag_hostile};
     auto friendly = cast;
@@ -4438,6 +4793,22 @@ fn show(a: object, b: object, id: int, ticks: int): bool {
     EXPECT_FALSE(objects.valid(copy));
     EXPECT_EQ(objects.components().find_vitals(wolf)->hp_current, original_hp);
     kernel::unload_module();
+}
+
+TEST(GameplayNarrative, WatchMageArmor)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::armor);
+}
+
+TEST(GameplayNarrative, WatchDirectMageArmor)
+{
+    replay_missing_patrol(false, server::RunMode::live_game, server::SimSessionRole::dm, WatchReplay::armor);
+}
+
+TEST(ClientGfxResources, WatchMageArmor)
+{
+    if (!test::has_full_game_assets()) { GTEST_SKIP() << "Desktop models unavailable"; }
+    replay_missing_patrol(true, server::RunMode::live_game, server::SimSessionRole::player, WatchReplay::armor);
 }
 
 TEST(GameplayNarrative, WatchFireball)

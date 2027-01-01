@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gameplay/journal_types.hpp"
+#include "../gameplay/visual_effects.hpp"
 #include "../objects/ObjectHandle.hpp"
 #include "view_data.hpp"
 #include "world.hpp"
@@ -17,7 +18,7 @@
 namespace nw::server {
 
 constexpr uint16_t sim_command_wire_version = 1;
-constexpr uint16_t sim_pose_wire_version = 5;
+constexpr uint16_t sim_pose_wire_version = 7;
 constexpr uint16_t sim_event_wire_version = 2;
 constexpr uint16_t sim_conversation_wire_version = 2;
 constexpr uint16_t sim_journal_wire_version = 2;
@@ -133,7 +134,7 @@ struct SimCommandPacket {
     bool operator==(const SimCommandPacket&) const = default;
 };
 
-// Lane A replaceable actor pose row (Server -> Client, RNSP v1–v5, 20 Hz unreliable).
+// Lane A replaceable actor pose row (Server -> Client, RNSP v1–v7, 20 Hz unreliable).
 constexpr uint16_t sim_pose_flag_hostile = 1u << 4; // Viewer-relative, never written into the simulation.
 constexpr uint16_t sim_pose_flag_attack_target = 1u << 5; // This viewer's active attack, including pursuit.
 // RNSP v5 appends this payload only to casting rows. A late observer
@@ -173,6 +174,8 @@ struct SimPoseFrame {
     uint8_t flags = 0;
     std::vector<SimPoseWireRow> actors;
     std::vector<ObjectHandle> removed;
+    std::vector<EffectVisual> effect_visuals; // v6. Full AOI set, independent of pose deltas.
+    std::vector<ActiveSpell> active_spells;   // v7. Controlled actor only.
 
     bool operator==(const SimPoseFrame&) const = default;
 };
@@ -357,7 +360,7 @@ bool encode_sim_commands(std::span<const SimCommandPacket> input,
 bool decode_sim_commands(std::span<const std::string_view> input,
     std::span<SimCommandPacket> output, std::string& error);
 
-// Batch RNSP v1–v5 codecs (Lane A 20 Hz replaceable pose frames).
+// Batch RNSP v1–v7 codecs (Lane A 20 Hz replaceable pose frames).
 bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
     std::span<std::string> output, std::string& error);
 bool decode_sim_pose_frames(std::span<const std::string_view> input,

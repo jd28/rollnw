@@ -172,6 +172,8 @@ struct PreviewTickStats {
     size_t output_count = 0;
     PreviewItemResult action_result;
     std::vector<VisualCue> visual_cues;
+    std::vector<EffectVisual> effect_visuals;
+    std::vector<ActiveSpell> active_spells;
     int32_t ability_damage = 0; // HP lost across all impacts in the input batch.
 };
 
@@ -248,6 +250,8 @@ public:
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] ObjectHandle actor() const noexcept;
     [[nodiscard]] gameplay::GroundMesh ground_mesh() const noexcept;
+    // No value for a dead or missing creature. Handles refer to the visible area.
+    [[nodiscard]] std::optional<bool> hover_hostile(ObjectHandle creature) const;
     void collect_ground_enemies(std::vector<glm::vec3>& positions) const;
     bool queue_ability(const server::SimCommand& command);
     bool queue_loot(const server::SimCommand& command);

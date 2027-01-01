@@ -492,17 +492,16 @@ std::optional<glm::vec3> ClientRenderer::viewer_area_surface_point(
     return std::nullopt;
 }
 
-nw::ObjectHandle ClientRenderer::update_viewer_area_item_hover(
-    std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items)
+nw::ObjectHandle ClientRenderer::update_viewer_area_hover(
+    std::optional<glm::vec2> pixel, ClientViewportRect viewport)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
     if (backend_ == Backend::nwgfx) {
-        return nwgfx_.update_viewer_area_item_hover(pixel, viewport, locate_items);
+        return nwgfx_.update_viewer_area_hover(pixel, viewport);
     }
 #endif
     (void)pixel;
     (void)viewport;
-    (void)locate_items;
     return nw::ObjectHandle{};
 }
 
@@ -586,14 +585,15 @@ bool ClientRenderer::update_toolset_preview_visuals(
     std::span<const nw::ObjectSpatialState> spatial_rows,
     std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
     std::span<const nw::gameplay::ActorActionState> actions,
-    std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
+    std::span<const nw::VisualCue> visuals, std::span<const nw::EffectVisual> effects,
+    nw::toolset::PlaySounds& sounds,
     std::span<const nw::toolset::PreviewDoorVisualState> doors,
     const nw::toolset::PreviewCameraState& camera)
 {
 #if defined(ROLLNW_CLIENT_USE_NWGFX_BACKEND)
     if (backend_ == Backend::nwgfx) {
         return nwgfx_.update_toolset_preview_visuals(
-            spatial_rows, locomotion_rows, actions, visuals, sounds, doors, camera);
+            spatial_rows, locomotion_rows, actions, visuals, effects, sounds, doors, camera);
     }
 #endif
 
@@ -601,6 +601,7 @@ bool ClientRenderer::update_toolset_preview_visuals(
     (void)locomotion_rows;
     (void)actions;
     (void)visuals;
+    (void)effects;
     (void)sounds;
     (void)doors;
     (void)camera;

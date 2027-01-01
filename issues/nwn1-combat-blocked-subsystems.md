@@ -404,8 +404,8 @@ regardless of its duration. It turned out `EventType::remove_effect` was already
 fully implemented in `EventSystem::process()` and simply never scheduled;
 `EffectSystem::apply_to()` now schedules it. Durations are seconds, zero or
 negative means permanent, and the condition constructors in `nwn1.effects` take
-one. `expire_day`/`expire_time` stay unused — there is no world calendar, and
-expiry runs off the tick clock instead.
+one. The event clock supplies the deadline in `Effect::expiry_tick`. Linked
+effects share their first member's deadline.
 
 The canonical rate now lives in one place, `kernel::ticks_per_second` (60), with
 `gameplay::action_ticks_per_second` an alias of it rather than a second constant

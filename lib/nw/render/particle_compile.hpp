@@ -54,6 +54,7 @@ struct CompiledParticleFeature {
     static constexpr uint32_t spawn_size_x_lerp = 1u << 8;
     static constexpr uint32_t spawn_size_y_lerp = 1u << 9;
     static constexpr uint32_t spawn_color_lerp = 1u << 10;
+    static constexpr uint32_t align_to_path = 1u << 11;
 };
 
 struct CompiledParticleStorage {

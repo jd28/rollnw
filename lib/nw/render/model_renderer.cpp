@@ -449,8 +449,16 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
 
     ModelDrawConstants draw{
         world, normal_matrix, make_render_model_surface_constants(material, ctx, surface_fade_amount)};
-    // The outline pass only reads cutout inputs and the solid edge color.
-    if (pipeline_pass == ModelPipelinePass::outline) { draw.surface.emissive = render_ctx.outline_color; }
+    // Solid outlines use the original eight offsets. A translucent halo
+    // adds three more rings and lifts the actor's color in its normal draw.
+    const auto edge = render_ctx.outline_color;
+    uint32_t instances = 1;
+    if (pipeline_pass == ModelPipelinePass::outline) {
+        draw.surface.emissive = edge;
+        instances = edge.a < 1.f ? 32u : 8u;
+    } else if (edge.a < 1.f) {
+        draw.surface.albedo *= glm::vec4{1.f + glm::vec3{edge} * 0.45f, 1.f};
+    }
 
     auto draw_uniforms = nw::gfx::allocate_uniform_span(render_ctx.gfx, sizeof(ModelDrawConstants));
     if (!scene_uniforms.data || !draw_uniforms.data) {
@@ -471,8 +479,7 @@ bool render_render_model_primitive(const ModelRenderContext& render_ctx, nw::gfx
         forward_plus_bindings.cluster_light_indices,
         forward_plus_bindings.lights,
         draw_uniforms);
-    // Outline instance IDs address the eight pixel offsets in model_outline.inc.hlsl.
-    nw::gfx::cmd_draw_indexed(cmd, prim.index_count, pipeline_pass == ModelPipelinePass::outline ? 8u : 1u);
+    nw::gfx::cmd_draw_indexed(cmd, prim.index_count, instances);
     return true;
 }
 

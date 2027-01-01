@@ -118,7 +118,17 @@ ParticleBillboardAxes resolve_particle_billboard_axes(const ParticleBillboardVie
     }
 
     const glm::vec3 position = core.position[particle_index];
-    if (packet.mode == ParticleRenderMode::billboard_world_z) {
+    if (packet.align_to_path && particle_index < core.render_direction.size()) {
+        const glm::vec3 tangent = core.render_direction[particle_index];
+        // Distance marks face along the path. Keep the texture upright so
+        // its horizontal strokes point across the path as the emitter turns.
+        const glm::vec3 right{-tangent.y, tangent.x, 0.f};
+        const float length2 = glm::dot(right, right);
+        if (length2 > 1.0e-8f) {
+            axes.right = right / std::sqrt(length2);
+            axes.up = glm::cross(tangent, axes.right);
+        }
+    } else if (packet.mode == ParticleRenderMode::billboard_world_z) {
         world_z_plane_axes(axes.right, axes.up);
     } else if (packet.mode == ParticleRenderMode::billboard_local_z) {
         if (particle_index >= core.emitter_id.size()) {

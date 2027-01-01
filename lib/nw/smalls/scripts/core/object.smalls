@@ -22,6 +22,11 @@ const invalid: object = make_invalid();
 [[native]] fn get_tag(obj: object): string;
 [[native]] fn get_comment(obj: object): string;
 [[native]] fn apply_effect(obj: object, effect: Eff.Effect): bool;
+// Apply a nonempty array of distinct, unapplied effects together. The first
+// supplies duration, creator, spell and category. Removing any member ends
+// the whole group. Identity and timing are fixed while linked. Failure
+// leaves all members with the caller.
+[[native]] fn apply_linked_effects(obj: object, members: array!(Eff.Effect)): bool;
 [[native]] fn has_effect_applied(obj: object, effect: Eff.Effect): bool;
 [[native]] fn remove_effect(obj: object, effect: Eff.Effect): bool;
 [[native]] fn is_creature(obj: object): bool;

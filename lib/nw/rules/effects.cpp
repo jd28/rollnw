@@ -1,5 +1,6 @@
 #include "effects.hpp"
 
+#include "../gameplay/visual_effects.hpp"
 #include "../kernel/EventSystem.hpp"
 #include "../kernel/Kernel.hpp"
 #include "../kernel/TwoDACache.hpp"
@@ -13,6 +14,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 
@@ -182,9 +184,9 @@ void dispatch_on_effect_tick(nw::ObjectBase* obj, nw::Effect* effect)
     }
 }
 
-void pin_tick_effect_handle(nw::Effect* effect, bool pin)
+void pin_effect_handle(nw::Effect* effect, bool pin)
 {
-    if (!effect || !(effect->tick_interval > 0.0f) || !std::isfinite(effect->tick_interval)) {
+    if (!effect->link_root.is_valid() && (!(effect->tick_interval > 0.0f) || !std::isfinite(effect->tick_interval))) {
         return;
     }
     auto* rt = nw::kernel::services().get_mut<nw::smalls::Runtime>();
@@ -312,16 +314,11 @@ Effect::~Effect() = default;
 
 void Effect::reset()
 {
-    handle_.type = EffectType::invalid();
-    handle_.category = EffectCategory::magical;
-    handle_.subtype = -1;
-    handle_.creator = ObjectHandle{};
-    handle_.effect = nullptr;
-    handle_.runtime_handle = TypedHandle{};
+    handle_ = EffectHandle{};
+    link_root = {};
     duration = 0.0f;
     tick_interval = 0.0f;
-    expire_day = 0;
-    expire_time = 0;
+    expiry_tick = 0;
 
     versus_ = Versus{};
     std::fill(ints(), ints() + ints_count, 0);
@@ -496,7 +493,7 @@ bool EffectSystem::wants_tick_dispatch(EffectType type) const
 
 bool EffectSystem::apply(ObjectBase* obj, Effect* effect)
 {
-    if (!effect) { return false; }
+    if (!effect || effect->link_root.is_valid()) { return false; }
     auto it = registry_.find(*effect->handle().type);
     if (it == std::end(registry_)) { return false; }
 
@@ -517,15 +514,15 @@ bool EffectSystem::apply(ObjectBase* obj, Effect* effect)
 
 namespace {
 
-// Effect durations were stored and never acted on: EventType::remove_effect is
-// fully implemented in EventSystem::process(), but nothing ever scheduled one,
-// so every effect was permanent regardless of its duration. Scheduling it here
-// is the missing half.
-//
-// Resolution is one tick, so a duration shorter than a tick still lasts a tick
-// rather than expiring instantly. The event resolves the effect by handle, so
-// an effect destroyed or removed before expiry is skipped rather than
-// double-freed.
+// Round positive durations up to a whole tick. Cap before conversion so
+// the countdown's integer percentage calculation also fits in uint64_t.
+uint64_t duration_ticks(float seconds)
+{
+    if (!(seconds > 0.f)) { return 0; }
+    const double ticks = std::ceil(static_cast<double>(seconds) * static_cast<double>(kernel::ticks_per_second));
+    return static_cast<uint64_t>(std::min(ticks, 1e15));
+}
+
 void schedule_effect_expiry(ObjectBase* obj, Effect* effect)
 {
     if (!obj || !effect || !(effect->duration > 0.0f)) {
@@ -540,15 +537,8 @@ void schedule_effect_expiry(ObjectBase* obj, Effect* effect)
         return;
     }
 
-    const double ticks = std::ceil(static_cast<double>(effect->duration)
-        * static_cast<double>(kernel::ticks_per_second));
-    if (!(ticks >= 1.0)) {
-        return;
-    }
-    constexpr double max_ticks = 1e15; // far past any real duration; keeps the cast defined
-    const uint64_t delay = static_cast<uint64_t>(std::min(ticks, max_ticks));
-
-    event_system->add_in(kernel::EventType::remove_effect, obj, delay, effect);
+    effect->expiry_tick = event_system->current_tick() + duration_ticks(effect->duration);
+    event_system->add_at(kernel::EventType::remove_effect, obj, effect->expiry_tick, effect);
 }
 
 void schedule_effect_tick(ObjectBase* obj, Effect* effect)
@@ -562,18 +552,41 @@ void schedule_effect_tick(ObjectBase* obj, Effect* effect)
         return;
     }
 
-    const double ticks = std::ceil(static_cast<double>(effect->tick_interval)
-        * static_cast<double>(kernel::ticks_per_second));
-    if (!(ticks >= 1.0)) {
-        return;
-    }
-    constexpr double max_ticks = 1e15;
-    const uint64_t delay = static_cast<uint64_t>(std::min(ticks, max_ticks));
-
-    event_system->add_in(kernel::EventType::tick_effect, obj, delay, effect);
+    event_system->add_in(kernel::EventType::tick_effect, obj, duration_ticks(effect->tick_interval), effect);
 }
 
 } // namespace
+
+std::vector<ActiveSpell> project_active_spells(ObjectHandle actor)
+{
+    std::vector<ActiveSpell> result;
+    if (actor.type != ObjectType::creature) { return result; }
+    const auto* obj = kernel::objects().get_object_base(actor);
+    if (!obj || obj->effects().size() == 0) { return result; }
+    // Independent applications can have different durations. Show the one
+    // that will expire last. Only linked roots have a deadline.
+    std::array<uint64_t, active_spell_limit> deadlines;
+    const auto now = kernel::events().current_tick();
+    for (const auto& row : obj->effects()) {
+        const auto id = *row.spell_id;
+        if (id < 0 || !row.effect || row.effect->expiry_tick <= now) { continue; }
+        const auto total = duration_ticks(row.effect->duration);
+        if (!total) { continue; }
+        const auto left = std::min(total, row.effect->expiry_tick - now);
+        const auto percent = static_cast<uint8_t>((left * 100 + total - 1) / total);
+        const auto index = size_t(std::ranges::find(result, id, &ActiveSpell::spell) - result.begin());
+        if (index == result.size()) {
+            if (index == active_spell_limit) { continue; }
+            result.push_back({id, percent});
+        } else if (row.effect->expiry_tick > deadlines[index]) {
+            result[index].percent = percent;
+        } else {
+            continue;
+        }
+        deadlines[index] = row.effect->expiry_tick;
+    }
+    return result;
+}
 
 bool EffectSystem::apply_to(ObjectBase* obj, Effect* effect)
 {
@@ -589,7 +602,7 @@ bool EffectSystem::apply_to(ObjectBase* obj, Effect* effect)
         return false;
     }
 
-    pin_tick_effect_handle(effect, true);
+    pin_effect_handle(effect, true);
     dispatch_on_effects(obj, {effect}, true);
 
     if (event_callback_) {
@@ -620,7 +633,7 @@ size_t EffectSystem::apply_to(ObjectBase* obj, const Vector<Effect*>& effects, V
             if (failed) { failed->push_back(effect); }
             continue;
         }
-        pin_tick_effect_handle(effect, true);
+        pin_effect_handle(effect, true);
         ++applied;
         applied_effects.push_back(effect);
     }
@@ -641,6 +654,41 @@ size_t EffectSystem::apply_to(ObjectBase* obj, const Vector<Effect*>& effects, V
     }
 
     return applied;
+}
+
+bool EffectSystem::apply_linked_to(ObjectBase* obj, const Vector<Effect*>& members)
+{
+    if (!obj || members.empty()) { return false; }
+    // Validate the entire group before publishing any rows or scheduling events.
+    for (auto it = members.begin(); it != members.end(); ++it) {
+        const auto* effect = *it;
+        if (!effect || effect->link_root.is_valid() || get(effect->handle().runtime_handle) != effect
+            || std::find(members.begin(), it, effect) != it
+            || std::ranges::any_of(obj->effects(), [effect](const EffectHandle& row) { return row.effect == effect; })) {
+            return false;
+        }
+    }
+    if (members.size() == 1) { return apply_to(obj, members.front()); }
+    for (auto* effect : members) {
+        if (!apply(obj, effect)) { return false; }
+    }
+
+    auto* first = members.front();
+    const auto& source = first->handle();
+    for (auto* effect : members) {
+        effect->link_root = source.runtime_handle;
+        effect->handle().creator = source.creator;
+        effect->handle().spell_id = source.spell_id;
+        effect->handle().category = source.category;
+        effect->duration = first->duration;
+        obj->effects().add(effect);
+        pin_effect_handle(effect, true);
+        schedule_effect_tick(obj, effect);
+    }
+    schedule_effect_expiry(obj, first);
+    dispatch_on_effects(obj, members, true);
+    if (event_batch_callback_) { event_batch_callback_(obj, members, true); }
+    return true;
 }
 
 bool EffectSystem::tick_effect(ObjectBase* obj, Effect* effect)
@@ -802,6 +850,9 @@ bool EffectSystem::remove_from(ObjectBase* obj, Effect* effect)
     if (!obj || !effect) {
         return false;
     }
+    if (effect->link_root.is_valid()) {
+        return remove_from(obj, Vector<Effect*>{effect}) != 0;
+    }
 
     if (!remove(obj, effect)) {
         return false;
@@ -812,7 +863,8 @@ bool EffectSystem::remove_from(ObjectBase* obj, Effect* effect)
     }
 
     dispatch_on_effects(obj, {effect}, false);
-    pin_tick_effect_handle(effect, false);
+    pin_effect_handle(effect, false);
+    effect->expiry_tick = 0;
 
     if (event_callback_) {
         event_callback_(obj, effect, false);
@@ -836,6 +888,27 @@ size_t EffectSystem::remove_from(ObjectBase* obj, const Vector<Effect*>& effects
     size_t removed = 0;
     for (auto* effect : effects) {
         if (!effect) { continue; }
+        if (effect->link_root.is_valid()) {
+            // A dispel may select a child. Teardown can supply every member.
+            if (std::ranges::find(removed_effects, effect) != removed_effects.end()) { continue; }
+            const auto root = effect->link_root;
+            const auto belongs = [root](const EffectHandle& row) {
+                return row.effect && row.effect->link_root == root;
+            };
+            const auto start = removed_effects.size();
+            auto& active = obj->effects();
+            for (const auto& row : active) {
+                if (belongs(row)) { removed_effects.push_back(row.effect); }
+            }
+            if (removed_effects.size() == start || !std::all_of(removed_effects.begin() + start, removed_effects.end(), [&](Effect* member) { return remove(obj, member); })) {
+                removed_effects.resize(start);
+                if (failed) { failed->push_back(effect); }
+                continue;
+            }
+            active.erase(std::remove_if(active.begin(), active.end(), belongs), active.end());
+            removed += removed_effects.size() - start;
+            continue;
+        }
         if (!remove(obj, effect) || !obj->effects().remove(effect)) {
             if (failed) { failed->push_back(effect); }
             continue;
@@ -852,7 +925,9 @@ size_t EffectSystem::remove_from(ObjectBase* obj, const Vector<Effect*>& effects
         }
         dispatch_on_effects(obj, removed_effects, false, timing);
         for (auto* effect : removed_effects) {
-            pin_tick_effect_handle(effect, false);
+            pin_effect_handle(effect, false);
+            effect->link_root = {};
+            effect->expiry_tick = 0;
         }
         if (timing) { ++timing->batches; }
         if (event_batch_callback_) { event_batch_callback_(obj, removed_effects, false); }

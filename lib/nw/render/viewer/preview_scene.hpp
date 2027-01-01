@@ -10,6 +10,7 @@
 #include <nw/model/mdl_particle_import.hpp>
 #include <nw/render/gltf/import_gltf.hpp>
 #include <nw/render/model_instance_attachment.hpp>
+#include <nw/render/nwn/model_loader.hpp>
 #include <nw/render/particle_compile.hpp>
 #include <nw/render/particle_def.hpp>
 #include <nw/render/particle_system.hpp>
@@ -158,7 +159,7 @@ struct SceneVisualRecipe {
     std::string target_socket;
     float duration = 0.0f;
     bool burst_up = false;
-    std::vector<LocalLight> lights;
+    std::vector<nwn::EffectLight> lights;
     Resref sound;
     // Optional model-space positions in [sample][emitter] order, including
     // both ends of the clip. Shared by every playback of this recipe.
@@ -172,6 +173,8 @@ struct SceneCastRecipe {
     std::array<Resref, 2> voices;
     std::string conjure_clip;
     std::string cast_clip;
+    // Seconds to hold the final gesture and its light after impact.
+    float follow_through = 0.f;
 };
 
 // One row per active caster, including phases with sound but no hand
@@ -194,6 +197,7 @@ struct SceneVisualPlayback {
     uint64_t cast_key = UINT64_MAX;
     bool releasing = false;
     float stage_time = 0.0f;
+    bool persistent = false;
 };
 
 struct SceneParticleSystem {
@@ -524,6 +528,7 @@ struct PreviewScene {
     absl::flat_hash_map<const nw::render::RenderModel*, SceneParticleDefinitionCacheEntry> particle_definitions;
     std::vector<SceneParticleSystem> particles;
     absl::flat_hash_map<int32_t, SceneVisualRecipe> visual_recipes;
+    absl::flat_hash_map<int32_t, SceneVisualRecipe> attached_recipes;
     absl::flat_hash_map<uint64_t, SceneCastRecipe> cast_recipes;
     std::vector<SceneCastState> casts;
     std::vector<DebugShapeVertex> debug_shape_vertices;

@@ -246,6 +246,10 @@ mudl particle-preview c_mindflayer ./out/c_mindflayer-particles.png --time 1.0 -
 # Frame sequence
 mudl particle-preview-frames it_torch_000 ./out/torch-particles --duration 1.5 --fps 24 --view front --metadata
 
+# Mage Armor. Inspect both orbiting emitters at 0.9 s and the three ending emitters at 0.2 s.
+mudl particle-preview vim_bonac ./out/armor.png --time 0.9 --view top --metadata
+mudl particle-preview vce_positive ./out/armor-end.png --time 0.2 --view front --metadata
+
 # Export an NWN particle effect into the native particle JSON format
 mudl particle-export it_torch_000 ./out/it_torch_000.json
 ```

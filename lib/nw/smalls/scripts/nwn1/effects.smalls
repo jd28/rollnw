@@ -4,6 +4,7 @@ import core.effects as eff;
 import core.creature as NativeCreature;
 import core.object as O;
 import core.string as String;
+import core.visual as Visual;
 import nwn1.classes as Classes;
 import nwn1.combat_primitives as Comb;
 import nwn1.creature_speeds as CreatureSpeeds;
@@ -54,6 +55,7 @@ fn register_effect_types() {
 
     _register_effect_type(Const.effect_type_ac_increase, Const.object_mask_creature, effect_event_none);
     _register_effect_type(Const.effect_type_ac_decrease, Const.object_mask_creature, effect_event_none);
+    _register_effect_type(Const.effect_type_visual_on_remove, Const.object_mask_creature, effect_event_remove);
 
     _register_effect_type(Const.effect_type_attack_increase, Const.object_mask_creature, effect_event_none, true);
     _register_effect_type(Const.effect_type_attack_decrease, Const.object_mask_creature, effect_event_none, true);
@@ -160,6 +162,24 @@ fn _on_temp_hitpoints_effect(cre: Creature, effect: eff.Effect, is_apply: bool) 
     NativeCreature.set_vitals(cre, health.hp_current, health.hp_max);
 }
 
+fn visual_on_remove(visual: int): eff.Effect {
+    if (visual < 0) { return eff.invalid(); }
+    var cue = eff.create();
+    eff.set_type(cue, Const.effect_type_visual_on_remove as int);
+    eff.set_subtype(cue, visual);
+    return cue;
+}
+
+fn find_spell_effect(target: object, spell: int): eff.Effect {
+    if (spell < 0) { return eff.invalid(); }
+    const count = NativeCombat.object_effect_count(target);
+    for (var i = 0; i < count; i += 1) {
+        var old = NativeCombat.object_effect_at(target, i);
+        if (eff.get_spell_id(old) == spell && !eff.is_link_child(old)) { return old; }
+    }
+    return eff.invalid();
+}
+
 fn on_effects(obj: object, effects_batch: array!(eff.Effect), is_apply: bool) {
     switch (obj) {
         case Creature(cre): {
@@ -167,6 +187,12 @@ fn on_effects(obj: object, effects_batch: array!(eff.Effect), is_apply: bool) {
                 var effect_type = eff.get_type(effect);
                 if (effect_type == Const.effect_type_haste as int) {
                     _on_haste_effect(cre, is_apply);
+                } elif (!is_apply && effect_type == Const.effect_type_visual_on_remove as int) {
+                    // A refresh has already installed the replacement group.
+                    const visual = eff.get_subtype(effect);
+                    if (!eff.is_valid(find_spell_effect(obj, eff.get_spell_id(effect)))) {
+                        Visual.play_visual(obj, obj, visual, 0);
+                    }
                 } elif (effect_type == Const.effect_type_death as int) {
                     if (is_apply) { _on_death_effect(cre); }
                 } elif (effect_type == Const.effect_type_temporary_hitpoints as int) {
@@ -682,6 +708,7 @@ fn skill_modifier(skill: Const.Skill, modifier: int): eff.Effect {
 // Effect types on_effects actually branches on. Keep in step with on_effects.
 fn _handled_effect_types(): array!(int) {
     var result: array!(int) = {};
+    arr.push(result, Const.effect_type_visual_on_remove as int);
     arr.push(result, Const.effect_type_haste as int);
     arr.push(result, Const.effect_type_slow as int);
     arr.push(result, Const.effect_type_death as int);

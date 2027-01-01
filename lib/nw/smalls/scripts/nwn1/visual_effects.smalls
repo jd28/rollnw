@@ -5,9 +5,11 @@ import core.array as A;
 // Spell projectiles can come directly from spells.2da instead of a VFX row.
 const fireball_projectile = 1000058;
 const fireball_blast = 22;
+const impact_ac_bonus = 42;
 const impact_healing_small = 69;
 const impact_magic_blue = 76;
 const missile = 181;
+const cease_positive = 206;
 const impact_resistance = 250;
 
 [[value_type]]
@@ -19,6 +21,7 @@ type VisualEntry {
     head: string;
     sound_impact: string;
     sound_duration: string;
+    sound_cessation: string;
     program: int;
 };
 
@@ -46,7 +49,8 @@ fn resolve(row: int): VisualRecipe {
     if (row < 0 || row >= A.len(visuals)) { return result; }
     var visual = A.get(visuals, row);
     if (visual.id != row) { return result; }
-    result.sound = visual.sound_impact;
+    // Cessation-only rows put their one shot in the ending sound column.
+    result.sound = visual.sound_impact != "" ? visual.sound_impact : visual.sound_cessation;
     if (visual.root != "") {
         result.model = visual.root;
         result.target_socket = "";

@@ -102,6 +102,18 @@ void bind_item(PlayPreviewState& preview, size_t index, QuickbarBinding binding)
     bar.dirty = true;
 }
 
+std::string ability_icon(StringView profile, StringView hook, const Vector<smalls::Value>& args)
+{
+    if (profile.empty()) { return {}; }
+    auto& rt = kernel::runtime();
+    const auto result = rt.execute_script(profile, hook, args);
+    const auto& value = result.value;
+    if (!result.ok() || value.type_id != rt.string_type() || value.storage != smalls::ValueStorage::heap || !value.data.hptr.value) { return {}; }
+    const auto name = rt.get_string_view(value.data.hptr);
+    if (name.empty() || name.size() > Resref::maximum_size || name.find_first_of("/\\:.?#") != StringView::npos) { return {}; }
+    return fmt::format("/{}.tga", Resref{name}.view());
+}
+
 void update_abilities(PlayQuickbar& bar, std::vector<server::QuickAbility> abilities)
 {
     // Uses and item placements change without changing the ability art.
@@ -112,19 +124,51 @@ void update_abilities(PlayQuickbar& bar, std::vector<server::QuickAbility> abili
     if (same_icons) { return; }
     bar.ability_icons.assign(bar.abilities.size(), {});
     if (bar.abilities.empty()) { return; }
-    auto& rt = kernel::runtime();
-    const auto profile = rt.profile_module_for_hook("quickbar_icon");
-    if (profile.empty()) { return; }
+    const auto profile = kernel::runtime().profile_module_for_hook("quickbar_icon");
     for (size_t i = 0; i < bar.abilities.size(); ++i) {
         const auto& ability = bar.abilities[i];
-        const auto result = rt.execute_script(profile, "quickbar_icon",
+        bar.ability_icons[i] = ability_icon(profile, "quickbar_icon",
             {smalls::Value::make_int(ability.domain), smalls::Value::make_int(ability.ability)});
-        const auto& value = result.value;
-        if (!result.ok() || value.type_id != rt.string_type() || value.storage != smalls::ValueStorage::heap || !value.data.hptr.value) { continue; }
-        const auto name = rt.get_string_view(value.data.hptr);
-        if (name.empty() || name.size() > Resref::maximum_size || name.find_first_of("/\\:.?#") != StringView::npos) { continue; }
-        bar.ability_icons[i] = fmt::format("/{}.tga", Resref{name}.view());
     }
+}
+
+void sync_active_spells(PlayPreviewState& preview, std::span<const ActiveSpell> spells)
+{
+    auto& displayed = preview.quickbar.displayed_spells;
+    if (std::ranges::equal(displayed, spells)) { return; }
+    auto* doc = preview.inventory_document;
+    auto* root = doc->GetElementById("active_spells");
+    if (!root) { return; }
+
+    // A spell received from someone else need not be on our quickbar.
+    const bool rebuild = !std::ranges::equal(displayed, spells, {}, &ActiveSpell::spell, &ActiveSpell::spell);
+    if (rebuild) {
+        std::string markup;
+        if (!spells.empty()) {
+            const auto profile = kernel::runtime().profile_module_for_hook("active_spell_icon");
+            for (const auto& row : spells) {
+                const auto icon = ability_icon(profile, "active_spell_icon", {smalls::Value::make_int(row.spell)});
+                markup += "<div class='active_spell'>";
+                if (!icon.empty() && doc->GetRenderManager()->LoadTexture(icon).GetDimensions().x > 0) {
+                    markup += fmt::format("<img src='{}'/>", Rml::StringUtilities::EncodeRml(icon));
+                } else {
+                    markup += fmt::format("<span>{}</span>", row.spell);
+                }
+                markup += "<div class='spell_track'><div class='spell_remaining'><div class='spell_tip'/></div></div></div>";
+            }
+        }
+        root->SetInnerRML(markup);
+    }
+    for (size_t i = 0; i < spells.size(); ++i) {
+        if (!rebuild && displayed[i] == spells[i]) { continue; }
+        auto* tile = root->GetChild(static_cast<int>(i));
+        if (!tile) { continue; }
+        tile->SetClass("ending", spells[i].percent <= 20);
+        if (auto* fill = tile->QuerySelector(".spell_remaining")) {
+            fill->SetProperty("width", fmt::format("{}%", spells[i].percent));
+        }
+    }
+    displayed.assign(spells.begin(), spells.end());
 }
 
 void update_shortcuts(PlayPreviewState& preview)
@@ -343,6 +387,7 @@ void reset_play_quickbar(PlayPreviewState& preview)
     if (auto* doc = preview.inventory_document) {
         if (auto* edge = doc->GetElementById("quickbar_edge")) { edge->SetClass("visible", false); }
         if (auto* root = doc->GetElementById("play_quickbar")) { root->SetInnerRML(""); }
+        if (auto* root = doc->GetElementById("active_spells")) { root->SetInnerRML(""); }
         if (!preview.inventory_visible) { doc->Hide(); }
     }
 }
@@ -368,8 +413,11 @@ void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::V
         bar.live = live;
     }
     const auto& settings = bar.settings;
-    bar.blocked = blocked || !settings.enabled || settings.keys.empty() || actor == ObjectHandle{}
+    const bool unavailable = blocked || actor == ObjectHandle{}
         || (live && (live->phase != LiveSessionPhase::ready || live_controlled_actor_dead(*live) || live_conversation_active(*live)));
+    const auto& spells = live ? live->active_spells : preview.active_spells;
+    sync_active_spells(preview, unavailable ? std::span<const ActiveSpell>{} : std::span{spells});
+    bar.blocked = unavailable || !settings.enabled || settings.keys.empty();
     if (bar.blocked || (live && live->paused)) { cancel_ability_targeting(bar); }
     if (!bar.blocked) {
         update_shortcuts(preview);
@@ -402,14 +450,16 @@ void sync_play_quickbar(PlayPreviewState& preview, LivePlaySession* live, Rml::V
         if (reveal) { bar.reveal_until = now_ms + settings.hide_ms; }
         visible = reveal || now_ms < bar.reveal_until;
     }
-    if (bar.visible != visible || (visible && !doc->IsVisible())) {
+    if (bar.visible != visible) {
         bar.visible = visible;
-        doc->GetElementById("quickbar_edge")->SetClass("visible", visible);
-        if (visible && !doc->IsVisible()) {
-            doc->GetElementById("preview_inventory")->SetClass("closed", !preview.inventory_visible);
-            doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
-        }
-        if (!visible && !preview.inventory_visible && doc->IsVisible()) { doc->Hide(); }
+        if (auto* edge = doc->GetElementById("quickbar_edge")) { edge->SetClass("visible", visible); }
+    }
+    const bool show = visible || !bar.displayed_spells.empty();
+    if (show && !doc->IsVisible()) {
+        doc->GetElementById("preview_inventory")->SetClass("closed", !preview.inventory_visible);
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    } else if (!show && !preview.inventory_visible && doc->IsVisible()) {
+        doc->Hide();
     }
 }
 

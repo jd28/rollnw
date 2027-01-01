@@ -4179,6 +4179,8 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
             const ObjectHandle self_h = area->actor_handles[self_idx];
             const uint64_t self_key = self_h.to_ull();
             next_visible.insert(self_key);
+            append_effect_visuals(frame.effect_visuals, self_h, self_h);
+            frame.active_spells = project_active_spells(self_h);
             const bool self_newly_visible = !session.visible_actors.contains(self_key);
             const bool self_dirty = (area->poses[self_idx].flags & pose_flag_dirty) != 0;
             if (self_newly_visible) {
@@ -4206,6 +4208,7 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
             const ObjectHandle h = area->actor_handles[a];
             const uint64_t key = h.to_ull();
             next_visible.insert(key);
+            append_effect_visuals(frame.effect_visuals, h, h);
 
             const bool newly_visible = !session.visible_actors.contains(key);
             const bool dirty = (pose.flags & pose_flag_dirty) != 0;
@@ -4326,9 +4329,12 @@ bool collect_sim_pose_frames(SimRuntime& runtime,
         session.visible_actors = std::move(next_visible);
         session.needs_pose_baseline = false;
 
-        if (baseline || !frame.actors.empty() || !frame.removed.empty()) {
+        // A stationary actor can gain or lose an effect without a pose delta.
+        const bool has_effects = !frame.effect_visuals.empty() || !frame.active_spells.empty();
+        if (baseline || !frame.actors.empty() || !frame.removed.empty() || has_effects || session.published_effect_visuals) {
             out_has_frame[i] = 1;
         }
+        session.published_effect_visuals = has_effects;
     }
 
     // Clear dirty pose flags after collecting on a publication cadence.

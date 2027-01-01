@@ -31,6 +31,7 @@ class RenderInterface;
 }
 
 namespace nw {
+struct EffectVisual;
 struct VisualCue;
 }
 
@@ -146,8 +147,8 @@ public:
     [[nodiscard]] uint32_t active_viewer_area_debug_subindex(
         nw::ObjectHandle object) const noexcept;
     bool focus_viewer_area_object_selection() noexcept;
-    nw::ObjectHandle update_viewer_area_item_hover(
-        std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items = false);
+    nw::ObjectHandle update_viewer_area_hover(
+        std::optional<glm::vec2> pixel, ClientViewportRect viewport);
     [[nodiscard]] std::optional<ClientViewportRay> viewer_viewport_ray(
         float pixel_x, float pixel_y, ClientViewportRect viewport);
     [[nodiscard]] std::optional<glm::vec3> viewer_area_surface_point(
@@ -171,7 +172,8 @@ public:
         std::span<const nw::ObjectSpatialState> spatial_rows,
         std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
         std::span<const nw::gameplay::ActorActionState> actions,
-        std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
+        std::span<const nw::VisualCue> visuals, std::span<const nw::EffectVisual> effects,
+        nw::toolset::PlaySounds& sounds,
         std::span<const nw::toolset::PreviewDoorVisualState> doors,
         const nw::toolset::PreviewCameraState& camera);
     bool update_toolset_preview_navigation_debug(

@@ -88,6 +88,9 @@ struct EventSystem : public Service {
     int process_until(uint64_t tick);
     size_t pending() const noexcept;
 
+    // Isolate detached preview ticks from the editor's queue and clock.
+    void swap_timeline(EventSystem& other) noexcept;
+
     /// Log service stats, if the service wants.
     virtual nlohmann::json stats() const override;
 

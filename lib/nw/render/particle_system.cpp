@@ -1125,6 +1125,14 @@ void spawn_particles_at(ParticleSystemInstance& system, uint16_t emitter_id, Res
         sample.lifetime = std::min(sample.lifetime, 0.35f);
     }
 
+    // Save the tangent at birth. Earlier particles keep it when the emitter turns.
+    const bool align_to_path = (emitter.features & CompiledParticleFeature::align_to_path) != 0;
+    glm::vec3 tangent{0.f};
+    if (align_to_path) {
+        const float length2 = glm::dot(state.frame_delta, state.frame_delta);
+        if (length2 > 1.0e-8f) { tangent = state.frame_delta / std::sqrt(length2); }
+    }
+
     for (uint32_t n = 0; n < range.count; ++n) {
         const size_t particle_index = range.begin + n;
         glm::vec3 base_position = current_pos;
@@ -1135,7 +1143,7 @@ void spawn_particles_at(ParticleSystemInstance& system, uint16_t emitter_id, Res
         const glm::vec3 world_position = spawn_position(state, emitter, base_position);
         const glm::vec3 emission_direction = initial_emission_direction(emitter, state, sample.spread_radians);
         const glm::vec3 velocity = initial_velocity(emitter, state, emission_direction, sample.speed, sample.random_speed);
-        const glm::vec3 render_direction = initial_render_direction(emitter, state, velocity, emission_direction);
+        const glm::vec3 render_direction = align_to_path ? tangent : initial_render_direction(emitter, state, velocity, emission_direction);
         const auto& sheet = state.sampled_sheet;
         const uint16_t frame_offset = initial_frame_offset(sheet, state);
 
@@ -1363,6 +1371,7 @@ bool compatible_packet_state(const ParticleSystemInstance& system, uint32_t mate
     return packet_mode(lhs) == packet_mode(rhs)
         && lhs.render.sort_order == rhs.render.sort_order
         && lhs.render.semantic == rhs.render.semantic
+        && ((lhs.features ^ rhs.features) & CompiledParticleFeature::align_to_path) == 0
         && lhs.render.tile_fade == rhs.render.tile_fade
         && lhs.render.tint_to_scene_ambient == rhs.render.tint_to_scene_ambient
         && lhs.render.opacity_scale == rhs.render.opacity_scale
@@ -1814,6 +1823,7 @@ std::span<const ParticleRenderPacket> build_particle_render_packets(ParticleSyst
             .uniform_color = uniform_color,
             .uniform_frame = uniform_frame,
             .uniform_rotation = uniform_rotation,
+            .align_to_path = (emitter.features & CompiledParticleFeature::align_to_path) != 0,
             .tint_to_scene_ambient = emitter.render.tint_to_scene_ambient,
             .tile_fade = emitter.render.tile_fade,
             .opacity_scale = emitter.render.opacity_scale,

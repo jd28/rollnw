@@ -40,6 +40,7 @@ void stop_play_preview(ClientRenderer& renderer, PlayPreviewState& preview,
     preview.inventory_rows = {};
     preview.inventory_page = 0;
     reset_play_quickbar(preview);
+    preview.active_spells.clear();
     sync_play_preview_inventory(preview);
     preview.visuals_attached = false;
     nw::toolset::stop_toolset_preview(preview.session);
@@ -144,6 +145,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
             preview.locomotion_rows);
         const bool tick_ok
             = tick_stats.status == PreviewStatus::ok;
+        if (tick_ok) { preview.active_spells = std::move(tick_stats.active_spells); }
         if (tick_stats.ability_damage > 0) {
             LOG_F(INFO, "[ability] Spell hit for {} damage.", tick_stats.ability_damage);
         }
@@ -185,7 +187,7 @@ PreviewStatus update_play_preview_frame(ClientRenderer& renderer, PlayPreviewSta
                     tick_stats.output_count),
                 std::span{preview.locomotion_rows}.first(
                     tick_stats.output_count),
-                actions, tick_stats.visual_cues, preview.pending_sounds,
+                actions, tick_stats.visual_cues, tick_stats.effect_visuals, preview.pending_sounds,
                 toolset_preview_door_visual_states(
                     preview.session),
                 preview.session.camera());
@@ -221,7 +223,7 @@ void apply_play_preview_pointer_action(ClientRenderer& renderer, PlayPreviewStat
         }
         return;
     }
-    const auto item = renderer.update_viewer_area_item_hover(point, viewport);
+    const auto item = renderer.update_viewer_area_hover(point, viewport);
     if (item.type == ObjectType::placeable) {
         preview.session.queue_loot({.target = item, .kind = server::SimCommandKind::interact_placeable});
         return;

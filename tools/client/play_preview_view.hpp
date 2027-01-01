@@ -97,6 +97,7 @@ struct PlayQuickbar {
     std::array<QuickbarBinding, server::quickbar_capacity> bindings;
     server::QuickItems items{};
     std::vector<server::QuickAbility> abilities;
+    std::vector<ActiveSpell> displayed_spells;
     std::vector<std::string> ability_icons;                         // Local Rml sources in ability order, independent of item bindings.
     std::array<uint8_t, server::quickbar_capacity> ability_slots{}; // One-based indices, zero for item or empty.
     std::optional<size_t> targeting;
@@ -113,6 +114,7 @@ struct PlayQuickbar {
 
 struct PlayPreviewState {
     PlayQuickbar quickbar;
+    std::vector<ActiveSpell> active_spells;
     nw::toolset::ToolsetPreviewSession session;
     nw::toolset::PreviewFixedStepState fixed_step;
     std::array<nw::toolset::PreviewInputSample, 6> tick_inputs{};

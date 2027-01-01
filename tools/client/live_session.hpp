@@ -75,6 +75,7 @@ struct LiveActorState {
     // Transient presentation only. Newer results replace the same actor's cue.
     uint64_t windup_tick = UINT64_MAX; // Unconfirmed, never changes the guard.
     uint64_t cast_tick = UINT64_MAX;
+    bool cast_applied = false;
     uint64_t swing_tick = UINT64_MAX;
     uint64_t reaction_tick = UINT64_MAX;
     uint64_t death_tick = UINT64_MAX; // Only a witnessed living -> dead transition.
@@ -212,6 +213,8 @@ struct LivePlaySession {
     // Bounded reliable event history + resync tracking.
     std::deque<LiveRecordedEvent> recent_events;
     std::vector<VisualCue> pending_visuals;
+    std::vector<EffectVisual> effect_visuals;
+    std::vector<ActiveSpell> active_spells;
     int32_t pending_heal = 0; // Controlled actor, consumed once by the next presentation frame.
     // Last three local outcomes, newest first.
     std::array<LiveRecordedEvent, 3> outcomes{};

@@ -841,7 +841,7 @@ void sync_play_preview_inventory(PlayPreviewState& preview)
         preview.inventory_visible = false;
         if (closing) { doc->GetElementById("preview_inventory_tooltip")->SetClass("visible", false); }
         cancel_play_inventory_drag(preview);
-        if (!preview.quickbar.visible && doc->IsVisible()) { doc->Hide(); }
+        if (!preview.quickbar.visible && preview.quickbar.displayed_spells.empty() && doc->IsVisible()) { doc->Hide(); }
         return;
     }
     sync_loot(preview, world);

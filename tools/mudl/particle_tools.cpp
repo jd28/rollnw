@@ -3,6 +3,7 @@
 #include "viewer_runtime.hpp"
 
 #include <nw/render/viewer/preview_plt.hpp>
+#include <nw/render/viewer/visual_playback.hpp>
 
 #include <nw/formats/Image.hpp>
 #include <nw/formats/Plt.hpp>
@@ -96,6 +97,7 @@ struct ParticlePreviewAsset {
     const nw::model::Mdl* mdl = nullptr;
     std::string animation_name;
     float animation_length = 0.0f;
+    std::vector<glm::vec3> emitter_positions;
     std::vector<TextureImage> material_images;
     nw::model::ParticleImportResult import;
     nw::render::ParticleCompileResult compiled;
@@ -1239,13 +1241,14 @@ bool load_particle_preview_asset(const std::string& model_spec, std::string_view
 
     out.animation_name = std::string{particle_animation};
     out.import = nw::model::import_particle_effect(*out.mdl, particle_animation, false);
-    out.compiled = nw::render::compile_particle_effect(out.import.effect);
     out.material_images.resize(out.import.effect.materials.size());
     if (!particle_animation.empty()) {
         if (const auto* anim = out.mdl->model.find_animation(particle_animation)) {
             out.animation_length = anim->length;
+            out.emitter_positions = nw::render::viewer::prepare_emitter_paths(*out.mdl, *anim, out.import.effect.emitters);
         }
     }
+    out.compiled = nw::render::compile_particle_effect(out.import.effect);
     return true;
 }
 
@@ -1287,19 +1290,27 @@ nw::render::ParticleSystemInstance make_particle_preview_system(const ParticlePr
 {
     auto system = nw::render::create_particle_system(asset.compiled.effect);
     nw::model::apply_particle_import_inits(asset.import, system);
+    if (!asset.emitter_positions.empty()) {
+        nw::render::viewer::position_visual_emitters(system, asset.emitter_positions, glm::mat4{1.f}, 0.f, true);
+    }
     return system;
 }
 
 void tick_particle_preview_system(const ParticlePreviewAsset& asset,
     nw::render::ParticleSystemInstance& system, float preview_time, float& animation_time, bool& include_start_time)
 {
-    const float dt = 1.0f / 30.0f;
-    const int steps = std::max(1, static_cast<int>(std::ceil(std::max(preview_time, dt) / dt)));
+    if (preview_time <= 0.f) { return; }
+    const int steps = std::max(1, static_cast<int>(std::ceil(preview_time * 30.f)));
+    const float dt = preview_time / float(steps);
     for (int i = 0; i < steps; ++i) {
         if (asset.animation_length > 0.0f) {
             float current_time = std::fmod(animation_time + dt, asset.animation_length);
             if (current_time < 0.0f) {
                 current_time += asset.animation_length;
+            }
+            if (!asset.emitter_positions.empty()) {
+                nw::render::viewer::position_visual_emitters(system, asset.emitter_positions, glm::mat4{1.f},
+                    current_time / asset.animation_length, current_time < animation_time);
             }
             nw::model::apply_particle_import_events(
                 asset.import, system, animation_time, current_time, asset.animation_length, include_start_time);

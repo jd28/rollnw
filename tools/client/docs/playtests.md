@@ -34,9 +34,18 @@ Generate the quest and start a fresh server in preview mode.
    Check the equipped dagger and helmet. Try [hiding the helmet, dropping
    the dagger or splitting the potions](gameplay.md#inventory-and-loot).
    Re-equip the dagger before the fight.
-3. Try [Magic Missile](gameplay.md#target-a-spell) from the first free
+3. Point at yourself and the scout. Both should glow white. Press **F4**
+   and click yourself. Look for light on the ground and rings that start
+   while your hands still glow. Watch the rings fade and the gold
+   line shrink under the upper-left icon. Cast again before 18 seconds
+   pass. The same line should refill. Look for one flash above your head
+   as the icon disappears 18 seconds after the second impact. Use the
+   last cast on the scout. Both cues should play on him and your own
+   countdown should stay clear.
+4. Try [Magic Missile](gameplay.md#target-a-spell) from the first free
    shortcut. Cancel once with **Escape**, then select it again and click
-   a wolf. The counter should drop from **3** to **2** at launch.
+   a wolf. Check for a red glow as you point at it. The counter should
+   drop from **3** to **2** at launch.
    Listen for the chant and watch the glowing hand. The first blue bolt
    should leave as the arm extends. The second follows a tenth of a
    second later. Move during flight and listen for each impact.
@@ -50,11 +59,11 @@ Generate the quest and start a fresh server in preview mode.
    Click a wolf again for a weapon attack. Check that the next nearby
    hostile becomes your target after a kill. If you fall, **Respawn**
    returns you near the scout with full health, gear and quest progress.
-4. Defeat all three wolves. The northern wolf leaves a lootable body with
+5. Defeat all three wolves. The northern wolf leaves a lootable body with
    a dagger. After five seconds the southern wolf leaves a pouch with a
    short sword and the third wolf disappears. An emptied pouch vanishes
    immediately. An emptied body lasts five seconds.
-5. Find the patrol sword **on the street beyond the last wolf**. Click it
+6. Find the patrol sword **on the street beyond the last wolf**. Click it
    and wait for **Item recovered**. Check **J** for the objectives. Carry
    or equip the sword, report to the scout and talk again for the epilogue.
 

@@ -559,6 +559,8 @@ const skill_craft_weapon = Skill(26);
 const skill_ride = Skill(27);
 const skill_invalid = Skill(-1);
 
+const spell_mage_armor = 102;
+
 const spell_school_general = SpellSchool(0);
 const spell_school_abjuration = SpellSchool(1);
 const spell_school_conjuration = SpellSchool(2);
@@ -639,6 +641,7 @@ const effect_type_knockdown = EffectType(916);
 const effect_type_spell_resistance = EffectType(917);
 const effect_type_spell_immunity = EffectType(918);
 const effect_type_spell_level_immunity = EffectType(919);
+const effect_type_visual_on_remove = EffectType(920);
 
 // EffectCategory enum values (mirrors nw::EffectCategory in rules/effects.hpp).
 const effect_category_magical = 0;

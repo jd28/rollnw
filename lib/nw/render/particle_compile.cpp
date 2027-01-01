@@ -497,6 +497,23 @@ ParticleCompileResult compile_particle_effect(const ParticleEffectDef& def)
         out.mass_track = compile_keyed_scalar_track(emitter.spawn_over_time.mass, emitter.initial.mass);
         out.rotation_rate_track = compile_keyed_scalar_track(emitter.spawn_over_time.rotation_rate, emitter.initial.rotation_rate.min);
         out.spread_track = compile_keyed_scalar_track(emitter.spawn_over_time.spread, emitter.initial.spread_radians);
+
+        // Only stationary marks left along the path need its tangent. Check
+        // the resolved motion tracks once, including their static defaults.
+        const auto zero = [](const CompiledParticleKeyedScalarTrack& track) {
+            return std::ranges::all_of(track.keys, [](const auto& key) { return key.value == 0.f; });
+        };
+        if (out.render.mode == ParticleRenderMode::velocity_aligned
+            && out.render.semantic == ParticleRenderSemantic::none
+            && out.emission.mode == ParticleEmissionMode::continuous
+            && out.emission.metric == ParticleSpawnMetric::per_distance
+            && out.simulation_space == ParticleSimulationSpace::spawn_attached
+            && out.targeting.mode == ParticleTargetingMode::none
+            && !out.affected_by_wind && out.initial.velocity_inheritance == 0.f
+            && zero(out.speed_track) && zero(out.speed_random_track) && zero(out.spread_track) && zero(out.mass_track)) {
+            out.features |= CompiledParticleFeature::align_to_path;
+        }
+
         const ParticleSpriteSheet base_sheet = material ? material->sheet : ParticleSpriteSheet{};
         out.sheet_frame_begin_track = compile_keyed_scalar_track(
             emitter.spawn_over_time.sheet_frame_begin, static_cast<float>(base_sheet.frame_begin));

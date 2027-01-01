@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Area.hpp>
 #include <nw/objects/AreaSpatialIndex.hpp>
@@ -160,6 +161,49 @@ TEST(SimProtocol, RoundTripsCommandsPoseFramesAndEvents)
     cast.cast.elapsed_ticks = 150;
     EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
     cast.cast.elapsed_ticks = 97;
+    frame.effect_visuals = {{cast.actor, 16}, {make_handle(20, nw::ObjectType::creature), 42}};
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 6);
+    EXPECT_EQ(wire_frame.size(), unscaled_bytes + 12 + 13 + 2 + 2 * 12);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    frame_view.remove_suffix(1);
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    frame_view = wire_frame;
+    std::fill_n(wire_frame.end() - 4, 4, char(0xff));
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    EXPECT_EQ(decoded_frame, frame);
+    frame.effect_visuals[1] = frame.effect_visuals[0];
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
+    frame.effect_visuals.resize(nw::effect_visual_limit + 1);
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
+    frame.effect_visuals.clear();
+    frame.active_spells = {{102, 99}, {58, 1}};
+    ASSERT_TRUE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error)) << error;
+    EXPECT_EQ(wire_frame[4], 7);
+    EXPECT_EQ(wire_frame.size(), unscaled_bytes + 12 + 13 + 2 + 1 + 2 * 5);
+    frame_view = wire_frame;
+    ASSERT_TRUE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error)) << error;
+    EXPECT_EQ(decoded_frame, frame);
+    frame_view.remove_suffix(1);
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    frame_view = wire_frame;
+    wire_frame.back() = 0;
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    wire_frame.back() = 101;
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    wire_frame.back() = 1;
+    wire_frame[wire_frame.size() - 5] = 102;
+    EXPECT_FALSE(decode_sim_pose_frames({&frame_view, 1}, {&decoded_frame, 1}, error));
+    EXPECT_EQ(decoded_frame, frame);
+    frame.active_spells.back().spell = -1;
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
+    frame.active_spells.back().spell = 102;
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
+    frame.active_spells.resize(nw::active_spell_limit + 1);
+    EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
+    frame.active_spells.clear();
     frame.actors[0].scale.x = -1;
     EXPECT_FALSE(encode_sim_pose_frames({&frame, 1}, {&wire_frame, 1}, error));
 
@@ -374,6 +418,11 @@ TEST(SimProtocol, MeasureSixtyFourActorsTwentyHzLaneABandwidth)
     frames[0].actors[0].scale = glm::vec3{2};
     ASSERT_TRUE(encode_sim_pose_frames(frames, wires, error)) << error;
     EXPECT_EQ(wires[0].size(), first_frame_bytes + 12 * actor_count);
+    EXPECT_LT(wires[0].size() * frames_per_second, max_bytes_per_peer_per_sec);
+    frames[0].actors[0].scale = glm::vec3{1};
+    frames[0].active_spells = {{102, 100}};
+    ASSERT_TRUE(encode_sim_pose_frames(frames, wires, error)) << error;
+    EXPECT_EQ(wires[0].size(), first_frame_bytes + 12 * actor_count + 8);
     EXPECT_LT(wires[0].size() * frames_per_second, max_bytes_per_peer_per_sec);
     std::cout << "[MEASURE] Lane A 64 moving actors @ 20 Hz: "
               << first_frame_bytes << " B/frame, "
@@ -790,6 +839,118 @@ TEST(SimReplication, ForceBaselineForcesBaselineFlagAndFullActorSet)
     ASSERT_EQ(has_frame[0], 1u);
     EXPECT_NE(frames[0].flags & sim_pose_frame_flag_baseline, 0u);
     EXPECT_EQ(frames[0].actors.size(), 4u);
+}
+
+TEST(SimReplication, StationaryAttachmentsReachLatePeersAndLeaveWithTheActor)
+{
+    nw::kernel::services().shutdown();
+    nw::kernel::services().start();
+    auto& objects = nw::kernel::objects();
+    auto* caster = objects.make<nw::Creature>();
+    auto* observer = objects.make<nw::Creature>();
+    ASSERT_TRUE(caster && observer);
+    World world;
+    ASSERT_TRUE(initialize_world(world, 903, 2));
+    SimRuntime rt;
+    ASSERT_TRUE(initialize_sim_runtime(rt, world, RunMode::live_game, 1, 0));
+    rt.pose_keyframe_slice = 0;
+    rt.pose_publish_stride = 1;
+    rt.aoi_radius = 10.f;
+    const SimAreaRegistration registration{.area_handle = make_handle(2, nw::ObjectType::area)};
+    AreaInstanceId area{};
+    Status status{};
+    ASSERT_TRUE(register_sim_areas(rt.world, {&registration, 1}, {&area, 1}, {&status, 1}));
+    const std::array spawns{
+        SimActorSpawn{.area = area, .actor = caster->handle(), .position = {1, 1, 0}},
+        SimActorSpawn{.area = area, .actor = observer->handle(), .position = {2, 1, 0}},
+    };
+    std::array<uint32_t, 2> indices{};
+    std::array<Status, 2> statuses{};
+    ASSERT_TRUE(spawn_sim_actors(rt.world, spawns, indices, statuses));
+    const std::array binds{
+        SimSessionControlRequest{.session_index = 0, .area = area, .actor = caster->handle()},
+        SimSessionControlRequest{.session_index = 1, .area = area, .actor = observer->handle()},
+    };
+    ASSERT_TRUE(bind_sim_sessions(rt.world, binds, statuses));
+    const std::array<uint32_t, 2> peers{0, 1};
+    std::array<SimPoseFrame, 2> frames;
+    std::array<uint8_t, 2> sent{};
+    ASSERT_TRUE(collect_sim_pose_frames(rt, std::span{peers}.first(1), std::span{frames}.first(1), std::span{sent}.first(1)));
+    auto& effects = nw::kernel::effects();
+    auto* first = effects.create(nw::EffectType::make(48));
+    auto* second = effects.create(nw::EffectType::make(48));
+    ASSERT_TRUE(first && second);
+    first->handle().spell_id = nw::Spell::make(102);
+    first->duration = 18.f;
+    for (auto* effect : {first, second}) {
+        effect->handle().visual = 16;
+        ASSERT_TRUE(effects.apply_to(caster, effect));
+    }
+    const auto publish = [&] {
+        ++rt.world.clock.current_tick;
+        ASSERT_TRUE(collect_sim_pose_frames(rt, peers, frames, sent));
+        EXPECT_TRUE(sent[0] && sent[1]);
+    };
+    const std::vector<nw::EffectVisual> expected{{caster->handle(), 16}};
+    ASSERT_NO_FATAL_FAILURE(publish());
+    EXPECT_TRUE(frames[0].actors.empty());
+    EXPECT_NE(frames[1].flags & sim_pose_frame_flag_baseline, 0u);
+    for (const auto& frame : frames) {
+        EXPECT_EQ(frame.effect_visuals, expected);
+    }
+    EXPECT_EQ(frames[0].active_spells, (std::vector<nw::ActiveSpell>{{102, 100}}));
+    EXPECT_TRUE(frames[1].active_spells.empty());
+    nw::kernel::events().advance(540);
+    ASSERT_TRUE(collect_sim_pose_frames(rt, peers, frames, sent, true));
+    EXPECT_EQ(frames[0].active_spells, (std::vector<nw::ActiveSpell>{{102, 50}}));
+    EXPECT_TRUE(frames[1].active_spells.empty());
+    ASSERT_TRUE(effects.remove_from(caster, first));
+    effects.destroy(first);
+    auto* shard = find_sim_area(rt.world, area);
+    ASSERT_TRUE(shard);
+    shard->poses[indices[1]].position.x = 30;
+    ASSERT_NO_FATAL_FAILURE(publish());
+    EXPECT_EQ(frames[0].effect_visuals, expected);
+    EXPECT_TRUE(frames[0].active_spells.empty());
+    EXPECT_TRUE(frames[1].effect_visuals.empty());
+    shard->poses[indices[1]].position.x = 2;
+    ASSERT_NO_FATAL_FAILURE(publish());
+    EXPECT_EQ(frames[1].effect_visuals, expected);
+    ASSERT_TRUE(effects.remove_from(caster, second));
+    effects.destroy(second);
+    ASSERT_NO_FATAL_FAILURE(publish());
+    for (const auto& frame : frames) {
+        EXPECT_TRUE(frame.effect_visuals.empty());
+    }
+    // An icon with no attachment also publishes, including a final empty frame.
+    auto* timed = effects.create(nw::EffectType::make(48));
+    ASSERT_TRUE(timed);
+    timed->duration = 8.f;
+    timed->handle().spell_id = nw::Spell::make(102);
+    ASSERT_TRUE(effects.apply_to(caster, timed));
+    nw::kernel::events().advance(240);
+    ++rt.world.clock.current_tick;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, peers, frames, sent));
+    EXPECT_TRUE(sent[0]);
+    EXPECT_FALSE(sent[1]);
+    EXPECT_EQ(frames[0].active_spells, (std::vector<nw::ActiveSpell>{{102, 50}}));
+    auto* shorter = effects.create(nw::EffectType::make(48));
+    ASSERT_TRUE(shorter);
+    shorter->duration = 1.f;
+    shorter->handle().spell_id = timed->handle().spell_id;
+    ASSERT_TRUE(effects.apply_to(caster, shorter));
+    EXPECT_EQ(nw::project_active_spells(caster->handle()), frames[0].active_spells);
+    nw::kernel::events().advance(240);
+    nw::kernel::events().process();
+    ++rt.world.clock.current_tick;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, peers, frames, sent));
+    EXPECT_TRUE(sent[0]);
+    EXPECT_TRUE(frames[0].active_spells.empty());
+    ++rt.world.clock.current_tick;
+    ASSERT_TRUE(collect_sim_pose_frames(rt, peers, frames, sent));
+    EXPECT_FALSE(sent[0]);
+    objects.destroy(caster->handle());
+    objects.destroy(observer->handle());
 }
 
 TEST(SimReplication, DroppedFinalMovementPoseConvergesViaBoundedKeyframeRefresh)

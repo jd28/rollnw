@@ -8,6 +8,7 @@
 #include "../../objects/ObjectManager.hpp"
 #include "../../util/error_context.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -17,6 +18,22 @@
 namespace nw {
 namespace {
 thread_local std::vector<VisualCue>* visual_cues = nullptr;
+}
+
+void append_effect_visuals(std::vector<EffectVisual>& output, ObjectHandle actor, ObjectHandle model)
+{
+    if (output.size() >= effect_visual_limit || model.type != ObjectType::creature) { return; }
+    const auto* obj = kernel::objects().get_object_base(actor);
+    if (!obj) { return; }
+
+    const auto first = output.size();
+    for (const auto& effect : obj->effects()) {
+        if (effect.visual < 0) { continue; }
+        const EffectVisual row{model, effect.visual};
+        if (std::find(output.begin() + first, output.end(), row) != output.end()) { continue; }
+        output.push_back(row);
+        if (output.size() == effect_visual_limit) { break; }
+    }
 }
 
 std::vector<VisualCue>* bind_visual_cues(std::vector<VisualCue>* outputs) noexcept

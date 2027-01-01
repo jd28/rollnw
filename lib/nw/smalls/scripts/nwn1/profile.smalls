@@ -855,6 +855,10 @@ fn quickbar_icon(domain: int, ability: int): string {
     return Spells.icon(T.Spell(ability));
 }
 
+fn active_spell_icon(spell: int): string {
+    return quickbar_icon(Ability.domain_spell, spell);
+}
+
 fn _prepared_shortcut(rows: array!(QuickAbility), creature: Creature, source: T.Class,
                      id: int, hostile: bool, name: string) {
     if (CreatureState.get_level_by_class(creature, source) <= 0) { return; }
@@ -875,6 +879,7 @@ fn quickbar_abilities(creature: Creature): array!(QuickAbility) {
     _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.magic_missile, true, "Magic Missile");
     _prepared_shortcut(rows, creature, Const.class_type_cleric, Ability.cure_light_wounds, false, "Cure Light Wounds");
     _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.fireball, true, "Fireball");
+    _prepared_shortcut(rows, creature, Const.class_type_wizard, Ability.mage_armor, false, "Mage Armor");
     return rows;
 }
 
