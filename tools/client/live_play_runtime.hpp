@@ -133,6 +133,7 @@ void project_live_damage_numbers(const LiveSceneFrameUpdates& frame, ObjectHandl
     std::vector<LiveDamageNumber>& out);
 
 // Both preview and replicated actors use the same confirmed hit positions.
+void sync_effect_visuals(render::viewer::PreviewScene& scene, std::span<const EffectVisual> effects);
 void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue> cues, PlaySounds& sounds);
 
 // A confirmed drink pulses one reusable world-space emitter per installed scene.

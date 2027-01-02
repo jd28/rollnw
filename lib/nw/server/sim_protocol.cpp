@@ -20,6 +20,30 @@ constexpr size_t rnsp_header_bytes = 40;
 constexpr size_t rnsp_row_bytes = 44;
 constexpr size_t rnsp_scale_bytes = 12;
 constexpr size_t rnsp_cast_bytes = 13;
+constexpr size_t rnsp_effect_bytes = 12;
+constexpr size_t rnsp_spell_bytes = 5;
+
+bool valid_active_spells(std::span<const ActiveSpell> rows)
+{
+    if (rows.empty() || rows.size() > active_spell_limit) { return false; }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        if (row.spell < 0 || !row.percent || row.percent > 100
+            || std::ranges::find(rows.first(i), row.spell, &ActiveSpell::spell) != rows.begin() + i) { return false; }
+    }
+    return true;
+}
+
+bool valid_effect_visuals(std::span<const EffectVisual> rows)
+{
+    if (rows.empty() || rows.size() > effect_visual_limit) { return false; }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        if (row.target.type != ObjectType::creature || row.target.id == object_invalid || row.visual < 0
+            || std::ranges::find(rows.first(i), row) != rows.begin() + i) { return false; }
+    }
+    return true;
+}
 
 bool valid_cast_pose(const SimPoseWireRow& row, uint64_t tick)
 {
@@ -411,10 +435,26 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
                 version = 2;
             }
         }
+        if (!frame.effect_visuals.empty()) {
+            if (!valid_effect_visuals(frame.effect_visuals)) {
+                error = "invalid RNSP effect visuals";
+                return false;
+            }
+            version = 6;
+        }
+        if (!frame.active_spells.empty()) {
+            if (!valid_active_spells(frame.active_spells)) {
+                error = "invalid RNSP active spells";
+                return false;
+            }
+            version = 7;
+        }
         const bool scaled = version >= 2;
         auto& wire = staged[i];
         wire.reserve(rnsp_header_bytes + casts * rnsp_cast_bytes + frame.actors.size() * (rnsp_row_bytes + (scaled ? rnsp_scale_bytes : 0))
-            + frame.removed.size() * sizeof(uint64_t));
+            + frame.removed.size() * sizeof(uint64_t)
+            + (version >= 6 ? 2 + frame.effect_visuals.size() * rnsp_effect_bytes : 0)
+            + (version >= 7 ? 1 + frame.active_spells.size() * rnsp_spell_bytes : 0));
         wire.append("RNSP", 4);
         write_u16(wire, version);
         write_u8(wire, frame.flags);
@@ -463,6 +503,20 @@ bool encode_sim_pose_frames(std::span<const SimPoseFrame> input,
         for (const auto h : frame.removed) {
             write_u64(wire, h.to_ull());
         }
+        if (version >= 6) {
+            write_u16(wire, static_cast<uint16_t>(frame.effect_visuals.size()));
+            for (const auto& row : frame.effect_visuals) {
+                write_u64(wire, row.target.to_ull());
+                write_i32(wire, row.visual);
+            }
+        }
+        if (version >= 7) {
+            write_u8(wire, static_cast<uint8_t>(frame.active_spells.size()));
+            for (const auto& row : frame.active_spells) {
+                write_i32(wire, row.spell);
+                write_u8(wire, row.percent);
+            }
+        }
     }
 
     for (size_t i = 0; i < staged.size(); ++i) {
@@ -506,7 +560,9 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
         const size_t expected_size = rnsp_header_bytes
             + static_cast<size_t>(actor_count) * (rnsp_row_bytes + (version >= 2 ? rnsp_scale_bytes : 0))
             + static_cast<size_t>(removed_count) * sizeof(uint64_t);
-        const auto extra = version == 5 ? actor_count * rnsp_cast_bytes : 0;
+        const auto extra = (version >= 5 ? actor_count * rnsp_cast_bytes : 0)
+            + (version >= 6 ? 2 + effect_visual_limit * rnsp_effect_bytes : 0)
+            + (version >= 7 ? 1 + active_spell_limit * rnsp_spell_bytes : 0);
         if (input[i].size() < expected_size || input[i].size() > expected_size + extra) {
             error = "RNSP payload length mismatch";
             return false;
@@ -543,7 +599,7 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
                 return false;
             }
             row.actor = ObjectHandle::from_ull(actor_bits);
-            if (version == 5 && row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
+            if (version >= 5 && row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
                 && (!r.read_u8(row.cast.domain) || !r.read_i32(row.cast.ability)
                     || !r.read_u32(row.cast.elapsed_ticks) || !r.read_u32(row.cast.duration_ticks)
                     || !valid_cast_pose(row, tick))) {
@@ -551,11 +607,6 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
                 return false;
             }
         }
-        if (r.pos + removed_count * sizeof(uint64_t) != input[i].size()) {
-            error = "RNSP unexpected casting payload length";
-            return false;
-        }
-
         frame.removed.resize(removed_count);
         for (uint32_t k = 0; k < removed_count; ++k) {
             uint64_t bits = 0;
@@ -564,6 +615,50 @@ bool decode_sim_pose_frames(std::span<const std::string_view> input,
                 return false;
             }
             frame.removed[k] = ObjectHandle::from_ull(bits);
+        }
+        if (version >= 6) {
+            uint16_t count = 0;
+            if (!r.read_u16(count) || count > effect_visual_limit
+                || r.pos + count * rnsp_effect_bytes > input[i].size()) {
+                error = "malformed RNSP effect visual count";
+                return false;
+            }
+            frame.effect_visuals.resize(count);
+            for (auto& row : frame.effect_visuals) {
+                uint64_t bits = 0;
+                if (!r.read_u64(bits) || !r.read_i32(row.visual)) {
+                    error = "malformed RNSP effect visual";
+                    return false;
+                }
+                row.target = ObjectHandle::from_ull(bits);
+            }
+            if ((version == 6 || count) && !valid_effect_visuals(frame.effect_visuals)) {
+                error = "invalid RNSP effect visuals";
+                return false;
+            }
+        }
+        if (version >= 7) {
+            uint8_t count = 0;
+            if (!r.read_u8(count) || count > active_spell_limit
+                || r.pos + count * rnsp_spell_bytes != input[i].size()) {
+                error = "malformed RNSP active spell count";
+                return false;
+            }
+            frame.active_spells.resize(count);
+            for (auto& row : frame.active_spells) {
+                if (!r.read_i32(row.spell) || !r.read_u8(row.percent)) {
+                    error = "malformed RNSP active spell";
+                    return false;
+                }
+            }
+            if (!valid_active_spells(frame.active_spells)) {
+                error = "invalid RNSP active spells";
+                return false;
+            }
+        }
+        if (r.pos != input[i].size()) {
+            error = "RNSP payload length mismatch";
+            return false;
         }
     }
 

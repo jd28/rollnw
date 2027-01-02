@@ -610,7 +610,7 @@ void ParticleRenderer::render(nw::gfx::CommandList* cmd, const ParticleSystemIns
                 // transform places and orients the particle but does not resize it.
                 float sx = 0.5f * std::max(core.size_x[i], 0.001f);
                 float sy = 0.5f * std::max(core.size_y[i], 0.001f);
-                if (packet.mode == ParticleRenderMode::velocity_aligned
+                if ((packet.mode == ParticleRenderMode::velocity_aligned && !packet.align_to_path)
                     || packet.mode == ParticleRenderMode::stretched) {
                     const glm::vec3 velocity = core.velocity[i];
                     const float velocity_len = glm::length(velocity);

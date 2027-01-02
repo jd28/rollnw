@@ -72,6 +72,7 @@ struct SimSessionInputState {
     uint8_t inventory_page = 0;
     bool inventory_dirty = false;
     bool equipment_visual_dirty = false;
+    bool published_effect_visuals = false;
     // Other visible actors whose public appearance must be refreshed reliably.
     absl::flat_hash_set<uint64_t> pending_equipment_visuals;
     bool journal_snapshot_dirty = false;

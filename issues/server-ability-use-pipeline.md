@@ -1,15 +1,16 @@
 # Ability use pipeline: spells, feats, and truthful telegraphs
 
 **Spell targeting in F9, Direct and Play.** Use **F1** on a wolf,
-**F2** on an ally or yourself and **F3** on the ground between wolves.
+**F2** or **F4** on an ally or yourself and **F3** on the ground between wolves.
 See the [playtest guide](../tools/client/docs/playtests.md#playing-the-missing-patrol)
 for setup.
 
-## Watch playtest (2026-12-30)
+## Watch playtest (2026-12-31)
 
 The Missing Patrol grants three prepared casts of Magic Missile and two
-of Cure Light Wounds, plus six training casts of Fireball. Item bindings
-keep their slots. The spells occupy the first free slots in that order.
+of Cure Light Wounds, plus six training casts of Fireball and three of
+Mage Armor. Item bindings keep their slots. The spells occupy the first
+free slots in that order.
 The NWN1 profile provides shortcuts through `quickbar_abilities`
 and controls eligibility, damage, healing and prepared slots. F9, Direct
 and Play submit `use_ability`. Hostile spells affect enemies. Friendly
@@ -113,8 +114,13 @@ instant effect uses the area as both handles.
 RNSP v5 adds 13 bytes per casting actor after its scale. Domain (u8, 0–3),
 ability ID (nonnegative i32), elapsed ticks and duration (both u32) let an
 observer join partway through a cast. Elapsed ticks must precede release
-and cannot exceed the frame tick. Frames without casts keep their previous
-wire versions. The server and client need matching builds for casting.
+and cannot exceed the frame tick.
+
+RNSP v6 retains the casting rows and appends the visible set of active
+effect visuals after actor removals. Each pair is a creature handle and
+a profile visual ID. RNSP v7 adds a private list of the controlled
+character's timed spells and the percentage remaining. An older frame
+clears any list it omits. Use matching server and client builds.
 
 ### Spell animation and sound for the Watch
 
@@ -135,8 +141,8 @@ that socket. At release, `CastHandVisual` takes precedence over
 `CastHeadVisual`. The animation and particles share the current stage time.
 Live play uses the release clock for the gesture. Only the position needs
 the 75 ms interpolation delay during casting.
-The Watch recruit's clips last 1.0 and 0.5 seconds. Sampling them over
-the 1.5 and 1.0 second stages keeps them moving until release. The cast
+The Watch recruit's projectile clips last 1.0 and 0.5 seconds. Sampling
+them over the 1.5 and 1.0 second stages keeps them moving until release. The cast
 motion's profile delay sets a 0.2 second blend from the last conjure pose
 and back into locomotion after release. Movement can resume immediately.
 Magic Missile uses the hand and outward gestures. The hand anchors both
@@ -144,7 +150,24 @@ the emitter and its particle attraction point.
 The conjure model also casts a blue light when area lights are enabled.
 Only frames with spell lights combine those lights with the visible area
 lights for Forward+ rendering. The area light cache stays unchanged.
-Interruption or release clears the hand effect and its light.
+Interruption clears the hand effect and its light. By default they also
+end at release.
+
+Mage Armor uses 90 ticks of conjuring and 30 ticks of the self gesture.
+On success, protection and the rings start together. The caster holds
+the last pose for one more second unless movement or a new action takes
+priority. A light with keyed colors follows its model's animation clock
+through the gesture and hold. Invalid tracks use the static light color.
+
+The profile's `cast_recipe` can supply three extra floats. The original
+11-field recipe keeps the defaults. The client rejects nonfinite or
+out-of-range values and falls back to the rig's default animation.
+
+| Field | Range | Default | Meaning |
+| --- | --- | --- | --- |
+| `follow_through` | 0–10 | 0 | Seconds to hold the pose and hand effect after impact |
+| `hand_size` | 0–16 | 1 | Multiplier for the hand model's sprite sizes |
+| `light_scale` | 0–16 | 1 | Multiplier for the hand light's intensity |
 
 The client plays `ConjSoundVFX`, the rig's `ConjSoundMale` or
 `ConjSoundFemale` and `CastSound` from `spells.2da`. Sound also plays
@@ -188,8 +211,13 @@ positions use static attachments.
 | 181, missile | `visualeffects.2da` → `progfx.2da` row 900 → `vpr_magmisl` | From `handconjure` to `torso_g` |
 | 76, hit | `Imp_Impact_Node` → `vim_magblue` | Blue burst at the target |
 | 250, resisted | `Imp_HeadCon_Node` → `vim_cntresist` | Flash at the target's head |
+| 42, AC bonus | `Imp_Root_M_Node` → `vim_bonac` | Rings around the recipient with `sim_bonac` |
+| 206, positive cessation | `Imp_HeadCon_Node` → `vce_positive` | At the recipient's head with `sce_positive` from `SoundCessastion` |
 
-Persistent buff visuals need a lifetime tied to the gameplay effect.
+[Mage Armor](persistent-effects.md#linking-effects-in-smalls) plays its
+impact separately and links the ending cue to four typed bonuses. Recasting refreshes
+the protection without firing an ending cue. The buff stays visually quiet
+between events. Effects with ongoing art can still supply a visual ID.
 Beams, mesh effects and projectile lights remain open.
 
 For a frame-by-frame check, run `ClientGfxResources.WatchMagicMissile`

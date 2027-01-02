@@ -79,6 +79,22 @@
     #preview_item_details #preview_item_done { margin-top: 14dp; background: #393526; text-align: center; color: #f3dcac; }
     #preview_item_details #preview_item_done:hover { background: #615036; }
     #preview_inventory.closed { display: none; }
+    #active_spells, #active_spells * { pointer-events: none; }
+    #active_spells { position: absolute; top: 14dp; left: 16dp; right: 16dp; display: flex; flex-wrap: wrap; }
+    .quickbar_top #active_spells { top: 68dp; }
+    .quickbar_left #active_spells { left: 68dp; }
+    .quickbar_right #active_spells { right: 68dp; }
+    .active_spell {
+      display: block; position: relative; box-sizing: border-box; width: 38dp; height: 43dp; margin: 0 6dp 6dp 0; padding: 2dp;
+      background: #101b27ed; border: 1dp #ac9364; border-radius: 3dp;
+      color: #edd097; font-size: 11dp; line-height: 32dp; text-align: center; overflow: hidden;
+    }
+    .active_spell img { display: block; width: 32dp; height: 32dp; }
+    .spell_track { display: block; width: 32dp; margin-top: 2dp; height: 3dp; background: #040a10; }
+    .spell_remaining { display: block; position: relative; height: 100%; min-width: 1dp; background: #edbc61; }
+    .spell_tip { position: absolute; right: 0; top: 0; width: 1dp; height: 100%; background: #fff6ca; }
+    .active_spell.ending { border-color: #df8447; }
+    .ending .spell_remaining { background: #fc8849; }
     .quickbar_right #preview_inventory { margin-right: 68dp; }
     .quickbar_top #preview_inventory, .quickbar_top #preview_loot { margin-top: 60dp; max-height: 84%; }
     .quickbar_bottom #preview_inventory, .quickbar_bottom #preview_loot { margin-bottom: 60dp; max-height: 84%; }
@@ -118,6 +134,7 @@
 </head>
 <body>
   <div id="preview_inventory_overlay">
+    <div id="active_spells"></div>
     <div id="preview_loot">
       <div class="preview_inventory_header">
         <handle id="preview_loot_move" move_target="preview_loot" edge_margin="4dp">Container</handle>

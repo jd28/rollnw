@@ -25,6 +25,7 @@ import nwn1.combat_primitives as C;
 import nwn1.constants as Const;
 import nwn1.creature as NCre;
 import nwn1.creature_state as Cre;
+import nwn1.effects as Effects;
 import nwn1.equipment as Equipment;
 import nwn1.feats as Feats;
 import nwn1.hitpoints as HP;
@@ -45,6 +46,7 @@ const domain_item_property = 3;
 
 const cure_light_wounds = 32;
 const fireball = 58;
+const mage_armor = Const.spell_mage_armor;
 const magic_missile = 107;
 
 // NWN1 ability flag bit assignments (matching core action_ability_flag_*):
@@ -52,11 +54,12 @@ const magic_missile = 107;
 const ability_flag_hostile = 2;
 const ability_flag_defensive = 4;
 
-// One effect and the object it lands on. The pipeline applies these; a handler
-// never calls apply_effect itself.
+// One application per target. Members share a lifetime and dispel roll.
 type EffectApplication {
     target: object;
-    effect: eff.Effect;
+    members: array!(eff.Effect);
+    refresh: bool;
+    impact: int;
 };
 
 // Everything a handler is allowed to know. Caster-derived values are snapshots
@@ -242,9 +245,15 @@ fn empty_result(): AbilityUseResult {
     };
 }
 
-// Queues one effect against one target.
+fn push_linked_effects(result: AbilityUseResult, target: object, members: array!(eff.Effect),
+    refresh: bool = false, impact: int = -1) {
+    arr.push(result.effects, EffectApplication { target = target, members = members, refresh = refresh, impact = impact });
+}
+
 fn push_effect(result: AbilityUseResult, target: object, effect: eff.Effect) {
-    arr.push(result.effects, EffectApplication { target = target, effect = effect });
+    var members: array!(eff.Effect) = {};
+    arr.push(members, effect);
+    push_linked_effects(result, target, members);
 }
 
 fn clear_handlers() {
@@ -542,6 +551,25 @@ fn _cure_light_wounds(use: AbilityUse): AbilityUseResult {
     return result;
 }
 
+fn _mage_armor(use: AbilityUse): AbilityUseResult {
+    var result = empty_result();
+    if (use.has_point || use.is_hostile || !use.target_is_living_ally || use.caster_level <= 0) {
+        return result;
+    }
+    var armor: array!(eff.Effect) = {};
+    arr.push(armor, Effects.armor_class_modifier(Const.ac_armor, 1));
+    arr.push(armor, Effects.armor_class_modifier(Const.ac_deflection, 1));
+    arr.push(armor, Effects.armor_class_modifier(Const.ac_dodge, 1));
+    arr.push(armor, Effects.armor_class_modifier(Const.ac_natural, 1));
+    arr.push(armor, Effects.visual_on_remove(Vfx.cease_positive));
+    // Short training duration so the Watch can exercise expiry.
+    eff.set_duration(armor[0], Const.seconds_per_round * (use.caster_level as float));
+    push_linked_effects(result, use.target, armor, true, Vfx.impact_ac_bonus);
+    result.handled = true;
+    result.consume_use = true;
+    return result;
+}
+
 fn _fireball(use: AbilityUse): AbilityUseResult {
     var result = empty_result();
     if (!use.has_point || !use.is_hostile || use.target != Obj.invalid || use.caster_level <= 0) { return result; }
@@ -554,6 +582,7 @@ fn _fireball(use: AbilityUse): AbilityUseResult {
 
 fn register_default_handlers() {
     clear_handlers();
+    register_handler("mage_armor", domain_spell, mage_armor, _mage_armor);
     register_handler("fireball", domain_spell, fireball, _fireball);
     register_handler("magic_missile", domain_spell, magic_missile, _magic_missile);
     register_handler("cure_light_wounds", domain_spell, cure_light_wounds, _cure_light_wounds);
@@ -888,6 +917,14 @@ fn execute_ability_impact(
         return use_status_unhandled;
     }
 
+    // Touch recipients can move, die or change sides during the cast.
+    // Check every cure, including those returned by module handlers.
+    if (arr.len(result.cures) > 0 || (domain == domain_spell && ability == mage_armor)) {
+        if (!use.target_is_living_ally || Obj.get_area(target) != area) { return use_status_unavailable; }
+        var reach = resolve_ability_policy(caster, domain, ability, source, meta).range;
+        if (Combat.resolve_target_distance_sq(caster, target) > reach * reach) { return use_status_unavailable; }
+    }
+
     var applied = 0;
     if (arr.len(result.bursts) > 0) {
         if (arr.len(result.bursts) != 1 || !_launch_burst(area, caster, px, py, pz, aoe_radius,
@@ -896,10 +933,6 @@ fn execute_ability_impact(
         }
     }
     if (arr.len(result.cures) > 0) {
-        // A touch target may have moved, died or changed sides during the cast.
-        if (!use.target_is_living_ally || Obj.get_area(target) != area) { return use_status_unavailable; }
-        var reach = resolve_ability_policy(caster, domain, ability, source, meta).range;
-        if (Combat.resolve_target_distance_sq(caster, target) > reach * reach) { return use_status_unavailable; }
         var recipient = target as Creature;
         var health = get_propset!(CreatureHealth)(recipient);
         if (health.hp_current <= 0) { return use_status_unavailable; }
@@ -916,15 +949,17 @@ fn execute_ability_impact(
         }
     }
     for (var app in result.effects) {
-        if (Obj.is_valid(app.target) && eff.is_valid(app.effect)) {
-            if (!Obj.is_valid(eff.get_creator(app.effect))) {
-                eff.set_creator(app.effect, caster as object);
-            }
-            if (domain == domain_spell && eff.get_spell_id(app.effect) < 0) {
-                eff.set_spell_id(app.effect, ability);
-            }
-            if (Obj.apply_effect(app.target, app.effect)) {
+        if (Obj.is_valid(app.target) && arr.len(app.members) > 0) {
+            var root = app.members[0];
+            if (!Obj.is_valid(eff.get_creator(root))) { eff.set_creator(root, caster as object); }
+            if (domain == domain_spell && eff.get_spell_id(root) < 0) { eff.set_spell_id(root, ability); }
+            var old = app.refresh ? Effects.find_spell_effect(app.target, eff.get_spell_id(root)) : eff.invalid();
+            if (Obj.apply_linked_effects(app.target, app.members)) {
                 applied = applied + 1;
+                if (eff.is_valid(old)) { Obj.remove_effect(app.target, old); }
+                if (app.impact >= 0) { Visual.play_visual(app.target, app.target, app.impact, 0); }
+            } elif (app.refresh) {
+                return use_status_unavailable;
             }
         }
     }

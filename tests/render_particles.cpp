@@ -2286,7 +2286,67 @@ TEST(RenderParticles, TickSpawnAttachedEmitterLeavesTrailWhenEmitterMoves)
     EXPECT_GT(max_x - min_x, 1.0f);
 }
 
-TEST(RenderParticles, TickSpawnAttachedZeroSpeedParticlesCaptureEmitterTravelDirection)
+TEST(RenderParticles, StationaryDistanceSpritesFaceTheirBirthTangentThroughTurns)
+{
+    ParticleEffectDef effect;
+    effect.materials.push_back(ParticleMaterialDef{});
+    ParticleEmitterDef emitter;
+    emitter.render.mode = ParticleRenderMode::velocity_aligned;
+    emitter.simulation_space = ParticleSimulationSpace::spawn_attached;
+    emitter.emission.metric = ParticleSpawnMetric::per_distance;
+    emitter.emission.rate = 2.f;
+    emitter.spawn_over_time.lifetime.keys = {{0.f, 1.f}, {1.f, 2.f}};
+    emitter.max_particles = 8;
+    effect.emitters.push_back(emitter);
+    // Same material and mode, but these have their own direction.
+    emitter.spawn_over_time.speed.keys = {{0.f, 0.f}, {0.1f, 1.f}};
+    effect.emitters.push_back(emitter);
+
+    const auto compiled = compile_particle_effect(effect).effect;
+    auto system = create_particle_system(compiled);
+    for (float y : {0.f, 1.f}) {
+        for (auto& state : system.emitters) {
+            state.world_transform[3] = {1.f, y, 0.f, 1.f};
+        }
+        tick_particle_system(system, 0.1f);
+    }
+
+    const auto packets = build_particle_render_packets(system);
+    const auto& core = system.particles.core;
+    ASSERT_EQ(core.position.size(), 8u);
+    size_t checked = 0;
+    for (const auto& packet : packets) {
+        for (auto i : particle_render_packet_indices(system, packet)) {
+            ++checked;
+            if (core.emitter_id[i] == 1) {
+                EXPECT_FALSE(packet.align_to_path);
+                EXPECT_FLOAT_EQ(core.render_direction[i].z, 1.f);
+                continue;
+            }
+            EXPECT_TRUE(packet.align_to_path);
+            EXPECT_EQ(core.velocity[i], glm::vec3(0.f));
+            const auto tangent = core.position[i].y == 0.f ? glm::vec3{1, 0, 0} : glm::vec3{0, 1, 0};
+            const ParticleBillboardView above{core.position[i] + glm::vec3{0, 0, 4}};
+            const auto axes = resolve_particle_billboard_axes(above, system, packet, i, {});
+            EXPECT_EQ(axes.right, glm::cross(glm::vec3{0, 0, 1}, tangent));
+            EXPECT_EQ(axes.up, glm::vec3(0, 0, 1));
+            EXPECT_EQ(glm::cross(axes.right, axes.up), tangent);
+
+            const ParticleBillboardView edge{core.position[i] + tangent};
+            const auto facing = resolve_particle_billboard_axes(edge, system, packet, i, {});
+            EXPECT_EQ(facing.right, axes.right);
+            EXPECT_EQ(facing.up, axes.up);
+            system.particles.core.render_direction[i] = {0, 0, 1};
+            const ParticleBillboardAxes camera{{0, 1, 0}, {1, 0, 0}};
+            const auto fallback = resolve_particle_billboard_axes(edge, system, packet, i, camera);
+            EXPECT_EQ(fallback.right, camera.right);
+            EXPECT_EQ(fallback.up, camera.up);
+        }
+    }
+    EXPECT_EQ(checked, core.position.size());
+}
+
+TEST(RenderParticles, TimeBasedStationarySpritesStayCameraFacing)
 {
     ParticleEffectDef effect;
     effect.materials.push_back(ParticleMaterialDef{});

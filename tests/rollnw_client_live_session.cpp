@@ -300,6 +300,8 @@ TEST(LivePlaySessionTest, PoseBaselineResetsRemovedPrunesAndStaleTicksReject)
             server::SimPoseWireRow{.actor = c, .position = {3.0f, 0.0f, 0.0f}},
         },
     };
+    baseline.effect_visuals = {{b, 16}};
+    baseline.active_spells = {{102, 91}};
     const auto st0 = apply_live_pose_frames(session, std::span{&baseline, 1}, 1.0);
     EXPECT_EQ(st0.applied, 1u);
     EXPECT_FALSE(session.resync_in_progress);
@@ -314,6 +316,8 @@ TEST(LivePlaySessionTest, PoseBaselineResetsRemovedPrunesAndStaleTicksReject)
     EXPECT_EQ(st_bad.applied, 0u);
     EXPECT_EQ(st_bad.dropped_stale, 2u);
     EXPECT_EQ(st_bad.dropped_invalid, 1u);
+    EXPECT_EQ(session.effect_visuals, baseline.effect_visuals);
+    EXPECT_EQ(session.active_spells, baseline.active_spells);
     ASSERT_NE(find_live_actor(session, a), nullptr);
     EXPECT_FLOAT_EQ(find_live_actor(session, a)->current.position.x, 1.0f);
 
@@ -326,6 +330,8 @@ TEST(LivePlaySessionTest, PoseBaselineResetsRemovedPrunesAndStaleTicksReject)
     };
     const auto st_prune = apply_live_pose_frames(session, std::span{&prune, 1}, 1.1);
     EXPECT_EQ(st_prune.applied, 1u);
+    EXPECT_TRUE(session.effect_visuals.empty());
+    EXPECT_TRUE(session.active_spells.empty());
     EXPECT_EQ(session.actors.size(), 2u);
     EXPECT_EQ(find_live_actor(session, b), nullptr);
     ASSERT_NE(find_live_actor(session, a), nullptr);
@@ -1245,7 +1251,7 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::inventory_page, .param0 = 0}));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.inventory.has_value(); }));
     const auto& spells = session.inventory->quick_abilities;
-    ASSERT_EQ(spells.size(), 3u);
+    ASSERT_EQ(spells.size(), 4u);
     EXPECT_EQ(spells[0].name, "Magic Missile");
     EXPECT_EQ(spells[0].uses, 3);
     EXPECT_TRUE(spells[0].hostile);
@@ -1258,6 +1264,9 @@ TEST_F(LiveClientIntegrationTest, BackpackAndHandChangesWhileInventoryStaysOpen)
     EXPECT_TRUE(spells[2].hostile);
     EXPECT_EQ(spells[2].uses, 6);
     EXPECT_FLOAT_EQ(spells[2].ground_radius, 5.f);
+    EXPECT_EQ(spells[3].name, "Mage Armor");
+    EXPECT_EQ(spells[3].uses, 3);
+    EXPECT_FALSE(spells[3].hostile);
     ASSERT_NO_FATAL_FAILURE(send({Kind::start_conversation, scout}));
     ASSERT_NO_FATAL_FAILURE(until([&] { return session.active_conversation && session.active_conversation->replies.size() == 2; }));
     ASSERT_NO_FATAL_FAILURE(send({.kind = Kind::select_conversation_reply, .param0 = 1}));

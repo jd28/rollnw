@@ -366,14 +366,12 @@ TEST_F(SimLoopback, TwoPeersMovePickupEquipDoorAttackAndCastAbilities)
     // Load test Smalls ability handlers (single-target + AoE using AreaSpatialIndex via execute_ability_use).
     auto& smalls_rt = nw::kernel::runtime();
     ASSERT_NE(smalls_rt.load_module_from_source("test.sim_loopback_abilities", R"(
-import core.array as Arr;
 import core.creature as CCre;
 import core.effects as Eff;
-import core.object as O;
 import nwn1.ability as Ability;
 import nwn1.hitpoints as HP;
 import nwn1.propsets as Props;
-from nwn1.ability import { AbilityUse, AbilityUseResult, EffectApplication };
+from nwn1.ability import { AbilityUse, AbilityUseResult };
 
 fn set_creature_hp(c: Creature, hp: int): bool {
     var h = get_propset!(Props.CreatureHealth)(c);
@@ -395,11 +393,7 @@ fn _single_target_strike(use: AbilityUse): AbilityUseResult {
     r.handled = true;
     r.consume_use = false;
     HP.apply_damage(use.target, 7);
-    var app = EffectApplication {
-        target = use.target,
-        effect = _make_test_effect(1),
-    };
-    Arr.push(r.effects, app);
+    Ability.push_effect(r, use.target, _make_test_effect(1));
     return r;
 }
 
@@ -410,11 +404,7 @@ fn _aoe_burst(use: AbilityUse): AbilityUseResult {
     for (var victim in use.affected) {
         if (victim != (use.caster as object)) {
             HP.apply_damage(victim, 5);
-            var app = EffectApplication {
-                target = victim,
-                effect = _make_test_effect(2),
-            };
-            Arr.push(r.effects, app);
+            Ability.push_effect(r, victim, _make_test_effect(2));
         }
     }
     return r;
@@ -561,9 +551,9 @@ fn register_test_abilities(): bool {
                             .target = sword->handle(),
                             .kind = SimCommandKind::pickup_item,
                         });
-    step_and_publish(20, rx);
+    // The grab commits on the animation timeline, which varies with the loaded model.
+    ASSERT_TRUE(step_and_publish_until(rx, [&] { return p0->inventory().has_item(sword); }));
     EXPECT_TRUE(live_area->items.empty());
-    EXPECT_TRUE(p0->inventory().has_item(sword));
 
     // Both peers need the ground appearance, even if only the owner sees
     // the inventory update. Use the real reliable connection and decoder.
@@ -598,10 +588,10 @@ fn register_test_abilities(): bool {
                             .param1 = -1,
                             .kind = SimCommandKind::equip_item,
                         });
-    step_and_publish(20, rx);
-    const auto rh = p0->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)];
-    ASSERT_TRUE(rh.is<nw::ObjectHandle>());
-    EXPECT_EQ(rh.as<nw::ObjectHandle>(), sword->handle());
+    ASSERT_TRUE(step_and_publish_until(rx, [&] {
+        const auto& rh = p0->equipment.equips[static_cast<size_t>(nw::EquipIndex::righthand)];
+        return rh.is<nw::ObjectHandle>() && rh.as<nw::ObjectHandle>() == sword->handle();
+    }));
 
     // 3. Peer 1 opens door 0 via interact_door.
     ASSERT_EQ(area_nav.doors[0].state, nw::nav::NavDoorState::closed);
@@ -663,6 +653,7 @@ fn register_test_abilities(): bool {
     EXPECT_LT(npc_hp_after_attack, npc_hp_before_attack);
 
     // 5. Peer 1 casts single-target ability (domain_feat=1, id=701) on NPC (-7 HP + 1 effect).
+    const auto npc_effects_before_cast = npc->effects().size();
     send_sim_command(1, SimCommand{
                             .actor = p1->handle(),
                             .target = npc->handle(),
@@ -674,9 +665,11 @@ fn register_test_abilities(): bool {
                         });
     step_and_publish(30, rx);
     EXPECT_EQ(current_hp(npc), npc_hp_after_attack - 7);
+    EXPECT_EQ(npc->effects().size(), npc_effects_before_cast + 1);
 
     // 6. Peer 1 casts AoE ability (domain_feat=1, id=702; server policy owns 5.0m radius) centered on NPC.
     // Both p0 (near x~6.5) and npc (x=7.0) are within 5m, while p1 (x~13) is outside.
+    const auto p0_effects_before_aoe = p0->effects().size();
     const int32_t p0_hp_before_aoe = current_hp(p0);
     const int32_t npc_hp_before_aoe = current_hp(npc);
     send_sim_command(1, SimCommand{
@@ -693,25 +686,25 @@ fn register_test_abilities(): bool {
 
     EXPECT_EQ(current_hp(p0), p0_hp_before_aoe - 5);
     EXPECT_EQ(current_hp(npc), npc_hp_before_aoe - 5);
-    EXPECT_TRUE(has_event(rx[0], SimEventKind::ability_resolved));
-    EXPECT_TRUE(has_event(rx[1], SimEventKind::ability_resolved));
-    EXPECT_TRUE(has_event(rx[0], SimEventKind::propset_dirty));
-    EXPECT_TRUE(has_event(rx[1], SimEventKind::propset_dirty));
+    EXPECT_EQ(p0->effects().size(), p0_effects_before_aoe + 1);
+    EXPECT_EQ(npc->effects().size(), npc_effects_before_cast + 2);
 
-    // Verify both peers saw matching AoE affected_count >= 2 and matching final NPC HP in RNSP v1.
-    auto find_aoe_event = [](const ReceivedPackets& pkt) -> int32_t {
-        int32_t max_affected = 0;
-        for (const auto& b : pkt.events) {
-            for (const auto& ev : b.events) {
-                if (ev.kind == SimEventKind::ability_resolved && ev.value2 > max_affected) {
-                    max_affected = ev.value2;
-                }
+    // Both peers see one applied effect per affected creature for these abilities.
+    for (const auto& peer : rx) {
+        EXPECT_TRUE(has_event(peer, SimEventKind::propset_dirty));
+        int32_t strike_effects = 0;
+        int32_t burst_effects = 0;
+        for (const auto& batch : peer.events) {
+            for (const auto& ev : batch.events) {
+                if (ev.kind != SimEventKind::ability_resolved) { continue; }
+                EXPECT_EQ(ev.flags, ev.value2) << ev.value1;
+                if (ev.value1 == 701) { strike_effects += ev.value2; }
+                if (ev.value1 == 702) { burst_effects += ev.value2; }
             }
         }
-        return max_affected;
-    };
-    EXPECT_GE(find_aoe_event(rx[0]), 2);
-    EXPECT_EQ(find_aoe_event(rx[0]), find_aoe_event(rx[1]));
+        EXPECT_EQ(strike_effects, 1);
+        EXPECT_EQ(burst_effects, 2);
+    }
 
     auto last_pose_hp = [&](const ReceivedPackets& pkt, nw::ObjectHandle target) -> int32_t {
         for (auto it = pkt.poses.rbegin(); it != pkt.poses.rend(); ++it) {

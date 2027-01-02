@@ -48,6 +48,7 @@ struct AreaCreatureAnimationInput {
     float playback_scale = 1.0f;
     AreaCreatureActionAnimation action = AreaCreatureActionAnimation::none;
     bool combat_ready = false;
+    bool cast_applied = false;    // Confirms a release before continuing the hand effect.
     bool alternate_guard = false; // For a swing this is its starting guard.
     float action_duration = 0.0f; // Spell stage window in seconds.
     uint64_t cast_key = UINT64_MAX; // Profile domain and ability, or no casting visuals.

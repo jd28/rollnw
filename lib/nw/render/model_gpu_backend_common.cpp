@@ -371,8 +371,7 @@ bool ModelGpuBackend::initialize_render_model_pbr_resources(nw::render::ShaderPr
     const auto pbr_skinned_silhouette_desc = nw::render::make_silhouette_pipeline_desc(pbr_skinned_desc, ps_silhouette);
     create_pipeline_slot(PipelineSlot::pbr_skinned_silhouette, pbr_skinned_silhouette_desc);
 
-    auto outline = make_pbr_static_pipeline_desc(vs_outline, ps_outline);
-    outline.depth_write = false;
+    const auto outline = make_transparent_pipeline_desc(make_pbr_static_pipeline_desc(vs_outline, ps_outline));
     create_pipeline_slot(PipelineSlot::static_outline, outline);
     create_pipeline_slot(PipelineSlot::skinned_outline, make_pbr_skinned_pipeline_desc(outline, vs_outline_skinned));
 

@@ -475,7 +475,7 @@ fn _resolve_dispel(target: object, dispel_caster_level: int, max_removed: int): 
     const count = NativeCombat.object_effect_count(target);
     for (var i = 0; i < count && arr.len(removed) < max_removed; i += 1) {
         var e = NativeCombat.object_effect_at(target, i);
-        if (!effects.is_valid(e)) { continue; }
+        if (!effects.is_valid(e) || effects.is_link_child(e)) { continue; }
         if (effects.get_category(e) != Const.effect_category_magical) {
             continue;
         }

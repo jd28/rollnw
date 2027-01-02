@@ -12,6 +12,7 @@
 #include <nw/model/Mdl.hpp>
 #include <nw/render/model_instance_animation.hpp>
 #include <nw/render/model_instance_attachment.hpp>
+#include <nw/render/nwn/nwn_animation.hpp>
 #include <nw/render/particle_json.hpp>
 #include <nw/render/projectile_motion.hpp>
 
@@ -985,6 +986,65 @@ void PreviewScene::rebuild_model_particles(
     }
 }
 
+// A distance emitter can travel around a stationary target through animated
+// parents. Sample those paths once, without keeping a skeleton per burst.
+std::vector<glm::vec3> prepare_emitter_paths(const model::Mdl& mdl, const model::Animation& animation,
+    std::span<ParticleEmitterDef> emitters)
+{
+    if (std::ranges::none_of(emitters, [](const auto& e) {
+            return e.emission.metric == ParticleSpawnMetric::per_distance;
+        })) { return {}; }
+    // Keep at most 4096 positions per recipe. Oversize or incomplete clips
+    // use the imported static transforms.
+    const float steps = std::ceil(animation.length * 60.f);
+    if (!(steps >= 1.f && steps < 4096.f) || emitters.size() > 4096 / (size_t(steps) + 1)) { return {}; }
+    std::vector<int32_t> nodes;
+    const auto rig = nwn::build_nwn_skeleton(mdl, nodes);
+    if (rig.joints.empty()) { return {}; }
+    const auto clip = nwn::build_nwn_clip(animation, rig, 0, 1.f);
+    if (std::ranges::none_of(clip.tracks, [](const auto& t) {
+            return t.translations.size() > 1 || t.rotations.size() > 1 || t.scales.size() > 1;
+        })) { return {}; }
+    std::vector<uint32_t> joints;
+    for (const auto& emitter : emitters) {
+        const auto node = emitter.attachment.emitter_attachment_point;
+        if (node >= rig.node_to_joint.size() || rig.node_to_joint[node] < 0) { return {}; }
+        joints.push_back(static_cast<uint32_t>(rig.node_to_joint[node]));
+    }
+    Pose pose;
+    std::vector<glm::vec3> samples;
+    samples.reserve((size_t(steps) + 1) * joints.size());
+    for (size_t i = 0; i <= size_t(steps); ++i) {
+        if (!sample_clip(rig, clip, animation.length * (float(i) / steps), pose, false)) { return {}; }
+        build_model_matrices(rig, pose);
+        for (const auto joint : joints) {
+            const glm::vec3 position{pose.model[joint][3]};
+            if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) { return {}; }
+            samples.push_back(position);
+        }
+    }
+
+    // The importer has no motion data and budgets four metres. A single
+    // orbit can travel farther before even the first particle dies.
+    for (size_t i = 0; i < emitters.size(); ++i) {
+        auto& emitter = emitters[i];
+        if (emitter.emission.metric != ParticleSpawnMetric::per_distance) { continue; }
+        float peak = emitter.emission.rate;
+        for (const auto& key : emitter.emission.rate_over_time.keys) {
+            peak = std::max(peak, key.value);
+        }
+        float distance = 0.f;
+        for (size_t j = i + emitters.size(); j < samples.size(); j += emitters.size()) {
+            distance += glm::distance(samples[j], samples[j - emitters.size()]);
+        }
+        const float budget = std::ceil(peak * distance);
+        if (budget > float(emitter.max_particles)) {
+            emitter.max_particles = uint32_t(std::min(budget, float(kMaxCompiledParticlesPerEmitter)));
+        }
+    }
+    return samples;
+}
+
 static void update_visual(const PreviewScene& scene, SceneParticleSystem& row, float dt)
 {
     auto& playback = *row.playback;
@@ -1002,9 +1062,9 @@ static void update_visual(const PreviewScene& scene, SceneParticleSystem& row, f
                 const auto position = recipe.burst_up
                     ? projectile_bezier(playback.origin, playback.control, playback.destination, t)
                     : glm::mix(playback.origin, playback.destination, t);
-                position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, position), t, false);
+                position_visual_emitters(row.system, recipe.emitter_positions, glm::translate(glm::mat4{1.0f}, position), t, false);
             } else if (!recipe.emitter_positions.empty()) {
-                position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, playback.origin), t, false);
+                position_visual_emitters(row.system, recipe.emitter_positions, glm::translate(glm::mat4{1.0f}, playback.origin), t, false);
             }
         }
         model::apply_particle_import_events(row.definition->import, row.system, from, until, playback.duration, from == 0.0f);
@@ -1035,17 +1095,29 @@ void update_cast_particles(const PreviewScene& scene, std::span<SceneParticleSys
         const auto& recipe = playback.releasing ? phases.cast : phases.conjure;
         glm::mat4 hand{1.0f};
         if (!visual_anchor_transform(scene, playback.target, recipe.target_socket, hand)) { continue; }
-        for (auto light : recipe.lights) {
-            const auto tuning = scene_local_light_tuning(scene);
+        const auto tuning = scene_local_light_tuning(scene);
+        const float fade = phases.follow_through > 0.f && playback.releasing
+            ? glm::smoothstep(0.f, std::min(0.15f, phases.follow_through), playback.duration - playback.stage_time)
+            : 1.f;
+        for (const auto& source : recipe.lights) {
+            auto light = source.base;
+            if (!source.colors.empty() && recipe.duration > 0.f) {
+                light.color = render::detail::sample_keys(source.colors, std::fmod(playback.stage_time, recipe.duration), InterpolationMode::linear);
+            }
             light.position = glm::vec3{hand * glm::vec4{light.position, 1.0f}};
-            light.intensity *= tuning.intensity_scale;
+            light.intensity *= tuning.intensity_scale * fade;
             light.radius *= tuning.radius_scale;
             lights.push_back(light);
         }
         const float dt = playback.stage_time - row.animation_time;
         if (dt <= 0.0f) { continue; }
-        position_visual_emitters(row, recipe, hand, playback.stage_time / playback.duration, row.animation_time == 0.0f);
+        position_visual_emitters(row.system, recipe.emitter_positions, hand, playback.stage_time / playback.duration, row.animation_time == 0.0f);
         update_visual(scene, row, dt);
+        if (fade < 1.f) {
+            for (auto& packet : row.system.render_packets.packets) {
+                packet.opacity_scale *= fade;
+            }
+        }
     }
 }
 
@@ -1054,7 +1126,7 @@ void update_scene_particles(const PreviewScene& scene,
 {
     const float dt = std::max(0.0f, static_cast<float>(dt_ms) * 0.001f);
     for (auto& scene_particles : particles) {
-        if (scene_particles.playback) {
+        if (scene_particles.playback && !scene_particles.playback->persistent) {
             if (dt > 0.0f && scene_particles.playback->cast_key == UINT64_MAX) { update_visual(scene, scene_particles, dt); }
             continue;
         }
@@ -1089,7 +1161,14 @@ void update_scene_particles(const PreviewScene& scene,
                 emitter.time = current_time;
             }
         }
-        if (owner_visible) {
+        if (scene_particles.playback) {
+            const auto& playback = *scene_particles.playback;
+            const auto& recipe = scene.attached_recipes.at(playback.visual);
+            glm::mat4 root{1.0f};
+            if (visual_anchor_transform(scene, playback.target, recipe.target_socket, root)) {
+                position_visual_emitters(scene_particles.system, recipe.emitter_positions, root, current_time / recipe.duration, false);
+            }
+        } else if (owner_visible) {
             sync_scene_particle_emitters(scene, scene_particles);
         }
         std::vector<bool> hidden_emitter_active;

@@ -1,8 +1,8 @@
 # rollnw Roadmap
 
 **Current focus — Phase 5 combat.** In [The Missing Patrol](tools/client/docs/playtests.md#playing-the-missing-patrol),
-players can aim Fireball between wolves and see which enemies are in
-the blast. Next up is Mage Armor with a visual that lasts with the spell.
+players can aim Fireball between wolves and cast Mage Armor on the scout
+or themselves.
 
 Jump to [upcoming abilities](#upcoming-abilities), [gameplay audio](#gameplay-audio)
 or [weather and water](#area-weather-and-water--done-baseline).
@@ -138,6 +138,10 @@ The phases show dependencies. Detailed designs and test results live in
   previews a 5 m circle clipped by walls, doors and solid placeables.
   The NWN1 profile checks which enemies are exposed at impact.
   Plot objects provide cover and take no damage.
+- **[Linked effects](issues/persistent-effects.md)** — Mage Armor links
+  four AC bonuses and its ending cue. One dispel removes them together.
+  The rings fade after impact. An icon tracks the remaining duration
+  and a flash marks the end of protection.
 - **[Animated spell indicators](issues/functional-gameplay-ui.md#animated-spell-indicators) · Planned**
   — Let profiles and modules style each spell's preview. Keep the blast
   boundary steady and offer a static option with the same targeting cues.
@@ -155,9 +159,8 @@ rules. The Watch gives each step a small, repeatable test.
 
 | Order | First playtest | What to verify |
 | --- | --- | --- |
-| 1. Persistent effects | Mage Armor | The benefit and its attached visual start together and end on expiry or dispel. |
-| 2. Spellbook | Prepare a spell | Browse known spells, prepare one and bind it to a chosen quickbar slot. Remaining casts stay in sync. |
-| 3. Combat feats | Knockdown | Select an enemy, approach and attempt the feat. Show the outcome in the log and the target's reaction in the world. |
+| 1. Spellbook | Prepare a spell | Browse known spells, prepare one and bind it to a chosen quickbar slot. Remaining casts stay in sync. |
+| 2. Combat feats | Knockdown | Select an enemy, approach and attempt the feat. Show the outcome in the log and the target's reaction in the world. |
 
 ### Phase 6 — Multi-Player Co-op Sessions · `Early`
 - **Done:** Session-to-actor binding, per-session command admission,

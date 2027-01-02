@@ -51,6 +51,7 @@ struct ParticleRenderPacket {
     bool uniform_color = false;
     bool uniform_frame = false;
     bool uniform_rotation = false;
+    bool align_to_path = false;
     bool tint_to_scene_ambient = false;
     uint8_t tile_fade = 0;
     float opacity_scale = 1.0f;

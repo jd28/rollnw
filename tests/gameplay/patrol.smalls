@@ -67,12 +67,18 @@ fn prepare_spells(hero: Creature) {
     var book = get_propset!(CreatureSpellbook)(hero);
     Books.add_known_spells(book.entries, {SpellEntry { class_id = wizard as int, spell_level = 3,
         slot = -1, spell_id = Ability.fireball, metamagic = 0, flags = 0 }});
-    var fireballs: array!(SpellEntry) = {};
+    var training: array!(SpellEntry) = {};
     for (var i = 0; i < 6; i += 1) {
-        A.push(fireballs, SpellEntry { class_id = wizard as int, spell_level = 3,
+        A.push(training, SpellEntry { class_id = wizard as int, spell_level = 3,
             slot = i, spell_id = Ability.fireball, metamagic = 0, flags = Spells.spell_flag_readied });
     }
-    Books.set_prepared_spells(book.entries, fireballs);
+    // Three training slots after the three prepared missiles.
+    Spells.add_known_spell(hero, wizard, Spell(Ability.mage_armor));
+    for (var i = 3; i < 6; i += 1) {
+        A.push(training, SpellEntry { class_id = wizard as int, spell_level = 1,
+            slot = i, spell_id = Ability.mage_armor, metamagic = 0, flags = Spells.spell_flag_readied });
+    }
+    Books.set_prepared_spells(book.entries, training);
     for (var i = 0; i < 2; i += 1) {
         Spells.add_memorized_spell(hero, cleric, Spell(Ability.cure_light_wounds), 0);
     }

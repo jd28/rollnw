@@ -120,6 +120,13 @@ uint64_t EventSystem::advance(uint64_t ticks) noexcept
     return current_tick_;
 }
 
+void EventSystem::swap_timeline(EventSystem& other) noexcept
+{
+    queue_.swap(other.queue_);
+    std::swap(current_tick_, other.current_tick_);
+    std::swap(next_sequence_, other.next_sequence_);
+}
+
 void EventSystem::enqueue(EventHandle&& ev)
 {
     ev.sequence = next_sequence_++;
@@ -158,7 +165,9 @@ int EventSystem::process()
                 break;
             }
 
-            if (!object || effects().remove_from(object, eff)) {
+            if (object && eff->link_root.is_valid()) {
+                effects().remove_from(object, Vector<Effect*>{eff}, true);
+            } else if (!object || effects().remove_from(object, eff)) {
                 effects().destroy(eff);
             }
         } break;

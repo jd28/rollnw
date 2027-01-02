@@ -25,6 +25,7 @@ checkpoint history. Related work that remains unresolved stays active.
 
 ## Gameplay work
 
+- [Persistent effects in the Watch](persistent-effects.md) — Mage Armor, effect lifetime and visible attachments.
 - [Functional gameplay UI](functional-gameplay-ui.md) — playtest screens that still need game design and presentation work.
 - [Shared containers and remains](live-loot.md) — inventory transfers, NPC loot and corpse decay in play.
 - [Live patrol combat](live-patrol-combat.md) — playable quest, server-timed melee contact and remaining inventory work.

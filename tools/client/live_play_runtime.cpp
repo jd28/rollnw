@@ -11,7 +11,6 @@
 #include <nw/objects/AreaTransforms.hpp>
 #include <nw/objects/Equips.hpp>
 #include <nw/render/nwn/model_loader.hpp>
-#include <nw/render/nwn/nwn_animation.hpp>
 #include <nw/render/projectile_motion.hpp>
 #include <nw/render/viewer/area_lighting.hpp>
 #include <nw/render/viewer/visual_playback.hpp>
@@ -490,49 +489,8 @@ void emit_potion_healing(render::viewer::PreviewScene& scene, glm::vec3 position
 
 namespace {
 
-// A distance emitter can travel around a stationary target through animated
-// parents. Sample those paths once, without keeping a skeleton per burst.
-std::vector<glm::vec3> sample_emitter_paths(const model::Mdl& mdl, const model::Animation& animation,
-    std::span<const render::CompiledParticleEmitter> emitters)
-{
-    using namespace render;
-    if (std::ranges::none_of(emitters, [](const auto& e) {
-            return e.emission.metric == ParticleSpawnMetric::per_distance;
-        })) { return {}; }
-    // Keep at most 4096 positions per recipe. Oversize or incomplete clips
-    // use the imported static transforms.
-    const float steps = std::ceil(animation.length * gameplay::action_ticks_per_second);
-    if (!(steps >= 1.f && steps < 4096.f) || emitters.size() > 4096 / (size_t(steps) + 1)) { return {}; }
-    std::vector<int32_t> nodes;
-    const auto rig = nwn::build_nwn_skeleton(mdl, nodes);
-    if (rig.joints.empty()) { return {}; }
-    const auto clip = nwn::build_nwn_clip(animation, rig, 0, 1.f);
-    if (std::ranges::none_of(clip.tracks, [](const auto& t) {
-            return t.translations.size() > 1 || t.rotations.size() > 1 || t.scales.size() > 1;
-        })) { return {}; }
-    std::vector<uint32_t> joints;
-    for (const auto& emitter : emitters) {
-        const auto node = emitter.attachment.emitter_attachment_point;
-        if (node >= rig.node_to_joint.size() || rig.node_to_joint[node] < 0) { return {}; }
-        joints.push_back(static_cast<uint32_t>(rig.node_to_joint[node]));
-    }
-    Pose pose;
-    std::vector<glm::vec3> samples;
-    samples.reserve((size_t(steps) + 1) * joints.size());
-    for (size_t i = 0; i <= size_t(steps); ++i) {
-        if (!sample_clip(rig, clip, animation.length * (float(i) / steps), pose, false)) { return {}; }
-        build_model_matrices(rig, pose);
-        for (const auto joint : joints) {
-            const glm::vec3 position{pose.model[joint][3]};
-            if (!finite_vec3(position)) { return {}; }
-            samples.push_back(position);
-        }
-    }
-    return samples;
-}
-
 // Only the first use in a scene reads the profile and compiles local art.
-render::viewer::SceneVisualRecipe import_visual(const std::string& name, std::string socket, bool attached)
+render::viewer::SceneVisualRecipe import_visual(const std::string& name, std::string socket, bool attached, float size = 1.f, float light_scale = 1.f)
 {
     using namespace render::viewer;
     if (name.empty() || name.size() > Resref::maximum_size
@@ -547,16 +505,37 @@ render::viewer::SceneVisualRecipe import_visual(const std::string& name, std::st
     if (attached) {
         for (auto& emitter : data->import.effect.emitters) {
             emitter.simulation_space = render::ParticleSimulationSpace::local;
+            if (size == 1.f) { continue; }
+            // Bake the scale into the source tracks once, before compilation.
+            for (auto* range : {&emitter.initial.size_x, &emitter.initial.size_y}) {
+                range->min *= size;
+                range->max *= size;
+            }
+            auto& spawn = emitter.spawn_over_time;
+            for (auto* track : {&emitter.over_life.size_x, &emitter.over_life.size_y,
+                     &spawn.size_start_x, &spawn.size_end_x, &spawn.size_start_y, &spawn.size_end_y}) {
+                for (auto& key : track->keys) {
+                    key.value *= size;
+                }
+            }
         }
     }
+    SceneVisualRecipe recipe;
+    if (animation) { recipe.emitter_positions = prepare_emitter_paths(*mdl, *animation, data->import.effect.emitters); }
     data->compiled = render::compile_particle_effect(data->import.effect);
     if (data->compiled.effect.emitters.empty()) { return {}; }
     const float duration = animation && std::isfinite(animation->length) && animation->length > 0.0f
         ? animation->length
         : 1.0f;
-    SceneVisualRecipe recipe{std::move(data), {}, std::move(socket), duration, false, {}, {}, {}};
-    if (animation) { recipe.emitter_positions = sample_emitter_paths(*mdl, *animation, recipe.particles->compiled.effect.emitters); }
-    if (attached) { recipe.lights = render::nwn::import_nwn_effect_lights(*mdl); }
+    recipe.particles = std::move(data);
+    recipe.target_socket = std::move(socket);
+    recipe.duration = duration;
+    if (attached) {
+        recipe.lights = render::nwn::import_nwn_effect_lights(*mdl, animation);
+        for (auto& light : recipe.lights) {
+            light.base.intensity *= light_scale;
+        }
+    }
     return recipe;
 }
 
@@ -582,7 +561,7 @@ bool valid_recipe(const smalls::ExecutionResult& result, size_t fields)
     return shape && shape->field_count == fields;
 }
 
-render::viewer::SceneVisualRecipe load_visual_recipe(int32_t visual)
+render::viewer::SceneVisualRecipe load_visual_recipe(int32_t visual, bool attached)
 {
     auto& rt = kernel::runtime();
     const auto profile = rt.profile_module_for_hook("visual_recipe");
@@ -593,7 +572,7 @@ render::viewer::SceneVisualRecipe load_visual_recipe(int32_t visual)
     const auto path = rt.read_struct_field(row.data.hptr, row.type_id, "burst_up");
     if (path.type_id != rt.bool_type()) { return {}; }
     auto source = recipe_text(row, "source_socket");
-    auto recipe = import_visual(recipe_text(row, "model"), recipe_text(row, "target_socket"), false);
+    auto recipe = import_visual(recipe_text(row, "model"), recipe_text(row, "target_socket"), attached);
     recipe.source_socket = std::move(source);
     recipe.burst_up = path.data.bval;
     recipe.sound = recipe_sound(row, "sound");
@@ -606,8 +585,23 @@ render::viewer::SceneCastRecipe load_cast_recipe(int32_t domain, int32_t ability
     const auto profile = rt.profile_module_for_hook("cast_recipe");
     if (profile.empty()) { return {}; }
     const auto result = rt.execute_script(profile, "cast_recipe", {smalls::Value::make_int(domain), smalls::Value::make_int(ability)});
-    if (!valid_recipe(result, 11)) { return {}; }
+    const bool extended = valid_recipe(result, 14);
+    if (!extended && !valid_recipe(result, 11)) { return {}; }
     const auto& row = result.value;
+    float follow = 0.f;
+    float size = 1.f;
+    float light_scale = 1.f;
+    if (extended) {
+        const auto read = [&](std::string_view field, float& value) {
+            const auto v = rt.read_struct_field(row.data.hptr, row.type_id, field);
+            if (v.type_id != rt.float_type() || !std::isfinite(v.data.fval) || v.data.fval < 0.f) { return false; }
+            value = v.data.fval;
+            return true;
+        };
+        if (!read("follow_through", follow) || follow > 10.f
+            || !read("hand_size", size) || size > 16.f
+            || !read("light_scale", light_scale) || light_scale > 16.f) { return {}; }
+    }
     const auto split = rt.read_struct_field(row.data.hptr, row.type_id, "conjure_fraction");
     if (split.type_id != rt.float_type() || !std::isfinite(split.data.fval)
         || split.data.fval < 0.0f || split.data.fval > 1.0f) { return {}; }
@@ -615,21 +609,53 @@ render::viewer::SceneCastRecipe load_cast_recipe(int32_t domain, int32_t ability
     const auto cast = recipe_text(row, "cast");
     const auto conjure_socket = recipe_text(row, "conjure_socket");
     const auto cast_socket = recipe_text(row, "cast_socket");
-    auto hand = import_visual(conjure, conjure_socket, true);
+    auto hand = import_visual(conjure, conjure_socket, true, size, light_scale);
     auto release = cast == conjure && cast_socket == conjure_socket
         ? hand
-        : import_visual(cast, cast_socket, true);
+        : import_visual(cast, cast_socket, true, size, light_scale);
     render::viewer::SceneCastRecipe phases{
         split.data.fval,
         std::move(hand), std::move(release),
         {recipe_sound(row, "male_voice"), recipe_sound(row, "female_voice")},
-        recipe_text(row, "conjure_clip"), recipe_text(row, "cast_clip")};
+        recipe_text(row, "conjure_clip"), recipe_text(row, "cast_clip"), follow};
     phases.conjure.sound = recipe_sound(row, "conjure_sound");
     phases.cast.sound = recipe_sound(row, "cast_sound");
     return phases;
 }
 
 } // namespace
+
+void sync_effect_visuals(render::viewer::PreviewScene& scene, std::span<const EffectVisual> effects)
+{
+    using namespace render::viewer;
+    if (effects.empty() && scene.attached_recipes.empty()) { return; }
+    if (scene.runtime_update_indices_dirty) { scene.rebuild_runtime_update_indices(); }
+    effects = effects.first(std::min(effects.size(), effect_visual_limit));
+
+    // A refresh or repeated pose keeps the existing particles and animation clock.
+    std::array<bool, effect_visual_limit> retained{};
+    std::erase_if(scene.particles, [&](const SceneParticleSystem& row) {
+        if (!row.playback || !row.playback->persistent) { return false; }
+        const EffectVisual key{row.playback->target, row.playback->visual};
+        const auto found = std::ranges::find(effects, key);
+        if (found == effects.end()) { return true; }
+        retained[found - effects.begin()] = true;
+        return false;
+    });
+    for (size_t i = 0; i < effects.size(); ++i) {
+        const auto& effect = effects[i];
+        if (retained[i] || effect.visual < 0) { continue; }
+        auto [it, added] = scene.attached_recipes.try_emplace(effect.visual);
+        if (added) { it->second = load_visual_recipe(effect.visual, true); }
+        const auto& recipe = it->second;
+        glm::mat4 root{1.0f};
+        if (!recipe.particles || !visual_anchor_transform(scene, effect.target, recipe.target_socket, root)) { continue; }
+        auto& row = scene.particles.emplace_back(recipe.particles);
+        row.playback = SceneVisualPlayback{.target = effect.target, .duration = recipe.duration, .visual = effect.visual, .persistent = true};
+        row.particle_animation_length = recipe.duration;
+        position_visual_emitters(row.system, recipe.emitter_positions, root, 0.f, true);
+    }
+}
 
 void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue> cues, PlaySounds& sounds)
 {
@@ -644,7 +670,7 @@ void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue
         if (cue.visual < 0 || !finite_vec3(cue.origin) || !finite_vec3(cue.destination)) { continue; }
         auto it = scene.visual_recipes.find(cue.visual);
         if (it == scene.visual_recipes.end()) {
-            auto recipe = load_visual_recipe(cue.visual);
+            auto recipe = load_visual_recipe(cue.visual, false);
             if (!recipe.particles && recipe.sound.empty()) { continue; }
             it = scene.visual_recipes.emplace(cue.visual, std::move(recipe)).first;
         }
@@ -664,7 +690,7 @@ void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue
         // but must never share their positions, clocks or particle tails.
         while (cursor < rows.size()) {
             const auto& row = rows[cursor];
-            if (row.playback) {
+            if (row.playback && !row.playback->persistent) {
                 ++playback_count;
                 if (row.playback->cast_key == UINT64_MAX && row.animation_time >= row.playback->duration && row.system.particles.core.position.empty()) { break; }
             }
@@ -682,7 +708,7 @@ void play_visuals(render::viewer::PreviewScene& scene, std::span<const VisualCue
         const auto control = recipe.burst_up ? projectile_burst_control(origin, target, float(cursor) * 12.9898f) : origin;
         const float duration = traveling ? flight : recipe.duration;
         row.playback = SceneVisualPlayback{cue.target, origin, target, control, duration, cue.visual, traveling};
-        position_visual_emitters(row, recipe, glm::translate(glm::mat4{1.0f}, origin), 0.f, true);
+        position_visual_emitters(row.system, recipe.emitter_positions, glm::translate(glm::mat4{1.0f}, origin), 0.f, true);
         if (traveling) { start_projectile_particles(row.system); }
         if (recipe.particles->import.effect_events.empty()) {
             for (size_t i = 0; i < row.system.emitters.size(); ++i) {
@@ -754,11 +780,16 @@ void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const rend
             sounds.push_back({.resource = {}, .caster = cast.owner});
             cast.recovery = 0.f;
         }
-        // Only a nearly complete release blends back to locomotion.
-        if (it != animations.end() && it->action == Action::none && it->locomotion != AreaCreatureLocomotion::dead
-            && cast.releasing && cast.stage_time + blend >= cast.duration && cast.recovery < blend) {
-            casts[retained++] = cast;
+        if (it == animations.end() || it->action != Action::none || it->locomotion == AreaCreatureLocomotion::dead || !cast.releasing) { continue; }
+        // Only a confirmed impact can extend the gesture beyond the usual
+        // blend. Interruption near the last key must also drop the light.
+        const float follow = scene.cast_recipes.at(cast.key).follow_through;
+        if (follow > 0.f) {
+            if (!it->cast_applied || it->locomotion != AreaCreatureLocomotion::idle || it->combat_ready) { continue; }
+        } else if (cast.stage_time + blend < cast.duration) {
+            continue;
         }
+        if (cast.recovery < follow + blend) { casts[retained++] = cast; }
     }
     casts.resize(retained);
     size_t count = 0;
@@ -768,20 +799,25 @@ void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const rend
             auto& playback = *it->playback;
             if (playback.cast_key != UINT64_MAX) {
                 const auto active = std::ranges::find(casts, playback.target, &SceneCastState::owner);
-                if (active == casts.end()) { continue; }
+                if (active == casts.end() || active->key != playback.cast_key) { continue; }
+                const auto& phases = scene.cast_recipes.at(active->key);
+                const float release = playback.duration - phases.follow_through;
+                playback.releasing = active->releasing;
                 if (active->recovery >= 0.f) {
-                    // A continuous hand effect covers the final release pose.
-                    // Event-driven projectiles first emit after time starts.
-                    const auto& phases = scene.cast_recipes.at(playback.cast_key);
-                    if (phases.cast.particles != phases.conjure.particles || playback.stage_time >= playback.duration) { continue; }
-                    playback.stage_time = playback.duration;
+                    // With no follow-through, keep the final shared hand
+                    // pose for the first frame of the outgoing projectile.
+                    if (phases.follow_through > 0.f) {
+                        if (active->recovery >= phases.follow_through) { continue; }
+                    } else if (phases.cast.particles != phases.conjure.particles || playback.stage_time >= release) {
+                        continue;
+                    }
+                    playback.stage_time = release + active->recovery;
                 } else {
-                    playback.releasing = active->releasing;
                     playback.stage_time = active->stage_time;
-                    if (active->releasing) { playback.stage_time += playback.duration - active->duration; }
+                    if (active->releasing) { playback.stage_time += release - active->duration; }
                 }
                 ++count;
-            } else if (it->animation_time < playback.duration || !it->system.particles.core.position.empty()) {
+            } else if (!playback.persistent && (it->animation_time < playback.duration || !it->system.particles.core.position.empty())) {
                 ++count;
             }
         }
@@ -811,7 +847,8 @@ void sync_cast_visuals(render::viewer::PreviewScene& scene, std::span<const rend
         if (!recipe.particles || count >= live_recent_event_limit) { continue; }
         auto& row = scene.particles.emplace_back(recipe.particles);
         const bool continuous = !releasing && phases.conjure_fraction > 0.f && phases.cast.particles == phases.conjure.particles;
-        const float duration = continuous ? input.action_duration / phases.conjure_fraction : input.action_duration;
+        const float duration = (continuous ? input.action_duration / phases.conjure_fraction : input.action_duration)
+            + (continuous || releasing ? phases.follow_through : 0.f);
         row.playback = SceneVisualPlayback{.target = input.owner, .duration = duration, .cast_key = input.cast_key, .releasing = releasing, .stage_time = input.action_time};
         ++count;
     }
@@ -901,6 +938,7 @@ bool build_live_scene_frame_updates(const LivePlaySession& session,
             const auto& actor = session.actors[i];
             auto& animation = out.creature_animations.back();
             animation.alternate_guard = actor.alternate_guard;
+            animation.cast_applied = actor.cast_applied;
             const auto elapsed = [&](uint64_t start) {
                 return static_cast<float>((tick - static_cast<double>(start)) / ticks_per_second);
             };
@@ -2293,6 +2331,7 @@ bool sync_live_play_scene(LivePlayRuntime& runtime,
             glm::dot(focus_step, focus_step) > live_teleport_distance_squared);
     }
 
+    if (viewer.scene()) { sync_effect_visuals(*viewer.scene(), runtime.session.effect_visuals); }
     if (!runtime.session.pending_visuals.empty() && viewer.scene()) {
         play_visuals(*viewer.scene(), runtime.session.pending_visuals, runtime.pending_sounds);
         runtime.session.pending_visuals.clear();

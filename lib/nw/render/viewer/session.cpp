@@ -1249,7 +1249,7 @@ bool ViewerSession::area_container(ObjectHandle object) const noexcept
     return object.type == ObjectType::placeable && std::ranges::binary_search(area_containers_, object);
 }
 
-nw::ObjectHandle ViewerSession::update_area_item_hover(
+nw::ObjectHandle ViewerSession::update_area_hover(
     std::optional<glm::vec2> pixel, ViewerViewport viewport)
 {
     nw::ObjectHandle item;
@@ -1265,7 +1265,8 @@ nw::ObjectHandle ViewerSession::update_area_item_hover(
                 .encounters_enabled = false,
                 .model_fade_amounts = area_camera_occlusion_frame_.active_model_fade_amounts(),
             });
-        if (hits[0].status == AreaObjectSelectionStatus::hit && area_container(hits[0].object)) {
+        if (hits[0].status == AreaObjectSelectionStatus::hit
+            && (hits[0].kind == ObjectType::creature || area_container(hits[0].object))) {
             clear_area_item_hover();
             return hits[0].object;
         }
@@ -2285,8 +2286,18 @@ void ViewerSession::render(nw::gfx::CommandList* command_list, ViewerViewport vi
             draw_sky();
             // Test against world and player depth. Cover the inner pixels of
             // every expanded part together with the normal creature draw.
-            submit(outlined_actor_draws_, Pass::outline);
-            submit(outlined_actor_draws_, Pass::opaque_cutout);
+            if (!outlined_actor_draws_.empty()) {
+                if (silhouette_enabled && outlined_actor_ == camera_occlusion_config_.ignored_object) {
+                    submit(outlined_actor_draws_, Pass::silhouette);
+                }
+                const auto previous = render_model_ctx.outline_color;
+                render_model_ctx.outline_color = hovered_hostile_
+                    ? glm::vec4{1.f, 0.035f, 0.01f, 0.05f}
+                    : glm::vec4{1.f, 0.96f, 0.84f, 0.038f};
+                submit(outlined_actor_draws_, Pass::outline);
+                submit(outlined_actor_draws_, Pass::opaque_cutout);
+                render_model_ctx.outline_color = previous;
+            }
             if (!outlined_item_draws_.empty()) {
                 render_model_ctx.outline_color = {0.24f, 0.68f, 1.0f, 1.0f};
                 submit(outlined_item_draws_, Pass::outline);

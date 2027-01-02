@@ -16,6 +16,29 @@ namespace nw::smalls {
 
 namespace {
 
+bool apply_linked_effects(ObjectHandle obj, IArray* members)
+{
+    auto* target = kernel::objects().get_object_base(obj);
+    if (!target || !members || members->size() == 0) { return false; }
+    auto& rt = kernel::runtime();
+    auto& effects = kernel::effects();
+    Vector<Effect*> rows;
+    rows.reserve(members->size());
+    for (size_t i = 0; i < members->size(); ++i) {
+        Value element;
+        if (!members->get_value(i, element, rt)) { return false; }
+        const auto handle = detail::value_cast<TypedHandle>(&rt, element);
+        auto* effect = effects.get(handle);
+        if (!effect || rt.handle_ownership(handle) != OwnershipMode::VM_OWNED) { return false; }
+        rows.push_back(effect);
+    }
+    if (!effects.apply_linked_to(target, rows)) { return false; }
+    if (rows.size() == 1) {
+        rt.set_handle_ownership(rows.front()->handle().runtime_handle, OwnershipMode::ENGINE_OWNED);
+    }
+    return true;
+}
+
 Value find_propsets(IArray* objects, ScriptString schema)
 {
     auto& runtime = nw::kernel::runtime();
@@ -208,6 +231,7 @@ void register_core_object(Runtime& rt)
         .function("get_authored_name", &get_authored_name)
         .function("get_tag", &get_tag)
         .function("get_comment", &get_comment)
+        .function("apply_linked_effects", &apply_linked_effects)
         .function("apply_effect", +[](nw::ObjectHandle obj, nw::TypedHandle eff) -> bool {
             auto* target = nw::kernel::objects().get_object_base(obj);
             auto* effect = nw::kernel::effects().get(eff);
@@ -240,6 +264,9 @@ void register_core_object(Runtime& rt)
                 return false;
             }
 
+            if (effect->link_root.is_valid()) {
+                return nw::kernel::effects().remove_from(target, Vector<Effect*>{effect}, true) != 0;
+            }
             bool removed = nw::kernel::effects().remove_from(target, effect);
             if (removed) {
                 nw::kernel::runtime().set_handle_ownership(eff, OwnershipMode::VM_OWNED);

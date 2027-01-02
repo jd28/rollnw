@@ -450,7 +450,7 @@ struct ClientViewerViewport::Impl {
                 }
             }
             if (has_items) {
-                const auto item = session->update_area_item_hover(glm::vec2{pixel_x, pixel_y}, vv);
+                const auto item = session->update_area_hover(glm::vec2{pixel_x, pixel_y}, vv);
                 if (item.type == nw::ObjectType::item && std::ranges::find(candidates, item) != candidates.end()) {
                     return item;
                 }
@@ -1291,7 +1291,8 @@ struct ClientViewerViewport::Impl {
         std::span<const nw::ObjectSpatialState> spatial_rows,
         std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
         std::span<const nw::gameplay::ActorActionState> actions,
-        std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
+        std::span<const nw::VisualCue> visuals, std::span<const nw::EffectVisual> effects,
+        nw::toolset::PlaySounds& sounds,
         std::span<const nw::toolset::PreviewDoorVisualState> doors,
         const nw::toolset::PreviewCameraState& camera)
     {
@@ -1312,6 +1313,7 @@ struct ClientViewerViewport::Impl {
                 return false;
             }
             const auto& action = actions[index];
+            input.cast_applied = action.kind == nw::gameplay::ActionKind::use_ability && action.status == nw::gameplay::ActionStatus::applied;
             if (action.phase == nw::gameplay::ActionPhase::casting) {
                 nw::toolset::apply_cast_animation(input, float(action.elapsed_ticks) / nw::gameplay::action_ticks_per_second,
                     action.ability_domain, action.ability_id, action.cast_ticks, session->scene());
@@ -1369,6 +1371,7 @@ struct ClientViewerViewport::Impl {
         const auto door_stats = session->update_area_door_animations(
             transient_door_animation_inputs);
         if (door_stats.rejected_input_count != 0) return false;
+        if (session->scene()) { nw::toolset::sync_effect_visuals(*session->scene(), effects); }
         if (!visuals.empty() && session->scene()) { nw::toolset::play_visuals(*session->scene(), visuals, sounds); }
         apply_preview_camera_with_occlusion(
             *session,
@@ -2549,13 +2552,11 @@ std::optional<glm::vec3> ClientViewerViewport::area_surface_point(
     return impl_ ? impl_->area_surface_point(pixel_x, pixel_y, viewport) : std::nullopt;
 }
 
-nw::ObjectHandle ClientViewerViewport::update_area_item_hover(
-    std::optional<glm::vec2> pixel, ClientViewportRect viewport, bool locate_items)
+nw::ObjectHandle ClientViewerViewport::update_area_hover(
+    std::optional<glm::vec2> pixel, ClientViewportRect viewport)
 {
     if (!impl_ || !impl_->session) { return nw::ObjectHandle{}; }
-    const auto item = impl_->session->update_area_item_hover(pixel, to_viewer_viewport(viewport));
-    impl_->session->set_area_hover_outline(item, locate_items);
-    return item;
+    return impl_->session->update_area_hover(pixel, to_viewer_viewport(viewport));
 }
 
 std::optional<ClientAreaDoorHit> ClientViewerViewport::area_door_hit(
@@ -2599,13 +2600,14 @@ bool ClientViewerViewport::update_toolset_preview_visuals(
     std::span<const nw::ObjectSpatialState> spatial_rows,
     std::span<const nw::toolset::PreviewActorLocomotion> locomotion_rows,
     std::span<const nw::gameplay::ActorActionState> actions,
-    std::span<const nw::VisualCue> visuals, nw::toolset::PlaySounds& sounds,
+    std::span<const nw::VisualCue> visuals, std::span<const nw::EffectVisual> effects,
+    nw::toolset::PlaySounds& sounds,
     std::span<const nw::toolset::PreviewDoorVisualState> doors,
     const nw::toolset::PreviewCameraState& camera)
 {
     return impl_
         && impl_->update_toolset_preview_visuals(
-            spatial_rows, locomotion_rows, actions, visuals, sounds, doors, camera);
+            spatial_rows, locomotion_rows, actions, visuals, effects, sounds, doors, camera);
 }
 
 bool ClientViewerViewport::update_toolset_preview_navigation_debug(

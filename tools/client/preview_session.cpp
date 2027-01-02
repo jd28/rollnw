@@ -5,6 +5,7 @@
 #include "pc_input.hpp"
 
 #include <nw/formats/StaticTwoDA.hpp>
+#include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/kernel/Rules.hpp>
 #include <nw/kernel/TwoDACache.hpp>
@@ -222,6 +223,7 @@ struct ToolsetPreviewSession::Impl {
     // AreaNavigationState, keeping the --mode preview loopback seam clean).
     server::World sim_world_meta;
     server::SimRuntime runtime;
+    std::optional<kernel::EventSystem> timeline;
     server::AreaInstanceId sim_area_id{};
     server::AreaNavigationState sim_nav;
 
@@ -299,6 +301,7 @@ struct ToolsetPreviewSession::Impl {
             }
         }
         sim_nav = server::AreaNavigationState{};
+        timeline.reset();
         runtime = server::SimRuntime{};
         sim_world_meta = server::World{};
         sim_area_id = server::AreaInstanceId{};
@@ -754,6 +757,20 @@ gameplay::GroundMesh ToolsetPreviewSession::ground_mesh() const noexcept
     return active() ? impl_->sim_nav.ground_mesh() : gameplay::GroundMesh{};
 }
 
+std::optional<bool> ToolsetPreviewSession::hover_hostile(ObjectHandle creature) const
+{
+    if (!active()) { return std::nullopt; }
+    const auto copy = std::ranges::find(impl_->spell_targets, creature, &Impl::SpellTarget::authored);
+    if (copy != impl_->spell_targets.end()) { creature = copy->copy; }
+    const auto* hp = kernel::objects().components().find_vitals(creature);
+    if (!hp || hp->hp_current <= 0) { return std::nullopt; }
+    if (creature == impl_->actor) { return false; }
+    const std::array actors{impl_->actor, creature};
+    std::array<int32_t, 2> factions{-1, -1};
+    kernel::runtime().profile_enemy_factions(actors, factions);
+    return factions[0] >= 0 && factions[1] >= 0 && factions[0] != factions[1];
+}
+
 void ToolsetPreviewSession::collect_ground_enemies(std::vector<glm::vec3>& positions) const
 {
     positions.clear();
@@ -1012,6 +1029,15 @@ PreviewTickStats tick_toolset_preview(
     }
 
     server::SimExecutionScope exec{state.runtime.world};
+    // Effect application and expiry both consult the kernel clock. Borrow the
+    // service only during this fixed-step batch, leaving editor events parked.
+    if (!state.timeline) { state.timeline.emplace(kernel::global_allocator()); }
+    struct RestoreTimeline {
+        kernel::EventSystem& service;
+        kernel::EventSystem& preview;
+        ~RestoreTimeline() { service.swap_timeline(preview); }
+    } timeline{kernel::events(), *state.timeline};
+    timeline.service.swap_timeline(timeline.preview);
     const auto meshes = [&](ObjectHandle area) {
         return area == state.item_area ? state.sim_nav.ground_mesh() : gameplay::GroundMesh{};
     };
@@ -1415,6 +1441,8 @@ PreviewTickStats tick_toolset_preview(
             server::close_loot(state.loot, events);
         }
         server::SimScriptTickStats scripts;
+        timeline.service.advance();
+        timeline.service.process();
         server::dispatch_delayed_commands(state.runtime, scripts);
         auto& impacts = state.runtime.world.combat_scheduler.recent_ability_damage;
         for (const auto& hit : impacts) {
@@ -1444,6 +1472,11 @@ PreviewTickStats tick_toolset_preview(
 
     // The preview sim targets detached copies. Sockets belong to the authored
     // models in the viewport. Keep every cue from the whole fixed-step batch.
+    stats.active_spells = project_active_spells(state.actor);
+    append_effect_visuals(stats.effect_visuals, state.actor, state.actor);
+    for (const auto& row : state.spell_targets) {
+        append_effect_visuals(stats.effect_visuals, row.copy, row.authored);
+    }
     stats.visual_cues.swap(state.runtime.world.visual_cues);
     for (auto& cue : stats.visual_cues) {
         for (const auto& row : state.spell_targets) {

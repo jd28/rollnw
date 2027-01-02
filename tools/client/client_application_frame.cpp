@@ -260,6 +260,11 @@ glm::vec2 update_live_play_hover_cursor(ClientApplicationSurfaces& surfaces, Cli
         live.session, live.door_handles_scratch, live.door_indices_scratch,
         live.interactive_handles_scratch);
 
+    // Allow self hover without changing the click candidates used for movement.
+    if (live.session.role != nw::server::SimSessionRole::dm
+        && live.session.controlled_actor.type == nw::ObjectType::creature) {
+        live.interactive_handles_scratch.push_back(live.session.controlled_actor);
+    }
     nw::ObjectHandle hovered_door{};
     nw::ObjectHandle hovered_obj{};
     if (!live.interactive_handles_scratch.empty()) {
@@ -620,7 +625,16 @@ std::optional<WorkspaceViewerViewportRequest> render_client_workspace(ClientAppl
                 update_ground_aim(state, *viewer, ground && hover_pixel ? renderer.viewer_area_surface_point(hover_pixel->x, hover_pixel->y, viewer_viewport->rect) : std::nullopt, false);
             }
         }
-        const auto hovered = renderer.update_viewer_area_item_hover(ground ? std::nullopt : hover_pixel, viewer_viewport->rect, preview.locate_items);
+        auto hovered = renderer.update_viewer_area_hover(ground ? std::nullopt : hover_pixel, viewer_viewport->rect);
+        if (auto* viewer = renderer.play_preview_session()) {
+            bool hostile = false;
+            if (hovered.type == ObjectType::creature && !viewer->area_container(hovered)) {
+                const auto disposition = preview.session.hover_hostile(hovered);
+                if (!disposition) { hovered = nw::ObjectHandle{}; }
+                hostile = disposition.value_or(false);
+            }
+            viewer->set_area_hover_outline(hovered, preview.locate_items, hostile);
+        }
         if (hovered != preview.hovered_item) {
             preview.hovered_item = hovered;
             preview.hovered_item_name.clear();
@@ -1005,11 +1019,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
                         const bool item = hovered.type == nw::ObjectType::item;
                         if (!item) { viewer->clear_area_item_hover(); }
                         const bool container = viewer->area_container(hovered);
-                        const bool locate = live.locate_items;
-                        viewer->set_area_hover_outline(item || container || nw::toolset::is_live_hostile(live.session, hovered)
-                                ? hovered
-                                : nw::ObjectHandle{},
-                            locate);
+                        viewer->set_area_hover_outline(hovered, live.locate_items, is_live_hostile(live.session, hovered));
                         if (renderer.draw_live_area_viewport(live.installed_scene_generation, live_rect, frame_delta_ms)) {
                             if (container) { item_name = hovered.type == nw::ObjectType::creature ? "Remains" : "Container"; }
                             if (item && live.session.area_view) {
@@ -1150,6 +1160,7 @@ int run_client_frames(ClientApplicationSurfaces& surfaces, ClientRenderer& rende
         Uint64 palette_end_counter = overlay_end_counter;
         if (state.shell.command_palette_visible || state.command_view.command_form
             || state.play_preview.inventory_visible || state.play_preview.quickbar.visible
+            || !state.play_preview.quickbar.displayed_spells.empty()
             || project_load_overlay_active(state)
             || state.backend.blueprint_operation_active() || state.backend.blueprint_publication_pending()) {
             const ScopedClientGpuTimer gpu_timer{renderer, kClientGpuTimerPalette};

@@ -29,6 +29,9 @@ void register_core_effects(Runtime& rt)
             nw::TypedHandle typed = e->handle().to_typed_handle();
             nw::kernel::runtime().set_handle_ownership(typed, OwnershipMode::ENGINE_OWNED); })
         .function("is_valid", +[](nw::TypedHandle eff) -> bool { return nw::kernel::effects().get(eff) != nullptr; })
+        .function("is_link_child", +[](nw::TypedHandle eff) -> bool {
+            const auto* e = nw::kernel::effects().get(eff);
+            return e && e->link_root.is_valid() && e->link_root != eff; })
         .function("destroy", +[](nw::TypedHandle eff) {
             auto* e = nw::kernel::effects().get(eff);
             if (!e) {
@@ -79,7 +82,7 @@ void register_core_effects(Runtime& rt)
             return *e->handle().type; })
         .function("set_type", +[](nw::TypedHandle eff, int32_t effect_type) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e) {
+            if (!e || e->link_root.is_valid()) {
                 return;
             }
             e->handle().type = nw::EffectType::make(effect_type); })
@@ -91,7 +94,7 @@ void register_core_effects(Runtime& rt)
             return e->handle().subtype; })
         .function("set_subtype", +[](nw::TypedHandle eff, int32_t subtype) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e) {
+            if (!e || e->link_root.is_valid()) {
                 return;
             }
             e->handle().subtype = subtype; })
@@ -100,7 +103,7 @@ void register_core_effects(Runtime& rt)
             return e ? static_cast<int32_t>(e->handle().category) : -1; })
         .function("set_category", +[](nw::TypedHandle eff, int32_t category) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e || category < 0 || category > static_cast<int32_t>(nw::EffectCategory::innate)) {
+            if (!e || e->link_root.is_valid() || category < 0 || category > static_cast<int32_t>(nw::EffectCategory::innate)) {
                 return;
             }
             e->handle().category = static_cast<nw::EffectCategory>(category); })
@@ -109,7 +112,7 @@ void register_core_effects(Runtime& rt)
             return e ? *e->handle().spell_id : -1; })
         .function("set_spell_id", +[](nw::TypedHandle eff, int32_t spell_id) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e) {
+            if (!e || e->link_root.is_valid()) {
                 return;
             }
             e->handle().spell_id = spell_id >= 0 ? nw::Spell::make(spell_id) : nw::Spell::invalid(); })
@@ -118,16 +121,19 @@ void register_core_effects(Runtime& rt)
             return e ? e->handle().creator : nw::ObjectHandle{}; })
         .function("set_creator", +[](nw::TypedHandle eff, nw::ObjectHandle creator) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e) {
+            if (!e || e->link_root.is_valid()) {
                 return;
             }
             e->handle().creator = creator; })
         .function("get_duration", +[](nw::TypedHandle eff) -> float {
             auto* e = nw::kernel::effects().get(eff);
             return e ? e->duration : 0.0f; })
+        .function("set_visual", +[](nw::TypedHandle eff, int32_t visual) {
+            if (visual < -1 || nw::kernel::runtime().handle_ownership(eff) != OwnershipMode::VM_OWNED) { return; }
+            if (auto* e = nw::kernel::effects().get(eff)) { e->handle().visual = visual; } })
         .function("set_duration", +[](nw::TypedHandle eff, float seconds) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e) {
+            if (!e || e->link_root.is_valid() || e->expiry_tick != 0) {
                 return;
             }
             e->duration = seconds; })
@@ -136,7 +142,7 @@ void register_core_effects(Runtime& rt)
             return e ? e->tick_interval : 0.0f; })
         .function("set_tick_interval", +[](nw::TypedHandle eff, float seconds) {
             auto* e = nw::kernel::effects().get(eff);
-            if (!e) {
+            if (!e || e->link_root.is_valid()) {
                 return;
             }
             e->tick_interval = seconds; })

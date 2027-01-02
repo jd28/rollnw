@@ -6,6 +6,8 @@ Click **Play**. The client starts a local server and prepares navigation.
 For a legacy `.mod` file, [import it in Build](editing.md#make-your-first-edit) first.
 
 Click the ground to walk. Click an object to approach it and interact.
+Point at a creature to see a soft glow. Enemies glow red. Your character,
+allies and neutral creatures glow warm white. Loot stays light blue.
 Use **Ctrl+Shift+Q** to return to the launcher.
 
 ## Controls at a glance
@@ -107,9 +109,21 @@ key labels if you've bound an item.
 | **F1** | Magic Missile (3 casts) | Click a living enemy. Two bolts launch a tenth of a second apart. |
 | **F2** | Cure Light Wounds (2 casts) | Click yourself or a living ally. The recruit walks into reach to heal. |
 | **F3** | Fireball (6 casts) | Click the ground. The orange circle shows the 5 m blast. Only enemies can take damage. |
+| **F4** | Mage Armor (3 casts) | Click yourself or a living ally for 18 seconds of protection. |
 
 Red rings mark exposed enemies. A wolf can run out of the circle or
 into it before the fireball lands. The blast stays where you clicked.
+
+Mage Armor takes effect when the rings appear, while the caster's hands
+are still lit. It grants +1 each to armor, deflection, dodge and natural armor.
+Stronger bonuses of the same type take precedence, except dodge bonuses
+which add together. The rings fade while the protection stays active.
+A flash above the recipient marks the end. Recasting refreshes the duration.
+
+Timed spells on your character appear in the upper left, even when the
+quickbar hides. A gold line under each icon shrinks as time runs out.
+The border and line turn amber for the last fifth of the spell. Pausing
+freezes the countdown. A dispel removes the icon with the bonus.
 
 Press **Escape**, right-click or press the same key to cancel targeting.
 Moving before release interrupts the cast and keeps the charge. You can

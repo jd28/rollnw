@@ -36,6 +36,7 @@ struct EffectHandle {
     ObjectHandle creator;
     Spell spell_id = Spell::invalid();
     EffectCategory category = EffectCategory::magical;
+    int32_t visual = -1; // Profile attachment, copied with the applied effect.
     Effect* effect = nullptr;
 
     bool operator==(const EffectHandle&) const = default;
@@ -110,11 +111,10 @@ struct Effect : RuntimeObject {
     /// A positive interval schedules EventType::tick_effect every
     /// ceil(tick_interval * ticks_per_second) ticks while the effect stays active.
     float tick_interval = 0.0f;
-    /// Calendar expiry, unused: nothing maintains a world calendar yet, and
-    /// expiry runs off the EventSystem tick clock instead. Retained because
-    /// the serialization profile mirrors NWN's fields.
-    uint32_t expire_day = 0;
-    uint32_t expire_time = 0;
+    /// Valid only while linked. All members share the first member's runtime handle.
+    TypedHandle link_root;
+    /// Scheduled EventSystem deadline. Zero for permanent effects and link children.
+    uint64_t expiry_tick = 0;
 
 private:
     EffectHandle handle_;
@@ -254,6 +254,9 @@ struct EffectSystem : public kernel::Service {
 
     /// Applies and commits multiple effects; returns committed count
     size_t apply_to(ObjectBase* obj, const Vector<Effect*>& effects, Vector<Effect*>* failed = nullptr);
+
+    /// Commit one linked group. The first member owns the source and expiry.
+    bool apply_linked_to(ObjectBase* obj, const Vector<Effect*>& members);
 
     /// Creates an effect
     Effect* create(EffectType type);

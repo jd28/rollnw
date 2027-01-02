@@ -3058,9 +3058,9 @@ MaterialMode classify_nwn_material(const NwnMaterialClassificationInput& input)
     return classify_nwn_material_impl(input);
 }
 
-// Hand effects only need local light positions and photometric data. Use
-// the same controller defaults as an installed model without loading meshes.
-std::vector<LocalLight> import_nwn_effect_lights(const nwm::Mdl& mdl)
+// Hand effects keep only the local lights and their color keys. Resolve
+// the animation node once while the source model is resident.
+std::vector<EffectLight> import_nwn_effect_lights(const nwm::Mdl& mdl, const nwm::Animation* animation)
 {
     if (!mdl.valid()) { return {}; }
     ModelAsset asset;
@@ -3068,16 +3068,35 @@ std::vector<LocalLight> import_nwn_effect_lights(const nwm::Mdl& mdl)
     append_nwn_model_asset_lights(mdl.model, asset, stats);
     if (asset.lights.empty()) { return {}; }
     initialize_nwn_model_asset_nodes(mdl.model, asset);
-    std::vector<LocalLight> result;
+    std::vector<EffectLight> result;
     for (const auto& light : asset.lights) {
         if (light.radius <= 0.0f || light.intensity <= 0.0f || !visible_light_color(light.color)) { continue; }
-        result.push_back({
+        auto& effect = result.emplace_back();
+        effect.base = {
             .position = glm::vec3{asset.nodes[light.node].world_transform[3]},
             .radius = light.radius,
             .color = light.color,
             .intensity = light.intensity,
             .contribution = light.ambient ? LocalLightContribution::ambient : LocalLightContribution::diffuse,
+        };
+        if (!animation || !std::isfinite(animation->length) || animation->length <= 0.f) { continue; }
+        const auto node = std::ranges::find_if(animation->nodes, [&](const auto& candidate) {
+            return candidate && nw::string::icmp(candidate->name, mdl.model.nodes[light.node]->name);
         });
+        if (node == animation->nodes.end()) { continue; }
+        const auto color = (*node)->get_controller(nwm::ControllerType::Color, true);
+        if (!color.key || color.key->columns != 3 || color.data.size() != 3 * color.time.size()) { continue; }
+        effect.colors.reserve(color.time.size());
+        for (size_t i = 0; i < color.time.size(); ++i) {
+            const float time = color.time[i];
+            const glm::vec3 rgb{color.data[3 * i], color.data[3 * i + 1], color.data[3 * i + 2]};
+            if (!std::isfinite(time) || time < 0.f || time > animation->length
+                || (i && time <= color.time[i - 1]) || !finite_light_color(rgb) || glm::any(glm::lessThan(rgb, glm::vec3{0.f}))) {
+                effect.colors.clear();
+                break;
+            }
+            effect.colors.push_back({time, rgb});
+        }
     }
     return result;
 }

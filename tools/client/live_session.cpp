@@ -67,6 +67,8 @@ void remove_actor_by_handle(LivePlaySession& session, ObjectHandle handle) noexc
         return;
     }
     session.pending_equipment_visuals.erase(handle.to_ull());
+    if (handle == session.controlled_actor) { session.active_spells.clear(); }
+    std::erase_if(session.effect_visuals, [handle](const auto& row) { return row.target == handle; });
     const auto it = session.actor_index_by_handle.find(handle.to_ull());
     if (it == session.actor_index_by_handle.end()) {
         return;
@@ -264,6 +266,8 @@ void reset_live_session(LivePlaySession& session) noexcept
     session.recent_events.clear();
     session.outcomes = {};
     session.pending_visuals.clear();
+    session.effect_visuals.clear();
+    session.active_spells.clear();
     session.pending_heal = 0;
     session.respawn = LiveRespawnState::ready;
     session.attack_target = ObjectHandle{};
@@ -646,6 +650,8 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
             continue;
         }
 
+        session.effect_visuals = frame.effect_visuals;
+        session.active_spells = frame.active_spells;
         const uint64_t tps = (session.module_time.ticks_per_second >= 1u
                                  && session.module_time.ticks_per_second <= 1000u)
             ? session.module_time.ticks_per_second
@@ -719,6 +725,7 @@ LiveIngestStats apply_live_pose_frames(LivePlaySession& session,
                 }
                 if (row.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
                     && (!state.has_pose_sample || state.current.action_phase != row.action_phase || row.cast.ability >= 0)) {
+                    state.cast_applied = false;
                     state.cast_tick = frame.tick - std::min<uint64_t>(frame.tick, row.cast.elapsed_ticks);
                 }
                 state.current = row;
@@ -850,9 +857,13 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 const auto src = session.actor_index_by_handle.find(ev.source.to_ull());
                 if (src != session.actor_index_by_handle.end()) {
                     auto& actor = session.actors[src->second];
-                    if (actor.cast_tick <= batch.tick && actor.current.cast.domain == ev.value0
-                        && actor.current.cast.ability == ev.value1) {
+                    // The finished pose can arrive before its event and has no cast payload.
+                    const auto& cast = actor.current.action_phase == static_cast<uint8_t>(gameplay::ActionPhase::casting)
+                        ? actor.current.cast
+                        : actor.previous.cast;
+                    if (actor.cast_tick <= batch.tick && cast.domain == ev.value0 && cast.ability == ev.value1) {
                         actor.cast_tick = UINT64_MAX;
+                        actor.cast_applied = ev.status == static_cast<uint8_t>(gameplay::ActionStatus::applied);
                     }
                 }
                 if (ev.source == session.controlled_actor) {
@@ -985,6 +996,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.pending_visuals.clear();
+                session.effect_visuals.clear();
+                session.active_spells.clear();
                 session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
@@ -1090,6 +1103,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
                 session.pending_equipment_visuals.clear();
                 session.outcomes = {};
                 session.pending_visuals.clear();
+                session.effect_visuals.clear();
+                session.active_spells.clear();
                 session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};
@@ -1145,6 +1160,8 @@ LiveIngestStats apply_live_event_batches(LivePlaySession& session,
             case server::SimEventKind::control_changed:
                 session.outcomes = {};
                 session.pending_visuals.clear();
+                session.effect_visuals.clear();
+                session.active_spells.clear();
                 session.pending_heal = 0;
                 session.respawn = LiveRespawnState::ready;
                 session.attack_target = ObjectHandle{};

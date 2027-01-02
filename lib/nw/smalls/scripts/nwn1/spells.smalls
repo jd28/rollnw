@@ -3,6 +3,7 @@ from core.types import { Spell, SpellSchool };
 
 import core.array as Array;
 import core.string as String;
+import nwn1.constants as Const;
 import nwn1.spellschools as SpellSchools;
 
 var _loaded = false;
@@ -139,7 +140,15 @@ fn cast_range_meters(spell: Spell): float {
     return 12.0;
 }
 
-// Returns authoritative spell cast duration in 60 Hz ticks from spells.2da ConjTime + CastTime (ms).
+// Mage Armor lands halfway through the release gesture. The hands stay
+// lit as the rings open. Other spells still release at the last key.
+fn _release_ms(spell: Spell, cast_ms: int): int {
+    if (cast_ms <= 0) { return 0; }
+    if ((spell as int) == Const.spell_mage_armor) { return (cast_ms + 1) / 2; }
+    return cast_ms;
+}
+
+// Authoritative ticks up to gameplay impact, excluding follow-through.
 fn cast_time_ticks(spell: Spell): int {
     if (!exists(spell)) {
         return 0;
@@ -147,7 +156,7 @@ fn cast_time_ticks(spell: Spell): int {
     var entry = Array.get(_spells, spell as int);
     var total_ms = 0;
     if (entry.conj_time_ms > 0) { total_ms += entry.conj_time_ms; }
-    if (entry.cast_time_ms > 0) { total_ms += entry.cast_time_ms; }
+    total_ms += _release_ms(spell, entry.cast_time_ms);
     if (total_ms <= 0) {
         return 0;
     }
@@ -169,6 +178,9 @@ type CastRecipe {
     male_voice: string;
     female_voice: string;
     cast_sound: string;
+    follow_through: float;
+    hand_size: float;
+    light_scale: float;
 };
 
 fn _cast_clip(gesture: string): string {
@@ -186,6 +198,7 @@ fn cast_recipe(spell: Spell): CastRecipe {
         conjure = "", cast = "", conjure_socket = "handconjure", cast_socket = "handconjure",
         conjure_clip = "", cast_clip = "", conjure_fraction = -1.0,
         conjure_sound = "", male_voice = "", female_voice = "", cast_sound = "",
+        follow_through = 0.0, hand_size = 1.0, light_scale = 1.0,
     };
     if (!exists(spell)) { return result; }
     var entry = Array.get(_spells, spell as int);
@@ -206,9 +219,9 @@ fn cast_recipe(spell: Spell): CastRecipe {
         result.cast = entry.cast_head_visual;
         result.cast_socket = "headconjure";
     }
-    // Some projectiles supply just one hand effect for the whole windup.
+    // Some gestures supply just one hand effect for the whole windup.
     // Keep its clock running until release unless the cast has its own art.
-    if (result.cast == "" && entry.has_projectile == 1 && result.conjure != "") {
+    if (result.cast == "" && (entry.has_projectile == 1 || result.cast_clip == "castself") && result.conjure != "") {
         result.cast = result.conjure;
         result.cast_socket = result.conjure_socket;
     }
@@ -217,7 +230,12 @@ fn cast_recipe(spell: Spell): CastRecipe {
     result.female_voice = entry.conj_female;
     result.cast_sound = entry.cast_sound;
     var conjure = entry.conj_time_ms > 0 ? entry.conj_time_ms as float : 0.0;
-    var cast = entry.cast_time_ms > 0 ? entry.cast_time_ms as float : 0.0;
+    var cast = _release_ms(spell, entry.cast_time_ms) as float;
+    if ((spell as int) == Const.spell_mage_armor && cast > 0.0) {
+        result.follow_through = (entry.cast_time_ms as float) / 1000.0;
+        result.hand_size = 3.5;
+        result.light_scale = 3.0;
+    }
     if (conjure + cast > 0.0) { result.conjure_fraction = conjure / (conjure + cast); }
     return result;
 }

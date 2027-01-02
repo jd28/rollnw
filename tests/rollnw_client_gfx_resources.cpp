@@ -60,6 +60,8 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     inventory.quick_abilities.push_back({0, 107, 10, 3, true, "Magic Missile"});
     inventory.quick_abilities.push_back({0, 32, 2, 2, false, "Cure Light Wounds"});
     inventory.quick_abilities.push_back({0, 58, 10, 6, true, "Fireball", 5.f});
+    inventory.quick_abilities.push_back({0, 102, 10, 3, false, "Mage Armor"});
+    session.active_spells = {{102, 67}};
     sync_play_quickbar(preview, &session, {0, 0}, 0, 1, false);
     context->Update();
     auto* slot = preview.inventory_document->QuerySelector(".quickslot.ability");
@@ -84,6 +86,20 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     EXPECT_EQ(blast->QuerySelector("img")->GetAttribute<Rml::String>("src", ""), "/is_fireball.tga");
     EXPECT_EQ(blast->QuerySelector(".quickslot_key")->GetInnerRML(), "F3");
     EXPECT_EQ(blast->QuerySelector(".quickslot_count")->GetInnerRML(), "6");
+    auto* armor = preview.inventory_document->QuerySelector(".ability[data-quickslot='3']");
+    ASSERT_NE(armor, nullptr);
+    ASSERT_NE(armor->QuerySelector("img"), nullptr);
+    EXPECT_EQ(armor->QuerySelector("img")->GetAttribute<Rml::String>("src", ""), "/is_magearm.tga");
+    EXPECT_EQ(armor->QuerySelector(".quickslot_key")->GetInnerRML(), "F4");
+    EXPECT_EQ(armor->QuerySelector(".quickslot_count")->GetInnerRML(), "3");
+    auto* status = preview.inventory_document->QuerySelector("#active_spells img");
+    ASSERT_NE(status, nullptr);
+    EXPECT_EQ(status->GetAttribute<Rml::String>("src", ""), "/is_magearm.tga");
+    auto* remaining = preview.inventory_document->QuerySelector(".spell_remaining");
+    ASSERT_NE(remaining, nullptr);
+    EXPECT_NEAR(remaining->GetOffsetWidth(), 32.f * 0.67f, 1.f);
+    EXPECT_NE(context->GetElementAtPoint({28, 28}), status);
+    EXPECT_NE(context->GetElementAtPoint({28, 28}), status->GetParentNode());
     ASSERT_TRUE(renderer.begin_frame());
     context->Render();
     renderer.finish_render_pass();
@@ -92,6 +108,44 @@ TEST(ClientGfxResources, QuickbarDisplaysInstalledSpellIcon)
     ASSERT_TRUE(renderer.begin_frame());
     context->Render();
     renderer.end_frame();
+    layout.auto_hide = true;
+    session.active_spells.front().percent = 17;
+    sync_play_quickbar(preview, &session, {-1, -1}, 0, 5000, false);
+    context->Update();
+    EXPECT_FALSE(preview.quickbar.visible);
+    EXPECT_TRUE(preview.inventory_document->IsVisible());
+    ASSERT_EQ(preview.inventory_document->QuerySelector("#active_spells img"), status);
+    EXPECT_TRUE(status->GetParentNode()->IsClassSet("ending"));
+    EXPECT_NEAR(remaining->GetOffsetWidth(), 32.f * 0.17f, 1.f);
+    session.paused = true;
+    sync_play_quickbar(preview, &session, {-1, -1}, 0, 25000, false);
+    context->Update();
+    EXPECT_NEAR(remaining->GetOffsetWidth(), 32.f * 0.17f, 1.f);
+    session.paused = false;
+    session.active_spells.front().percent = 100;
+    sync_play_quickbar(preview, &session, {-1, -1}, 0, 26000, false);
+    context->Update();
+    EXPECT_FALSE(status->GetParentNode()->IsClassSet("ending"));
+    EXPECT_EQ(remaining->GetOffsetWidth(), 32.f);
+    session.active_spells.clear();
+    sync_play_quickbar(preview, &session, {-1, -1}, 0, 27000, false);
+    EXPECT_FALSE(preview.inventory_document->QuerySelector(".active_spell"));
+    EXPECT_FALSE(preview.inventory_document->IsVisible());
+    // The actor can receive spells from other casters without any shortcuts.
+    reset_play_quickbar(preview);
+    layout.enabled = false;
+    inventory.quick_abilities.clear();
+    session.active_spells = {{102, 1}, {32, 100}};
+    sync_play_quickbar(preview, &session, {-1, -1}, 0, 28000, false);
+    context->Update();
+    auto* strip = preview.inventory_document->GetElementById("active_spells");
+    ASSERT_EQ(strip->GetNumChildren(), 2);
+    EXPECT_TRUE(preview.inventory_document->IsVisible());
+    EXPECT_FALSE(preview.quickbar.visible);
+    ASSERT_NE(strip->GetChild(1)->QuerySelector("img"), nullptr);
+    EXPECT_EQ(strip->GetChild(1)->QuerySelector("img")->GetAttribute<Rml::String>("src", ""), "/is_curlgtw.tga");
+    EXPECT_GE(strip->GetChild(0)->QuerySelector(".spell_remaining")->GetOffsetWidth(), 1.f);
+    EXPECT_GT(strip->GetChild(1)->GetOffsetLeft(), strip->GetChild(0)->GetOffsetLeft());
     ui.release_render_resources();
     ui.shutdown();
     renderer.shutdown();
@@ -478,7 +532,7 @@ fn bind(c: Placeable) {
     const auto hit = std::ranges::find_if(hits, [&](const auto& row) { return row.object == source->handle(); });
     ASSERT_NE(hit, hits.end());
     const auto hover_pixel = pixels[static_cast<size_t>(hit - hits.begin())];
-    ASSERT_EQ(scene->update_area_item_hover(hover_pixel, viewport), source->handle());
+    ASSERT_EQ(scene->update_area_hover(hover_pixel, viewport), source->handle());
     const auto highlighted = source_instance->material_override_handles;
     ASSERT_FALSE(highlighted.empty());
     EXPECT_NE(highlighted, original_overrides);
@@ -486,25 +540,25 @@ fn bind(c: Placeable) {
     EXPECT_EQ(scene->scene()->static_models[source_model]->materials.front().emissive, original_emissive);
     const auto highlighted_count = scene->scene()->material_overrides.size();
     for (int frame = 0; frame < 10; ++frame) {
-        EXPECT_EQ(scene->update_area_item_hover(hover_pixel, viewport), source->handle());
+        EXPECT_EQ(scene->update_area_hover(hover_pixel, viewport), source->handle());
         EXPECT_EQ(source_instance->material_override_handles, highlighted);
         EXPECT_EQ(scene->scene()->material_overrides.size(), highlighted_count);
     }
     capture("tmp/preview-items-hover.png");
-    EXPECT_EQ(scene->update_area_item_hover(std::nullopt, viewport), nw::ObjectHandle{});
+    EXPECT_EQ(scene->update_area_hover(std::nullopt, viewport), nw::ObjectHandle{});
     EXPECT_EQ(source_instance->material_override_handles, original_overrides);
     EXPECT_EQ(scene->scene()->material_overrides.size(), original_override_count);
     capture("tmp/preview-items-hover-cleared.png");
 
     // A stationary pointer follows camera changes, and replacement removes
     // the temporary material handles even when the item was still hovered.
-    ASSERT_EQ(scene->update_area_item_hover(hover_pixel, viewport), source->handle());
+    ASSERT_EQ(scene->update_area_hover(hover_pixel, viewport), source->handle());
     const auto saved_camera = scene->camera();
     scene->camera().set_orbit_view(module->entry_position + glm::vec3{50.0f, 0.0f, 0.0f}, 8.0f, 180.0f, 40.0f);
-    EXPECT_EQ(scene->update_area_item_hover(hover_pixel, viewport), nw::ObjectHandle{});
+    EXPECT_EQ(scene->update_area_hover(hover_pixel, viewport), nw::ObjectHandle{});
     EXPECT_EQ(scene->scene()->material_overrides.size(), original_override_count);
     scene->camera() = saved_camera;
-    ASSERT_EQ(scene->update_area_item_hover(hover_pixel, viewport), source->handle());
+    ASSERT_EQ(scene->update_area_hover(hover_pixel, viewport), source->handle());
     const auto replacement_highlighted = source_instance->material_override_handles;
     const auto started = start_toolset_preview(preview.session, {
                                                                     .area = area->handle(),
@@ -1151,7 +1205,7 @@ TEST(ClientGfxResources, PickupApproachRendersAndPublishesInventory)
     }
     ASSERT_NE(hit, hits.end()) << "item position: " << projected.position.x << "," << projected.position.y << "," << projected.position.z;
     const auto pixel = pixels[static_cast<size_t>(hit - hits.begin())];
-    ASSERT_EQ(scene->update_area_item_hover(pixel, viewport), item);
+    ASSERT_EQ(scene->update_area_hover(pixel, viewport), item);
 
     Rml::SystemInterface system;
     ClientRmlRuntime ui{root / "tools/client/ui", nw::kernel::resman()};
@@ -1176,7 +1230,7 @@ TEST(ClientGfxResources, PickupApproachRendersAndPublishesInventory)
     for (int frame = 0; frame < 80; ++frame) {
         if (frame >= 6) {
             if (frame == 6) {
-                ASSERT_TRUE(set_preview_item_action(input.pending, {scene->update_area_item_hover(pixel, viewport)}));
+                ASSERT_TRUE(set_preview_item_action(input.pending, {scene->update_area_hover(pixel, viewport)}));
             }
             // Include the live input lifetime: a pending click must be consumed
             // after ticks so the next rendered frame cannot restart the grab.
@@ -1211,7 +1265,7 @@ TEST(ClientGfxResources, PickupApproachRendersAndPublishesInventory)
             apply_item_animation(animations.front(), nw::gameplay::item_action_pose(action));
             ASSERT_EQ(scene->update_area_creature_animations(animations).rejected_input_count, 0u);
         }
-        (void)scene->update_area_item_hover(frame < 64 ? std::optional{pixel} : std::nullopt, viewport);
+        (void)scene->update_area_hover(frame < 64 ? std::optional{pixel} : std::nullopt, viewport);
         preview.inventory_visible = frame >= 64;
         sync_play_preview_inventory(preview);
         ASSERT_TRUE(renderer.begin_frame());

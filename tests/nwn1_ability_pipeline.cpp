@@ -1,4 +1,5 @@
 #include "nwn1_script_test_helpers.hpp"
+#include <nw/kernel/EventSystem.hpp>
 #include <nw/kernel/Kernel.hpp>
 #include <nw/objects/Creature.hpp>
 #include <nw/objects/ObjectManager.hpp>
@@ -16,6 +17,124 @@ using namespace nw;
 // the scalar status the bridge returns.
 class Nwn1AbilityPipeline : public ::testing::Test {
 };
+
+TEST_F(Nwn1AbilityPipeline, ArmorUsesTypedBonusesAndDispelsAsOne)
+{
+    auto& runtime = kernel::runtime();
+    ASSERT_NE(runtime.load_module_from_source("test.armor_terms", R"(
+import core.object as O;
+import core.effects as E;
+import core.array as A;
+import nwn1.effects as Effects;
+import nwn1.on_hit as Hit;
+import nwn1.modifier as Mod;
+import nwn1.constants as Const;
+
+fn check(target: object): bool {
+    var base = Mod.compute_armor_class(target, O.invalid);
+    var armor = Effects.armor_class_modifier(Const.ac_armor, 1);
+    var group: array!(E.Effect) = {};
+    A.push(group, armor);
+    A.push(group, Effects.armor_class_modifier(Const.ac_deflection, 1));
+    A.push(group, Effects.armor_class_modifier(Const.ac_dodge, 1));
+    A.push(group, Effects.armor_class_modifier(Const.ac_natural, 1));
+    E.set_visual(armor, 16);
+    if (!O.apply_linked_effects(target, group)) { return false; }
+    if (E.is_link_child(armor) || !E.is_link_child(group[2])) { return false; }
+    if (A.len(Hit._resolve_dispel(target, 40, 6)) != 1) { return false; }
+    E.set_visual(armor, 42);
+    if (Mod.compute_armor_class(target, O.invalid) != base + 4) { return false; }
+    var trace = Mod.explain_armor_class(target, O.invalid);
+    if (trace.armor_class != base + 4) { return false; }
+    if (!O.apply_effect(target, Effects.armor_class_modifier(Const.ac_armor, 3))
+        || !O.apply_effect(target, Effects.armor_class_modifier(Const.ac_deflection, 3))
+        || !O.apply_effect(target, Effects.armor_class_modifier(Const.ac_natural, 3))
+        || !O.apply_effect(target, Effects.armor_class_modifier(Const.ac_dodge, 3))) { return false; }
+    if (Mod.compute_armor_class(target, O.invalid) != base + 13
+        || Mod.explain_armor_class(target, O.invalid).armor_class != base + 13) { return false; }
+    if (!O.remove_effect(target, group[2]) || E.is_valid(armor)) { return false; }
+    return Mod.compute_armor_class(target, O.invalid) == base + 12
+        && Mod.explain_armor_class(target, O.invalid).armor_class == base + 12;
+}
+)"),
+        nullptr);
+    auto* subject = kernel::objects().make<Creature>();
+    ASSERT_TRUE(subject);
+    auto result = runtime.execute_script("test.armor_terms", "check", {smalls::Value::make_object(subject->handle())});
+    EXPECT_TRUE(result.ok()) << result.error_message;
+    EXPECT_TRUE(result.value.data.bval);
+    kernel::objects().destroy(subject->handle());
+}
+
+TEST_F(Nwn1AbilityPipeline, LinkedEffectsRejectPartialApplicationAndExpireAsOne)
+{
+    auto& runtime = kernel::runtime();
+    ASSERT_NE(runtime.load_module_from_source("test.linked_effects", R"(
+import core.object as O;
+import core.effects as E;
+import core.array as A;
+import nwn1.effects as Effects;
+import nwn1.constants as Const;
+
+fn check(target: object): bool {
+    var group: array!(E.Effect) = {};
+    if (O.apply_linked_effects(target, group)) { return false; }
+    var root = Effects.armor_class_modifier(Const.ac_natural, 1);
+    E.set_duration(root, 1.0);
+    E.set_creator(root, target);
+    E.set_spell_id(root, 42);
+    E.set_category(root, Const.effect_category_supernatural);
+    A.push(group, root);
+    A.push(group, root);
+    if (O.apply_linked_effects(target, group) || O.has_effect_applied(target, root)) { return false; }
+    group[1] = E.invalid();
+    if (O.apply_linked_effects(target, group)) { return false; }
+    var bad = E.create();
+    group[1] = bad;
+    if (O.apply_linked_effects(target, group) || O.has_effect_applied(target, root)) { return false; }
+    E.destroy(bad);
+    group[1] = Effects.attack_modifier(Const.attack_type_any, 2);
+    if (!O.apply_linked_effects(target, group)) { return false; }
+    E.set_duration(group[1], 2.0);
+    E.set_category(group[1], Const.effect_category_magical);
+    E.set_spell_id(group[1], 9);
+    E.destroy(group[1]);
+    return !O.apply_linked_effects(target, group) && !O.apply_effect(target, group[1])
+        && E.get_spell_id(group[1]) == 42 && E.get_creator(group[1]) == target
+        && E.get_duration(group[1]) == 1.0 && E.get_category(group[1]) == Const.effect_category_supernatural;
+}
+)"),
+        nullptr);
+    auto* subject = kernel::objects().make<Creature>();
+    ASSERT_TRUE(subject);
+    auto& events = kernel::events();
+    const auto pending = events.pending();
+    const auto apply = [&] {
+        const auto result = runtime.execute_script("test.linked_effects", "check", {smalls::Value::make_object(subject->handle())});
+        ASSERT_TRUE(result.ok()) << result.error_message;
+        ASSERT_TRUE(result.value.data.bval);
+        ASSERT_EQ(subject->effects().size(), 2u);
+    };
+    ASSERT_NO_FATAL_FAILURE(apply());
+    EXPECT_EQ(events.pending(), pending + 1);
+    const auto root = subject->effects().begin()->effect->link_root;
+    ASSERT_TRUE(root.is_valid());
+    events.advance(59);
+    events.process();
+    EXPECT_EQ(subject->effects().size(), 2u);
+    events.advance(1);
+    events.process();
+    EXPECT_EQ(subject->effects().size(), 0u);
+    EXPECT_FALSE(kernel::effects().get(root));
+
+    ASSERT_NO_FATAL_FAILURE(apply());
+    const auto next = subject->effects().begin()->effect->link_root;
+    EXPECT_NE(next, root);
+    kernel::objects().destroy(subject->handle());
+    EXPECT_FALSE(kernel::effects().get(next));
+    events.advance(60);
+    events.process();
+}
 
 TEST_F(Nwn1AbilityPipeline, DispatchMatchesDomainAndAbilityAndPassesContext)
 {
@@ -176,7 +295,7 @@ fn registry_counts(): bool {
     Ability.clear_handlers();
     if (Ability.handler_count() != 0 || Ability.has_handlers()) { return false; }
     Ability.register_default_handlers();
-    if (Ability.handler_count() != 3 || !Ability.has_handlers()) { return false; }
+    if (Ability.handler_count() != 4 || !Ability.has_handlers()) { return false; }
     Ability.clear_handlers();
     return Ability.handler_count() == 0;
 }
